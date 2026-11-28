@@ -877,6 +877,9 @@ extension KeeperModel: TurnMachine {
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
         runCoreJobEffects(store, &turn)
         answerCoreFreezeWaits(&turn)
+        // The attached gate's copy agrees with the port (plan §14.2): a writer that bypassed
+        // `attachedTransport` would leave a refusal during a step closing the wrong gate.
+        assert(store.withSide { $0.attachedGateMatches }, "KeeperModel: the attached gate's copy differs from the attached transport")
         // Tests only: the close comes last, after the step's cancels, requests and freeze replies.
         if closesIntake { turn.close() }
     }

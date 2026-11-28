@@ -442,6 +442,11 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
     }
 
     var droppedOutputs: Int { core.stats.droppedOutputs }
+    /// The attached gate's copy (plan §14.2): its type name, and whether it holds the attached
+    /// transport itself.
+    func attachedGate() -> (name: String, matches: Bool) {
+        store.withSide { side in (side.sharedAttachedGate.port.map { "\(type(of: $0))" } ?? "-", side.attachedGateMatches) }
+    }
     /// The core's open requests and queued inputs, read between steps: a case checks a step's
     /// effect at once instead of waiting for an event that a broken step never sends.
     var openRequests: Int { core.stats.openRequests }
@@ -4298,6 +4303,8 @@ struct KeeperCoreSetTransportTests {
         let attached = await pair.harness.differentialRead()
         #expect(corePort.witnessCount == 1, "the step asks the witness once: \(corePort.witnessCount)")
         #expect(attached.attachedTransport == "CoreDiffTraceTransport" && attached.attachedSyncsInTurn)
+        let gate = await pair.harness.attachedGate()
+        #expect(gate.name == "CoreDiffTraceTransport" && gate.matches, "the attach writes the gate's copy: \(gate)")
         #expect(attached.model.syncBinding.current != coreBefore, "the attach rebinds on the core")
         #expect(await pair.keeper.differentialReadForTesting().model.syncBinding.current != keeperBefore, "and on the keeper")
         #expect(attached.model.hasHeldTransport)
@@ -4320,6 +4327,8 @@ struct KeeperCoreSetTransportTests {
         await attach(pair, keeperPort: nil, corePort: nil)
         let detached = await pair.harness.differentialRead()
         #expect(detached.attachedTransport == "-" && !detached.attachedSyncsInTurn)
+        let gate = await pair.harness.attachedGate()
+        #expect(gate.name == "-" && gate.matches, "the detach clears the gate's copy: \(gate)")
         #expect(detached.model.syncBinding.current == coreBound, "a detach doesn't rebind on the core")
         #expect(await pair.keeper.differentialReadForTesting().model.syncBinding.current == keeperBound, "nor on the keeper")
         keeperTrace.clear()
@@ -4340,6 +4349,8 @@ struct KeeperCoreSetTransportTests {
         }
         let standIn = await pair.harness.differentialRead()
         #expect(standIn.attachedTransport == "ReleasedLandTransport" && !standIn.attachedSyncsInTurn, "\(standIn.attachedTransport)")
+        let standInGate = await pair.harness.attachedGate()
+        #expect(standInGate.name == "ReleasedLandTransport" && standInGate.matches, "the drain's stand-in writes the gate's copy: \(standInGate)")
         // A rejecting witness would stop the process on a live attach: neither path asks it.
         let keeperPort = CoreDiffTraceTransport(CoreDiffTrace()), corePort = CoreDiffTraceTransport(CoreDiffTrace())
         keeperPort.witnessAnswer = false
@@ -4349,6 +4360,8 @@ struct KeeperCoreSetTransportTests {
         let after = await pair.harness.differentialRead()
         #expect(corePort.witnessCount == 0 && keeperPort.witnessCount == 0, "witness: keeper \(keeperPort.witnessCount), core \(corePort.witnessCount)")
         #expect(after.attachedTransport == "ReleasedLandTransport" && !after.attachedSyncsInTurn, "\(after.attachedTransport)")
+        let afterGate = await pair.harness.attachedGate()
+        #expect(afterGate.name == "ReleasedLandTransport" && afterGate.matches, "an attach after the destruction keeps the stand-in in the gate's copy: \(afterGate)")
         #expect(await pair.keeper.differentialReadForTesting().attachedTransport == "ReleasedLandTransport")
         #expect(after.model.syncBinding.current == standIn.model.syncBinding.current, "no rebind after the destruction")
     }
@@ -4870,5 +4883,28 @@ struct KeeperCoreInStepAdmissionTests {
         #expect(error.contains("landShuttingDown"), "\(error)")
         #expect(read.failure?.kind == .keeperReentry, "\(String(describing: read.failure))")
         #expect(corePort.clearsNumbered.events.first == "re-enter submitSyncStream from the clear's factory", "\(corePort.clearsNumbered.events)")
+    }
+}
+
+/// K2-2 commit 4 (plan §14.2): the attached gate's copy follows every write of the attached
+/// transport, a refused attach included.
+@Suite("The attached gate's copy follows the attached transport (#700 K2-2 commit 4)", .timeLimit(.minutes(1)))
+struct KeeperCoreAttachedGateTests {
+    @Test("A second attach replaces the copy with the new instance; a refused attach after it leaves the old port in both the side and the copy (plan §14.2)")
+    func refusedAttachKeepsTheCopy() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "gate-copy")
+        let source = try #require(pair.source)
+        let first = CoreDiffTraceTransport(CoreDiffTrace()), second = CoreDiffTraceTransport(CoreDiffTrace())
+        await pair.harness.drive(.setTransport(first, owner: pair.harness.owner))
+        await pair.harness.drive(.setTransport(second, owner: pair.harness.owner))
+        let replaced = await pair.harness.attachedGate()
+        #expect(replaced.matches, "the second attach writes the copy: \(replaced)")
+        let refused = CoreDiffTraceTransport(CoreDiffTrace())
+        refused.armWitnessReentry(source)
+        let gate = await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.setTransport(refused, owner: pair.harness.owner))
+        }, read: { await pair.harness.attachedGate() })
+        #expect(gate.name == "CoreDiffTraceTransport" && gate.matches, "the refused attach changed nothing: \(gate)")
+        #expect(refused.witnessCount == 1 && second.witnessCount == 1, "witness: refused \(refused.witnessCount), second \(second.witnessCount)")
     }
 }
