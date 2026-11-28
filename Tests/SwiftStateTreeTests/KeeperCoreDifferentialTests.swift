@@ -373,72 +373,137 @@ private func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDi
 
 // MARK: - The harness
 
-/// The core's test adopter: runs `KeeperModel` on a `TurnCore`, performs its effects (the
-/// resolvers, the record's hand-off) and keeps its outputs.
-actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
-    typealias M = KeeperModel<State>
-    let core: TurnCore<KeeperModel<State>>
-    let store: KeeperSideStore
-    nonisolated let definition: LandDefinition<State>
-    private(set) var flushed: [KeeperOutput] = []
+/// The core's test adopter (K2-2 commit 4c): the production `LiveLandTurns`, with the
+/// differential's hooks (`CoreDiffHooks`) and the test API below.
+typealias KeeperCoreHarness<State: StateNodeProtocol> = LiveLandTurns<State>
+
+/// The differential's gates and logs, as `LiveLandTurns`' one optional hooks entry (plan §15).
+final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @unchecked Sendable {
+    private let lock = NSLock()
+    private var flushedStore: [KeeperOutput] = []
+    private var inputsSeenStore: [String] = []
+    private var armedFlushStore: (input: KeeperInput<State>, query: KeeperQuery)?
+    private var flushQueryAnswersStore: [(answer: KeeperAnswer<State>, pendingAtQuery: [Int64], tickAtQuery: Int64)] = []
+    /// Every output flushed, in order.
+    var flushed: [KeeperOutput] { lock.withLock { flushedStore } }
     /// Every input sent and every effect result, by route name, so a case can check that no
     /// deferred input reached the machine.
-    private(set) var inputsSeen: [String] = []
-    /// When set, every `.awaitRecordTaken` effect waits here before it runs (released: passes).
-    nonisolated let recordGate: WatermarkGate?
-    /// The next `.awaitRecordTaken` effect after `arm` waits here (the freeze cases' held work).
-    nonisolated let armedRecordGate = CoreDiffArmedGate()
+    var inputsSeen: [String] { lock.withLock { inputsSeenStore } }
+    /// §16 item 5: what the armed flush-time query saw.
+    var flushQueryAnswers: [(answer: KeeperAnswer<State>, pendingAtQuery: [Int64], tickAtQuery: Int64)] { lock.withLock { flushQueryAnswersStore } }
+    /// When set, every record hand-off waits here before it runs (released: passes).
+    let recordGate: WatermarkGate?
+    /// The next record hand-off after `arm` waits here (the freeze cases' held work).
+    let armedRecordGate = CoreDiffArmedGate()
     /// Holds the next `.afterTurn` follow-up's wake once armed (K2-2 commit 3c).
-    nonisolated let followUpHold = CoreDiffArmedGate()
-    /// The owner's `.drainStart` hold (the keeper's `holds.at(.drainStart)`, M7): when armed, the
-    /// next drain start waits at it before `.drainStart` is sent (P1b-1).
-    nonisolated let armedDrainStartGate = CoreDiffArmedGate()
-    /// The owner's `.landFailedTeardown` hold (the keeper's `runFailureTeardown`): when armed,
-    /// the next failure teardown waits at it before the port hears of the failure.
-    nonisolated let armedFailureTeardownGate = CoreDiffArmedGate()
-    /// "drain finished" once per flushed `.detachTransport`: the event after `.drainFinished`'s
-    /// step, so a case waits for that step itself, not for the port's `onLandDestroyed`, which
-    /// the notify effect calls before the step (Review r1 on #969).
-    nonisolated let drainFinishes = EventLog()
-    /// The last `.initializeResolvers` effect's request, kept as it starts (a stale resolution's
-    /// case builds its input from it).
-    nonisolated let initializeResolvingSeen = CoreDiffLatest<LandKeeper<State>.InitializeResolving>()
-    /// Each `.initializeRecord` effect, as it starts its wait for the recorder: "awaiting the
-    /// hand-off", or "no submission" when the step gave it none (966 mutant at the record's
-    /// staging).
-    nonisolated let recordHandOffs = EventLog()
+    let followUpHold = CoreDiffArmedGate()
+    /// The owner's `.drainStart` hold (the keeper's `holds.at(.drainStart)`, M7).
+    let armedDrainStartGate = CoreDiffArmedGate()
+    /// The owner's `.landFailedTeardown` hold (the keeper's `runFailureTeardown`).
+    let armedFailureTeardownGate = CoreDiffArmedGate()
+    /// "drain finished" once per flushed `.detachTransport` (Review r1 on #969).
+    let drainFinishes = EventLog()
+    /// The last `.initializeResolvers` effect's request, kept as it starts.
+    let initializeResolvingSeen = CoreDiffLatest<LandKeeper<State>.InitializeResolving>()
+    /// Each `.initializeRecord` effect, as it starts its wait for the recorder.
+    let recordHandOffs = EventLog()
     /// One "wake `id`" per sync follow-up's effect that returned (K2-2 commit 3c).
-    nonisolated let followUpWakes = EventLog()
-    /// The twin's source keeper, whose executor this actor shares (as the facade will share the
-    /// core's, plan §3): a callback that re-enters the keeper with `assumeIsolated` then runs.
-    nonisolated let owner: LandKeeper<State>
-    nonisolated var unownedExecutor: UnownedSerialExecutor { owner.unownedExecutor }
-    /// §16 item 5: an input and a query the next flush makes, in that order, and what it saw.
-    private var armedFlush: (input: KeeperInput<State>, query: KeeperQuery)?
-    private(set) var flushQueryAnswers: [(answer: KeeperAnswer<State>, pendingAtQuery: [Int64], tickAtQuery: Int64)] = []
+    let followUpWakes = EventLog()
+    /// The names of the inputs whose step has ended (`onInputSteppedForTesting`).
+    let steppedEvents = EventLog()
 
+    init(recordGate: WatermarkGate?) { self.recordGate = recordGate }
+
+    func hold(_ point: LiveLandTurnsHoldPoint) async {
+        switch point {
+        case .followUpWake:
+            await followUpHold.take()?.enterAndWait()
+        case .recordHandOff:
+            await recordGate?.enterAndWait()
+            await armedRecordGate.take()?.enterAndWait()
+        case .initializeRecordHandOff:
+            await armedRecordGate.take()?.enterAndWait()
+        case .failureTeardown, .drainStart:
+            break
+        }
+    }
+
+    func takeFlushHold(_ point: LiveLandTurnsHoldPoint) -> (@Sendable () async -> Void)? {
+        let gate: WatermarkGate?
+        switch point {
+        case .failureTeardown: gate = armedFailureTeardownGate.take()
+        case .drainStart: gate = armedDrainStartGate.take()
+        default: gate = nil
+        }
+        guard let gate else { return nil }
+        return { await gate.enterAndWait() }
+    }
+
+    func noteInput(_ name: String) { lock.withLock { inputsSeenStore.append(name) } }
+    func noteFlush(_ outputs: [KeeperOutput]) {
+        lock.withLock { flushedStore.append(contentsOf: outputs) }
+        for case .detachTransport in outputs { drainFinishes.append("drain finished") }
+    }
+    func noteInitializeResolving(_ resolving: LandKeeper<State>.InitializeResolving) { initializeResolvingSeen.set(resolving) }
+    func noteInitializeRecord(hasSubmission: Bool) { recordHandOffs.append(hasSubmission ? "awaiting the hand-off" : "no submission") }
+    func noteFollowUpWake(_ id: UInt64) { followUpWakes.append("wake \(id)") }
+
+    func armFlush(send input: KeeperInput<State>, thenAsk query: KeeperQuery) { lock.withLock { armedFlushStore = (input, query) } }
+    func afterFlush(_ turns: isolated LiveLandTurns<State>) {
+        guard let (input, question) = lock.withLock({ () -> (input: KeeperInput<State>, query: KeeperQuery)? in defer { armedFlushStore = nil }; return armedFlushStore }) else { return }
+        // The core's flush: a send is queued behind this flush, and a query is answered in place,
+        // as its own step (TurnActor.swift's flush rules).
+        turns.sendNoted(input)
+        let answer = turns.query(question)
+        let model = turns.core.read { copy $0 }
+        lock.withLock { flushQueryAnswersStore.append((answer, model.pendingItems.map(\.sequence), model.lastCommittedTickId)) }
+    }
+}
+
+extension LiveLandTurns {
+    /// A harness over a keeper's core twin. Its owner answers `.startLoops` at once: the twin
+    /// has no loops to configure, so `.initializeDone` stands for loops configured (Review on
+    /// #966, MF2 (c)), and a case drives `.tickDue` itself.
     init(_ twin: (model: KeeperModel<State>, behavior: KeeperBehavior<State>, store: KeeperSideStore, owner: LandKeeper<State>), recordGate: WatermarkGate? = nil,
          clock: CoreDiffClock? = nil) {
-        self.recordGate = recordGate
-        owner = twin.owner
-        if let clock {
-            core = TurnCore(machine: twin.model, behavior: twin.behavior, queueLimit: 1024, maxReleasesPerBatch: 64, clock: clock)
-        } else {
-            core = TurnCore(machine: twin.model, behavior: twin.behavior, queueLimit: 1024, maxReleasesPerBatch: 64, clock: SystemTurnClock())
-        }
-        store = twin.store
-        definition = twin.behavior.definition
+        self.init(
+            model: twin.model, behavior: twin.behavior, store: twin.store, owner: twin.owner,
+            clock: clock.map { $0 as any TurnClock } ?? SystemTurnClock(),
+            startLoops: { turns, _ in
+                turns.sendNoted(.initializeDone(tickLoopConfigured: true, syncLoopConfigured: true))
+            },
+            hooks: CoreDiffHooks<State>(recordGate: recordGate)
+        )
+    }
+
+    /// The differential's hooks (every harness has them).
+    nonisolated var diff: CoreDiffHooks<State> { hooks as! CoreDiffHooks<State> }
+    nonisolated var recordGate: WatermarkGate? { diff.recordGate }
+    nonisolated var armedRecordGate: CoreDiffArmedGate { diff.armedRecordGate }
+    nonisolated var followUpHold: CoreDiffArmedGate { diff.followUpHold }
+    nonisolated var armedDrainStartGate: CoreDiffArmedGate { diff.armedDrainStartGate }
+    nonisolated var armedFailureTeardownGate: CoreDiffArmedGate { diff.armedFailureTeardownGate }
+    nonisolated var drainFinishes: EventLog { diff.drainFinishes }
+    nonisolated var initializeResolvingSeen: CoreDiffLatest<LandKeeper<State>.InitializeResolving> { diff.initializeResolvingSeen }
+    nonisolated var recordHandOffs: EventLog { diff.recordHandOffs }
+    nonisolated var followUpWakes: EventLog { diff.followUpWakes }
+    var flushed: [KeeperOutput] { diff.flushed }
+    var inputsSeen: [String] { diff.inputsSeen }
+    var flushQueryAnswers: [(answer: KeeperAnswer<State>, pendingAtQuery: [Int64], tickAtQuery: Int64)] { diff.flushQueryAnswers }
+
+    /// §16 item 5: the next flush sends `input`, then asks `query`.
+    func armFlush(send input: KeeperInput<State>, thenAsk query: KeeperQuery) {
+        diff.armFlush(send: input, thenAsk: query)
     }
 
     /// Binds the side store to this actor and starts `.land` (as the owner's initialization
     /// will, K2-2), unless `startsLand` is false.
     func start(startsLand: Bool = true) {
         store.bind(to: self)
-        let stepped = steppedEvents
+        let stepped = diff.steppedEvents
         store.withSide { side in side.onInputSteppedForTesting = { stepped.append($0) } }
         guard startsLand else { return }
-        note(.startLand)
-        send(.startLand)
+        sendNoted(.startLand)
     }
 
     var droppedOutputs: Int { core.stats.droppedOutputs }
@@ -484,24 +549,23 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
 
     /// The folds the flush received, in order.
     var flushedFolds: [PendingFold] {
-        flushed.compactMap { if case let .fold(fold) = $0 { fold } else { nil } }
+        diff.flushed.compactMap { if case let .fold(fold) = $0 { fold } else { nil } }
     }
 
     /// Sends an input that has no reply; its step and flush run before this returns.
     func drive(_ input: KeeperInput<State>) {
-        note(input)
-        send(input)
+        sendNoted(input)
     }
 
     func call(_ input: KeeperInput<State>) async throws -> KeeperReply<State> {
-        note(input)
+        diff.noteInput(input.routeName)
         return try await sendAndWait(input, cancellation: .ignoresCancel)
     }
 
     /// A call whose task's cancel withdraws it (`.cancelsCall`): the facade's joins from commit 4.
     /// A barrier wait it is in ends `.withdrawn` (#953), and the caller gets `CancellationError`.
     func callCancellable(_ input: KeeperInput<State>) async throws -> KeeperReply<State> {
-        note(input)
+        diff.noteInput(input.routeName)
         return try await sendAndWait(input, cancellation: .cancelsCall)
     }
 
@@ -537,185 +601,11 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
         return store.withSide { KeeperDifferentialRead(model: model, side: $0) }
     }
 
-    private func note(_ input: KeeperInput<State>) { noteSeen(input.routeName) }
-    private func noteResult(_ name: String) { noteSeen(name) }
-    /// The names of the inputs whose step has ended (`onInputSteppedForTesting`, at `handle`'s
-    /// end), so `waitForInputs` waits for the step itself. A name in `inputsSeen` is noted before
-    /// the step: `call` notes before it sends, and `perform` before it returns the effect's input
-    /// (Review r2 on #969, MF2). Bounded: a lost input fails at the hang bound.
-    private nonisolated let steppedEvents = EventLog()
-    private func noteSeen(_ name: String) {
-        inputsSeen.append(name)
-    }
-
-    @concurrent nonisolated func perform(_ effect: KeeperEffect<State>) async -> KeeperInput<State>? {
-        let handlers = definition.lifetimeHandlers
-        let result: KeeperInput<State>?
-        switch effect {
-        case let .join(request, stage, caller):
-            switch request {
-            case let .runCanJoinResolvers(resolverContext, landContext):
-                result = .joinStepped(stage, caller: caller, await Self.resolve(handlers.canJoinResolverExecutors, resolverContext, landContext, .canJoin))
-            case let .runOnJoinResolvers(_, _, resolverContext, landContext):
-                result = .joinStepped(stage, caller: caller, await Self.resolve(handlers.onJoinResolverExecutors, resolverContext, landContext, .onJoin))
-            default:
-                Issue.record("a join effect that isn't a resolver run: \(request)")
-                result = nil
-            }
-        case let .leave(request, continuation):
-            guard case let .runOnLeaveResolvers(capture, resolverContext, landContext) = request else {
-                Issue.record("a leave effect that isn't a resolver run: \(request)")
-                return nil
-            }
-            result = .leaveStepped(capture, continuation, await Self.resolve(handlers.onLeaveResolverExecutors, resolverContext, landContext, .onLeave))
-        case let .syncFollowUp(id, kind, port):
-            // The follow-up's wake (K2-2 commit 3c), as the keeper's staged Task: at once, after
-            // the delay, or once the writer drained; a cancelled wait returns early.
-            switch kind {
-            case .afterTurn:
-                await followUpHold.take()?.enterAndWait()
-            case let .joinSync(delay):
-                if delay > .zero { try? await safeTaskSleep(for: delay) }
-            case .writerDrain:
-                await port.waitForWriterDrainForInTurnSync()
-            }
-            followUpWakes.append("wake \(id)")
-            result = .syncFollowUpDue(id: id)
-        case let .awaitRecordTaken(submission, applied, results, endsTickWork):
-            await recordGate?.enterAndWait()
-            await armedRecordGate.take()?.enterAndWait()
-            await submission?.taken()
-            result = .recordTaken(applied: applied, results: results, endsTickWork: endsTickWork)
-        case let .actionJob(start):
-            // As the keeper's staged start: the task goes into the box (a cancel that came first
-            // cancels it), runs the resolvers under the job's own abandonment, and its result
-            // comes back as `.actionResolved`.
-            let resolved = CoreDiffResolved()
-            let task = Task<Void, Never> {
-                do {
-                    let ctx = try await ResolverExecutor.executeResolvers(
-                        executors: start.executors, resolverContext: start.resolverContext,
-                        landContext: start.landContext, abandonment: start.box.abandonment)
-                    resolved.set(.success(ctx.getAllResolverOutputs()))
-                } catch {
-                    resolved.set(.failure(error))
-                }
-            }
-            start.box.install(task)
-            await task.value
-            result = .actionResolved(sequence: start.sequence, resolved.value)
-        case let .actionJobRelease(sequence, abandonment):
-            await abandonment.waitUntilEnded()
-            result = .actionJobReleased(sequence: sequence)
-        case let .initializeResolvers(resolving):
-            initializeResolvingSeen.set(resolving)
-            // As the keeper's driver: the resolvers, then this task's cancellation, read here
-            // (Notes/solutions/2026-11-27-a-core-step-reads-the-drivers-task-not-the-callers.md).
-            let resolved: Result<LandContext, any Error>
-            do {
-                resolved = .success(try await ResolverExecutor.executeInitializeResolvers(
-                    executors: resolving.executors,
-                    resolverContext: resolving.resolverContext,
-                    landContext: resolving.ctx,
-                    abandonment: ResolverAbandonment(kind: .onInitialize, counter: LandAbandonmentCounter(), metrics: ResolverDeadline.metrics)
-                ))
-            } catch {
-                resolved = .failure(error)
-            }
-            result = .initializeResolved(resolving, resolved, initializationTaskCancelled: Task.isCancelled)
-        case let .initializeRecord(submission):
-            await armedRecordGate.take()?.enterAndWait()
-            recordHandOffs.append(submission == nil ? "no submission" : "awaiting the hand-off")
-            await submission?.taken()
-            result = .initializeRecorded
-        case let .destroyResolvers(destroyStep):
-            // As the keeper's drain: no deadline, a failure skips the handler in the next step.
-            let resolved: Result<LandContext, any Error>
-            do {
-                resolved = .success(try await ResolverExecutor.executeResolversWithoutDeadline(
-                    executors: destroyStep.resolvers, resolverContext: destroyStep.resolverContext, landContext: destroyStep.ctx))
-            } catch {
-                resolved = .failure(error)
-            }
-            result = .destroyHandlerResolved(destroyStep, resolved)
-        case let .afterFinalize(finalizeStep, scoped, scope):
-            await finalizeStep.handler(finalizeStep.snapshot, scoped)
-            scope.close()
-            result = .afterFinalizeReturned
-        case let .notifyTransport(port):
-            await port?.onLandDestroyed()
-            result = .drainFinished
-        case let .awaitTickRecord(submission, tickId):
-            await recordGate?.enterAndWait()
-            await armedRecordGate.take()?.enterAndWait()
-            await submission?.taken()
-            result = .tickRecordTaken(tickId: tickId)
-        case let .shutdownRecord(submission):
-            await submission?.taken()
-            result = .shutdownRecorded
-        }
-        if let result { await noteResult(result.routeName) }
-        return result
-    }
-
-    func flush(_ outputs: consuming [KeeperOutput]) {
-        let outputs = Array(outputs)
-        flushed.append(contentsOf: outputs)
-        for case .detachTransport in outputs { drainFinishes.append("drain finished") }
-        // The owner's `.startLoops` (K2-2 commit 1a): the twin has no loops to configure, so it
-        // answers `.initializeDone` at once, behind this flush (Review on #966, MF2 (c)). It
-        // stands in for loops configured, so a tick land's finish check holds; the case drives
-        // `.tickDue` itself.
-        if outputs.contains(where: { if case .startLoops = $0 { true } else { false } }) {
-            let done = KeeperInput<State>.initializeDone(tickLoopConfigured: true, syncLoopConfigured: true)
-            note(done)
-            send(done)
-        }
-        // The owner's drain start (M7): the twin has no loops to cancel. Unheld, it sends
-        // `.drainStart` behind this flush; held, from a task once the gate opens, as the
-        // keeper's `drainAfterIdleCheck` awaits its hold before `drainBegin`. The facade's hold
-        // is commit 4's.
-        for case let .failureTeardown(failure, port) in outputs {
-            // The keeper's `runFailureTeardown`: the port hears of the failure, then the drain.
-            let gate = armedFailureTeardownGate.take()
-            Task {
-                await gate?.enterAndWait()
-                await port?.landDidFail(failure)
-                await self.drive(.drainStart)
-            }
-        }
-        if outputs.contains(where: { if case .drainStarting = $0 { true } else { false } }) {
-            if let gate = armedDrainStartGate.take() {
-                Task {
-                    await gate.enterAndWait()
-                    await self.drive(.drainStart)
-                }
-            } else {
-                note(.drainStart)
-                send(.drainStart)
-            }
-        }
-        guard let (input, question) = armedFlush else { return }
-        armedFlush = nil
-        // The core's flush: a send is queued behind this flush, and a query is answered in place,
-        // as its own step (TurnActor.swift's flush rules).
-        note(input)
-        send(input)
-        let answer = query(question)
-        let model = core.read { copy $0 }
-        flushQueryAnswers.append((answer, model.pendingItems.map(\.sequence), model.lastCommittedTickId))
-    }
-
-    /// §16 item 5: the next flush sends `input`, then asks `query`.
-    func armFlush(send input: KeeperInput<State>, thenAsk query: KeeperQuery) {
-        armedFlush = (input, query)
-    }
-
     /// Waits until `count` inputs named `name` have stepped. False, with an issue, at the hang
     /// bound: a case that needs the step guards on it and stops.
     func waitForInputs(named name: String, count: Int, sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
-        let reached = await steppedEvents.waitFor { $0.filter { $0 == name }.count >= count }
-        if !reached { Issue.record("\(count) × \(name) never stepped: seen \(inputsSeen), stepped \(steppedEvents.events)", sourceLocation: sourceLocation) }
+        let reached = await diff.steppedEvents.waitFor { $0.filter { $0 == name }.count >= count }
+        if !reached { Issue.record("\(count) × \(name) never stepped: seen \(diff.inputsSeen), stepped \(diff.steppedEvents.events)", sourceLocation: sourceLocation) }
         return reached
     }
 
@@ -746,7 +636,7 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
 
     /// How many steps of `name` ran so far.
     func steppedCount(_ name: String) -> Int {
-        steppedEvents.events.filter { $0 == name }.count
+        diff.steppedEvents.events.filter { $0 == name }.count
     }
 
     func hasBoundRequester() -> Bool {
@@ -777,25 +667,6 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
     /// Installs the side's flush trace.
     func setFlushTrace(_ trace: @escaping @Sendable (String) -> Void) {
         store.withSide { side in side.flushTraceForTesting = trace }
-    }
-
-    private static func resolve(
-        _ executors: [any AnyResolverExecutor],
-        _ resolverContext: ResolverContext,
-        _ landContext: LandContext,
-        _ kind: ResolverAbandonment.Kind
-    ) async -> Result<[String: HeldResolverOutput], any Error> {
-        do {
-            let ctx = try await ResolverExecutor.executeResolvers(
-                executors: executors,
-                resolverContext: resolverContext,
-                landContext: landContext,
-                abandonment: ResolverAbandonment(kind: kind, counter: LandAbandonmentCounter(), metrics: ResolverDeadline.metrics)
-            )
-            return .success(ctx.getAllResolverOutputs())
-        } catch {
-            return .failure(error)
-        }
     }
 }
 

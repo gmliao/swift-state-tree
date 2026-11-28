@@ -37,7 +37,12 @@ final class KeeperSideStore: @unchecked Sendable {
         var side = side
         side.coreInputReplies.onCore = true
         self.side = side
+        abandonmentCounter = side.sharedAbandonmentCounter
     }
+
+    /// The side's abandoned-resolver counter, a `let` reference: readable before `bind(to:)`
+    /// and off the owner's executor, for the core's resolver effects (`LiveLandTurns.perform`).
+    let abandonmentCounter: LandAbandonmentCounter
 
     /// Binds the box to the actor whose executor runs the core's steps. Once.
     func bind(to owner: any Actor) {
