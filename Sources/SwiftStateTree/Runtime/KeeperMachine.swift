@@ -1240,10 +1240,25 @@ extension KeeperModel {
     mutating func admitJoiningBody(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ made: KeeperJoinDecided, joinSequence: Int64?) -> JoinAdmission? {
         guard side.storedSyncsInTurn, let port = side.attachedTransport else { return .notAdmitted }
         let mark = recorderSubmissionCount
+        // The keeper's `recordsSyncStream`, read from the stored binding: the port can't ask the
+        // keeper during the step (`admitJoiningSessionInStep`).
+        let recordsSyncStream = behavior.config.mode == .live && behavior.reevaluationRecorder != nil
         switch callOut(behavior, &side, &outputs, { _, _ in
-            port.admitJoiningSession(playerID: made.playerID, clientID: made.call.clientID, sessionID: made.call.sessionID, joinSequence: joinSequence)
+            port.admitJoiningSessionInStep(playerID: made.playerID, clientID: made.call.clientID, sessionID: made.call.sessionID, joinSequence: joinSequence, recordsSyncStream: recordsSyncStream)
         }) {
-        case let .answered(admission): return admission
+        case let .answered(answer):
+            guard !answer.syncStreamDrafts.isEmpty else { return answer.admission }
+            // Recorded here, before the join's seed, where the keeper records the entries its
+            // admission submits. A factory that re-enters ends the land in this step, as
+            // `submitSyncStream`'s body does.
+            let before = behavior.reentrySentinel.reentryViolations
+            recordSyncStream(behavior, side, answer.syncStreamDrafts)
+            guard behavior.reentrySentinel.reentryViolations == before else {
+                _ = applyReentryFailure(behavior, &side, &outputs)
+                enqueueTicklessTurnEnd(behavior, side, since: mark)
+                return nil
+            }
+            return answer.admission
         case .refused:
             // A tickless land's turn record ends here, as after `joinDecide`'s refusal.
             enqueueTicklessTurnEnd(behavior, side, since: mark)

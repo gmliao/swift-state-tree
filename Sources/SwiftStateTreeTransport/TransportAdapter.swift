@@ -1603,10 +1603,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// Applies `sessionPerPlayerPolicy` for `sessionID`, the player's newest session. Both join
     /// paths call it, in the segment that makes the session a member.
-    private func applySessionPerPlayerPolicy(to playerID: PlayerID, keeping sessionID: SessionID) {
+    private func applySessionPerPlayerPolicy(to playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) {
         switch sessionPerPlayerPolicy {
         case .replaceOld:
-            supersedeSessions(of: playerID, keeping: sessionID)
+            supersedeSessions(of: playerID, keeping: sessionID, clears: clears)
         }
     }
 
@@ -1772,9 +1772,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         sessionID: SessionID,
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
-        inTurn: (joinSequence: Int64?, joinResponse: @Sendable (PlayerID, Int32) -> Data?, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?)? = nil
+        inTurn: (joinSequence: Int64?, joinResponse: @Sendable (PlayerID, Int32) -> Data?, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?)? = nil,
+        clears: SyncStreamClearSink? = nil
     ) -> Int32 {
-        applySessionPerPlayerPolicy(to: playerID, keeping: sessionID)
+        applySessionPerPlayerPolicy(to: playerID, keeping: sessionID, clears: clears)
         _ = membershipCoordinator.registerPlayer(
             sessionID: sessionID,
             playerID: playerID,
@@ -1969,7 +1970,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// - the player's per-player sync state (cache, firstSync mark, initial-sync mark) is
     ///   cleared, and the clear recorded, so the new session's firstSync starts from empty like
     ///   a first join. The player slot is kept.
-    private func supersedeSessions(of playerID: PlayerID, keeping sessionID: SessionID) {
+    private func supersedeSessions(of playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) {
         let superseded = membershipCoordinator.sessionIDs(for: playerID).filter { $0 != sessionID }
         guard !superseded.isEmpty else { return }
         for old in superseded {
@@ -2000,7 +2001,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         }
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)
-        recordSyncStreamClear(playerID)
+        recordSyncStreamClear(playerID, into: clears)
         initialSyncingPlayers.removeValue(forKey: playerID)
     }
 
@@ -2018,13 +2019,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSession`), on the
     /// keeper's executor. Admits only a join `performJoinQueued` is waiting for.
-    func admitJoiningSessionIsolated(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?) -> JoinAdmission {
+    func admitJoiningSessionIsolated(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, clears: SyncStreamClearSink? = nil) -> JoinAdmission {
         guard let expected = expectedAdmissions.removeValue(forKey: sessionID) else { return .notAdmitted }
         _ = admitJoining(
             sessionID: sessionID,
             playerID: playerID,
             authInfo: expected.authInfo,
-            inTurn: expected.joinResponse.map { (joinSequence: joinSequence, joinResponse: $0, joinDeadline: expected.joinDeadline, attemptEnd: expected.attemptEnd) }
+            inTurn: expected.joinResponse.map { (joinSequence: joinSequence, joinResponse: $0, joinDeadline: expected.joinDeadline, attemptEnd: expected.attemptEnd) },
+            clears: clears
         )
         inTurnAdmissionCountForTesting += 1
         return joiningSessions[sessionID]?.inTurn != nil ? .admittedCompletesInTurn : .admitted
@@ -4024,12 +4026,26 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// `outsideTurn`: recorded after the leave's turn, outside any keeper turn (a disconnect);
     /// a tickless land then closes it as its own turn record (#327). A superseded session's
     /// clear is recorded in the join's admission, and the join's input turn closes it.
-    private func recordSyncStreamClear(_ playerID: PlayerID, outsideTurn: Bool = false) {
-        guard keeperRecordsSyncStream() else { return }
+    /// Records a player's clear marker. With `sink` (a turn core's admission, inside its step)
+    /// the draft goes into the sink, and the keeper is neither asked nor called: the sink carries
+    /// whether the keeper records (`admitJoiningSessionInStep`).
+    private func recordSyncStreamClear(_ playerID: PlayerID, outsideTurn: Bool = false, into sink: SyncStreamClearSink? = nil) {
+        guard sink?.recordsSyncStream ?? keeperRecordsSyncStream() else { return }
         syncStreamUnverifiedPlayers.remove(playerID)
         syncStreamViewPlayers.remove(playerID)
         let draft = SyncStreamCanonical.clearDraft(playerID)
+        if let sink {
+            sink.drafts.append(draft)
+            return
+        }
         keeper.assumeIsolated { $0.submitSyncStream([draft], outsideTurn: outsideTurn) }
+    }
+
+    /// The admission's clear drafts, collected in a turn core's step (`admitJoiningSessionInStep`).
+    final class SyncStreamClearSink {
+        let recordsSyncStream: Bool
+        var drafts: [SyncStreamDraft] = []
+        init(recordsSyncStream: Bool) { self.recordsSyncStream = recordsSyncStream }
     }
 
     /// The dirty fields a plan diffs: the state's, plus those carried from failed plans.

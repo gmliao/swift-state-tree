@@ -831,6 +831,28 @@ final class CoreDiffTrace: @unchecked Sendable {
 
 /// The port that writes the trace. When armed, its `runSyncPhaseInTurn` re-enters `keeper` once
 /// with a guarded entry (`submitSyncStream`), which the sentinel refuses mid-step.
+/// A port that implements `admitJoiningSession` but not `admitJoiningSessionInStep`, so a core
+/// gets the protocol's forwarding default (K2-2 commit 4, plan §14.1 item 6). Everything else
+/// goes to `inner`.
+final class CoreDiffDefaultAdmissionPort: LandKeeperTransport, @unchecked Sendable {
+    let inner: CoreDiffTraceTransport
+    init(_ inner: CoreDiffTraceTransport) { self.inner = inner }
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async { await inner.sendEventToTransport(event, to: target) }
+    func onLandDestroyed() async { await inner.onLandDestroyed() }
+    func landDidFail(_ failure: LandFailure) async { await inner.landDidFail(failure) }
+    func closeOutputs(for failure: LandFailure) { inner.closeOutputs(for: failure) }
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { inner.runsSyncPhaseInTurn(of: keeper) }
+    func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?) -> JoinAdmission {
+        inner.admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence)
+    }
+    func noteJoinInputsConsumed(_ results: [JoinInputResult]) { inner.noteJoinInputsConsumed(results) }
+    var hasJoinsAwaitingSync: Bool { inner.hasJoinsAwaitingSync }
+    func waitForWriterDrainForInTurnSync() async { await inner.waitForWriterDrainForInTurnSync() }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?) -> InTurnSyncOutput {
+        inner.runSyncPhaseInTurn(state: state, events: events, includeSync: includeSync, recording: recording)
+    }
+}
+
 final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     /// Which sync follow-up a committed or deferred phase asks for (Review round 2 on #938).
     enum FollowUp: Sendable, CaseIterable { case none, joinsAwaiting, keptEvents, deferred }
@@ -905,7 +927,43 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
             trace.append("re-enter submitSyncStream from the admission")
             keeper.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the admission's re-entry the sentinel refuses
         }
+        if let keeper = lock.withLock({ clearKeeper }), let player = lock.withLock({ clearOnAdmission }) {
+            trace.append("submit the clear of \(player) through the keeper")
+            keeper.assumeIsolated { $0.submitSyncStream([clearDraft(player)]) } // lint-allow: turns-isolated: the adapter's depth-zero clear, as its supersede submits it
+        }
         return lock.withLock { admission }
+    }
+
+    /// The clear the admission makes, as the adapter's supersede does (K2-2 commit 4, plan
+    /// §14.1). The keeper's path submits it through `clearKeeper`, inside `admitJoiningSession`
+    /// at depth zero. The core's path returns it from `admitJoiningSessionInStep`. Each numbering
+    /// is logged in `clearsNumbered` with its stream index and position.
+    var clearOnAdmission: PlayerID?
+    private weak var clearKeeper: LandKeeper<CoreDiffState>?
+    func submitClears(through keeper: LandKeeper<CoreDiffState>) { lock.withLock { clearKeeper = keeper } }
+    let clearsNumbered = EventLog()
+    /// The `recordsSyncStream` flag of each in-step admission.
+    let inStepRecords = EventLog()
+    private weak var clearFactoryReentryKeeper: LandKeeper<CoreDiffState>?
+    /// The next in-step clear's factory re-enters `keeper` when the core numbers it.
+    func armClearFactoryReentry(_ keeper: LandKeeper<CoreDiffState>) { lock.withLock { clearFactoryReentryKeeper = keeper } }
+    func clearDraft(_ player: PlayerID, reentering reentry: LandKeeper<CoreDiffState>? = nil) -> SyncStreamDraft {
+        let log = clearsNumbered
+        return SyncStreamDraft(.marker { [weak reentry] streamIndex, position in
+            if let reentry {
+                log.append("re-enter submitSyncStream from the clear's factory")
+                reentry.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the factory's re-entry the sentinel refuses
+            }
+            log.append("clear \(player) at \(streamIndex) seq \(position.sequence) afterPass \(position.afterPass.map(String.init) ?? "-")")
+            return ReevaluationRecordedSyncMarker(kind: .clear, playerID: player.rawValue, streamIndex: streamIndex, sequence: position.sequence, afterPass: position.afterPass)
+        })
+    }
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, recordsSyncStream: Bool) -> InStepJoinAdmission {
+        inStepRecords.append("\(recordsSyncStream)")
+        let admission = admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence)
+        guard recordsSyncStream, let player = lock.withLock({ clearOnAdmission }) else { return InStepJoinAdmission(admission) }
+        let reentry = lock.withLock { () -> LandKeeper<CoreDiffState>? in defer { clearFactoryReentryKeeper = nil }; return clearFactoryReentryKeeper }
+        return InStepJoinAdmission(admission, syncStreamDrafts: [clearDraft(player, reentering: reentry)])
     }
     func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool { trace.append("refusesResolvedJoin \(playerID) \(sessionID)"); return false }
     private weak var reportReentryKeeper: LandKeeper<CoreDiffState>?
@@ -4723,5 +4781,94 @@ extension KeeperCoreDifferentialTests {
         let wakes = await pair.harness.steppedCount("syncFollowUpDue")
         guard wakes == 1 else { Issue.record("the follow-up's wake didn't step on a closed intake: \(wakes)"); return }
         #expect(await pair.harness.differentialRead().attachedTransport != "-")
+    }
+}
+
+/// K2-2 commit 4 (plan §14.1): the join's admission in the core's step returns the clear it
+/// makes, and the core records it there, at the place and position the keeper's depth-zero
+/// admission records it.
+@Suite("The core records the admission's clear in its step (#700 K2-2 commit 4)", .timeLimit(.minutes(1)))
+struct KeeperCoreInStepAdmissionTests {
+    private func recordingPair(_ name: String, tick: Bool, records: Bool = true, keeperPort: CoreDiffTraceTransport, corePort: any LandKeeperTransport) async -> CoreDiffPair {
+        var pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false), name, records: records)
+        pair.transports = true
+        await pair.keeper.setTransport(keeperPort)
+        await pair.harness.drive(.setTransport(corePort, owner: pair.harness.owner))
+        return pair
+    }
+
+    @Test("A superseding admission's clear, returned by the in-step admission, is numbered once in the core's step at the keeper's stream index and position, and neither path fails (plan §14.1)", arguments: [true, false])
+    func clearRecordedInTheStep(tick: Bool) async throws {
+        let keeperPort = CoreDiffTraceTransport(CoreDiffTrace()), corePort = CoreDiffTraceTransport(CoreDiffTrace())
+        let pair = await recordingPair("in-step-clear-\(tick)", tick: tick, keeperPort: keeperPort, corePort: corePort)
+        for port in [keeperPort, corePort] {
+            port.admission = .admitted
+            port.clearOnAdmission = PlayerID("p1")
+        }
+        keeperPort.submitClears(through: pair.keeper)
+        let keeper = await keeperJoin(pair, "p1", "c1", admitThroughTransport: true)
+        let core = await coreJoin(pair, "p1", "c1", admitThroughTransport: true)
+        #expect(keeper == core && core == .joined(allowed: true, admitted: true), "keeper \(keeper), core \(core)")
+        #expect(corePort.inStepRecords.events == ["true"], "\(corePort.inStepRecords.events)")
+        let keeperClears = keeperPort.clearsNumbered.events, coreClears = corePort.clearsNumbered.events
+        #expect(coreClears.count == 1 && coreClears == keeperClears, "keeper \(keeperClears), core \(coreClears)")
+        #expect(await pair.keeper.differentialReadForTesting().failure == nil)
+        #expect(await pair.harness.differentialRead().failure == nil)
+        await pair.expectSame("after the superseding admission's clear")
+    }
+
+    @Test("Without a recorder the in-step admission is told not to record: no clear is made on either path, and the admission is the same (plan §14.1)")
+    func noRecorderNoClear() async throws {
+        let keeperPort = CoreDiffTraceTransport(CoreDiffTrace()), corePort = CoreDiffTraceTransport(CoreDiffTrace())
+        let pair = await recordingPair("in-step-clear-unrecorded", tick: true, records: false, keeperPort: keeperPort, corePort: corePort)
+        for port in [keeperPort, corePort] {
+            port.admission = .admitted
+            port.clearOnAdmission = PlayerID("p1")
+        }
+        keeperPort.submitClears(through: pair.keeper)
+        let keeper = await keeperJoin(pair, "p1", "c1", admitThroughTransport: true)
+        let core = await coreJoin(pair, "p1", "c1", admitThroughTransport: true)
+        #expect(keeper == core && core == .joined(allowed: true, admitted: true), "keeper \(keeper), core \(core)")
+        #expect(corePort.inStepRecords.events == ["false"], "\(corePort.inStepRecords.events)")
+        #expect(corePort.clearsNumbered.events.isEmpty && keeperPort.clearsNumbered.events.isEmpty)
+        await pair.expectSame("after the unrecorded admission")
+    }
+
+    @Test("A port that implements only admitJoiningSession and records its clear through the keeper gets the forwarding default on the core: the submit is a refused re-entry, and the land fails .keeperReentry, never a silent drop (plan §14.1 item 6)")
+    func defaultAdmissionThatRecordsIsLoud() async throws {
+        let keeperPort = CoreDiffTraceTransport(CoreDiffTrace()), inner = CoreDiffTraceTransport(CoreDiffTrace())
+        let corePort = CoreDiffDefaultAdmissionPort(inner)
+        let pair = await recordingPair("in-step-clear-default", tick: true, keeperPort: keeperPort, corePort: corePort)
+        let source = try #require(pair.source)
+        inner.admission = .admitted
+        inner.clearOnAdmission = PlayerID("p1")
+        inner.submitClears(through: source)
+        var core: CoreDiffJoinResult?
+        let read = await readHoldingFailureTeardown(pair, step: {
+            core = await coreJoin(pair, "p1", "c1", admitThroughTransport: true)
+        }, read: { await pair.harness.differentialRead() })
+        guard case let .failed(error)? = core else { Issue.record("the join wasn't refused: \(String(describing: core))"); return }
+        #expect(error.contains("landShuttingDown"), "\(error)")
+        #expect(read.failure?.kind == .keeperReentry, "\(String(describing: read.failure))")
+        #expect(inner.inStepRecords.events.isEmpty, "the default, not the inner port's in-step admission, answered")
+        #expect(inner.clearsNumbered.events.isEmpty, "the refused submit numbered nothing")
+    }
+
+    @Test("A clear whose factory re-enters the keeper, numbered in the admission's step, ends the land there: the join is refused landShuttingDown and the land fails .keeperReentry (plan §14.1)", arguments: [true, false])
+    func reenteringClearFactoryEndsTheLand(tick: Bool) async throws {
+        let keeperPort = CoreDiffTraceTransport(CoreDiffTrace()), corePort = CoreDiffTraceTransport(CoreDiffTrace())
+        let pair = await recordingPair("in-step-clear-reentry-\(tick)", tick: tick, keeperPort: keeperPort, corePort: corePort)
+        let source = try #require(pair.source)
+        corePort.admission = .admitted
+        corePort.clearOnAdmission = PlayerID("p1")
+        corePort.armClearFactoryReentry(source)
+        var core: CoreDiffJoinResult?
+        let read = await readHoldingFailureTeardown(pair, step: {
+            core = await coreJoin(pair, "p1", "c1", admitThroughTransport: true)
+        }, read: { await pair.harness.differentialRead() })
+        guard case let .failed(error)? = core else { Issue.record("the join wasn't refused: \(String(describing: core))"); return }
+        #expect(error.contains("landShuttingDown"), "\(error)")
+        #expect(read.failure?.kind == .keeperReentry, "\(String(describing: read.failure))")
+        #expect(corePort.clearsNumbered.events.first == "re-enter submitSyncStream from the clear's factory", "\(corePort.clearsNumbered.events)")
     }
 }
