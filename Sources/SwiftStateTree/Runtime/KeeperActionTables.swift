@@ -72,6 +72,38 @@ final class KeeperActionJobTask: @unchecked Sendable {
     }
 }
 
+/// OnInitialize's resolver run's cancel handle (#955), in `KeeperActionJobTask`'s shape: the
+/// initialization's begin segment makes it with the `.runResolvers` request, the driver installs
+/// the task the resolvers run in, and a land failure cancels it in its own segment (`failLand`).
+/// A cancel that comes first is kept, so the install that follows cancels the task it installs.
+/// The install and its check, and the cancel, each decide under one lock, and the task's
+/// `cancel()` runs after the lock is released, as in `KeeperActionJobTask`.
+final class KeeperInitializeResolversTask: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelInstalled: (@Sendable () -> Void)?
+    private var cancelled = false
+
+    init() {}
+
+    /// Installs the resolvers' task; cancels it at once when a cancel came first.
+    func install<Success: Sendable, Failure: Error>(_ task: Task<Success, Failure>) {
+        let cancelNow = lock.withLock { () -> Bool in
+            cancelInstalled = { task.cancel() }
+            return cancelled
+        }
+        if cancelNow { task.cancel() }
+    }
+
+    /// Cancels the installed task, or, before the install, marks the box so the install cancels.
+    func cancel() {
+        let installed = lock.withLock { () -> (@Sendable () -> Void)? in
+            cancelled = true
+            return cancelInstalled
+        }
+        installed?()
+    }
+}
+
 /// Tests: what a slot watcher waits for, a fill or a waiter, and on which slot.
 struct KeeperSlotWatchKey: Hashable {
     let waiter: Bool

@@ -87,6 +87,8 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
     let isDraining: Bool
     let mailboxFailure: LandFailure?
     let pendingSyncTurnAfterTurn: String
+    /// Whether the side holds OnInitialize's resolver run's box (#955): only while they run.
+    let holdsInitializeResolversTask: Bool
 
     init(model: KeeperModel<State>, side: KeeperTurnSide) {
         self.model = model
@@ -110,5 +112,6 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
         isDraining = side.isDraining
         mailboxFailure = side.sharedTransportFailure.failure
         pendingSyncTurnAfterTurn = side.pendingSyncTurnAfterTurn.map { "\($0)" } ?? "-"
+        holdsInitializeResolversTask = side.initializeResolversTask != nil
     }
 }

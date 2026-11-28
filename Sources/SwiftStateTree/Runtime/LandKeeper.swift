@@ -1464,6 +1464,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The exemption is defensive: today no shutdown reaches a running initialization.
     /// `forceShutdown` waits for it, the empty-room timer is scheduled only after a leave or a
     /// join that didn't complete (both wait for it), and nothing cancels the initialization's task.
+    /// A land failure cancels only the resolvers' own run (#955), and that run ends at
+    /// `initializeResolved`'s drain guard, before the policy is read.
     static func initializeResolverFailureFailsLand(
         _ error: any Error,
         policy: InitializeResolverFailure,
@@ -1502,16 +1504,27 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 await replayInitializeBeforeTickZero()
                 request = withTurn { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
             case let .runResolvers(resolving):
-                let result: Result<LandContext, any Error>
-                do {
-                    result = .success(try await ResolverExecutor.executeInitializeResolvers(
-                        executors: resolving.executors,
-                        resolverContext: resolving.resolverContext,
-                        landContext: resolving.ctx,
-                        abandonment: resolverAbandonment(.onInitialize)
-                    ))
-                } catch {
-                    result = .failure(error)
+                // In a task of their own, which the run's box can cancel (#955): a land failure
+                // cancels the resolvers, not the initialization's task, so the record's hand-off
+                // after them is never cut. A cancel of the initialization's task still reaches them.
+                let abandonment = resolverAbandonment(.onInitialize)
+                let run = Task { () -> Result<LandContext, any Error> in
+                    do {
+                        return .success(try await ResolverExecutor.executeInitializeResolvers(
+                            executors: resolving.executors,
+                            resolverContext: resolving.resolverContext,
+                            landContext: resolving.ctx,
+                            abandonment: abandonment
+                        ))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                resolving.cancellation.install(run)
+                let result = await withTaskCancellationHandler {
+                    await run.value
+                } onCancel: {
+                    run.cancel()
                 }
                 // Read here, on the initialization's task: a core step (K2-2) has no such task.
                 let initializationTaskCancelled = Task.isCancelled
@@ -2055,6 +2068,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let sequenceAfterTake: Int64
         let executors: [any AnyResolverExecutor]
         let resolverContext: ResolverContext
+        /// The run's cancel handle (#955): the driver installs the task the resolvers run in, and
+        /// a land failure during them cancels it, so the resolvers' await returns even if a
+        /// resolver never does. The side holds it until the resolvers' segment.
+        let cancellation: KeeperInitializeResolversTask
     }
 
     /// The reporting join's requests (#700 K1b-5b §4.1): each segment returns the await it needs.
@@ -6856,6 +6873,9 @@ extension KeeperModel {
         enqueueRecorderSubmission(behavior, side, ReevaluationTickRecord(tickId: frame, landFailure: failure))
         dropPendingInputs(behavior, &side, reason: "landFailed")
         cancelAllActionJobs(behavior, &side)
+        // OnInitialize's resolvers, if they run (#955): their await returns now, and the
+        // segment after it ends the initialization with this failure (`initializeEndedByDrain`).
+        side.initializeResolversTask?.cancel()
         releaseHeldInputsForDrain(behavior, &side)
         side.resumeShutdownTurnWaiters()
         players.removeAll()
@@ -8255,13 +8275,16 @@ extension KeeperModel {
         if let declaration = definition.lifetimeHandlers.onInitializeResolvers,
            case let executors = declaration.build(state, ValidateContext(ctx)), !executors.isEmpty {
             initializationPhase = .resolving(sequence: taken)
+            let cancellation = KeeperInitializeResolversTask()
+            side.initializeResolversTask = cancellation
             return .runResolvers(InitializeResolving(
                 handler: handler,
                 ctx: ctx,
                 sequence: taken,
                 sequenceAfterTake: sequence.next,
                 executors: executors,
-                resolverContext: makeResolverContext(behavior, ctx)
+                resolverContext: makeResolverContext(behavior, ctx),
+                cancellation: cancellation
             ))
         }
         return initializeApply(behavior, &side, &outputs, handler: handler, ctx: ctx, sequence: taken)
@@ -8290,7 +8313,9 @@ extension KeeperModel {
     /// initialization; otherwise OnInitialize runs, without the group's outputs on a failure.
     /// `initializationTaskCancelled`: the initialization's task was cancelled, which the
     /// shutdown exemption of `.failLand` reads. No current path cancels that task, so the case
-    /// is defensive; a draining land ends here first, by the guard below (#946).
+    /// is defensive; a draining land ends here first, by the guard below (#946). A land failure
+    /// cancels the resolvers' own run instead (#955), so their result can be a cancellation; the
+    /// same guard ends it.
     mutating func initializeResolved(
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
@@ -8307,6 +8332,9 @@ extension KeeperModel {
             numbersTakenOnlyByLandFailures(since: resolving.sequenceAfterTake, side),
             "an intake took a sequence number during OnInitialize's resolvers"
         )
+        // The run has ended: a later failure has nothing to cancel, and the initialization's
+        // record hand-off that may follow is never cut by one.
+        side.initializeResolversTask = nil
         // The segment after the resolvers' await, before any of its exits (the apply, a
         // timeout, a `.failLand` throw): a drain that began during the resolvers (a land failure
         // the transport reported, #946) ends the initialization with the land's failure, and
