@@ -95,3 +95,67 @@ extension LiveLandTurns {
         sendNoted(.requestJoinSyncTurn)
     }
 }
+
+/// A facade entry the live owner refuses because its land hasn't finished initializing (plan
+/// §15, 4d-2, rev 16). The keeper's `join` and `leave` first await the initialization; the core's
+/// `.join` and `.leave` don't, until 4d-4 adds that wait. Until then the facade refuses the call
+/// loudly instead of forwarding it to a land that isn't open. PR 2 carries 4d-2 to 4d-4, so the
+/// refusal never reaches a wired facade.
+struct KeeperFacadeNotInitialized: Error, Equatable {
+    let entry: String
+    let phase: InitializationPhase
+}
+
+/// The facade's joins and leaves on the live owner (plan §15, 4d-2). Each is the keeper's entry
+/// of the same name, as a `.join` or `.leave` call. They are `async`, so no call reaches them
+/// while a core step runs (the step holds the executor): they need no step refusal (4d-1's first
+/// deviation). The kick's leave (`leave(…, entryGeneration:)` on the keeper) has no entry here:
+/// the core's `.join` flow kicks through `joinAfterKick`.
+extension LiveLandTurns {
+    /// Throws `KeeperFacadeNotInitialized` unless the land has finished initializing (4d-2's
+    /// stand-in for 4d-4's wait).
+    func requireInitialized(_ entry: String) throws {
+        let phase = core.read { $0.initializationPhase }
+        guard phase == .done else { throw KeeperFacadeNotInitialized(entry: entry, phase: phase) }
+    }
+
+    /// `LandKeeper.joinReportingAdmission(…)`: the `.join` call. The caller's cancel withdraws
+    /// it (`.cancelsCall`, #953): a join waiting for a leave's end then ends with
+    /// `CancellationError`, as the keeper's does.
+    func joinReportingAdmission(
+        session: PlayerSession,
+        clientID: ClientID,
+        sessionID: SessionID,
+        services: LandServices,
+        admitThroughTransport: Bool
+    ) async throws -> KeeperJoinOutcome {
+        try requireInitialized("join")
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport)
+        guard case let .join(result) = try await callNoted(.join(call), cancellation: .cancelsCall) else {
+            preconditionFailure("LiveLandTurns: .join answers .join")
+        }
+        return try result.get()
+    }
+
+    /// `LandKeeper.join(session:clientID:sessionID:services:)`: the decision of a join that
+    /// doesn't admit through the transport.
+    func join(session: PlayerSession, clientID: ClientID, sessionID: SessionID, services: LandServices) async throws -> JoinDecision {
+        try await joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: false).decision
+    }
+
+    /// `LandKeeper.join(playerID:clientID:sessionID:services:)`: a denied join throws, as the
+    /// keeper's does.
+    func join(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, services: LandServices = LandServices()) async throws {
+        let decision = try await join(session: PlayerSession(playerID: playerID.rawValue), clientID: clientID, sessionID: sessionID, services: services)
+        if case .deny(let reason) = decision { throw JoinError.custom(reason ?? "join denied") }
+    }
+
+    /// `LandKeeper.leave(playerID:clientID:sessionID:)`: the `.leave` call. The caller's cancel
+    /// doesn't withdraw it (`.ignoresCancel`): the keeper's leave runs to its end once begun.
+    func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID? = nil) async throws {
+        try requireInitialized("leave")
+        guard case .done = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)), cancellation: .ignoresCancel) else {
+            preconditionFailure("LiveLandTurns: .leave answers .done")
+        }
+    }
+}

@@ -97,6 +97,12 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         send(input)
     }
 
+    /// `sendAndWait`, noted to the test hooks as `sendNoted` notes a send (the facade's calls).
+    func callNoted(_ input: KeeperInput<State>, cancellation: CallerCancellation) async throws -> KeeperReply<State> {
+        hooks?.noteInput(input.routeName)
+        return try await sendAndWait(input, cancellation: cancellation)
+    }
+
     @concurrent nonisolated func perform(_ effect: KeeperEffect<State>) async -> KeeperInput<State>? {
         let handlers = definition.lifetimeHandlers
         let counter = abandonmentCounter
