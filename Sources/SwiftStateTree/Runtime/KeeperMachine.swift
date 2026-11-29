@@ -573,7 +573,9 @@ extension KeeperModel: TurnMachine {
     mutating func handle(_ input: KeeperInput<State>, _ turn: inout Turn<KeeperModel<State>>) {
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
-        stepReentryBaseline = behavior.reentrySentinel.reentryViolations
+        // The step's own baseline, for `endOfStep`'s backstop (Review r1 on #997, MF1): step-local,
+        // so it is no model state (r2, S1).
+        let stepBaseline = behavior.reentrySentinel.reentryViolations
         if let kind = coreRefusal(behavior, hasTransport: store.withSide({ side in side.holdsLivePort }), input) {
             store.withSide { side in side.coreInputReplies.refusals.append("\(input.routeName): \(kind.message)") }
             if let caller = turn.input { turn.reply(to: caller, .failure(KeeperCoreRefusal(kind: kind))) }
@@ -840,7 +842,7 @@ extension KeeperModel: TurnMachine {
             // `KeeperInputRoutes.deferred` names where each of these is routed.
             preconditionFailure("K2-1: \(input.routeName) is routed in \(KeeperInputRoutes.deferred[input.route] ?? "an unnamed PR")")
         }
-        endOfStep(behavior, store, &turn)
+        endOfStep(behavior, store, &turn, since: stepBaseline)
         store.withSide { side in side.onInputSteppedForTesting?(input.routeName) }
     }
 
@@ -868,11 +870,11 @@ extension KeeperModel: TurnMachine {
     /// A follow-up's wake after its request was abandoned: already ended there.
     mutating func handleLateResult(_ input: KeeperInput<State>, _ turn: inout Turn<KeeperModel<State>>) {}
 
-    mutating func endOfStep(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
+    mutating func endOfStep(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>, since stepBaseline: Int) {
         // The step's backstop, before the failure's teardown starts: a refusal made during this
-        // step that no frame or `callOut` applied (a callback from a call outside any frame) ends
-        // the land in this step (Review r1 on #997, MF1).
-        applyLateReentryOutsideFrame(behavior, store, since: stepReentryBaseline)
+        // step (`handle` or `answer`, from `stepBaseline`) that no frame, `callOut` or site
+        // backstop applied ends the land in this step (Review r1 on #997, MF1).
+        applyLateReentryOutsideFrame(behavior, store, since: stepBaseline, endsTicklessTurn: true)
         releaseCoreHeldIntakes(behavior, store, &turn)
         // To a fixpoint (Review on #983): a released join's J2c runs here, after the teardown
         // and the stop's resume, so whatever it stores that they read (a land failure, a leave
@@ -1055,12 +1057,12 @@ extension KeeperModel: TurnMachine {
     mutating func answer(_ query: KeeperQuery, _ turn: inout Turn<KeeperModel<State>>) -> KeeperAnswer<State> {
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
-        stepReentryBaseline = behavior.reentrySentinel.reentryViolations
+        let stepBaseline = behavior.reentrySentinel.reentryViolations
         let answer = answerQuery(behavior, store, query)
         // A query step can fail the land (a refused `callOut` → `failLand`): its teardown, the
         // drop's failed waits and the rest of a step's end run here, as `handle`'s. A tick land's
         // job intake is this query's (`.admitAction`): its start runs here too.
-        endOfStep(behavior, store, &turn)
+        endOfStep(behavior, store, &turn, since: stepBaseline)
         return answer
     }
 
@@ -1578,13 +1580,22 @@ extension KeeperModel {
     /// The frame's backstop (`applyLateReentry`) applied outside a frame: a refusal counted since
     /// `violationsBefore` that nothing applied fails the land now, and its outputs are flushed
     /// after the side's borrow ends. Used after a frame, after a call made outside any frame (the
-    /// sync handler) and at a step's end.
-    mutating func applyLateReentryOutsideFrame(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, since violationsBefore: Int) {
-        guard behavior.reentrySentinel.reentryViolations != violationsBefore else { return }
-        guard var late = store.withSide({ side in applyLateReentry(behavior, &side, since: violationsBefore) }) else { return }
+    /// sync handler, the fallback record encode) and at a step's end. Returns whether it failed
+    /// the land.
+    ///
+    /// `endsTicklessTurn`: applied outside a body, it also ends a tickless land's turn record
+    /// after the failure's record, as a body's refused call does (Review r2 on #997, S2). After a
+    /// frame the frame's body decides that, so the frame passes false.
+    @discardableResult
+    mutating func applyLateReentryOutsideFrame(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, since violationsBefore: Int, endsTicklessTurn: Bool = false) -> Bool {
+        guard behavior.reentrySentinel.reentryViolations != violationsBefore else { return false }
+        let mark = recorderSubmissionCount
+        guard var late = store.withSide({ side in applyLateReentry(behavior, &side, since: violationsBefore) }) else { return false }
         let side = store.withSide { $0 }
         side.flush(&late.outputs)
         KeeperModel<State>.noteLateReentry(behavior, late.applied)
+        if endsTicklessTurn { store.withSide { side in enqueueTicklessTurnEnd(behavior, side, since: mark) } }
+        return true
     }
 
     /// A tick land's `.tickDue`: the driver's live tick (`runTick`) with the same segments, and
@@ -1816,9 +1827,11 @@ extension KeeperModel {
         if let handler = behavior.definition.lifetimeHandlers.syncHandler {
             // The handler runs outside any frame: a refusal from a callback in it ends the land
             // here, before the sync-only turn below reads the failure (Review r1 on #997, MF1).
+            // A failed land then ends its tickless turn record and neither folds nor syncs (Review
+            // r2 on #997, S2).
             let violationsBefore = behavior.reentrySentinel.reentryViolations
             store.withSide { side in runSyncHandler(behavior, side, handler) }
-            applyLateReentryOutsideFrame(behavior, store, since: violationsBefore)
+            if applyLateReentryOutsideFrame(behavior, store, since: violationsBefore, endsTicklessTurn: true) { return nil }
         }
         guard let transport = store.withSide({ side in side.storedSyncsInTurn ? side.attachedTransport : nil }) else { return nil }
         // The coincident-sync rule, as in `runSync`: a tick due within the window takes the sync.
@@ -1863,7 +1876,12 @@ extension KeeperModel {
                 return
             }
             let mark = recorderSubmissionCount
+            // The encode runs the payloads' own `encode(to:)`, user code, outside any frame: a
+            // refusal from a callback in it ends the land here, before the batch's turn, which the
+            // failure dropped (Review r2 on #997, MF1). The drain then finds no batch and ends.
+            let violationsBeforeEncode = behavior.reentrySentinel.reentryViolations
             let preparedRecordBytes = LandKeeper<State>.prepareFallbackRecordBytes(behavior, batch)
+            if applyLateReentryOutsideFrame(behavior, store, since: violationsBeforeEncode, endsTicklessTurn: true) { continue }
             let outcome = step(behavior, store) { m, side, outputs in
                 m.inputTurnBody(behavior, &side, &outputs, batch, removingFromQueue: true, preparedRecordBytes: preparedRecordBytes)
             }

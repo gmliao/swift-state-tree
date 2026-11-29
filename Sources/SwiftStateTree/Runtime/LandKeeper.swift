@@ -3341,6 +3341,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests: one input turn on `batch` (hand-built items, not taken from the queue), as the
     /// live drain runs one, then the waiters' step that clears the turn's outcomes. Returns the
     /// turn's recorded actions.
+    /// Tests: queues `item` as pending without a drain, as an input queued before the land
+    /// recorded would be (its `recorded` nil), for a core twin copied after it.
+    package func appendPendingItemForTesting(_ item: PendingItem) {
+        model.pendingItems.append(item)
+    }
+
     package func runInputTurnForTesting(_ batch: [PendingItem]) -> [ReevaluationRecordedAction] {
         let outcome = runInputTurn(batch, removingFromQueue: false)
         model.resumeInputTurnWaiters(behavior, &turnSide, for: outcome.appliedItems)

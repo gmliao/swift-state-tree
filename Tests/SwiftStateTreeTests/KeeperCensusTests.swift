@@ -237,7 +237,6 @@ enum KeeperCensus {
             "model.pendingItems": .model,
             "model.players": .model,
             "model.recorderSubmissionCount": .model,
-            "model.stepReentryBaseline": .model,
             "model.joinArrivals": .model,
             "model.latestJoinArrivals": .model,
             "model.leavesInFlight": .model,

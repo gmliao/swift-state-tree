@@ -45,11 +45,38 @@ struct CoreDiffAction: ActionPayload {
     let fails: Bool
 }
 
-/// Logs `n`, or `validate` throws `CoreDiffError(token: n)` when `fails`.
+/// Logs `n`, or `validate` throws `CoreDiffError(token: n)` when `fails`. Its `encode(to:)` fires
+/// the callback a case registered for its `n` (`CoreDiffEncodeCallback`), as a payload's own
+/// encoder could (Review r2 on #997, MF1).
 @Payload
 struct CoreDiffEvent: ClientEventPayload {
     let n: Int
     let fails: Bool
+
+    func encode(to encoder: Encoder) throws {
+        CoreDiffEncodeCallback.fire(n)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(n, forKey: .n)
+        try container.encode(fails, forKey: .fails)
+    }
+}
+
+/// A payload encoder's callback, by the payload's `n` (one-shot; parallel cases use their own `n`),
+/// fired at the encode after the first `skipping` ones.
+enum CoreDiffEncodeCallback {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var hooks: [Int: (skipping: Int, hook: @Sendable () -> Void)] = [:]
+    static func register(_ n: Int, skipping: Int = 0, _ hook: @escaping @Sendable () -> Void) { lock.withLock { hooks[n] = (skipping, hook) } }
+    static func clear(_ n: Int) { _ = lock.withLock { hooks.removeValue(forKey: n) } }
+    static func fire(_ n: Int) {
+        let hook = lock.withLock { () -> (@Sendable () -> Void)? in
+            guard let entry = hooks[n] else { return nil }
+            guard entry.skipping == 0 else { hooks[n] = (entry.skipping - 1, entry.hook); return nil }
+            hooks.removeValue(forKey: n)
+            return entry.hook
+        }
+        hook?()
+    }
 }
 
 @Payload
@@ -275,7 +302,7 @@ struct CoreDiffShape: Sendable, CustomStringConvertible {
     /// OnInitialize in two stages whose `validate` throws (Review on #966, MF2 (b)), after it
     /// fires the land's `CoreDiffHandlerReentry` hook (when registered).
     var initializeRefuses = false
-    /// A sync handler (`StateSync`, tickless, no destroy timer) that fires the land's
+    /// A sync handler (`StateSync`, with a tick when `tick`, no destroy timer) that fires the land's
     /// `CoreDiffHandlerReentry` hook (Review r1 on #997, MF1).
     var syncHandlerFires = false
 
@@ -349,6 +376,11 @@ private func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDi
                 DestroyWhenEmpty(after: .seconds(3600)) { state, _ in state.log.append("destroyWhenEmpty") }
                 OnFinalize { state, _ in state.log.append("finalize") }
                 AfterFinalize { _, _ in }
+            }
+        } else if shape.syncHandlerFires && shape.tick {
+            Lifetime {
+                Tick(every: .seconds(3600)) { state, ctx in coreDiffTick(&state, ctx) }
+                StateSync(every: .seconds(3600)) { _, ctx in CoreDiffHandlerReentry.fire(ctx.landID) }
             }
         } else if shape.syncHandlerFires {
             Lifetime {
@@ -1113,7 +1145,8 @@ private struct CoreDiffPair {
                      pathHolds: (@Sendable (String, LandKeeperHoldPoint) async -> Void)? = nil,
                      keeperRecordGate: CoreDiffArmedGate? = nil, clock: CoreDiffClock? = nil,
                      initializes: Bool = true, records: Bool = false, autoStartLoops: Bool = false,
-                     before: (@Sendable (String) -> Void)? = nil, coreTransport: CoreDiffTraceTransport? = nil) async -> CoreDiffPair {
+                     before: (@Sendable (String) -> Void)? = nil, coreTransport: CoreDiffTraceTransport? = nil,
+                     beforeTwin: (@Sendable (LandKeeper<CoreDiffState>) async -> Void)? = nil) async -> CoreDiffPair {
         let landID = "core-diff:\(name):\(UUID().uuidString)"
         // Set before either keeper exists: a gate or failure mark the initialization reads.
         before?(landID)
@@ -1149,6 +1182,8 @@ private struct CoreDiffPair {
         await twinSource.setActionTableAuditForTesting(true)
         // `initializes` false: neither keeper has initialized; the case runs the keeper's
         // (`awaitInitialization`) and the core's (`.initialize`) itself (K2-2 commit 1a).
+        // The twin's source, changed before the twin copies it (a case's pending item).
+        await beforeTwin?(twinSource)
         let harness = KeeperCoreHarness(await twinSource.coreTwinForTesting(transport: coreTransport, initialized: initializes), clock: clock)
         await harness.start()
         // The destroy-timer cases read the last ticket after a cancel, on both paths.
@@ -5464,14 +5499,27 @@ struct KeeperFacadeSyncEntryTests {
         #expect(gateAfter.id == gateBefore.id && gateAfter.matches, "before \(gateBefore), after \(gateAfter)")
     }
 
-    @Test("Called back from the sync handler, which runs outside any frame, an entry is refused and the sync's step fails the land before its sync-only turn (Review r1 on #997, MF1)")
-    func entryRefusedFromTheSyncHandler() async throws {
-        var pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, syncHandlerFires: true), "facade-sync-handler")
+    /// Where the sync handler's callback is refused.
+    enum SyncHandlerCase: String, CaseIterable, Sendable, CustomTestStringConvertible {
+        /// A recording tickless land: the backstop ends the turn record after the failure's.
+        case recordedTickless
+        /// A tick land with the tick due inside the coincident-sync window: no fold after the failure.
+        case coincidentTick
+        var testDescription: String { rawValue }
+    }
+
+    @Test("Called back from the sync handler, which runs outside any frame, an entry is refused and the sync's step fails the land before its sync-only turn or fold, and a tickless land's turn record ends after the failure's (Review r1 and r2 on #997)", arguments: SyncHandlerCase.allCases)
+    func entryRefusedFromTheSyncHandler(_ handlerCase: SyncHandlerCase) async throws {
+        let tick = handlerCase == .coincidentTick
+        var pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false, syncHandlerFires: true),
+                                           "facade-sync-handler-\(handlerCase.rawValue)", records: !tick)
         let source = try #require(pair.source)
         pair.transports = true
         let corePort = CoreDiffTraceTransport(CoreDiffTrace())
         await pair.harness.setTransport(corePort)
         _ = await coreJoin(pair, "p1", "c1")
+        let tracker = await pair.harness.recorderSubmissions()
+        tracker.startTraceForTesting()
         let turns = pair.harness
         let calledBack = CoreDiffLatest<String>()
         CoreDiffHandlerReentry.register(pair.landID) {
@@ -5481,9 +5529,12 @@ struct KeeperFacadeSyncEntryTests {
         let joinSyncsBefore = await pair.harness.steppedCount("requestJoinSyncTurn")
         let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
         let syncPhasesBefore = corePort.trace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }.count
+        let modelBefore = await pair.harness.differentialRead().model
+        let foldsBefore = await pair.harness.flushedFolds.count
 
+        let now = ContinuousClock.now
         let failure = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.syncDue(now: ContinuousClock.now, tickDeadline: nil, foldPending: false))
+            await pair.harness.drive(.syncDue(now: now, tickDeadline: tick ? now + .milliseconds(1) : nil, foldPending: false))
         }, read: { await pair.harness.differentialRead().failure })
 
         #expect(calledBack.value == "-", "the handler's callback ran: \(String(describing: calledBack.value))")
@@ -5496,5 +5547,110 @@ struct KeeperFacadeSyncEntryTests {
         #expect(syncPhases == syncPhasesBefore, "no sync-only turn after the refusal: \(corePort.trace.all)")
         let closes = corePort.trace.all.filter { $0.hasPrefix("closeOutputs") }
         #expect(closes == ["closeOutputs keeperReentry requestJoinSyncTurn was called while a turn body ran"], "closed once: \(closes)")
+        let modelAfter = await pair.harness.differentialRead().model
+        let foldsAfter = await pair.harness.flushedFolds.count
+        #expect(modelAfter.foldedSyncs == modelBefore.foldedSyncs && foldsAfter == foldsBefore,
+                "no fold after the failure: folded \(modelBefore.foldedSyncs) → \(modelAfter.foldedSyncs)")
+        if !tick {
+            let trace = tracker.traceForTesting
+            #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
+                    "the failure's record, then one turn end: \(trace)")
+        }
+    }
+
+    @Test("Called back from a payload's encode(to:), which the input drain runs before the batch's frame, an entry is refused and the drain's step fails the land before the batch applies; the turn record ends after the failure's (Review r2 on #997, MF1)")
+    func entryRefusedFromAPayloadEncode() async throws {
+        // An event queued before the land recorded (no record bytes): the drain encodes its
+        // fallback record bytes before the batch's frame. A live intake on a recording land
+        // keeps the bytes it read, so the core twin is copied with the item already queued.
+        let n = 997_201
+        let item = LandKeeper<CoreDiffState>.PendingItem.clientEvent(LandKeeper<CoreDiffState>.PendingClientEventItem(
+            sequence: 1_000_000, typeIdentifier: CoreDiffEvent._payloadWireName, payload: .decoded(CoreDiffEvent(n: n, fails: false)),
+            recorded: nil, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), resolvedAtTick: -1))
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-encode", records: true,
+                                           beforeTwin: { await $0.appendPendingItemForTesting(item) })
+        let source = try #require(pair.source)
+        let tracker = await pair.harness.recorderSubmissions()
+        tracker.startTraceForTesting()
+        let turns = pair.harness, port = CoreDiffTraceTransport(CoreDiffTrace())
+        let calledBack = CoreDiffLatest<String>()
+        CoreDiffEncodeCallback.register(n) {
+            turns.assumeIsolated { calledBack.set(Self.call(.requestJoinSyncTurn, on: $0, via: port)) } // lint-allow: turns-isolated: a payload encoder's callback into the facade, which the facade refuses
+        }
+        defer { CoreDiffEncodeCallback.clear(n) }
+        #expect(await pair.harness.differentialRead().model.pendingItems.count == 1, "the event is queued on the core")
+        let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+
+        let read = await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.inputDrainDue)
+        }, read: { await pair.harness.differentialRead() })
+
+        #expect(calledBack.value == "-", "the encoder's callback ran: \(String(describing: calledBack.value))")
+        #expect(!read.model.state.log.contains("event:\(n)"), "the batch didn't apply: \(read.model.state.log)")
+        #expect(read.model.pendingItems.isEmpty, "the failure dropped the batch")
+        #expect(read.failure?.kind == .keeperReentry && read.failure?.detail == "requestJoinSyncTurn was called while a turn body ran", "\(String(describing: read.failure))")
+        let after = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        #expect(after.0 - before.0 == 1 && after.1 == before.1 && after.2 - before.2 == 1,
+                "one refusal, applied after the encode: before \(before), after \(after)")
+        let trace = tracker.traceForTesting
+        #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
+                "the failure's record, then one turn end: \(trace)")
+    }
+
+    @Test("The step's own backstop: a callback from the empty input drain's end probe, inside the step and outside any frame or site backstop, is applied at the step's end (Review r2 on #997, MF1)")
+    func stepBackstopAppliesAnUnlistedSite() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-step-backstop", records: true)
+        let source = try #require(pair.source)
+        let tracker = await pair.harness.recorderSubmissions()
+        tracker.startTraceForTesting()
+        let turns = pair.harness, port = CoreDiffTraceTransport(CoreDiffTrace())
+        let calledBack = CoreDiffLatest<String>()
+        await pair.harness.setProbe { name in
+            guard name == "input-drain-end", calledBack.value == nil else { return }
+            turns.assumeIsolated { calledBack.set(Self.call(.requestJoinSyncTurn, on: $0, via: port)) } // lint-allow: turns-isolated: a probe's callback into the facade inside a step, which the facade refuses
+        }
+        let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+
+        let failure = await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        }, read: { await pair.harness.differentialRead().failure })
+
+        #expect(calledBack.value == "-", "the probe's callback ran: \(String(describing: calledBack.value))")
+        #expect(failure?.kind == .keeperReentry && failure?.detail == "requestJoinSyncTurn was called while a turn body ran", "\(String(describing: failure))")
+        let after = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        #expect(after.0 - before.0 == 1 && after.1 == before.1 && after.2 - before.2 == 1,
+                "one refusal, applied by the step's end: before \(before), after \(after)")
+        let trace = tracker.traceForTesting
+        #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
+                "the failure's record, then one turn end: \(trace)")
+    }
+
+    @Test("A sync query's refused witness on a recording tickless land with nothing bound: the query binds no requester, and the turn record ends after the failure's (Review r2 on #997, should 3)", arguments: SyncQuery.allCases)
+    func refusedWitnessEndsTheTicklessRecord(_ query: SyncQuery) async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-witness-record-\(query.rawValue)", records: true)
+        let tracker = await pair.harness.recorderSubmissions()
+        tracker.startTraceForTesting()
+        let turns = pair.harness, corePort = CoreDiffTraceTransport(CoreDiffTrace())
+        let calledBack = CoreDiffLatest<String>()
+        corePort.armWitnessCallback {
+            turns.assumeIsolated { calledBack.set(Self.call(.setTransport, on: $0, via: corePort)) } // lint-allow: turns-isolated: a callback from the query's witness into the facade, which the facade refuses
+        }
+        let boundBefore = await pair.harness.hasBoundRequester()
+        #expect(!boundBefore)
+        var answer = ""
+        let failure = await readHoldingFailureTeardown(pair, step: {
+            switch query {
+            case .syncTurnTicket: answer = await pair.harness.syncTurnTicket(via: corePort) == nil ? "nil" : "ticket"
+            case .syncTurnNow: answer = "\(await pair.harness.syncTurnNow(via: corePort, reason: .syncNow))"
+            }
+        }, read: { await pair.harness.differentialRead().failure })
+        #expect(calledBack.value == "-")
+        #expect(answer == (query == .syncTurnTicket ? "nil" : "skipped"), "the query's answer: \(answer)")
+        #expect(failure?.kind == .keeperReentry, "\(String(describing: failure))")
+        let boundAfter = await pair.harness.hasBoundRequester()
+        #expect(!boundAfter, "the refused query bound no requester")
+        let trace = tracker.traceForTesting
+        #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
+                "the failure's record, then one turn end: \(trace)")
     }
 }
