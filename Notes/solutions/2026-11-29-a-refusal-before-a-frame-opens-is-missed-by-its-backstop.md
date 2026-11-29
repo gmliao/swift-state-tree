@@ -35,7 +35,7 @@ The `LandKeeper` facade on the turn core (#700 K2-2 commit 4d-1) refuses an entr
 Review found port, handler and user-code calls that neither covers, in three places, over two rounds:
 - `.syncTurnTicket` and `.syncTurnNow` asked the port's witness (`runsSyncPhaseInTurn(of:)`) in the query's step, before `step(...)` opened the frame;
 - `syncDueStep` ran the definition's sync handler inside `withSide`, outside any frame;
-- the input drain ran the payloads' own `encode(to:)` (`prepareFallbackRecordBytes`) before the batch's frame (round 2).
+- the input drain ran the payloads' own `encode(to:)` (`prepareFallbackRecordBytes`) before the batch's frame (round 2). There the batch's turn applied first, and only the step's own baseline failed the land, after it.
 
 A callback from any of them was refused. The frame that came next read its baseline (`violationsBefore`) after the count had already moved, so it applied nothing. The step went on to bind the requester, run the sync-only turn or apply the batch, and the land stayed live behind a closed gate.
 
@@ -46,10 +46,12 @@ A frame's backstop covers only refusals made after the frame opens. The keeper's
 ## Fix
 
 - The two queries ask their witness through `callOut` inside the query's step (`KeeperModel.syncWitness`): a refused call answers nil or `.skipped` and fails the land there.
-- `syncDueStep` applies the backstop right after the sync handler (`applyLateReentryOutsideFrame`), and a failed land neither folds nor syncs.
+- `syncDueStep` applies the backstop right after the sync handler (`applyLateReentryOutsideFrame`), and the step that applies it neither folds nor syncs. A later `.syncDue` still reaches the fold decision before it reads the stored failure.
 - The input drain applies it right after the encode, and the batch's turn doesn't run.
 - `handle` and `answer` record the count when the step starts, in a local passed to `endOfStep`, which applies any refusal left unapplied before the failure teardown. That catches a site nobody listed; the empty drain's end probe pins it. The baseline is step-local, not model state, so the differential digest doesn't see it.
 - One rule for every backstop applied outside a body: it ends a tickless land's turn record after the failure's record, as a body's refused call does.
+
+The keeper and the core differ here, and the difference is stated: on the keeper the fallback encode and the sync handler run at `bodyDepth == 0`, where a guarded entry is allowed; on the core they run during a step, where the facade refuses it.
 
 ## Prevention
 

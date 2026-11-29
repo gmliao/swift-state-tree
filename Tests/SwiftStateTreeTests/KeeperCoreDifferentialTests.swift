@@ -61,20 +61,14 @@ struct CoreDiffEvent: ClientEventPayload {
     }
 }
 
-/// A payload encoder's callback, by the payload's `n` (one-shot; parallel cases use their own `n`),
-/// fired at the encode after the first `skipping` ones.
+/// A payload encoder's callback, by the payload's `n` (one-shot; parallel cases use their own `n`).
 enum CoreDiffEncodeCallback {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var hooks: [Int: (skipping: Int, hook: @Sendable () -> Void)] = [:]
-    static func register(_ n: Int, skipping: Int = 0, _ hook: @escaping @Sendable () -> Void) { lock.withLock { hooks[n] = (skipping, hook) } }
+    nonisolated(unsafe) private static var hooks: [Int: @Sendable () -> Void] = [:]
+    static func register(_ n: Int, _ hook: @escaping @Sendable () -> Void) { lock.withLock { hooks[n] = hook } }
     static func clear(_ n: Int) { _ = lock.withLock { hooks.removeValue(forKey: n) } }
     static func fire(_ n: Int) {
-        let hook = lock.withLock { () -> (@Sendable () -> Void)? in
-            guard let entry = hooks[n] else { return nil }
-            guard entry.skipping == 0 else { hooks[n] = (entry.skipping - 1, entry.hook); return nil }
-            hooks.removeValue(forKey: n)
-            return entry.hook
-        }
+        let hook = lock.withLock { hooks.removeValue(forKey: n) }
         hook?()
     }
 }
@@ -5540,16 +5534,35 @@ struct KeeperFacadeSyncEntryTests {
             turns.assumeIsolated { calledBack.set(Self.call(.requestJoinSyncTurn, on: $0, via: corePort)) } // lint-allow: turns-isolated: the sync handler's callback into the facade, which the facade refuses
         }
         defer { CoreDiffHandlerReentry.clear(pair.landID) }
+        if tick {
+            // The positive control (Review r3 on #997, S4): unarmed, the same deadline folds the
+            // sync into the tick, so the armed run's "no fold" below isn't vacuous.
+            CoreDiffHandlerReentry.clear(pair.landID)
+            let controlBefore = (await pair.harness.differentialRead().model.foldedSyncs, await pair.harness.flushedFolds.count)
+            let controlNow = ContinuousClock.now
+            await pair.harness.drive(.syncDue(now: controlNow, tickDeadline: controlNow + .milliseconds(1), foldPending: false))
+            let controlAfter = (await pair.harness.differentialRead().model.foldedSyncs, await pair.harness.flushedFolds.count)
+            #expect(controlAfter.0 == controlBefore.0 + 1 && controlAfter.1 == controlBefore.1 + 1,
+                    "unarmed, the sync folds: folded \(controlBefore.0) → \(controlAfter.0), folds \(controlBefore.1) → \(controlAfter.1)")
+            CoreDiffHandlerReentry.register(pair.landID) {
+                turns.assumeIsolated { calledBack.set(Self.call(.requestJoinSyncTurn, on: $0, via: corePort)) } // lint-allow: turns-isolated: the sync handler's callback into the facade, after the unarmed control
+            }
+        }
         let joinSyncsBefore = await pair.harness.steppedCount("requestJoinSyncTurn")
         let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
         let syncPhasesBefore = corePort.trace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }.count
         let modelBefore = await pair.harness.differentialRead().model
         let foldsBefore = await pair.harness.flushedFolds.count
 
+        // Everything is read while the teardown is held (Review r3 on #997, S2): the drain after
+        // it changes the side and the record.
         let now = ContinuousClock.now
-        let failure = await readHoldingFailureTeardown(pair, step: {
+        let (failure, modelAfter, foldsAfter, trace) = await readHoldingFailureTeardown(pair, step: {
             await pair.harness.drive(.syncDue(now: now, tickDeadline: tick ? now + .milliseconds(1) : nil, foldPending: false))
-        }, read: { await pair.harness.differentialRead().failure })
+        }, read: {
+            let read = await pair.harness.differentialRead()
+            return (read.failure, read.model, await pair.harness.flushedFolds.count, tracker.traceForTesting)
+        })
 
         #expect(calledBack.value == "-", "the handler's callback ran: \(String(describing: calledBack.value))")
         #expect(await pair.harness.steppedCount("requestJoinSyncTurn") == joinSyncsBefore, "no .requestJoinSyncTurn stepped")
@@ -5561,12 +5574,9 @@ struct KeeperFacadeSyncEntryTests {
         #expect(syncPhases == syncPhasesBefore, "no sync-only turn after the refusal: \(corePort.trace.all)")
         let closes = corePort.trace.all.filter { $0.hasPrefix("closeOutputs") }
         #expect(closes == ["closeOutputs keeperReentry requestJoinSyncTurn was called while a turn body ran"], "closed once: \(closes)")
-        let modelAfter = await pair.harness.differentialRead().model
-        let foldsAfter = await pair.harness.flushedFolds.count
         #expect(modelAfter.foldedSyncs == modelBefore.foldedSyncs && foldsAfter == foldsBefore,
                 "no fold after the failure: folded \(modelBefore.foldedSyncs) → \(modelAfter.foldedSyncs)")
         if !tick {
-            let trace = tracker.traceForTesting
             #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
                     "the failure's record, then one turn end: \(trace)")
         }
@@ -5592,12 +5602,17 @@ struct KeeperFacadeSyncEntryTests {
             turns.assumeIsolated { calledBack.set(Self.call(.requestJoinSyncTurn, on: $0, via: port)) } // lint-allow: turns-isolated: a payload encoder's callback into the facade, which the facade refuses
         }
         defer { CoreDiffEncodeCallback.clear(n) }
-        #expect(await pair.harness.differentialRead().model.pendingItems.count == 1, "the event is queued on the core")
+        let queued = await pair.harness.differentialRead().model
+        #expect(queued.pendingItems.count == 1, "the event is queued on the core")
         let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        let (_, drainEndCount) = await pair.harness.drainEnds()
 
-        let read = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.inputDrainDue)
-        }, read: { await pair.harness.differentialRead() })
+        // A tickless tick: its drain ends the tick's work (`endsTickWork`), so a drain that
+        // stops at the encode instead of ending is seen (Review r3 on #997, S3). Read while the
+        // teardown is held.
+        let (read, trace) = await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        }, read: { (await pair.harness.differentialRead(), tracker.traceForTesting) })
 
         #expect(calledBack.value == "-", "the encoder's callback ran: \(String(describing: calledBack.value))")
         #expect(!read.model.state.log.contains("event:\(n)"), "the batch didn't apply: \(read.model.state.log)")
@@ -5606,7 +5621,9 @@ struct KeeperFacadeSyncEntryTests {
         let after = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
         #expect(after.0 - before.0 == 1 && after.1 == before.1 && after.2 - before.2 == 1,
                 "one refusal, applied after the encode: before \(before), after \(after)")
-        let trace = tracker.traceForTesting
+        #expect(drainEndCount.value == 1, "the drain ended once: \(drainEndCount.value)")
+        #expect(!read.model.inputDrainScheduled && read.model.debugInFlightWork == queued.debugInFlightWork,
+                "the drain flag cleared and the tick's work ended: scheduled \(read.model.inputDrainScheduled), work \(queued.debugInFlightWork) → \(read.model.debugInFlightWork)")
         #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
                 "the failure's record, then one turn end: \(trace)")
     }
@@ -5652,18 +5669,18 @@ struct KeeperFacadeSyncEntryTests {
         let boundBefore = await pair.harness.hasBoundRequester()
         #expect(!boundBefore)
         var answer = ""
-        let failure = await readHoldingFailureTeardown(pair, step: {
+        // Read while the teardown is held: the drain after it clears the requester box
+        // (Review r3 on #997, S2).
+        let (failure, boundAfter, trace) = await readHoldingFailureTeardown(pair, step: {
             switch query {
             case .syncTurnTicket: answer = await pair.harness.syncTurnTicket(via: corePort) == nil ? "nil" : "ticket"
             case .syncTurnNow: answer = "\(await pair.harness.syncTurnNow(via: corePort, reason: .syncNow))"
             }
-        }, read: { await pair.harness.differentialRead().failure })
+        }, read: { (await pair.harness.differentialRead().failure, await pair.harness.hasBoundRequester(), tracker.traceForTesting) })
         #expect(calledBack.value == "-")
         #expect(answer == (query == .syncTurnTicket ? "nil" : "skipped"), "the query's answer: \(answer)")
         #expect(failure?.kind == .keeperReentry, "\(String(describing: failure))")
-        let boundAfter = await pair.harness.hasBoundRequester()
         #expect(!boundAfter, "the refused query bound no requester")
-        let trace = tracker.traceForTesting
         #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
                 "the failure's record, then one turn end: \(trace)")
     }
