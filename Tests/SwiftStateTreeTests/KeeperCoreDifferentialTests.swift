@@ -5235,6 +5235,20 @@ struct KeeperCoreInStepAdmissionTests {
 /// transport, a refused attach included.
 @Suite("The attached gate's copy follows the attached transport (#700 K2-2 commit 4)", .timeLimit(.minutes(1)))
 struct KeeperCoreAttachedGateTests {
+    @Test("A side built with a transport seeds the gate's copy with it, before any step reads it (Review r2 mutants on #997: the init's seed)")
+    func initSeedsTheCopy() async throws {
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)),
+                                               initialState: CoreDiffState(), autoStartLoops: false, landID: "core-diff:gate-seed:\(UUID().uuidString)")
+        await source.awaitInitialization()
+        let port = CoreDiffTraceTransport(CoreDiffTrace())
+        // Read from the store's reference to the side's gate box, which the store takes at its
+        // init: no step and no borrow (the store isn't bound yet), so the debug assert at a
+        // step's end can't stand in for the read, and a missing seed fails here.
+        let twin = await source.coreTwinForTesting(transport: port)
+        let seeded = twin.store.attachedGate.port.map { ObjectIdentifier($0 as AnyObject) }
+        #expect(seeded == ObjectIdentifier(port), "the copy holds the side's transport from the init: \(String(describing: seeded))")
+    }
+
     @Test("A second attach replaces the copy with the new instance; a refused attach after it leaves the old port in both the side and the copy (plan §14.2)")
     func refusedAttachKeepsTheCopy() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "gate-copy")
