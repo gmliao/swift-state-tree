@@ -757,6 +757,15 @@ When `isStepping` is true, the facade's `setTransport` increments `reentryViolat
     - `requestJoinSyncTurn` on the facade is synchronous: it sends `.requestJoinSyncTurn`, which steps before the call returns when no step runs. An `async` entry can't be reached during a step (the step holds the executor), so only a synchronous one can be refused there, which is what the case pins.
     - The keeper's twin runs only for the three guarded entries. For `syncTurnTicket`, a call from inside a keeper body writes the model the body holds (`bindSyncRequester`), the exclusivity trap; `requestJoinSyncTurn` is `async` on the keeper. Neither is reachable that way in production (rev 12's evidence), so no twin runs for them.
 
+    **4d-2's rows (2026-11-29, as built on the PR 2 branch).**
+
+    | Entry | Step-only check on the keeper today | On the facade | Replay branch |
+    |---|---|---|---|
+    | `joinReportingAdmission` (and the two `join` shapes over it) | none (`async`); awaits `ensureInitialized()` first | none (`async`); until 4d-4, refused with `KeeperFacadeNotInitialized` before the land is `.done`, sending nothing. Then `.join` with `.cancelsCall` (#953) | the replay owner's path |
+    | `leave(playerID:clientID:sessionID:)` | none (`async`); awaits `ensureInitialized()` first | none (`async`); refused the same way until 4d-4. Then `.leave` with `.ignoresCancel` | the replay owner's path |
+
+    A stated difference for a leave whose caller is cancelled: on the keeper, OnLeave's resolvers run in the caller's task and see its cancel; on the core they run as an effect and don't. The framework itself checks no cancel in the resolvers (`ResolverExecutor`), so only a resolver that reads `Task.isCancelled` could tell.
+
     The refusal is one shared implementation: `KeeperReentrySentinel.noteRefusal(through:)` and `closeGate(_:for:)`, called by the keeper's `noteReentry` (which also writes the mailbox) and by the facade's `refusesDuringStep`. The facade reads the gate from `KeeperSideStore`'s `let` copies of the side's two boxes, so it borrows nothing.
 - **4e, the drivers.** The loop Tasks send `.tickDue` and `.syncDue`. A stale tick's epoch is the keeper's existing loop generation; 4e names the field after reading the loop code at its base.
 - **4f, the sentinel** moves into `KeeperBehavior` as its one reference field (K2 §4.2 (a)), and the behavior lint lists it.

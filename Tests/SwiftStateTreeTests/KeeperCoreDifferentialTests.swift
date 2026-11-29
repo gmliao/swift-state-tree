@@ -1309,19 +1309,17 @@ private func readHoldingFailureTeardown<R>(
     return try await read()
 }
 
+/// The core's join, through the facade's entry (K2-2 commit 4d-2), as `keeperJoin` calls the
+/// keeper's.
 private func coreJoin(_ pair: CoreDiffPair, _ player: String, _ client: String, admitThroughTransport: Bool = false) async -> CoreDiffJoinResult {
-    let call = KeeperJoinCall(session: session(player), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: admitThroughTransport)
     do {
-        guard case let .join(result) = try await pair.harness.call(.join(call)) else { return .failed("not a join reply") }
-        switch result {
-        case let .success(outcome):
-            if case .allow = outcome.decision { return .joined(allowed: true, admitted: outcome.admitted) }
-            return .joined(allowed: false, admitted: outcome.admitted)
-        case let .failure(error):
-            return .failed(String(describing: error))
-        }
+        let outcome = try await pair.harness.joinReportingAdmission(
+            session: session(player), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: admitThroughTransport
+        )
+        if case .allow = outcome.decision { return .joined(allowed: true, admitted: outcome.admitted) }
+        return .joined(allowed: false, admitted: outcome.admitted)
     } catch {
-        return .failed("core: \(error)")
+        return .failed(String(describing: error))
     }
 }
 
@@ -1334,9 +1332,10 @@ private func keeperLeave(_ pair: CoreDiffPair, _ player: String, _ client: Strin
     }
 }
 
+/// The core's leave, through the facade's entry (K2-2 commit 4d-2).
 private func coreLeave(_ pair: CoreDiffPair, _ player: String, _ client: String) async -> String {
     do {
-        guard case .done = try await pair.harness.call(.leave(caller(player, client))) else { return "not a leave reply" }
+        try await pair.harness.leave(playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client))
         return "done"
     } catch {
         return String(describing: error)
@@ -1560,8 +1559,10 @@ struct KeeperCoreDifferentialTests {
         guard await gate.waitUntilEntered("the core's OnLeave resolver") else { return }
         let (waits, probe) = probeEvents("join-awaits-leave")
         await pair.harness.setProbe(probe)
-        let call = KeeperJoinCall(session: session("p1"), clientID: ClientID("c2"), sessionID: SessionID("c2"), services: LandServices(), admitThroughTransport: false)
-        let joined = Task { try await pair.harness.callCancellable(.join(call)) }
+        // Through the facade's join (K2-2 commit 4d-2): its caller's cancel withdraws the call.
+        let joined = Task {
+            try await pair.harness.joinReportingAdmission(session: session("p1"), clientID: ClientID("c2"), sessionID: SessionID("c2"), services: LandServices(), admitThroughTransport: false)
+        }
         guard await firstWithinHangBound(waits) else { Issue.record("the core's rejoin never waited in the barrier"); return }
         await pair.harness.setProbe(nil)
         #expect(await pair.harness.differentialRead().model.rejoinReservations[PlayerID("p1")]?.isEmpty == false, "the waiting rejoin holds its reservation")
@@ -5683,5 +5684,45 @@ struct KeeperFacadeSyncEntryTests {
         #expect(!boundAfter, "the refused query bound no requester")
         #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
                 "the failure's record, then one turn end: \(trace)")
+    }
+}
+
+/// The facade's joins and leaves on the live owner (#700 K2-2 commit 4d-2). The differential's
+/// `coreJoin` and `coreLeave` call them, so every join and leave case above runs through them;
+/// this suite pins what only the facade does.
+@Suite("The facade's joins and leaves on the live owner (#700 K2-2 commit 4d-2)")
+struct KeeperFacadeJoinLeaveTests {
+    @Test("Before the land initialized, the facade's join and leave refuse loudly and send nothing (4d-2's stand-in until 4d-4 adds the wait)")
+    func refusedBeforeTheInitialization() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-uninitialized", initializes: false)
+        var joinRefusal: KeeperFacadeNotInitialized?
+        do {
+            _ = try await pair.harness.joinReportingAdmission(session: session("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), services: LandServices(), admitThroughTransport: false)
+        } catch let refusal as KeeperFacadeNotInitialized {
+            joinRefusal = refusal
+        }
+        #expect(joinRefusal == KeeperFacadeNotInitialized(entry: "join", phase: .notStarted), "the join: \(String(describing: joinRefusal))")
+        var leaveRefusal: KeeperFacadeNotInitialized?
+        do {
+            try await pair.harness.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"))
+        } catch let refusal as KeeperFacadeNotInitialized {
+            leaveRefusal = refusal
+        }
+        #expect(leaveRefusal == KeeperFacadeNotInitialized(entry: "leave", phase: .notStarted), "the leave: \(String(describing: leaveRefusal))")
+        let seen = await pair.harness.inputsSeen
+        #expect(!seen.contains("join") && !seen.contains("leave"), "a refused entry sends nothing: \(seen)")
+        #expect(await pair.harness.differentialRead().model.players.isEmpty)
+    }
+
+    @Test("Once the land initialized, the facade's join(session:) answers the keeper's decision, and its leave leaves the same state")
+    func joinShapesMatchTheKeeper() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-join-shapes")
+        let decision = try await pair.harness.join(session: session("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), services: LandServices())
+        let keeperDecision = try await pair.keeper.join(session: session("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), services: LandServices())
+        #expect(String(describing: decision) == String(describing: keeperDecision), "\(decision) vs \(keeperDecision)")
+        await pair.expectSame("after the joins")
+        try await pair.harness.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"))
+        try await pair.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"))
+        await pair.expectSame("after the leaves")
     }
 }
