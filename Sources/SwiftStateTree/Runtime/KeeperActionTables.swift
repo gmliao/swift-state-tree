@@ -86,7 +86,9 @@ final class KeeperInitializeResolversTask: @unchecked Sendable {
     init() {}
 
     /// Starts the resolvers' task with `make`, under the box's lock, unless a cancel came first:
-    /// then it calls nothing and returns nil. `make` only creates the task; its body runs later.
+    /// then it calls nothing and returns nil. `make` must create an ordinary task and return,
+    /// without waiting on it or calling back into the box (the task's body may start at once,
+    /// before the lock is released; neither driver's body touches the box).
     func start<Success: Sendable, Failure: Error>(_ make: () -> Task<Success, Failure>) -> Task<Success, Failure>? {
         lock.withLock { () -> Task<Success, Failure>? in
             guard !cancelled else { return nil }

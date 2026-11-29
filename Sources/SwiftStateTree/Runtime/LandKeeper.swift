@@ -2111,9 +2111,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let sequenceAfterTake: Int64
         let executors: [any AnyResolverExecutor]
         let resolverContext: ResolverContext
-        /// The run's cancel handle (#955): the driver installs the task the resolvers run in, and
-        /// a land failure during them cancels it, so the resolvers' await returns even if a
-        /// resolver never does. The side holds it until the resolvers' segment.
+        /// The run's cancel handle (#955): the driver starts the task the resolvers run in through
+        /// it (`start`), and a land failure during them cancels it, so the resolvers' await returns
+        /// even if a resolver never does; a failure before the start starts no task. The side
+        /// holds it until the resolvers' segment.
         let cancellation: KeeperInitializeResolversTask
     }
 

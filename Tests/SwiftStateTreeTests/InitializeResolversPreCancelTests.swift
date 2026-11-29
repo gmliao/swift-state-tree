@@ -73,6 +73,11 @@ struct InitializeResolversPreCancelTests {
         let snapshot = metrics.snapshot
         #expect(snapshot.abandoned == 0 && snapshot.abandonedOnInitialize == 0 && snapshot.initTimeouts == 0, "\(snapshot)")
         #expect(counter.count(.onInitialize) == 0)
+        // The entry is read only after any started group has ended: the unstructured group may
+        // not have reached the gate when the call returns (Review r3 on #996). With no group,
+        // the count is 0 already and the wait returns at once.
+        executor.gate.release()
+        await counter.waitForCount(.onInitialize, 0)
         #expect(!executor.gate.hasEnteredForTesting, "a resolver started for a cancelled caller")
     }
 }

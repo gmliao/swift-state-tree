@@ -444,6 +444,10 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
     /// OnInitialize's abandoned groups, as the keeper's `abandonmentCounter` counts them, so a
     /// case can wait for an abandoned group's end on the core too (Review r1 on #996).
     nonisolated let initializeAbandonments = LandAbandonmentCounter()
+    /// Holds the `.initializeResolvers` perform before it starts the run through the box, so a
+    /// case can apply a land failure between the `.initialize` step and the start (Review r3 on
+    /// #996: the box's nil branch).
+    nonisolated let initializeStartGate = CoreDiffArmedGate()
     /// Each `.initializeRecord` effect, as it starts its wait for the recorder: "awaiting the
     /// hand-off", or "no submission" when the step gave it none (966 mutant at the record's
     /// staging).
@@ -663,6 +667,7 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
                     }
                 }
             }
+            await initializeStartGate.take()?.enterAndWait()
             let resolved: Result<LandContext, any Error>
             if let run = resolving.cancellation.start(makeRun) {
                 resolved = await withTaskCancellationHandler { await run.value } onCancel: { run.cancel() }
@@ -4861,6 +4866,61 @@ extension KeeperCoreDifferentialTests {
         #expect(keeperRead.model.initializationPhase == .abandonedByDrain && coreRead.model.initializationPhase == .abandonedByDrain,
                 "keeper \(keeperRead.model.initializationPhase), core \(coreRead.model.initializationPhase)")
         #expect(!keeperRead.holdsInitializeResolversTask && !coreRead.holdsInitializeResolversTask, "a box was made on a failed land")
+    }
+
+    @Test("A land failure that steps between the core's .initialize and its perform's start through the box starts no resolver: the box answers CancellationError, and the drain ends the initialization with the land's failure (Review r3 on #996)")
+    func landFailureBeforeTheCoresStartStartsNoResolver() async throws {
+        let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
+        let landID = "core-diff:init-failed-before-start:\(UUID().uuidString)"
+        let failure = LandFailure(kind: .syncPlan, detail: "#955 start", position: LandFailurePosition(stage: .syncPhase))
+        // Released up front: a resolver that starts passes straight through and marks it entered.
+        let resolverGate = WatermarkGate()
+        resolverGate.release()
+        let startHold = WatermarkGate(), kickHold = WatermarkGate(), drainHold = WatermarkGate()
+        defer {
+            startHold.release()
+            kickHold.release()
+            drainHold.release()
+            CoreDiffInitGates.set(landID, nil)
+        }
+        CoreDiffInitGates.set(landID, resolverGate)
+        #expect(ResolverDeadline.currentInit == nil, "the init deadline is on")
+        let source = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
+        }
+        // The twin's source queues the failure with its kick and drain held, so the copy
+        // carries it unapplied.
+        await source.installHolds(HoldRegistry<LandKeeperHoldPoint>()
+            .on(.serverInputKick, arrival: 1) { await kickHold.enterAndWait() }
+            .on(.inputDrain) { await drainHold.enterAndWait() }.hook)
+        await source.submitLandFailure(failure)
+        guard await kickHold.waitUntilEntered("the source's failure kick") else { return }
+        let harness = KeeperCoreHarness(await source.coreTwinForTesting(initialized: false))
+        await harness.start()
+        let early = Task { try await harness.call(.awaitInitialized) }
+        guard await harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
+
+        // `.initialize` makes the request and its box; the perform is held before the start.
+        harness.initializeStartGate.arm(startHold)
+        await harness.drive(.initialize)
+        guard await startHold.waitUntilEntered("the perform, before its start") else { return }
+        #expect(await harness.differentialRead().holdsInitializeResolversTask, "the side holds no box after .initialize")
+        // The failure steps now: `failLand` cancels the box, which has no task yet.
+        await harness.drive(.inputDrainDue)
+        #expect(await harness.differentialRead().failure != nil, "the failure didn't apply on the core")
+        startHold.release()
+
+        let earlyResult = await resultWithinHangBound(early)
+        let late = await resultWithinHangBound(Task { try await harness.call(.awaitInitialized) })
+        let read = await harness.differentialRead()
+        #expect(!resolverGate.hasEnteredForTesting, "a resolver started after the box was cancelled")
+        let expected = String(describing: failure)
+        for (label, result) in [("early", earlyResult), ("late", late)] {
+            guard case let .failure(error)? = result else { Issue.record("\(label): \(String(describing: result))"); continue }
+            #expect(initializationCause(error) == expected, "\(label): \(error)")
+        }
+        #expect(read.model.initializationPhase == .abandonedByDrain, "\(read.model.initializationPhase)")
+        #expect(!read.holdsInitializeResolversTask, "the side still holds the box")
     }
 
     @Test("At the initialization's record the side no longer holds the resolvers' box, on both paths (#955)")

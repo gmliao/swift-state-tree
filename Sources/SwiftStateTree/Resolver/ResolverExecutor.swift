@@ -101,7 +101,8 @@ public enum ResolverExecutor {
     /// With the deadline off the group still runs in the race, with no timer: a land that fails
     /// during the resolvers cancels them (#955), and the call must return then even if a
     /// resolver ignores the cancellation. Only the abandoned gauges can move, never a timeout.
-    /// A call already cancelled throws `CancellationError` before any resolver starts.
+    /// A call with resolvers, already cancelled, throws `CancellationError` before any resolver
+    /// starts.
     package static func executeInitializeResolvers(
         executors: [any AnyResolverExecutor],
         resolverContext: ResolverContext,
@@ -111,10 +112,14 @@ public enum ResolverExecutor {
         guard !executors.isEmpty else {
             return try await runGroup(executors: executors, resolverContext: resolverContext, landContext: landContext, race: nil)
         }
-        // An initialization cancelled before its group starts (a land failure that cancelled
-        // the run's task after its driver started it, #955) starts no resolver, and nothing is
-        // abandoned. The other lanes don't check here: a cancelled caller still starts its group
-        // and counts it as abandoned until it ends.
+        // An initialization cancelled before this point (a land failure that cancelled the run's
+        // task after its driver started it, #955) starts no resolver, and nothing is abandoned.
+        // Best effort: a cancel that lands after this check, before the race creates the group's
+        // task, still starts the group; the race answers at once, and only a resolver that ignores
+        // the cancel runs on (Review r3 on #996). The other lanes don't check here: on a
+        // deadline-on lane a cancelled caller still starts its group and counts it as abandoned
+        // until it ends; with `RESOLVER_TIMEOUT_MS=0`, and on the destroy lane, the group runs
+        // through `runGroup` and nothing is counted.
         try Task.checkCancellation()
         return try await runWithDeadline(ResolverDeadline.currentInit, executors: executors, resolverContext: resolverContext, landContext: landContext, abandonment: abandonment) {
             $0.noteInitTimedOut()
