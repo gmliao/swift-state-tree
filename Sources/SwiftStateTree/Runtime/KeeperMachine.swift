@@ -458,7 +458,11 @@ enum KeeperEffect<State: StateNodeProtocol>: Sendable {
     /// returns `.actionJobReleased`.
     case actionJobRelease(sequence: Int64, ResolverAbandonment)
     /// OnInitialize's resolvers (`.runResolvers`): `perform` runs them and returns
-    /// `.initializeResolved` with the cancellation of its own task.
+    /// `.initializeResolved` with the cancellation of its own task. It runs them in a task it
+    /// starts through the request's box (`InitializeResolving.cancellation.start`), which a land
+    /// failure cancels (#955), and answers `CancellationError` when the box starts none; a driver
+    /// that bypasses the box leaves the initialization's waiters to a resolver that may never
+    /// return. The test harness does it today; #700's production driver must do the same.
     case initializeResolvers(LandKeeper<State>.InitializeResolving)
     /// The initialize record's submission, awaited off the core: `perform` returns
     /// `.initializeRecorded`.

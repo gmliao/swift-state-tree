@@ -132,6 +132,62 @@ struct KeeperActionJobBoxTests {
     }
 }
 
+/// OnInitialize's resolver box (#955): it decides the start under its lock, so a cancel that
+/// comes first starts no task, and it calls the task's `cancel()` after releasing the lock.
+@Suite("OnInitialize's resolver box: the run's start and an early cancel under one lock (#955)")
+struct KeeperInitializeResolversTaskTests {
+    @Test("A cancel before the start is kept, and the start then creates no task")
+    func cancelBeforeStart() async {
+        let box = KeeperInitializeResolversTask()
+        let made = ActionJobCallerCancellation()
+        box.cancel()
+        let task = box.start { () -> Task<Void, Never> in
+            made.set()
+            return Task {}
+        }
+        #expect(task == nil, "a start after a cancel created its task")
+        #expect(!made.isSet, "a start after a cancel called its factory")
+    }
+
+    @Test("A cancel after the start cancels the started task, and with no cancel the task runs on")
+    func cancelAfterStart() async {
+        let box = KeeperInitializeResolversTask()
+        let wait = CancellableWait()
+        guard let task = box.start({ Task { await wait.run() } }) else {
+            Issue.record("a start with no cancel created no task")
+            return
+        }
+        #expect(!task.isCancelled, "the start cancelled with no cancel")
+        box.cancel()
+        #expect(task.isCancelled)
+        // Cancel here too, so a box that lost the cancel fails the expect instead of hanging.
+        task.cancel()
+        await task.value
+    }
+
+    @Test("A cancellation handler that cancels the box again runs inside the cancel without finding it locked")
+    func handlerReentersTheBox() async {
+        let box = KeeperInitializeResolversTask()
+        let wait = CancellableWait()
+        let reentered = ActionJobCallerCancellation()
+        wait.onCancel = {
+            // Runs synchronously inside the task's `cancel()`: a box that called it under its
+            // lock would deadlock here.
+            box.cancel()
+            reentered.set()
+        }
+        guard let task = box.start({ Task { await wait.run() } }) else {
+            Issue.record("a start with no cancel created no task")
+            return
+        }
+        await wait.waitUntilEntered()
+        box.cancel()
+        #expect(reentered.isSet)
+        task.cancel()
+        await task.value
+    }
+}
+
 /// The destroy's ticket has the job box's shape (D16): the same order, a cancel the body makes
 /// before the flush runs the staged start, must cancel the timer the start installs.
 @Suite("The destroy's ticket: the timer and an early cancel under one lock (#700 K1b-5 D16)")

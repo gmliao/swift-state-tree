@@ -72,6 +72,42 @@ final class KeeperActionJobTask: @unchecked Sendable {
     }
 }
 
+/// OnInitialize's resolver run's cancel handle (#955): the initialization's begin segment makes
+/// it with the `.runResolvers` request, the driver starts the task the resolvers run in through
+/// it, and a land failure cancels it in its own segment (`failLand`). The box decides the start:
+/// the start and the cancel each decide under one lock, so a cancel that comes first starts no
+/// task (Review r2 on #996), and one after it cancels the task. The task's `cancel()` runs after
+/// the lock is released, as in `KeeperActionJobTask`.
+final class KeeperInitializeResolversTask: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelStarted: (@Sendable () -> Void)?
+    private var cancelled = false
+
+    init() {}
+
+    /// Starts the resolvers' task with `make`, under the box's lock, unless a cancel came first:
+    /// then it calls nothing and returns nil. `make` must create an ordinary task and return,
+    /// without waiting on it or calling back into the box (the task's body may start at once,
+    /// before the lock is released; neither driver's body touches the box).
+    func start<Success: Sendable, Failure: Error>(_ make: () -> Task<Success, Failure>) -> Task<Success, Failure>? {
+        lock.withLock { () -> Task<Success, Failure>? in
+            guard !cancelled else { return nil }
+            let task = make()
+            cancelStarted = { task.cancel() }
+            return task
+        }
+    }
+
+    /// Cancels the started task, or, before the start, marks the box so nothing starts.
+    func cancel() {
+        let started = lock.withLock { () -> (@Sendable () -> Void)? in
+            cancelled = true
+            return cancelStarted
+        }
+        started?()
+    }
+}
+
 /// Tests: what a slot watcher waits for, a fill or a waiter, and on which slot.
 struct KeeperSlotWatchKey: Hashable {
     let waiter: Bool

@@ -178,6 +178,7 @@ enum KeeperCensus {
             "turnSide.playerServices": .outside(.playerServices),
             // K2-2 routes the job lane on the core before it wires the keeper (plan §16 item 17).
             "turnSide.actions.jobTasks": .replaced(by: "K2"),
+            "turnSide.initializeResolversTask": .replaced(by: "K2"),
             "turnSide.actions.removalWaiters": .replaced(by: "K2"),
             "turnSide.actions.slotWaiters": .replaced(by: "K2"),
             "turnSide.actions.slotWatchers": .replaced(by: "K2"),
@@ -312,6 +313,7 @@ extension KeeperCensus {
     /// step. The box goes once its last row has moved; this table is the checklist.
     static let sideStoreDestinations: [String: String] = [
         "turnSide.submissions": "the recorder hand-off: outputs that the core's flush submits",
+        "turnSide.initializeResolversTask": "OnInitialize's resolver run's box (#955): the request carries it, the driver starts its task through it, and the failing step cancels it; it goes with the initialization's request once a core driver owns it (#700)",
         "turnSide.actions": "action jobs, keeper-only in K2-1: K2-2 routes them (jobTasks: one run per job, the box and the release as inputs; slotWaiters: coreSlotReplies, then replies); K5 keys them",
         "turnSide.failures": "the effect and the reply carry the failure (§4.3); the table only when nobody waits; while its record is in flight, model.inFlightRecordResults owns it (K22-Q5)",
         "turnSide.debugDrainWaiters": ".freeze's sendAndWait reply",

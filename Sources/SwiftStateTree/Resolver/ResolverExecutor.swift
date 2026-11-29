@@ -97,16 +97,31 @@ public enum ResolverExecutor {
     /// `executeResolvers` with the OnInitialize deadline (`RESOLVER_INIT_TIMEOUT_MS`, #104).
     /// Every join, leave and action awaits the initialization, so a stuck OnInitialize resolver
     /// would hold them all; a timeout fails the land's initialization instead.
+    ///
+    /// With the deadline off the group still runs in the race, with no timer: a land that fails
+    /// during the resolvers cancels them (#955), and the call must return then even if a
+    /// resolver ignores the cancellation. Only the abandoned gauges can move, never a timeout.
+    /// A call with resolvers, already cancelled, throws `CancellationError` before any resolver
+    /// starts.
     package static func executeInitializeResolvers(
         executors: [any AnyResolverExecutor],
         resolverContext: ResolverContext,
         landContext: LandContext,
         abandonment: ResolverAbandonment
     ) async throws -> LandContext {
-        guard !executors.isEmpty, let deadline = ResolverDeadline.currentInit else {
+        guard !executors.isEmpty else {
             return try await runGroup(executors: executors, resolverContext: resolverContext, landContext: landContext, race: nil)
         }
-        return try await runWithDeadline(deadline, executors: executors, resolverContext: resolverContext, landContext: landContext, abandonment: abandonment) {
+        // An initialization cancelled before this point (a land failure that cancelled the run's
+        // task after its driver started it, #955) starts no resolver, and nothing is abandoned.
+        // Best effort: a cancel that lands after this check, before the race creates the group's
+        // task, still starts the group; the race answers at once, and only a resolver that ignores
+        // the cancel runs on (Review r3 on #996). The other lanes don't check here: on a
+        // deadline-on lane a cancelled caller still starts its group and counts it as abandoned
+        // until it ends; with `RESOLVER_TIMEOUT_MS=0`, and on the destroy lane, the group runs
+        // through `runGroup` and nothing is counted.
+        try Task.checkCancellation()
+        return try await runWithDeadline(ResolverDeadline.currentInit, executors: executors, resolverContext: resolverContext, landContext: landContext, abandonment: abandonment) {
             $0.noteInitTimedOut()
         }
     }
@@ -122,8 +137,9 @@ public enum ResolverExecutor {
         try await runGroup(executors: executors, resolverContext: resolverContext, landContext: landContext, race: nil)
     }
 
-    /// Races the group against `deadline` (#104). The race returns at the deadline even if a
-    /// resolver ignores cancellation: a task group waits for its children, so the group runs in
+    /// Races the group against `deadline` (#104); a nil deadline arms no timer, and only the
+    /// caller's cancellation ends the race early (#955). The race returns at the deadline even
+    /// if a resolver ignores cancellation: a task group waits for its children, so the group runs in
     /// an unstructured task the race doesn't wait for. A late result is dropped; the race writes
     /// no keeper state, so nothing changes when the abandoned task ends.
     ///
@@ -138,7 +154,7 @@ public enum ResolverExecutor {
     /// Every abandoned gauge moves through `abandonment`'s transitions: up when the deadline or
     /// the cancellation wins the race, down when the group's task ends (#364).
     private static func runWithDeadline(
-        _ deadline: Duration,
+        _ deadline: Duration?,
         executors: [any AnyResolverExecutor],
         resolverContext: ResolverContext,
         landContext: LandContext,
@@ -161,6 +177,7 @@ public enum ResolverExecutor {
                     await ResolverDeadline.beforeResultDeliveryForTesting?()
                     race.settle(result)
                 }
+                guard let deadline else { return }
                 let timer = Task {
                     // A cancelled sleep: the group settled first.
                     guard (try? await safeTaskSleep(for: deadline)) != nil else { return }
