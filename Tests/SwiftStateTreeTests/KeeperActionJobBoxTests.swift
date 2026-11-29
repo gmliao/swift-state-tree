@@ -132,32 +132,35 @@ struct KeeperActionJobBoxTests {
     }
 }
 
-/// OnInitialize's resolver box has the job box's shape (#955): the same orders, and the task's
-/// `cancel()` called after the box's lock is released.
-@Suite("OnInitialize's resolver box: the run's task and an early cancel under one lock (#955)")
+/// OnInitialize's resolver box (#955): it decides the start under its lock, so a cancel that
+/// comes first starts no task, and it calls the task's `cancel()` after releasing the lock.
+@Suite("OnInitialize's resolver box: the run's start and an early cancel under one lock (#955)")
 struct KeeperInitializeResolversTaskTests {
-    @Test("A cancel before the install is kept, and the install cancels the task it installs")
-    func cancelBeforeInstall() async {
+    @Test("A cancel before the start is kept, and the start then creates no task")
+    func cancelBeforeStart() async {
         let box = KeeperInitializeResolversTask()
-        let wait = CancellableWait()
+        let made = ActionJobCallerCancellation()
         box.cancel()
-        let task = Task { await wait.run() }
-        box.install(task)
-        #expect(task.isCancelled)
-        // Cancel here too, so a box that lost the cancel fails the expect instead of hanging.
-        task.cancel()
-        await task.value
+        let task = box.start { () -> Task<Void, Never> in
+            made.set()
+            return Task {}
+        }
+        #expect(task == nil, "a start after a cancel created its task")
+        #expect(!made.isSet, "a start after a cancel called its factory")
     }
 
-    @Test("A cancel after the install cancels the installed task, and with no cancel the task runs on")
-    func cancelAfterInstall() async {
+    @Test("A cancel after the start cancels the started task, and with no cancel the task runs on")
+    func cancelAfterStart() async {
         let box = KeeperInitializeResolversTask()
         let wait = CancellableWait()
-        let task = Task { await wait.run() }
-        box.install(task)
-        #expect(!task.isCancelled, "the install cancelled with no cancel")
+        guard let task = box.start({ Task { await wait.run() } }) else {
+            Issue.record("a start with no cancel created no task")
+            return
+        }
+        #expect(!task.isCancelled, "the start cancelled with no cancel")
         box.cancel()
         #expect(task.isCancelled)
+        // Cancel here too, so a box that lost the cancel fails the expect instead of hanging.
         task.cancel()
         await task.value
     }
@@ -173,28 +176,12 @@ struct KeeperInitializeResolversTaskTests {
             box.cancel()
             reentered.set()
         }
-        let task = Task { await wait.run() }
-        box.install(task)
-        await wait.waitUntilEntered()
-        box.cancel()
-        #expect(reentered.isSet)
-        task.cancel()
-        await task.value
-    }
-
-    @Test("A cancellation handler that cancels the box again runs inside the install's forwarded cancel without finding it locked")
-    func handlerReentersTheBoxDuringTheForwardedCancel() async {
-        let box = KeeperInitializeResolversTask()
-        let wait = CancellableWait()
-        let reentered = ActionJobCallerCancellation()
-        wait.onCancel = {
-            box.cancel()
-            reentered.set()
+        guard let task = box.start({ Task { await wait.run() } }) else {
+            Issue.record("a start with no cancel created no task")
+            return
         }
-        let task = Task { await wait.run() }
         await wait.waitUntilEntered()
         box.cancel()
-        box.install(task)
         #expect(reentered.isSet)
         task.cancel()
         await task.value

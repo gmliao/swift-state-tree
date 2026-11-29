@@ -72,35 +72,37 @@ final class KeeperActionJobTask: @unchecked Sendable {
     }
 }
 
-/// OnInitialize's resolver run's cancel handle (#955), in `KeeperActionJobTask`'s shape: the
-/// initialization's begin segment makes it with the `.runResolvers` request, the driver installs
-/// the task the resolvers run in, and a land failure cancels it in its own segment (`failLand`).
-/// A cancel that comes first is kept, so the install that follows cancels the task it installs.
-/// The install and its check, and the cancel, each decide under one lock, and the task's
-/// `cancel()` runs after the lock is released, as in `KeeperActionJobTask`.
+/// OnInitialize's resolver run's cancel handle (#955): the initialization's begin segment makes
+/// it with the `.runResolvers` request, the driver starts the task the resolvers run in through
+/// it, and a land failure cancels it in its own segment (`failLand`). The box decides the start:
+/// the start and the cancel each decide under one lock, so a cancel that comes first starts no
+/// task (Review r2 on #996), and one after it cancels the task. The task's `cancel()` runs after
+/// the lock is released, as in `KeeperActionJobTask`.
 final class KeeperInitializeResolversTask: @unchecked Sendable {
     private let lock = NSLock()
-    private var cancelInstalled: (@Sendable () -> Void)?
+    private var cancelStarted: (@Sendable () -> Void)?
     private var cancelled = false
 
     init() {}
 
-    /// Installs the resolvers' task; cancels it at once when a cancel came first.
-    func install<Success: Sendable, Failure: Error>(_ task: Task<Success, Failure>) {
-        let cancelNow = lock.withLock { () -> Bool in
-            cancelInstalled = { task.cancel() }
-            return cancelled
+    /// Starts the resolvers' task with `make`, under the box's lock, unless a cancel came first:
+    /// then it calls nothing and returns nil. `make` only creates the task; its body runs later.
+    func start<Success: Sendable, Failure: Error>(_ make: () -> Task<Success, Failure>) -> Task<Success, Failure>? {
+        lock.withLock { () -> Task<Success, Failure>? in
+            guard !cancelled else { return nil }
+            let task = make()
+            cancelStarted = { task.cancel() }
+            return task
         }
-        if cancelNow { task.cancel() }
     }
 
-    /// Cancels the installed task, or, before the install, marks the box so the install cancels.
+    /// Cancels the started task, or, before the start, marks the box so nothing starts.
     func cancel() {
-        let installed = lock.withLock { () -> (@Sendable () -> Void)? in
+        let started = lock.withLock { () -> (@Sendable () -> Void)? in
             cancelled = true
-            return cancelInstalled
+            return cancelStarted
         }
-        installed?()
+        started?()
     }
 }
 

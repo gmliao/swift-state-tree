@@ -101,6 +101,7 @@ public enum ResolverExecutor {
     /// With the deadline off the group still runs in the race, with no timer: a land that fails
     /// during the resolvers cancels them (#955), and the call must return then even if a
     /// resolver ignores the cancellation. Only the abandoned gauges can move, never a timeout.
+    /// A call already cancelled throws `CancellationError` before any resolver starts.
     package static func executeInitializeResolvers(
         executors: [any AnyResolverExecutor],
         resolverContext: ResolverContext,
@@ -110,6 +111,11 @@ public enum ResolverExecutor {
         guard !executors.isEmpty else {
             return try await runGroup(executors: executors, resolverContext: resolverContext, landContext: landContext, race: nil)
         }
+        // An initialization cancelled before its group starts (a land failure that cancelled
+        // the run's task after its driver started it, #955) starts no resolver, and nothing is
+        // abandoned. The other lanes don't check here: a cancelled caller still starts its group
+        // and counts it as abandoned until it ends.
+        try Task.checkCancellation()
         return try await runWithDeadline(ResolverDeadline.currentInit, executors: executors, resolverContext: resolverContext, landContext: landContext, abandonment: abandonment) {
             $0.noteInitTimedOut()
         }
@@ -154,10 +160,6 @@ public enum ResolverExecutor {
         // Read here: the cancellation handler runs in the canceller's context, not this task's.
         let groupEnded = ResolverDeadline.abandonedGroupEndedForTesting
         let race = ResolverDeadlineRace(names: executors.map(extractResolverName))
-        // A caller cancelled before the group starts starts no resolver: a land failure that
-        // cancelled OnInitialize's box before its driver installed the task (#955 r1). Nothing
-        // is abandoned then, so no gauge moves.
-        try Task.checkCancellation()
         let work = Task {
             try await runGroup(executors: executors, resolverContext: resolverContext, landContext: landContext, race: race)
         }

@@ -645,23 +645,30 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
             result = .actionJobReleased(sequence: sequence)
         case let .initializeResolvers(resolving):
             initializeResolvingSeen.set(resolving)
-            // As the keeper's driver: the resolvers in a task installed in the request's box, which
-            // a land failure cancels (#955), then this task's cancellation, read here
+            // As the keeper's driver: the resolvers in a task started through the request's box,
+            // which a land failure cancels (#955), then this task's cancellation, read here
             // (Notes/solutions/2026-11-27-a-core-step-reads-the-drivers-task-not-the-callers.md).
-            let run = Task { () -> Result<LandContext, any Error> in
-                do {
-                    return .success(try await ResolverExecutor.executeInitializeResolvers(
-                        executors: resolving.executors,
-                        resolverContext: resolving.resolverContext,
-                        landContext: resolving.ctx,
-                        abandonment: ResolverAbandonment(kind: .onInitialize, counter: initializeAbandonments, metrics: ResolverDeadline.metrics)
-                    ))
-                } catch {
-                    return .failure(error)
+            let abandonment = ResolverAbandonment(kind: .onInitialize, counter: initializeAbandonments, metrics: ResolverDeadline.metrics)
+            let makeRun = {
+                Task { () -> Result<LandContext, any Error> in
+                    do {
+                        return .success(try await ResolverExecutor.executeInitializeResolvers(
+                            executors: resolving.executors,
+                            resolverContext: resolving.resolverContext,
+                            landContext: resolving.ctx,
+                            abandonment: abandonment
+                        ))
+                    } catch {
+                        return .failure(error)
+                    }
                 }
             }
-            resolving.cancellation.install(run)
-            let resolved = await withTaskCancellationHandler { await run.value } onCancel: { run.cancel() }
+            let resolved: Result<LandContext, any Error>
+            if let run = resolving.cancellation.start(makeRun) {
+                resolved = await withTaskCancellationHandler { await run.value } onCancel: { run.cancel() }
+            } else {
+                resolved = .failure(CancellationError())
+            }
             result = .initializeResolved(resolving, resolved, initializationTaskCancelled: Task.isCancelled)
         case let .initializeRecord(submission):
             await armedRecordGate.take()?.enterAndWait()
@@ -4721,7 +4728,7 @@ extension KeeperCoreDifferentialTests {
         let keeperWaiter = Task { await keeperInitializationCause(direct) }
         #expect(await direct.waitForInitializationWaitersForTesting(1), "the keeper's second leave never waited for the initialization")
         await direct.submitLandFailure(failure)
-        #expect(await direct.waitForFailureForTesting(), "the failure ended the keeper's land")
+        #expect(await direct.waitForFailureForTesting(), "the failure didn't end the keeper's land")
         guard let keeperStarterCause = await valueWithinHangBound(keeperStarter),
               let keeperWaiterCause = await valueWithinHangBound(keeperWaiter) else {
             Issue.record("the keeper's callers weren't answered while OnInitialize's resolver was held")
@@ -4792,15 +4799,18 @@ extension KeeperCoreDifferentialTests {
         }
     }
 
-    @Test("A land failure applied before the initialization begins ends it with the land's failure and starts none of OnInitialize's resolvers, with the deadlines off, on both paths (Review r1 on #996, MF1)")
+    @Test("A land failure applied before the initialization begins ends it with the land's failure and starts none of OnInitialize's resolvers, with the deadlines off, on both paths (Review r1 and r2 on #996)")
     func landFailureBeforeTheInitializationStartsNoResolver() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
         let landID = "core-diff:init-failed-first:\(UUID().uuidString)"
         let failure = LandFailure(kind: .syncPlan, detail: "#955 first", position: LandFailurePosition(stage: .syncPhase))
-        // The resolver would hold here; the case fails if it is ever entered.
-        let gate = WatermarkGate()
-        defer { gate.release(); CoreDiffInitGates.set(landID, nil) }
-        CoreDiffInitGates.set(landID, gate)
+        // One gate per path, released up front: a resolver that starts passes straight through
+        // and marks its gate entered, so a started resolver fails the case by assertion, on each
+        // path, instead of parking it (Review r2 on #996).
+        let keeperGate = WatermarkGate(), coreGate = WatermarkGate()
+        keeperGate.release()
+        coreGate.release()
+        defer { CoreDiffInitGates.set(landID, nil) }
         func keeper() -> LandKeeper<CoreDiffState> {
             LandKeeperTesting.$defersInitialization.withValue(true) {
                 LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
@@ -4812,17 +4822,18 @@ extension KeeperCoreDifferentialTests {
 
         // The keeper: the deferred initialization hasn't begun when the land fails; the first
         // caller then starts it.
+        CoreDiffInitGates.set(landID, keeperGate)
         await direct.submitLandFailure(failure)
         #expect(await direct.waitForFailureForTesting(), "the failure didn't end the keeper's land")
         #expect(direct.isDraining, "the keeper's drain didn't start")
-        guard let keeperCause = await valueWithinHangBound(Task { await keeperInitializationCause(direct) }) else {
-            Issue.record("the keeper's initialization didn't end: a resolver started on the failed land")
-            return
-        }
+        let keeperCause = await valueWithinHangBound(Task { await keeperInitializationCause(direct) })
         let keeperRead = await direct.differentialReadForTesting()
+        #expect(!keeperGate.hasEnteredForTesting, "a resolver started on the keeper's land that had already failed")
 
         // The core: the twin's source queues the failure with its kick and drain held, so the
-        // copy carries it unapplied; the failure then steps (`.inputDrainDue`) before `.initialize`.
+        // copy carries it unapplied. An early waiter parks, the failure steps (`.inputDrainDue`),
+        // then `.initialize`.
+        CoreDiffInitGates.set(landID, coreGate)
         let kickHold = WatermarkGate(), drainHold = WatermarkGate()
         defer { kickHold.release(); drainHold.release() }
         await source.installHolds(HoldRegistry<LandKeeperHoldPoint>()
@@ -4832,16 +4843,21 @@ extension KeeperCoreDifferentialTests {
         guard await kickHold.waitUntilEntered("the source's failure kick") else { return }
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(initialized: false))
         await harness.start()
+        let coreEarly = Task { try await harness.call(.awaitInitialized) }
+        guard await harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
         await harness.drive(.inputDrainDue)
         #expect(await harness.differentialRead().failure != nil, "the failure didn't apply on the core")
         await harness.drive(.initialize)
-        let coreResult = await resultWithinHangBound(Task { try await harness.call(.awaitInitialized) })
+        let coreEarlyResult = await resultWithinHangBound(coreEarly)
+        let coreLate = await resultWithinHangBound(Task { try await harness.call(.awaitInitialized) })
         let coreRead = await harness.differentialRead()
+        #expect(!coreGate.hasEnteredForTesting, "a resolver started on the core's land that had already failed")
 
-        #expect(!gate.hasEnteredForTesting, "a resolver started on a land that had already failed")
-        #expect(keeperCause == expected, "keeper: \(keeperCause)")
-        guard case let .failure(error)? = coreResult else { Issue.record("core: \(String(describing: coreResult))"); return }
-        #expect(initializationCause(error) == expected, "core: \(error)")
+        #expect(keeperCause == expected, "keeper: \(String(describing: keeperCause))")
+        for (label, result) in [("early", coreEarlyResult), ("late", coreLate)] {
+            guard case let .failure(error)? = result else { Issue.record("core \(label): \(String(describing: result))"); continue }
+            #expect(initializationCause(error) == expected, "core \(label): \(error)")
+        }
         #expect(keeperRead.model.initializationPhase == .abandonedByDrain && coreRead.model.initializationPhase == .abandonedByDrain,
                 "keeper \(keeperRead.model.initializationPhase), core \(coreRead.model.initializationPhase)")
         #expect(!keeperRead.holdsInitializeResolversTask && !coreRead.holdsInitializeResolversTask, "a box was made on a failed land")
