@@ -3487,6 +3487,13 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         return !registered && joiningSessions[sessionID]?.inTurn?.transportRegistered == false
     }
 
+    /// Tests: an expected admission for `sessionID`, as a join's `performJoinQueued` leaves it
+    /// before the keeper's join (no join response, so not completed in a turn): a case calls the
+    /// in-step admission (`admitJoiningSessionInStep`) without a turn core around it.
+    package func expectAdmissionForTesting(_ sessionID: SessionID) {
+        expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: nil, joinResponse: nil, joinDeadline: nil, joinAttempt: nil, attemptEnd: nil)
+    }
+
     /// Tests: whether the adapter still holds a join attempt's bookkeeping for the session: its
     /// expected admission, and its member join attempt.
     package func joinBookkeepingForTesting(_ sessionID: SessionID) -> (expectedAdmission: Bool, memberJoinAttempt: Bool) {
