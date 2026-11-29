@@ -5341,8 +5341,12 @@ struct KeeperFacadeSyncEntryTests {
         let gateBefore = await pair.harness.attachedGate()
 
         // The settle's witness is asked through `callOut` in the settle's step; the callback
-        // runs there.
-        let coreOutcome = Self.describe(await pair.harness.settleTurn(via: corePort, fence: Self.fence))
+        // runs there. The failure's teardown is held, so the gate is read before the drain
+        // attaches its stand-in.
+        var coreOutcome = ""
+        let gateAfter = await readHoldingFailureTeardown(pair, step: {
+            coreOutcome = Self.describe(await pair.harness.settleTurn(via: corePort, fence: Self.fence))
+        }, read: { await pair.harness.attachedGate() })
 
         // Read right after the step: a send the facade let through would have stepped by now.
         #expect(await pair.harness.steppedCount("setTransport") == attachesBefore, "no .setTransport stepped")
@@ -5357,7 +5361,6 @@ struct KeeperFacadeSyncEntryTests {
                 "one refusal, applied by the settle's callOut and not the backstop: before \(coreBefore), after \(coreAfter)")
         let coreCloses = corePort.trace.all.filter { $0.hasPrefix("closeOutputs") }
         #expect(coreCloses == ["closeOutputs keeperReentry \(entry.rawValue) was called while a turn body ran"], "the \(gate.rawValue) gate closed once: \(coreCloses)")
-        let gateAfter = await pair.harness.attachedGate()
         #expect(gateAfter.name == gateBefore.name && gateAfter.matches, "the attached port is unchanged: before \(gateBefore), after \(gateAfter)")
 
         // The stated contract change (plan §15's table): the keeper has no guard on the other
