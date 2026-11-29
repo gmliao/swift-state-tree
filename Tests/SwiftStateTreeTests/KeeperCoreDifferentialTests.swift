@@ -3791,7 +3791,7 @@ extension KeeperCoreDifferentialTests {
     }
 
     @Test("A drain in the stop's window before its shutdown turn applies, on a land whose freeze held a server input, is refused closed, so its resume can't put the held input back ahead of the drain: the input is never applied, on both paths (Review r1 and r2 on #987, MF)")
-    func drainAfterTheShutdownTurnKeepsHeldInputsOut() async throws {
+    func drainBeforeTheShutdownTurnKeepsHeldInputsOut() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
         let landID = "core-diff:stop-frozen-redrain:\(UUID().uuidString)"
         func keeper() -> LandKeeper<CoreDiffState> {
@@ -3836,9 +3836,11 @@ extension KeeperCoreDifferentialTests {
 
         // The writes that would answer by another route haven't happened: no drain flag, and the
         // freeze's server input is still held (`releaseHeldInputsForDrain` runs at the shutdown turn).
-        #expect(!direct.isDraining, "the keeper's drain flag is set already")
+        let coreBeforeRead = await harness.differentialRead()
+        #expect(!direct.isDraining && !coreBeforeRead.isDraining,
+                "the drain flag is set already: keeper \(direct.isDraining), core \(coreBeforeRead.isDraining)")
         let keeperBefore = await direct.differentialReadForTesting().model
-        let coreBefore = await harness.differentialRead().model
+        let coreBefore = coreBeforeRead.model
         #expect(keeperBefore.shutdownRequested && coreBefore.shutdownRequested, "a stop hasn't committed")
         #expect(keeperBefore.serverInputsHeldWhileFrozen.count == 1 && coreBefore.serverInputsHeldWhileFrozen.count == 1,
                 "held: keeper \(keeperBefore.serverInputsHeldWhileFrozen.count), core \(coreBefore.serverInputsHeldWhileFrozen.count)")
