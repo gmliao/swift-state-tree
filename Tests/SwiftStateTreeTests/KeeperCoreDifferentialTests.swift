@@ -575,22 +575,8 @@ extension LiveLandTurns {
         store.withSide { $0.actions.jobTask(sequence) }
     }
 
-    /// The sync entries, as the keeper's: each query names the owner, and its arm asks the
-    /// port's witness at the keeper entry's point (K2-2 plan §9, #948 round 2). `query` answers
-    /// in place (`TurnActor.query` steps synchronously).
-    func syncTurnNow(via port: any LandKeeperTransport, reason: SyncTurnReason, ticket: SyncTurnTicket? = nil) -> InTurnSyncResult {
-        guard case let .syncTurn(result) = ask(.syncTurnNow(port: port, owner: owner, reason: reason, ticket: ticket)) else {
-            preconditionFailure("syncTurnNow's answer")
-        }
-        return result
-    }
-
-    func syncTurnTicket(via port: any LandKeeperTransport) -> SyncTurnTicket? {
-        guard case let .syncTurnTicket(ticket) = ask(.syncTurnTicket(port: port, owner: owner)) else {
-            preconditionFailure("syncTurnTicket's answer")
-        }
-        return ticket
-    }
+    // The sync entries (`syncTurnNow(via:reason:ticket:)`, `syncTurnTicket(via:)`) are the
+    // facade's own since K2-2 commit 4d-1 (`KeeperOwner.swift`): the cases call them there.
 
     func ask(_ question: KeeperQuery) -> KeeperAnswer<State> {
         query(question)
@@ -751,6 +737,10 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     private var witnessCalls = 0
     /// The next in-turn witness re-enters `keeper` (the settle's `.settleCheck`, #948 round 2).
     func armWitnessReentry(_ keeper: LandKeeper<CoreDiffState>) { lock.withLock { witnessReentryKeeper = keeper } }
+    private var witnessCallback: (@Sendable () -> Void)?
+    /// The next in-turn witness calls `callback` first (K2-2 commit 4d-1: a callback into a
+    /// facade entry, or into the keeper's twin, from inside the settle's step).
+    func armWitnessCallback(_ callback: @escaping @Sendable () -> Void) { lock.withLock { witnessCallback = callback } }
     private weak var foldsReentryKeeper: LandKeeper<CoreDiffState>?
     /// The next `recordsInTurnSyncFolds` read re-enters `keeper` (Review r1 on #990).
     func armFoldsReentry(_ keeper: LandKeeper<CoreDiffState>) { lock.withLock { foldsReentryKeeper = keeper } }
@@ -778,6 +768,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     /// What the in-turn witness answers (a refusing port answers false for every owner).
     var witnessAnswer = true
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool {
+        if let callback = lock.withLock({ () -> (@Sendable () -> Void)? in defer { witnessCallback = nil }; return witnessCallback }) {
+            callback()
+        }
         if let reentry = lock.withLock({ () -> LandKeeper<CoreDiffState>? in
             witnessCalls += 1
             defer { witnessReentryKeeper = nil }
@@ -5195,5 +5188,188 @@ struct KeeperCoreAttachedGateTests {
         }, read: { await pair.harness.attachedGate() })
         #expect(gate.name == "CoreDiffTraceTransport" && gate.matches, "the refused attach changed nothing: \(gate)")
         #expect(refused.witnessCount == 1 && second.witnessCount == 1, "witness: refused \(refused.witnessCount), second \(second.witnessCount)")
+    }
+}
+
+/// K2-2 commit 4d-1 (plan §14.2, §15's table): the facade's attach and sync queries on the live
+/// owner (`KeeperOwner.swift`), outside a step and from inside one.
+@Suite("The facade's attach and sync queries on the core (#700 K2-2 commit 4d-1)", .timeLimit(.minutes(1)))
+struct KeeperFacadeSyncEntryTests {
+    /// The table's rows.
+    enum Entry: String, CaseIterable, Sendable, CustomTestStringConvertible {
+        case setTransport, syncTurnNow, settleTurn, syncTurnTicket, requestJoinSyncTurn
+        var testDescription: String { rawValue }
+        /// The keeper refuses it during a body today (`bodyDepth`, `noteReentry`).
+        var keeperRefuses: Bool { self == .setTransport || self == .syncTurnNow || self == .settleTurn }
+        /// What the refused call answers on the facade.
+        var refusedAnswer: String {
+            switch self {
+            case .setTransport, .requestJoinSyncTurn: "-"
+            case .syncTurnNow: "skipped"
+            case .settleTurn: "closed -"
+            case .syncTurnTicket: "nil"
+            }
+        }
+    }
+
+    /// The gate a refusal closes.
+    enum Gate: String, CaseIterable, Sendable, CustomTestStringConvertible {
+        /// A port attached: the attached gate's copy holds it.
+        case attached
+        /// No port attached, a requester bound (`syncTurnTicket`): the requester box holds it.
+        case requester
+        var testDescription: String { rawValue }
+    }
+
+    private static func describe(_ outcome: LandKeeper<CoreDiffState>.SettleTurnOutcome) -> String {
+        switch outcome {
+        case .settled(_, _, _, let planned): "settled planned=\(planned)"
+        case .timedOut: "timedOut"
+        case .released: "released"
+        case .closed(let failure): "closed \(failure.map { "\($0.kind)" } ?? "-")"
+        case .refused(let refusal): "refused \(refusal)"
+        case .failed(let failure): "failed \(failure.kind)"
+        }
+    }
+
+    private static let fence = LandKeeper<CoreDiffState>.SettleFence(generation: 1, deadline: ContinuousClock.now + .seconds(3600))
+
+    /// The facade's call of `entry` through `port`, as the callback makes it.
+    private static func call(_ entry: Entry, on turns: isolated LiveLandTurns<CoreDiffState>, via port: CoreDiffTraceTransport) -> String {
+        switch entry {
+        case .setTransport: turns.setTransport(nil); return "-"
+        case .syncTurnNow: return "\(turns.syncTurnNow(via: port, reason: .syncNow))"
+        case .settleTurn: return describe(turns.settleTurn(via: port, fence: fence))
+        case .syncTurnTicket: return turns.syncTurnTicket(via: port) == nil ? "nil" : "ticket"
+        case .requestJoinSyncTurn: turns.requestJoinSyncTurn(); return "-"
+        }
+    }
+
+    /// The keeper's call of `entry`, the twin of a guarded entry. The two unguarded entries
+    /// have no twin: on the keeper, `syncTurnTicket` called from inside a body writes the model
+    /// the body holds (the exclusivity trap #865's guards keep a callback away from), and
+    /// `requestJoinSyncTurn` is async, so a synchronous callback can't call it.
+    private static func call(_ entry: Entry, on keeper: isolated LandKeeper<CoreDiffState>, via port: CoreDiffTraceTransport) -> String {
+        switch entry {
+        case .setTransport: keeper.setTransport(nil); return "-"
+        case .syncTurnNow: return "\(keeper.syncTurnNow(via: port, reason: .syncNow))"
+        case .settleTurn: return describe(keeper.settleTurn(via: port, fence: fence))
+        case .syncTurnTicket, .requestJoinSyncTurn: preconditionFailure("no keeper twin for \(entry)")
+        }
+    }
+
+    /// A frozen tickless pair with one player, its gate set up on each path as `gate` says.
+    private static func frozenPair(_ name: String, _ gate: Gate) async -> (pair: CoreDiffPair, keeperPort: CoreDiffTraceTransport, corePort: CoreDiffTraceTransport) {
+        var pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), name)
+        let keeperPort = CoreDiffTraceTransport(CoreDiffTrace()), corePort = CoreDiffTraceTransport(CoreDiffTrace())
+        if gate == .attached {
+            pair.transports = true
+            await pair.keeper.setTransport(keeperPort)
+            await pair.harness.setTransport(corePort)
+        }
+        _ = await bothJoin(pair, "p1", "c1")
+        #expect(await pair.keeper.debugFreeze(generation: 1, timeout: .seconds(5)))
+        #expect(await coreFreeze(pair, 1, .seconds(5)) == true)
+        if gate == .requester {
+            #expect(await pair.keeper.syncTurnTicket(via: keeperPort) != nil)
+            #expect(await pair.harness.syncTurnTicket(via: corePort) != nil)
+            #expect(await pair.harness.hasBoundRequester(), "the requester is bound")
+        }
+        return (pair, keeperPort, corePort)
+    }
+
+    @Test("Outside a step each entry forwards to its core input or query: the attach, a ticket, a sync-only turn, a join-sync turn, a settle and a detach leave the same state as the keeper's entries (plan §15, 4d-1)")
+    func entriesForwardOutsideAStep() async throws {
+        var pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-forward")
+        pair.transports = true
+        let keeperPort = CoreDiffTraceTransport(CoreDiffTrace()), corePort = CoreDiffTraceTransport(CoreDiffTrace())
+        await pair.keeper.setTransport(keeperPort)
+        await pair.harness.setTransport(corePort)
+        #expect(await pair.harness.steppedCount("setTransport") == 1, "the attach stepped once, before the call returned")
+        #expect(await pair.harness.attachedGate().matches)
+        _ = await bothJoin(pair, "p1", "c1")
+        await pair.expectSame("after the attach and a join")
+
+        let keeperTicket = await pair.keeper.syncTurnTicket(via: keeperPort)
+        let coreTicket = await pair.harness.syncTurnTicket(via: corePort)
+        #expect(keeperTicket != nil && coreTicket != nil, "keeper \(String(describing: keeperTicket)), core \(String(describing: coreTicket))")
+        let keeperSync = await pair.keeper.syncTurnNow(via: keeperPort, reason: .lagTimer, ticket: keeperTicket)
+        let coreSync = await pair.harness.syncTurnNow(via: corePort, reason: .lagTimer, ticket: coreTicket)
+        #expect(keeperSync == coreSync, "keeper \(keeperSync), core \(coreSync)")
+        await pair.expectSame("after a ticketed sync-only turn")
+
+        keeperPort.joinsAwaiting = true
+        corePort.joinsAwaiting = true
+        await pair.keeper.requestJoinSyncTurn()
+        await pair.harness.requestJoinSyncTurn()
+        #expect(await pair.harness.steppedCount("requestJoinSyncTurn") == 1, "the join-sync turn stepped before the call returned")
+        #expect(await pair.harness.differentialRead().model.joinSyncRequestTurnsForTesting == 1)
+        keeperPort.joinsAwaiting = false
+        corePort.joinsAwaiting = false
+        await pair.expectSame("after a join-sync turn")
+
+        #expect(await pair.keeper.debugFreeze(generation: 1, timeout: .seconds(5)))
+        #expect(await coreFreeze(pair, 1, .seconds(5)) == true)
+        let keeperSettle = Self.describe(await pair.keeper.settleTurn(via: keeperPort, fence: Self.fence))
+        let coreSettle = Self.describe(await pair.harness.settleTurn(via: corePort, fence: Self.fence))
+        #expect(keeperSettle == coreSettle && coreSettle == "settled planned=false", "keeper \(keeperSettle), core \(coreSettle)")
+        await pair.expectSame("after a settle")
+
+        await pair.keeper.setTransport(nil)
+        await pair.harness.setTransport(nil)
+        #expect(await pair.harness.attachedGate().name == "-")
+        await pair.expectSame("after a detach")
+    }
+
+    @Test("Called back from a port call inside a core step, each entry is refused: it sends nothing, closes the current gate once, and the step whose call made the callback fails the land (refused in its callOut); the keeper refuses the three entries it guards with the same outputs (plan §14.2, §15's table)", arguments: Entry.allCases, Gate.allCases)
+    func entryRefusedDuringAStep(_ entry: Entry, _ gate: Gate) async throws {
+        let (pair, keeperPort, corePort) = await Self.frozenPair("facade-refusal-\(entry.rawValue)-\(gate.rawValue)", gate)
+        let source = try #require(pair.source)
+        let coreAnswer = CoreDiffLatest<String>(), keeperAnswer = CoreDiffLatest<String>()
+        let turns = pair.harness, keeper = pair.keeper
+        corePort.armWitnessCallback {
+            turns.assumeIsolated { coreAnswer.set(Self.call(entry, on: $0, via: corePort)) } // lint-allow: turns-isolated: a port's callback into the facade during a core step, which the facade refuses
+        }
+        if entry.keeperRefuses {
+            keeperPort.armWitnessCallback {
+                keeper.assumeIsolated { keeperAnswer.set(Self.call(entry, on: $0, via: keeperPort)) } // lint-allow: turns-isolated: the keeper's twin of the callback, refused at bodyDepth
+            }
+        }
+        let attachesBefore = await pair.harness.steppedCount("setTransport")
+        let joinSyncsBefore = await pair.harness.steppedCount("requestJoinSyncTurn")
+        let coreBefore = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        let gateBefore = await pair.harness.attachedGate()
+
+        // The settle's witness is asked through `callOut` in the settle's step; the callback
+        // runs there.
+        let coreOutcome = Self.describe(await pair.harness.settleTurn(via: corePort, fence: Self.fence))
+
+        // Read right after the step: a send the facade let through would have stepped by now.
+        #expect(await pair.harness.steppedCount("setTransport") == attachesBefore, "no .setTransport stepped")
+        #expect(await pair.harness.steppedCount("requestJoinSyncTurn") == joinSyncsBefore, "no .requestJoinSyncTurn stepped")
+        #expect(coreAnswer.value == entry.refusedAnswer, "the refused call's answer: \(String(describing: coreAnswer.value))")
+        #expect(coreOutcome == "failed keeperReentry", "the settle's step failed the land: \(coreOutcome)")
+        let coreFailure = await pair.harness.differentialRead().failure
+        #expect(coreFailure?.kind == .keeperReentry && coreFailure?.detail == "\(entry.rawValue) was called while a turn body ran",
+                "\(String(describing: coreFailure))")
+        let coreAfter = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        #expect(coreAfter.0 - coreBefore.0 == 1 && coreAfter.1 - coreBefore.1 == 1 && coreAfter.2 == coreBefore.2,
+                "one refusal, applied by the settle's callOut and not the backstop: before \(coreBefore), after \(coreAfter)")
+        let coreCloses = corePort.trace.all.filter { $0.hasPrefix("closeOutputs") }
+        #expect(coreCloses == ["closeOutputs keeperReentry \(entry.rawValue) was called while a turn body ran"], "the \(gate.rawValue) gate closed once: \(coreCloses)")
+        let gateAfter = await pair.harness.attachedGate()
+        #expect(gateAfter.name == gateBefore.name && gateAfter.matches, "the attached port is unchanged: before \(gateBefore), after \(gateAfter)")
+
+        // The stated contract change (plan §15's table): the keeper has no guard on the other
+        // two entries, and no twin runs for them (`call(_:on:via:)` for the keeper says why).
+        guard entry.keeperRefuses else { return }
+        let keeperOutcome = Self.describe(await pair.keeper.settleTurn(via: keeperPort, fence: Self.fence))
+        let keeperFailure = await pair.keeper.differentialReadForTesting().failure
+        let teardown: (String) -> Bool = { $0.hasPrefix("landDidFail") || $0 == "onLandDestroyed" }
+        #expect(keeperOutcome == coreOutcome, "keeper \(keeperOutcome), core \(coreOutcome)")
+        #expect(keeperAnswer.value == coreAnswer.value, "keeper \(String(describing: keeperAnswer.value)), core \(String(describing: coreAnswer.value))")
+        #expect(keeperFailure != nil && keeperFailure == coreFailure, "keeper \(String(describing: keeperFailure)), core \(String(describing: coreFailure))")
+        #expect(keeperPort.trace.all.filter { !teardown($0) } == corePort.trace.all.filter { !teardown($0) },
+                "keeper \(keeperPort.trace.all), core \(corePort.trace.all)")
     }
 }

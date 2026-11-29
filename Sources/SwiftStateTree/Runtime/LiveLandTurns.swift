@@ -65,6 +65,10 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// `.initializeDone`. The keeper's loops are 4e's; until then the caller supplies it.
     private let startLoops: (isolated LiveLandTurns<State>, _ epoch: UInt64) -> Void
     nonisolated let hooks: (any LiveLandTurnsTestHooks<State>)?
+    /// The behavior's re-entry sentinel, the one a step's `callOut` reads: a facade entry
+    /// refused during a step counts and reports through it (`refusesDuringStep`). Used on the
+    /// owner's executor only.
+    let sentinel: KeeperReentrySentinel
 
     init(
         model: KeeperModel<State>,
@@ -81,6 +85,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         self.abandonmentCounter = store.abandonmentCounter
         self.startLoops = startLoops
         self.hooks = hooks
+        self.sentinel = behavior.reentrySentinel
         self.core = TurnCore(machine: model, behavior: behavior, queueLimit: 1024, maxReleasesPerBatch: 64, clock: clock)
     }
 

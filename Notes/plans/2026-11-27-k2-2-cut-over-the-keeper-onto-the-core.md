@@ -1,5 +1,7 @@
 # K2-2: cut the keeper over onto the turn core (#700)
 
+Revision 13 (2026-11-29): §15, 4d-1 as built: where the entries live, the synchronous `requestJoinSyncTurn`, and why the keeper twin covers only the three guarded entries.
+
 Revision 12 (2026-11-28): Review's GO on rev 11, with one should: the evidence that 4d-1's two new refusals can't fire for today's adapter. Also Main's correction: 4d-5's E2E gate covers all four configurations, not three.
 
 Revision 11 (2026-11-28): Review's NOT GO on rev 10 §15 (1 MF, 2 shoulds). One production cutover, in a named commit (4d-5): until then `KeeperOwner` and the facade are test-only and unwired, so no land has two state owners. 4d gets a per-entry table (entry, step-only check, replay branch). 4c's test hooks are named with their cost, and they live in one registry.
@@ -718,6 +720,12 @@ When `isStepping` is true, the facade's `setTransport` increments `reentryViolat
     **Why the change can't fire for today's adapter (rev 12).** Every production caller awaits these entries from a Task or an async function, never synchronously inside a port callback. So `isStepping` is false at each call, and the new refusal never fires for the adapter as it is. Read at the commit-4 branch after #990, in `TransportAdapter.swift`:
     - `syncTurnTicket`: `startDelayedFollowUpSync` (~3269) calls it inside `startBackgroundSync`'s Task, and `runSyncLagTimerSync` (~3572), an `async` function, awaits it.
     - `requestJoinSyncTurn`: `performJoinQueued` (~2366, `async throws`) and `debugResumeInTurn` (~6551, `async`) await it.
+
+    **4d-1 as built (2026-11-29).** The entries are `LiveLandTurns` methods in `Runtime/KeeperOwner.swift`, the file that declares `enum KeeperOwner` (one case, `.live`; `.replay` comes with the cutover, where the facade first switches on the owner). `LandKeeper`'s forwarding entries go in that file at 4d-5, where the `facade` lint checks them. Two points differ from the table's text:
+    - `requestJoinSyncTurn` on the facade is synchronous: it sends `.requestJoinSyncTurn`, which steps before the call returns when no step runs. An `async` entry can't be reached during a step (the step holds the executor), so only a synchronous one can be refused there, which is what the case pins.
+    - The keeper's twin runs only for the three guarded entries. For `syncTurnTicket`, a call from inside a keeper body writes the model the body holds (`bindSyncRequester`), the exclusivity trap; `requestJoinSyncTurn` is `async` on the keeper. Neither is reachable that way in production (rev 12's evidence), so no twin runs for them.
+
+    The refusal is one shared implementation: `KeeperReentrySentinel.noteRefusal(through:)` and `closeGate(_:for:)`, called by the keeper's `noteReentry` (which also writes the mailbox) and by the facade's `refusesDuringStep`. The facade reads the gate from `KeeperSideStore`'s `let` copies of the side's two boxes, so it borrows nothing.
 - **4e, the drivers.** The loop Tasks send `.tickDue` and `.syncDue`. A stale tick's epoch is the keeper's existing loop generation; 4e names the field after reading the loop code at its base.
 - **4f, the sentinel** moves into `KeeperBehavior` as its one reference field (K2 §4.2 (a)), and the behavior lint lists it.
 - **4g, the census** gets its `live.` group. `coreTwinForTesting` and the differential read are rewritten against the facade.

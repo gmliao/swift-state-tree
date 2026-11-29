@@ -38,11 +38,21 @@ final class KeeperSideStore: @unchecked Sendable {
         side.coreInputReplies.onCore = true
         self.side = side
         abandonmentCounter = side.sharedAbandonmentCounter
+        attachedGate = side.sharedAttachedGate
+        boundRequester = side.sharedBoundRequester
+        drainFlag = side.sharedDrainFlag
     }
 
     /// The side's abandoned-resolver counter, a `let` reference: readable before `bind(to:)`
     /// and off the owner's executor, for the core's resolver effects (`LiveLandTurns.perform`).
     let abandonmentCounter: LandAbandonmentCounter
+    /// The side's gate boxes and drain flag, the same references the side holds: what a facade
+    /// entry refused during a step reads (K2-2 commit 4d-1, plan §14.2), with no borrow. Each is
+    /// a `let` of the side, and the side is never replaced in the box, so the two stay one box.
+    /// Read and written on the owner's executor only.
+    let attachedGate: KeeperAttachedGate
+    let boundRequester: KeeperBoundRequester
+    let drainFlag: KeeperDrainFlag
 
     /// Binds the box to the actor whose executor runs the core's steps. Once.
     func bind(to owner: any Actor) {

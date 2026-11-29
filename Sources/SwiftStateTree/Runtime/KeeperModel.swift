@@ -343,6 +343,42 @@ final class KeeperReentrySentinel: @unchecked Sendable {
     var reentriesAppliedInCall = 0
 
     init() {}
+
+    /// A refused re-entry through `entry`: counts it, and keeps its failure as the reported one
+    /// unless an earlier refusal set it. Returns the failure this refusal reports. The keeper's
+    /// `noteReentry` and the core's facade entries (K2-2 commit 4d-1, plan §14.2) both call it,
+    /// then `closeGate`.
+    func noteRefusal(through entry: String) -> LandFailure {
+        reentryViolations += 1
+        let reported = LandFailure(
+            kind: .keeperReentry,
+            detail: "\(entry) was called while a turn body ran",
+            position: LandFailurePosition(stage: .syncPhase)
+        )
+        if reentryFailure == nil { reentryFailure = reported }
+        return reported
+    }
+
+    /// Closes `gate` for `reported`, unless the sentinel is closing a gate now (a close that
+    /// calls back) or already closed this one: a gate the sentinel closed isn't closed again by
+    /// a further refusal in the turn. The check needs class identity: a value-type port, or a
+    /// close that re-enters during `failLand`'s own close, can close the gate twice.
+    func closeGate(_ gate: (any LandKeeperTransport)?, for reported: LandFailure) {
+        guard let gate, !closingGateForReentry,
+              !(Self.gateObject(gate).map { $0 === reentryClosedGate } ?? false) else { return }
+        closingGateForReentry = true
+        defer { closingGateForReentry = false }
+        gate.closeOutputs(for: reported)
+        reentryGateClosed = true
+        reentryClosedGate = Self.gateObject(gate)
+    }
+
+    /// A gate as an object when it is a class instance. A value-type gate has no identity, so it
+    /// is closed again by `failLand`, as before the skip.
+    static func gateObject(_ gate: any LandKeeperTransport) -> AnyObject? {
+        guard type(of: gate) is AnyObject.Type else { return nil }
+        return gate as AnyObject
+    }
 }
 
 /// The keeper's own configuration, fixed at init. Internal: the public `LandConfig` is the DSL's
