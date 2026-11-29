@@ -9,14 +9,18 @@ import Foundation
 import Logging
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
-/// Holds at its gate until the case ends: a started resolver keeps its group running, so the
-/// abandoned gauge stays up under a mutant that starts it.
+/// Holds at its gate until the case releases it: a started resolver keeps its group running, so
+/// the abandoned gauge stays up under a mutant that starts it. It logs "entered" first, so the
+/// case can stop waiting on a call that a started resolver holds.
 private final class PreCancelInitExecutor: AnyResolverExecutor, @unchecked Sendable {
     let resolverName = "preCancelInit"
     let gate = WatermarkGate()
+    let log = EventLog()
 
     func execute(ctx: ResolverContext) async throws -> (String, any ResolverOutput) {
+        log.append("entered")
         await gate.enterAndWait()
         return (resolverName, CoreDiffOutput(value: 0))
     }
@@ -60,6 +64,26 @@ struct InitializeResolversPreCancelTests {
                         return .failure(error)
                     }
                 }
+            }
+        }
+        // The call's end or a resolver's entry, whichever comes first. A mutant that starts the
+        // group outside the race (no deadline: `runGroup`) holds the call at the gate, which
+        // ignores the cancel, so awaiting the call alone would hang the run (Notes/solutions
+        // 2026-11-26-a-test-awaiting-a-task-the-cancel-under-test-ends-hangs-its-mutant.md).
+        Task {
+            _ = await caller.value
+            executor.log.append("ended")
+        }
+        guard await executor.log.waitFor({ $0.contains("ended") || $0.contains("entered") }) else {
+            Issue.record("neither the call's end nor a resolver's entry came")
+            return
+        }
+        if !executor.log.events.contains("ended") {
+            Issue.record("a resolver started for a cancelled caller, and the call waits for it")
+            executor.gate.release()
+            guard await executor.log.waitFor("ended") else {
+                Issue.record("the call didn't end after its resolver was released")
+                return
             }
         }
         let result = await caller.value
