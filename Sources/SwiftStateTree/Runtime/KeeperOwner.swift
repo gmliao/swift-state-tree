@@ -34,8 +34,11 @@ extension LiveLandTurns {
     /// value, then closes the current gate unless the sentinel closed it already. The gate is
     /// read from the side's two boxes, `attachedGate.port ?? boundRequester.port`, so nothing
     /// borrows the side, which the step holds. The step's `callOut` sees the count move, answers
-    /// its call `.refused` and fails the land in that step; a port call outside `callOut` is
-    /// caught by the frame's backstop in the same step.
+    /// its call `.refused` and fails the land in that step. Every port call a core step makes
+    /// goes through `callOut`, the two sync queries' witnesses included (Review r1 on #997,
+    /// MF1); a handler's callback outside any frame (the sync handler's) is applied right after
+    /// the handler, and the step's own backstop (`endOfStep`, from the count at the step's start)
+    /// applies any other one in the same step.
     func refusesDuringStep(_ entry: String) -> Bool {
         guard core.isStepping else { return false }
         let reported = sentinel.noteRefusal(through: entry)

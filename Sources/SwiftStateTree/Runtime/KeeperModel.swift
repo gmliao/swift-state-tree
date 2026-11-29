@@ -138,6 +138,11 @@ struct KeeperModel<State: StateNodeProtocol> {
     /// Recorder submissions enqueued so far: a turn compares it with its start to know whether
     /// it recorded anything (a tickless sync-only turn then ends its turn record, #327).
     var recorderSubmissionCount: Int = 0
+    /// The sentinel's refusal count when the core's current step began (`handle`, `answer`): the
+    /// step's backstop (`endOfStep`) applies a refusal made since then that no frame or `callOut`
+    /// applied, such as a callback from a port or handler call outside any frame (Review r1 on
+    /// #997, MF1). Unused on the keeper's path.
+    var stepReentryBaseline: Int = 0
     /// Inputs `applyPendingItem` skipped because the destroy handlers had started (tests read it;
     /// every append path checks `isDraining`, so it stays 0).
     var inputsSkippedAfterDestroy: Int = 0

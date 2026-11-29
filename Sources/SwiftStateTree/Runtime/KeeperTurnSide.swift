@@ -410,9 +410,6 @@ final class KeeperReference: @unchecked Sendable {
     weak var keeper: AnyObject?
 }
 
-/// The adapter bound by the first sync request of a keeper never attached (#546 L2a). Weak: the
-/// adapter holds the keeper. A box the keeper and its side share, used on the keeper's executor
-/// only, so a body binds it and a refusing entry reads it without an access to the side.
 /// The side's attached transport, copied where a facade reads it during a step without
 /// borrowing the side (#700 K2-2 commit 4, plan §14.2). Written only by
 /// `KeeperTurnSide.attachedTransport`'s `didSet`, on the owner's executor, where it is read.
@@ -421,6 +418,9 @@ final class KeeperAttachedGate: @unchecked Sendable {
     init(_ port: (any LandKeeperTransport)?) { self.port = port }
 }
 
+/// The adapter bound by the first sync request of a keeper never attached (#546 L2a). Weak: the
+/// adapter holds the keeper. A box the keeper and its side share, used on the keeper's executor
+/// only, so a body binds it and a refusing entry reads it without an access to the side.
 final class KeeperBoundRequester: @unchecked Sendable {
     weak var object: AnyObject?
     var port: (any LandKeeperTransport)? { object as? any LandKeeperTransport }

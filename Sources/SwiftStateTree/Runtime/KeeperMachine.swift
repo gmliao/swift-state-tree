@@ -573,6 +573,7 @@ extension KeeperModel: TurnMachine {
     mutating func handle(_ input: KeeperInput<State>, _ turn: inout Turn<KeeperModel<State>>) {
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
+        stepReentryBaseline = behavior.reentrySentinel.reentryViolations
         if let kind = coreRefusal(behavior, hasTransport: store.withSide({ side in side.holdsLivePort }), input) {
             store.withSide { side in side.coreInputReplies.refusals.append("\(input.routeName): \(kind.message)") }
             if let caller = turn.input { turn.reply(to: caller, .failure(KeeperCoreRefusal(kind: kind))) }
@@ -868,6 +869,10 @@ extension KeeperModel: TurnMachine {
     mutating func handleLateResult(_ input: KeeperInput<State>, _ turn: inout Turn<KeeperModel<State>>) {}
 
     mutating func endOfStep(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
+        // The step's backstop, before the failure's teardown starts: a refusal made during this
+        // step that no frame or `callOut` applied (a callback from a call outside any frame) ends
+        // the land in this step (Review r1 on #997, MF1).
+        applyLateReentryOutsideFrame(behavior, store, since: stepReentryBaseline)
         releaseCoreHeldIntakes(behavior, store, &turn)
         // To a fixpoint (Review on #983): a released join's J2c runs here, after the teardown
         // and the stop's resume, so whatever it stores that they read (a land failure, a leave
@@ -1050,6 +1055,7 @@ extension KeeperModel: TurnMachine {
     mutating func answer(_ query: KeeperQuery, _ turn: inout Turn<KeeperModel<State>>) -> KeeperAnswer<State> {
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
+        stepReentryBaseline = behavior.reentrySentinel.reentryViolations
         let answer = answerQuery(behavior, store, query)
         // A query step can fail the land (a refused `callOut` → `failLand`): its teardown, the
         // drop's failed waits and the rest of a step's end run here, as `handle`'s. A tick land's
@@ -1096,23 +1102,27 @@ extension KeeperModel: TurnMachine {
             return .clientEventQueued(result)
         case let .syncTurnTicket(port, owner):
             // The keeper's `syncTurnTicket(via:)`, in its order: a live land, not failed or
-            // draining, then the port's witness for the owner, outside a body (the keeper's entry
-            // reads it outside `withTurn`, and so does this arm, before its frame), then the
-            // binding in the step. A refusal before the witness runs no body, as on the keeper.
-            guard acceptsSyncTurnState(behavior, store), port.runsSyncPhaseInTurn(of: owner) else { return .syncTurnTicket(nil) }
-            return .syncTurnTicket(step(behavior, store) { m, side, _ in
+            // draining, then the port's witness for the owner, then the binding. The witness is
+            // asked through `callOut` in the step's frame (Review r1 on #997, MF1): a callback
+            // from it is refused by the facade (`refusesDuringStep`), and the refusal ends the land
+            // here, before any binding. The keeper asks it at depth zero, where the callback is
+            // allowed. A state refusal runs no frame, as on the keeper.
+            guard acceptsSyncTurnState(behavior, store) else { return .syncTurnTicket(nil) }
+            return .syncTurnTicket(step(behavior, store) { m, side, outputs in
+                guard m.syncWitness(behavior, &side, &outputs, port, owner) else { return nil }
                 guard m.bindSyncRequester(side, port) else { return nil }
                 return m.syncBinding.current
             })
         case let .syncTurnNow(port, owner, reason, ticket):
             // The keeper's `syncTurnNow(via:reason:ticket:)`, in `acceptsSyncTurn`'s order: the
-            // state's checks, then the witness outside a body, then the binding, the ticket and
-            // one sync-only turn in the step. The body's own reads (`syncsInTurn`) read the
-            // stored binding (K2-2 commit 3a), which the attach's witness set.
-            let accepted = acceptsSyncTurnState(behavior, store) && port.runsSyncPhaseInTurn(of: owner)
+            // state's checks, then the witness, then the binding, the ticket and one sync-only
+            // turn, all in the step. The witness goes through `callOut` (as `.syncTurnTicket`'s,
+            // MF1). The body's own reads (`syncsInTurn`) read the stored binding (K2-2 commit
+            // 3a), which the attach's witness set.
+            let stateAccepts = acceptsSyncTurnState(behavior, store)
             return .syncTurn(step(behavior, store) { m, side, outputs in
                 m.requestedSyncTurnsForTesting[reason, default: 0] += 1
-                guard accepted, m.bindSyncRequester(side, port) else { return .skipped }
+                guard stateAccepts, m.syncWitness(behavior, &side, &outputs, port, owner), m.bindSyncRequester(side, port) else { return .skipped }
                 if let ticket, !m.syncBinding.isCurrent(ticket) { return .skipped }
                 // The keeper's consume (K2-2 commit 3c): an `.afterTurn` slot armed through this
                 // port is taken before the phase, which may arm the next; the slot owns its work,
@@ -1491,6 +1501,21 @@ extension KeeperModel {
     func acceptsSyncTurnState(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore) -> Bool {
         behavior.config.mode == .live && store.withSide { side in side.failure == nil && !side.isDraining }
     }
+
+    /// A sync query's witness (`runsSyncPhaseInTurn(of: owner)`), asked through `callOut` in the
+    /// query's frame (Review r1 on #997, MF1): false when the port doesn't sync in turn for the
+    /// owner, or when the call was refused (a re-entry ended the land in it). A refused call ends a
+    /// tickless land's turn record, as `setTransportBody`'s does.
+    mutating func syncWitness(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ port: any LandKeeperTransport, _ owner: any AnyObject & Sendable) -> Bool {
+        let mark = recorderSubmissionCount
+        switch callOut(behavior, &side, &outputs, { _, _ in port.runsSyncPhaseInTurn(of: owner) }) {
+        case .refused:
+            enqueueTicklessTurnEnd(behavior, side, since: mark)
+            return false
+        case let .answered(answer):
+            return answer
+        }
+    }
 }
 
 // MARK: - The refusals
@@ -1546,12 +1571,20 @@ extension KeeperModel {
         }
         // The keeper's `applyLateReentry`, after the frame: the closures above can't both hold
         // the model.
-        if var late = store.withSide({ side in applyLateReentry(behavior, &side, since: violationsBefore) }) {
-            let side = store.withSide { $0 }
-            side.flush(&late.outputs)
-            KeeperModel<State>.noteLateReentry(behavior, late.applied)
-        }
+        applyLateReentryOutsideFrame(behavior, store, since: violationsBefore)
         return (result, submission)
+    }
+
+    /// The frame's backstop (`applyLateReentry`) applied outside a frame: a refusal counted since
+    /// `violationsBefore` that nothing applied fails the land now, and its outputs are flushed
+    /// after the side's borrow ends. Used after a frame, after a call made outside any frame (the
+    /// sync handler) and at a step's end.
+    mutating func applyLateReentryOutsideFrame(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, since violationsBefore: Int) {
+        guard behavior.reentrySentinel.reentryViolations != violationsBefore else { return }
+        guard var late = store.withSide({ side in applyLateReentry(behavior, &side, since: violationsBefore) }) else { return }
+        let side = store.withSide { $0 }
+        side.flush(&late.outputs)
+        KeeperModel<State>.noteLateReentry(behavior, late.applied)
     }
 
     /// A tick land's `.tickDue`: the driver's live tick (`runTick`) with the same segments, and
@@ -1781,7 +1814,11 @@ extension KeeperModel {
         // The only sync while frozen is the settle cycle run by the transport.
         guard !debugFrozen else { return nil }
         if let handler = behavior.definition.lifetimeHandlers.syncHandler {
+            // The handler runs outside any frame: a refusal from a callback in it ends the land
+            // here, before the sync-only turn below reads the failure (Review r1 on #997, MF1).
+            let violationsBefore = behavior.reentrySentinel.reentryViolations
             store.withSide { side in runSyncHandler(behavior, side, handler) }
+            applyLateReentryOutsideFrame(behavior, store, since: violationsBefore)
         }
         guard let transport = store.withSide({ side in side.storedSyncsInTurn ? side.attachedTransport : nil }) else { return nil }
         // The coincident-sync rule, as in `runSync`: a tick due within the window takes the sync.

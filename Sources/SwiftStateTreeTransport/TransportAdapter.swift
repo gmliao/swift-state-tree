@@ -4041,10 +4041,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// Records a clear marker: the player's per-player cache and firstSync mark were dropped.
     /// `outsideTurn`: recorded after the leave's turn, outside any keeper turn (a disconnect);
     /// a tickless land then closes it as its own turn record (#327). A superseded session's
-    /// clear is recorded in the join's admission, and the join's input turn closes it.
-    /// Records a player's clear marker. With `sink` (a turn core's admission, inside its step)
-    /// the draft goes into the sink, and the keeper is neither asked nor called: the sink carries
-    /// whether the keeper records (`admitJoiningSessionInStep`).
+    /// clear is recorded in the join's admission, and the join's input turn closes it. With
+    /// `sink` (a turn core's admission, inside its step) the draft goes into the sink, and the
+    /// keeper is neither asked nor called: the sink carries whether the keeper records
+    /// (`admitJoiningSessionInStep`).
     private func recordSyncStreamClear(_ playerID: PlayerID, outsideTurn: Bool = false, into sink: SyncStreamClearSink? = nil) {
         guard sink?.recordsSyncStream ?? keeperRecordsSyncStream() else { return }
         syncStreamUnverifiedPlayers.remove(playerID)

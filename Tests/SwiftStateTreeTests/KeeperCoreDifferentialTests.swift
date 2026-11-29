@@ -275,6 +275,9 @@ struct CoreDiffShape: Sendable, CustomStringConvertible {
     /// OnInitialize in two stages whose `validate` throws (Review on #966, MF2 (b)), after it
     /// fires the land's `CoreDiffHandlerReentry` hook (when registered).
     var initializeRefuses = false
+    /// A sync handler (`StateSync`, tickless, no destroy timer) that fires the land's
+    /// `CoreDiffHandlerReentry` hook (Review r1 on #997, MF1).
+    var syncHandlerFires = false
 
     var description: String {
         "\(tick ? "tick" : "tickless"), join resolvers \(joinResolvers), leave resolver \(leaveResolver)\(noOnLeave ? ", no OnLeave" : "")\(destroysWhenEmpty ? ", destroys when empty" : "")"
@@ -346,6 +349,10 @@ private func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDi
                 DestroyWhenEmpty(after: .seconds(3600)) { state, _ in state.log.append("destroyWhenEmpty") }
                 OnFinalize { state, _ in state.log.append("finalize") }
                 AfterFinalize { _, _ in }
+            }
+        } else if shape.syncHandlerFires {
+            Lifetime {
+                StateSync(every: .seconds(3600)) { _, ctx in CoreDiffHandlerReentry.fire(ctx.landID) }
             }
         } else if shape.onInitialize {
             Lifetime {
@@ -509,8 +516,11 @@ extension LiveLandTurns {
     var droppedOutputs: Int { core.stats.droppedOutputs }
     /// The attached gate's copy (plan §14.2): its type name, and whether it holds the attached
     /// transport itself.
-    func attachedGate() -> (name: String, matches: Bool) {
-        store.withSide { side in (side.sharedAttachedGate.port.map { "\(type(of: $0))" } ?? "-", side.attachedGateMatches) }
+    func attachedGate() -> (name: String, matches: Bool, id: ObjectIdentifier?) {
+        store.withSide { side in
+            (side.sharedAttachedGate.port.map { "\(type(of: $0))" } ?? "-", side.attachedGateMatches,
+             side.sharedAttachedGate.port.map { ObjectIdentifier($0 as AnyObject) })
+        }
     }
     /// The core's open requests and queued inputs, read between steps: a case checks a step's
     /// effect at once instead of waiting for an event that a broken step never sends.
@@ -946,14 +956,6 @@ final class CoreDiffDrainWait: @unchecked Sendable {
         }
         parked?.resume()
     }
-}
-
-/// A job task's result, set once by the task and read after it ends.
-final class CoreDiffResolved: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Result<[String: HeldResolverOutput], any Error> = .failure(CancellationError())
-    func set(_ value: Result<[String: HeldResolverOutput], any Error>) { lock.withLock { stored = value } }
-    var value: Result<[String: HeldResolverOutput], any Error> { lock.withLock { stored } }
 }
 
 final class CoreDiffCounter: @unchecked Sendable {
@@ -5145,8 +5147,22 @@ struct KeeperCoreInStepAdmissionTests {
         guard case let .failed(error)? = core else { Issue.record("the join wasn't refused: \(String(describing: core))"); return }
         #expect(error.contains("landShuttingDown"), "\(error)")
         #expect(read.failure?.kind == .keeperReentry, "\(String(describing: read.failure))")
-        #expect(inner.inStepRecords.events.isEmpty, "the default, not the inner port's in-step admission, answered")
+        #expect(inner.trace.all.contains { $0.hasPrefix("admitJoiningSession p1") }, "the default called admitJoiningSession: \(inner.trace.all)")
         #expect(inner.clearsNumbered.events.isEmpty, "the refused submit numbered nothing")
+    }
+
+    @Test("The forwarding default answers admitJoiningSession's admission: a port that admits and makes no clear joins on the core as on the keeper (Review r1 on #997, should 2)")
+    func defaultAdmissionForwardsTheAnswer() async throws {
+        let keeperPort = CoreDiffTraceTransport(CoreDiffTrace()), inner = CoreDiffTraceTransport(CoreDiffTrace())
+        let corePort = CoreDiffDefaultAdmissionPort(inner)
+        let pair = await recordingPair("in-step-default-forwards", tick: true, keeperPort: keeperPort, corePort: corePort)
+        keeperPort.admission = .admitted
+        inner.admission = .admitted
+        let keeper = await keeperJoin(pair, "p1", "c1", admitThroughTransport: true)
+        let core = await coreJoin(pair, "p1", "c1", admitThroughTransport: true)
+        #expect(keeper == core && core == .joined(allowed: true, admitted: true), "keeper \(keeper), core \(core)")
+        #expect(inner.trace.all.contains { $0.hasPrefix("admitJoiningSession p1") }, "the default called admitJoiningSession: \(inner.trace.all)")
+        #expect(await pair.harness.differentialRead().failure == nil)
     }
 
     @Test("A clear whose factory re-enters the keeper, numbered in the admission's step, ends the land there: the join is refused landShuttingDown and the land fails .keeperReentry (plan §14.1)", arguments: [true, false])
@@ -5157,6 +5173,9 @@ struct KeeperCoreInStepAdmissionTests {
         corePort.admission = .admitted
         corePort.clearOnAdmission = PlayerID("p1")
         corePort.armClearFactoryReentry(source)
+        let tracker = await pair.harness.recorderSubmissions()
+        tracker.startTraceForTesting()
+        let lateBefore = await source.lateReentriesAppliedForTesting
         var core: CoreDiffJoinResult?
         let read = await readHoldingFailureTeardown(pair, step: {
             core = await coreJoin(pair, "p1", "c1", admitThroughTransport: true)
@@ -5165,6 +5184,15 @@ struct KeeperCoreInStepAdmissionTests {
         #expect(error.contains("landShuttingDown"), "\(error)")
         #expect(read.failure?.kind == .keeperReentry, "\(String(describing: read.failure))")
         #expect(corePort.clearsNumbered.events.first == "re-enter submitSyncStream from the clear's factory", "\(corePort.clearsNumbered.events)")
+        // The site's own guard ended the land, not a backstop (Review r1 on #997, should 1).
+        #expect(await source.lateReentriesAppliedForTesting == lateBefore, "no backstop applied the refusal")
+        if !tick {
+            // The tickless record ends after the failure's record, once (the clear's marker may
+            // come first).
+            let trace = tracker.traceForTesting
+            #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
+                    "the failure's record, then one turn end: \(trace)")
+        }
     }
 }
 
@@ -5180,13 +5208,13 @@ struct KeeperCoreAttachedGateTests {
         await pair.harness.drive(.setTransport(first, owner: pair.harness.owner))
         await pair.harness.drive(.setTransport(second, owner: pair.harness.owner))
         let replaced = await pair.harness.attachedGate()
-        #expect(replaced.matches, "the second attach writes the copy: \(replaced)")
+        #expect(replaced.matches && replaced.id == ObjectIdentifier(second), "the second attach writes the copy: \(replaced)")
         let refused = CoreDiffTraceTransport(CoreDiffTrace())
         refused.armWitnessReentry(source)
         let gate = await readHoldingFailureTeardown(pair, step: {
             await pair.harness.drive(.setTransport(refused, owner: pair.harness.owner))
         }, read: { await pair.harness.attachedGate() })
-        #expect(gate.name == "CoreDiffTraceTransport" && gate.matches, "the refused attach changed nothing: \(gate)")
+        #expect(gate.id == ObjectIdentifier(second) && gate.matches, "the refused attach changed nothing: \(gate)")
         #expect(refused.witnessCount == 1 && second.witnessCount == 1, "witness: refused \(refused.witnessCount), second \(second.witnessCount)")
     }
 }
@@ -5233,6 +5261,11 @@ struct KeeperFacadeSyncEntryTests {
     }
 
     private static let fence = LandKeeper<CoreDiffState>.SettleFence(generation: 1, deadline: ContinuousClock.now + .seconds(3600))
+
+    /// The port's gate closes so far.
+    private static func closes(_ port: CoreDiffTraceTransport) -> Int {
+        port.trace.all.filter { $0.hasPrefix("closeOutputs") }.count
+    }
 
     /// The facade's call of `entry` through `port`, as the callback makes it.
     private static func call(_ entry: Entry, on turns: isolated LiveLandTurns<CoreDiffState>, via port: CoreDiffTraceTransport) -> String {
@@ -5326,13 +5359,19 @@ struct KeeperFacadeSyncEntryTests {
         let (pair, keeperPort, corePort) = await Self.frozenPair("facade-refusal-\(entry.rawValue)-\(gate.rawValue)", gate)
         let source = try #require(pair.source)
         let coreAnswer = CoreDiffLatest<String>(), keeperAnswer = CoreDiffLatest<String>()
+        // The gate closes counted right after the refused call returns, before the witness
+        // returns to `callOut`: the refusal's own close, which the later `failLand` (closing the
+        // same gate with the same text) can't stand in for (Review r1 on #997, MF2).
+        let coreClosesAtSite = CoreDiffLatest<Int>(), keeperClosesAtSite = CoreDiffLatest<Int>()
         let turns = pair.harness, keeper = pair.keeper
         corePort.armWitnessCallback {
             turns.assumeIsolated { coreAnswer.set(Self.call(entry, on: $0, via: corePort)) } // lint-allow: turns-isolated: a port's callback into the facade during a core step, which the facade refuses
+            coreClosesAtSite.set(Self.closes(corePort))
         }
         if entry.keeperRefuses {
             keeperPort.armWitnessCallback {
                 keeper.assumeIsolated { keeperAnswer.set(Self.call(entry, on: $0, via: keeperPort)) } // lint-allow: turns-isolated: the keeper's twin of the callback, refused at bodyDepth
+                keeperClosesAtSite.set(Self.closes(keeperPort))
             }
         }
         let attachesBefore = await pair.harness.steppedCount("setTransport")
@@ -5359,9 +5398,10 @@ struct KeeperFacadeSyncEntryTests {
         let coreAfter = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
         #expect(coreAfter.0 - coreBefore.0 == 1 && coreAfter.1 - coreBefore.1 == 1 && coreAfter.2 == coreBefore.2,
                 "one refusal, applied by the settle's callOut and not the backstop: before \(coreBefore), after \(coreAfter)")
+        #expect(coreClosesAtSite.value == 1, "the refusal closed the \(gate.rawValue) gate itself: \(String(describing: coreClosesAtSite.value)) closes when the call returned")
         let coreCloses = corePort.trace.all.filter { $0.hasPrefix("closeOutputs") }
         #expect(coreCloses == ["closeOutputs keeperReentry \(entry.rawValue) was called while a turn body ran"], "the \(gate.rawValue) gate closed once: \(coreCloses)")
-        #expect(gateAfter.name == gateBefore.name && gateAfter.matches, "the attached port is unchanged: before \(gateBefore), after \(gateAfter)")
+        #expect(gateAfter.id == gateBefore.id && gateAfter.matches, "the attached port is unchanged: before \(gateBefore), after \(gateAfter)")
 
         // The stated contract change (plan §15's table): the keeper has no guard on the other
         // two entries, and no twin runs for them (`call(_:on:via:)` for the keeper says why).
@@ -5370,9 +5410,91 @@ struct KeeperFacadeSyncEntryTests {
         let keeperFailure = await pair.keeper.differentialReadForTesting().failure
         let teardown: (String) -> Bool = { $0.hasPrefix("landDidFail") || $0 == "onLandDestroyed" }
         #expect(keeperOutcome == coreOutcome, "keeper \(keeperOutcome), core \(coreOutcome)")
+        #expect(keeperClosesAtSite.value == coreClosesAtSite.value, "closes at the refusal: keeper \(String(describing: keeperClosesAtSite.value)), core \(String(describing: coreClosesAtSite.value))")
         #expect(keeperAnswer.value == coreAnswer.value, "keeper \(String(describing: keeperAnswer.value)), core \(String(describing: coreAnswer.value))")
         #expect(keeperFailure != nil && keeperFailure == coreFailure, "keeper \(String(describing: keeperFailure)), core \(String(describing: coreFailure))")
         #expect(keeperPort.trace.all.filter { !teardown($0) } == corePort.trace.all.filter { !teardown($0) },
                 "keeper \(keeperPort.trace.all), core \(corePort.trace.all)")
+    }
+
+    /// The two sync queries whose witness the core asks in the query's own step.
+    enum SyncQuery: String, CaseIterable, Sendable, CustomTestStringConvertible {
+        case syncTurnTicket, syncTurnNow
+        var testDescription: String { rawValue }
+    }
+
+    @Test("Called back from a sync query's own witness, an entry is refused and the query's step fails the land: the witness is asked through callOut, so the query answers nil or skipped and binds and syncs nothing (Review r1 on #997, MF1)", arguments: SyncQuery.allCases, Gate.allCases)
+    func entryRefusedFromASyncQueryWitness(_ query: SyncQuery, _ gate: Gate) async throws {
+        let (pair, _, corePort) = await Self.frozenPair("facade-witness-\(query.rawValue)-\(gate.rawValue)", gate)
+        let source = try #require(pair.source)
+        let calledBack = CoreDiffLatest<String>(), closesAtSite = CoreDiffLatest<Int>()
+        let turns = pair.harness
+        corePort.armWitnessCallback {
+            turns.assumeIsolated { calledBack.set(Self.call(.setTransport, on: $0, via: corePort)) } // lint-allow: turns-isolated: a callback from the query's witness into the facade, which the facade refuses
+            closesAtSite.set(Self.closes(corePort))
+        }
+        let attachesBefore = await pair.harness.steppedCount("setTransport")
+        let syncsBefore = await pair.harness.differentialRead().model.requestedSyncTurnsForTesting[.syncNow, default: 0]
+        let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        let gateBefore = await pair.harness.attachedGate()
+
+        var answer = ""
+        let gateAfter = await readHoldingFailureTeardown(pair, step: {
+            switch query {
+            case .syncTurnTicket: answer = await pair.harness.syncTurnTicket(via: corePort) == nil ? "nil" : "ticket"
+            case .syncTurnNow: answer = "\(await pair.harness.syncTurnNow(via: corePort, reason: .syncNow))"
+            }
+        }, read: { await pair.harness.attachedGate() })
+
+        #expect(calledBack.value == "-", "the callback ran: \(String(describing: calledBack.value))")
+        #expect(await pair.harness.steppedCount("setTransport") == attachesBefore, "no .setTransport stepped")
+        #expect(answer == (query == .syncTurnTicket ? "nil" : "skipped"), "the query's answer: \(answer)")
+        if query == .syncTurnNow {
+            let syncs = await pair.harness.differentialRead().model.requestedSyncTurnsForTesting[.syncNow, default: 0]
+            #expect(syncs - syncsBefore == 1, "the query stepped once: \(syncs - syncsBefore)")
+        }
+        let failure = await pair.harness.differentialRead().failure
+        #expect(failure?.kind == .keeperReentry && failure?.detail == "setTransport was called while a turn body ran", "\(String(describing: failure))")
+        let after = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        #expect(after.0 - before.0 == 1 && after.1 - before.1 == 1 && after.2 == before.2,
+                "one refusal, applied by the witness's callOut: before \(before), after \(after)")
+        #expect(closesAtSite.value == 1, "the refusal closed the gate itself: \(String(describing: closesAtSite.value))")
+        let closes = corePort.trace.all.filter { $0.hasPrefix("closeOutputs") }
+        #expect(closes == ["closeOutputs keeperReentry setTransport was called while a turn body ran"], "closed once: \(closes)")
+        #expect(gateAfter.id == gateBefore.id && gateAfter.matches, "before \(gateBefore), after \(gateAfter)")
+    }
+
+    @Test("Called back from the sync handler, which runs outside any frame, an entry is refused and the sync's step fails the land before its sync-only turn (Review r1 on #997, MF1)")
+    func entryRefusedFromTheSyncHandler() async throws {
+        var pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, syncHandlerFires: true), "facade-sync-handler")
+        let source = try #require(pair.source)
+        pair.transports = true
+        let corePort = CoreDiffTraceTransport(CoreDiffTrace())
+        await pair.harness.setTransport(corePort)
+        _ = await coreJoin(pair, "p1", "c1")
+        let turns = pair.harness
+        let calledBack = CoreDiffLatest<String>()
+        CoreDiffHandlerReentry.register(pair.landID) {
+            turns.assumeIsolated { calledBack.set(Self.call(.requestJoinSyncTurn, on: $0, via: corePort)) } // lint-allow: turns-isolated: the sync handler's callback into the facade, which the facade refuses
+        }
+        defer { CoreDiffHandlerReentry.clear(pair.landID) }
+        let joinSyncsBefore = await pair.harness.steppedCount("requestJoinSyncTurn")
+        let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        let syncPhasesBefore = corePort.trace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }.count
+
+        let failure = await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.syncDue(now: ContinuousClock.now, tickDeadline: nil, foldPending: false))
+        }, read: { await pair.harness.differentialRead().failure })
+
+        #expect(calledBack.value == "-", "the handler's callback ran: \(String(describing: calledBack.value))")
+        #expect(await pair.harness.steppedCount("requestJoinSyncTurn") == joinSyncsBefore, "no .requestJoinSyncTurn stepped")
+        #expect(failure?.kind == .keeperReentry && failure?.detail == "requestJoinSyncTurn was called while a turn body ran", "\(String(describing: failure))")
+        let after = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        #expect(after.0 - before.0 == 1 && after.1 == before.1 && after.2 - before.2 == 1,
+                "one refusal, applied after the handler (no callOut): before \(before), after \(after)")
+        let syncPhases = corePort.trace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }.count
+        #expect(syncPhases == syncPhasesBefore, "no sync-only turn after the refusal: \(corePort.trace.all)")
+        let closes = corePort.trace.all.filter { $0.hasPrefix("closeOutputs") }
+        #expect(closes == ["closeOutputs keeperReentry requestJoinSyncTurn was called while a turn body ran"], "closed once: \(closes)")
     }
 }
