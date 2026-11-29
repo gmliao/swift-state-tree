@@ -1,6 +1,6 @@
 // Tests/SwiftStateTreeTransportTests/InitializeResolversLandFailureHostedTests.swift
 //
-// #955, hosted: with the init deadline off, a routed join queued at a land's initialization
+// #955, hosted: with the init deadline off, a join admitted through the adapter and queued at a land's initialization
 // holds the adapter's membership queue while OnInitialize's resolver runs. A land failure
 // during that resolver must end the join's wait, and so free the queue for the session's
 // disconnect behind it, even when the resolver never returns.
@@ -38,7 +38,7 @@ struct HostedInitStuckResolver: Resolver {
 
 @Suite("A land failure during OnInitialize's resolvers, hosted (#955)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct InitializeResolversLandFailureHostedTests {
-    @Test("A routed join queued at a held initialization, and the session's disconnect queued behind it, both end once the land fails, while the resolver still runs")
+    @Test("A join admitted through the adapter and queued at a held initialization, and the session's disconnect queued behind it, both end once the land fails, while the resolver still runs: the join gets JoinError.landShuttingDown")
     func queuedJoinAndDisconnectEndAfterTheFailure() async throws {
         // Opened on every exit, after the asserts: the resolver returns only then.
         defer { HostedInitStuckResolver.gate.open() }
@@ -48,6 +48,7 @@ struct InitializeResolversLandFailureHostedTests {
                 OnInitialize(resolvers: { _, _ in HostedInitStuckResolver() }) { _, _, _ in }
             }
         }
+        #expect(ResolverDeadline.currentInit == nil, "the init deadline is on: the 30 s default would answer the join by the timeout")
         let transport = RecordingTransport()
         let keeper = LandKeeper(definition: definition, initialState: HostedInitFailureState())
         let adapter = TransportAdapter<HostedInitFailureState>(keeper: keeper, transport: transport, landID: "hosted-init-failure")
@@ -58,6 +59,11 @@ struct InitializeResolversLandFailureHostedTests {
 
         let session = SessionID("s1"), client = ClientID("c1")
         await adapter.onConnect(sessionID: session, clientID: client)
+        // Every membership operation from here counts its arrival in the queue (the gate is
+        // open, so none waits): the join first, then the disconnect.
+        let queued = TestGate()
+        queued.open()
+        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
         let join = Task { () -> String in
             do {
                 let result = try await adapter.admitJoin(
@@ -65,14 +71,21 @@ struct InitializeResolversLandFailureHostedTests {
                     clientID: client, sessionID: session, authInfo: nil
                 )
                 return "returned \(String(describing: result))"
+            } catch JoinError.landShuttingDown {
+                return "landShuttingDown"
             } catch {
                 return "threw \(error)"
             }
         }
         // The join holds the membership queue, waiting for the initialization; the session's
-        // disconnect queues behind it.
+        // disconnect queues behind it before the land fails.
         #expect(await keeper.waitForInitializationWaitersForTesting(1), "the join never waited for the initialization")
+        #expect(queued.arrivalCount == 1, "the join isn't the queue's only operation: \(queued.arrivalCount)")
         let disconnect = Task { await adapter.onDisconnect(sessionID: session, clientID: client) }
+        guard await queued.waitForArrivals(2) else {
+            Issue.record("the disconnect never queued behind the join")
+            return
+        }
 
         await keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "#955 hosted", position: LandFailurePosition(stage: .syncPhase)))
         #expect(await keeper.waitForFailureForTesting(), "the failure didn't end the land")
@@ -86,7 +99,7 @@ struct InitializeResolversLandFailureHostedTests {
             return
         }
         let joined = await join.value
-        #expect(!joined.hasPrefix("returned Optional"), "a join on a failed land was admitted: \(joined)")
+        #expect(joined == "landShuttingDown", "a join on a failed land: \(joined)")
         guard await ended.waitFor("disconnect") else {
             Issue.record("the disconnect queued behind the join didn't end while OnInitialize's resolver was held")
             return

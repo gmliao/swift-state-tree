@@ -176,7 +176,7 @@ struct CoreDiffInitResolver: Resolver {
     func resolve(_ deps: NoServices) async throws -> CoreDiffOutput {
         if let gate = CoreDiffInitGates.gate(landID) {
             if CoreDiffInitGates.honoursCancellation(landID) {
-                try await gate.holdHonouringCancellation()
+                try await gate.holdHonouringCancellation { CoreDiffInitGates.noteCancelSeen(landID) }
             } else {
                 await gate.holdIgnoringCancellation()
             }
@@ -195,11 +195,13 @@ extension WatermarkGate {
     }
 
     /// A resolver that honours cancellation (#955): a cancel ends the wait (it releases this
-    /// gate), and the resolver throws `CancellationError`.
-    func holdHonouringCancellation() async throws {
+    /// gate), and the resolver throws `CancellationError`. `cancelSeen` runs in the cancel's
+    /// handler, so a case can tell the cancel reached the resolver (Review r1 on #996).
+    func holdHonouringCancellation(cancelSeen: @escaping @Sendable () -> Void) async throws {
         await withTaskCancellationHandler {
             await enterAndWait()
         } onCancel: {
+            cancelSeen()
             release()
         }
         try Task.checkCancellation()
@@ -220,6 +222,11 @@ enum CoreDiffInitGates {
     /// otherwise it ignores it (`holdIgnoringCancellation`).
     static func setHonoursCancellation(_ landID: String, _ honours: Bool) { lock.withLock { if honours { honouring.insert(landID) } else { honouring.remove(landID) } } }
     static func honoursCancellation(_ landID: String) -> Bool { lock.withLock { honouring.contains(landID) } }
+    nonisolated(unsafe) private static var cancelsSeen: [String: Int] = [:]
+    /// The cancels that reached a resolver holding at its land's gate (`holdHonouringCancellation`).
+    static func noteCancelSeen(_ landID: String) { lock.withLock { cancelsSeen[landID, default: 0] += 1 } }
+    static func cancelsSeen(_ landID: String) -> Int { lock.withLock { cancelsSeen[landID, default: 0] } }
+    static func clearCancelsSeen(_ landID: String) { lock.withLock { cancelsSeen[landID] = nil } }
 }
 
 /// OnLeave's resolver gate, by land ID: taken by the next OnLeave resolver that runs, so a
@@ -434,6 +441,9 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
     /// The last `.initializeResolvers` effect's request, kept as it starts (a stale resolution's
     /// case builds its input from it).
     nonisolated let initializeResolvingSeen = CoreDiffLatest<LandKeeper<State>.InitializeResolving>()
+    /// OnInitialize's abandoned groups, as the keeper's `abandonmentCounter` counts them, so a
+    /// case can wait for an abandoned group's end on the core too (Review r1 on #996).
+    nonisolated let initializeAbandonments = LandAbandonmentCounter()
     /// Each `.initializeRecord` effect, as it starts its wait for the recorder: "awaiting the
     /// hand-off", or "no submission" when the step gave it none (966 mutant at the record's
     /// staging).
@@ -644,7 +654,7 @@ actor KeeperCoreHarness<State: StateNodeProtocol>: TurnActor {
                         executors: resolving.executors,
                         resolverContext: resolving.resolverContext,
                         landContext: resolving.ctx,
-                        abandonment: ResolverAbandonment(kind: .onInitialize, counter: LandAbandonmentCounter(), metrics: ResolverDeadline.metrics)
+                        abandonment: ResolverAbandonment(kind: .onInitialize, counter: initializeAbandonments, metrics: ResolverDeadline.metrics)
                     ))
                 } catch {
                     return .failure(error)
@@ -4672,12 +4682,13 @@ extension KeeperCoreDifferentialTests {
         await pair.expectSame("after the initialization's barrier")
     }
 
-    @Test("A land failure while OnInitialize's resolver is held, with the deadlines off, answers every initialization waiter with the land's failure before the resolver returns, whether the resolver honours cancellation or ignores it, on both paths (#955)", arguments: [false, true])
+    @Test("A land failure while OnInitialize's resolver is held, with the deadlines off, answers every initialization waiter with the land's failure before the resolver returns, whether the resolver honours cancellation or ignores it, on both paths: the cancel reaches the resolver, the box is gone, and the group counts as abandoned, not timed out, until it ends (#955)", arguments: [false, true])
     func landFailureDuringHeldInitializeResolversAnswersTheWaiters(honoursCancellation: Bool) async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
         let landID = "core-diff:init-held-failure:\(honoursCancellation):\(UUID().uuidString)"
         let failure = LandFailure(kind: .syncPlan, detail: "#955", position: LandFailurePosition(stage: .syncPhase))
         let keeperGate = WatermarkGate(), coreGate = WatermarkGate(), kickHold = WatermarkGate(), drainHold = WatermarkGate()
+        let keeperMetrics = ResolverDeadlineMetrics(), coreMetrics = ResolverDeadlineMetrics()
         // Released on every exit, a failed expectation's early return included: the resolvers
         // end only here, after the asserts.
         defer {
@@ -4687,6 +4698,7 @@ extension KeeperCoreDifferentialTests {
             coreGate.release()
             CoreDiffInitGates.set(landID, nil)
             CoreDiffInitGates.setHonoursCancellation(landID, false)
+            CoreDiffInitGates.clearCancelsSeen(landID)
         }
         CoreDiffInitGates.setHonoursCancellation(landID, honoursCancellation)
         func keeper() -> LandKeeper<CoreDiffState> {
@@ -4697,20 +4709,28 @@ extension KeeperCoreDifferentialTests {
         #expect(ResolverDeadline.currentInit == nil, "the init deadline is on")
         let direct = keeper(), source = keeper()
 
-        // The keeper: a leave starts the initialization and waits for it, and the resolver is
-        // held; then the land fails. The waiter is answered while the resolver is still held.
+        // The keeper: a leave starts the initialization (its task, and so the resolvers, report
+        // to `keeperMetrics`), and the resolver is held; a second leave registers as a waiter;
+        // then the land fails. Both are answered while the resolver is still held.
         CoreDiffInitGates.set(landID, keeperGate)
-        let keeperEarly = Task { await keeperInitializationCause(direct) }
+        let keeperStarter = Task {
+            await ResolverDeadline.$metricsForTesting.withValue(keeperMetrics) { await keeperInitializationCause(direct) }
+        }
         guard await keeperGate.waitUntilEntered("the keeper's OnInitialize resolver") else { return }
         #expect(await direct.differentialReadForTesting().holdsInitializeResolversTask, "the keeper's side holds no box during the resolvers")
+        let keeperWaiter = Task { await keeperInitializationCause(direct) }
+        #expect(await direct.waitForInitializationWaitersForTesting(1), "the keeper's second leave never waited for the initialization")
         await direct.submitLandFailure(failure)
         #expect(await direct.waitForFailureForTesting(), "the failure ended the keeper's land")
-        guard let keeperEarlyCause = await valueWithinHangBound(keeperEarly) else {
-            Issue.record("the keeper's waiter wasn't answered while OnInitialize's resolver was held")
+        guard let keeperStarterCause = await valueWithinHangBound(keeperStarter),
+              let keeperWaiterCause = await valueWithinHangBound(keeperWaiter) else {
+            Issue.record("the keeper's callers weren't answered while OnInitialize's resolver was held")
             return
         }
-        let keeperLateCause = await keeperInitializationCause(direct)
-        let keeperPhase = await direct.differentialReadForTesting().model.initializationPhase
+        let keeperLateCause = await valueWithinHangBound(Task { await keeperInitializationCause(direct) })
+        let keeperRead = await direct.differentialReadForTesting()
+        #expect(!keeperRead.holdsInitializeResolversTask, "the keeper's side still holds the box after the drain ended the initialization")
+        #expect(CoreDiffInitGates.cancelsSeen(landID) == (honoursCancellation ? 1 : 0), "the cancel didn't reach the keeper's resolver: \(CoreDiffInitGates.cancelsSeen(landID))")
 
         // The core: the twin's source queues the failure with its kick and drain held, so the
         // copy carries it, and the core's drain applies it while the core's resolver is held.
@@ -4720,11 +4740,11 @@ extension KeeperCoreDifferentialTests {
         await source.submitLandFailure(failure)
         guard await kickHold.waitUntilEntered("the source's failure kick") else { return }
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(initialized: false))
-        await harness.start()
+        await ResolverDeadline.$metricsForTesting.withValue(coreMetrics) { await harness.start() }
         CoreDiffInitGates.set(landID, coreGate)
         let coreEarly = Task { try await harness.call(.awaitInitialized) }
         guard await harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
-        await harness.drive(.initialize)
+        await ResolverDeadline.$metricsForTesting.withValue(coreMetrics) { await harness.drive(.initialize) }
         guard await coreGate.waitUntilEntered("the core's OnInitialize resolver") else { return }
         #expect(await harness.differentialRead().holdsInitializeResolversTask, "the core's side holds no box during the resolvers")
         await harness.drive(.inputDrainDue)
@@ -4734,42 +4754,100 @@ extension KeeperCoreDifferentialTests {
             return
         }
         let coreLate = await resultWithinHangBound(Task { try await harness.call(.awaitInitialized) })
-        let corePhase = await harness.differentialRead().model.initializationPhase
+        let coreRead = await harness.differentialRead()
+        #expect(!coreRead.holdsInitializeResolversTask, "the core's side still holds the box after the drain ended the initialization")
+        #expect(CoreDiffInitGates.cancelsSeen(landID) == (honoursCancellation ? 2 : 0), "the cancel didn't reach the core's resolver: \(CoreDiffInitGates.cancelsSeen(landID))")
 
         let expected = String(describing: failure)
-        #expect(keeperEarlyCause == expected && keeperLateCause == expected, "keeper: early \(keeperEarlyCause), late \(keeperLateCause)")
+        #expect(keeperStarterCause == expected && keeperWaiterCause == expected && keeperLateCause == expected,
+                "keeper: starter \(keeperStarterCause), waiter \(keeperWaiterCause), late \(String(describing: keeperLateCause))")
         for (label, result) in [("early", coreEarlyResult), ("late", coreLate)] {
             guard case let .failure(error)? = result else { Issue.record("core \(label): \(String(describing: result))"); continue }
             #expect(initializationCause(error) == expected, "core \(label): \(error)")
         }
+        let keeperPhase = keeperRead.model.initializationPhase, corePhase = coreRead.model.initializationPhase
         #expect(keeperPhase == .abandonedByDrain && corePhase == .abandonedByDrain, "keeper \(keeperPhase), core \(corePhase)")
+
+        // The gauges: abandoned, never timed out. A resolver that ignores the cancel holds its
+        // group until the release, so the gauge reads 1 now; one that honours it may have ended.
+        for (label, metrics) in [("keeper", keeperMetrics), ("core", coreMetrics)] {
+            let held = metrics.snapshot
+            #expect(held.initTimeouts == 0 && held.timeouts == 0, "\(label): a land failure counted as a timeout: \(held)")
+            if !honoursCancellation {
+                #expect(held.abandonedOnInitialize == 1, "\(label): the held group isn't counted as abandoned: \(held)")
+            }
+        }
+        keeperGate.release()
+        coreGate.release()
+        let ends = [direct.abandonmentCounter, harness.initializeAbandonments]
+        for (label, counter) in zip(["keeper", "core"], ends) {
+            guard await valueWithinHangBound(Task { await counter.waitForCount(.onInitialize, 0) }) != nil else {
+                Issue.record("\(label): the abandoned group's end was never counted")
+                return
+            }
+        }
+        for (label, metrics) in [("keeper", keeperMetrics), ("core", coreMetrics)] {
+            let ended = metrics.snapshot
+            #expect(ended.abandonedOnInitialize == 0 && ended.abandoned == 0 && ended.initTimeouts == 0, "\(label) after the group ended: \(ended)")
+        }
     }
 
-    @Test("OnInitialize's resolver box: a cancel before the install cancels the task the install brings, a cancel after it cancels the installed task, and with no cancel the task runs on (#955)")
-    func initializeResolversBoxCancelsAcrossTheInstall() async {
-        // A task that sleeps until it is cancelled, and says whether it was.
-        func sleeper() -> Task<Bool, Never> { Task { (try? await safeTaskSleep(for: .seconds(3600))) == nil } }
-        let early = KeeperInitializeResolversTask()
-        early.cancel()
-        let first = sleeper()
-        early.install(first)
-        #expect(await valueWithinHangBound(first) == true, "an install after a cancel didn't cancel its task")
+    @Test("A land failure applied before the initialization begins ends it with the land's failure and starts none of OnInitialize's resolvers, with the deadlines off, on both paths (Review r1 on #996, MF1)")
+    func landFailureBeforeTheInitializationStartsNoResolver() async throws {
+        let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
+        let landID = "core-diff:init-failed-first:\(UUID().uuidString)"
+        let failure = LandFailure(kind: .syncPlan, detail: "#955 first", position: LandFailurePosition(stage: .syncPhase))
+        // The resolver would hold here; the case fails if it is ever entered.
+        let gate = WatermarkGate()
+        defer { gate.release(); CoreDiffInitGates.set(landID, nil) }
+        CoreDiffInitGates.set(landID, gate)
+        func keeper() -> LandKeeper<CoreDiffState> {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
+            }
+        }
+        #expect(ResolverDeadline.currentInit == nil, "the init deadline is on")
+        let direct = keeper(), source = keeper()
+        let expected = String(describing: failure)
 
-        let late = KeeperInitializeResolversTask()
-        let second = sleeper()
-        late.install(second)
-        #expect(!second.isCancelled, "the install cancelled with no cancel")
-        late.cancel()
-        #expect(await valueWithinHangBound(second) == true, "a cancel after the install didn't cancel the task")
+        // The keeper: the deferred initialization hasn't begun when the land fails; the first
+        // caller then starts it.
+        await direct.submitLandFailure(failure)
+        #expect(await direct.waitForFailureForTesting(), "the failure didn't end the keeper's land")
+        #expect(direct.isDraining, "the keeper's drain didn't start")
+        guard let keeperCause = await valueWithinHangBound(Task { await keeperInitializationCause(direct) }) else {
+            Issue.record("the keeper's initialization didn't end: a resolver started on the failed land")
+            return
+        }
+        let keeperRead = await direct.differentialReadForTesting()
 
-        let none = KeeperInitializeResolversTask()
-        let third = sleeper()
-        none.install(third)
-        #expect(!third.isCancelled, "the install cancelled with no cancel")
-        third.cancel()
+        // The core: the twin's source queues the failure with its kick and drain held, so the
+        // copy carries it unapplied; the failure then steps (`.inputDrainDue`) before `.initialize`.
+        let kickHold = WatermarkGate(), drainHold = WatermarkGate()
+        defer { kickHold.release(); drainHold.release() }
+        await source.installHolds(HoldRegistry<LandKeeperHoldPoint>()
+            .on(.serverInputKick, arrival: 1) { await kickHold.enterAndWait() }
+            .on(.inputDrain) { await drainHold.enterAndWait() }.hook)
+        await source.submitLandFailure(failure)
+        guard await kickHold.waitUntilEntered("the source's failure kick") else { return }
+        let harness = KeeperCoreHarness(await source.coreTwinForTesting(initialized: false))
+        await harness.start()
+        await harness.drive(.inputDrainDue)
+        #expect(await harness.differentialRead().failure != nil, "the failure didn't apply on the core")
+        await harness.drive(.initialize)
+        let coreResult = await resultWithinHangBound(Task { try await harness.call(.awaitInitialized) })
+        let coreRead = await harness.differentialRead()
+
+        #expect(!gate.hasEnteredForTesting, "a resolver started on a land that had already failed")
+        #expect(keeperCause == expected, "keeper: \(keeperCause)")
+        guard case let .failure(error)? = coreResult else { Issue.record("core: \(String(describing: coreResult))"); return }
+        #expect(initializationCause(error) == expected, "core: \(error)")
+        #expect(keeperRead.model.initializationPhase == .abandonedByDrain && coreRead.model.initializationPhase == .abandonedByDrain,
+                "keeper \(keeperRead.model.initializationPhase), core \(coreRead.model.initializationPhase)")
+        #expect(!keeperRead.holdsInitializeResolversTask && !coreRead.holdsInitializeResolversTask, "a box was made on a failed land")
     }
 
-    @Test("At the initialization's record the side no longer holds the resolvers' box, on both paths, so a land failure there cancels nothing: the keeper's initialization goes on past the record (#955)")
+    @Test("At the initialization's record the side no longer holds the resolvers' box, on both paths (#955)")
     func landFailureAtInitializeRecordCancelsNothing() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
         let keeperRecord = CoreDiffArmedGate()

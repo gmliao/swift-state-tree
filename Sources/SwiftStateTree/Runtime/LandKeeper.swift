@@ -8316,6 +8316,12 @@ extension KeeperModel {
             sessionID: behavior.config.systemSessionID,
             tickId: lastCommittedTickId
         )
+        // A land failure applied before this segment (a core step before `.initialize`, or a
+        // deferred keeper initialization) has started the drain: no resolver may start then.
+        // `failLand` found no box to cancel, and the next drain check would be
+        // `initializeResolved`'s, after resolvers that may never return (#955 r1). The land
+        // without resolvers gets the same check in `initializeApply`.
+        guard !side.isDraining else { return initializeEndedByDrain(behavior, &side, &outputs) }
         // The resolvers' values are built from the initial State, here, before the group runs
         // (#769). A closure that built none has no group to run.
         if let declaration = definition.lifetimeHandlers.onInitializeResolvers,
@@ -8441,9 +8447,9 @@ extension KeeperModel {
     /// OnInitialize's turn body; then its record, if the land records. Not on a land that is
     /// ending: a land failure the transport reported (`submitLandFailure`, the one taker that
     /// doesn't wait for the initialization) starts the drain, which doesn't wait for the
-    /// initialization and may have destroyed the land by now (#946). `initializeResolved`
-    /// checks first after the resolvers; this check covers the land without resolvers, whose
-    /// begin segment calls this directly.
+    /// initialization and may have destroyed the land by now (#946). `initializeBegin` checks
+    /// before the resolvers start and `initializeResolved` after they end; this check covers
+    /// the land without resolvers, whose begin segment calls this directly.
     private mutating func initializeApply(
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
@@ -8551,7 +8557,8 @@ extension KeeperModel {
         initializationPhase = .done
     }
 
-    /// The land began draining during OnInitialize's resolvers (#946): OnInitialize doesn't run,
+    /// The land began draining during OnInitialize's resolvers (#946), or before they started
+    /// (#955): OnInitialize doesn't run,
     /// nothing is recorded and no loop starts. The initialization ends with the land's failure,
     /// which every waiter of `ensureInitialized` gets, as `LandInitializationError`. The drain
     /// owns the teardown, so none is staged here.
@@ -8560,7 +8567,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) -> InitializeRequest {
-        behavior.logger.warning("OnInitialize dropped: the land started closing during its resolvers", metadata: [
+        behavior.logger.warning("OnInitialize dropped: the land started closing before or during its resolvers", metadata: [
             "failure": .string(side.failure.map { "\($0)" } ?? "none"),
         ])
         let underlying: any Error = side.failure ?? LandInputRejection.landClosed

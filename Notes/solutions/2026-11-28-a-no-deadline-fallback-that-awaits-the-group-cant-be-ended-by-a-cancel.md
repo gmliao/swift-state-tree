@@ -43,10 +43,12 @@ Two gaps, each enough on its own:
 - `runWithDeadline` takes an optional deadline, and a nil one arms no timer. The init resolvers always run in the race, so a cancel returns `CancellationError` at once, and the group counts as abandoned until it ends (#364's gauges).
 - The initialization's begin segment makes a cancel box (`KeeperInitializeResolversTask`, in `KeeperActionJobTask`'s shape) with the `.runResolvers` request and keeps it on the side. The driver runs the resolvers in a task of their own and installs it there. `failLand` cancels the box in the failing segment, so both paths do it. The segment after the resolvers clears the box, so a failure during the record hand-off that follows cancels nothing.
 - The existing drain guard in `initializeResolved` ends the initialization with the land's failure (`initializeEndedByDrain`).
+- Review r1 on #996 found the other order: a failure applied before the begin segment found no box to cancel, and the box made after it was never cancelled. `initializeBegin` now checks the drain flag before it builds the resolvers, as `initializeApply` does for a land without them. And `runWithDeadline` checks the caller's cancellation before it starts the group, so a box cancelled before the driver installed its task starts no resolver.
 
 ## Prevention
 
 - A wait that something must be able to end needs both a handle the ending code can reach and a race that doesn't wait for the work. Check both when a deadline is optional: "no deadline" should mean "no timer", not "no race".
 - When you add a way to end a flow (a failure, a drain, a stop), list the awaits it must cut and check each one has a cancel path from the segment that ends it.
+- A cancel handle reaches only the ends that come after it exists. Where the handle is made, check for an end that came before (the drain flag, the caller's cancellation) before starting the work, and test that order on both paths: the end applied first, then the begin.
 - Test with a resolver that ignores cancellation (`WatermarkGate.holdIgnoringCancellation`) and one that honours it. Only the first fails when the race is missing; only a missing cancel fails both.
 - Bound such a test's waits on an event the waiting task's end appends (`EventLog.waitFor`), not on `withinHangBound`: that helper is a task group, so on the red run it waits for the very hang it bounds. #955's hosted case hit this first (the slot's watchdog killed the run at 300 s with no output), the same trap as [the 11-17 entry](2026-11-17-a-hang-guard-in-a-task-group-waits-for-the-hang.md).

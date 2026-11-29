@@ -154,6 +154,10 @@ public enum ResolverExecutor {
         // Read here: the cancellation handler runs in the canceller's context, not this task's.
         let groupEnded = ResolverDeadline.abandonedGroupEndedForTesting
         let race = ResolverDeadlineRace(names: executors.map(extractResolverName))
+        // A caller cancelled before the group starts starts no resolver: a land failure that
+        // cancelled OnInitialize's box before its driver installed the task (#955 r1). Nothing
+        // is abandoned then, so no gauge moves.
+        try Task.checkCancellation()
         let work = Task {
             try await runGroup(executors: executors, resolverContext: resolverContext, landContext: landContext, race: race)
         }

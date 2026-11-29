@@ -132,6 +132,75 @@ struct KeeperActionJobBoxTests {
     }
 }
 
+/// OnInitialize's resolver box has the job box's shape (#955): the same orders, and the task's
+/// `cancel()` called after the box's lock is released.
+@Suite("OnInitialize's resolver box: the run's task and an early cancel under one lock (#955)")
+struct KeeperInitializeResolversTaskTests {
+    @Test("A cancel before the install is kept, and the install cancels the task it installs")
+    func cancelBeforeInstall() async {
+        let box = KeeperInitializeResolversTask()
+        let wait = CancellableWait()
+        box.cancel()
+        let task = Task { await wait.run() }
+        box.install(task)
+        #expect(task.isCancelled)
+        // Cancel here too, so a box that lost the cancel fails the expect instead of hanging.
+        task.cancel()
+        await task.value
+    }
+
+    @Test("A cancel after the install cancels the installed task, and with no cancel the task runs on")
+    func cancelAfterInstall() async {
+        let box = KeeperInitializeResolversTask()
+        let wait = CancellableWait()
+        let task = Task { await wait.run() }
+        box.install(task)
+        #expect(!task.isCancelled, "the install cancelled with no cancel")
+        box.cancel()
+        #expect(task.isCancelled)
+        task.cancel()
+        await task.value
+    }
+
+    @Test("A cancellation handler that cancels the box again runs inside the cancel without finding it locked")
+    func handlerReentersTheBox() async {
+        let box = KeeperInitializeResolversTask()
+        let wait = CancellableWait()
+        let reentered = ActionJobCallerCancellation()
+        wait.onCancel = {
+            // Runs synchronously inside the task's `cancel()`: a box that called it under its
+            // lock would deadlock here.
+            box.cancel()
+            reentered.set()
+        }
+        let task = Task { await wait.run() }
+        box.install(task)
+        await wait.waitUntilEntered()
+        box.cancel()
+        #expect(reentered.isSet)
+        task.cancel()
+        await task.value
+    }
+
+    @Test("A cancellation handler that cancels the box again runs inside the install's forwarded cancel without finding it locked")
+    func handlerReentersTheBoxDuringTheForwardedCancel() async {
+        let box = KeeperInitializeResolversTask()
+        let wait = CancellableWait()
+        let reentered = ActionJobCallerCancellation()
+        wait.onCancel = {
+            box.cancel()
+            reentered.set()
+        }
+        let task = Task { await wait.run() }
+        await wait.waitUntilEntered()
+        box.cancel()
+        box.install(task)
+        #expect(reentered.isSet)
+        task.cancel()
+        await task.value
+    }
+}
+
 /// The destroy's ticket has the job box's shape (D16): the same order, a cancel the body makes
 /// before the flush runs the staged start, must cancel the timer the start installs.
 @Suite("The destroy's ticket: the timer and an early cancel under one lock (#700 K1b-5 D16)")
