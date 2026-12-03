@@ -13,13 +13,21 @@
 # Dockerfiles: every tracked file named exactly `Dockerfile` or `Dockerfile.<suffix>`, at any depth
 # (`git ls-files`). Not read: `*.dockerfile` and `Containerfile` (none exist today); a file that
 # should be checked has to be named one of the two. Each `FROM` line naming a `swift` image, with
-# or without `--platform=…` and `AS <stage>`, must be `swift:<tag>@sha256:<64 hex>` with the digest
-# of the workflows' pin. A `FROM ubuntu` line (the run images' runtime stage) must name the Swift
+# or without `--platform=…` and `AS <stage>`, must be `swift:<tag>@sha256:<64 hex>`, and is one of
+# two pins:
+# - the toolchain image (a tag not ending in `-slim`): the digest of the workflows' pin;
+# - the runtime-only image (`swift:<tag>-slim`, the run images' runtime stage, #848): the slim
+#   digest in SLIM_PIN below. The slim image is a different image with its own digest, so the
+#   workflows can't carry it. Its tag must be the workflows' tag plus `-slim`
+#   (`swift:6.4.3-noble` → `swift:6.4.3-noble-slim`), and SLIM_PIN must be for that tag too.
+# Both pins move together on a toolchain bump: change the workflows' digest and tag, every Dockerfile
+# `FROM`, and SLIM_PIN in one change. A `FROM ubuntu` line (the run images' runtime stage) must name the Swift
 # pin's distro, by its release or its codename (`swift:6.4.3-noble` → `ubuntu:24.04` or
-# `ubuntu:noble`): the runtime stage loads the Swift runtime libraries the builder copied over, and
-# its libicu and glibc must be the ones they were built against (#780). The ubuntu base stays
-# pinned by tag, not by digest: the stage installs its packages with `apt-get` at build time, so
-# they float whatever the base pins, and a tag keeps the base's security fixes. A `FROM` of another
+# `ubuntu:noble`): a stage that runs the builder's Swift runtime libraries needs the libicu and glibc
+# they were built against (#780). No Dockerfile has one today, since the runtime stages run on the
+# slim image; the rule stays for a stage that starts from a plain ubuntu image. The ubuntu base is
+# pinned by tag, not by digest: a stage installing its packages with `apt-get` at build time floats
+# whatever the base pins, and a tag keeps the base's security fixes. A `FROM` of another
 # image or of an earlier stage isn't read. A `FROM` image holding a `$` (`FROM ${IMAGE}`, from an
 # `ARG`) can't be resolved here, so it is refused: pin the image inline.
 # Errors name the file and line.
@@ -46,6 +54,11 @@ FLOW_IMAGE = re.compile(r"""^\s*(?:-\s+)?container:\s*\{.*?\bimage:\s*["']?((?:[
 # it is refused, so an image can't hide from the check in a form it doesn't parse.
 BLOCK_IMAGE = re.compile(r"^\s*(?:-\s+)?(?:image|container):\s*[|>]")
 PINNED = re.compile(r"^swift:[\w.-]+@sha256:([0-9a-f]{64})$")
+PINNED_TAG = re.compile(r"^swift:([\w.-]+)@sha256:([0-9a-f]{64})$")
+# The runtime-only image of the toolchain image's tag, with its own digest (the image index's, as
+# `docker buildx imagetools inspect swift:6.4.3-noble-slim` prints it). Moves together with the
+# workflows' pin and the Dockerfiles' `FROM` lines on a toolchain bump (see the header).
+SLIM_PIN = "swift:6.4.3-noble-slim@sha256:89834dbf6746338e3f5fcc243fcb3a05ab0f81d965cfa5aee28e5c95392433fe"
 # A Dockerfile `FROM` line: its options (`--platform=…`), the image, and an optional `AS <stage>`.
 FROM_LINE = re.compile(r"^\s*FROM\s+((?:--\S+\s+)*)(\S+)(?:\s+AS\s+(\S+))?\s*$", re.IGNORECASE)
 # A Swift image in a `FROM` line: `swift`, with a registry prefix, a tag or a digest or none of them.
@@ -110,10 +123,14 @@ def block_values(step, names):
     return values
 
 
-def dockerfile_errors(dockerfiles, digest, codename):
+def dockerfile_errors(dockerfiles, digest, codename, tag, slim_pin):
     """Errors for the Swift and ubuntu `FROM` lines of `dockerfiles` ({name: text}) against the
-    workflows' `digest` and distro `codename`, and how many Swift lines were read."""
+    workflows' `digest`, distro `codename` and `tag`, and the runtime-only image's `slim_pin`
+    (`swift:<tag>-slim@sha256:<digest>`), and how many Swift lines were read."""
     errors, count = [], 0
+    slim_tag, slim_digest = PINNED_TAG.match(slim_pin).groups()
+    if slim_tag != f"{tag}-slim":
+        return [f"the slim pin in this script is for swift:{slim_tag}, not the workflows' swift:{tag}-slim; move both pins together"], 0
     for name, text in sorted(dockerfiles.items()):
         stages = set()
         for n, line in enumerate(text.splitlines(), 1):
@@ -139,10 +156,15 @@ def dockerfile_errors(dockerfiles, digest, codename):
             if not SWIFT_FROM.match(image):
                 continue
             count += 1
-            pinned = PINNED.match(image)
+            pinned = PINNED_TAG.match(image)
             if not pinned:
                 errors.append(f"{name}:{n}: a Swift FROM must be swift:<tag>@sha256:<64 hex>, not {image}")
-            elif pinned.group(1) != digest:
+            elif pinned.group(1).endswith("-slim"):
+                if pinned.group(1) != slim_tag:
+                    errors.append(f"{name}:{n}: the slim image's tag must be the workflows' tag plus -slim (swift:{slim_tag}): {image}")
+                elif pinned.group(2) != slim_digest:
+                    errors.append(f"{name}:{n}: the digest differs from the slim pin ({slim_digest}): {image}")
+            elif pinned.group(2) != digest:
                 errors.append(f"{name}:{n}: the digest differs from the workflows' pin ({digest}): {image}")
     return errors, count
 
@@ -154,7 +176,7 @@ def tracked_dockerfiles():
     return {p: pathlib.Path(p).read_text(encoding="utf-8") for p in paths}
 
 
-def check(workflows, dockerfiles=None):
+def check(workflows, dockerfiles=None, slim_pin=SLIM_PIN):
     errors = []
     files = sorted(list(workflows.glob("*.yml")) + list(workflows.glob("*.yaml")))
     images = {}
@@ -201,13 +223,14 @@ def check(workflows, dockerfiles=None):
         return errors
     summary = f"{len(cache_steps)} SwiftPM cache steps key on its digest"
     if dockerfiles is not None:
-        codename = next(iter(images)).split("@")[0].rsplit("-", 1)[-1]
-        errors, count = dockerfile_errors(dockerfiles, digest, codename)
+        tag = next(iter(images)).split("@")[0].split(":", 1)[1]
+        codename = tag.rsplit("-", 1)[-1]
+        errors, count = dockerfile_errors(dockerfiles, digest, codename, tag, slim_pin)
         if errors:
             return errors
         if not count:
             return ["no Swift FROM line found in the Dockerfiles"]
-        summary += f"; {count} Swift FROM lines in {len(dockerfiles)} Dockerfiles use it"
+        summary += f"; {count} Swift FROM lines in {len(dockerfiles)} Dockerfiles use it or the slim pin"
     print(f"ci image pin: {next(iter(images))}; {summary}")
     return []
 
@@ -279,6 +302,9 @@ def self_test():
     failed += not ok
     # Dockerfiles, checked against the workflows' pin (GOOD).
     pin = f"swift:6.2.4-noble@sha256:{D}"
+    S = "5" * 64
+    slim_pin = f"swift:6.2.4-noble-slim@sha256:{S}"
+    slim = f"swift:6.2.4-noble-slim@sha256:{S}"
     docker_cases = [
         ("dockerfile: a pinned FROM with AS builder", f"FROM {pin} AS builder\n", None),
         ("dockerfile: a non-Swift FROM by tag", f"FROM {pin} AS builder\nFROM ubuntu:24.04 AS runtime\n", None),
@@ -296,6 +322,17 @@ def self_test():
          "ARG SWIFT_IMAGE=swift:6.2.4-noble\nFROM ${SWIFT_IMAGE} AS builder\n", "Dockerfile:2: a FROM image from a build argument"),
         ("dockerfile: a FROM image from a bare variable", f"FROM {pin} AS builder\nFROM $BASE\n", "Dockerfile:2: a FROM image from a build argument"),
         ("dockerfile: a $ in a platform option is not the image", f"FROM --platform=$BUILDPLATFORM {pin} AS builder\n", None),
+        ("dockerfile: a slim runtime with the slim pin", f"FROM {pin} AS builder\nFROM {slim} AS runtime\n", None),
+        ("dockerfile: a slim FROM with the wrong digest, with its file and line",
+         f"FROM {pin} AS builder\nFROM swift:6.2.4-noble-slim@sha256:{other} AS runtime\n", "Dockerfile:2: the digest differs from the slim pin"),
+        ("dockerfile: a slim FROM with the toolchain image's digest",
+         f"FROM {pin} AS builder\nFROM swift:6.2.4-noble-slim@sha256:{D} AS runtime\n", "the digest differs from the slim pin"),
+        ("dockerfile: a toolchain FROM with the slim digest",
+         f"FROM swift:6.2.4-noble@sha256:{S} AS builder\n", "the digest differs from the workflows' pin"),
+        ("dockerfile: a slim FROM of another tag than the workflows'",
+         f"FROM {pin} AS builder\nFROM swift:6.1.0-noble-slim@sha256:{S} AS runtime\n", "the slim image's tag must be the workflows' tag plus -slim"),
+        ("dockerfile: a slim FROM with no digest", f"FROM {pin} AS builder\nFROM swift:6.2.4-noble-slim AS runtime\n", "a Swift FROM must be"),
+        ("dockerfile: a slim FROM with a truncated digest", f"FROM {pin} AS builder\nFROM swift:6.2.4-noble-slim@sha256:{S[:12]} AS runtime\n", "a Swift FROM must be"),
         ("dockerfile: an ubuntu runtime by the codename's version", f"FROM {pin} AS builder\nFROM ubuntu:24.04 AS runtime\n", None),
         ("dockerfile: an ubuntu runtime by the codename itself", f"FROM {pin} AS builder\nFROM ubuntu:noble AS runtime\n", None),
         ("dockerfile: an ubuntu runtime of another release, with its file and line",
@@ -309,7 +346,7 @@ def self_test():
         with tempfile.TemporaryDirectory() as tmp:
             d = pathlib.Path(tmp)
             (d / "w.yml").write_text(GOOD, encoding="utf-8")
-            errors = check(d, {"Dockerfile": text})
+            errors = check(d, {"Dockerfile": text}, slim_pin)
         ok = (not errors) if want is None else any(want in e for e in errors)
         print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": {errors}"))
         failed += not ok
@@ -317,9 +354,18 @@ def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tmp)
         (d / "w.yml").write_text(GOOD.replace("6.2.4-noble@", "6.2.4-plucky@"), encoding="utf-8")
-        errors = check(d, {"Dockerfile": f"FROM swift:6.2.4-plucky@sha256:{D} AS builder\nFROM ubuntu:25.04 AS runtime\n"})
+        errors = check(d, {"Dockerfile": f"FROM swift:6.2.4-plucky@sha256:{D} AS builder\nFROM ubuntu:25.04 AS runtime\n"},
+                       f"swift:6.2.4-plucky-slim@sha256:{S}")
     ok = any("doesn't know the distro of the Swift pin" in e for e in errors)
     print(f"{'ok  ' if ok else 'FAIL'} self-test: dockerfile: a Swift pin of an unknown distro" + ("" if ok else f": {errors}"))
+    failed += not ok
+    # The script's own slim pin must be for the workflows' tag.
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        (d / "w.yml").write_text(GOOD, encoding="utf-8")
+        errors = check(d, {"Dockerfile": f"FROM {pin} AS builder\n"}, f"swift:6.1.0-noble-slim@sha256:{S}")
+    ok = any("the slim pin in this script is for swift:6.1.0-noble-slim" in e for e in errors)
+    print(f"{'ok  ' if ok else 'FAIL'} self-test: dockerfile: a slim pin of another tag than the workflows'" + ("" if ok else f": {errors}"))
     failed += not ok
     return failed
 
