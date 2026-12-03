@@ -52,6 +52,15 @@ private func makeFailingInitLand() -> LandDefinition<DeadlineTestState> {
 
 private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
 
+/// Waits (bounded) until `released()` is true: for an object held only by an untracked task that
+/// ends on its own. Returns at the bound; the case's expectation then reports it.
+private func waitUntilReleased(_ released: () -> Bool) async {
+    let end = ContinuousClock.now + .seconds(30)
+    while !released(), ContinuousClock.now < end { // wall-clock: no event marks an untracked teardown task's end (actor path only)
+        await Task.yield() // wall-clock: as above
+    }
+}
+
 /// The path a case builds its keeper on.
 enum CorePathCase: String, CaseIterable, Sendable {
     case actor, core
@@ -155,11 +164,16 @@ struct KeeperCorePathTests {
         weak var weakTransport: CycleTransport?
         do {
             let transport = CycleTransport()
+            // Deferred: the initialization runs in the join's call, which the case awaits, not in
+            // the keeper's eager task, which holds the keeper until it returns and can outlive the
+            // drain (a release flake under load).
             let keeper = LandKeeperTesting.$path.withValue(path.path) {
-                LandKeeper<DeadlineTestState>(
-                    definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
-                    landID: "init-failure:throw:\(path.rawValue)", transport: transport
-                )
+                LandKeeperTesting.$defersInitialization.withValue(true) {
+                    LandKeeper<DeadlineTestState>(
+                        definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                        landID: "init-failure:throw:\(path.rawValue)", transport: transport
+                    )
+                }
             }
             transport.hold(keeper)
             await #expect(throws: JoinError.self) {
@@ -171,6 +185,10 @@ struct KeeperCorePathTests {
             weakKeeper = keeper
             weakTransport = transport
         }
+        // The actor path starts its failed initialization's teardown in an untracked task
+        // (`tearDownAfterFailedInitialization`), which holds the keeper until it returns, after
+        // the drain it ran: a delayed release, not a leak. No event marks that task's end.
+        if path == .actor { await waitUntilReleased { weakKeeper == nil } }
         #expect(weakKeeper == nil, "the keeper is released")
         #expect(weakTransport == nil, "the transport is released")
     }
@@ -308,6 +326,33 @@ struct KeeperCorePathTests {
         await released.sendEventToTransport(AnyServerEvent(type: "late", payload: AnyCodable([String: Int]())), to: .all)
         #expect(await keeper.transportCallsAfterDestruction == 2, "late calls are counted, not dropped silently")
     }
+
+    @Test("B5: a body's server-input submitter reaches the land's owner: the input is applied on the core path too", arguments: CorePathCase.allCases)
+    func bodyServerInputReachesTheOwner(_ path: CorePathCase) async throws {
+        let box = SISubmitterBox()
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: makeSubmitterLand(box), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b5")
+        }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let submitter = try #require(box.value)
+        let outcome = await submitter.submit(RoutingPinInput(tag: "from-body"))
+        guard case .accepted = outcome else { Issue.record("refused: \(outcome)"); return }
+        // The freeze waits for the in-flight work (the input's turn) on both paths.
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(30)))
+        await keeper.debugResume(generation: 1)
+        let log = await keeper.currentState().log
+        #expect(log.contains("input:from-body"), "\(log)")
+    }
+}
+
+/// A tickless land whose OnJoin hands its context's server-input submitter to `box` (B5).
+private func makeSubmitterLand(_ box: SISubmitterBox) -> LandDefinition<RoutingPinState> {
+    Land("core-path-b5", using: RoutingPinState.self) {
+        Rules {
+            OnJoin { _, ctx in box.value = ctx.serverInputs }
+            HandleServerInput(RoutingPinInput.self) { state, input, _ in state.log.append("input:\(input.tag)") }
+        }
+    }
 }
 
 extension LiveLandTurns {
@@ -316,4 +361,3 @@ extension LiveLandTurns {
         store.withSide { $0.attachedTransport }
     }
 }
-
