@@ -50,8 +50,10 @@ public enum DeterminismCheck {
     /// - Parameters:
     ///   - definition: The land.
     ///   - initialState: Called once per keeper.
-    ///   - services: The land's services, the same instance in every keeper. A service with
-    ///     state shared by the keepers (a counter) is caught as a divergence.
+    ///   - services: The land's services, the same instance in every keeper. A
+    ///     `PureLandService` with state shared by the keepers (a counter, which breaks the pure
+    ///     contract) is caught as a divergence. The keepers are live, so a `LandSinkService`
+    ///     stays in each.
     ///   - script: The inputs, in order; `.ticks(n)` steps every run `n` ticks.
     ///   - ticks: The sum of the script's `.ticks` steps, stated again so a script edit that
     ///     drops a `.ticks` step fails (`scriptTickMismatch`) instead of checking less.
