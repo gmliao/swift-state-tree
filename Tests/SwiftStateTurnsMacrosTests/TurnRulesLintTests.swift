@@ -72,6 +72,7 @@ enum TurnRulesLint {
     static let isolatedBoundaries: [Listed] = [
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift", count: 7, reason: "the keeper calls the adapter inside its turn (the settle phase and the in-step admission of a turn core included), on their shared executor"),
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter.swift", count: 3, reason: "the adapter submits sync streams into its keeper, on their shared executor"),
+        Listed(path: "Sources/SwiftStateTree/Runtime/KeeperOwner.swift", count: 1, reason: "the synchronous keeper entries forward to its core on the executor they share (4d-5)"),
     ]
 
     /// The file whose stored vars the unchecked-state rule reads.

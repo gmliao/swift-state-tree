@@ -160,6 +160,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// share one default actor's executor.
     package nonisolated let executorHost = LandExecutorHost()
     public nonisolated var unownedExecutor: UnownedSerialExecutor { executorHost.unownedExecutor }
+    /// The turn core that owns this land's state when the keeper is built on the core path
+    /// (#700 K2-2 4d-5, step 3a): nil on the actor path, today's default. Until the switch, only
+    /// a test builds one (`LandKeeperTesting.path == .core`); the entries with a facade twin
+    /// forward to it (`KeeperOwner.swift`).
+    nonisolated let liveTurns: LiveLandTurns<State>?
 
     /// Unified pending item for every input kind (`package`: nothing public takes or returns it).
     @PlainData
@@ -585,6 +590,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// call), it is refused and changes nothing, and the land ends with
     /// `LandFailure.Kind.keeperReentry` (#700 K1b-5a), as the other adapter-facing entries are.
     public func setTransport(_ transport: LandKeeperTransport?) {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.setTransport(transport) } }
         guard sentinel.bodyDepth == 0 else {
             noteReentry(through: "setTransport")
             return
@@ -698,6 +705,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `LandManager` awaits it before creating a new instance for the same LandID, so the old
     /// instance's finalize never overlaps the new one's initialize.
     public func waitUntilDrained() async {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.waitUntilDrained() }
         if let drainTask {
             await drainTask.value
         }
@@ -1294,6 +1303,46 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // Execute OnInitialize handler and then start tick/sync loops.
         // Initialization is performed lazily (first entry point call) to avoid escaping self in init.
 
+        // The core path (4d-5 step 3a): the core takes the model and a side built from this
+        // keeper's (the same shared boxes: drain flag, gates, collector, mailbox), and borrows
+        // this keeper's executor host. It holds the keeper weakly, filled once `self` exists.
+        if mode == .live, LandKeeperTesting.path == .core {
+            // The core's own side, built as the differential's twin builds it: a fresh keeper
+            // reference (a failure in a core step must not stage the keeper's actor-path
+            // teardown, which would hold the keeper), its own drain handle and gate box. It
+            // shares the boxes the keeper's nonisolated reads answer from: the drain flag, the
+            // failure mailbox, the bound requester, the output counters and the abandonment
+            // counter. Server inputs from a body are a step-3b row (`.unavailable` until then).
+            // The transport moves to the core's side, whose drain detaches it (M10). Kept on the
+            // keeper too, the keeper would hold it after that detach: the adapter holds the
+            // keeper, so the two would never be released (Review S1 on #1017).
+            let coreSide = KeeperTurnSide(
+                submissions: recorderSubmissions,
+                keeperReference: KeeperReference(),
+                drainHandle: KeeperDrainHandle(),
+                lateStepOutputs: lateStepOutputs,
+                destroyHandlerOutputsDropped: destroyHandlerOutputsDropped,
+                readOnlyHandlerOutputsDropped: readOnlyHandlerOutputsDropped,
+                boundRequester: boundRequester,
+                abandonmentCounter: abandonmentCounter,
+                serverInputs: .unavailable,
+                collector: outputCollector,
+                sequenceLease: KeeperSequenceLease(),
+                drainFlag: drainFlag,
+                transportFailure: pendingTransportFailure,
+                transport: transport
+            )
+            self.transport = nil
+            self.turnSide.attachedTransport = nil
+            let store = KeeperSideStore(side: coreSide)
+            var coreBehavior = behavior
+            coreBehavior.sideStore = store
+            self.liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
+        } else {
+            self.liveTurns = nil
+        }
+        liveTurns?.ownerBox.keeper = self
+
         // The bodies' staged starts reach the keeper through the side (D14), weakly: the
         // reference box the side was built with, set once here.
         keeperReference.keeper = self
@@ -1307,6 +1356,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // A failed initialization (#104) tears the land down itself; its callers get the error.
         // Tests that copy a model before its initialization defer it (`LandKeeperTesting`).
         if LandKeeperTesting.defersInitialization { return }
+        if let liveTurns {
+            // The core path's eager start: the core is held by this task until it has sent
+            // `.initialize`, not the keeper.
+            Task { [liveTurns] in await liveTurns.startOwned() }
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             try? await self.ensureInitialized()
@@ -1317,6 +1372,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Waits for the initialization (re-evaluation). A failed one is not reported here: re-
     /// evaluation replays recorded resolver outputs, so its initialization has no deadline.
     package func awaitInitialization() async {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.awaitInitialization() }
         try? await ensureInitialized()
     }
 
@@ -1701,7 +1758,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///   frozen until `debugResume(generation:)` either way. Debug tooling only; the transport layer owns
     ///   reference counting.
     public func debugFreeze(generation: UInt64, timeout: Duration) async -> Bool {
-        await debugDrain(generation: generation, timeout: timeout) == .drained
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.debugFreeze(generation: generation, timeout: timeout) }
+        return await debugDrain(generation: generation, timeout: timeout) == .drained
     }
 
     /// `debugFreeze(generation:timeout:)` with how the drain ended (#730): `.drained` where that
@@ -1709,6 +1768,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// draining, or a forced shutdown has committed to stop it, before or during this drain
     /// (closed comes first, `KeeperModel.debugDrainOutcome`).
     package func debugDrain(generation: UInt64, timeout: Duration) async -> DebugDrainOutcome {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.debugDrain(generation: generation, timeout: timeout) }
         // A closing land isn't frozen again: refused before any state changes (Review r1 on #987).
         if let closed = model.debugDrainClosed(failure: failure, draining: isDraining) { return closed }
         guard generation > model.debugReleasedGeneration else { return debugDrainAnswer(.released) }
@@ -1756,6 +1817,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Release the freeze of `generation`: held tickless inputs continue and ticks start again.
     /// A stale generation (not the one in effect) only marks that generation released.
     public func debugResume(generation: UInt64) {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.debugResume(generation: generation) } }
         model.debugReleasedGeneration = max(model.debugReleasedGeneration, generation)
         guard model.debugActiveGeneration == generation else { return }
         model.debugActiveGeneration = nil
@@ -1770,12 +1833,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Whether a debug freeze is in effect.
     public func isDebugFrozen() -> Bool {
-        model.debugFrozen
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.isDebugFrozen() } }
+        return model.debugFrozen
     }
 
     /// The most recent committed tick ID (-1 before the first tick).
     public func debugLastCommittedTickId() -> Int64 {
-        model.lastCommittedTickId
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.debugLastCommittedTickId() } }
+        return model.lastCommittedTickId
     }
 
     /// The fence of a settle turn: the freeze generation it settles and its deadline.
@@ -1823,6 +1890,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// as does a callback into the keeper during the settle's port calls (`.failed`); a settle
     /// requested from such a callback is refused (#700 K1b-5a).
     package func settleTurn(via port: any LandKeeperTransport, fence: SettleFence) -> SettleTurnOutcome {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.settleTurn(via: port, fence: fence) } }
         // A settle requested while a turn body runs (a callback during a port call) would nest a
         // second body: refused, changing nothing here, and the land ends (`noteReentry`).
         guard sentinel.bodyDepth == 0 else {
@@ -1886,6 +1955,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices = LandServices()
     ) async throws {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.join(playerID: playerID, clientID: clientID, sessionID: sessionID, services: services) }
         let decision = try await join(
             session: PlayerSession(playerID: playerID.rawValue),
             clientID: clientID,
@@ -1955,7 +2026,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices
     ) async throws -> JoinDecision {
-        try await joinReportingAdmission(
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.join(session: session, clientID: clientID, sessionID: sessionID, services: services) }
+        return try await joinReportingAdmission(
             session: session,
             clientID: clientID,
             sessionID: sessionID,
@@ -1979,6 +2052,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         services: LandServices,
         admitThroughTransport: Bool
     ) async throws -> JoinOutcome {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport) }
         try await ensureInitializedForJoin()
         let call = JoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport)
         var request = try withTurn { m, side, outputs in try m.joinBegin(behavior, &side, &outputs, call) }
@@ -2191,6 +2266,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// transport after its OnJoin was consumed). Does nothing when no join waits, so a burst of
     /// such requests shares the first one's turn: it flips every ready join (up to the budget).
     package func requestJoinSyncTurn() async {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.requestJoinSyncTurn() }
         // Draining: the drain fails the waiting joins with `landClosed`, none flips now.
         guard !isDraining, transportHasJoinsAwaitingSync, let transport else { return }
         if hasPeriodicSync {
@@ -2458,6 +2535,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Cancelling the caller cancels the job's task through its box (no actor hop) and marks the job,
     /// so a completion that hasn't run yet fails with `CancellationError` instead of delivering.
     package func awaitActionResult(sequence: Int64) async throws -> InputOutcome {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.awaitActionResult(sequence: sequence) }
         let box = turnSide.actions.jobTask(sequence)
         let callerCancelled = box?.callerCancelled
         return try await withTaskCancellationHandler {
@@ -2776,6 +2855,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// entry records a session, the leave applies only to that session. Client IDs are short and
     /// can collide, so a client's leave can't remove another client's entry that shares its ID.
     public func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?) async throws {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.leave(playerID: playerID, clientID: clientID, sessionID: sessionID) }
         try await leave(playerID: playerID, clientID: clientID, sessionID: sessionID, entryGeneration: nil)
     }
 
@@ -2852,6 +2933,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Not to be awaited from inside this land's own tick or input turn (a resolver or handler
     /// waiting for its land's removal): it would wait for that turn.
     public func forceShutdown() async {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.forceShutdown() }
         try? await ensureInitialized()
         // A land shuts down once: the flight is never finished, so a later call waits for the
         // same (completed) task.
@@ -2953,6 +3036,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         clientID: ClientID,
         sessionID: SessionID
     ) async throws -> AnyCodable {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.handleActionEnvelope(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID) }
         // An awaiting caller holds its own wait: the action-job caps aren't applied, so direct
         // callers that send concurrently (tests, benchmarks) behave as before.
         switch try await submit(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID, enforcingLimits: false) {
@@ -2984,6 +3069,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         clientID: ClientID,
         sessionID: SessionID
     ) async throws -> ActionSubmission {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.submitAction(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID) }
         let submission: ActionSubmission
         do {
             submission = try await submit(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID, enforcingLimits: true)
@@ -3078,6 +3165,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         clientID: ClientID,
         sessionID: SessionID
     ) async throws {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID) }
         try await ensureInitialized()
         // In re-evaluation mode, events come from ReevaluationSource, not from transport.
         guard behavior.config.mode == .live else {
@@ -3123,7 +3212,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///   already holds `SERVER_INPUT_IN_FLIGHT_MAX_PER_LAND` unapplied server inputs. A debug
     ///   freeze doesn't refuse: the input is held and applied after the resume.
     public func submitServerInput<I: ServerInputPayload>(_ input: I) async -> ServerInputOutcome {
-        await submitServerInputErased(input)
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.submitServerInput(input) }
+        return await submitServerInputErased(input)
     }
 
     private func submitServerInputErased(_ input: any ServerInputPayload) async -> ServerInputOutcome {
@@ -4521,6 +4612,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// (the repair, the lag timer's). `nil` when `port` may not request on this keeper. Failure
     /// and the drain are final, so the job reads them directly.
     package func syncTurnTicket(via port: any LandKeeperTransport) -> SyncTurnTicket? {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnTicket(via: port) } }
         // A failed or draining land binds no late requester (it would get `onLandDestroyed` without
         // its outputs closed); the job would reject the request anyway.
         guard behavior.config.mode == .live, failure == nil, !isDraining, port.runsSyncPhaseInTurn(of: self), bindSyncRequester(port) else { return nil }
@@ -4539,6 +4632,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         reason: SyncTurnReason,
         ticket: SyncTurnTicket? = nil
     ) -> InTurnSyncResult {
+        // The core path (4d-5 step 3a): the facade twin answers.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnNow(via: port, reason: reason, ticket: ticket) } }
         // A request made while a turn body runs (a callback during a port call) would nest a
         // second body: refused, changing nothing here, and the land ends (`noteReentry`).
         guard sentinel.bodyDepth == 0 else {

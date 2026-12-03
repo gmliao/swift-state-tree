@@ -79,6 +79,7 @@ set -euo pipefail
 ISOLATED_BOUNDARIES='
 Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift 7 the keeper calls the adapter inside its turn (the settle phase and the in-step admission of a turn core included), on their shared executor
 Sources/SwiftStateTreeTransport/TransportAdapter.swift 3 the adapter submits sync streams into its keeper, on their shared executor
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
 '
 
 # Public or package entries of the facade that don't forward, per file, with their counts and
