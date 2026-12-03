@@ -206,7 +206,9 @@ jobs:
         # the step's 30 min; a green encoding takes under a minute). One command gets at most 240 s.
         budget=420
 
-        listening() { netstat -ano | grep LISTENING | grep -q ":$PORT "; }
+        # awk reads all of netstat's output: `grep -q` would stop early, and under the step's
+        # pipefail the writer's SIGPIPE would turn a match into a miss.
+        listening() { netstat -ano | awk -v p=":$PORT " '/LISTENING/ && index($0, p) {found = 1} END {exit !found}'; }
 
         # Stops any DemoServer and waits until the port is free: a server left on the port would
         # answer the readiness check of the next one.
