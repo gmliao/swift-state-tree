@@ -67,6 +67,7 @@ enum KeeperCensus {
             "actor.abandonmentCounter": .outside(.resolverAbandonment),
             "actor.appliedSyncPhaseOffset": .outside(.loopDriver),
             "actor.executorHost": .outside(.executor),
+            "actor.failedInitializationTeardown": .replaced(by: "K7"),
             "actor.liveTurns": .outside(.executor),
             "actor.appliedTickPhaseOffset": .outside(.loopDriver),
             "actor.behavior": .container,

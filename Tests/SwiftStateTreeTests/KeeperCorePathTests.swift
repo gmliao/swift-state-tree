@@ -141,6 +141,7 @@ struct KeeperCorePathTests {
             await keeper.setTransport(transport)
             try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
             await keeper.forceShutdown()
+            await keeper.waitForDrainTaskForTesting()
             weakKeeper = keeper
             weakTransport = transport
         }
@@ -154,17 +155,27 @@ struct KeeperCorePathTests {
         weak var weakTransport: CycleTransport?
         do {
             let transport = CycleTransport()
+            // Deferred: the initialization runs in the join's call, which the case awaits, not in
+            // the keeper's eager task, which holds the keeper until it returns and can outlive the
+            // drain (a release flake under load).
             let keeper = LandKeeperTesting.$path.withValue(path.path) {
-                LandKeeper<DeadlineTestState>(
-                    definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
-                    landID: "init-failure:throw:\(path.rawValue)", transport: transport
-                )
+                LandKeeperTesting.$defersInitialization.withValue(true) {
+                    LandKeeper<DeadlineTestState>(
+                        definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                        landID: "init-failure:throw:\(path.rawValue)", transport: transport
+                    )
+                }
             }
             transport.hold(keeper)
             await #expect(throws: JoinError.self) {
                 try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
             }
             await keeper.waitUntilDrained()
+            // The drain finished; its task may not have returned yet (it holds the keeper), nor
+            // the actor path's failed-initialization teardown task that ran it (it holds the
+            // keeper until it returns, after the drain).
+            await keeper.waitForDrainTaskForTesting()
+            await keeper.waitForFailedInitializationTeardownForTesting()
             weakKeeper = keeper
             weakTransport = transport
         }
