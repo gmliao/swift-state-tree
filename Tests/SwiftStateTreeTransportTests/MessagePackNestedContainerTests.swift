@@ -2,9 +2,9 @@
 //
 // #1044: MessagePackValueEncoder's nested containers and superEncoders wrote back to their
 // parent through a weak reference, so a write after the parent container was released was
-// dropped without an error. Every case writes through a container whose parent is gone (a
-// reassigned variable, or a helper that returns the child), and checks the value Foundation's
-// JSONEncoder writes for the same encode.
+// dropped without an error. Every case in `cases` but the control writes through a container
+// whose parent is gone (a reassigned variable, or a helper that returns the child), and checks the
+// value Foundation's JSONEncoder writes for the same encode.
 //
 // Follow-ups (#1045's review): an unkeyed child keeps the index it was opened at when a sibling is
 // appended behind it; superEncoder()/superDecoder() round trip, keyed and unkeyed; and the event
@@ -245,12 +245,13 @@ struct MessagePackNestedContainerTests {
     func eventRoundTrips() throws {
         let event = AnyServerEvent(type: "NestedEvent", payload: AnyCodable(KeyedNestedReassigned()), rawBody: nil)
         let frame = try MessagePackTransportMessageEncoder().encode(.event(event: .fromServer(event: event)))
-        // A server event's frame: [opcode, 1 (from the server), type, payload].
+        // A server event's frame: [opcode 103 (event), 1 (from the server), type, payload].
         let unpacked = try unpack(frame)
         guard case .array(let fields) = unpacked, fields.count == 4 else {
             Issue.record("not a four-field event frame: \(unpacked)")
             return
         }
+        #expect(fields[0] == .int(103), "\(unpacked)")
         #expect(fields[1] == .int(1), "\(unpacked)")
         #expect(fields[2] == .string("NestedEvent"), "\(unpacked)")
         #expect(fields[3] == threeLevels, "the payload isn't the frame's fourth field: \(unpacked)")
