@@ -442,7 +442,11 @@ struct JoinPendingInboundTests {
         let framesAtDisconnect = await h.connection.frames.count
         // The disconnect drops what the drain still held; the popped "a" is counted on release.
         #expect(await h.adapter.inboundDroppedForJoiningSessions == 2)
+        // The held drain is still running after its session ended, and recorded until it ends.
+        #expect(await h.adapter.inboundDrainsRunningForTesting() == 1)
         gate.open()
+        await h.adapter.waitForInboundDrainForTesting(h.session)
+        #expect(await h.adapter.inboundDrainsRunningForTesting() == 0, "no record outlives the drain")
         #expect(await pendingPoll { await h.adapter.inboundAfterFlipCount(h.session) == nil })
         // "a" was popped before the disconnect; "b" and "c" were not applied.
         let log = await h.log
@@ -466,7 +470,9 @@ struct JoinPendingInboundTests {
         // "g" is dispatched and its resolver holds; it doesn't hold up the session's line, so
         // the drain dispatches "b" and "c", and they're applied while it waits.
         #expect(await resolver.waitForArrivals(1))
+        // The wait is the same in every build (#610): before it, release read too early.
         await h.adapter.waitForInboundDrainForTesting(h.session)
+        #expect(await h.adapter.inboundDrainsRunningForTesting() == 0, "an ended drain leaves no record")
         #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil)
         #expect(await h.log == ["joined", "b", "c"])
         // Their responses are handed to the transport before the count.
