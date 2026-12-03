@@ -739,6 +739,26 @@ struct KeeperCorePathTests {
         _ = try await action.value
         await keeper.forceShutdown()
     }
+
+    @Test("3c: the keeper's .actionComplete hold is reached on both paths, after the resolvers end and before the action applies", arguments: CorePathCase.allCases)
+    func actionCompleteHoldReachedOnBothPaths(_ path: CorePathCase) async throws {
+        // Its own (open) gate: the cases of the suite run in parallel.
+        let key = "\(path.rawValue)-3c"
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: makeB2Land(CorePathRunCounter()), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-3c-complete")
+        }
+        let reached = CorePathRunCounter()
+        await keeper.installHolds { point in
+            if point == .actionComplete { reached.increment() }
+        }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        _ = try await keeper.handleActionEnvelope(
+            ActionEnvelope(typeIdentifier: String(describing: CorePathGatedAction.self), payload: AnyCodable(CorePathGatedAction(path: key))),
+            playerID: p1, clientID: c1, sessionID: s1
+        )
+        #expect(reached.value == 1, "the hold was reached \(reached.value) times")
+        await keeper.forceShutdown()
+    }
 }
 
 /// Counts OnInitialize runs (B2): the core path must run it once, on the core.
@@ -760,7 +780,10 @@ struct CorePathGatedAction: ActionPayload {
 struct CorePathGatedResolver: Resolver {
     typealias Dependencies = NoServices
     typealias Output = DebugFreezeGatedResolverOutput
-    static let gates: [String: DebugFreezeGate] = ["actor": DebugFreezeGate(open: false), "core": DebugFreezeGate(open: false)]
+    static let gates: [String: DebugFreezeGate] = [
+        "actor": DebugFreezeGate(open: false), "core": DebugFreezeGate(open: false),
+        "actor-3c": DebugFreezeGate(open: true), "core-3c": DebugFreezeGate(open: true),
+    ]
     let path: String
 
     func resolve(_ deps: NoServices) async throws -> DebugFreezeGatedResolverOutput {
