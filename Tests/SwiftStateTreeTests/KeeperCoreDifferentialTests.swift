@@ -1427,22 +1427,19 @@ private func keeperAction(_ pair: CoreDiffPair, _ action: CoreDiffAction, _ play
     return CoreDiffActionResult(result)
 }
 
+/// The core's action, through the facade's entry (K2-2 commit 4d-3): a tickless land's call,
+/// or a tick land's query, as the facade routes it.
+private func coreAction(_ pair: CoreDiffPair, _ action: CoreDiffAction, _ player: String, _ client: String) async -> CoreDiffActionResult {
+    let result = await Result { try await pair.harness.submitAction(envelope(action), playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client)) }
+    return CoreDiffActionResult(result)
+}
+
 private func coreTicklessAction(_ pair: CoreDiffPair, _ action: CoreDiffAction, _ player: String, _ client: String) async -> CoreDiffActionResult {
-    do {
-        guard case let .action(result) = try await pair.harness.call(.action(envelope(action), caller(player, client))) else {
-            return .failed(nil, "not an action reply")
-        }
-        return CoreDiffActionResult(result)
-    } catch {
-        return .failed(nil, "core: \(error)")
-    }
+    await coreAction(pair, action, player, client)
 }
 
 private func coreTickAction(_ pair: CoreDiffPair, _ action: CoreDiffAction, _ player: String, _ client: String) async -> CoreDiffActionResult {
-    guard case let .actionSubmission(result) = await pair.harness.ask(.admitAction(envelope(action), caller(player, client), enforcingLimits: true)) else {
-        return .failed(nil, "not an action answer")
-    }
-    return CoreDiffActionResult(result)
+    await coreAction(pair, action, player, client)
 }
 
 // MARK: - Action jobs (K2-2 plan, commit 0)
@@ -1478,26 +1475,16 @@ private func keeperJobIntake(_ pair: CoreDiffPair, _ action: CoreDiffJobAction) 
     return sequence
 }
 
+/// Through the facade's entry (4d-3), which routes a tick land's intake to the query.
 private func coreJobIntake(_ pair: CoreDiffPair, _ action: CoreDiffJobAction, tick: Bool) async -> Int64? {
-    let submission: Result<ActionSubmission, any Error>
-    if tick {
-        guard case let .actionSubmission(result) = await pair.harness.ask(.admitAction(jobEnvelope(action), caller("p1", "c1"), enforcingLimits: true)) else { return nil }
-        submission = result
-    } else {
-        guard case let .action(result)? = try? await pair.harness.call(.action(jobEnvelope(action), caller("p1", "c1"))) else { return nil }
-        submission = result
-    }
+    let submission = await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }
     guard case let .pending(sequence)? = try? submission.get() else { Issue.record("core: not pending: \(submission)"); return nil }
     return sequence
 }
 
+/// Through the facade's entry (4d-3): the job's own failure reads as on the keeper.
 private func coreJobResult(_ pair: CoreDiffPair, _ sequence: Int64) async -> String {
-    do {
-        guard case let .input(result) = try await pair.harness.call(.awaitActionResult(sequence: sequence)) else { return "not an input reply" }
-        return describeJob(result)
-    } catch {
-        return "core: \(error)"
-    }
+    describeJob(await Result { try await pair.harness.awaitActionResult(sequence: sequence) })
 }
 
 /// An event's result on either path: done, or the error's value.
@@ -1514,7 +1501,7 @@ private func keeperEvent(_ pair: CoreDiffPair, _ event: CoreDiffEvent, _ player:
 
 private func coreEvent(_ pair: CoreDiffPair, _ event: CoreDiffEvent, _ player: String, _ client: String) async -> String {
     do {
-        guard case .done = try await pair.harness.call(.clientEvent(AnyClientEvent(event), caller(player, client))) else { return "not an event reply" }
+        try await pair.harness.handleClientEvent(AnyClientEvent(event), playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client))
         return "done"
     } catch let error as CoreDiffError {
         return "error \(error.token)"
@@ -5220,7 +5207,7 @@ extension KeeperCoreDifferentialTests {
 /// the keeper's `submitServerInput`.
 extension KeeperCoreDifferentialTests {
     private func coreServerInput(_ pair: CoreDiffPair, _ input: any ServerInputPayload) async -> ServerInputOutcome? {
-        guard case let .success(.serverInput(outcome))? = await resultWithinHangBound(Task { try await pair.harness.call(.serverInput(input)) }) else {
+        guard case let .success(outcome)? = await resultWithinHangBound(Task { try await pair.harness.submitServerInput(input) }) else {
             Issue.record("the core's server input wasn't answered"); return nil
         }
         return outcome
@@ -6081,5 +6068,32 @@ struct KeeperFacadeJoinLeaveTests {
         #expect(coreDigest.log.contains("leave:p1"), "the core dropped OnLeave: \(coreDigest.log)")
         let keeperModel = await pair.keeper.differentialReadForTesting().model, coreModel = await pair.harness.differentialRead().model
         #expect(keeperModel.players[PlayerID("p1")] == nil && coreModel.players[PlayerID("p1")] == nil, "the player is removed on both paths")
+    }
+}
+
+/// The facade's actions, client events and server inputs on the live owner (#700 K2-2 commit
+/// 4d-3). The differential's core helpers call them, so every action, event and server-input
+/// case above runs through them; this suite pins what only the facade does.
+@Suite("The facade's actions, client events and server inputs on the live owner (#700 K2-2 commit 4d-3)")
+struct KeeperFacadeInputsTests {
+    @Test("Before the land initialized, the facade's action, client event and server input refuse loudly and send nothing (4d-3's stand-in until 4d-4 adds the wait)", arguments: [false, true])
+    func refusedBeforeTheInitialization(tick: Bool) async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false), "facade-inputs-uninitialized", initializes: false)
+        func refusal(_ body: () async throws -> Void) async -> KeeperFacadeNotInitialized? {
+            do { try await body() } catch let refusal as KeeperFacadeNotInitialized { return refusal } catch { Issue.record("not the refusal: \(error)") }
+            return nil
+        }
+        let action = await refusal { _ = try await pair.harness.submitAction(envelope(CoreDiffAction(n: 1, fails: false)), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }
+        let envelopeCall = await refusal { _ = try await pair.harness.handleActionEnvelope(envelope(CoreDiffAction(n: 2, fails: false)), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }
+        let event = await refusal { try await pair.harness.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 3, fails: false)), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }
+        let input = await refusal { _ = try await pair.harness.submitServerInput(CoreDiffServerInput(n: 4)) }
+        #expect(action == KeeperFacadeNotInitialized(entry: "action", phase: .notStarted), "\(String(describing: action))")
+        #expect(envelopeCall == KeeperFacadeNotInitialized(entry: "action", phase: .notStarted), "\(String(describing: envelopeCall))")
+        #expect(event == KeeperFacadeNotInitialized(entry: "clientEvent", phase: .notStarted), "\(String(describing: event))")
+        #expect(input == KeeperFacadeNotInitialized(entry: "serverInput", phase: .notStarted), "\(String(describing: input))")
+        let seen = await pair.harness.inputsSeen
+        #expect(!seen.contains("action") && !seen.contains("clientEvent") && !seen.contains("serverInput"), "a refused entry sends nothing: \(seen)")
+        let model = await pair.harness.differentialRead().model
+        #expect(model.pendingItems.isEmpty && model.state.log.isEmpty, "a refused entry queued or applied something: \(model.pendingItems.count), \(model.state.log)")
     }
 }
