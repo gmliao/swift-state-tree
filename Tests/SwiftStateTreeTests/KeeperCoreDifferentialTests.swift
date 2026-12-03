@@ -1469,6 +1469,40 @@ private func bothLeave(_ pair: CoreDiffPair, _ player: String, _ client: String)
     (await keeperLeave(pair, player, client), await coreLeave(pair, player, client))
 }
 
+/// The flip cases' third path (#700 K2-2 4d-5 step 4): a live keeper built on the core
+/// (`LandKeeperTesting.path == .core`, inside the suite's `.actorPath`), on its own land ID, so
+/// the gates armed for it don't reach the pair's keepers. Its own entries answer through its core.
+struct LiveCoreKeeper {
+    let keeper: LandKeeper<CoreDiffState>
+    let landID: String
+
+    static func make(_ shape: CoreDiffShape, _ name: String) async -> LiveCoreKeeper {
+        let landID = "core-diff:\(name):live-core:\(UUID().uuidString)"
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
+        }
+        await keeper.awaitInitialization()
+        return LiveCoreKeeper(keeper: keeper, landID: landID)
+    }
+
+    /// The core's model and side, read through the keeper's core.
+    func read() async -> KeeperDifferentialRead<CoreDiffState> {
+        guard let core = keeper.liveTurns else { preconditionFailure("LiveCoreKeeper: built on the core") }
+        return await core.differentialRead()
+    }
+
+    /// A join through the keeper's own entry, under a resolver deadline (production's default)
+    /// and its own metrics, as `keeperJoinTask`.
+    func joinTask(_ player: String, _ client: String) -> Task<KeeperJoinOutcome, any Error> {
+        let keeper = keeper
+        return ResolverDeadline.$metricsForTesting.withValue(ResolverDeadlineMetrics()) {
+            ResolverDeadline.$overrideForTesting.withValue(.seconds(120)) {
+                Task { try await keeper.joinReportingAdmission(session: PlayerSession(playerID: player), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: false) }
+            }
+        }
+    }
+}
+
 private func envelope(_ action: CoreDiffAction) -> ActionEnvelope {
     ActionEnvelope(typeIdentifier: String(describing: CoreDiffAction.self), payload: AnyCodable(action))
 }
@@ -1786,6 +1820,18 @@ struct KeeperCoreDifferentialTests {
         guard let coreAnswer = await resultWithinHangBound(coreJoin) else { Issue.record("the core's join never ended"); return }
         let coreModel = await pair.harness.differentialRead().model
         #expect(isCancellation(coreAnswer) && coreModel.players[PlayerID("p1")] == nil, "the core voids it: \(coreAnswer), players \(coreModel.players.keys)")
+        // The third path (4d-5): a live keeper on the core answers as the core.
+        let live = await LiveCoreKeeper.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-div-b")
+        let liveGate = WatermarkGate()
+        defer { liveGate.release() }
+        CoreDiffJoinGates.arm(live.landID, liveGate)
+        let liveJoin = live.joinTask("p1", "c1")
+        guard await liveGate.waitUntilEntered("the live keeper's CanJoin resolver") else { return }
+        liveJoin.cancel()
+        liveGate.release()
+        guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
+        let liveModel = await live.read().model
+        #expect(isCancellation(liveAnswer) && liveModel.players[PlayerID("p1")] == nil, "the live keeper on the core voids it: \(liveAnswer), players \(liveModel.players.keys)")
     }
 
     @Test("MF2 divergence (c), flips at 4d-5: a join cancelled while its kick's OnLeave resolver runs (a resolver deadline on, as by default) is void on both paths, but the keeper drops the kicked entry's OnLeave (the cancel reaches the nested leave) and the core applies it")
@@ -1811,6 +1857,20 @@ struct KeeperCoreDifferentialTests {
         #expect(keeper.players[PlayerID("p1")] == nil && core.players[PlayerID("p1")] == nil, "no insert: keeper \(keeper.players.keys), core \(core.players.keys)")
         #expect(!keeper.state.log.contains("leave:p1"), "the keeper (today) drops the kick's OnLeave: \(keeper.state.log)")
         #expect(core.state.log.contains("leave:p1"), "the core applies the kick's OnLeave: \(core.state.log)")
+        // The third path (4d-5): a live keeper on the core answers as the core.
+        let live = await LiveCoreKeeper.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "mf2-div-c")
+        guard (try? await live.joinTask("p1", "c1").value) != nil, await live.read().model.players[PlayerID("p1")] != nil else { Issue.record("the live keeper's set-up join"); return }
+        let liveGate = WatermarkGate()
+        defer { liveGate.release() }
+        CoreDiffLeaveGates.arm(live.landID, liveGate)
+        let liveJoin = live.joinTask("p1", "c2")
+        guard await liveGate.waitUntilEntered("the live keeper's kick OnLeave resolver") else { return }
+        liveJoin.cancel()
+        liveGate.release()
+        guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
+        let liveModel = await live.read().model
+        #expect(isCancellation(liveAnswer) && liveModel.players[PlayerID("p1")] == nil, "the live keeper voids it: \(liveAnswer), players \(liveModel.players.keys)")
+        #expect(liveModel.state.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(liveModel.state.log)")
     }
 
     @Test("MF2 divergence (e), flips at 4d-5: a join cancelled while its OnJoin resolver runs (after the insert; a resolver deadline on, as by default) is rolled back on the keeper with CancellationError, and completes on the core with the real result")
@@ -1843,6 +1903,24 @@ struct KeeperCoreDifferentialTests {
                 "the keeper (today) rolls back: \(String(describing: answers["keeper"])), players \(keeper.players.keys), log \(keeper.state.log)")
         #expect((try? answers["core"]?.get()) != nil && core.players[PlayerID("p1")] != nil && core.state.log.contains("join:p1"),
                 "the core completes: \(String(describing: answers["core"])), players \(core.players.keys), log \(core.state.log)")
+        // The third path (4d-5): a live keeper on the core answers as the core. Its core has no
+        // test hooks, so the case can't wait for the cancel's wake to step; the join completes
+        // whether the wake steps before OnJoin's resolver ends or after.
+        let live = await LiveCoreKeeper.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-div-e")
+        let canJoinGate = WatermarkGate(), onJoinGate = WatermarkGate()
+        defer { canJoinGate.release(); onJoinGate.release() }
+        CoreDiffJoinGates.arm(live.landID, canJoinGate)
+        let liveJoin = live.joinTask("p1", "c1")
+        guard await canJoinGate.waitUntilEntered("the live keeper's CanJoin resolver") else { return }
+        CoreDiffJoinGates.arm(live.landID, onJoinGate)
+        canJoinGate.release()
+        guard await onJoinGate.waitUntilEntered("the live keeper's OnJoin resolver") else { return }
+        liveJoin.cancel()
+        onJoinGate.release()
+        guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
+        let liveModel = await live.read().model
+        #expect((try? liveAnswer.get()) != nil && liveModel.players[PlayerID("p1")] != nil && liveModel.state.log.contains("join:p1"),
+                "the live keeper on the core completes: \(liveAnswer), players \(liveModel.players.keys), log \(liveModel.state.log)")
     }
 
     @Test("The join's cancel contract, before the insert: a cancel wins over a CanJoin resolver's error. A join cancelled while its CanJoin resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)")
@@ -6646,6 +6724,34 @@ struct KeeperFacadeJoinLeaveTests {
         #expect(coreDigest.log.contains("leave:p1"), "the core dropped OnLeave: \(coreDigest.log)")
         let keeperModel = await pair.keeper.differentialReadForTesting().model, coreModel = await pair.harness.differentialRead().model
         #expect(keeperModel.players[PlayerID("p1")] == nil && coreModel.players[PlayerID("p1")] == nil, "the player is removed on both paths")
+
+        // The third path (4d-5): a live keeper on the core answers as the core, under the same
+        // resolver deadline the keeper's leave had.
+        let live = await LiveCoreKeeper.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "facade-leave-cancel")
+        guard (try? await live.joinTask("p1", "c1").value) != nil else { Issue.record("the live keeper's set-up join"); return }
+        let liveGate = WatermarkGate()
+        defer { liveGate.release() }
+        CoreDiffLeaveGates.arm(live.landID, liveGate)
+        let liveKeeper = live.keeper
+        let liveLeft = Task {
+            await ResolverDeadline.$overrideForTesting.withValue(.seconds(60)) {
+                await ResolverDeadline.$metricsForTesting.withValue(ResolverDeadlineMetrics()) {
+                    do {
+                        try await liveKeeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"))
+                        return "done"
+                    } catch {
+                        return String(describing: error)
+                    }
+                }
+            }
+        }
+        guard await liveGate.waitUntilEntered("the live keeper's OnLeave resolver") else { return }
+        liveLeft.cancel()
+        liveGate.release()
+        guard let liveResult = await valueWithinHangBound(liveLeft) else { Issue.record("the live keeper's leave never returned"); return }
+        let liveModel = await live.read().model
+        #expect(liveResult == "done", "the live keeper on the core returns: \(liveResult)")
+        #expect(liveModel.state.log.contains("leave:p1") && liveModel.players[PlayerID("p1")] == nil, "the live keeper on the core applies OnLeave: \(liveModel.state.log)")
     }
 }
 
