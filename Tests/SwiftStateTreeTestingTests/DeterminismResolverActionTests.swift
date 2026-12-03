@@ -77,8 +77,8 @@ final class DetBoundedGate: @unchecked Sendable {
     }
 }
 
-/// Notes the tick each keeper's fetched action applied at.
-final class DetAppliedTicks: @unchecked Sendable {
+/// Notes the tick each keeper's fetched action applied at. A sink: the check's keepers are live.
+final class DetAppliedTicks: LandSinkService, @unchecked Sendable {
     private let lock = NSLock()
     private var ticks: [Int64] = []
     func note(_ tick: Int64) { lock.withLock { ticks.append(tick) } }

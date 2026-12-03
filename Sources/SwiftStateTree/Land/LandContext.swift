@@ -73,11 +73,16 @@ public struct LandContext: Sendable {
     /// Additional metadata from PlayerSession (e.g., connectedAt, platform, etc.)
     public let metadata: [String: String]
 
-    /// Service abstractions (does not depend on HTTP)
-    ///
-    /// Provides access to external services like database, metrics, or logging
-    /// in a protocol-agnostic way.
-    public let services: LandServices
+    /// The services a handler may fetch: `PureLandService` (reads that replay repeats exactly)
+    /// and `LandSinkService` (writes that replay skips) types (#855). Read any other service in
+    /// a resolver: its output is recorded, so replay doesn't call the service again. Stored, so a
+    /// handler's fetch on the tick path reads a field.
+    public let services: HandlerServices
+
+    /// Every service registered for this context: the land's, an override's and the player's.
+    /// The framework's own lands and the resolver context read it (`package`); a land in another
+    /// package reads `services`, which lets a handler fetch only marked services (#855).
+    package var allServices: LandServices { services.base }
     
     /// Logger instance for logging in handlers
     ///
@@ -203,7 +208,7 @@ public struct LandContext: Sendable {
     /// ```
     public var random: DeterministicRngService {
         if let stepScope { return stepScope.random }
-        guard let rngService = services.get(DeterministicRngService.self) else {
+        guard let rngService = allServices.get(DeterministicRngService.self) else {
             fatalError("LandContext.random: no generator. A keeper binds one for each handler call; a context built without a keeper needs a DeterministicRngService in services.")
         }
         return rngService
@@ -235,7 +240,7 @@ public struct LandContext: Sendable {
         self.deviceID = deviceID
         self.isGuest = isGuest
         self.metadata = metadata
-        self.services = services
+        self.services = HandlerServices(services)
         self.logger = logger
         self.tickId = tickId
         self.playerSlot = playerSlot

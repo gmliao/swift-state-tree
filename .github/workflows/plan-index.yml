@@ -1,7 +1,9 @@
 # The plan status index (Notes/plans/README.md) merges with git's union driver (.gitattributes),
 # which keeps both versions of a row one side changed. scripts/check-plan-index.sh fails on that.
 # It runs here, not in Swift Build & Test: that workflow ignores Notes/** and *.md, and a plan-only
-# change is the usual way a row is added or changed.
+# change is the usual way a row is added or changed. The plan-probes job runs
+# scripts/check-plan-probes.sh: each plan changed in the push or pull request adds a Probes entry,
+# and a new plan has a Probes section (AGENTS.md, Documentation).
 name: Plan index
 
 on:
@@ -9,13 +11,17 @@ on:
     branches: [ "main", "exp/**" ]
     paths:
       - "Notes/plans/README.md"
+      - "Notes/plans/*.md"
       - "scripts/check-plan-index.sh"
+      - "scripts/check-plan-probes.sh"
       - ".github/workflows/plan-index.yml"
   pull_request:
     branches: [ "main", "exp/**" ]
     paths:
       - "Notes/plans/README.md"
+      - "Notes/plans/*.md"
       - "scripts/check-plan-index.sh"
+      - "scripts/check-plan-probes.sh"
       - ".github/workflows/plan-index.yml"
 
 # As in the push workflows: a new push to a pull request cancels its run still in progress, and
@@ -37,3 +43,25 @@ jobs:
       run: |
         scripts/check-plan-index.sh --self-test
         scripts/check-plan-index.sh
+
+  plan-probes:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        # The pull request's head, not the merge commit, so it descends from the previous push.
+        ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        # The previous head and the target branch must be here.
+        fetch-depth: 0
+    - name: Each push adds a Probes entry to each plan it changes
+      env:
+        # Per push: since the branch's previous head (a push's before; a pull request update's
+        # before). An opened or reopened pull request has none, and a force push's before isn't
+        # fetched or isn't an ancestor: those compare with the target branch's merge base. A new
+        # branch pushed without a pull request (all zeros, no target) has nothing to compare.
+        BEFORE: ${{ github.event_name == 'pull_request' && (github.event.action == 'synchronize' && github.event.before || '') || github.event.before }}
+        TARGET: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+      run: |
+        scripts/check-plan-probes.sh --self-test
+        scripts/check-plan-probes.sh --since "$BEFORE" "$TARGET"

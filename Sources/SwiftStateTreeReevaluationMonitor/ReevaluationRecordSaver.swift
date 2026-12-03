@@ -72,7 +72,9 @@ public enum ReevaluationRecordSaver {
         recordsDir: String? = nil,
         filenamePrefix: String = "reevaluation"
     ) async throws {
-        guard let service = ctx.services.get(ReevaluationRecorderService.self) else {
+        // The recorder isn't a marked service; this save runs after the last turn, outside the
+        // land's step, so it reads the full bag (#855).
+        guard let service = ctx.allServices.get(ReevaluationRecorderService.self) else {
             ctx.logger.debug("Reevaluation recording disabled (ReevaluationRecorderService not registered); skip saving.")
             return
         }

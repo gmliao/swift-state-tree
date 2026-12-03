@@ -90,7 +90,7 @@ public struct ResolverContext: Sendable {
         self.actionPayload = actionPayload
         self.eventPayload = eventPayload
         self.currentState = currentState
-        self.services = landContext.services
+        self.services = landContext.allServices
     }
 }
 

@@ -74,6 +74,8 @@ try await host.register(
 )
 ```
 
+A handler's `ctx.services` holds only marked services (`PureLandService` and `LandSinkService`, [Land DSL](land-dsl.md#which-services-a-handler-can-fetch)); any other service reaches the land through a resolver's `Dependencies`.
+
 `Land(_:using:services:)` returns a `TypedLand<State, Services>`. Its `definition` is the plain `LandDefinition`. A land with services must be registered through the typed overload, which takes the services factory. Registering its bare `definition` is refused: `LandRegistrationError` names the services type and says none were given. A `LandKeeper` built in a test takes the value directly: `LandKeeper(land: shop, resolverServices: ShopServices(...), initialState: ShopState())`.
 
 ### ResolverOutput
