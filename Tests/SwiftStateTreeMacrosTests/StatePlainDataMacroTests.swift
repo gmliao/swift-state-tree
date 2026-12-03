@@ -148,6 +148,7 @@ struct StatePlainDataMacroTests {
             struct Node: StateNodeProtocol {
                 @SwiftStateTree.Sync(.broadcast) var count: Int = 0
                 @SwiftStateTree.Internal var `default`: Int = 0
+                @SwiftStateTree::Sync(.broadcast) var selected: Int = 0
             }
             """)
         #expect(messages.isEmpty, "\(messages)")
@@ -156,6 +157,8 @@ struct StatePlainDataMacroTests {
             "SwiftStateTurns::PlainDataCheck.field(value.count)",
             "SwiftStateTurns::PlainDataCheck.field(value._default)",
             "SwiftStateTurns::PlainDataCheck.field(value.`default`)",
+            "SwiftStateTurns::PlainDataCheck.field(value._selected)",
+            "SwiftStateTurns::PlainDataCheck.field(value.selected)",
         ], "\(expanded)")
     }
 
@@ -175,19 +178,23 @@ struct StatePlainDataMacroTests {
         ], "\(expanded)")
     }
 
-    @Test("A wrapper qualified by another module isn't read through as the library's")
+    @Test("A wrapper qualified by another module, with a dot or a module selector, isn't read through as the library's")
     func readThroughOtherModule() {
         let (_, messages) = expand("""
             @StateNodeBuilder
             struct Node: StateNodeProtocol {
                 @Sync(.broadcast) @MyModule.Internal var hits: Int = 0
                 @Sync(.broadcast) @SwiftStateTurns.Internal var misses: Int = 0
+                @Sync(.broadcast) @MyModule::Internal var selected: Int = 0
+                @Sync(.broadcast) @MyModule::SwiftStateTree.Internal var nested: Int = 0
             }
             """)
         // Each field passes the marker check through its bare `@Sync`; the qualified wrapper is
-        // not read through, so the walk refuses it as a wrapper it can't read.
+        // not read through, so the walk refuses it as a wrapper it can't read. `@M::X` parses as
+        // an identifier with a module selector, not as a member type, and in
+        // `@M::SwiftStateTree.Internal` the selector names `M`'s own `SwiftStateTree` (#1000 review).
         let refusals = messages.filter { $0.hasPrefix("the PlainData check reads only @Internal and @Sync fields") }
-        #expect(refusals.count == 2, "\(messages)")
+        #expect(refusals.count == 4, "\(messages)")
     }
 
     @Test("SwiftStateTreeNIO-qualified wrappers are read through, and a SwiftStateTreeNIO-qualified sibling passes the type's allow list")

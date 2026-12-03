@@ -151,15 +151,22 @@ public enum PlainDataWalk {
     }
 
     /// Whether `attribute` spells this project's attribute `name`: bare, or qualified by a module
-    /// that declares or re-exports it (`@SwiftStateTree.Sync`, `@SwiftStateTurns.PlainData`).
-    /// `@Other.Sync` isn't. The syntax shows only spellings, so a bare namesake passes.
+    /// that declares or re-exports it, with a dot or a module selector (`@SwiftStateTree.Sync`,
+    /// `@SwiftStateTurns::PlainData`). `@Other.Sync` and `@Other::Sync` aren't. The syntax shows
+    /// only spellings, so a bare namesake passes.
     public static func isProjectAttribute(_ attribute: AttributeSyntax, named name: String) -> Bool {
         if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self) {
+            // `@M::X` parses as an identifier with a module selector, not as a member type.
+            if let selector = identifier.moduleSelector {
+                return identifier.name.text == name && modules(declaring: name).contains(selector.moduleName.text)
+            }
             return identifier.name.text == name
         }
         if let member = attribute.attributeName.as(MemberTypeSyntax.self),
            let base = member.baseType.as(IdentifierTypeSyntax.self) {
-            return member.name.text == name && modules(declaring: name).contains(base.name.text)
+            // `@Other::SwiftStateTree.Sync` names a type `SwiftStateTree` in `Other`.
+            return base.moduleSelector == nil && member.name.text == name
+                && modules(declaring: name).contains(base.name.text)
         }
         return false
     }

@@ -27,8 +27,10 @@ public protocol PlainData {
 /// adds. So the type takes no other attached macro, on itself or on a member that could add
 /// declarations, except this project's macros and built-in attributes that add no members
 /// (`@available`, `@frozen`, `@inlinable`). An attribute inside `#if` is refused too. The
-/// attributes are told apart by spelling: a macro of your own spelled bare like one of this
-/// project's (`@SnapshotConvertible`) passes, and a stored property it adds isn't checked.
+/// attributes are told apart by spelling. A qualified spelling (`@Other.SnapshotConvertible`,
+/// `@Other::SnapshotConvertible`) passes only with a module of this project, and a built-in only
+/// bare. But a macro of your own spelled bare like one of this project's
+/// (`@SnapshotConvertible`) passes, and a stored property it adds isn't checked.
 @attached(extension, conformances: PlainData, names: named(_plainDataCheck))
 public macro PlainData() = #externalMacro(module: "SwiftStateTurnsMacros", type: "PlainDataMacro")
 

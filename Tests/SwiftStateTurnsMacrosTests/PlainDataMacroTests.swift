@@ -731,12 +731,49 @@ struct PlainDataMacroTests {
         #expect(inIf.contains("an attribute inside #if " + rest), "\(inIf)")
     }
 
+    @Test("A module selector spells this project's macro only with one of its modules; a built-in passes only bare")
+    func moduleSelectorSpellings() {
+        // `@M::X` parses as an identifier with a module selector, not as a member type, so the
+        // module is checked there too (#1000 review).
+        let rest = "can't be on a PlainData type: a macro there can add members the PlainData check doesn't see; this type takes only @PlainData, @SnapshotConvertible and attributes that add no members"
+        let (_, foreign) = expand("""
+            @PlainData
+            @Other::SnapshotConvertible
+            @Other::frozen
+            struct Room {
+                var size: Int
+            }
+            """)
+        #expect(foreign.filter { $0.contains("can't be on a PlainData type") } == [
+            "@Other::SnapshotConvertible " + rest, "@Other::frozen " + rest,
+        ], "\(foreign)")
+        // The project's own spelling: @PlainData leaves the type's attributes to that macro.
+        let (_, own) = expand("""
+            @PlainData
+            @SwiftStateTree::SnapshotConvertible
+            struct Room {
+                var size: Int
+            }
+            """)
+        #expect(!own.contains { $0.contains("can't be on a PlainData type") }, "\(own)")
+        let (_, member) = expand("""
+            @PlainData
+            struct Room {
+                var size: Int
+                @Other::TaskLocal static var shared: Int = 0
+                @TaskLocal static var local: Int = 0
+            }
+            """)
+        #expect(member.filter { $0.contains("a macro attached to a member") }.map { $0.prefix(while: { $0 != "'" }) } == ["@Other::TaskLocal on "], "\(member)")
+    }
+
     @Test("A macro of the user's own spelled bare like one of the project's isn't refused, and the storage it adds isn't checked: the known limit (#774)")
     func bareNamesakeAddsUncheckedStorage() {
         // An attached macro reads the declaration as written, so the witness checks only the
         // written fields, and the attribute check can't tell a bare `@SnapshotConvertible` from
-        // this project's. Any other spelling of such a macro is refused (#837). This turns red
-        // if either becomes visible to the macro; then the limit in @PlainData's doc goes too.
+        // this project's. A qualified spelling of such a macro, with a dot or a module selector,
+        // is refused (#837, `moduleSelectorSpellings`). This turns red if this repository's
+        // attribute rules change; then the limit in @PlainData's doc changes too.
         let (text, messages) = expand("""
             @PlainData
             @SnapshotConvertible
