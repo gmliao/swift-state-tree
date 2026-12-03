@@ -3,34 +3,6 @@ import Logging
 
 // MARK: - Validate context (#586)
 
-/// A service that a handler's `validate` step may call: it only reads, and the same inputs give
-/// the same answer.
-///
-/// This is a trust contract the compiler can't check. Replay runs `validate` again on the
-/// recorded inputs, so a service that answers differently the second time (a clock, a remote
-/// call, a random source) makes replay diverge. Load such data in a resolver instead: its output
-/// is recorded, and `validate` reads it from the context.
-public protocol ReadOnlyLandService: Sendable {}
-
-/// The land's services as `validate` sees them: only types that conform to
-/// `ReadOnlyLandService` can be fetched.
-///
-/// A service registered under an existential type (`register(x, as: (any P).self)`) can't be
-/// fetched here, because an existential doesn't conform to the marker. Register it under its
-/// concrete type to use it from `validate`.
-public struct ReadOnlyLandServices: Sendable {
-    private let base: LandServices
-
-    init(_ base: LandServices) {
-        self.base = base
-    }
-
-    /// The registered service of type `type`, or nil.
-    public func get<Service: ReadOnlyLandService>(_ type: Service.Type) -> Service? {
-        base.get(type)
-    }
-}
-
 /// What a handler's `validate` step can see: the input's identity and tick, and the read-only
 /// services (#586). Resolver outputs come as `validate`'s typed parameter (#769).
 ///
@@ -64,6 +36,7 @@ public struct ValidateContext: Sendable {
     public var playerSlot: Int32? { base.playerSlot }
     /// The land's logger. A log line from `validate` is a side effect replay repeats.
     public var logger: Logger { base.logger }
-    /// The land's services, restricted to `ReadOnlyLandService` types.
-    public var services: ReadOnlyLandServices { ReadOnlyLandServices(base.services) }
+    /// The land's services, restricted to `PureLandService` types: `validate` decides whether an
+    /// input may happen, so it reads and never writes.
+    public var services: PureLandServices { PureLandServices(base.allServices) }
 }

@@ -157,6 +157,16 @@ public struct LandServices: Sendable {
         return copy
     }
 
+    /// A copy without the services that are a `LandSinkService` and not a `PureLandService`: a
+    /// replaying keeper's contexts, so a sink's call isn't repeated on replay (#855). A service
+    /// with both markers stays: `validate` can read it as pure, and the same read must give the
+    /// same answer live and replayed.
+    func removingSinks() -> LandServices {
+        var copy = self
+        copy.services = copy.services.filter { !($0.value is any LandSinkService) || $0.value is any PureLandService }
+        return copy
+    }
+
     /// Return a new LandServices by merging another instance.
     public func merging(_ other: LandServices) -> LandServices {
         var combined = self

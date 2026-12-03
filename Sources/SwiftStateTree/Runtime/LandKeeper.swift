@@ -1180,6 +1180,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         self.model = KeeperModel(state: initialState, landRandom: DeterministicRng(seed: rngSeed))
         self.model.sequence.checksOverflow = mode == .reevaluation
         var resolvedServices = services.removing(DeterministicRngService.self)
+        // A replaying keeper never calls a sink (#855): the land's own bag is filtered once here,
+        // and an override's or a player's bag where a context merges them (`makeContext`).
+        if mode == .reevaluation { resolvedServices = resolvedServices.removingSinks() }
 
         self.transport = transport
         if transport != nil { model.hasHeldTransport = true }
@@ -5390,8 +5393,13 @@ extension KeeperModel {
         // A `DeterministicRngService` registered in an override or in a player's services is
         // removed too, so no context or resolver reaches an RNG instance: handlers draw from the
         // one `withHandlerStep` binds.
-        let resolvedServices = behavior.services.merging(baseServices).merging(playerServices ?? LandServices())
+        var resolvedServices = behavior.services.merging(baseServices).merging(playerServices ?? LandServices())
             .removing(DeterministicRngService.self)
+        // A replaying keeper drops the sinks an override or a player's join services bring
+        // (#855); the land's own bag was filtered at init. A live keeper doesn't filter.
+        if behavior.config.mode == .reevaluation, servicesOverride != nil || playerServices != nil {
+            resolvedServices = resolvedServices.removingSinks()
+        }
         // Use actual land instance ID if available, otherwise fall back to definition.id (land type)
         let landID = behavior.config.actualLandID ?? definition.id
         let eventRecordingTickId = tickId ?? lastCommittedTickId
