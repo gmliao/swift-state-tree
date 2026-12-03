@@ -111,11 +111,10 @@ struct LandKeeperAllocationBudgetTests {
     /// An empty tick turn is one handler call and nothing else (Swift 6.4.3, Linux x86_64).
     static let emptyTickTurnBudget: Int64 = handlerCallBudget
 
-    /// A tickless action turn: the handler call, plus
-    /// - the action's apply path in `inputTurnBody` (`applyInputs`, inlined): 3;
-    /// - `removePendingItems`: 6 (`Set(items.map(\.sequence))` builds a key path at run time (2),
-    ///   the mapped array, the set's storage; the line's and `removeAll(where:)`'s 2 more).
-    static let ticklessActionTurnBudget: Int64 = handlerCallBudget + 3 + 6
+    /// A tickless action turn: the handler call, plus the action's apply path in
+    /// `inputTurnBody` (`applyInputs`, inlined): 3. Removing the executed item from the pending
+    /// queue allocates nothing (`removePendingItems`, a linear match for a small batch).
+    static let ticklessActionTurnBudget: Int64 = handlerCallBudget + 3
 
     /// Runs `turns` awaited turns through `step` and returns the counted samples. Each turn
     /// must leave exactly one sample and no pairing error: an extra pair in one turn and a
