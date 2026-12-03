@@ -601,6 +601,9 @@ extension LiveLandTurns {
         )
     }
 
+    /// The owner keeper (the pair keeps its source alive), for the cases that name it.
+    nonisolated var owner: LandKeeper<State> { ownerKeeper! }
+
     /// The differential's hooks (every harness has them).
     nonisolated var diff: CoreDiffHooks<State> { hooks as! CoreDiffHooks<State> }
     nonisolated var recordGate: WatermarkGate? { diff.recordGate }

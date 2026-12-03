@@ -55,19 +55,33 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     case forceShutdownReturn
 }
 
-/// Where a land's actors take their serial executor (#700 K2-2 4d-5's seam; plan
-/// `Notes/plans/2026-12-03-k2-2-4d-5-cutover.md`). Today the keeper's own default executor, held
-/// strongly. The plan's executor object (rev 16 of the parent plan), if P-throughput clears its
-/// bar, is a second case here, and the keeper's `unownedExecutor` reads the same object.
-enum LandExecutorSource<State: StateNodeProtocol>: Sendable {
-    /// The keeper's default actor executor.
-    case keeper(LandKeeper<State>)
+/// The land's serial executor (#700 K2-2 4d-5; plan `Notes/plans/2026-12-03-k2-2-4d-5-cutover.md`,
+/// rev 4): an empty default actor whose executor the land's actors borrow, the keeper and its
+/// core alike, so both run on one default actor's executor with no custom `SerialExecutor`. An
+/// actor that declares `unownedExecutor` can't fall back to its own default one, so neither the
+/// keeper nor the core is the host. It holds nothing, so it closes no cycle: the keeper and the
+/// core hold it, and it goes after the last of them.
+package actor LandExecutorHost {}
+
+/// Where a land's actors take their serial executor: the one seam for the 4d-5 plan's
+/// executor choice (rev 4: a borrowed default actor executor, `LandExecutorHost`).
+enum LandExecutorSource: Sendable {
+    case host(LandExecutorHost)
 
     nonisolated var unownedExecutor: UnownedSerialExecutor {
         switch self {
-        case let .keeper(keeper): keeper.unownedExecutor
+        case let .host(host): host.unownedExecutor
         }
     }
+}
+
+/// The core's weak reference to its keeper (plan rev 4): filled once, at the core's creation.
+/// The core asks it only for the owner identity the port's witness is asked about.
+final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var stored: LandKeeper<State>?
+    init(_ keeper: LandKeeper<State>?) { stored = keeper }
+    var keeper: LandKeeper<State>? { lock.withLock { stored } }
 }
 
 actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
@@ -75,12 +89,13 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     let core: TurnCore<KeeperModel<State>>
     let store: KeeperSideStore
     nonisolated let definition: LandDefinition<State>
-    /// The keeper this core is the owner for.
-    nonisolated let owner: LandKeeper<State>
+    /// The keeper this core is the owner for, held weak (plan rev 4): nil once it is released.
+    nonisolated let ownerBox: LiveLandTurnsOwnerBox<State>
+    nonisolated var ownerKeeper: LandKeeper<State>? { ownerBox.keeper }
     /// The land's serial executor, shared with the keeper and the adapter
     /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`. Taken from
     /// one seam (`LandExecutorSource`), so the 4d-5 plan's executor choice is made there.
-    nonisolated let executorSource: LandExecutorSource<State>
+    nonisolated let executorSource: LandExecutorSource
     nonisolated var unownedExecutor: UnownedSerialExecutor { executorSource.unownedExecutor }
     /// The land's abandoned-resolver counter (the side's), for the resolver runs.
     nonisolated let abandonmentCounter: LandAbandonmentCounter
@@ -102,8 +117,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         startLoops: @escaping (isolated LiveLandTurns<State>, _ epoch: UInt64) -> Void,
         hooks: (any LiveLandTurnsTestHooks<State>)? = nil
     ) {
-        self.owner = owner
-        self.executorSource = .keeper(owner)
+        self.ownerBox = LiveLandTurnsOwnerBox(owner)
+        self.executorSource = .host(owner.executorHost)
         self.store = store
         self.definition = behavior.definition
         self.abandonmentCounter = store.abandonmentCounter
