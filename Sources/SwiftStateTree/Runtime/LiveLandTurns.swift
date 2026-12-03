@@ -55,15 +55,33 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     case forceShutdownReturn
 }
 
+/// Where a land's actors take their serial executor (#700 K2-2 4d-5's seam; plan
+/// `Notes/plans/2026-12-03-k2-2-4d-5-cutover.md`). Today the keeper's own default executor, held
+/// strongly. The plan's executor object (rev 16 of the parent plan), if P-throughput clears its
+/// bar, is a second case here, and the keeper's `unownedExecutor` reads the same object.
+enum LandExecutorSource<State: StateNodeProtocol>: Sendable {
+    /// The keeper's default actor executor.
+    case keeper(LandKeeper<State>)
+
+    nonisolated var unownedExecutor: UnownedSerialExecutor {
+        switch self {
+        case let .keeper(keeper): keeper.unownedExecutor
+        }
+    }
+}
+
 actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     typealias M = KeeperModel<State>
     let core: TurnCore<KeeperModel<State>>
     let store: KeeperSideStore
     nonisolated let definition: LandDefinition<State>
-    /// The keeper whose executor this actor shares; the adapter shares it too
-    /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`.
+    /// The keeper this core is the owner for.
     nonisolated let owner: LandKeeper<State>
-    nonisolated var unownedExecutor: UnownedSerialExecutor { owner.unownedExecutor }
+    /// The land's serial executor, shared with the keeper and the adapter
+    /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`. Taken from
+    /// one seam (`LandExecutorSource`), so the 4d-5 plan's executor choice is made there.
+    nonisolated let executorSource: LandExecutorSource<State>
+    nonisolated var unownedExecutor: UnownedSerialExecutor { executorSource.unownedExecutor }
     /// The land's abandoned-resolver counter (the side's), for the resolver runs.
     nonisolated let abandonmentCounter: LandAbandonmentCounter
     /// The owner's `.startLoops` (K2-2 commit 1a): it configures the loops and sends
@@ -85,6 +103,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         hooks: (any LiveLandTurnsTestHooks<State>)? = nil
     ) {
         self.owner = owner
+        self.executorSource = .keeper(owner)
         self.store = store
         self.definition = behavior.definition
         self.abandonmentCounter = store.abandonmentCounter
