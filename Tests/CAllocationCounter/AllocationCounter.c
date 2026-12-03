@@ -2,15 +2,24 @@
 //
 // See CAllocationCounter.h. Counted: every call to malloc, calloc, realloc, memalign,
 // aligned_alloc and posix_memalign made through the dynamic symbol (the Swift runtime's
-// `swift_slowAlloc`, Foundation, dispatch). Not counted: free, and allocations glibc makes
-// through its own internal entry points (for example inside `strdup` or `reallocarray`).
+// `swift_slowAlloc`, Foundation, dispatch), on an armed thread, whatever its arguments: a
+// refused call and `realloc(p, 0)` count too. Not counted: free, valloc, pvalloc, and
+// allocations glibc makes through its own internal entry points (inside `strdup` or
+// `reallocarray`, for example).
+//
+// The wrappers check their arguments as glibc 2.39 (the pinned image's) does, so a caller sees
+// the same result as without them.
 
 #include "CAllocationCounter.h"
 
 #if defined(__linux__) && defined(__GLIBC__)
 
 #include <errno.h>
+#include <execinfo.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 // glibc's allocator under its exported internal names: forwarding to them, not through
 // `dlsym(RTLD_NEXT, ...)`, needs no bootstrap allocation.
@@ -19,33 +28,38 @@ extern void *__libc_calloc(size_t count, size_t size);
 extern void *__libc_realloc(void *pointer, size_t size);
 extern void *__libc_memalign(size_t alignment, size_t size);
 
-#include <execinfo.h>
-#include <stdlib.h>
-#include <unistd.h>
-
 // Initial-exec TLS: reading it never allocates, so the hooks can run on any thread at any time.
-static __thread int armed __attribute__((tls_model("initial-exec")));
+// `paired` is set from arm to disarm; `counting` is cleared while a trace is written.
+static __thread int paired __attribute__((tls_model("initial-exec")));
+static __thread int counting __attribute__((tls_model("initial-exec")));
 static __thread int tracing __attribute__((tls_model("initial-exec")));
 static __thread int64_t count __attribute__((tls_model("initial-exec")));
 
-/// With ALLOCATION_COUNTER_TRACE set, each counted allocation writes its backtrace to stderr
-/// (`backtrace_symbols_fd` doesn't allocate), to name the allocations behind a budget. The
-/// thread is disarmed meanwhile: `backtrace`'s first call loads libgcc_s, which allocates.
+/// With ALLOCATION_COUNTER_TRACE set (and not "0"), each counted allocation writes its
+/// backtrace to stderr (`backtrace_symbols_fd` doesn't allocate), to name the allocations
+/// behind a budget. Counting stops meanwhile: `backtrace`'s first call loads libgcc_s, which
+/// allocates. The caller's errno is kept.
 static void trace_allocation(void) {
-    armed = 0;
+    int saved_errno = errno;
+    counting = 0;
     void *frames[48];
     int depth = backtrace(frames, 48);
     static const char header[] = "allocation-counter: counted allocation\n";
     (void)!write(2, header, sizeof header - 1);
     backtrace_symbols_fd(frames, depth, 2);
-    armed = 1;
+    counting = 1;
+    errno = saved_errno;
 }
 
 static inline void note_allocation(void) {
-    if (armed) {
+    if (counting) {
         count += 1;
         if (tracing) trace_allocation();
     }
+}
+
+static inline int is_power_of_two(size_t value) {
+    return value != 0 && (value & (value - 1)) == 0;
 }
 
 void *malloc(size_t size) {
@@ -65,18 +79,29 @@ void *realloc(void *pointer, size_t size) {
 
 void *memalign(size_t alignment, size_t size) {
     note_allocation();
+    // glibc's memalign rounds a non-power-of-two alignment up; `__libc_memalign` is that one.
     return __libc_memalign(alignment, size);
 }
 
 void *aligned_alloc(size_t alignment, size_t size) {
     note_allocation();
+    // glibc 2.38 and later refuse an alignment that isn't a power of two (EINVAL, NULL).
+    if (!is_power_of_two(alignment)) {
+        errno = EINVAL;
+        return NULL;
+    }
     return __libc_memalign(alignment, size);
 }
 
 int posix_memalign(void **out, size_t alignment, size_t size) {
     note_allocation();
-    if (alignment % sizeof(void *) != 0 || (alignment & (alignment - 1)) != 0) return EINVAL;
+    // glibc: EINVAL, `*out` untouched, unless the alignment is a power of two and a multiple of
+    // sizeof(void *) (0 is neither); ENOMEM, `*out` untouched, when the allocation fails. errno
+    // isn't part of the result: it is kept.
+    if (alignment % sizeof(void *) != 0 || !is_power_of_two(alignment)) return EINVAL;
+    int saved_errno = errno;
     void *pointer = __libc_memalign(alignment, size);
+    errno = saved_errno;
     if (pointer == NULL) return ENOMEM;
     *out = pointer;
     return 0;
@@ -84,22 +109,28 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
 
 int allocation_counter_is_available(void) { return 1; }
 
-void allocation_counter_arm(void) {
+int allocation_counter_arm(void) {
+    if (paired) return -1;
     // getenv doesn't allocate.
-    tracing = getenv("ALLOCATION_COUNTER_TRACE") != NULL;
+    const char *trace = getenv("ALLOCATION_COUNTER_TRACE");
+    tracing = trace != NULL && trace[0] != '\0' && strcmp(trace, "0") != 0;
     count = 0;
-    armed = 1;
+    paired = 1;
+    counting = 1;
+    return 0;
 }
 
 int64_t allocation_counter_disarm(void) {
-    armed = 0;
+    if (!paired) return -1;
+    counting = 0;
+    paired = 0;
     return count;
 }
 
 #else
 
 int allocation_counter_is_available(void) { return 0; }
-void allocation_counter_arm(void) {}
+int allocation_counter_arm(void) { return -1; }
 int64_t allocation_counter_disarm(void) { return -1; }
 
 #endif
