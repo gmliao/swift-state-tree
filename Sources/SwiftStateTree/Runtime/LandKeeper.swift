@@ -5832,8 +5832,9 @@ extension KeeperModel {
     /// `contains(where:)` and `map` run unspecialized here (the queue's element is generic over
     /// `State`) and allocate inside the standard library, `contains` once per queued item; a key
     /// path literal is a runtime key path, two more (LandKeeperAllocationBudgetTests counts
-    /// them). A small batch is matched by a linear scan with no allocation; a larger one builds a
-    /// set.
+    /// them). A small batch is matched by a linear scan, which allocates nothing while the queue's
+    /// storage is unique (a kept copy of `pendingItems` makes the first swap copy it); a larger
+    /// batch builds a set.
     mutating func removePendingItems(_ items: ArraySlice<PendingItem>) {
         guard !items.isEmpty else { return }
         pendingItemScans += pendingItems.count
