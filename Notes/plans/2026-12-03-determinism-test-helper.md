@@ -1,6 +1,6 @@
 # A determinism test helper for land authors (#854)
 
-Rev 1, plan for review. No code until Review's GO.
+Rev 2, plan for review. No code until Review's GO. Rev 2 adds the Linux probe run and what it changes: D1's third keeper and repeated sessions, D5's in-process wording, step 1's tests for the hash-order class and question 4.
 
 ## Goal
 
@@ -61,9 +61,17 @@ Not called:
 
 ### D1. Compare two live runs in lockstep, not a record with its replay (v1)
 
-The helper builds two live keepers, **A** and **B**, for the same definition, initial state, land ID and services. It applies each script step to both. After every tick it compares `A.currentState().fullStateSnapshot()` with B's, and stops at the first tick that differs.
+The helper builds two live keepers, **A** and **B**, for the same definition, initial state, land ID and services. It applies each script step to both. After every tick it compares `A.currentState().fullStateSnapshot()` with B's, and stops at the first tick that differs. After A and B are released, a third keeper **C** runs the same script alone, and its per-tick snapshots are compared with A's recorded hashes. One A/B/C round is a **session**. `run` repeats sessions (`sessions:`, default 3, question 4) and fails at the first diverging one.
 
-- **Lockstep matters.** Both keepers stay alive and step in turn. In P1, an order-dependent walk of a state dictionary diverged in 20 of 20 lockstep sessions, and in 0 of 20 when A ran to the end and was released before B started. Without `SWIFT_DETERMINISTIC_HASHING`, a dictionary's per-instance seed comes from its storage address. A freed run's storage is reused by the next run, so the next run walks the same order: 5 in 1000 differ in P6, against 1000 in 1000 when both stay alive.
+- **Lockstep matters, and C covers the other platform.** In lockstep, both keepers stay alive and step in turn. Without `SWIFT_DETERMINISTIC_HASHING`, a dictionary's per-instance seed comes from its storage address, so the two arrangements catch different cases, and the rates differ by platform (P1, P1-Linux):
+
+  | Flaw (default hashing, 20 sessions per process) | macOS 6.4.2, lockstep | macOS, run then release | Linux 6.4.3, lockstep | Linux, run then release |
+  |---|---|---|---|---|
+  | state-dictionary walk | 20/20 (two processes) | 0/20 | 14, 20, 18 /20 (three processes) | 4, 13, 9 /20 |
+  | handler-local dictionary walk | 0/20 | 0/20 | 1, 0, 0 /20 | 14, 13, 12 /20 |
+
+  On macOS a freed run's storage is reused by the next run, so the next run walks the same order: 5 in 1000 differ in P6. On Linux P6 gave 0 in 1000 for that row, but the keeper-level run-then-release rows above caught 4–14 of 20. A and B in lockstep catch most state-dictionary cases on both platforms; C adds the run-then-release cases, which on Linux are most of the handler-local ones.
+- **In one process this class is caught only with some probability.** No arrangement above reached 20/20 in every process on Linux, and the handler-local walk is never caught in-process on macOS. Repeating sessions raises the rate, but the helper doesn't claim it catches the class in one run. The check that does is across processes: D5's trace file. `Date()` and a shared stateful service are caught every time (20/20, both arrangements, both platforms).
 - **Why not record and replay (the issue's steps 1–2).** Today's replay is `ReevaluationEngine.run` on the `.reevaluation` keeper, which is exactly the path #612 deletes, and it reads only a record file (3.x). A public helper built on it would freeze that path or break at #612. The handler nondeterminism the issue lists diverges between two live runs as it would between a run and its replay: both runs execute the same handlers on the same inputs. P1 shows `Date()` and a stateful service at 20 of 20, both arrangements. What a replay leg adds is a check of the framework's replay path, which is #612's `TurnComparator`. **Follow-up:** once #612 S2 lands `ReplayRun`, add a `replay: true` leg that records A and replays it, as a new issue.
 - **Same seed.** Both keepers get the same land ID, so `ctx.random` starts from the same seed (`DeterministicSeed.fromLandID`, `LandKeeper.swift:1178`). A test that registers `DeterministicRngService` gets that seed in both.
 
@@ -109,8 +117,8 @@ Recommendation: both runs execute resolvers live, with the services value the te
 The issue proposes running the session again in a child process "with `SWIFT_DETERMINISTIC_HASHING` unset vs set". The probes change that:
 
 - **Setting it hides the class.** With `SWIFT_DETERMINISTIC_HASHING=1`, the lockstep state-dictionary walk diverged 0 of 20 (P1, deterministic-hashing run). So the helper **throws at once** when the variable is set, as `record-differential-goldens.sh` does: "SWIFT_DETERMINISTIC_HASHING is set; it would hide a hash-order dependency".
-- **A handler-local dictionary isn't caught in one process.** A dictionary built and walked inside one handler call, and freed at its end, diverged 0 of 20 in both arrangements (P1). A and B take turns, so B's temporary storage reuses A's address. Across processes it diverges every time: tick-0 hashes differed in 3 of 3 separate `swift test` processes (P3), while a deterministic land's hashes were equal across processes (P2).
-- **Why no child process.** Re-running the test in a child process depends on the runner's command line. On macOS that is SwiftPM's private `swiftpm-testing-helper --test-bundle-path … --filter …` (P4). On Linux it is a `<target>-test-runner` executable, and XCTest and Swift Testing differ again. That is too fragile for a public API.
+- **A handler-local dictionary is caught in one process only sometimes.** A dictionary built and walked inside one handler call, and freed at its end, diverged 0 of 20 in both arrangements on macOS (P1): A and B take turns, so B's temporary storage reuses A's address. On Linux, lockstep caught it 0–1 of 20 and run-then-release 12–14 of 20 (P1-Linux). Across processes it diverges every time on both platforms: tick-0 hashes differed in 3 of 3 separate `swift test` processes (P3, and P3 on Linux), while a deterministic land's hashes were equal across processes, and equal between macOS and Linux (P2).
+- **Why no child process.** Re-running the test in a child process depends on the runner's command line. On macOS that is SwiftPM's private `swiftpm-testing-helper --test-bundle-path … --filter …` (P4). On Linux it is `.build/out/Products/Debug-linux-x86_64/SwiftStateTreeTests-test-runner --skip-build --filter Probe854Tests --testing-library swift-testing` (P4 on Linux), and XCTest and Swift Testing differ again. That is too fragile for a public API.
 - **Instead, an opt-in trace file:** `DeterminismCheck.run(…, trace: URL)`. If the file is missing, the run writes the per-tick hashes there, along with a fingerprint of the script and the land's schema. If the file exists and the fingerprints match, the run compares against it and reports the first diverging tick. Every `swift test` is a new process with its own seed, so a committed trace catches the handler-local walk on the next CI run. If a fingerprint differs, or `SST_DETERMINISM_TRACE_UPDATE=1` is set, the file is rewritten and the run reports that. The trace holds hashes only (hex strings and tick numbers), so it has no dependency on the record format.
 
 ### D6. The report
@@ -131,15 +139,18 @@ Its `description` reads, for example: `tick 0 diverged after [.action("p1", Bump
 
 1. **Target and product.** `Sources/SwiftStateTreeTesting/`, the `Package.swift` product, and `DeterminismStep`, `DeterminismCheck.run`, `DeterminismFailure`. Tests in a new `Tests/SwiftStateTreeTestingTests/`:
    - a deterministic land passes over 600 ticks;
-   - the three flawed lands fail, each at its expected tick with the expected `fields`: `Date()` → `stamp`; a state-dictionary walk → `log`; a shared counter service → `counter`;
+   - two flawed lands fail, each at its expected tick with the expected `fields`: `Date()` → `stamp`; a shared counter service → `counter`. Both are caught every time (P1, P1-Linux);
+   - the dictionary-walk lands (state and handler-local) aren't asserted in one process: the in-process catch is probabilistic (D1), and an assertion on it would be a flaky test. Their test is step 2's, across processes. Their tick handler appends the whole iteration order, not the first key, so two processes agree only when the orders are equal;
    - `SWIFT_DETERMINISTIC_HASHING` set → refused; a tickless land → refused.
+   - a land whose OnInitialize notes each call in a sink service: nine calls at the default (three keepers, three sessions).
    - The env refusal is tested through an injected environment value, not the process's own.
-2. **Trace file (D5).** Write, compare, a fingerprint mismatch and the update variable. A handler-local dictionary walk fails against a trace written by a previous process: the test writes the trace in one `swift test` process and compares in the next. That runs as a CI step, not inside a single test run.
+2. **Trace file (D5).** Write, compare, a fingerprint mismatch and the update variable. The two dictionary-walk lands fail against a trace written by a previous process: the test writes the trace in one `swift test` process and compares in the next. That runs as a CI step, not inside a single test run. This is where the issue's "an unordered `Dictionary` walk" requirement is met.
 3. **Docs.** `docs/core/land-dsl.md`, `docs/core/reevaluation.md` (Best Practices) and `docs/programming-model.md` (6.1) link to a new section in both languages: how to write the test, what it catches, and what it doesn't (a tickless land; nondeterminism both runs share, such as a `Date()` rounded to seconds; framework replay bugs, which are #612's).
 4. **#51.** Out of scope; its CI job can call the helper later. Say so on #51.
 
 Mutants for step 1:
-- the compare skips A/B equality → the three flawed lands pass, red;
+- the compare skips A/B equality → the `Date()` and service lands pass, red;
+- C is never run, or sessions aren't repeated → a test that counts OnInitialize calls through a sink service (three per session, nine at the default) is red;
 - B gets fresh services → the service land passes, red;
 - the env refusal removed → the refusal test is red;
 - the report takes the last diverging tick instead of the first → the expected tick differs, red.
@@ -206,12 +217,30 @@ reserved capacity, A freed before B: 0/1000 differ
 
 With `SWIFT_DETERMINISTIC_HASHING=1`, both rows are 0/1000. When the first dictionary is kept alive (an earlier version of the probe), 1000/1000 rebuilds differ.
 
-**Not yet probed** (for the implementation PR, on Linux too):
-- P1's table on the pinned 6.4.3 Linux image: the allocator differs, so the lockstep rates may too;
-- the trace-file round trip across two processes in CI.
+**P1-Linux to P6-Linux** (run by the cloud worker: `swift:6.4.3-noble` at the pinned digest, x86_64, debug, at f7724291; the same probe file; build 110 s; every command rc 0). Three default-hashing processes and two deterministic ones. What matched macOS:
+- `none` 0/20 in both arrangements;
+- `date` and `service` 20/20 with `firstTicks=[0]` in both arrangements;
+- `hashes(none, 4 ticks)` identical to macOS's in every run;
+- `localDictWalk hashes` differ across the three default processes, and are equal between the two deterministic processes;
+- every row 0/20 under `SWIFT_DETERMINISTIC_HASHING=1`;
+- P6's reserved-capacity row 0/1000, and both deterministic P6 rows 0/1000.
+
+What differed, per default-hashing process (run1, run2, run3), with `firstTicks=[0]` wherever a session diverged:
+- `stateDictWalk lockstep=true`: 14/20, 20/20, 18/20 (macOS 20/20);
+- `stateDictWalk lockstep=false`: 4/20, 13/20, 9/20 (macOS 0/20);
+- `localDictWalk lockstep=false`: 14/20, 13/20, 12/20 (macOS 0/20);
+- `localDictWalk lockstep=true`: 1/20, 0/20, 0/20 (macOS 0/20);
+- P6 `A vs B (A freed before B)`: 0/1000 (macOS 5/1000).
+
+P4 on Linux: `argv` is `.build/out/Products/Debug-linux-x86_64/SwiftStateTreeTests-test-runner --skip-build --filter Probe854Tests --testing-library swift-testing`.
+
+**Not yet probed** (for the implementation PR):
+- the trace-file round trip across two processes in CI;
+- the three-keeper session (D1) as one arrangement. Its parts are P1's two rows; the combined rate isn't measured.
 
 ## Open questions for Review
 
 1. D1 keeps the replay leg out of v1. Is a live-vs-live check acceptable as the first public form, with the replay leg filed as a follow-up?
 2. D5's trace file: in v1, or as a follow-up after the lockstep check ships?
 3. The product name `SwiftStateTreeTesting`.
+4. D1's defaults: the third keeper C, and `sessions: 3`. A 600-tick script then runs nine keepers. The other choice is lockstep only, with `sessions: 1`: about a third of the cost, but it misses most handler-local walks on Linux in-process, which then waits for the trace file.
