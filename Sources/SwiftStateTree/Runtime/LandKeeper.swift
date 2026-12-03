@@ -689,6 +689,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
     private let drainFlag = KeeperDrainFlag()
 
+    /// Tests: the waiters parked on the shared drain flag (the core path's failure and
+    /// drain-start waits), so a case can order its event after a waiter parked.
+    package nonisolated var drainFlagWaitersForTesting: (failure: Int, drainStarted: Int) { drainFlag.waiterCountsForTesting }
+
     /// The land is being destroyed, or was: it became empty and its destruction started.
     ///
     /// Set synchronously right after the emptiness check, before the first await of the
@@ -747,6 +751,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `waitUntilDrained()` returns at once. Also returns when its task is cancelled; a test
     /// bounds it with that (`withinHangBound`), since no destruction may ever start.
     package func waitUntilDrainStartedForTesting() async {
+        // The core path (4d-5 PR B, 3c): the waiter parks on the shared flag, which the core's
+        // drain request resumes.
+        if liveTurns != nil { return await drainFlag.waitUntilDrainRequestedForTesting() }
         guard drainTask == nil else { return }
         let id = nextDrainStartedWaiterForTesting
         nextDrainStartedWaiterForTesting += 1
@@ -4866,6 +4873,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// after the submitter returns; the bound is only a hang guard.
     @discardableResult
     package func waitForFailureForTesting(hangBound: Duration = .seconds(30)) async -> Bool {
+        // The core path (4d-5 PR B, 3c): the waiter parks on the shared flag the core sets.
+        if liveTurns != nil { return await drainFlag.waitForFailureForTesting(hangBound: hangBound) }
         guard failure == nil else { return true }
         nextFailureWaiterForTesting += 1
         let id = nextFailureWaiterForTesting
@@ -4884,6 +4893,15 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Test hook: reports `failure` as a further producer would (part A has one producer, the
     /// in-turn plan throw), so a test can drive a second failure or one after a stop began.
     package func failLandForTesting(_ failure: LandFailure) {
+        // The core path (4d-5 PR B, 3c): the core's `.landFailure` input, stepped before the send
+        // returns, as this hook applies the failure before it returns.
+        if let liveTurns {
+            forwardSync(to: liveTurns) { core in
+                core.startOwned()
+                core.sendNoted(.landFailure(failure))
+            }
+            return
+        }
         // In a turn, as every failure is applied: a callback from the gate close is refused.
         withTurn { m, side, outputs in m.failLand(behavior, &side, &outputs, failure) }
     }
@@ -5231,8 +5249,23 @@ final class KeeperDrainFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var setCause: LandDestructionCause?
     private var setFailure: LandFailure?
+    // Tests only (the core path's twins of the keeper's failure and drain-start waits, 4d-5
+    // PR B, 3c). Each waiter is registered after a check of the flag in the same lock section,
+    // and each continuation leaves its table under the lock before it is resumed, outside it:
+    // no lost wakeup, no double resume.
+    private var drainWasRequested = false
+    private var failureWaiters: [UInt64: CheckedContinuation<Bool, Never>] = [:]
+    private var drainStartedWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
+    /// Waiters whose bound or cancel came before they parked: they return at once.
+    private var endedBeforeParking: Set<UInt64> = []
+    private var nextWaiter: UInt64 = 0
 
     var isSet: Bool { cause != nil }
+
+    /// Tests: the parked failure and drain-start waiters.
+    var waiterCountsForTesting: (failure: Int, drainStarted: Int) {
+        lock.withLock { (failureWaiters.count, drainStartedWaiters.count) }
+    }
 
     var cause: LandDestructionCause? {
         lock.lock()
@@ -5256,12 +5289,88 @@ final class KeeperDrainFlag: @unchecked Sendable {
     /// Sets the flag with cause `.failed` and stores `failure`, if no cause was set yet.
     /// Returns whether this call set it.
     func setFailed(_ failure: LandFailure) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard setCause == nil else { return false }
-        setCause = .failed
-        setFailure = failure
+        let waiters: [CheckedContinuation<Bool, Never>]? = lock.withLock {
+            guard setCause == nil else { return nil }
+            setCause = .failed
+            setFailure = failure
+            defer { failureWaiters.removeAll() }
+            return Array(failureWaiters.values)
+        }
+        guard let waiters else { return false }
+        for waiter in waiters { waiter.resume(returning: true) }
         return true
+    }
+
+    /// The core's drain was requested (its `drainRequested`, set where the keeper installs its
+    /// `drainTask`): resumes the drain-start waiters once.
+    func noteDrainRequested() {
+        let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+            guard !drainWasRequested else { return [] }
+            drainWasRequested = true
+            defer { drainStartedWaiters.removeAll() }
+            return Array(drainStartedWaiters.values)
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func newWaiterID() -> UInt64 {
+        lock.withLock {
+            nextWaiter &+= 1
+            return nextWaiter
+        }
+    }
+
+    /// Tests (the core path's `waitForFailureForTesting`): true once a failure is set, false at
+    /// `hangBound`. A cancelled caller still waits for one of the two, as the keeper's does.
+    func waitForFailureForTesting(hangBound: Duration) async -> Bool {
+        let id = newWaiterID()
+        let expiry = Task {
+            try? await safeTaskSleep(for: hangBound)
+            guard !Task.isCancelled else { return }
+            self.endFailureWaiter(id)
+        }
+        defer { expiry.cancel() }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let answer: Bool? = lock.withLock {
+                if setFailure != nil { return true }
+                if endedBeforeParking.remove(id) != nil { return false }
+                failureWaiters[id] = continuation
+                return nil
+            }
+            if let answer { continuation.resume(returning: answer) }
+        }
+    }
+
+    private func endFailureWaiter(_ id: UInt64) {
+        let waiter: CheckedContinuation<Bool, Never>? = lock.withLock {
+            if let waiter = failureWaiters.removeValue(forKey: id) { return waiter }
+            if setFailure == nil { endedBeforeParking.insert(id) }
+            return nil
+        }
+        waiter?.resume(returning: false)
+    }
+
+    /// Tests (the core path's `waitUntilDrainStartedForTesting`): returns once the core's drain
+    /// was requested, or when the caller is cancelled, as the keeper's.
+    func waitUntilDrainRequestedForTesting() async {
+        let id = newWaiterID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let ready: Bool = lock.withLock {
+                    if drainWasRequested || endedBeforeParking.remove(id) != nil { return true }
+                    drainStartedWaiters[id] = continuation
+                    return false
+                }
+                if ready { continuation.resume() }
+            }
+        } onCancel: {
+            let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
+                if let waiter = drainStartedWaiters.removeValue(forKey: id) { return waiter }
+                if !drainWasRequested { endedBeforeParking.insert(id) }
+                return nil
+            }
+            waiter?.resume()
+        }
     }
 }
 
