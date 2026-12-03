@@ -121,7 +121,7 @@ private func makeFullKeeper(withLeaveResolver: Bool = true) async throws -> (Lan
     return (keeper, RejoinBoxes.box(for: landID))
 }
 
-@Suite("A duplicate login holds its player's place across the kick (#852)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A duplicate login holds its player's place across the kick (#852)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct RejoinHoldsPlaceTests {
     @Test("a newcomer during the kick is refused, the returning player keeps its place, and the land never holds more than maxPlayers")
     func newcomerDuringKickIsRefused() async throws {

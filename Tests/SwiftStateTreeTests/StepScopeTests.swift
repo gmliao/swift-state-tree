@@ -53,7 +53,7 @@ private final class KeptContexts: Sendable {
     var last: LandContext? { contexts.withLock { $0.last } }
 }
 
-@Suite("A handler call's scope gates its context's outputs (#700 K2-E)")
+@Suite("A handler call's scope gates its context's outputs (#700 K2-E)", .actorPath)
 struct StepScopeTests {
     private func scope(asserts: Bool = false) -> (StepScope, LateStepOutputCounter) {
         let late = LateStepOutputCounter()

@@ -32,7 +32,7 @@ private func landManager(autoStartLoops: Bool?) -> LandManager<ManagerTestState>
     return LandManager<ManagerTestState>(landFactory: steppedLand, initialStateFactory: { _ in ManagerTestState() })
 }
 
-@Suite("Benchmark diagnostics: a land manager without loops")
+@Suite("Benchmark diagnostics: a land manager without loops", .actorPath)
 struct LandManagerWithoutLoopsTests {
     @Test("Its live keepers start no loop, and one step moves the tick by exactly one")
     func noLoops() async throws {
@@ -133,7 +133,7 @@ private func sessionWithHeldSend() async -> (WebSocketTransport, HeldConnection,
     return (transport, connection, session)
 }
 
-@Suite("Benchmark diagnostics: flushing the transport's session queues")
+@Suite("Benchmark diagnostics: flushing the transport's session queues", .actorPath)
 struct WebSocketTransportFlushTests {
     @Test("A flush waits for a held send, and returns once it is handed to the connection")
     func waitsForHeldSend() async throws {
@@ -201,7 +201,7 @@ struct WebSocketTransportFlushTests {
     }
 }
 
-@Suite("Benchmark diagnostics: an adapter's effective state-update features")
+@Suite("Benchmark diagnostics: an adapter's effective state-update features", .actorPath)
 struct EffectiveStateUpdateFeaturesTests {
     /// Joins one session declaring every feature, and returns the joinResponse's echo and the
     /// bound land's `effectiveStateUpdateFeatures`.
@@ -246,7 +246,7 @@ struct EffectiveStateUpdateFeaturesTests {
     }
 }
 
-@Suite("Benchmark diagnostics: a land manager with a sync-lag policy")
+@Suite("Benchmark diagnostics: a land manager with a sync-lag policy", .actorPath)
 struct LandManagerSyncLagTests {
     /// A router over the diagnostics manager, path hashes on, loops off: as a benchmark builds it,
     /// but without row addressing (the benchmark's router default has it on).
@@ -331,7 +331,7 @@ struct LandManagerSyncLagTests {
     }
 }
 
-@Suite("Benchmark diagnostics: an adapter's sync-lag ack state")
+@Suite("Benchmark diagnostics: an adapter's sync-lag ack state", .actorPath)
 struct SyncLagAckDiagnosticsTests {
     @Test("An accepted ack empties the session's frames; an ack from a session with no lag state counts as dropped")
     func ackState() async throws {

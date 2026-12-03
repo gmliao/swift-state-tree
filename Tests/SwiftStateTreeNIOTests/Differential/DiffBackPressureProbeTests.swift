@@ -77,7 +77,7 @@ extension DifferentialHarness {
         .enabled(if: EnvHelpers.getEnvBool(key: DiffBackPressureProbeEnvKeys.enabled, defaultValue: false)),
         .resolverDeadlinesOff,
         .serialized
-    )
+    , .actorPath)
     struct DiffBackPressureProbeTests {
         private struct Output: Equatable, CustomStringConvertible {
             let kind: String

@@ -28,7 +28,7 @@ struct HandlerIndexState: StateNodeProtocol {
     public init() {}
 }
 
-@Suite("A queued action's handler index (#700 K1b-1, F9)")
+@Suite("A queued action's handler index (#700 K1b-1, F9)", .actorPath)
 struct ActionHandlerIndexTests {
     @Test("The index isn't Codable; a Codable type passes the same casts")
     func handlerIndexIsNotCodable() {

@@ -203,7 +203,7 @@ private func recordPath() -> String {
     FileManager.default.temporaryDirectory.appendingPathComponent("land-random-\(UUID().uuidString).sstr").path
 }
 
-@Suite("The land's generator is keeper state (#700 K1b-3, #765)")
+@Suite("The land's generator is keeper state (#700 K1b-3, #765)", .actorPath)
 struct LandRandomStepTests {
     @Test("Every handler replay repeats continues one sequence, and replay repeats it through the inline tick")
     func sequenceContinuesAndReplays() async throws {
