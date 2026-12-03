@@ -165,3 +165,42 @@ differ = 0
 for _ in 0..<1000 { if runReserved() != runReserved() { differ += 1 } }
 print("reserved capacity, A freed before B: \(differ)/1000 differ")
 */
+
+// P7: a throwaway test, copied into Tests/SwiftStateTreeTests/ for one run (rev 3).
+/*
+// Probe for #854 rev 3 (not committed): do non-integral Doubles hash the same on macOS and Linux
+// through fullStateSnapshot (makeFull) and the snapshot hash (FNV-1a64 over sorted-keys JSON)?
+import Foundation
+import Testing
+@testable import SwiftStateTree
+
+@StateNodeBuilder
+struct Probe854DoubleState: StateNodeProtocol {
+    @Sync(.broadcast) var tenth: Double = 0.1
+    @Sync(.broadcast) var third: Double = 1.0 / 3.0
+    @Sync(.broadcast) var tiny: Double = 1e-7
+    @Sync(.broadcast) var large: Double = 1.0e300
+    @Sync(.broadcast) var big: Double = 123456789.123456789
+    @Sync(.broadcast) var negZero: Double = -0.0
+    @Sync(.broadcast) var whole: Double = 2.0
+    @Sync(.broadcast) var floatThird: Float = 1.0 / 3.0
+    @Sync(.broadcast) var list: [Double] = [0.1, 0.2, 0.30000000000000004]
+}
+
+@Suite("Probe #854 doubles")
+struct Probe854DoubleTests {
+    @Test("Print each field's JSON and hash, and the whole state's hash")
+    func doubles() throws {
+        let state = Probe854DoubleState()
+        let snapshot = try state.fullStateSnapshot()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        for key in snapshot.values.keys.sorted() {
+            let one = StateSnapshot(values: [key: snapshot.values[key]!])
+            let data = try encoder.encode(one)
+            print("PROBE854D \(key) json=\(String(decoding: data, as: UTF8.self)) hash=\(DeterministicHash.toHex64(DeterministicHash.fnv1a64(data)))")
+        }
+        print("PROBE854D state hash=\(ReevaluationEngine.calculateStateHash(state))")
+    }
+}
+*/

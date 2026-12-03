@@ -1,6 +1,8 @@
 # A determinism test helper for land authors (#854)
 
-Rev 2, plan for review. No code until Review's GO. Rev 2 adds the Linux probe run and what it changes: D1's third keeper and repeated sessions, D5's in-process wording, step 1's tests for the hash-order class and question 4.
+Rev 3. Rev 2 was GO (Review, 2026-12-03, no must-fix); rev 3 folds in its five shoulds and its nits, listed in § Rev 3: what changed. Review re-checks only those deltas.
+
+Line numbers are at main 885aca4b; every cite was rechecked there and is unchanged from ce1ec25b.
 
 ## Goal
 
@@ -55,13 +57,13 @@ Not called:
 - `ReevaluationSource` and its file readers;
 - any `*ForTesting` method or `KeeperCoreHarness`, which are internal and rewritten in K2 4g.
 
-**Timing.** The issue says "best done after #700". Since the helper uses only the facade, it can land before 4d-5. It then becomes a regression check for the cutover: the same script must give the same hashes before and after. It touches no file that #997 or K2 PR 2 touches. Its files are a new target, one `Package.swift` product, docs, and the facade's `awaitInitialization` (read, not changed).
+**Timing.** The issue says "best done after #700". Since the helper uses only the facade, it can land before 4d-5. It then becomes a regression check for the cutover: the same script must give the same hashes before and after. It touches no file that K2's PR 2 (#1004) touches. Its files are a new target, one `Package.swift` product, docs, and the facade's `awaitInitialization` (read, not changed).
 
 ## Decisions
 
 ### D1. Compare two live runs in lockstep, not a record with its replay (v1)
 
-The helper builds two live keepers, **A** and **B**, for the same definition, initial state, land ID and services. It applies each script step to both. After every tick it compares `A.currentState().fullStateSnapshot()` with B's, and stops at the first tick that differs. After A and B are released, a third keeper **C** runs the same script alone, and its per-tick snapshots are compared with A's recorded hashes. One A/B/C round is a **session**. `run` repeats sessions (`sessions:`, default 3, question 4) and fails at the first diverging one.
+The helper builds two live keepers, **A** and **B**, for the same definition, initial state, land ID and services. It applies each script step to both. After every tick it compares `A.currentState().fullStateSnapshot()` with B's, and stops at the first tick that differs. After A and B are released, a third keeper **C** runs the same script alone, and its per-tick snapshots are compared with A's recorded hashes. One A/B/C round is a **session**. `run` repeats sessions (`sessions:`) and fails at the first diverging one. C stays (Review, Q4). The default number of sessions is chosen in the implementation PR from a measured 600-tick debug run. Review leans to `sessions: 1`, with the parameter documented for authors who want more.
 
 - **Lockstep matters, and C covers the other platform.** In lockstep, both keepers stay alive and step in turn. Without `SWIFT_DETERMINISTIC_HASHING`, a dictionary's per-instance seed comes from its storage address, so the two arrangements catch different cases, and the rates differ by platform (P1, P1-Linux):
 
@@ -119,7 +121,27 @@ The issue proposes running the session again in a child process "with `SWIFT_DET
 - **Setting it hides the class.** With `SWIFT_DETERMINISTIC_HASHING=1`, the lockstep state-dictionary walk diverged 0 of 20 (P1, deterministic-hashing run). So the helper **throws at once** when the variable is set, as `record-differential-goldens.sh` does: "SWIFT_DETERMINISTIC_HASHING is set; it would hide a hash-order dependency".
 - **A handler-local dictionary is caught in one process only sometimes.** A dictionary built and walked inside one handler call, and freed at its end, diverged 0 of 20 in both arrangements on macOS (P1): A and B take turns, so B's temporary storage reuses A's address. On Linux, lockstep caught it 0–1 of 20 and run-then-release 12–14 of 20 (P1-Linux). Across processes it diverges every time on both platforms: tick-0 hashes differed in 3 of 3 separate `swift test` processes (P3, and P3 on Linux), while a deterministic land's hashes were equal across processes, and equal between macOS and Linux (P2).
 - **Why no child process.** Re-running the test in a child process depends on the runner's command line. On macOS that is SwiftPM's private `swiftpm-testing-helper --test-bundle-path … --filter …` (P4). On Linux it is `.build/out/Products/Debug-linux-x86_64/SwiftStateTreeTests-test-runner --skip-build --filter Probe854Tests --testing-library swift-testing` (P4 on Linux), and XCTest and Swift Testing differ again. That is too fragile for a public API.
-- **Instead, an opt-in trace file:** `DeterminismCheck.run(…, trace: URL)`. If the file is missing, the run writes the per-tick hashes there, along with a fingerprint of the script and the land's schema. If the file exists and the fingerprints match, the run compares against it and reports the first diverging tick. Every `swift test` is a new process with its own seed, so a committed trace catches the handler-local walk on the next CI run. If a fingerprint differs, or `SST_DETERMINISM_TRACE_UPDATE=1` is set, the file is rewritten and the run reports that. The trace holds hashes only (hex strings and tick numbers), so it has no dependency on the record format.
+- **Instead, an opt-in trace file:** `DeterminismCheck.run(…, trace: URL)`. The trace holds:
+  - a fingerprint of the script and the land's schema;
+  - the per-tick hashes (hex strings and tick numbers), so it has no dependency on the record format.
+
+  Every `swift test` is a new process with its own seed, so a committed trace catches the handler-local walk on the next CI run.
+- **A trace never passes vacuously** (Review, should 1). The run compares only when the file exists and its fingerprint matches. Otherwise it writes or rewrites the file **only** when `SST_DETERMINISM_TRACE_UPDATE` is truthy. Without the variable, three cases fail with their own `DeterminismFailure` case:
+  - the file is missing (`traceMissing`);
+  - the fingerprint doesn't match (`traceStale`);
+  - a hash differs (`diverged`).
+
+  The variable is read with `EnvHelpers.getEnvBool` through a named constant, `DeterminismEnvKeys.traceUpdate`, in the new target.
+
+  So a deliberate change to handler logic fails its test until the author reruns it with the variable set and commits the new trace. The docs say so. A first run in CI fails until a trace is committed. This is the rule of swift-snapshot-testing (a missing reference fails, and `record` mode writes it) and of Jest's `--ci` (snapshots are never written in CI).
+- **Where a trace is valid** (Review, should 2). P2's equal hashes across macOS and Linux used a `Double` that stays 0. P7 runs non-integral values through `makeFull` and the snapshot hash. On macOS `JSONEncoder` writes each in its shortest round-trip form: `0.1`, `0.3333333333333333`, `1e-07`, `1e+300`, `123456789.12345679`, `-0`, `2`. The Linux half is a cloud job.
+  - If P7-Linux matches, the trace is platform-independent.
+  - If it differs, the fingerprint gains the platform (OS and architecture), and the docs say: write the trace on the platform where CI compares it. A trace from another platform then fails as `traceStale`, not as a divergence.
+
+  `Notes/solutions/2026-11-11-nsnumber-compare-is-a-double-compare-on-linux.md` is the precedent for Foundation number handling that differs on Linux.
+- **The environment is the real one by default.** `run` reads `ProcessInfo.processInfo.environment` unless a test passes `environment:` (an internal parameter for the helper's own tests). A test checks that the default reads the process environment, so a build that never reads `ProcessInfo` fails it:
+- it sets `SST_DETERMINISM_TRACE_UPDATE` with `setenv`, runs against a missing trace in a temporary directory, expects the file written, and unsets the variable;
+- its suite is `.serialized`, and every other trace test passes `environment:` explicitly, so the process-wide variable can't reach them.
 
 ### D6. The report
 
@@ -127,9 +149,23 @@ The issue proposes running the session again in a child process "with `SWIFT_DET
 - `tick`: the first diverging tick;
 - `inputs`: the script steps applied before that tick;
 - `fields`: the top-level state fields whose values differ, the keys of the two snapshots' `values` that don't match;
-- `hashes`: A's and B's (or the trace's).
+- `hashes`: A's and B's (or the trace's);
+- `response`, when the first difference is an action's response, not the state (below).
 
 Its `description` reads, for example: `tick 0 diverged after [.action("p1", Bump(tag: "t0"))]: fields [stamp] differ (A 6dec…, B 9f3a…)`. Naming the fields is what turns "something differs" into "the `Date()` write in `Bump`'s handler".
+
+### D6a. What is compared, and what isn't (Review, should 3)
+
+Compared:
+- the full state snapshot after every tick. It holds every `@Sync` field, whatever its policy (`StateNodeProtocol.swift:147-154`);
+- each action's response. `handleActionEnvelope` returns it as `AnyCodable` (`LandKeeper.swift:2921-2926`). The helper encodes A's and B's with sorted keys and compares the bytes when the action returns. This is cheap, and a handler can put a nondeterministic value into its response while leaving state alone. C's responses are compared with A's recorded ones, and the trace file holds their hashes too.
+
+Not compared, and named in the docs under "doesn't catch":
+- **server events** a handler emits. There's no transport, so the helper sees none. A nondeterministic value that only goes out in an event isn't caught.
+- **`@Internal` properties.** `fullStateSnapshot` leaves them out (`StateNodeProtocol.swift:141-142`). A difference there is caught only at the tick where it reaches a `@Sync` field.
+- **client events' and server inputs' handlers' effects**, other than through state: these handlers return nothing.
+- **nondeterminism that both runs share**, such as a `Date()` rounded to seconds;
+- **framework replay bugs**, which are #612's `TurnComparator`'s.
 
 ### D7. Tickless lands: refused in v1
 
@@ -144,7 +180,19 @@ Its `description` reads, for example: `tick 0 diverged after [.action("p1", Bump
    - `SWIFT_DETERMINISTIC_HASHING` set → refused; a tickless land → refused.
    - a land whose OnInitialize notes each call in a sink service: nine calls at the default (three keepers, three sessions).
    - The env refusal is tested through an injected environment value, not the process's own.
-2. **Trace file (D5).** Write, compare, a fingerprint mismatch and the update variable. The two dictionary-walk lands fail against a trace written by a previous process: the test writes the trace in one `swift test` process and compares in the next. That runs as a CI step, not inside a single test run. This is where the issue's "an unordered `Dictionary` walk" requirement is met.
+2. **Trace file (D5).** In-process tests cover:
+   - with the variable set, a missing trace is written;
+   - without it, a missing trace fails (`traceMissing`), a stale fingerprint fails (`traceStale`), and a changed hash fails (`diverged`);
+   - the default environment is the process's.
+
+   The two dictionary-walk lands fail against a trace written by a previous process. This is where the issue's "an unordered `Dictionary` walk" requirement is met. It needs two `swift test` processes, so it is a CI step (Review, should 5):
+   - **where:** a new step in `.github/workflows/build-and-test.yml`'s `build` job (`name: build (variants)`, ubuntu-22.04), named "Determinism trace across processes", after "Tests". It is a core-path change in the same PR.
+   - **what it runs:**
+     - `SST_DETERMINISM_TRACE_UPDATE=1 swift test --skip-build --filter DeterminismTraceWriteTests` writes a trace for each dictionary-walk land into `$RUNNER_TEMP`;
+     - `swift test --skip-build --filter DeterminismTraceCompareTests` then compares against it in a new process. The step passes when that run reports `diverged` for both lands; the tests assert the failure.
+     - Both runs go through `scripts/check-test-run.sh`, so a filter that matches nothing fails the step.
+     - Both tests are skipped unless `SST_DETERMINISM_TRACE_DIR` is set, so the plain `swift test` step doesn't run them.
+   - **Windows:** `build-and-test-windows.yml` runs `swift test --skip-build` (its line 142), which skips both tests, because that variable isn't set. The cross-process step isn't added there in v1. The in-process tests run on Windows like the others.
 3. **Docs.** `docs/core/land-dsl.md`, `docs/core/reevaluation.md` (Best Practices) and `docs/programming-model.md` (6.1) link to a new section in both languages: how to write the test, what it catches, and what it doesn't (a tickless land; nondeterminism both runs share, such as a `Date()` rounded to seconds; framework replay bugs, which are #612's).
 4. **#51.** Out of scope; its CI job can call the helper later. Say so on #51.
 
@@ -153,7 +201,62 @@ Mutants for step 1:
 - C is never run, or sessions aren't repeated → a test that counts OnInitialize calls through a sink service (three per session, nine at the default) is red;
 - B gets fresh services → the service land passes, red;
 - the env refusal removed → the refusal test is red;
-- the report takes the last diverging tick instead of the first → the expected tick differs, red.
+- the report takes the last diverging tick instead of the first → the expected tick differs, red;
+- a missing trace is written without the variable → the `traceMissing` test is red;
+- the default environment never reads `ProcessInfo` → the default-environment test is red;
+- responses aren't compared → a land whose action returns `Date()` in its response, with state untouched, passes, red.
+
+## Public API (additive; Review, should 4)
+
+A new library product, `SwiftStateTreeTesting` (Main's pick; question 3 closed), with no change to an existing module's public surface:
+
+```swift
+public enum DeterminismCheck {
+    public static func run<State: StateNodeProtocol>(
+        _ definition: LandDefinition<State>,
+        initialState: @autoclosure () -> State,
+        services: LandServices = LandServices(),
+        script: [DeterminismStep],
+        ticks: Int,
+        sessions: Int = <measured, D1>,
+        trace: URL? = nil
+    ) async throws
+    public static func run<State: StateNodeProtocol, Services: Sendable>(
+        _ land: TypedLand<State, Services>,
+        resolverServices: Services,
+        initialState: @autoclosure () -> State,
+        services: LandServices = LandServices(),
+        script: [DeterminismStep],
+        ticks: Int,
+        sessions: Int = <measured, D1>,
+        trace: URL? = nil
+    ) async throws
+}
+
+public struct DeterminismStep: Sendable {
+    public static func join(_ player: String) -> DeterminismStep
+    public static func leave(_ player: String) -> DeterminismStep
+    public static func action<A: ActionPayload>(_ player: String, _ action: A) -> DeterminismStep
+    public static func event<E: ClientEventPayload>(_ player: String, _ event: E) -> DeterminismStep
+    public static func serverInput<I: ServerInputPayload>(_ input: I) -> DeterminismStep
+    public static func ticks(_ n: Int) -> DeterminismStep
+}
+
+public enum DeterminismFailure: Error, CustomStringConvertible {
+    case diverged(tick: Int64, inputs: [String], fields: [String], response: String?, hashes: (String, String))
+    case traceMissing(URL)
+    case traceStale(URL, expected: String, found: String)
+    case deterministicHashingSet
+    case ticklessLand
+    public var description: String { get }
+}
+
+public enum DeterminismEnvKeys {
+    public static let traceUpdate = "SST_DETERMINISM_TRACE_UPDATE"
+}
+```
+
+The `ticks` count is the script's total, checked against the `.ticks` steps. The `environment:` parameter is internal, so it isn't in this list. Every name above is new, and nothing existing changes. Main approves the list as additive. A rename at review time changes only this section.
 
 ## Probes
 
@@ -234,13 +337,48 @@ What differed, per default-hashing process (run1, run2, run3), with `firstTicks=
 
 P4 on Linux: `argv` is `.build/out/Products/Debug-linux-x86_64/SwiftStateTreeTests-test-runner --skip-build --filter Probe854Tests --testing-library swift-testing`.
 
+**P7** (macOS, Swift 6.4.2, a throwaway test at 6a836d23; its source is in the probes file). A state with non-integral `Double`s, a `Float` and a `[Double]`, through `fullStateSnapshot()` (`makeFull`), `JSONEncoder` with sorted keys, and FNV-1a64:
+
+```
+PROBE854D big json={"values":{"big":123456789.12345679}} hash=d27c30b780768c1d
+PROBE854D floatThird json={"values":{"floatThird":0.3333333432674408}} hash=e1fccf4daf4c85a3
+PROBE854D large json={"values":{"large":1e+300}} hash=5aaf25c01ff0f9f0
+PROBE854D list json={"values":{"list":[0.1,0.2,0.30000000000000004]}} hash=cafbbbc62d4000c7
+PROBE854D negZero json={"values":{"negZero":-0}} hash=35ee0aba27a6c17e
+PROBE854D tenth json={"values":{"tenth":0.1}} hash=3ac754ec8b83626d
+PROBE854D third json={"values":{"third":0.3333333333333333}} hash=3128625fb0e3f870
+PROBE854D tiny json={"values":{"tiny":1e-07}} hash=763b720cccc1e6dd
+PROBE854D whole json={"values":{"whole":2}} hash=6f158bb89f2699b6
+PROBE854D state hash=690efff9bb4a6f0f
+```
+
+**P7-Linux: pending.** Cloud job `854-doubles-linux` runs the same test at 1ae185b7 on the pinned 6.4.3 image. Its ten lines go here, and question 5 is decided from them.
+
 **Not yet probed** (for the implementation PR):
 - the trace-file round trip across two processes in CI;
 - the three-keeper session (D1) as one arrangement. Its parts are P1's two rows; the combined rate isn't measured.
 
 ## Open questions for Review
 
-1. D1 keeps the replay leg out of v1. Is a live-vs-live check acceptable as the first public form, with the replay leg filed as a follow-up?
-2. D5's trace file: in v1, or as a follow-up after the lockstep check ships?
-3. The product name `SwiftStateTreeTesting`.
-4. D1's defaults: the third keeper C, and `sessions: 3`. A 600-tick script then runs nine keepers. The other choice is lockstep only, with `sessions: 1`: about a third of the cost, but it misses most handler-local walks on Linux in-process, which then waits for the trace file.
+Answered by Review on rev 2:
+1. Live-vs-live as v1, with the replay leg as a follow-up: **yes**.
+2. The trace file is in v1, with should 1's rule.
+3. The product name is `SwiftStateTreeTesting` (Main).
+4. D1's defaults: C stays. The number of sessions is picked in the implementation PR from a measured 600-tick debug cost; Review leans to `sessions: 1` with the parameter documented.
+
+Open:
+5. Should 2's outcome: platform-independent traces, or the platform in the fingerprint. P7-Linux decides it.
+
+## Rev 3: what changed
+
+- Should 1: a missing or stale trace fails unless `SST_DETERMINISM_TRACE_UPDATE` is set, through `getEnvBool` and `DeterminismEnvKeys.traceUpdate`. The docs state that a deliberate logic change fails until the trace is updated (D5).
+- Should 2: P7 on macOS; the Linux half as a cloud job; the two outcomes and the rule for each (D5, question 5).
+- Should 3: action responses are compared, and a new D6a lists what isn't compared.
+- Should 4: the § Public API list.
+- Should 5: step 2's CI step: its job, its two runs, the skip variable, and Windows.
+- Nits:
+  - cites rechecked at 885aca4b;
+  - a default-environment test and its mutant;
+  - "#997" → "#1004";
+  - three new mutants.
+- Answers recorded: Q1–Q4.
