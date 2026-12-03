@@ -88,6 +88,18 @@ final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable
     }
 }
 
+/// The keeper's test holds, as the core's action-job effect reads them (4d-5 PR B, 3c): set by
+/// `LandKeeper.installHolds` on a keeper built on the core path, read without the side store (a
+/// hold may be installed before the store is bound).
+final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = HoldPoints<LandKeeperHoldPoint>()
+    var holds: HoldPoints<LandKeeperHoldPoint> {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 /// A weak reference to a core, filled once it exists (4d-5): the core's side is built before
 /// the core, and the empty-room timer and a body's server-input submitter reach the core
 /// through it.
@@ -114,6 +126,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`. Taken from
     /// one seam (`LandExecutorSource`), so the 4d-5 plan's executor choice is made there.
     nonisolated let executorSource: LandExecutorSource
+    /// The keeper's test holds the core's effects reach (`.actionComplete`), tests only.
+    nonisolated let keeperHolds = LiveLandTurnsKeeperHolds()
     nonisolated var unownedExecutor: UnownedSerialExecutor { executorSource.unownedExecutor }
     /// The land's abandoned-resolver counter (the side's), for the resolver runs.
     nonisolated let abandonmentCounter: LandAbandonmentCounter
@@ -293,6 +307,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             }
             start.box.install(task)
             await task.value
+            // The keeper's `.actionComplete` hold, at the same point: the resolvers ended, the
+            // result not yet delivered (4d-5 PR B, 3c; #1006's `jobCompletesInsideTheWait`).
+            await keeperHolds.holds.at(.actionComplete)
             result = .actionResolved(sequence: start.sequence, resolved.value)
         case let .actionJobRelease(sequence, abandonment):
             await abandonment.waitUntilEnded()

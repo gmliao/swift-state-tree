@@ -785,6 +785,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         turnSide.holdPoints.install(hook)
         // The core path: the core's side takes the side's hold points (the empty-room timer's).
         if let liveTurns { forwardSync(to: liveTurns) { core in core.store.withSide { $0.holdPoints.install(hook) } } }
+        // The core path: the core's action-job effect takes `.actionComplete` (4d-5 PR B, 3c).
+        liveTurns?.keeperHolds.holds.install(hook)
     }
 
     /// Tests: `HoldPoints.installResumed` on the keeper's own hold points (not the side's).
