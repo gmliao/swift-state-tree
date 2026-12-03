@@ -187,6 +187,11 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// A sync folded into the next tick (`.fold`), handed to that tick's `.tickDue`; a freeze
     /// drops it (`.dropFold`).
     private var pendingFold: PendingFold?
+    /// The loops' phase offsets and the tick loop's configuration instant, as the keeper's
+    /// (`LandKeeper.appliedTickPhaseOffset` and the others read them on the core path).
+    private(set) var appliedTickPhaseOffset: Duration?
+    private(set) var tickLoopConfiguredAt: ContinuousClock.Instant?
+    private(set) var appliedSyncPhaseOffset: Duration?
 
     deinit {
         // A keeper dropped without a drain releases its core: its loops end at once instead of
@@ -199,6 +204,13 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// A second start (a restart) cancels the old loops before it starts the new ones (S2); the
     /// old loops' sends carry the old epoch, which the steps drop.
     func configureLoops(epoch: UInt64) {
+        startLoopTasks(epoch: epoch)
+        sendNoted(.initializeDone(tickLoopConfigured: tickLoop != nil, syncLoopConfigured: syncLoop != nil))
+    }
+
+    /// Starts the loops with `epoch`, after cancelling any running ones: the one place a start
+    /// or a restart creates loop tasks.
+    private func startLoopTasks(epoch: UInt64) {
         cancelLoops()
         let handlers = definition.lifetimeHandlers
         let tickInterval = handlers.tickInterval
@@ -215,7 +227,6 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             }
             startSyncLoop(interval: interval, epoch: epoch)
         }
-        sendNoted(.initializeDone(tickLoopConfigured: tickLoop != nil, syncLoopConfigured: syncLoop != nil))
     }
 
     private func cancelLoops() {
@@ -237,6 +248,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     private func startTickLoop(interval: Duration, epoch: UInt64) {
         let phaseOffset = loopPhaseOffset(interval: interval)
         let clock = tickLoopClock
+        appliedTickPhaseOffset = phaseOffset
+        tickLoopConfiguredAt = clock.now()
         tickLoop = Task { [weak self] in
             if phaseOffset > .zero { await clock.sleepFor(phaseOffset) }
             var nextTickTime = clock.now() + interval
@@ -276,6 +289,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// tick loop.
     private func startSyncLoop(interval: Duration, epoch: UInt64) {
         let phaseOffset = loopPhaseOffset(interval: interval)
+        appliedSyncPhaseOffset = phaseOffset
         syncLoop = Task { [weak self] in
             if phaseOffset > .zero { try? await safeTaskSleep(for: phaseOffset) }
             var nextSyncTime = ContinuousClock.now + interval
@@ -301,10 +315,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// Tests: configures the loops again with `epoch`, as a second `.startLoops` would (S2). Its
     /// `.initializeDone` is not sent: the initialization ended at the first start.
     func restartLoopsForTesting(epoch: UInt64) {
-        cancelLoops()
-        let handlers = definition.lifetimeHandlers
-        if let interval = handlers.tickInterval, handlers.tickHandler != nil { startTickLoop(interval: interval, epoch: epoch) }
-        if let interval = handlers.syncInterval ?? handlers.tickInterval { startSyncLoop(interval: interval, epoch: epoch) }
+        startLoopTasks(epoch: epoch)
     }
 
     /// Whether `startOwned` ran: a core a live keeper builds starts once (#700 4d-5).
