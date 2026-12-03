@@ -152,7 +152,16 @@ package struct KeeperTurnSide {
     let sharedDrainFlag: KeeperDrainFlag
     let sharedTransportFailure: LandFailureMailbox
     /// The attached transport: the keeper sets it with its own at both of its assignments.
-    var attachedTransport: (any LandKeeperTransport)?
+    /// Every write also goes to `sharedAttachedGate` (K2-2 commit 4, plan §14.2), in the same
+    /// statement, so no writer can miss the copy.
+    var attachedTransport: (any LandKeeperTransport)? {
+        didSet { sharedAttachedGate.port = attachedTransport }
+    }
+    /// The attached transport's copy, read without borrowing the side: the gate a refusal made
+    /// during a step closes is `sharedAttachedGate.port ?? sharedBoundRequester.port`. Its own
+    /// box per side (a core twin doesn't share the source's), written only through
+    /// `attachedTransport`; a step's end checks the two agree in debug builds.
+    let sharedAttachedGate: KeeperAttachedGate
     /// A core's stored binding (K2-2 commit 3a): the attached port's witness answer for its owner,
     /// read once by `.setTransport`'s step (the adapter's answer is fixed per attachment: its
     /// `keeper` is a `let`). False with no port or the released stand-in. Unused on the keeper's
@@ -284,7 +293,21 @@ package struct KeeperTurnSide {
         self.sharedSequenceLease = sequenceLease
         self.sharedDrainFlag = drainFlag
         self.sharedTransportFailure = transportFailure
+        self.sharedAttachedGate = KeeperAttachedGate(transport)
         self.attachedTransport = transport
+    }
+
+    /// Whether `sharedAttachedGate` holds the attached transport: the same instance for a class
+    /// port, the same type for a value-type port (which has no identity), or both nil.
+    var attachedGateMatches: Bool {
+        switch (sharedAttachedGate.port, attachedTransport) {
+        case (nil, nil): return true
+        case let (copy?, port?):
+            guard type(of: copy) == type(of: port) else { return false }
+            guard type(of: port) is AnyObject.Type else { return true }
+            return (copy as AnyObject) === (port as AnyObject)
+        default: return false
+        }
     }
 
     /// Whether the attached transport runs the sync phase in the turn (a live keeper only):
@@ -389,6 +412,14 @@ package struct RecorderSubmission: Sendable {
 /// move, D14): the side holds it, so a staged start reaches the keeper without a body holding it.
 final class KeeperReference: @unchecked Sendable {
     weak var keeper: AnyObject?
+}
+
+/// The side's attached transport, copied where a facade reads it during a step without
+/// borrowing the side (#700 K2-2 commit 4, plan §14.2). Written only by
+/// `KeeperTurnSide.attachedTransport`'s `didSet`, on the owner's executor, where it is read.
+final class KeeperAttachedGate: @unchecked Sendable {
+    var port: (any LandKeeperTransport)?
+    init(_ port: (any LandKeeperTransport)?) { self.port = port }
 }
 
 /// The adapter bound by the first sync request of a keeper never attached (#546 L2a). Weak: the

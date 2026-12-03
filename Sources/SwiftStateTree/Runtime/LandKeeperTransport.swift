@@ -122,6 +122,26 @@ public protocol LandKeeperTransport: Sendable {
     /// (`joinReportingAdmission(admitThroughTransport: true)`) asks; the public `join` doesn't.
     func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?) -> JoinAdmission
 
+    /// The admission a turn core makes inside its join's step (#700 K2-2 commit 4):
+    /// `admitJoiningSession`'s answer, with the sync-stream entries the admission made (a
+    /// superseded session's clear) returned instead of submitted. The core records them in the
+    /// step, right after this call and before the join's seed, the place where the keeper
+    /// records what its admission submits.
+    ///
+    /// The call runs inside the core's step, so during it:
+    /// - don't call the keeper: a call is a re-entry, and the land fails with
+    ///   `LandFailure.Kind.keeperReentry`;
+    /// - don't read keeper state, `recordsSyncStream` included: on a core the read borrows the
+    ///   side the step holds, and the process stops. The answer is passed in instead:
+    ///   `recordsSyncStream` says whether the keeper records its sync stream, so whether entries
+    ///   are wanted.
+    ///
+    /// The default forwards to `admitJoiningSession` and returns no entries. A conformer whose
+    /// admission supersedes and records must implement this; the default records nothing. A
+    /// conformer that defers its clear to a `Task` orders it the same on both paths, but outside
+    /// the step, where nothing ties it to the admission.
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, recordsSyncStream: Bool) -> InStepJoinAdmission
+
     /// Whether the transport refuses this join for `playerID`, the player CanJoin resolved: a
     /// stale join attempt that would supersede a newer session of that player (#234).
     ///
@@ -387,6 +407,10 @@ extension LandKeeperTransport {
 
     /// Default: nothing is admitted; the join's caller admits after the join returns.
     public func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?) -> JoinAdmission { .notAdmitted }
+    /// Default: `admitJoiningSession`'s answer, with no sync-stream entries.
+    public func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, recordsSyncStream: Bool) -> InStepJoinAdmission {
+        InStepJoinAdmission(admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence))
+    }
     /// No join is refused.
     public func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool { false }
 
@@ -418,6 +442,23 @@ public enum JoinAdmission: Sendable, Equatable {
     case admittedCompletesInTurn
 
     public var isAdmitted: Bool { self != .notAdmitted }
+}
+
+/// What `LandKeeperTransport.admitJoiningSessionInStep` returns: the admission, and the
+/// sync-stream entries it made, for the core to record in its step.
+public struct InStepJoinAdmission: Sendable {
+    public let admission: JoinAdmission
+    package let syncStreamDrafts: [SyncStreamDraft]
+
+    /// An admission that made no sync-stream entries.
+    public init(_ admission: JoinAdmission) {
+        self.init(admission, syncStreamDrafts: [])
+    }
+
+    package init(_ admission: JoinAdmission, syncStreamDrafts: [SyncStreamDraft]) {
+        self.admission = admission
+        self.syncStreamDrafts = syncStreamDrafts
+    }
 }
 
 /// A join input (OnJoin) a keeper turn applied (`LandKeeperTransport.noteJoinInputsConsumed`).
