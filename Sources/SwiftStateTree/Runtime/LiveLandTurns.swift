@@ -148,25 +148,40 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         )
     }
 
-    /// Whether `startOwned` ran: a core a live keeper builds starts once (#700 4d-5).
-    private var ownedStart = false
+    /// Whether `bindOwned` ran: a core a live keeper builds is bound once (#700 4d-5).
+    private var ownedBind = false
+    /// Whether `startOwned` sent `.initialize`: once.
+    private var ownedInitialize = false
 
-    /// The start of a core a live keeper built (#700 K2-2 4d-5): binds the side store, starts
-    /// `.land` and sends `.initialize`, once. The keeper calls it before each forwarded entry,
-    /// on the shared executor, so the first entry finds the core started, and from its eager
-    /// start task. Until 4e's loops, `.startLoops` is answered with no loop configured.
-    func startOwned() {
-        guard !ownedStart else { return }
-        ownedStart = true
+    /// The binding of a core a live keeper built (#700 K2-2 4d-5), once: binds the side store,
+    /// attaches the transport given at the keeper's init and starts `.land`. It sends no
+    /// `.initialize`: the keeper calls it before each forwarded entry that doesn't initialize on
+    /// the actor path either (`setTransport`, the debug reads, the sync queries, the waits), so
+    /// none of them orders the initialization ahead of a later `setTransport`.
+    ///
+    /// The init's transport goes through `.setTransport`'s step, as a later attach does: its
+    /// witness and fold flag are read by the step's `callOut`, whose guard refuses a witness
+    /// that re-enters the keeper (Review MF1 on #1037), and never inside a side borrow.
+    func bindOwned() {
+        guard !ownedBind else { return }
+        ownedBind = true
         store.bind(to: self)
-        // A transport given at the keeper's init: its stored binding, as `.setTransport`'s step
-        // stores it, asked once the owner exists (the init couldn't name it).
-        if let owner = ownerKeeper {
-            store.withSide { side in
-                side.attachedSyncsInTurn = side.attachedTransport?.runsSyncPhaseInTurn(of: owner) ?? false
-            }
-        }
         sendNoted(.startLand)
+        // After `.startLand`, as a facade `setTransport` lands after it.
+        if let owner = ownerKeeper, let transport = store.withSide({ $0.attachedTransport }) {
+            sendNoted(.setTransport(transport, owner: owner))
+        }
+    }
+
+    /// The start of a core a live keeper built: `bindOwned`, then `.initialize`, once. The keeper
+    /// calls it before each forwarded entry that initializes on the actor path (the joins, the
+    /// leave, the actions, the events, the server inputs, the shutdown, the initialization
+    /// waits) and from its eager start task. Until 4e's loops, `.startLoops` is answered with no
+    /// loop configured.
+    func startOwned() {
+        bindOwned()
+        guard !ownedInitialize else { return }
+        ownedInitialize = true
         sendNoted(.initialize)
     }
 

@@ -21,8 +21,43 @@ private final class CycleTransport: LandKeeperTransport, @unchecked Sendable {
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func syncNowFromTransport() async {}
     func syncBroadcastOnlyFromTransport() async {}
-    func onLandDestroyed() async {}
+    private var destroyed = 0
+    /// How many times the land told this transport it was destroyed.
+    var destroyedCount: Int { lock.withLock { destroyed } }
+    func onLandDestroyed() async { lock.withLock { destroyed += 1 } }
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
+/// A transport whose in-turn witness re-enters its keeper (`syncTurnTicket(via:)`), as a port
+/// that binds itself while it is asked would. The keeper's refusal answers nil; it records what
+/// the re-entry got.
+private final class ReenteringWitnessTransport: LandKeeperTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [Bool] = []
+    private var armed = false
+    /// Re-enters from the next witness call on. The keeper's init asks the witness off its
+    /// executor (its refusal check), where a re-entry can't run.
+    func arm() { lock.withLock { armed = true } }
+    /// One entry per armed witness call: whether the re-entering ticket request got a ticket.
+    var reentryGotTicket: [Bool] { lock.withLock { answers } }
+
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func syncNowFromTransport() async {}
+    func syncBroadcastOnlyFromTransport() async {}
+    func onLandDestroyed() async {}
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool {
+        if lock.withLock({ armed }), let keeper = keeper as? LandKeeper<RoutingPinState> {
+            let ticket = keeper.assumeIsolated { $0.syncTurnTicket(via: self) }
+            lock.withLock { answers.append(ticket != nil) }
+        }
+        return true
+    }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
         state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
     ) -> InTurnSyncOutput {
@@ -88,6 +123,73 @@ struct KeeperCorePathTests {
         // The keeper's own model stays at its initial state: no keeper body ran.
         #expect(await keeper.differentialReadForTesting().model.state.log.isEmpty)
         #expect(await keeper.differentialReadForTesting().model.didInitialize == false)
+    }
+
+    @Test("An entry that doesn't initialize on the actor path doesn't initialize on the core either: a setTransport sends no .initialize", arguments: CorePathCase.allCases)
+    func setTransportDoesNotInitialize(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+            }
+        }
+        let transport = CycleTransport()
+        await keeper.setTransport(transport)
+        #expect(await keeper.isDebugFrozen() == false)
+        switch path {
+        case .actor:
+            #expect(await keeper.differentialReadForTesting().model.didInitialize == false)
+        case .core:
+            let core = try #require(keeper.liveTurns)
+            #expect(await core.logForTesting().isEmpty, "the setTransport and the read ran no OnInitialize")
+        }
+        // The first initializing entry initializes, after the transport.
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        if case .core = path {
+            #expect(await keeper.liveTurns?.logForTesting() == ["initialize", "join:p1"])
+        }
+        await keeper.forceShutdown()
+    }
+
+    @Test("Under .core, the init's transport is attached through .setTransport's step: a witness that re-enters the keeper is refused (the land fails as a re-entry), not a nested-borrow trap")
+    func initTransportWitnessReentryIsRefused() async throws {
+        let transport = ReenteringWitnessTransport()
+        // Deferred, so no eager start binds the core before the witness is armed.
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<RoutingPinState>(
+                    definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
+                    transport: transport
+                )
+            }
+        }
+        transport.arm()
+        // The step's guard refuses the re-entry and fails the land (`keeperReentry`), as the
+        // actor path's `setTransport` guard does; the join then finds it shutting down.
+        await #expect(throws: JoinError.self) {
+            try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        }
+        #expect(transport.reentryGotTicket == [false], "the re-entry during the step's witness got no ticket")
+        await keeper.waitUntilDrained()
+    }
+
+    @Test("A failed initialization tells the transport given at init that the land is destroyed", arguments: CorePathCase.allCases)
+    func failedInitializationNotifiesTheInitTransport(_ path: CorePathCase) async throws {
+        let transport = CycleTransport()
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<DeadlineTestState>(
+                    definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                    landID: "init-failure:throw:notify-\(path.rawValue)", transport: transport
+                )
+            }
+        }
+        await #expect(throws: JoinError.self) {
+            try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        }
+        await keeper.waitUntilDrained()
+        await keeper.waitForDrainTaskForTesting()
+        await keeper.waitForFailedInitializationTeardownForTesting()
+        #expect(transport.destroyedCount == 1)
     }
 
     @Test("Under .core, a released keeper leaves its core: the core holds it weakly")

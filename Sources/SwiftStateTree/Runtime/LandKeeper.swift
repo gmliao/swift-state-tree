@@ -724,7 +724,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// instance's finalize never overlaps the new one's initialize.
     public func waitUntilDrained() async {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.waitUntilDrained() }
+        if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.waitUntilDrained() }
         if let drainTask {
             await drainTask.value
         }
@@ -1399,6 +1399,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `SwiftStateTreeTesting`'s determinism check uses it, so a land whose OnInitialize fails
     /// fails the check instead of comparing its initial state (#854).
     package func initialize() async throws {
+        // The core path: the core's initialization wait, which throws its failure.
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.ensureInitialized() }
         try await ensureInitialized()
     }
 
@@ -1777,7 +1779,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///   reference counting.
     public func debugFreeze(generation: UInt64, timeout: Duration) async -> Bool {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.debugFreeze(generation: generation, timeout: timeout) }
+        if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.debugFreeze(generation: generation, timeout: timeout) }
         return await debugDrain(generation: generation, timeout: timeout) == .drained
     }
 
@@ -1787,7 +1789,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// (closed comes first, `KeeperModel.debugDrainOutcome`).
     package func debugDrain(generation: UInt64, timeout: Duration) async -> DebugDrainOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.debugDrain(generation: generation, timeout: timeout) }
+        if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.debugDrain(generation: generation, timeout: timeout) }
         // A closing land isn't frozen again: refused before any state changes (Review r1 on #987).
         if let closed = model.debugDrainClosed(failure: failure, draining: isDraining) { return closed }
         guard generation > model.debugReleasedGeneration else { return debugDrainAnswer(.released) }
@@ -2285,7 +2287,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// such requests shares the first one's turn: it flips every ready join (up to the budget).
     package func requestJoinSyncTurn() async {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.requestJoinSyncTurn() }
+        if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.requestJoinSyncTurn() }
         // Draining: the drain fails the waiting joins with `landClosed`, none flips now.
         guard !isDraining, transportHasJoinsAwaitingSync, let transport else { return }
         if hasPeriodicSync {
@@ -2554,7 +2556,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// so a completion that hasn't run yet fails with `CancellationError` instead of delivering.
     package func awaitActionResult(sequence: Int64) async throws -> InputOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.awaitActionResult(sequence: sequence) }
+        if let liveTurns { await liveTurns.bindOwned(); return try await liveTurns.awaitActionResult(sequence: sequence) }
         let box = turnSide.actions.jobTask(sequence)
         let callerCancelled = box?.callerCancelled
         return try await withTaskCancellationHandler {

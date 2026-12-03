@@ -409,7 +409,9 @@ extension LiveLandTurns {
 extension LandKeeper {
     nonisolated func forwardSync<R: Sendable>(to live: LiveLandTurns<State>, _ body: @Sendable (isolated LiveLandTurns<State>) -> R) -> R {
         live.assumeIsolated { live in
-            live.startOwned()
+            // The synchronous forwards (setTransport, the reads, the sync queries) don't
+            // initialize on the actor path, so they bind only (Review MF1 on #1037).
+            live.bindOwned()
             return body(live)
         }
     }
