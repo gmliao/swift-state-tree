@@ -168,10 +168,10 @@ enum CorePathCase: String, CaseIterable, Sendable {
 
 @Suite("A live keeper on the core path (#700 K2-2 4d-5 step 3a)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct KeeperCorePathTests {
-    @Test("By default a live keeper builds no core: the actor path, until the switch")
-    func defaultIsActorPath() {
+    @Test("By default a live keeper builds a core since the switch (PR C); `.actor` builds the actor path")
+    func defaultIsCorePath() {
         let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-        #expect(keeper.liveTurns == nil)
+        #expect(keeper.liveTurns != nil)
         let actorKeeper = LandKeeperTesting.$path.withValue(.actor) {
             LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         }
@@ -1289,6 +1289,14 @@ struct KeeperCoreLoopTests {
         }
     }
 
+    /// Whether `task` ends within the bound: a loop that never ends is a recorded failure, not a
+    /// hang (a suite's time limit doesn't interrupt a test blocked on a task's value).
+    private func ends(_ task: Task<Void, Never>?) async -> Bool {
+        guard let task else { return true }
+        if case .finished = await raceDeadline(.seconds(10), { await task.value }) { return true }
+        return false
+    }
+
     /// Advances through `count` tick deadlines, each after the loop reached its sleep.
     private func tick(_ clock: ManualTickClock, _ count: Int) async throws {
         for k in 0..<count {
@@ -1319,8 +1327,8 @@ struct KeeperCoreLoopTests {
         let (tickLoop, syncLoop) = await core.loopTasksForTesting()
         #expect(tickLoop != nil && syncLoop != nil, "both loops run")
         await keeper.forceShutdown()
-        await tickLoop?.value
-        await syncLoop?.value
+        #expect(await ends(tickLoop), "the tick loop ends at the drain")
+        #expect(await ends(syncLoop), "the sync loop ends at the drain")
         let committed = await keeper.debugLastCommittedTickId()
         clock.advance(to: clock.now + .seconds(36_000))
         #expect(await keeper.debugLastCommittedTickId() == committed)
@@ -1337,8 +1345,11 @@ struct KeeperCoreLoopTests {
         // The first loop's first sleep, then the restart's: the same epoch, so only the task differs.
         _ = try #require(await clock.nextSleep(), "the first loop never slept")
         await core.restartLoopsForTesting(epoch: await core.differentialRead().model.loopEpoch)
-        await oldTick?.value
-        await oldSync?.value
+        #expect(oldTick?.isCancelled == true && oldSync?.isCancelled == true, "the restart cancelled the old loops")
+        #expect(await ends(oldTick), "the old tick loop ends")
+        #expect(await ends(oldSync), "the old sync loop ends")
+        let (newTick, newSync) = await core.loopTasksForTesting()
+        #expect(newTick != nil && newSync != nil && newTick != oldTick && newSync != oldSync, "new loops run")
         let before = await keeper.debugLastCommittedTickId()
         try await tick(clock, 3)
         #expect(await keeper.debugLastCommittedTickId() == before + 3, "one tick per deadline")
@@ -1359,8 +1370,8 @@ struct KeeperCoreLoopTests {
             weakCore = core
         }
         #expect(loops.tick != nil && loops.sync != nil, "both loops ran")
-        await loops.tick?.value
-        await loops.sync?.value
+        #expect(await ends(loops.tick), "the tick loop ends once the core is released")
+        #expect(await ends(loops.sync), "the sync loop ends once the core is released (the deinit's cancel: its sleep is an hour)")
         #expect(weakCore == nil, "the core is released")
     }
 }

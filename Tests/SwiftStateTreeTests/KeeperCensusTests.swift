@@ -65,11 +65,11 @@ enum KeeperCensus {
     static let homes: [String: KeeperFieldHome] = {
         var homes: [String: KeeperFieldHome] = [
             "actor.abandonmentCounter": .outside(.resolverAbandonment),
-            "actor.appliedSyncPhaseOffset": .outside(.loopDriver),
+            "actor.actorSyncPhaseOffset": .outside(.loopDriver),
             "actor.executorHost": .outside(.executor),
             "actor.failedInitializationTeardown": .replaced(by: "K7"),
             "actor.liveTurns": .outside(.executor),
-            "actor.appliedTickPhaseOffset": .outside(.loopDriver),
+            "actor.actorTickPhaseOffset": .outside(.loopDriver),
             "actor.behavior": .container,
             "actor.boundRequester": .outside(.bindingToken),
             "actor.drainFlag": .outside(.drainFlag),
@@ -106,7 +106,7 @@ enum KeeperCensus {
             "actor.tickClockForTesting": .testHook,
             "actor.tickIdleWaiters": .replaced(by: "K2"),
             "actor.tickLoopClock": .outside(.loopDriver),
-            "actor.tickLoopConfiguredAt": .outside(.loopDriver),
+            "actor.actorTickLoopConfiguredAt": .outside(.loopDriver),
             "actor.tickTask": .replaced(by: "K2"),
             "actor.transport": .outside(.bindingToken),
             "actor.turnSide": .container,
@@ -291,7 +291,7 @@ enum KeeperCensus {
     static let exceptions: [KeeperCensusException] = [
         // F4: `ContinuousClock.Instant` isn't plain. K2 passes the time in as the turn's input.
         .init(
-            fields: ["actor.nextTickDeadline", "actor.pendingFold", "actor.tickLoopConfiguredAt", "actor.tickLoopClock"],
+            fields: ["actor.nextTickDeadline", "actor.pendingFold", "actor.actorTickLoopConfiguredAt", "actor.tickLoopClock"],
             home: .outside(.loopDriver), why: "F4: instants", endsIn: "K2"
         ),
         // D13: the behavior holds one reference with mutable state, the re-entry sentinel, used on
