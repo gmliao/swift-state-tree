@@ -185,6 +185,8 @@ package func pollUntil(_ condition: () async -> Bool) async -> Bool {
     // wall-clock: condition poll with a 60 s hang bound; callers are counted by the poll-helper rule
     while !(await condition()), ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(5))
+        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
+        if Task.isCancelled { break }
     }
     return await condition()
 }

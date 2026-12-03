@@ -956,6 +956,8 @@ private func routerTestPollUntil(_ condition: () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + .seconds(5)
     while !(await condition()), ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(5))
+        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
+        if Task.isCancelled { break }
     }
     return await condition()
 }
