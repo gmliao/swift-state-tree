@@ -71,9 +71,9 @@ final class PayloadMacroSortingTests: XCTestCase {
                 static func _plainDataCheck() {
                     @available(*, deprecated, message: "the @PlainData checks; never called")
                     func check(_ value: inout Self) {
-                        SwiftStateTurns.PlainDataCheck.field(value.z)
-                        SwiftStateTurns.PlainDataCheck.field(value.a)
-                        SwiftStateTurns.PlainDataCheck.field(value.m)
+                        SwiftStateTurns::PlainDataCheck.field(value.z)
+                        SwiftStateTurns::PlainDataCheck.field(value.a)
+                        SwiftStateTurns::PlainDataCheck.field(value.m)
                     }
                 }
             }
