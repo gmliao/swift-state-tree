@@ -1358,7 +1358,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // teardown, which would hold the keeper), its own drain handle and gate box. It
             // shares the boxes the keeper's nonisolated reads answer from: the drain flag, the
             // failure mailbox, the bound requester, the output counters and the abandonment
-            // counter. Server inputs from a body are a step-3b row (`.unavailable` until then).
+            // counter. A body's server inputs reach the core through a weak reference, filled
+            // once the core exists (PR B, B5).
             // The transport moves to the core's side, whose drain detaches it (M10). Kept on the
             // keeper too, the keeper would hold it after that detach: the adapter holds the
             // keeper, so the two would never be released (Review S1 on #1017).
@@ -1372,7 +1373,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 readOnlyHandlerOutputsDropped: readOnlyHandlerOutputsDropped,
                 boundRequester: boundRequester,
                 abandonmentCounter: abandonmentCounter,
-                serverInputs: .unavailable,
+                // The box is held strongly (nothing else holds it); it holds the core weakly.
+                serverInputs: ServerInputSubmitter { [coreReference] input in
+                    guard let core = coreReference.core else { return .refused(.draining) }
+                    return await core.submitServerInput(input)
+                },
                 collector: outputCollector,
                 sequenceLease: KeeperSequenceLease(),
                 drainFlag: drainFlag,

@@ -89,7 +89,8 @@ final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable
 }
 
 /// A weak reference to a core, filled once it exists (4d-5): the core's side is built before
-/// the core, and the empty-room timer reaches the core through it.
+/// the core, and the empty-room timer and a body's server-input submitter reach the core
+/// through it.
 final class LiveLandTurnsReference<State: StateNodeProtocol>: @unchecked Sendable {
     private let lock = NSLock()
     private weak var stored: LiveLandTurns<State>?

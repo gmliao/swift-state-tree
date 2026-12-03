@@ -582,6 +582,33 @@ struct KeeperCorePathTests {
         await released.sendEventToTransport(AnyServerEvent(type: "late", payload: AnyCodable([String: Int]())), to: .all)
         #expect(await keeper.transportCallsAfterDestruction == 2, "late calls are counted, not dropped silently")
     }
+
+    @Test("B5: a body's server-input submitter reaches the land's owner: the input is applied on the core path too", arguments: CorePathCase.allCases)
+    func bodyServerInputReachesTheOwner(_ path: CorePathCase) async throws {
+        let box = SISubmitterBox()
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: makeSubmitterLand(box), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b5")
+        }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let submitter = try #require(box.value)
+        let outcome = await submitter.submit(RoutingPinInput(tag: "from-body"))
+        guard case .accepted = outcome else { Issue.record("refused: \(outcome)"); return }
+        // The freeze waits for the in-flight work (the input's turn) on both paths.
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(30)))
+        await keeper.debugResume(generation: 1)
+        let log = await keeper.currentState().log
+        #expect(log.contains("input:from-body"), "\(log)")
+    }
+}
+
+/// A tickless land whose OnJoin hands its context's server-input submitter to `box` (B5).
+private func makeSubmitterLand(_ box: SISubmitterBox) -> LandDefinition<RoutingPinState> {
+    Land("core-path-b5", using: RoutingPinState.self) {
+        Rules {
+            OnJoin { _, ctx in box.value = ctx.serverInputs }
+            HandleServerInput(RoutingPinInput.self) { state, input, _ in state.log.append("input:\(input.tag)") }
+        }
+    }
 }
 
 extension LiveLandTurns {
