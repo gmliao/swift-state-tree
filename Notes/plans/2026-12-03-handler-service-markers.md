@@ -1,6 +1,6 @@
 # Restrict a handler's services to pure and sink services (#855)
 
-Rev 1, plan for review. No code until Review's GO. Line numbers are at main 885aca4b.
+Rev 2, plan for review. No code until Review's GO. Line numbers are at main 885aca4b. Rev 2 answers Review's round on rev 1 (one must-fix, four shoulds, one nit), listed in § Rev 2: what changed.
 
 ## Goal
 
@@ -56,7 +56,7 @@ Resolvers run outside the step and keep the full bag.
 
 ## Decisions
 
-### D1. The handler's view: `LandStepServices`, three constrained overloads and one unavailable fallback
+### D1. The handler's view: `HandlerServices`, two constrained overloads and one unavailable fallback; a service is pure or a sink, never both
 
 `LandContext.services` becomes a view, as `ValidateContext.services` already is:
 
@@ -64,22 +64,24 @@ Resolvers run outside the step and keep the full bag.
 public protocol PureLandService: Sendable {}   // renamed from ReadOnlyLandService
 public protocol LandSinkService: Sendable {}
 
-public struct LandStepServices: Sendable {
+public struct HandlerServices: Sendable {
     public func get<S: PureLandService>(_ type: S.Type) -> S?
     public func get<S: LandSinkService>(_ type: S.Type) -> S?
-    public func get<S: PureLandService & LandSinkService>(_ type: S.Type) -> S?   // a type with both
     @available(*, unavailable, message: "a handler can fetch only a PureLandService or a LandSinkService; read other services in a resolver")
     public func get<S>(_ type: S.Type) -> S?
 }
 
 public struct LandContext {
     package let allServices: LandServices         // was `public let services`
-    public var services: LandStepServices { … }
+    public var services: HandlerServices { … }
 }
 ```
 
-Why this shape (P1):
-- Without the third overload, a type with both markers is an ambiguous call (variant NOBOTH, `main.swift:9:22: error: ambiguous use of 'get'`).
+Why this shape (P1, P3):
+- **A service is pure or a sink, never both** (Review MF1, Main's pick (b)). A handler's fetch of a type with both markers doesn't compile: the two constrained overloads are equally good, so the call is ambiguous (P1 NOBOTH, `error: ambiguous use of 'get'`).
+  - Rev 1 had a third overload for that type. Review's fix was to make it `@available(*, unavailable, message: "a service is either pure or a sink; split it into two")`, so its message would show. P3 shows that it doesn't: an unavailable overload drops out of ranking, and the error stays "ambiguous use of 'get'" with the note "found this candidate in module 'Land'".
+  - So rev 2 has no third overload. The refusal is the compiler's own, and both markers' docs say "never both; split the service in two". A must-not-compile snippet pins the message.
+- **validate can't refuse it at compile time.** In validate's view, the one `get<S: PureLandService>` takes a type with both markers, with or without an unavailable both-markers overload (P3: both variants compile). D3 handles that case on replay.
 - Without the fallback, the error names only one candidate: "candidate requires that 'Clock' conform to 'PureLandService'". A sink author is pointed at the wrong marker.
 - With the fallback, all three refusal cases print the decision's own message:
   - an unmarked type;
@@ -87,7 +89,7 @@ Why this shape (P1):
   - a generic `S: Sendable` forwarded by a helper.
 - Rejected, a parent marker (`_LandStepService`, refined by both; variant PARENT). It compiles the good cases, but its error names the underscored parent: "instance method 'get' requires that 'Clock' conform to '_LandStepService'".
 
-The view's name: `LandStepServices`, after where a handler runs (a step, after K2). An alternative is `HandlerServices` (question 3).
+The view's name is `HandlerServices` (Main's pick, question 3). Validate's view is renamed `PureLandServices`.
 
 **`ValidateContext` keeps pure-only.** Its view is renamed `PureLandServices`, with the same single `get`. validate decides whether an input may happen, so a write has no place there. A sink call from validate would also repeat for a refused input.
 
@@ -105,23 +107,43 @@ The view's name: `LandStepServices`, after where a handler runs (a step, after K
 | `ResolverContext.swift:93` | the whole bag | Resolvers run outside the step and keep every service | #769 deletes `ResolverContext` |
 | `LandContext.swift:206` (`random`) | `DeterministicRngService` | Internal | stays |
 
-### D3. Sinks on replay: the replay keeper drops them
+### D3. A sink never runs on replay
 
-On replay, a sink's call is skipped, not repeated. A re-evaluation keeper's init removes every service that conforms to `LandSinkService`, next to the RNG service's removal (`LandKeeper.swift:1182`, `services.removing(DeterministicRngService.self)`). `get` then returns nil, and a handler's `?.note()` does nothing.
+On replay, a sink's call is skipped, not repeated.
 
-- P2 shows that the bag can be filtered by protocol: of a sink, a pure service and one with both markers, only the pure one is kept. A type with both markers is a sink for this purpose.
+**Where the filter goes** (Review, should 1). It goes where a context's services are merged, `makeContext` (`LandKeeper.swift:5393-5394`):
+```swift
+let resolvedServices = behavior.services.merging(baseServices).merging(playerServices ?? LandServices())
+    .removing(DeterministicRngService.self)
+```
+That merge holds the land's services, an override and the player's join services, and the RNG service is removed there too (the comment at `:5390`). On a re-evaluation keeper (`behavior.config.mode == .reevaluation`), the merged bag also drops every sink: `.removingSinks()`, a new internal method on `LandServices`. A sink registered with a player's join services is dropped too. The keeper's init (`:1182`) isn't enough on its own, because it never sees those services.
+
+**Which services are dropped.** A service that is a `LandSinkService` and not a `PureLandService`.
+- A type with both markers can't be fetched by a handler (D1). validate can fetch it as pure (P3), so it stays on replay, and a validate that read it reads the same value. Dropping it would make validate's replay read nil where the live run read a value, which is Review's MF1.
+- Its sink side would then repeat on replay, if validate called it. That is the cost of breaking "never both", which the docs state. It doesn't move state.
+
+`get` then returns nil for a dropped sink, and a handler's `?.note()` does nothing.
+
+- P2 shows that the bag can be filtered by protocol. In rev 2 the filter is `value is any LandSinkService && !(value is any PureLandService)`; P2's filter dropped the both-markers type, and rev 2 keeps it.
 - Today the demo avoids this by hand: GameServer registers `HeroDefenseStatsRecorder` on live lands only (`Examples/GameDemo/Sources/GameServer/main.swift:295`). D3 makes it the framework's rule.
-- **Fit with #612.** #612 S2 deletes `LandMode` and the `.reevaluation` keeper (§4). The filter then moves to the place `ReplayRun` builds its keeper. This is one line, and #612's S2 PR lists it with the mode branches it maps. Until S2, it sits in today's init.
+- **Fit with #612.** #612 S2 deletes `LandMode` and the `.reevaluation` keeper (§4). The filter's condition then becomes "this keeper replays", wherever `ReplayRun`'s keeper builds its contexts. That is one line, and #612's S2 PR lists it with the mode branches it maps. Q4 is answered: the filter is in this PR (Main).
+- **The sink contract** (Review, should 2), in `LandSinkService`'s doc:
+  - a sink's methods are synchronous and don't block;
+  - they enqueue, and the I/O happens elsewhere (a task, a writer thread), never in the handler's step;
+  - nothing they return reaches state;
+  - they never call back into the land.
+
+  The demo's sinks already work this way: `InputProbe` and `TickProbe` take a lock and count, and `HeroDefenseStatsRecorder` writes from its own queue. The implementation PR checks each one against the contract and says so.
 - Rejected: a replay-aware sink protocol (`func note(replaying: Bool)`). It adds API for a case no sink in the repository needs.
 
 ### D4. `AfterFinalize` gets the same view
 
 `AfterFinalize` runs outside the step, so the restriction isn't needed there. Its closure takes the same `LandContext`, though, and splitting the type would break every `AfterFinalize` body (three in `Examples/Demo` and `Examples/GameDemo`, and the drain tests at `Tests/SwiftStateTreeTests/StepScopeTests.swift:172` and `InitAndDrainSegmentTests.swift:146`, `:174`). Those bodies also use `emitEvent`, `requestSyncNow` and `random`, which a new type would have to carry.
 
-Recommendation: keep one `LandContext`, and give `AfterFinalize` the restricted view too.
+Decided (Review, Q2): keep one `LandContext`, and give `AfterFinalize` the restricted view too.
 - A land author's finalize-time I/O (a save, a flush) marks its service `LandSinkService`. A save at finalize is write-only, which is what the sink contract says.
 - The framework's own saver reads `allServices` (D2). HeroDefenseLand's `AfterFinalize` calls `saveOnShutdown(ctx:)` (`HeroDefenseLand.swift:203`) and is unchanged.
-- The other choice is an `AfterFinalizeContext` with the full bag (question 2).
+- The rejected choice was an `AfterFinalizeContext` with the full bag.
 
 ### D5. Where the restriction lives after K2: on `LandContext`, not in the core
 
@@ -130,7 +152,7 @@ After K2-2, handlers run inside the core's steps, but they still get a `LandCont
 - whether `LandContext` is built in the keeper today (`LandKeeper.swift:5400`) or in `LiveLandTurns`/the model after 4d-5, the view is the same.
 
 Overlap with K2:
-- K2-2 PR 2 (#1001) and the 4d-x PRs touch `LandContext.swift`'s closures. #855 touches its `services` property and the init's stored field. These are textual neighbours, so a rebase is all that's needed.
+- K2-2 PR 2 (#1004) and the 4d-x PRs touch `LandContext.swift`'s closures. #855 touches its `services` property and the init's stored field. These are textual neighbours, so a rebase is all that's needed.
 - **K2-2's doc task** (K2-2 plan, "5. The K2-Q1 docs": `LandContext.services`' `///` doc and `docs/core/land-dsl.md`'s rule) hasn't landed (main's `LandContext.swift:76-80` still says "database, metrics, or logging"). If #855 lands first, it writes that doc with the types, and K2-2's task shrinks to a link. If K2-2 lands first, #855 rewrites the paragraph. Either order works. Main schedules it.
 
 Fit with #857 (the in-turn call-graph lint): #857's entry points are the same handler bodies. A marked service's methods are where the lint's walk stops at a trust boundary, because the marker is a promise the compiler can't check. The lint can still report a deny-listed call inside a `PureLandService`'s implementation. Nothing here blocks #857, and #857 needs nothing from #855 beyond the marker names.
@@ -184,24 +206,37 @@ There are no external users. Every site in the repository that changes:
   - `handler-service-unmarked.swift` (`// expect-error: 'get' is unavailable: a handler can fetch only a PureLandService or a LandSinkService`);
   - `handler-service-existential.swift`, the same error;
   - `readonly-land-service-renamed.swift` (`// expect-error: 'ReadOnlyLandService' has been renamed to 'PureLandService'`);
-  - `handler-service-marked-compiles.swift` (`// expect: compiles`): pure, sink and both, in an action, a tick and `AfterFinalize`.
+  - `handler-service-both.swift` (`// expect-error: ambiguous use of 'get'`): a handler fetches a type with both markers;
+  - `handler-service-marked-compiles.swift` (`// expect: compiles`): a pure service and a sink, in an action, a tick and `AfterFinalize`.
 - Tests:
-  - a re-evaluation keeper's handler sees nil for a registered sink, and the same pure service live and replayed;
-  - a live keeper's handler sees both.
+  - a re-evaluation keeper's handler sees nil for a sink in the land's services, and nil for one in a player's join services;
+  - it sees the same pure service live and replayed;
+  - a both-markers service read by validate gives the same answer live and replayed;
+  - a live keeper's handler sees the pure service and the sink.
 
 ## Steps (after GO)
 
 One PR, `Sources/` and `Examples/` in separate commits:
 1. **Failing-first.**
+   - **First, the DSL-closure probe** (Review, should 4). The fallback overload is checked against closures where `ctx`'s type is inferred:
+     - `HandleAction`, `Tick`, `OnJoin` and `AfterFinalize` bodies;
+     - a `@StateNodeBuilder` state's helper that takes `LandContext`;
+     - a helper typed `LandDSL<…>`.
+     Each fetches a pure service, a sink, an unmarked one and a both-markers one. The compiler output is quoted in the PR body before any library change.
    - The snippets: `handler-service-unmarked` compiles today, so it is red as an `expect-error`.
-   - D3's replay test: today the sink is still there on replay.
+   - D3's replay tests, red today because the sink is still there on replay:
+     - a sink registered in the land's services is nil in a replayed handler;
+     - a sink registered in a player's join services is nil in that player's replayed handlers (should 1);
+     - a both-markers service read by validate gives the same answer live and replayed (MF1).
 2. **Library.** The markers, the view, the aliases, `allServices`, D2's sites and D3's filter. Docs: the `///` on `LandContext.services`, `PureLandService` and `LandSinkService` gives the replay test, as the maintainer's comment states it.
 3. **Examples and Tests.** Add the markers listed above.
 4. **Docs.** land-dsl and resolver, in both languages: the rule, the two markers, the replay test, and resolvers for anything else.
 
 Mutants:
 - drop the fallback overload → the snippets' expected message doesn't match, red;
-- drop the both-markers overload → `handler-service-marked-compiles` is ambiguous, red;
+- add back an available both-markers overload → the `handler-service-both` snippet compiles, red;
+- filter in the keeper's init instead of `makeContext` → the join-services sink test sees the sink, red;
+- drop a both-markers service on replay too → the MF1 test reads nil on replay, red;
 - `get` constrained to `Sendable` again → the unmarked snippet compiles, red;
 - drop D3's filter → the replay test sees the sink, red;
 - filter sinks on live keepers too → the live test sees nil, red.
@@ -256,20 +291,77 @@ bad-generic.swift:3:79: error: 'get' is unavailable: a handler can fetch only a 
 
 In variant A, the unmarked error's only note names `PureLandService`, even for a type a sink author meant. That is why FALLBACK is the choice.
 
-**P2.** A services bag filtered with `!(value is any LandSinkService)` keeps only the pure service, of a sink class, a pure struct and a type with both markers:
+**P2** (rev 1's filter). A services bag filtered with `!(value is any LandSinkService)` keeps only the pure service, of a sink class, a pure struct and a type with both markers. Rev 2's filter keeps the type with both markers too (D3):
 
 ```
 kept: ["Config"]
 ```
 
+**P3** (rev 2: the both-markers type, same setup as P1). The handler's view is FALLBACK plus an unavailable both-markers overload (`-DFALLBACK -DBOTHUNAVAILABLE`); validate's view has one pure overload, with and without an unavailable both-markers overload:
+
+```
+===== variant FALLBACK + BOTHUNAVAILABLE (rev 2)
+--- ok-split: rc=0
+--- bad-both: rc=1
+bad-both.swift:3:57: error: ambiguous use of 'get'
+model.swift:29:17: note: found this candidate in module 'Land'
+--- bad-unmarked: rc=1
+bad-unmarked.swift:3:56: error: 'get' is unavailable: a handler can fetch only a PureLandService or a LandSinkService; read other services in a resolver
+--- validate view PLAIN, a both-marked type: rc=0
+--- validate view VALIDATEBOTH, a both-marked type: rc=0
+```
+
+The unavailable both-markers overload changes nothing: the handler's fetch is ambiguous either way, and validate's compiles either way.
+
 **Not yet probed** (for the implementation PR, on the real package):
-- the fallback overload against `@StateNodeBuilder`-generated and DSL closures, where `ctx`'s type is inferred;
+- the fallback overload against `@StateNodeBuilder`-generated and DSL closures, where `ctx`'s type is inferred. This is step 1's first item;
 - the `Examples/` build with the markers;
 - D3's filter on a re-evaluation keeper.
 
+## Public API (Review, should 3; Main approves)
+
+New:
+- `public protocol PureLandService: Sendable {}`, renamed from `ReadOnlyLandService`;
+- `public protocol LandSinkService: Sendable {}`;
+- `public struct HandlerServices: Sendable`, with `get<S: PureLandService>`, `get<S: LandSinkService>` and the unavailable `get<S>`;
+- `public struct PureLandServices: Sendable` (validate's view, renamed from `ReadOnlyLandServices`), with `get<S: PureLandService>`.
+
+Changed:
+- `LandContext.services`: `public let services: LandServices` becomes `public var services: HandlerServices`. This is a **source break** for any handler that fetches an unmarked service. There are no external users; every site in the repository is listed above.
+- `ValidateContext.services` returns `PureLandServices`.
+
+Removed from the public surface:
+- the full bag on `LandContext`, which becomes `package let allServices`.
+
+Kept for a fix-it:
+- `@available(*, unavailable, renamed: "PureLandService") public typealias ReadOnlyLandService`;
+- the same for `ReadOnlyLandServices` → `PureLandServices`.
+
+Unchanged:
+- `LandServices` (register, get, merge);
+- `ResolverContext.services`;
+- the registration APIs.
+
 ## Open questions for Review
 
-1. D1's shape: three overloads and an unavailable fallback, rather than a parent marker.
-2. D4: `AfterFinalize` keeps the restricted view (its I/O services mark themselves sinks), or gets its own context with the full bag.
-3. The view's name: `LandStepServices` or `HandlerServices`. Also whether `ValidateContext`'s view is renamed `PureLandServices` with it.
-4. D3: drop sinks on a re-evaluation keeper in this PR, or leave replay's services to the caller until #612 S2.
+All four of rev 1's are answered (Review, Main):
+1. FALLBACK, yes. The both-markers overload is gone (D1, P3).
+2. `AfterFinalize` keeps the restricted view.
+3. `HandlerServices`; validate's view is `PureLandServices`.
+4. The replay filter is in this PR, at the merge point.
+
+None open.
+
+## Rev 2: what changed
+
+- **MF1** (a both-markers service dropped on replay while validate reads it as pure):
+  - a handler can't fetch a type with both markers (the compiler's ambiguity; P3 shows that an unavailable overload's message doesn't show);
+  - the replay filter keeps such a type, so validate's read is the same;
+  - the markers' docs say never both;
+  - new snippet and test.
+- **Should 1:** the filter moves to `makeContext`'s merge (`:5393-5394`), so a sink in a player's join services is dropped too, with a test.
+- **Should 2:** the sink contract (synchronous, enqueue, never call back), in D3.
+- **Should 3:** the § Public API list.
+- **Should 4:** the DSL-closure probe is the first item of step 1, its output quoted.
+- **Nit:** #1001 → #1004.
+- **Q1–Q4:** answered.
