@@ -375,7 +375,7 @@ private func jsonCompatible(_ value: MessagePackValue) -> Any {
     }
 }
 
-@Suite("Dirty tracking on and off send the same frames", .timeLimit(.minutes(1)))
+@Suite("Dirty tracking on and off send the same frames", .timeLimit(.minutes(1)), .actorPath)
 struct DirtyTrackingByteIdentityTests {
     @Test("The same script sends the same frames with dirty tracking on and off", arguments: dirtyIdentityEncodings.map(\.0))
     func onAndOffSendIdenticalFrames(encodingName: String) async throws {
@@ -391,7 +391,7 @@ struct DirtyTrackingByteIdentityTests {
     }
 }
 
-@Suite("The frame checks")
+@Suite("The frame checks", .actorPath)
 struct FrameCheckTests {
     @Test("A path and its ancestor in one frame are reported")
     func ancestorPairIsReported() {

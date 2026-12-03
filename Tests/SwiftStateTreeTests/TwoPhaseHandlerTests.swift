@@ -308,7 +308,7 @@ private func editRejected(_ object: inout [String: Any], tick: Bool, _ change: (
     object["tickFrames"] = frames
 }
 
-@Suite("Two-phase handlers: validate, then apply (#586)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("Two-phase handlers: validate, then apply (#586)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct TwoPhaseHandlerTests {
     @Test("A refusing validate writes nothing and isn't run again; its caller gets the error (a tick land's its intake ACK); the next input applies", arguments: TwoPhaseMode.allCases)
     func refusedActionWritesNothing(mode: TwoPhaseMode) async throws {

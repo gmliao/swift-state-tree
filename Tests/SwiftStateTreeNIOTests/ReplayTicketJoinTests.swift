@@ -128,7 +128,7 @@ private struct Fixture {
     }
 }
 
-@Suite("Replay tickets gate replay land creation")
+@Suite("Replay tickets gate replay land creation", .actorPath)
 struct ReplayTicketJoinTests {
     @Test("A record path without a valid ticket creates no land and starts no runner", arguments: [
         "plain",          // the pre-ticket form: any prefix, then the path token
@@ -255,7 +255,7 @@ struct ReplayTicketJoinTests {
     }
 }
 
-@Suite("registerWithGenericReplay gates its replay land on a replay ticket")
+@Suite("registerWithGenericReplay gates its replay land on a replay ticket", .actorPath)
 struct RegisterWithGenericReplayTicketTests {
     @Test("Through the public registration: a forged ID creates no replay land, a ticket from the admin start's signer does")
     func gate() async throws {
@@ -317,7 +317,7 @@ struct RegisterWithGenericReplayTicketTests {
     }
 }
 
-@Suite("A test's ticket record path (#428)")
+@Suite("A test's ticket record path (#428)", .actorPath)
 struct TicketRecordPathTests {
     @Test("A path spelled before its records directory exists still decodes once another test creates it")
     func spelledBeforeTheDirectoryExists() throws {

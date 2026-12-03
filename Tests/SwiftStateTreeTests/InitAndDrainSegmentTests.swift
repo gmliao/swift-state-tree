@@ -305,7 +305,7 @@ private func keeperHeldAtInitializeRecord(tick: Bool, holdingStarter: Bool = fal
     return (keeper, holds)
 }
 
-@Suite("Initialization and drain held at each await (#700 K2-1b)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("Initialization and drain held at each await (#700 K2-1b)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct InitAndDrainSegmentTests {
     // MARK: Initialization
 

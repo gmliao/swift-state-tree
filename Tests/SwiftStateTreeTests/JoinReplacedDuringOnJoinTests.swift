@@ -289,7 +289,7 @@ private func describe(_ error: (any Error)?) -> String {
     error.map { "threw \($0)" } ?? "returned"
 }
 
-@Suite("A join replaced or removed during its OnJoin resolvers (#860)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A join replaced or removed during its OnJoin resolvers (#860)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct JoinReplacedDuringOnJoinTests {
     @Test("R1: a second login during A's OnJoin resolvers: A's OnJoin and the kick's OnLeave are both dropped", arguments: [false, true], [false, true])
     func replacedJoinDropsThePair(tick: Bool, reporting: Bool) async throws {

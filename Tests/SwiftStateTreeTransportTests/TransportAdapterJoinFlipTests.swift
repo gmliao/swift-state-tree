@@ -195,7 +195,7 @@ private func eventually(_ what: String, _ condition: @Sendable () async -> Bool)
 
 @Suite(
     "Join completes in a turn (#69)"
-)
+, .actorPath)
 struct TransportAdapterJoinFlipTests {
     @Test("Tickless land: the join returns after its flip; JoinResponse, then a firstSync with OnJoin applied")
     func ticklessJoinFlips() async throws {
@@ -796,7 +796,7 @@ private func joinOnTickLand(_ f: Fixture, session: SessionID, player: PlayerID) 
 }
 
 
-@Suite("A join and a rebind after an adapter noted a failure (#704)", .serialized, .timeLimit(.minutes(1)))
+@Suite("A join and a rebind after an adapter noted a failure (#704)", .serialized, .timeLimit(.minutes(1)), .actorPath)
 struct JoinFlipAfterNotedFailureTests {
     @Test("a join waiting for its flip doesn't flip after an adapter noted a failure (#704, plan test 5)")
     func waitingJoinDoesNotFlip() async throws {

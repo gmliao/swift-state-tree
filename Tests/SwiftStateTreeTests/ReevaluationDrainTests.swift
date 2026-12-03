@@ -199,7 +199,7 @@ private func makeReevalKeeper(
 
 // MARK: - Tests
 
-@Suite("Reevaluation keeper drain runs no land code (#826)", .timeLimit(.minutes(1)))
+@Suite("Reevaluation keeper drain runs no land code (#826)", .timeLimit(.minutes(1)), .actorPath)
 struct ReevaluationDrainTests {
     @Test("Reevaluation keeper: drain runs no land code")
     func reevaluationDrainRunsNoLandCode() async throws {

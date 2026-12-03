@@ -236,7 +236,7 @@ private func saveRecord(_ keeper: LandKeeper<TicklessJobState>, name: String) as
     return path
 }
 
-@Suite("Tickless action jobs: resolvers off the session's line", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("Tickless action jobs: resolvers off the session's line", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct TicklessActionJobTests {
     @Test("A held action doesn't block the session's later inputs; it applies on completion, and replay matches", arguments: [true, false])
     func chainNotBlockedAndReplays(withPort: Bool) async throws {
