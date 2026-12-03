@@ -447,17 +447,20 @@ struct TransportAdapterInTurnSyncTests {
     @Test("setTransport with another keeper's adapter stops the process (#546 L2d)")
     func otherKeepersAdapterIsRefused() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            let keeper = LandKeeper<InTurnSyncTestState>(
-                definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
-            )
-            let adapter = TransportAdapter<InTurnSyncTestState>(
-                keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
-            )
-            await keeper.setTransport(adapter)
-            let other = LandKeeper<InTurnSyncTestState>(
-                definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
-            )
-            await other.setTransport(adapter)
+            // The child process has no task-local from the suite's trait: set the path here.
+            await LandKeeperTesting.$path.withValue(.actor) {
+                let keeper = LandKeeper<InTurnSyncTestState>(
+                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+                )
+                let adapter = TransportAdapter<InTurnSyncTestState>(
+                    keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
+                )
+                await keeper.setTransport(adapter)
+                let other = LandKeeper<InTurnSyncTestState>(
+                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+                )
+                await other.setTransport(adapter)
+            }
         }
         let text = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
         #expect(text.contains("a live keeper's transport must run its sync phase in turn"))
