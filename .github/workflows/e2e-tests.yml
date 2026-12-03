@@ -27,6 +27,7 @@ on:
       - '.github/workflows/image-pin.yml'
       - '.github/workflows/differential-paths.yml'
   pull_request:
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled ]
     # Experiment branches (exp/**) take reviewed PRs too; they get the same CI.
     branches: [ "main", "exp/**" ]
     paths-ignore:
@@ -73,11 +74,27 @@ on:
 # group and cancels the older pending one. The prefix keeps this workflow's groups apart from the
 # other called workflow's in the same nightly run, which shares its run_id.
 concurrency:
-  group: e2e-tests-${{ github.event_name == 'pull_request' && !inputs.full_matrix && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.full_matrix && 'main-push' || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ !inputs.full_matrix && (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  group: e2e-tests-${{ github.event_name == 'pull_request' && !inputs.full_matrix && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.full_matrix && 'main-push' || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ !inputs.full_matrix && (github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
+# Draft gate. A draft pull request runs only the cheap jobs; the heavy ones run once it is ready
+# (`gh pr ready` after Review's GO) or labelled ci:full, and on every push, merge group, dispatch
+# and nightly call. Sorting rule: a job is cheap if it builds no Swift and takes under about
+# 5 minutes; anything else is heavy and gets the heavy jobs' `if`. `full-ci` has that `if` and
+# does nothing else: scripts/pr-ci-status.sh reads it to tell a full run from one whose heavy jobs
+# skipped (a skipped job reads as passing in `gh pr checks`). GitHub can't filter `labeled` by
+# name, so a label other than ci:full starts a run that skips every job, in a group of its own
+# run: it never cancels the pull request's run.
 jobs:
+  full-ci:
+    if: ${{ github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+    - run: echo "Full CI runs on this head; scripts/pr-ci-status.sh reads this job."
+
   e2e-tests:
+    if: ${{ github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     # A hung step fails the job instead of running until the 6 h limit.
     timeout-minutes: 30
     runs-on: ubuntu-22.04 # Linux runner (production target)
@@ -338,6 +355,7 @@ jobs:
 
   e2e-game-tests:
     name: e2e-game-tests (row addressing ${{ matrix.row_addressing }})
+    if: ${{ github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     # A hung step fails the job instead of running until the 6 h limit.
     timeout-minutes: 30
     runs-on: ubuntu-22.04 # Linux runner (production target)

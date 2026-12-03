@@ -49,6 +49,8 @@ let keeper = LandKeeper(
 
 手動建立的 replay keeper 要帶入錄製的 land ID 與 RNG seed，如下例；沒有帶的話，兩者都會使用 land type。`ReevaluationEngine.run` 與 `ConcreteReevaluationRunner` 會自動處理。keeper 只讀取所註冊 service 的 seed：用它啟動 land 的產生器，並從它建立的 context 中移除這個 service，因此 handler 透過 `ctx.random` 抽取，resolver 則碰不到它。
 
+玩家自己的 join services 不會被錄製。replay 時，handler 看到的是以該玩家 ID 加入 replaying keeper 的那一方的 services，或者沒有。只屬於某位玩家的值請在 resolver 讀取：它的輸出會被錄製。
+
 Input 在其 handler 執行前就被錄製，因此 `validate` 拋出錯誤的 input 也會依序出現在錄製中，並列為 rejected（[被拒絕的 input](#被拒絕的-input35)）。Replay 會再執行它的 `validate`，因此 `validate` 必須具決定性，並檢查拒絕的是相同的 input。
 
 > **沒有 tick 的 land。** 沒有 tick handler 的 land 把所有 input 都錄在 tick 0，replay 會在該 tick 依序套用它們（#167、#268），因此會比對其 server event。從錄製格式 3.1 起，它的 frame 也記錄 live 的每一次處理：處理前的序號計數器，以及依序套用的 input（`passes`）。Replay 把每一次處理當成一個 input turn 執行，執行前先還原它的計數器，因此即使某個 input 超前另一個（等待 resolver 的 action，#325），input 仍依 live 的順序套用，event 序號也與 live 相同（#321）；結果是 `passed` 或 `failed`。若 passes 沒有恰好一次列出 frame 的每個 input、列出不是該 frame input 的序號，或計數器遞減，該 tick 失敗：發現不相符之後，該 tick 不再套用任何 input（檢查在任何一次處理之前執行，因此未通過檢查的錄製一個 input 都不套用）。Hosted replay（`ReevaluationStepResult.recordedPassMismatch`）會把這樣的 tick 回報為不相符，replay land 也不會改送錄到的 event。3.0 或 2.x 的 tickless record 沒有 passes：replay 依序號套用 input，該 tick 的結果是 `passedIgnoringSequence`：比對型別、payload、對象與順序，但不比對序號。沒有 tick 的 land 不錄製每個 tick 的 state hash，因此只驗證它的 event。錄到的空清單也會比對：replay 在 live 沒有送出 event 的地方送出 event，就會失敗。2.5 或 2.6 的 record 每個 tick 只保留最後錄到的那份 server event 清單，所以舊的 tickless record 若有多次處理都送出 event，replay 會失敗；請用目前的 server 重新錄製。
@@ -186,7 +188,7 @@ await client.sendAction("resumeVerification", {});
 
 錄製格式 3.6（#521）記錄 land 的 schema fingerprint（`ReevaluationRecordMetadata.schemaFingerprint`）：16 位 hex，雜湊錄製中 payload 與 snapshot 解碼時所依據的形狀。它涵蓋 state tree（欄位、型別、同步 policy，以及欄位是否有預設值）、action 與各自回傳的 response、client 與 server event、server input、`Set` 的元素型別，以及 `CaseIterable` raw-value enum 的 raw value。它不涵蓋行為（handler、tick 邏輯、tick 間隔、service、設定），也不涵蓋預設值本身的值：macro 在 process 執行時才計算它（`UUID()`、`Date()`）。`ReevaluationEngine.run` 與 monitor 的 runner 以每個 tick 的 state hash 比對檢查這些。payload 欄位的預設值不屬於形狀：synthesized `Decodable` 不論有無預設值都會讀取 `var` 的 key。它是嚴格的：新增 action、event 或欄位也會改變它；文件說明、欄位順序，以及在同一個 wire key 下改名的 property 則不會（`ReevaluationSchemaFingerprint.compute(for:)`）。
 
-它看不到的：經 `Codable` sample fallback 讀取的型別，或 `CodingKeys` 宣告在 extension 中、或自訂 `encode(to:)` 的 `@Payload` 型別，其欄位以 Swift property 名稱命名。這時 property 改名會改變 fingerprint，只改 wire key 則看不出來。非 `CaseIterable` 的 raw-value enum 的 case 也看不到。payload 欄位的型別中有初始值的 `let` 也看不到，例如含 `let fixed: Int = 3` 的 `@PlainData` struct：payload 的 encode 會寫入它，所以錄製帶的是 client 的值，但 synthesized `Decodable` 會略過它，所以 live 與 replay 看到的都是初始值，改變初始值就會改變錄製 replay 出來的結果。`@Payload` 只在 payload 自己的欄位中拒絕這種 `let`（#611；欄位型別：#1022）。
+它看不到的：經 `Codable` sample fallback 讀取的型別，或 `CodingKeys` 宣告在 extension 中、或自訂 `encode(to:)` 的 `@Payload` 型別，其欄位以 Swift property 名稱命名。這時 property 改名會改變 fingerprint，只改 wire key 則看不出來。非 `CaseIterable` 的 raw-value enum 的 case 也看不到。手寫 `PlainData` witness 的欄位型別中有初始值的 `let` 也看不到：payload 的 encode 會寫入它，所以錄製帶的是 client 的值，但 synthesized `Decodable` 會略過它，所以 live 與 replay 看到的都是初始值，改變初始值就會改變錄製 replay 出來的結果。`@Payload`、`@PlainData` 與 `@SnapshotConvertible` 都會拒絕這種 `let`，所以經由這些 macro，它在任何深度都進不了 payload（#611、#1022）。
 
 fingerprint 缺少或與目前定義的不同時，replay 在第一步之前就拒絕該錄製（`ReevaluationSchemaFingerprint.checkRecord`）。除了直接建構的 `LandKeeper(mode: .reevaluation, reevaluationSource:)`，每個進入點皆然：
 

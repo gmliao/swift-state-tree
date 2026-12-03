@@ -29,6 +29,11 @@ cd Examples/GameDemo && swift run GameServer  # localhost:8080
 # Schema + client codegen
 cd Examples/Demo && swift run SchemaGen --output schema.json
 cd Examples/Demo/WebClient && npm run codegen
+
+# Pull requests: open as draft, full CI after Review's GO, merge on the verdict
+gh pr create --draft ...             # a draft runs only the cheap checks
+gh pr ready <n>                      # after Review's GO: starts the full CI on that head
+scripts/pr-ci-status.sh <n>          # merge verdict: 0 passed, 1 not passed, 3 still running
 ```
 
 ## Module Architecture
@@ -95,6 +100,8 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 - Commit messages: short imperative English summaries (`Add room snapshot hook`, `Fix attack damage clamp`)
 - All git operations and CLI command outputs from AI agents must be in English
 - Keep library changes (`Sources/`) separate from demo changes (`Examples/`) when possible
+- Pull requests open as drafts (`gh pr create --draft`). A draft runs only the cheap checks (lints, shellcheck, the TypeScript and deep-research tests, image pin, plan index); the jobs that build Swift skip. After Review's GO, `gh pr ready <n>` starts the full CI once, on the head that will merge. For an early full run on a draft (a Linux-only or Windows-only question), add the `ci:full` label.
+- The merge verdict is `scripts/pr-ci-status.sh <n>` exiting 0, not `gh pr checks`: on a draft every heavy job shows "skipped", which `gh pr checks` reports as passing. The script also fails a pull request that conflicts with main, which gets no CI runs at all.
 
 ## Key File Locations
 
@@ -116,6 +123,18 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 ```bash
 mkdir -p .claude/skills && cd .claude/skills
 for d in ../../.agent/skills/SwiftStateTree/*/; do ln -sfn "../../.agent/skills/SwiftStateTree/$(basename "$d")" "$(basename "$d")"; done
+```
+
+Agent sessions open pull requests as drafts; a PreToolUse hook on the Bash tool enforces it with `scripts/check-draft-pr.py`, which refuses `gh pr create` / `gh pr new` without `--draft` (its header lists what it reads and what it can't catch). Add to `.claude/settings.local.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "python3 -I \"$CLAUDE_PROJECT_DIR/scripts/check-draft-pr.py\"" } ] }
+    ]
+  }
+}
 ```
 
 **Edit knowledge skills under `.agent/skills/SwiftStateTree/`** (shared with Cursor/Codex), never as real files in `.claude/skills/`. Superpowers/SpecKit skills are not symlinked: Claude Code gets them from the global plugin, which is newer than the snapshot in `.agent/skills/Superpowers/`.
