@@ -27,7 +27,11 @@
 #   every push and every pull request update. When `before` can't be used (empty for an opened
 #   or reopened pull request, all zeros for a new branch, not in the clone after a force push, or
 #   rewritten so HEAD no longer descends from it), it falls back to the merge base of `target`
-#   and HEAD; with no target, a new branch has nothing to compare.
+#   and HEAD; with no target, a new branch has nothing to compare. Only the plans the push
+#   changed itself are checked: the commits on the pushed branch's own line (`--first-parent`,
+#   none reachable from `target`), where a merge counts only the files its resolution changed
+#   (`--remerge-diff`). So merging the target branch in, which brings its plan revisions along,
+#   needs no Probes entry of its own, while a merge whose conflict resolution edits a plan does.
 #
 # Usage: scripts/check-plan-probes.sh [--self-test] [base] | --since <before> [<target>]
 set -euo pipefail
@@ -101,9 +105,33 @@ def added_lines(root, base, path):
     return numbers
 
 
-def errors_in(root, base):
+def pushed_paths(root, base, target=""):
+    """The paths the commits in base..HEAD changed themselves, leaving out what came in from the
+    target branch. Only the pushed branch's own line is walked (`--first-parent`), without the
+    commits reachable from `target`: an ordinary commit counts what it changed against its
+    parent, and a merge only what its resolution changed against the automatic merge of its
+    parents (`--remerge-diff`): nothing for a clean merge, the edited files for a resolved
+    conflict or an evil merge. The commits a merge brings in aren't walked."""
+    excluded = [f"^{commit_of(root, target)}"] if commit_of(root, target) else []
+    revs = git(root, "rev-list", "--first-parent", f"{base}..HEAD", *excluded).split()
+    paths = set()
+    for rev in revs:
+        parents = git(root, "rev-list", "--parents", "-n", "1", rev).split()[1:]
+        if len(parents) > 1:
+            names = git(root, "show", "--remerge-diff", "--no-renames", "--format=", "--name-only", rev)
+        else:
+            names = git(root, "diff-tree", "--root", "--no-commit-id", "--no-renames", "--name-only", "-r", rev)
+        paths.update(n for n in names.splitlines() if n)
+    return paths
+
+
+def errors_in(root, base, only=None):
+    """The plans changed against base without their Probes entry. With `only`, a plan outside it
+    isn't checked (the per-push gate: a plan the push didn't change itself)."""
     errors, checked = [], []
     for path, status in changed_plans(root, base):
+        if only is not None and path not in only:
+            continue
         text = (pathlib.Path(root) / path).read_text(encoding="utf-8", errors="replace")
         inside, has_section = probes_lines(text)
         checked.append(path)
@@ -211,6 +239,74 @@ def fallback_self_test():
     return failed
 
 
+def merge_self_test():
+    """Per push, a merge of the target branch: a plan revision it brings in isn't the push's,
+    and a plan its conflict resolution edits is."""
+    p, q = "Notes/plans/2026-12-03-p.md", "Notes/plans/2026-12-03-q.md"
+    failed = 0
+
+    def report(name, ok, got):
+        print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {got}"))
+        return not ok
+
+    def since(root, before, target):
+        fork, _ = resolve_base(root, before, target)
+        errors, _ = errors_in(root, fork, pushed_paths(root, fork, target))
+        return sorted(e.split(":", 1)[0] for e in errors)
+
+    with tempfile.TemporaryDirectory() as root:
+        def write(path, text):
+            f = pathlib.Path(root) / path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text, encoding="utf-8", newline="\n")
+
+        def commit(message):
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", message)
+            return git(root, "rev-parse", "HEAD").strip()
+
+        git(root, "init", "-q")
+        for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"), ("core.autocrlf", "false")):
+            git(root, "config", key, value)
+        write(p, "# P\n\nLine: base.\n\n## Probes\n\nP1.\n")
+        write(q, "# Q\n\nProse.\n\n## Probes\n\nQ1.\n")
+        git(root, "checkout", "-q", "-b", "target")
+        commit("base")
+        git(root, "checkout", "-q", "-b", "topic")
+        write("a.txt", "topic\n")
+        before = commit("topic: no plan")
+
+        # The target revises Q (prose only), and the topic merges it cleanly.
+        git(root, "checkout", "-q", "target")
+        write(q, "# Q\n\nProse.\nA revision on the target, prose only.\n\n## Probes\n\nQ1.\n")
+        commit("target: Q prose")
+        git(root, "checkout", "-q", "topic")
+        git(root, "merge", "-q", "--no-edit", "target")
+        failed += report("a pure merge of the target bringing another plan's revision passes", since(root, before, "target") == [], since(root, before, "target"))
+        failed += report("the same merge without a target still passes (the merge resolved nothing)", since(root, before, "") == [], since(root, before, ""))
+
+        # Both sides edit P's line; the merge resolves it with prose and no Probes entry.
+        git(root, "checkout", "-q", "target")
+        write(p, "# P\n\nLine: the target's.\n\n## Probes\n\nP1.\n")
+        commit("target: P")
+        git(root, "checkout", "-q", "topic")
+        write(p, "# P\n\nLine: the topic's.\n\n## Probes\n\nP1.\nP2: the topic's probe.\n")
+        commit("topic: P with a probe")
+        before = git(root, "rev-parse", "HEAD").strip()
+        subprocess.run(["git", "merge", "-q", "--no-edit", "target"], cwd=root, capture_output=True)
+        write(p, "# P\n\nLine: resolved, prose only.\n\n## Probes\n\nP1.\nP2: the topic's probe.\n")
+        commit("merge target, P resolved")
+        failed += report("a merge whose resolution edits a plan without Probes fails", since(root, before, "target") == [p], since(root, before, "target"))
+
+        # The same conflict resolved with a Probes line passes.
+        git(root, "reset", "-q", "--hard", before)
+        subprocess.run(["git", "merge", "-q", "--no-edit", "target"], cwd=root, capture_output=True)
+        write(p, "# P\n\nLine: resolved.\n\n## Probes\n\nP1.\nP2: the topic's probe.\nP3: the merge, rerun.\n")
+        commit("merge target, P resolved with a probe")
+        failed += report("a merge whose resolution adds a Probes entry passes", since(root, before, "target") == [], since(root, before, "target"))
+    return failed
+
+
 def self_test():
     plan = "Notes/plans/2026-12-03-p.md"
     base_plan = ("# P\n\n## 1. Design\n\nProse.\n\n## Probes\n\n```\n# a shell comment in quoted output\n$ run\nok\n```\n\n"
@@ -266,7 +362,7 @@ def self_test():
             ok = got == sorted(want)
             print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {errors}, wanted {want}"))
             failed += not ok
-    return failed + fallback_self_test()
+    return failed + fallback_self_test() + merge_self_test()
 
 
 args = sys.argv[1:]
@@ -284,7 +380,12 @@ if note:
     print(note if note.startswith("::") else f"plan probes: {note}")
 if fork is None:
     sys.exit(0 if note.endswith("nothing to compare") else 2)
-errors, checked = errors_in(".", fork)
+only = None
+if args[:1] == ["--since"]:
+    # Per push: only the plans the push changed itself, not a plan revision a merge of the
+    # target branch brought in.
+    only = pushed_paths(".", fork, args[2] if len(args) == 3 else "")
+errors, checked = errors_in(".", fork, only)
 for e in errors:
     print(f"::error::{e}")
 if not errors:
