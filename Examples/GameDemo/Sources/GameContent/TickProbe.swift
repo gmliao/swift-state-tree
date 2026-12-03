@@ -92,7 +92,7 @@ public final class TickProbeRecorder: @unchecked Sendable {
 }
 
 /// One land's probe: the previous tick handler start. Registered per land by `ResolverTest.makeServices`.
-public final class TickProbe: @unchecked Sendable {
+public final class TickProbe: LandSinkService, @unchecked Sendable {
     private let lock = NSLock()
     private let recorder: TickProbeRecorder
     private var previousStart: ContinuousClock.Instant?

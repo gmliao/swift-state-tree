@@ -74,6 +74,8 @@ try await host.register(
 )
 ```
 
+handler 的 `ctx.services` 只含有標記的 service（`PureLandService` 與 `LandSinkService`，[Land DSL](land-dsl.zh-TW.md#handler-能取得哪些-service)）；其他 service 經由 resolver 的 `Dependencies` 進入 land。
+
 `Land(_:using:services:)` 回傳 `TypedLand<State, Services>`。它的 `definition` 是一般的 `LandDefinition`。有服務的 land 必須透過帶有服務 factory 的 typed overload 註冊。直接註冊它的 `definition` 會被拒絕：`LandRegistrationError` 會寫出服務型別，並指出沒有提供服務。在測試中建立的 `LandKeeper` 直接接收這個值：`LandKeeper(land: shop, resolverServices: ShopServices(...), initialState: ShopState())`。
 
 ### ResolverOutput

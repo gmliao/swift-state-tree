@@ -57,8 +57,9 @@ struct DetGrant: ServerInputPayload {
 }
 
 /// A service with state: each call returns the next number. One instance is shared by every
-/// keeper the check makes, so A and B read different numbers.
-final class DetCounter: @unchecked Sendable {
+/// keeper the check makes, so A and B read different numbers. Marked pure so a handler can fetch
+/// it, it breaks that contract: the flaw the check must catch.
+final class DetCounter: PureLandService, @unchecked Sendable {
     private let lock = NSLock()
     private var n = 0
     func next() -> Int { lock.withLock { n += 1; return n } }
@@ -73,15 +74,15 @@ enum DetNonce {
 }
 
 /// Answers its first two calls alike and its third differently: A's and B's reads match, C's
-/// doesn't.
-final class DetThirdCallDiffers: @unchecked Sendable {
+/// doesn't. Marked pure, it breaks that contract, as `DetCounter` does.
+final class DetThirdCallDiffers: PureLandService, @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
     func value() -> Int { lock.withLock { calls += 1; return calls < 3 ? 0 : 1 } }
 }
 
-/// Counts OnInitialize calls: one per keeper.
-final class DetInitCounter: @unchecked Sendable {
+/// Counts OnInitialize calls: one per keeper. A sink: the check's keepers are live, so it stays.
+final class DetInitCounter: LandSinkService, @unchecked Sendable {
     private let lock = NSLock()
     private var n = 0
     func note() { lock.withLock { n += 1 } }

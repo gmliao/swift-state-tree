@@ -12,6 +12,8 @@ public enum ReevaluationMonitor {
     /// status and results, which a run writes only while its ticket is current. The tick's read
     /// is an exception to "apply depends only on inputs" (the land isn't recorded, so replay
     /// doesn't need it); #387 replaces it with server-originated turn inputs.
+    /// The runner service isn't a `PureLandService` or a `LandSinkService`, so the land's
+    /// handlers read it through `ctx.allServices`, which only the framework's modules can (#855).
     public static func makeLand() -> LandDefinition<ReevaluationMonitorState> {
         Land(
             "reevaluation-monitor",
@@ -26,7 +28,7 @@ public enum ReevaluationMonitor {
 
             Lifetime {
                 Tick(every: .milliseconds(100)) { state, ctx in
-                    guard let service = ctx.services.get(ReevaluationRunnerService.self) else { return }
+                    guard let service = ctx.allServices.get(ReevaluationRunnerService.self) else { return }
 
                     // Sync status to state
                     let status = service.getStatus()
@@ -90,8 +92,8 @@ public enum ReevaluationMonitor {
                 // run (synchronously, taking its ticket); the service's driver, started outside
                 // any turn, does the work, and the tick reads the current run's results back.
                 OnJoin { state, ctx in
-                    guard let service = ctx.services.get(ReevaluationRunnerService.self),
-                          let run = ctx.services.get(ReevaluationMonitorRun.self),
+                    guard let service = ctx.allServices.get(ReevaluationRunnerService.self),
+                          let run = ctx.allServices.get(ReevaluationMonitorRun.self),
                           service.getStatus().phase == .idle
                     else { return }
                     state.status = "loading"
@@ -100,8 +102,8 @@ public enum ReevaluationMonitor {
                 // The first join's turn requests the run (above). This only restarts a finished
                 // run, with the ticket's record; the action's fields are ignored.
                 HandleAction(StartVerificationAction.self) { state, _, ctx in
-                    guard let service = ctx.services.get(ReevaluationRunnerService.self),
-                          let run = ctx.services.get(ReevaluationMonitorRun.self) else {
+                    guard let service = ctx.allServices.get(ReevaluationRunnerService.self),
+                          let run = ctx.allServices.get(ReevaluationMonitorRun.self) else {
                         state.errorMessage = "Service not available"
                         state.status = "failed"
                         return StartVerificationResponse()
@@ -118,14 +120,14 @@ public enum ReevaluationMonitor {
                 }
 
                 HandleAction(PauseVerificationAction.self) { state, _, ctx in
-                    ctx.services.get(ReevaluationRunnerService.self)?.pause()
+                    ctx.allServices.get(ReevaluationRunnerService.self)?.pause()
                     state.isPaused = true
                     state.status = "paused"
                     return PauseVerificationResponse()
                 }
 
                 HandleAction(ResumeVerificationAction.self) { state, _, ctx in
-                    ctx.services.get(ReevaluationRunnerService.self)?.resume()
+                    ctx.allServices.get(ReevaluationRunnerService.self)?.resume()
                     state.isPaused = false
                     state.status = "verifying"
                     return ResumeVerificationResponse()
