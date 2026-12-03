@@ -670,6 +670,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `waitUntilDrained` returns when the drain finished, which can be before its task returns
     /// and releases the keeper (a release case reads the keeper's weak reference after it).
     package func waitForDrainTaskForTesting() async {
+        // The core path: the core's teardown tasks, then a job on the executor it shares with
+        // this keeper (Review on #1037: the worker that notified the transport can still hold
+        // it when the drain's waiter resumes).
+        if let liveTurns { return await liveTurns.waitForTeardownTasksForTesting() }
         await drainHandle.task?.value
     }
 

@@ -159,6 +159,19 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         )
     }
 
+    /// The failure teardown's task (`.failureTeardown`), set at most once by the flush that
+    /// stages it: kept so a test can await its end (`waitForTeardownTasksForTesting`).
+    nonisolated let failureTeardown = KeeperDrainHandle()
+
+    /// Tests: waits until the failure teardown's task, if one was started, has returned, then
+    /// takes a turn on this core's executor. A launched effect's worker and the failure
+    /// teardown's task run on that executor and release what they hold (the port, so the
+    /// transport and the keeper) when their job ends; the drain's waiter can resume before that.
+    /// A job enqueued here runs after them.
+    func waitForTeardownTasksForTesting() async {
+        await failureTeardown.task?.value
+    }
+
     /// Whether `bindOwned` ran: a core a live keeper builds is bound once (#700 4d-5).
     private var ownedBind = false
     /// Whether `startOwned` sent `.initialize`: once.
@@ -344,8 +357,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         }
         for case let .failureTeardown(failure, port) in outputs {
             // The keeper's `runFailureTeardown`: the port hears of the failure, then the drain.
+            // Kept, so a test can await it: it holds the port until it returns.
             let wait = hooks?.takeFlushHold(.failureTeardown)
-            Task {
+            failureTeardown.task = Task {
                 if let wait { await wait() }
                 await port?.landDidFail(failure)
                 await self.sendNoted(.drainStart)

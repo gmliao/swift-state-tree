@@ -237,8 +237,12 @@ struct KeeperCorePathTests {
         weak var weakTransport: CycleTransport?
         do {
             let transport = CycleTransport()
+            // Deferred: the initialization runs in the join, which the case awaits, not in the
+            // keeper's eager task, which holds the keeper until it returns.
             let keeper = LandKeeperTesting.$path.withValue(path.path) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+                LandKeeperTesting.$defersInitialization.withValue(true) {
+                    LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+                }
             }
             transport.hold(keeper)
             await keeper.setTransport(transport)
