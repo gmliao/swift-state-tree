@@ -284,9 +284,19 @@ enum CoreDiffCanJoinCalls {
     static func count(_ landID: String) -> Int { lock.withLock { calls[landID, default: 0] } }
 }
 
+/// Join resolver runs (CanJoin's and OnJoin's), by land ID (Review r9 on #1004: a join voided at
+/// its `.join` step starts none).
+enum CoreDiffJoinResolverRuns {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var runs: [String: Int] = [:]
+    static func note(_ landID: String) { lock.withLock { runs[landID, default: 0] += 1 } }
+    static func count(_ landID: String) -> Int { lock.withLock { runs[landID, default: 0] } }
+}
+
 struct CoreDiffJoinResolver: ContextResolver {
     typealias Output = CoreDiffOutput
     static func resolve(ctx: ResolverContext) async throws -> CoreDiffOutput {
+        CoreDiffJoinResolverRuns.note(ctx.landID)
         await CoreDiffJoinGates.take(ctx.landID)?.enterAndWait()
         return CoreDiffOutput(value: 1)
     }
@@ -1794,7 +1804,7 @@ struct KeeperCoreDifferentialTests {
                 "the core completes: \(String(describing: answers["core"])), players \(core.players.keys), log \(core.state.log)")
     }
 
-    @Test("The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin, no insert (Review r8, should 3)")
+    @Test("The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin resolver or handler, no insert (Review r8, should 3; r9)")
     func joinCancelledBeforeItStepsIsVoid() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-queued", initializes: false)
         let joined = coreJoinTask(pair, "p1", "c1")
@@ -1806,6 +1816,9 @@ struct KeeperCoreDifferentialTests {
         let after = await pair.harness.differentialRead().model
         #expect(after.players.isEmpty && after.latestJoinArrivals.isEmpty, "players \(after.players.keys), tokens \(after.latestJoinArrivals)")
         #expect(CoreDiffCanJoinCalls.count(pair.landID) == 0, "CanJoin ran for a join cancelled before its step")
+        // Voided at the `.join` step, before J1: no CanJoin resolver started. Without that check
+        // the resolver's completion step would void it with the same answer (Review r9, m6b).
+        #expect(CoreDiffJoinResolverRuns.count(pair.landID) == 0, "a CanJoin resolver ran for a join cancelled before its step: \(CoreDiffJoinResolverRuns.count(pair.landID))")
     }
 
     @Test("The join's cancel contract (MF2 on #1004): .joinCallerCancelled voids only the cancelled caller's parked join; another join parked on another player's leave waits again and completes once that leave ends (Review r8, should 3: the re-park arm)")
