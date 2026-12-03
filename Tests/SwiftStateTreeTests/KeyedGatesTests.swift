@@ -2,6 +2,8 @@
 
 import Foundation
 import Testing
+@testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 private final class CountedGate {}
 
@@ -36,5 +38,33 @@ struct KeyedGatesTests {
         withKnownIssue("the same key from two tests") {
             gates.register(id)
         }
+    }
+}
+
+
+/// The counter a cancelled poll's condition bumps (the poll helper's cancel case).
+private final class PollCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func bump() -> Bool { lock.withLock { count += 1 }; return false }
+    var value: Int { lock.withLock { count } }
+}
+
+@Suite("pollUntil stops when its task is cancelled")
+struct PollUntilCancellationTests {
+    /// A cancelled task's sleep throws at once, so a poll that ignores the cancel re-checks its
+    /// condition in a busy loop until its hang bound (60 s at full CPU).
+    @Test("A cancelled poll checks its condition a bounded number of times and returns false")
+    func cancelledPollStops() async {
+        let count = PollCount()
+        let poll = Task { await pollUntil { count.bump() } } // wall-clock: the case is the poll helper itself, cancelled before it sleeps
+        poll.cancel()
+        let outcome = await raceDeadline(.seconds(10)) { await poll.value }
+        guard case .finished(.success(let held)) = outcome else {
+            Issue.record("the cancelled poll didn't return within the bound")
+            return
+        }
+        #expect(!held)
+        #expect(count.value <= 3, "the condition was checked \(count.value) times")
     }
 }
