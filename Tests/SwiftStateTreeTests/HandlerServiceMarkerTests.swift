@@ -228,8 +228,8 @@ struct SinkRegisteredTypeTests {
         #expect(replayed.get(MarkerPureSub.self) != nil)
     }
 
-    @Test("A merge keeps the registration that wins, with its registered type")
-    func mergeKeepsTheWinnersRegistration() {
+    @Test("A merge keeps each registration's registered type: a sink key goes, a pure key stays")
+    func mergeKeepsEachRegisteredType() {
         var base = LandServices()
         base.register(MarkerPureSub(), as: MarkerPureSub.self)
         var player = LandServices()
@@ -237,6 +237,21 @@ struct SinkRegisteredTypeTests {
         let merged = base.merging(player).removingSinks()
         #expect(merged.get(MarkerBaseSink.self) == nil)
         #expect(merged.get(MarkerPureSub.self) != nil)
+    }
+
+    @Test("On one key, the merge's winner decides, in either order")
+    func mergeOnOneKeyKeepsTheWinner() {
+        // One key has one registered type, so the flag is the same on both sides; the stored
+        // values differ: a sink-only value and a both-markers one.
+        var sink = LandServices()
+        sink.register(MarkerStats() as any LandSinkService, as: (any LandSinkService).self)
+        var both = LandServices()
+        both.register(MarkerBoth(value: 5) as any LandSinkService, as: (any LandSinkService).self)
+
+        let sinkWins = both.merging(sink).removingSinks()
+        #expect(sinkWins.get((any LandSinkService).self) == nil)
+        let bothWins = sink.merging(both).removingSinks()
+        #expect((bothWins.get((any LandSinkService).self) as? MarkerBoth)?.value == 5)
     }
 
     @Test("Replayed, a pure subclass registered under a sink base class is never called")
