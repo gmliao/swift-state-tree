@@ -595,6 +595,11 @@ extension KeeperModel: TurnMachine {
         // The step's own baseline, for `endOfStep`'s backstop (Review r1 on #997, MF1): step-local,
         // so it is no model state (r2, S1).
         let stepBaseline = behavior.reentrySentinel.reentryViolations
+        // The facade's in-step debug reads answer from this copy (Review r4 on #1004).
+        defer {
+            store.debugMirror.debugFrozen = debugFrozen
+            store.debugMirror.lastCommittedTickId = lastCommittedTickId
+        }
         if let kind = coreRefusal(behavior, hasTransport: store.withSide({ side in side.holdsLivePort }), input) {
             store.withSide { side in side.coreInputReplies.refusals.append("\(input.routeName): \(kind.message)") }
             if let caller = turn.input { turn.reply(to: caller, .failure(KeeperCoreRefusal(kind: kind))) }
@@ -1089,6 +1094,11 @@ extension KeeperModel: TurnMachine {
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         let stepBaseline = behavior.reentrySentinel.reentryViolations
+        // The facade's in-step debug reads answer from this copy (Review r4 on #1004).
+        defer {
+            store.debugMirror.debugFrozen = debugFrozen
+            store.debugMirror.lastCommittedTickId = lastCommittedTickId
+        }
         let answer = answerQuery(behavior, store, query)
         // A query step can fail the land (a refused `callOut` → `failLand`): its teardown, the
         // drop's failed waits and the rest of a step's end run here, as `handle`'s. A tick land's

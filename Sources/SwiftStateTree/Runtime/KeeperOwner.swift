@@ -321,11 +321,18 @@ extension LiveLandTurns {
         sendNoted(.resume(generation: generation))
     }
 
-    /// `LandKeeper.isDebugFrozen()`.
-    func isDebugFrozen() -> Bool { core.read { $0.debugFrozen } }
+    /// `LandKeeper.isDebugFrozen()`. Public and synchronous on the keeper, so a callback inside
+    /// a step can reach it, where the core can't be read: it answers then from the copy taken at
+    /// the last step's end (`debugMirror`), not the value the running step may have written
+    /// (the keeper reads its model live). Not a refusal: a read changes nothing.
+    func isDebugFrozen() -> Bool {
+        core.isStepping ? store.debugMirror.debugFrozen : core.read { $0.debugFrozen }
+    }
 
-    /// `LandKeeper.debugLastCommittedTickId()`.
-    func debugLastCommittedTickId() -> Int64 { core.read { $0.lastCommittedTickId } }
+    /// `LandKeeper.debugLastCommittedTickId()`; inside a step, as `isDebugFrozen`.
+    func debugLastCommittedTickId() -> Int64 {
+        core.isStepping ? store.debugMirror.lastCommittedTickId : core.read { $0.lastCommittedTickId }
+    }
 
     /// `LandKeeper.forceShutdown()`: the `.shutdown` call (`.control`). A stop that arrives
     /// during the initialization begins at its end (`stopsAwaitingInitialization`), as the
@@ -333,6 +340,7 @@ extension LiveLandTurns {
     /// drain. Non-throwing, as the keeper's.
     func forceShutdown() async {
         _ = try? await callNoted(.shutdown, cancellation: .ignoresCancel)
+        if let hooks { await hooks.hold(.forceShutdownReturn) }
     }
 }
 

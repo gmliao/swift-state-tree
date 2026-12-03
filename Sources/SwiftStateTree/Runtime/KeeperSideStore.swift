@@ -53,6 +53,10 @@ final class KeeperSideStore: @unchecked Sendable {
     let attachedGate: KeeperAttachedGate
     let boundRequester: KeeperBoundRequester
     let drainFlag: KeeperDrainFlag
+    /// The model's two public debug reads as of the last core step's end: what
+    /// `isDebugFrozen` and `debugLastCommittedTickId` answer while a step runs, when the core
+    /// can't be read (Review r4 on #1004). Owner's executor only.
+    let debugMirror = KeeperDebugMirror()
 
     /// Binds the box to the actor whose executor runs the core's steps. Once.
     func bind(to owner: any Actor) {
@@ -143,4 +147,11 @@ extension KeeperSideStore {
     var debugDrainLandEnd: DebugDrainLandEnd {
         withSide { side in DebugDrainLandEnd(failure: side.failure, draining: side.isDraining) }
     }
+}
+
+/// The model's public debug reads, copied at each core step's end (`KeeperSideStore.debugMirror`).
+/// Written and read on the owner's executor only.
+final class KeeperDebugMirror: @unchecked Sendable {
+    var debugFrozen = false
+    var lastCommittedTickId: Int64 = -1
 }

@@ -50,6 +50,9 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     case failureTeardown
     /// Before `.drainStart` is sent for a `.drainStarting` output (the keeper's `.drainStart`).
     case drainStart
+    /// Before the facade's `forceShutdown` returns (the keeper's `.forceShutdownReturn`, plan
+    /// §11.1).
+    case forceShutdownReturn
 }
 
 actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {

@@ -480,6 +480,8 @@ final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @un
     /// case can apply a land failure between the `.initialize` step and the start (Review r3 on
     /// #996: the box's nil branch).
     let initializeStartGate = CoreDiffArmedGate()
+    /// Holds the facade's `forceShutdown` before it returns (the keeper's `.forceShutdownReturn`).
+    let forceShutdownReturnGate = CoreDiffArmedGate()
     /// Each `.initializeRecord` effect, as it starts its wait for the recorder.
     let recordHandOffs = EventLog()
     /// One "wake `id`" per sync follow-up's effect that returned (K2-2 commit 3c).
@@ -500,6 +502,8 @@ final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @un
             await armedRecordGate.take()?.enterAndWait()
         case .initializeStart:
             await initializeStartGate.take()?.enterAndWait()
+        case .forceShutdownReturn:
+            await forceShutdownReturnGate.take()?.enterAndWait()
         case .failureTeardown, .drainStart:
             break
         }
@@ -564,6 +568,7 @@ extension LiveLandTurns {
     nonisolated var initializeResolvingSeen: CoreDiffLatest<LandKeeper<State>.InitializeResolving> { diff.initializeResolvingSeen }
     nonisolated var recordHandOffs: EventLog { diff.recordHandOffs }
     nonisolated var initializeStartGate: CoreDiffArmedGate { diff.initializeStartGate }
+    nonisolated var forceShutdownReturnGate: CoreDiffArmedGate { diff.forceShutdownReturnGate }
     /// OnInitialize's abandoned groups, as the keeper's `abandonmentCounter` counts them (the
     /// store's counter, which the effect's abandonment reports to), so a case can wait for an
     /// abandoned group's end on the core too (Review r1 on #996).
@@ -2220,18 +2225,23 @@ struct KeeperCoreDifferentialTests {
     func freezeAndResume(tick: Bool) async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false), "freeze")
         _ = await bothJoin(pair, "p1", "c1")
-        let keeperFroze = await pair.keeper.debugFreeze(generation: 1, timeout: .seconds(5))
-        guard case let .frozen(coreOutcome) = try await pair.harness.call(.freeze(generation: 1, timeout: .seconds(5))) else {
-            Issue.record("not a freeze reply"); return
-        }
-        let coreFroze = coreOutcome == .drained
-        #expect(keeperFroze && coreFroze, "keeper \(keeperFroze), core \(coreFroze)")
+        // Through the facade's entries (Review r4 on #1004): the exact outcome, the resume and
+        // the two debug reads.
+        let keeperOutcome = await pair.keeper.debugDrain(generation: 1, timeout: .seconds(5))
+        let coreOutcome = await pair.harness.debugDrain(generation: 1, timeout: .seconds(5))
+        #expect(keeperOutcome == coreOutcome && coreOutcome == .drained, "keeper \(keeperOutcome), core \(coreOutcome)")
         await pair.expectSame("frozen")
         #expect(await pair.digests().core.otherModelFields["debugFrozen"] == "true")
+        let frozenReads = (await pair.keeper.isDebugFrozen(), await pair.harness.isDebugFrozen())
+        #expect(frozenReads.0 && frozenReads.1, "the frozen read: \(frozenReads)")
+        let tickReads = (await pair.keeper.debugLastCommittedTickId(), await pair.harness.debugLastCommittedTickId())
+        #expect(tickReads.0 == tickReads.1, "the tick read: \(tickReads)")
         await pair.keeper.debugResume(generation: 1)
-        await pair.harness.drive(.resume(generation: 1))
+        await pair.harness.debugResume(generation: 1)
         await pair.expectSame("resumed")
         #expect(await pair.digests().core.otherModelFields["debugFrozen"] == "false")
+        let resumedReads = (await pair.keeper.isDebugFrozen(), await pair.harness.isDebugFrozen())
+        #expect(!resumedReads.0 && !resumedReads.1, "the resumed read: \(resumedReads)")
         #expect(await pair.harness.flushed.contains { if case .dropFold = $0 { true } else { false } }, "the freeze dropped the driver's fold")
     }
 
@@ -2240,12 +2250,9 @@ struct KeeperCoreDifferentialTests {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "freeze-late")
         await pair.keeper.debugResume(generation: 2)
         await pair.harness.drive(.resume(generation: 2))
-        let keeperFroze = await pair.keeper.debugFreeze(generation: 2, timeout: .seconds(5))
-        guard case let .frozen(coreOutcome) = try await pair.harness.call(.freeze(generation: 2, timeout: .seconds(5))) else {
-            Issue.record("not a freeze reply"); return
-        }
-        let coreFroze = coreOutcome == .drained
-        #expect(!keeperFroze && !coreFroze, "keeper \(keeperFroze), core \(coreFroze)")
+        let keeperOutcome = await pair.keeper.debugDrain(generation: 2, timeout: .seconds(5))
+        let coreOutcome = await pair.harness.debugDrain(generation: 2, timeout: .seconds(5))
+        #expect(keeperOutcome == coreOutcome && coreOutcome == .released, "keeper \(keeperOutcome), core \(coreOutcome)")
         await pair.expectSame("after the late freeze")
     }
 
@@ -5753,6 +5760,7 @@ struct KeeperFacadeSyncEntryTests {
         }
         let attachesBefore = await pair.harness.steppedCount("setTransport")
         let joinSyncsBefore = await pair.harness.steppedCount("requestJoinSyncTurn")
+        let resumesBefore = await pair.harness.steppedCount("resume")
         let coreBefore = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
         let gateBefore = await pair.harness.attachedGate()
 
@@ -5767,6 +5775,7 @@ struct KeeperFacadeSyncEntryTests {
         // Read right after the step: a send the facade let through would have stepped by now.
         #expect(await pair.harness.steppedCount("setTransport") == attachesBefore, "no .setTransport stepped")
         #expect(await pair.harness.steppedCount("requestJoinSyncTurn") == joinSyncsBefore, "no .requestJoinSyncTurn stepped")
+        #expect(await pair.harness.steppedCount("resume") == resumesBefore, "no .resume stepped")
         #expect(coreAnswer.value == entry.refusedAnswer, "the refused call's answer: \(String(describing: coreAnswer.value))")
         #expect(coreOutcome == "failed keeperReentry", "the settle's step failed the land: \(coreOutcome)")
         let coreFailure = await pair.harness.differentialRead().failure
@@ -6187,6 +6196,64 @@ struct KeeperFacadeInputsTests {
             Issue.record("handleActionEnvelope over the cap was rejected: keeper \(keeperResult), core \(coreResult)"); return
         }
         #expect(String(describing: keeperValue) == String(describing: coreValue), "keeper \(keeperValue), core \(coreValue)")
+    }
+}
+
+/// The facade's freeze, debug reads and stop on the live owner (#700 K2-2 commit 4d-4).
+@Suite("The facade's freeze, debug reads and stop on the live owner (#700 K2-2 commit 4d-4)")
+struct KeeperFacadeFreezeStopTests {
+    @Test("On a closing land the facade's debugDrain answers .closed, as the keeper's closed-first rule does: the refused .freeze isn't a throw (Review r4 on #1004)")
+    func debugDrainOnAClosingLandAnswersClosed() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-drain-closed")
+        await pair.keeper.forceShutdown()
+        let keeper = await pair.keeper.debugDrain(generation: 1, timeout: .seconds(5))
+        guard await pair.harness.closeIntake() else { return }
+        let core = await pair.harness.debugDrain(generation: 1, timeout: .seconds(5))
+        #expect(keeper == core && core == .closed(nil), "keeper \(keeper), core \(core)")
+        #expect(await pair.harness.debugFreeze(generation: 1, timeout: .seconds(5)) == false)
+    }
+
+    @Test("Called back from inside a core step, the facade's two debug reads answer the copy taken at the last step's end, without reading the core (which traps there) and without failing the land (Review r4 on #1004)")
+    func debugReadsInsideAStep() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-debug-reads-in-step")
+        _ = await coreJoin(pair, "p1", "c1")
+        #expect(await coreFreeze(pair, 1, .seconds(5)) == true)
+        let expected = (await pair.harness.isDebugFrozen(), await pair.harness.debugLastCommittedTickId())
+        #expect(expected.0, "frozen before the step")
+        let turns = pair.harness
+        let read = CoreDiffLatest<String>()
+        // A client event on the frozen land is held inside its step, where the probe calls back.
+        await pair.harness.setProbe { name in
+            guard name == "input-held-frozen", read.value == nil else { return }
+            turns.assumeIsolated { read.set("\($0.isDebugFrozen()) \($0.debugLastCommittedTickId())") } // lint-allow: turns-isolated: a probe's callback reading the facade's debug state inside a step
+        }
+        let event = Task {
+            try await pair.harness.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 1, fails: false)), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"))
+        }
+        guard await pair.harness.waitForInputs(named: "clientEvent", count: 1) else { return }
+        await pair.harness.setProbe(nil)
+        #expect(read.value == "\(expected.0) \(expected.1)", "the in-step reads: \(String(describing: read.value))")
+        #expect(await pair.harness.differentialRead().failure == nil, "a read failed the land")
+        await pair.harness.debugResume(generation: 1)
+        guard await resultWithinHangBound(event) != nil else { Issue.record("the held event never ended"); return }
+    }
+
+    @Test("The facade's forceShutdown holds at its return (the keeper's .forceShutdownReturn, plan §11.1), after the drain finished")
+    func forceShutdownHoldsAtItsReturn() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-stop-return")
+        let hold = WatermarkGate()
+        defer { hold.release() }
+        pair.harness.forceShutdownReturnGate.arm(hold)
+        let returned = CoreDiffLatest<Bool>()
+        let stop = Task { await pair.harness.forceShutdown(); returned.set(true) }
+        guard await hold.waitUntilEntered("the stop, at its return") else { return }
+        #expect(returned.value == nil, "the stop returned past its hold")
+        #expect(await pair.harness.drainFinishes.waitFor("drain finished"), "the drain finished before the return")
+        hold.release()
+        guard await valueWithinHangBound(stop) != nil else { Issue.record("the stop never returned"); return }
+        #expect(returned.value == true)
+        await pair.keeper.forceShutdown()
+        await pair.expectSame("after both stops")
     }
 }
 
