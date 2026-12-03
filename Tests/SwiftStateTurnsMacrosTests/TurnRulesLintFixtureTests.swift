@@ -226,7 +226,7 @@ private func boundaryFile(_ count: Int) -> String {
 struct TurnRulesFixtureTests {
     /// The passing fixture: every listed boundary file with its count, every listed marker file
     /// with its count, and the shapes the rules allow.
-    private func passing() -> [String: String] {
+    private func passing() throws -> [String: String] {
         var files: [String: String] = [:]
         let boundaries = TurnRulesLint.isolatedBoundaries
         for row in boundaries { files[row.path] = boundaryFile(row.count) }
@@ -236,7 +236,8 @@ struct TurnRulesFixtureTests {
         files["Sources/SwiftStateTurns/Core.swift"] = coreSource
         // The first marked file carries the shapes the markers allow; every other listed file
         // carries exactly its listed count.
-        let first = TurnRulesLint.allowMarkers[0]
+        let first = try #require(TurnRulesLint.allowMarkers.first)
+        try #require(first.count >= 4, "the first listed marker file carries the four shapes below")
         var lines = [
             "actor Replacing: TurnActor {",
             "    var core = makeCore() // \(marker)let-core: shows a replaced core is ignored",
@@ -255,14 +256,14 @@ struct TurnRulesFixtureTests {
     }
 
     @Test("The passing fixture has no finding")
-    func passingFixture() {
-        let report = TurnRulesLint.check(passing())
+    func passingFixture() throws {
+        let report = TurnRulesLint.check(try passing())
         #expect(report.isEmpty, "\(report.joined(separator: "\n"))")
     }
 
     @Test("The failing fixture has one finding per case, and no other")
-    func failingFixture() {
-        var files = passing()
+    func failingFixture() throws {
+        var files = try passing()
         files["Sources/App/Bad.swift"] = badSource
         files["Sources/App/BadConformance.swift"] = "extension Elsewhere: TurnActor {}\n"
         files["Sources/App/BadMachine.swift"] = badMachine
@@ -318,24 +319,27 @@ struct TurnRulesFixtureTests {
 
     @Test("A listed count that went down must be lowered")
     func loweredCount() throws {
-        var files = passing()
+        var files = try passing()
         let first = try #require(TurnRulesLint.isolatedBoundaries.first)
         files[first.path] = boundaryFile(first.count - 1)
-        let report = TurnRulesLint.check(files)
-        #expect(report.contains { $0.contains("lower the list") }, "\(report.joined(separator: "\n"))")
+        #expect(TurnRulesLint.check(files) == [
+            "\(first.path): [isolated] \(first.count - 1) assumeIsolated call(s), listed \(first.count): lower the list in TurnRulesLintTests.swift",
+        ])
         let marked = try #require(TurnRulesLint.allowMarkers.dropFirst().first)
-        var markerFiles = passing()
+        var markerFiles = try passing()
         markerFiles[marked.path] = String(repeating: "let a = 0 // \(marker)plain-data: fills the listed marker count\n", count: marked.count - 1)
-        #expect(TurnRulesLint.check(markerFiles).contains { $0.contains("lower ALLOW_MARKERS") })
+        #expect(TurnRulesLint.check(markerFiles) == [
+            "\(marked.path): [allow] \(marked.count - 1) marker(s), listed \(marked.count): lower ALLOW_MARKERS",
+        ])
     }
 
     @Test("TurnCore.swift missing, or without a stored var: the rule says so")
-    func uncheckedStateNeedsTarget() {
-        var files = passing()
+    func uncheckedStateNeedsTarget() throws {
+        var files = try passing()
         files["Sources/SwiftStateTurns/TurnCore.swift"] = nil
-        #expect(TurnRulesLint.check(files).contains { $0.contains("[unchecked-state] not found") })
+        #expect(TurnRulesLint.check(files) == ["Sources/SwiftStateTurns/TurnCore.swift: [unchecked-state] not found: the rule checks TurnCore's stored vars there"])
         files["Sources/SwiftStateTurns/TurnCore.swift"] = "public final class TurnCore<M> { let a = 0 }\n"
-        #expect(TurnRulesLint.check(files).contains { $0.contains("[unchecked-state] no stored var of TurnCore found") })
+        #expect(TurnRulesLint.check(files) == ["Sources/SwiftStateTurns/TurnCore.swift: [unchecked-state] no stored var of TurnCore found: the rule matches nothing"])
     }
 }
 
@@ -476,12 +480,13 @@ struct TurnRulesBypassTests {
         let source = "actor A: TurnActor {\n    let core: C\n    nonisolated let mailbox: M\n    init() { let core = make(); self.core = core; self.mailbox = core.mailbox }\n}"
         #expect(run(source).isEmpty)
         let other = source.replacingOccurrences(of: "self.mailbox = core.mailbox", with: "self.mailbox = core.mailbox ?? fallback")
-        #expect(run(other).count == 1)
+        #expect(run(other) == ["\(Self.path):4: [let-mailbox] a TurnActor's mailbox is assigned from core.mailbox only"])
     }
 
     // MARK: unchecked-state
 
     private static let storedVar = "public final class TurnCore<M> {\n    var bare = 0\n}"
+    private static let storedVarOneLine = "public final class TurnCore<M> { var bare = 0 }"
     private static let uncheckedFinding = "Sources/SwiftStateTurns/TurnCore.swift:%d: [unchecked-state] a stored var of TurnCore without #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED / @exclusivity(unchecked) / #endif on the lines above it"
 
     @Test("unchecked-state: an unguarded stored var is found wherever the code is", arguments: Bypass.allCases)
@@ -493,8 +498,9 @@ struct TurnRulesBypassTests {
         #expect(report == [String(format: Self.uncheckedFinding, varLine)], "\(source)")
     }
 
-    @Test("unchecked-state: a TurnCore in a comment or a string isn't one", arguments: ignored(storedVar))
+    @Test("unchecked-state: a TurnCore in a comment or a string isn't one", arguments: ignored(storedVarOneLine))
     func uncheckedIgnored(_ text: String) {
+        // One line, so each ignored form hides the whole class and the source parses cleanly (a parse finding would show here).
         let report = TurnRulesLint.check(["Sources/SwiftStateTurns/TurnCore.swift": goodTurnCore + text], allowMarkers: [], isolatedBoundaries: [])
         #expect(report.isEmpty, "\(text)")
     }
@@ -510,7 +516,51 @@ struct TurnRulesBypassTests {
             TurnRulesLint.check(["Sources/SwiftStateTurns/TurnCore.swift": goodTurnCore, tests: source], allowMarkers: list, isolatedBoundaries: [])
         }
         #expect(check("\(call) // \(marker)isolated: shows the reentry stop").isEmpty)
-        #expect(check("\(call) /* \(marker)isolated: shows the reentry stop */").contains { $0.contains("[isolated]") })
-        #expect(check("\(call); let s = \"\(marker)isolated: shows the reentry stop\"").contains { $0.contains("[isolated]") })
+        // No marker is read from a block comment or a string: the call counts, and the listed marker is missing.
+        let refused = [
+            "\(tests): [allow] 0 marker(s), listed 1: lower ALLOW_MARKERS",
+            "\(tests): [isolated] 1 assumeIsolated call(s), 0 allowed: a step doesn't call out; list a boundary file only with a reason",
+        ]
+        #expect(check("\(call) /* \(marker)isolated: shows the reentry stop */") == refused)
+        #expect(check("\(call); let s = \"\(marker)isolated: shows the reentry stop\"") == refused)
+    }
+
+    // MARK: Guard adjacency, parse errors, machine conditions, markers
+
+    @Test("unchecked-state: the var is the next line after #endif; a blank line, an attribute line, a modifier line or a comment breaks the guard")
+    func guardAdjacency() {
+        let guardLines = "    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED\n    @exclusivity(unchecked)\n    #endif\n"
+        let source = "public final class TurnCore<M: TurnMachine> {\n"
+            + guardLines + "    @usableFromInline var ok = 0\n"
+            + guardLines + "\n    @usableFromInline var blankBetween = 0\n"
+            + guardLines + "    @usableFromInline\n    var attributeBetween = 0\n"
+            + guardLines + "    private\n    var modifierBetween = 0\n"
+            + guardLines + "    // a comment\n    var commentBetween = 0\n}\n"
+        let report = TurnRulesLint.check(["Sources/SwiftStateTurns/TurnCore.swift": source], allowMarkers: [], isolatedBoundaries: [])
+        #expect(report == [10, 15, 20, 25].map { String(format: Self.uncheckedFinding, $0) }.sorted(), "\(report.joined(separator: "\n"))")
+    }
+
+    @Test("A file the parser had to recover is a finding with its line, not a silent loss of facts")
+    func parseErrors() {
+        #expect(run("actor A: TurnActor { let core = c") == ["\(Self.path):1: \(TurnRulesLint.parseMessage)"])
+        #expect(run("let ok = 0").isEmpty)
+    }
+
+    @Test("machine-file: a file with no machine, or whose only TurnMachine is a protocol, may hold those words; with a machine they are findings")
+    func machineConditions() {
+        let words = "let t = Task { }\nnonisolated(unsafe) var s = 0\nfinal class B: @unchecked Sendable {}"
+        #expect(run(words).isEmpty)
+        #expect(run("protocol P: TurnMachine {}\n" + words).isEmpty)
+        let finding = "[machine-file] no task, nonisolated(unsafe) or @unchecked Sendable in a machine's file"
+        #expect(run("struct M: TurnMachine {}\n" + words) == [2, 3, 4].map { "\(Self.path):\($0): \(finding)" })
+        #expect(run("extension Other: TurnMachine {}\n" + words) == [2, 3, 4].map { "\(Self.path):\($0): \(finding)" })
+    }
+
+    @Test("A malformed first marker doesn't hide a well-formed second one; two well-formed ones are refused")
+    func markerOccurrences() {
+        #expect(TurnRulesLint.marker(in: "\(marker)0 \(marker)isolated: a long enough reason") == .valid("isolated"))
+        #expect(TurnRulesLint.marker(in: "\(marker)isolated: a long enough reason \(marker)plain-data: and another one") == .two)
+        #expect(TurnRulesLint.marker(in: "\(marker)isolated: short") == .malformed)
+        #expect(TurnRulesLint.marker(in: "\(marker)Isolated: a long enough reason") == nil)
     }
 }

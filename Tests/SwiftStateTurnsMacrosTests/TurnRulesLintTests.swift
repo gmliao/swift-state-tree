@@ -21,10 +21,16 @@
 //
 // Together with plain-data (PlainDataLintTests) these tests are the authoritative check.
 // scripts/lint-turns.sh keeps the same rules on a line-oriented reader as a fast pre-filter for
-// scripts/pre-push-checks.sh (no build): it can miss what a line reader can't see, never what
-// this reads. The `facade` rule (inert until K2-2) stays in the script alone. The allow
-// markers and the boundary list are listed here; the script holds a copy for its pre-filter,
-// and `scriptListsMatch` keeps the two equal.
+// scripts/pre-push-checks.sh (no build): it can miss what a line reader can't see. The `facade`
+// rule (inert until K2-2) stays in the script alone. The allow markers and the boundary list are
+// listed here; the script holds a copy for its pre-filter, and `scriptListsMatch` keeps the two
+// equal (rows split on any white space; a row that doesn't parse or repeats a path fails).
+//
+// A file the parser had to recover (a missing token, unexpected nodes) is a finding: a member it
+// lost has no facts. The file set is `swiftFiles`' (PlainDataLintTests.swift): it follows
+// directory symlinks and skips `.build` and `node_modules` only beside a manifest, where the
+// script's `find` follows none and skips `.build` anywhere; it reads the superset, and a
+// directory it can't read fails the scan with its path.
 
 import Foundation
 import SwiftParser
@@ -127,6 +133,8 @@ enum TurnRulesLint {
         var candidates: [Candidate] = []
         /// One entry per class named TurnCore: its findings and its count of stored vars.
         var turnCores: [(findings: [Located], stored: Int)] = []
+        /// The first line the parser had to recover at (a missing token or unexpected nodes), or nil.
+        var parseErrorLine: Int?
 
         func allows(_ line: Int, _ rule: String) -> Bool {
             if case .valid(let r)? = markers[line] { return r == rule }
@@ -138,26 +146,37 @@ enum TurnRulesLint {
         let tree = Parser.parse(source: source)
         let visitor = FactsVisitor(converter: SourceLocationConverter(fileName: "", tree: tree))
         visitor.walk(tree)
-        return visitor.facts
+        var facts = visitor.facts
+        // Whatever recovery left no node or token to point at is still an error: line 1.
+        if tree.hasError, facts.parseErrorLine == nil { facts.parseErrorLine = 1 }
+        return facts
     }
 
     /// The marker a `//` comment holds, wherever in the comment it starts (a line reader sees
     /// it there, so a marker is counted there too), or nil.
     static func marker(in comment: String) -> Marker? {
-        guard let start = comment.range(of: markerStart) else { return nil }
-        let rest = comment[start.upperBound...]
-        guard let first = rest.first, first == "-" || ("a"..."z").contains(first) else { return nil }
-        if rest.contains(markerBare) { return .two }
-        let rule: Substring
-        let reason: String
-        if let colon = rest.firstIndex(of: ":") {
-            rule = rest[..<colon]
-            reason = rest[rest.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        } else {
-            rule = rest
-            reason = ""
+        var from = comment.startIndex
+        // The first occurrence a line reader would match: a rule name starts right after it. One
+        // that doesn't (`turns-0`) is skipped, so it can't hide a well-formed marker after it.
+        while let start = comment.range(of: markerStart, range: from..<comment.endIndex) {
+            let rest = comment[start.upperBound...]
+            guard let first = rest.first, first == "-" || ("a"..."z").contains(first) else {
+                from = start.upperBound
+                continue
+            }
+            if rest.contains(markerBare) { return .two }
+            let rule: Substring
+            let reason: String
+            if let colon = rest.firstIndex(of: ":") {
+                rule = rest[..<colon]
+                reason = rest[rest.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            } else {
+                rule = rest
+                reason = ""
+            }
+            return markerRules.contains(String(rule)) && reason.count >= 10 ? .valid(String(rule)) : .malformed
         }
-        return markerRules.contains(String(rule)) && reason.count >= 10 ? .valid(String(rule)) : .malformed
+        return nil
     }
 
     static func lastComponent(_ name: String) -> String {
@@ -166,6 +185,7 @@ enum TurnRulesLint {
 
     // MARK: - The report
 
+    static let parseMessage = "[parse] the file doesn't parse cleanly: the rules read a recovered tree, and a member the parser lost has no facts"
     static let markerMessage = "[allow] a lint-allow marker names a rule (plain-data|let-core|machine-file|isolated) and a reason of at least ten characters"
 
     /// The findings over `files` (path to source), as `path:line: [rule] message` or
@@ -191,6 +211,7 @@ enum TurnRulesLint {
         var markerCounts: [String: Int] = [:]
         var isolatedCounts: [String: Int] = [:]
         for (path, facts) in files {
+            if let line = facts.parseErrorLine { out.append("\(path):\(line): \(parseMessage)") }
             // Allow markers: well-formed, one per line, and only under Tests/.
             for (line, marker) in facts.markers {
                 switch marker {
@@ -320,7 +341,20 @@ private final class FactsVisitor: SyntaxVisitor {
         }
     }
 
+    /// The parser recovers from what it can't read; a member it puts into unexpected nodes or
+    /// patches with a missing token loses its facts, so the first such line is a finding.
+    private func noteParseError(_ node: some SyntaxProtocol) {
+        let at = line(node)
+        facts.parseErrorLine = min(facts.parseErrorLine ?? at, at)
+    }
+
+    override func visit(_ node: UnexpectedNodesSyntax) -> SyntaxVisitorContinueKind {
+        noteParseError(node)
+        return .visitChildren
+    }
+
     override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+        if token.presence == .missing { noteParseError(token) }
         markers(in: token.leadingTrivia, from: token.position)
         markers(in: token.trailingTrivia, from: token.endPositionBeforeTrailingTrivia)
         if identifier(token) == "assumeIsolated" { facts.assumeIsolatedLines.append(line(token)) }
@@ -490,10 +524,15 @@ private final class FactsVisitor: SyntaxVisitor {
         return true
     }
 
-    /// The guard of a var: that shape, and nothing but white space after the `#endif` up to the
-    /// declaration's next token (a comment between them breaks it, as a line between does).
-    private func isExclusivityGuard(_ conditional: IfConfigDeclSyntax) -> Bool {
-        guard isExclusivityGuardShape(conditional) else { return false }
+    /// The guard of `variable`: that shape, with the var's own keyword on the line right after
+    /// `#endif`. A blank line, a comment, an attribute line or a modifier line between breaks it,
+    /// as in the script (it reads `#if`, the attribute and `#endif` as the three lines above the
+    /// var). The looser reading, that any `#if` attribute list of the declaration counts, would be
+    /// semantically right but isn't the rule.
+    private func isExclusivityGuard(_ conditional: IfConfigDeclSyntax, for variable: VariableDeclSyntax) -> Bool {
+        guard isExclusivityGuardShape(conditional),
+              line(variable.bindingSpecifier) == conditional.poundEndif.endLocation(converter: converter, afterTrailingTrivia: false).line + 1
+        else { return false }
         var trivia = Array(conditional.poundEndif.trailingTrivia)
         if let next = conditional.poundEndif.nextToken(viewMode: .sourceAccurate) { trivia += Array(next.leadingTrivia) }
         return !trivia.contains { $0.isComment }
@@ -535,7 +574,7 @@ private final class FactsVisitor: SyntaxVisitor {
             var guarded = false
             var inline = false
             for element in variable.attributes {
-                if let conditional = element.as(IfConfigDeclSyntax.self), isExclusivityGuard(conditional) { guarded = true }
+                if let conditional = element.as(IfConfigDeclSyntax.self), isExclusivityGuard(conditional, for: variable) { guarded = true }
                 if let attribute = element.as(AttributeSyntax.self), isUnchecked(attribute), misplaced.contains(line(attribute)) { inline = true }
             }
             for binding in variable.bindings where isStored(binding) {
@@ -614,23 +653,36 @@ private func factsOf(_ paths: [String], under root: URL) async throws -> [String
     }
 }
 
-/// The rows of a `NAME='…'` list in scripts/lint-turns.sh: path and count of each.
-private func scriptList(_ name: String, in script: String) -> [TurnRulesLint.Listed] {
-    guard let start = script.range(of: "\n\(name)='\n") else { return [] }
-    let body = script[start.upperBound...].prefix { _ in true }
-    guard let end = body.range(of: "\n'\n") else { return [] }
-    return body[..<end.lowerBound].split(separator: "\n").compactMap { row in
-        let parts = row.split(separator: " ", maxSplits: 2).map(String.init)
-        guard parts.count >= 2, let count = Int(parts[1]) else { return nil }
-        return TurnRulesLint.Listed(path: parts[0], count: count, reason: parts.count > 2 ? parts[2] : "")
+/// The rows of a `NAME='…'` list in scripts/lint-turns.sh, and what is wrong with the list. A
+/// row splits on any white space, as the script's awk splits it: `path count reason`, with a
+/// count that is a number. A row that doesn't parse or repeats a path is a problem, never dropped.
+func scriptRows(_ name: String, in script: String) -> (rows: [TurnRulesLint.Listed], problems: [String]) {
+    guard let start = script.range(of: "\n\(name)='\n"), let end = script.range(of: "\n'\n", range: start.upperBound..<script.endIndex) else {
+        return ([], ["\(name): not found in the script"])
     }
+    var rows: [TurnRulesLint.Listed] = []
+    var problems: [String] = []
+    for line in script[start.upperBound..<end.lowerBound].split(separator: "\n") {
+        let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        if fields.isEmpty { continue }
+        guard fields.count >= 2, let count = Int(fields[1]), count >= 0 else {
+            problems.append("\(name): row '\(line)' is not `path count reason`")
+            continue
+        }
+        if rows.contains(where: { $0.path == fields[0] }) {
+            problems.append("\(name): \(fields[0]) is listed twice")
+            continue
+        }
+        rows.append(TurnRulesLint.Listed(path: fields[0], count: count, reason: fields.dropFirst(2).joined(separator: " ")))
+    }
+    return (rows, problems)
 }
 
 @Suite("Turn rules (lint on SwiftSyntax)")
 struct TurnRulesLintTests {
     @Test("The repository: no finding under Sources, Tests and Examples")
     func repository() async throws {
-        let files = swiftFiles(under: turnRulesRoot, in: ["Sources", "Tests", "Examples"])
+        let files = try swiftFiles(under: turnRulesRoot, in: ["Sources", "Tests", "Examples"])
         // A path change that finds nothing would pass vacuously; these must be read.
         #expect(files.count > 300, "found \(files.count) Swift files under \(turnRulesRoot.path)")
         for needed in [TurnRulesLint.turnCorePath] + TurnRulesLint.allowMarkers.map(\.path) + TurnRulesLint.isolatedBoundaries.map(\.path) {
@@ -644,10 +696,27 @@ struct TurnRulesLintTests {
     func scriptListsMatch() throws {
         let script = try String(contentsOf: turnRulesRoot.appendingPathComponent("scripts/lint-turns.sh"), encoding: .utf8)
         for (name, list) in [("ALLOW_MARKERS", TurnRulesLint.allowMarkers), ("ISOLATED_BOUNDARIES", TurnRulesLint.isolatedBoundaries)] {
-            let copy = scriptList(name, in: script)
-            #expect(!copy.isEmpty, "\(name) not found in scripts/lint-turns.sh")
-            #expect(copy.map(\.path) == list.map(\.path), "\(name): paths differ")
-            #expect(copy.map(\.count) == list.map(\.count), "\(name): counts differ")
+            let copy = scriptRows(name, in: script)
+            #expect(copy.problems.isEmpty, "\(copy.problems.joined(separator: "\n"))")
+            #expect(!copy.rows.isEmpty, "\(name) not found in scripts/lint-turns.sh")
+            let here = Dictionary(list.map { ($0.path, $0.count) }, uniquingKeysWith: { $1 })
+            let there = Dictionary(copy.rows.map { ($0.path, $0.count) }, uniquingKeysWith: { $1 })
+            #expect(there == here, "\(name) differs from the script's copy")
         }
+    }
+
+    @Test("A script row splits on any white space, and a malformed, repeated or missing one fails")
+    func scriptRowParsing() {
+        func rows(_ body: String) -> (rows: [TurnRulesLint.Listed], problems: [String]) {
+            scriptRows("LIST", in: "x\nLIST='\n\(body)\n'\n")
+        }
+        let tabbed = rows("a.swift 2 a reason\nb.swift\t3\tanother reason\n  c.swift  \t 4")
+        #expect(tabbed.rows.map(\.path) == ["a.swift", "b.swift", "c.swift"])
+        #expect(tabbed.rows.map(\.count) == [2, 3, 4])
+        #expect(tabbed.problems.isEmpty)
+        #expect(rows("a.swift three a reason").problems == ["LIST: row 'a.swift three a reason' is not `path count reason`"])
+        #expect(rows("a.swift").problems == ["LIST: row 'a.swift' is not `path count reason`"])
+        #expect(rows("a.swift 1 one\na.swift 2 two").problems == ["LIST: a.swift is listed twice"])
+        #expect(scriptRows("MISSING", in: "x\nLIST='\na.swift 1 r\n'\n").problems == ["MISSING: not found in the script"])
     }
 }

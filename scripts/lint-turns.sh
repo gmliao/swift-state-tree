@@ -7,8 +7,9 @@
 # Tests/SwiftStateTurnsMacrosTests/. This script stays as a fast pre-filter for the pre-push
 # checks (no build): it reads lines, so an unclosed block comment holding
 # triple quotes, nested block comments, code after a closing triple quote, a raw string `#"\"#`
-# or code inside an interpolation can hide a violation from it, and text in a nested comment can
-# trip it. A pass here is not a pass; the tests decide. Its copies of ALLOW_MARKERS and
+# or code inside an interpolation can hide a violation from it. It keeps no state across lines, so
+# any block comment that spans lines can trip it, and so can the tail of a nested one. A pass here
+# is not a pass; the tests decide. Its copies of ALLOW_MARKERS and
 # ISOLATED_BOUNDARIES are kept equal to the tests' by `TurnRulesLintTests.scriptListsMatch`,
 # which compares paths and counts: change a list in both places. `facade` has no test; it lives here.
 #
