@@ -479,7 +479,11 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             // cancels it), runs the resolvers under the job's own abandonment, and its result
             // comes back as `.actionResolved`.
             let resolved = LiveLandTurnsResolved()
+            let holds = keeperHolds.holds
             let task = Task<Void, Never> {
+                // The keeper's `.actionJobStart` hold, at its seam: the job's task started, its
+                // resolvers not yet (the values were built at admission, #769 §3.2).
+                await holds.at(.actionJobStart)
                 do {
                     let ctx = try await ResolverExecutor.executeResolvers(
                         executors: start.executors, resolverContext: start.resolverContext,
@@ -580,6 +584,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             }
         }
         for case let .failureTeardown(failure, port) in outputs {
+            // A failing land sends `.drainStart` from this task and emits no `.drainStarting`:
+            // its loops end here (Review r2 on #1037, S6).
+            cancelLoops()
             // The keeper's `runFailureTeardown`: the port hears of the failure, then the drain.
             // Kept, so a test can await it: it holds the port until it returns.
             let wait = hooks?.takeFlushHold(.failureTeardown)
