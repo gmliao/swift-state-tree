@@ -5,6 +5,10 @@
 // dropped without an error. Every case writes through a container whose parent is gone (a
 // reassigned variable, or a helper that returns the child), and checks the value Foundation's
 // JSONEncoder writes for the same encode.
+//
+// Follow-ups (#1045's review): an unkeyed child keeps the index it was opened at when a sibling is
+// appended behind it; superEncoder()/superDecoder() round trip, keyed and unkeyed; and the event
+// payload is decoded from its place in the frame.
 
 import Foundation
 import Testing
@@ -115,6 +119,97 @@ private struct UnkeyedSuperReturned: Encodable {
     }
 }
 
+/// Unkeyed: a child slot opened, a plain sibling appended after it, and only then the child's
+/// write. Each child writes back to the index captured when it was opened, not the last one.
+private struct UnkeyedChildWritesAfterSibling: Encodable {
+    func encode(to encoder: Encoder) throws {
+        var root = encoder.unkeyedContainer()
+        var keyed = root.nestedContainer(keyedBy: NestKey.self)
+        try root.encode(10)
+        var list = root.nestedUnkeyedContainer()
+        try root.encode(11)
+        let base = root.superEncoder()
+        try root.encode(12)
+        try keyed.encode(1, forKey: NestKey("v"))
+        try list.encode(2)
+        var single = base.singleValueContainer()
+        try single.encode(3)
+    }
+}
+
+/// A base type written through `superEncoder()`, as a subclass writes its superclass.
+private struct SuperBase: Codable, Equatable {
+    var id: Int
+    var tag: String
+}
+
+/// Keyed `superEncoder()`/`superDecoder()` with a `CodingKeys` enum that has no "super" case.
+private struct KeyedSuperRoundTrip: Codable, Equatable {
+    enum CodingKeys: String, CodingKey { case hp }
+    var hp: Int
+    var base: SuperBase
+    init(hp: Int, base: SuperBase) { (self.hp, self.base) = (hp, base) }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(hp, forKey: .hp)
+        try base.encode(to: container.superEncoder())
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        hp = try container.decode(Int.self, forKey: .hp)
+        base = try SuperBase(from: container.superDecoder())
+    }
+}
+
+/// Keyed `superEncoder()`/`superDecoder()` with a `CodingKeys` enum that has a "super" case, and
+/// `superEncoder(forKey:)`/`superDecoder(forKey:)` beside it.
+private struct KeyedSuperKeyRoundTrip: Codable, Equatable {
+    enum CodingKeys: String, CodingKey { case hp, `super`, extra }
+    var hp: Int
+    var base: SuperBase
+    var extra: SuperBase
+    init(hp: Int, base: SuperBase, extra: SuperBase) { (self.hp, self.base, self.extra) = (hp, base, extra) }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(hp, forKey: .hp)
+        try base.encode(to: container.superEncoder())
+        try extra.encode(to: container.superEncoder(forKey: .extra))
+    }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        hp = try container.decode(Int.self, forKey: .hp)
+        base = try SuperBase(from: container.superDecoder())
+        extra = try SuperBase(from: container.superDecoder(forKey: .extra))
+    }
+}
+
+/// Unkeyed `superEncoder()`/`superDecoder()` between two plain elements.
+private struct UnkeyedSuperRoundTrip: Codable, Equatable {
+    var first: Int
+    var base: SuperBase
+    var last: Int
+    init(first: Int, base: SuperBase, last: Int) { (self.first, self.base, self.last) = (first, base, last) }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.unkeyedContainer()
+        try container.encode(first)
+        try base.encode(to: container.superEncoder())
+        try container.encode(last)
+    }
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        first = try container.decode(Int.self)
+        base = try SuperBase(from: container.superDecoder())
+        last = try container.decode(Int.self)
+    }
+}
+
+/// The three levels `KeyedNestedReassigned` writes, read back.
+private struct ThreeLevels: Decodable, Equatable {
+    struct Middle: Decodable, Equatable { var n: Inner }
+    struct Inner: Decodable, Equatable { var v: Int }
+    var n: Middle
+}
+
 private func map(_ pairs: [(String, MessagePackValue)]) -> MessagePackValue {
     .map(Dictionary(uniqueKeysWithValues: pairs.map { (MessagePackValue.string($0.0), $0.1) }))
 }
@@ -133,16 +228,6 @@ private let cases: [(name: String, value: any Encodable & Sendable, json: String
     ("unkeyed superEncoder, returned", UnkeyedSuperReturned(), #"[7]"#, .array([.int(7)])),
 ]
 
-/// Whether `value` holds `target` anywhere (frames here are a few levels deep).
-private func contains(_ value: MessagePackValue, _ target: MessagePackValue) -> Bool {
-    if value == target { return true }
-    switch value {
-    case .array(let items): return items.contains { contains($0, target) }
-    case .map(let entries): return entries.values.contains { contains($0, target) }
-    default: return false
-    }
-}
-
 @Suite("MessagePack keeps what a nested container or superEncoder writes after its parent is released (#1044)")
 struct MessagePackNestedContainerTests {
     @Test("Each container kind writes what JSONEncoder writes", arguments: cases.indices)
@@ -160,7 +245,39 @@ struct MessagePackNestedContainerTests {
     func eventRoundTrips() throws {
         let event = AnyServerEvent(type: "NestedEvent", payload: AnyCodable(KeyedNestedReassigned()), rawBody: nil)
         let frame = try MessagePackTransportMessageEncoder().encode(.event(event: .fromServer(event: event)))
+        // A server event's frame: [opcode, 1 (from the server), type, payload].
         let unpacked = try unpack(frame)
-        #expect(contains(unpacked, threeLevels), "\(unpacked)")
+        guard case .array(let fields) = unpacked, fields.count == 4 else {
+            Issue.record("not a four-field event frame: \(unpacked)")
+            return
+        }
+        #expect(fields[1] == .int(1), "\(unpacked)")
+        #expect(fields[2] == .string("NestedEvent"), "\(unpacked)")
+        #expect(fields[3] == threeLevels, "the payload isn't the frame's fourth field: \(unpacked)")
+        #expect(try MessagePackValueDecoder().decode(ThreeLevels.self, from: fields[3])
+            == ThreeLevels(n: .init(n: .init(v: 1))))
+    }
+
+    @Test("An unkeyed child writes to its own index after a sibling is appended behind it")
+    func unkeyedChildKeepsItsIndex() throws {
+        let value = UnkeyedChildWritesAfterSibling()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let json = String(decoding: try encoder.encode(value), as: UTF8.self)
+        #expect(json == #"[{"v":1},10,[2],11,3,12]"#, "Foundation wrote \(json)")
+        let packed = try MessagePackValueEncoder().encode(value)
+        #expect(packed == .array([map([("v", .int(1))]), .int(10), .array([.int(2)]), .int(11), .int(3), .int(12)]),
+                "\(packed)")
+    }
+
+    @Test("superEncoder() and superDecoder() round trip through MessagePack: keyed with and without a super key, and unkeyed")
+    func superEncoderRoundTrips() throws {
+        let serializer = MessagePackSerializer()
+        let keyed = KeyedSuperRoundTrip(hp: 3, base: SuperBase(id: 1, tag: "a"))
+        #expect(try serializer.decode(KeyedSuperRoundTrip.self, from: serializer.encode(keyed)) == keyed)
+        let withKey = KeyedSuperKeyRoundTrip(hp: 4, base: SuperBase(id: 2, tag: "b"), extra: SuperBase(id: 5, tag: "e"))
+        #expect(try serializer.decode(KeyedSuperKeyRoundTrip.self, from: serializer.encode(withKey)) == withKey)
+        let unkeyed = UnkeyedSuperRoundTrip(first: 1, base: SuperBase(id: 3, tag: "c"), last: 9)
+        #expect(try serializer.decode(UnkeyedSuperRoundTrip.self, from: serializer.encode(unkeyed)) == unkeyed)
     }
 }
