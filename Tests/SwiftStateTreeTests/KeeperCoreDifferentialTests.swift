@@ -362,7 +362,9 @@ private func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDi
                 CanJoin(resolvers: CoreDiffJoinResolver.self) { _, session, _, _ in .allow(playerID: PlayerID(session.playerID)) }
                 OnJoin(resolvers: CoreDiffJoinResolver.self) { state, _, ctx in state.log.append("join:\(ctx.playerID.rawValue)") }
             } else {
-                CanJoin { _, session, _ in .allow(playerID: PlayerID(session.playerID)) }
+                CanJoin { _, session, _ in
+                    session.playerID == "denied" ? .deny(reason: "denied") : .allow(playerID: PlayerID(session.playerID))
+                }
                 OnJoin { state, ctx in
                     state.log.append("join:\(ctx.playerID.rawValue)")
                     // The freeze cases' land failure: a join isn't held by the freeze.
@@ -2262,11 +2264,8 @@ struct KeeperCoreDifferentialTests {
         _ = await bothJoin(pair, "p1", "c1")
         let event = CoreDiffEvent(n: 3, fails: false)
         let keeperResult = await keeperEvent(pair, event, "p1", "c1")
-        guard case let .clientEventQueued(coreResult) = await pair.harness.ask(.admitClientEvent(AnyClientEvent(event), caller("p1", "c1"))) else {
-            Issue.record("not an event answer"); return
-        }
-        #expect(keeperResult == "done")
-        #expect((try? coreResult.get()) != nil, "\(coreResult)")
+        let coreResult = await coreEvent(pair, event, "p1", "c1")
+        #expect(keeperResult == "done" && coreResult == "done", "keeper \(keeperResult), core \(coreResult)")
         await pair.expectSame("after the queued event")
     }
 
@@ -4093,19 +4092,11 @@ extension KeeperCoreDifferentialTests {
             withUnsafeCurrentTask { $0?.cancel() }
             return describeJob(await Result { try await pair.keeper.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }.map { _ in InputOutcome.none })
         }.value
-        let coreSubmission: Result<ActionSubmission, any Error>
-        if tick {
-            guard case let .actionSubmission(result) = await pair.harness.ask(.admitAction(jobEnvelope(action), caller("p1", "c1"), enforcingLimits: true, cancelled: true)) else {
-                Issue.record("not an action answer"); return
-            }
-            coreSubmission = result
-        } else {
-            guard case let .action(result) = try await pair.harness.call(.action(jobEnvelope(action), caller("p1", "c1"), cancelled: true)) else {
-                Issue.record("not an action reply"); return
-            }
-            coreSubmission = result
-        }
-        let coreResult = describeJob(coreSubmission.map { _ in InputOutcome.none })
+        // Through the facade, which reads the caller's cancel at intake (Review r1 on #1004).
+        let coreResult = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return describeJob(await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }.map { _ in InputOutcome.none })
+        }.value
         #expect(keeperResult == "cancelled" && coreResult == "cancelled", "keeper \(keeperResult), core \(coreResult)")
         let seen = await pair.harness.inputsSeen
         #expect(!seen.contains("actionResolved"), "no job ran: \(seen)")
@@ -4136,30 +4127,19 @@ extension KeeperCoreDifferentialTests {
         await pair.keeper.debugResume(generation: 1)
         let keeperResult = await keeperAct.value
 
-        // The core: held at the barrier in its step. The caller's `onCancel` sets the flag the
-        // input carries, synchronously, inside `cancel()`, so a `.resume` sent right after it,
-        // with no await between, finds it set: no hop can lose to the thaw.
-        let flag = ActionJobCallerCancellation()
+        // The core, through the facade: held at the barrier in its step. The facade's
+        // `onCancel` sets the flag the input carries, synchronously, inside `cancel()`, so the
+        // resume that follows finds it set: no hop can lose to the thaw.
         let (coreHeld, coreProbe) = probeEvents("input-held-frozen")
         await pair.harness.setProbe(coreProbe)
-        let coreAct = Task { () -> String in
-            do {
-                let reply = try await withTaskCancellationHandler {
-                    try await pair.harness.call(.action(jobEnvelope(action), caller("p1", "c1"), cancellation: flag))
-                } onCancel: {
-                    flag.set()
-                }
-                guard case let .action(result) = reply else { return "not an action reply" }
-                return describeJob(result.map { _ in InputOutcome.none })
-            } catch {
-                return "core: \(error)"
-            }
+        let coreAct = Task {
+            describeJob(await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }.map { _ in InputOutcome.none })
         }
         var coreHolds = coreHeld.makeAsyncIterator()
         _ = await coreHolds.next()
         await pair.harness.setProbe(nil)
         coreAct.cancel()
-        await pair.harness.drive(.resume(generation: 1))
+        await pair.harness.debugResume(generation: 1)
         let coreResult = await coreAct.value
 
         #expect(keeperResult == "cancelled" && coreResult == "cancelled", "keeper \(keeperResult), core \(coreResult)")
@@ -4203,25 +4183,14 @@ extension KeeperCoreDifferentialTests {
         let coreGate = WatermarkGate()
         defer { coreGate.release() }
         CoreDiffJobGates.set(pair.landID, coreGate)
-        let flag = ActionJobCallerCancellation()
         let (coreHeld, coreProbe) = probeEvents("input-held-frozen")
         await pair.harness.setProbe(coreProbe)
-        let coreAct = Task { () -> String in
-            do {
-                let reply = try await withTaskCancellationHandler {
-                    try await pair.harness.call(.action(jobEnvelope(action), caller("p1", "c1"), cancellation: flag))
-                } onCancel: {
-                    flag.set()
-                }
-                guard case let .action(result) = reply else { return "not an action reply" }
-                return describeSubmission(result)
-            } catch {
-                return "core: \(error)"
-            }
+        let coreAct = Task {
+            describeSubmission(await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) })
         }
         guard await firstWithinHangBound(coreHeld) else { Issue.record("the core never held the intake"); return }
         await pair.harness.setProbe(nil)
-        await pair.harness.drive(.resume(generation: 1))
+        await pair.harness.debugResume(generation: 1)
         guard await coreGate.waitUntilEntered("the core's resolver") else { return }
         // From here the only input drain is the job's delivery: wait for its end, so the core
         // is compared after `.recordTaken`, not mid-job.
@@ -6113,6 +6082,88 @@ struct KeeperFacadeJoinLeaveTests {
 /// case above runs through them; this suite pins what only the facade does.
 @Suite("The facade's actions, client events and server inputs on the live owner (#700 K2-2 commit 4d-3)")
 struct KeeperFacadeInputsTests {
+    @Test("A tick land's server inputs through the facade answer as the keeper's: a declared one accepted, an undeclared one .unknownType (Review r1 on #1004, should 2)")
+    func tickServerInputs() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "facade-tick-server-input")
+        let keeper = ["\(await pair.keeper.submitServerInput(CoreDiffServerInput(n: 1)))", "\(await pair.keeper.submitServerInput(CoreDiffUndeclaredServerInput(n: 2)))"]
+        let core = ["\(await pair.harness.submitServerInput(CoreDiffServerInput(n: 1)))", "\(await pair.harness.submitServerInput(CoreDiffUndeclaredServerInput(n: 2)))"]
+        #expect(keeper == core, "keeper \(keeper), core \(core)")
+        #expect(core[1] == "\(ServerInputOutcome.refused(.unknownType))", "\(core)")
+        // Compared by sequence: the queued item's bytes print with their buffer's address, which
+        // differs between the two paths.
+        let digests = await pair.digests()
+        #expect(digests.keeper.pendingSequences == digests.core.pendingSequences && digests.core.pendingSequences == [0],
+                "keeper \(digests.keeper.pendingSequences), core \(digests.core.pendingSequences)")
+    }
+
+    @Test("A tick land's handleActionEnvelope through the facade queues the action and returns its value as the keeper's (Review r1 on #1004, should 2)")
+    func tickHandleActionEnvelope() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "facade-tick-envelope")
+        _ = await bothJoin(pair, "p1", "c1")
+        let ids = (PlayerID("p1"), ClientID("c1"), SessionID("c1"))
+        let keeper = await Result { try await pair.keeper.handleActionEnvelope(envelope(CoreDiffAction(n: 1, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) }
+        let core = await Result { try await pair.harness.handleActionEnvelope(envelope(CoreDiffAction(n: 1, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) }
+        #expect("\(keeper)" == "\(core)", "keeper \(keeper), core \(core)")
+        await pair.expectSame("after the tick land's envelope")
+    }
+
+    @Test("join(playerID:) through the facade throws a denied join's reason, as the keeper's (Review r1 on #1004, should 2)")
+    func joinByPlayerIDDenied() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-join-denied")
+        let keeper = await Result { try await pair.keeper.join(playerID: PlayerID("denied"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }
+        let core = await Result { try await pair.harness.join(playerID: PlayerID("denied"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }
+        #expect("\(keeper)" == "\(core)" && "\(core)" == "\(Result<Void, any Error>.failure(JoinError.custom("denied")))", "keeper \(keeper), core \(core)")
+        await pair.expectSame("after the denied joins")
+    }
+
+    @Test("A leave without a session ID through the facade removes the player as the keeper's (Review r1 on #1004, should 2)")
+    func leaveWithoutASessionID() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-leave-no-session")
+        _ = await bothJoin(pair, "p1", "c1")
+        try await pair.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"))
+        try await pair.harness.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"))
+        await pair.expectSame("after the session-less leaves")
+        #expect(await pair.harness.differentialRead().model.players.isEmpty, "the player is still in")
+    }
+
+    @Test("On a drained tickless land, whose core intake is closed, each facade entry answers as the keeper's: a join JoinError.landShuttingDown, a leave returns, an action and a client event LandInputRejection.landClosed, a server input .refused(.draining) after the type check (Review r1 on #1004, should 1)")
+    func closedIntakeAnswersEachEntryAsTheKeeper() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-closed-intake")
+        _ = await bothJoin(pair, "p1", "c1")
+        let ids = (PlayerID("p1"), ClientID("c1"), SessionID("c1"))
+        func describe(_ body: () async throws -> Void) async -> String {
+            do { try await body(); return "returned" } catch { return "\(error)" }
+        }
+        await pair.keeper.forceShutdown()
+        let keeper = [
+            await describe { _ = try await pair.keeper.joinReportingAdmission(session: session("p2"), clientID: ClientID("c2"), sessionID: SessionID("c2"), services: LandServices(), admitThroughTransport: false) },
+            await describe { try await pair.keeper.leave(playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
+            await describe { _ = try await pair.keeper.submitAction(envelope(CoreDiffAction(n: 1, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
+            await describe { try await pair.keeper.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 2, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
+            "\(await pair.keeper.submitServerInput(CoreDiffServerInput(n: 3)))",
+            "\(await pair.keeper.submitServerInput(CoreDiffUndeclaredServerInput(n: 4)))",
+        ]
+        // The core: the stop drains, then the intake is closed as the cutover's drain will close
+        // it (no core step closes it at this head), and an ordinary input is refused there.
+        await pair.harness.forceShutdown()
+        guard await pair.harness.closeIntake() else { return }
+        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.awaitActionResult(sequence: 999)) })
+        guard case let .failure(error)? = refused, error as? TurnError == .closed else {
+            Issue.record("an ordinary input wasn't refused TurnError.closed: \(String(describing: refused))"); return
+        }
+        let core = [
+            await describe { _ = try await pair.harness.joinReportingAdmission(session: session("p2"), clientID: ClientID("c2"), sessionID: SessionID("c2"), services: LandServices(), admitThroughTransport: false) },
+            await describe { try await pair.harness.leave(playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
+            await describe { _ = try await pair.harness.submitAction(envelope(CoreDiffAction(n: 1, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
+            await describe { try await pair.harness.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 2, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
+            "\(await pair.harness.submitServerInput(CoreDiffServerInput(n: 3)))",
+            "\(await pair.harness.submitServerInput(CoreDiffUndeclaredServerInput(n: 4)))",
+        ]
+        #expect(keeper == core, "keeper \(keeper)\n core   \(core)")
+        #expect(core == ["\(JoinError.landShuttingDown)", "returned", "\(LandInputRejection.landClosed)", "\(LandInputRejection.landClosed)",
+                         "\(ServerInputOutcome.refused(.draining))", "\(ServerInputOutcome.refused(.unknownType))"], "\(core)")
+    }
+
     @Test("After a failed initialization each facade entry answers as the keeper's: a join JoinError.landShuttingDown, a server input .refused(.draining), and a leave, an action and a client event the initialization's failure, on a closed intake too (.awaitInitialized is .control, 4d-4)", arguments: [false, true])
     func failedInitializationAnswersEachEntryAsTheKeeper(tick: Bool) async throws {
         let shape = CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false, initializeRefuses: true)

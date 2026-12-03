@@ -134,7 +134,14 @@ extension LiveLandTurns {
             throw JoinError.landShuttingDown
         }
         let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport)
-        guard case let .join(result) = try await callNoted(.join(call), cancellation: .cancelsCall) else {
+        let reply: KeeperReply<State>
+        do {
+            reply = try await callNoted(.join(call), cancellation: .cancelsCall)
+        } catch let error as TurnError where error == .closed {
+            // A closed intake: the land is draining, the keeper's `landShuttingDown`.
+            throw JoinError.landShuttingDown
+        }
+        guard case let .join(result) = reply else {
             preconditionFailure("LiveLandTurns: .join answers .join")
         }
         return try result.get()
@@ -157,7 +164,16 @@ extension LiveLandTurns {
     /// doesn't withdraw it (`.ignoresCancel`): the keeper's leave runs to its end once begun.
     func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID? = nil) async throws {
         try await ensureInitialized()
-        guard case .done = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)), cancellation: .ignoresCancel) else {
+        let reply: KeeperReply<State>
+        do {
+            reply = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)), cancellation: .ignoresCancel)
+        } catch let error as TurnError where error == .closed {
+            // A closed intake: the land is draining, and its drain has the departures; the
+            // keeper's leave doesn't throw for a draining land either (plan §15's closed-intake
+            // row).
+            return
+        }
+        guard case .done = reply else {
             preconditionFailure("LiveLandTurns: .leave answers .done")
         }
     }
@@ -200,10 +216,16 @@ extension LiveLandTurns {
             return try result.get()
         }
         let flag = ActionJobCallerCancellation()
-        let reply = try await withTaskCancellationHandler {
-            try await callNoted(.action(envelope, caller, cancelled: cancelled, cancellation: flag, enforcingLimits: enforcingLimits), cancellation: .ignoresCancel)
-        } onCancel: {
-            flag.set()
+        let reply: KeeperReply<State>
+        do {
+            reply = try await withTaskCancellationHandler {
+                try await callNoted(.action(envelope, caller, cancelled: cancelled, cancellation: flag, enforcingLimits: enforcingLimits), cancellation: .ignoresCancel)
+            } onCancel: {
+                flag.set()
+            }
+        } catch let error as TurnError where error == .closed {
+            // A closed intake: the keeper's tickless intake rejects a draining land first.
+            throw LandInputRejection.landClosed
         }
         guard case let .action(result) = reply else { preconditionFailure("LiveLandTurns: .action answers .action") }
         return try result.get()
@@ -242,7 +264,14 @@ extension LiveLandTurns {
             }
             return try result.get()
         }
-        guard case .done = try await callNoted(.clientEvent(event, caller), cancellation: .ignoresCancel) else {
+        let reply: KeeperReply<State>
+        do {
+            reply = try await callNoted(.clientEvent(event, caller), cancellation: .ignoresCancel)
+        } catch let error as TurnError where error == .closed {
+            // A closed intake: as the action's.
+            throw LandInputRejection.landClosed
+        }
+        guard case .done = reply else {
             preconditionFailure("LiveLandTurns: .clientEvent answers .done")
         }
     }
@@ -271,7 +300,13 @@ extension LiveLandTurns {
         } catch {
             // `.serverInput` replies with its outcome and never fails: only the core's own
             // refusals reach here (`TurnError.closed` on a closing land, the contract's case).
-            // The keeper's entry never throws, so any of them is the closing land's answer.
+            // The keeper's entry never throws, so any of them is the closing land's answer,
+            // after the type check its intake runs first (`serverInputIntake`): an undeclared
+            // type is `.unknownType` on a draining land too.
+            let type = type(of: input)
+            guard let handler = definition.serverInputHandlers[String(describing: type)],
+                  ObjectIdentifier(handler.inputType) == ObjectIdentifier(type)
+            else { return .refused(.unknownType) }
             return .refused(.draining)
         }
     }
