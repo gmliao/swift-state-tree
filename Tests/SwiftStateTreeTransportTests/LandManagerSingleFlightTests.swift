@@ -543,7 +543,10 @@ struct LandManagerSingleFlightTests {
         #expect(log.isOrdered("old-afterFinalize-end", before: "second-returned"), "events: \(log.events)")
     }
 
-    @Test("A join suspended before its insert when the destruction starts is rejected")
+    // `.actorPath`: the window it tests, a join suspended between its checks and its insert,
+    // doesn't exist on the core, where the checks and the insert are one step. K9's hold-point
+    // cleanup: `.join` has no core seam.
+    @Test("A join suspended before its insert when the destruction starts is rejected", .actorPath)
     func joinSuspendedBeforeInsertIsRejected() async throws {
         let manager = makeManager()
         let landID = LandID(landType: "sf-game", instanceId: "join-vs-drain")
