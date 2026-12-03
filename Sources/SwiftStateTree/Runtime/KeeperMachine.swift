@@ -1093,17 +1093,23 @@ extension KeeperModel: TurnMachine {
         let released = turn.release { _ in true }
         for wait in released {
             switch wait.payload {
-            case let .joinAfterLeave(decided, _) where decided.call.callerCancelled:
+            case let .joinAfterLeave(decided, _) where wait.cancelled || decided.call.callerCancelled:
+                // As the release's check (`releaseEndedLeaveWaits`): the flag, or a raw
+                // `.cancelsCall` join's own cancel.
                 finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: wait.caller)
             case .joinAfterLeave:
+                // Each refusal as `joinDrive`'s first wait answers it (Review r8, should 1).
                 switch turn.wait(wait.caller, on: wait.key, holding: wait.payload) {
                 case .waiting:
                     break
-                case let .refused(payload, _), let .expired(payload):
-                    // Its caller can't wait again (answered meanwhile): as `.noWaiter`.
-                    if case let .joinAfterLeave(decided, _) = payload {
-                        finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: nil)
-                    }
+                case let .refused(.joinAfterLeave(decided, _), .cancelled):
+                    finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: wait.caller)
+                case let .refused(.joinAfterLeave(decided, _), .ended):
+                    finishJoin(behavior, store, &turn, .failure(JoinError.landShuttingDown), decided: decided, caller: wait.caller)
+                case let .refused(.joinAfterLeave(decided, _), .noWaiter):
+                    finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: nil)
+                case .expired:
+                    preconditionFailure("K2-2: a join's leave wait has no timeout")
                 }
             }
         }
@@ -1134,9 +1140,11 @@ extension KeeperModel: TurnMachine {
         // A stop still waiting for its tick, its shutdown turn or its record keeps its callers:
         // `answerStopCallers` answers them once its record is taken, as the keeper returns only
         // after the record and the drain (Review r7 on #1004, should 1).
+        // Only after a finished drain: an end before it (`.endCoreForTesting`, a teardown) would
+        // strand them (Review r8, should 2).
         let stopKeepsDrained: Bool
         switch stopPhase {
-        case .waitingForTick, .awaitingShutdownTurn, .recording: stopKeepsDrained = true
+        case .waitingForTick, .awaitingShutdownTurn, .recording: stopKeepsDrained = drainPhase == .finished
         case .notStarted, .draining, .ended: stopKeepsDrained = false
         }
         var done = coreBarrierWaits.drainEnded + coreBarrierWaits.stopsAwaitingInitialization
@@ -2089,13 +2097,10 @@ extension KeeperModel {
             case let .holdThenKickCheck(made):
                 // J2 took the reservation and the arrival in the segment that just ended.
                 decided = made
-                next = step(behavior, store) { m, side, outputs in
-                    Result {
-                        // Before J2b, which may insert: a cancelled caller voids the join (MF2).
-                        if made.call.callerCancelled { throw CancellationError() }
-                        return try m.joinKickCheck(behavior, &side, &outputs, made)
-                    }
-                }
+                // No flag check here: on the core J2 and J2b run in the step that read the flag
+                // (the `.join` step or CanJoin's completion), so a check here could only see a
+                // cancel set during J2 from another thread (Review r8 on #1004).
+                next = step(behavior, store) { m, side, outputs in Result { try m.joinKickCheck(behavior, &side, &outputs, made) } }
             case let .awaitLeave(made, leavingGeneration):
                 // A join waiting for its player's leave in flight (#943) waits in the core's
                 // barrier (#953) on the leave's end; the step that ends the leave releases it

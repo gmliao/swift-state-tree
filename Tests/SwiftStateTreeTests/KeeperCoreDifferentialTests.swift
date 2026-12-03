@@ -276,6 +276,14 @@ enum CoreDiffJoinGates {
     static func take(_ landID: String) -> WatermarkGate? { lock.withLock { gates.removeValue(forKey: landID) } }
 }
 
+/// CanJoin handler calls, by land ID (Review r8 on #1004: a voided join's J2 never runs).
+enum CoreDiffCanJoinCalls {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var calls: [String: Int] = [:]
+    static func note(_ landID: String) { lock.withLock { calls[landID, default: 0] += 1 } }
+    static func count(_ landID: String) -> Int { lock.withLock { calls[landID, default: 0] } }
+}
+
 struct CoreDiffJoinResolver: ContextResolver {
     typealias Output = CoreDiffOutput
     static func resolve(ctx: ResolverContext) async throws -> CoreDiffOutput {
@@ -359,7 +367,10 @@ private func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDi
         Rules {
             HandleServerInput(CoreDiffServerInput.self) { state, input, _ in state.log.append("input:\(input.n)") }
             if shape.joinResolvers {
-                CanJoin(resolvers: CoreDiffJoinResolver.self) { _, session, _, _ in .allow(playerID: PlayerID(session.playerID)) }
+                CanJoin(resolvers: CoreDiffJoinResolver.self) { _, session, _, ctx in
+                    CoreDiffCanJoinCalls.note(ctx.landID)
+                    return .allow(playerID: PlayerID(session.playerID))
+                }
                 OnJoin(resolvers: CoreDiffJoinResolver.self) { state, _, ctx in state.log.append("join:\(ctx.playerID.rawValue)") }
             } else {
                 CanJoin { _, session, _ in
@@ -1613,6 +1624,7 @@ struct KeeperCoreDifferentialTests {
             try await pair.harness.joinReportingAdmission(session: session("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), services: LandServices(), admitThroughTransport: false)
         }
         guard await gate.waitUntilEntered("the core's CanJoin resolver") else { return }
+        let canJoinCalls = CoreDiffCanJoinCalls.count(pair.landID)
         joined.cancel()
         gate.release()
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the cancelled join never ended"); return }
@@ -1623,6 +1635,8 @@ struct KeeperCoreDifferentialTests {
         #expect(after.players[PlayerID("p1")] == nil, "a join cancelled before the insert inserted its player: \(after.players.keys)")
         #expect(after.pendingItems.isEmpty && !after.state.log.contains("join:p1"), "a voided join left an OnJoin: pending \(after.pendingItems.count), log \(after.state.log)")
         #expect(after.latestJoinArrivals.isEmpty, "the voided join's token outlived it: \(after.latestJoinArrivals)")
+        // Voided before J2: CanJoin's handler never ran (Review r8 on #1004, m5a).
+        #expect(CoreDiffCanJoinCalls.count(pair.landID) == canJoinCalls, "J2 ran for a cancelled caller: CanJoin called \(CoreDiffCanJoinCalls.count(pair.landID) - canJoinCalls) time(s)")
     }
 
     @Test("The join's cancel contract (MF2 on #1004), before the insert: a rejoin cancelled while it waits in the barrier for its player's leave is void. The caller gets CancellationError, and once the leave ends no player is inserted and no OnJoin is applied")
@@ -1681,8 +1695,11 @@ struct KeeperCoreDifferentialTests {
     /// resolvers in the caller's task, and only the deadline's race answers a cancel at once, so
     /// only then does the cancel reach them (the divergences pinned below).
     private func keeperJoinTask(_ pair: CoreDiffPair, _ player: String, _ client: String) -> Task<KeeperJoinOutcome, any Error> {
-        ResolverDeadline.$overrideForTesting.withValue(.seconds(120)) {
-            Task { try await pair.keeper.joinReportingAdmission(session: session(player), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: false) }
+        // Its own metrics, so the case counts nothing into the process's gauges.
+        ResolverDeadline.$metricsForTesting.withValue(ResolverDeadlineMetrics()) {
+            ResolverDeadline.$overrideForTesting.withValue(.seconds(120)) {
+                Task { try await pair.keeper.joinReportingAdmission(session: session(player), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: false) }
+            }
         }
     }
 
@@ -1695,7 +1712,7 @@ struct KeeperCoreDifferentialTests {
         return false
     }
 
-    @Test("MF2 divergence (b), flips at 4d-5: a join cancelled after CanJoin, before J2b inserts, is void on the core (the flag) but inserts on the keeper, whose .join hold and J2b don't read the cancel")
+    @Test("MF2 divergence (b), flips at 4d-5: a join cancelled after CanJoin's resolvers, before J2b inserts, inserts on the keeper, whose .join hold and J2b don't read the cancel; on the core J2 and J2b run in the CanJoin resolvers' completion step, whose flag check voids it")
     func joinCancelledBeforeJ2bDiverges() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-div-b")
         // The keeper: held at `.join` (after J2, before J2b), cancelled there.
@@ -1775,6 +1792,55 @@ struct KeeperCoreDifferentialTests {
                 "the keeper (today) rolls back: \(String(describing: answers["keeper"])), players \(keeper.players.keys), log \(keeper.state.log)")
         #expect((try? answers["core"]?.get()) != nil && core.players[PlayerID("p1")] != nil && core.state.log.contains("join:p1"),
                 "the core completes: \(String(describing: answers["core"])), players \(core.players.keys), log \(core.state.log)")
+    }
+
+    @Test("The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin, no insert (Review r8, should 3)")
+    func joinCancelledBeforeItStepsIsVoid() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-queued", initializes: false)
+        let joined = coreJoinTask(pair, "p1", "c1")
+        guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
+        joined.cancel()
+        await pair.harness.drive(.initialize)
+        guard let answer = await resultWithinHangBound(joined) else { Issue.record("the cancelled join never ended"); return }
+        #expect(isCancellation(answer), "the join cancelled before it stepped: \(answer)")
+        let after = await pair.harness.differentialRead().model
+        #expect(after.players.isEmpty && after.latestJoinArrivals.isEmpty, "players \(after.players.keys), tokens \(after.latestJoinArrivals)")
+        #expect(CoreDiffCanJoinCalls.count(pair.landID) == 0, "CanJoin ran for a join cancelled before its step")
+    }
+
+    @Test("The join's cancel contract (MF2 on #1004): .joinCallerCancelled voids only the cancelled caller's parked join; another join parked on another player's leave waits again and completes once that leave ends (Review r8, should 3: the re-park arm)")
+    func joinCallerCancelledReparksTheOthers() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "mf2-repark")
+        _ = await coreJoin(pair, "p1", "c1")
+        _ = await coreJoin(pair, "p2", "c2")
+        let gate1 = WatermarkGate(), gate2 = WatermarkGate()
+        defer { gate1.release(); gate2.release() }
+        CoreDiffLeaveGates.arm(pair.landID, gate1)
+        let left1 = Task { await coreLeave(pair, "p1", "c1") }
+        guard await gate1.waitUntilEntered("p1's OnLeave resolver") else { return }
+        CoreDiffLeaveGates.arm(pair.landID, gate2)
+        let left2 = Task { await coreLeave(pair, "p2", "c2") }
+        guard await gate2.waitUntilEntered("p2's OnLeave resolver") else { return }
+        let (waits1, probe1) = probeEvents("join-awaits-leave")
+        await pair.harness.setProbe(probe1)
+        let rejoin1 = coreJoinTask(pair, "p1", "c3")
+        guard await firstWithinHangBound(waits1) else { Issue.record("p1's rejoin never parked"); return }
+        let (waits2, probe2) = probeEvents("join-awaits-leave")
+        await pair.harness.setProbe(probe2)
+        let rejoin2 = coreJoinTask(pair, "p2", "c4")
+        guard await firstWithinHangBound(waits2) else { Issue.record("p2's rejoin never parked"); return }
+        await pair.harness.setProbe(nil)
+        rejoin1.cancel()
+        guard let answer1 = await resultWithinHangBound(rejoin1) else { Issue.record("the cancelled rejoin never ended"); return }
+        #expect(isCancellation(answer1), "the cancelled rejoin: \(answer1)")
+        let parked = await pair.harness.barrierTables()
+        #expect(parked.waiters == 1, "the other rejoin isn't parked again: \(parked)")
+        gate1.release(); gate2.release()
+        guard await valueWithinHangBound(left1) != nil, await valueWithinHangBound(left2) != nil else { Issue.record("a leave never returned"); return }
+        guard let answer2 = await resultWithinHangBound(rejoin2) else { Issue.record("the re-parked rejoin never ended"); return }
+        guard case let .success(outcome) = answer2, case .allow = outcome.decision else { Issue.record("the re-parked rejoin: \(answer2)"); return }
+        let after = await pair.harness.differentialRead().model
+        #expect(after.players[PlayerID("p1")] == nil && after.players[PlayerID("p2")] != nil, "players \(after.players.keys)")
     }
 
     @Test("W6 on the core: a rejoin cancelled while it waits in the barrier for the player's leave is withdrawn with CancellationError, and its reservation and arrival token end; the leave then ends and resumes nobody (#943, #953)")
@@ -3274,6 +3340,22 @@ extension KeeperCoreDifferentialTests {
         #expect(ended.coreBarrierWaits.drained.count == 1, "the core's end answered the recording stop: waits \(ended.coreBarrierWaits), stop \(ended.stopPhase)")
         recordHold.release()
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered .done after its record"); return }
+    }
+
+    @Test("A core ended before its drain finished (.endCoreForTesting; at 4d-5 a teardown) answers a recording tick stop's callers at once: nothing would answer them later (Review r8 on #1004, should 2)")
+    func coreEndedBeforeTheDrainAnswersTheRecordingStop() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "stop-record-ended", records: true)
+        let recordHold = WatermarkGate()
+        defer { recordHold.release() }
+        await pair.harness.recorderSubmissions().submit(label: "held") { await recordHold.enterAndWait() }
+        guard await recordHold.waitUntilEntered("the held submission") else { return }
+        let stop = Task { try await pair.harness.call(.shutdown) }
+        guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
+        let recording = await pair.harness.differentialRead().model
+        #expect(recording.stopPhase == .recording && recording.drainPhase == .notStarted, "stop \(recording.stopPhase), drain \(recording.drainPhase)")
+        await pair.harness.drive(.endCoreForTesting)
+        let answered = await resultWithinHangBound(stop)
+        guard case .success(.done)? = answered else { Issue.record("the recording stop wasn't answered when the core ended: \(String(describing: answered))"); return }
     }
 
     @Test("A drain that overtakes a queued tickless shutdown moves the stop on (Review r1 on #969, MF5, m8): the shutdown item is dropped, never applied, and the stop drains with the failure's drain and returns")
