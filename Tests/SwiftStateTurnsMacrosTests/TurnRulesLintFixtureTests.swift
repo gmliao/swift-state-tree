@@ -540,6 +540,27 @@ struct TurnRulesBypassTests {
         #expect(report == [10, 15, 20, 25].map { String(format: Self.uncheckedFinding, $0) }.sorted(), "\(report.joined(separator: "\n"))")
     }
 
+    @Test("unchecked-state: a comment on the var's line or on #endif's line breaks the guard even when the var is the next line")
+    func guardCommentOnAdjacentLines() {
+        let guardLines = "    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED\n    @exclusivity(unchecked)\n    #endif"
+        // The var's keyword is on the line right after #endif in both; only a comment is between them.
+        let source = "public final class TurnCore<M: TurnMachine> {\n"
+            + guardLines + "\n    var ok = 0\n"
+            + guardLines + "\n    /* a comment */ var leadingComment = 0\n"
+            + guardLines + " // a comment\n    var trailingComment = 0\n}\n"
+        let report = TurnRulesLint.check(["Sources/SwiftStateTurns/TurnCore.swift": source], allowMarkers: [], isolatedBoundaries: [])
+        #expect(report == [9, 13].map { String(format: Self.uncheckedFinding, $0) }.sorted(), "\(report.joined(separator: "\n"))")
+    }
+
+    @Test("A stray token is reported at its own line; a patched-in missing token has none, so the fallback reports line 1")
+    func parseErrorLines() {
+        // Unexpected nodes carry the line of the stray `}`.
+        #expect(run("let a = 0\nlet b = 1\n}\nlet d = 3") == ["\(Self.path):3: \(TurnRulesLint.parseMessage)"])
+        // The walk is source accurate, which skips a token the parser made up (the closing brace
+        // here), so the tree's own `hasError` is the only signal and it reports line 1.
+        #expect(run("let a = 0\nlet b = 1\nactor A: TurnActor { let core = c") == ["\(Self.path):1: \(TurnRulesLint.parseMessage)"])
+    }
+
     @Test("A file the parser had to recover is a finding with its line, not a silent loss of facts")
     func parseErrors() {
         #expect(run("actor A: TurnActor { let core = c") == ["\(Self.path):1: \(TurnRulesLint.parseMessage)"])

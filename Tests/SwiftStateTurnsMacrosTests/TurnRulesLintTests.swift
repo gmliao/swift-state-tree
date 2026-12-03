@@ -26,8 +26,8 @@
 // listed here; the script holds a copy for its pre-filter, and `scriptListsMatch` keeps the two
 // equal (rows split on any white space; a row that doesn't parse or repeats a path fails).
 //
-// A file the parser had to recover (a missing token, unexpected nodes) is a finding: a member it
-// lost has no facts. The file set is `swiftFiles`' (PlainDataLintTests.swift): it follows
+// A file the parser had to recover (unexpected nodes at their line, any other recovery at line 1)
+// is a finding: a member it lost has no facts. The file set is `swiftFiles`' (PlainDataLintTests.swift): it follows
 // directory symlinks and skips `.build` and `node_modules` only beside a manifest, where the
 // script's `find` follows none and skips `.build` anywhere; it reads the superset, and a
 // directory it can't read fails the scan with its path.
@@ -133,7 +133,7 @@ enum TurnRulesLint {
         var candidates: [Candidate] = []
         /// One entry per class named TurnCore: its findings and its count of stored vars.
         var turnCores: [(findings: [Located], stored: Int)] = []
-        /// The first line the parser had to recover at (a missing token or unexpected nodes), or nil.
+        /// The first line of unexpected nodes, or line 1 when only `hasError` knows of the recovery, or nil.
         var parseErrorLine: Int?
 
         func allows(_ line: Int, _ rule: String) -> Bool {
@@ -342,7 +342,9 @@ private final class FactsVisitor: SyntaxVisitor {
     }
 
     /// The parser recovers from what it can't read; a member it puts into unexpected nodes or
-    /// patches with a missing token loses its facts, so the first such line is a finding.
+    /// patches a token in loses its facts, so the first such line is a finding. The walk is source
+    /// accurate and never visits a token the parser made up, so a file whose only defect is a
+    /// missing token has no line here; the tree's own `hasError` reports it at line 1 (below).
     private func noteParseError(_ node: some SyntaxProtocol) {
         let at = line(node)
         facts.parseErrorLine = min(facts.parseErrorLine ?? at, at)
@@ -354,7 +356,6 @@ private final class FactsVisitor: SyntaxVisitor {
     }
 
     override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
-        if token.presence == .missing { noteParseError(token) }
         markers(in: token.leadingTrivia, from: token.position)
         markers(in: token.trailingTrivia, from: token.endPositionBeforeTrailingTrivia)
         if identifier(token) == "assumeIsolated" { facts.assumeIsolatedLines.append(line(token)) }
