@@ -574,13 +574,16 @@ extension KeeperModel: TurnMachine {
     typealias BarrierKey = KeeperBarrierKey
     typealias BarrierPayload = KeeperBarrierPayload
 
+    /// `.awaitInitialized` is `.control` too (4d-4): after a failed initialization's drain the
+    /// intake is closed, and every later caller must still get the initialization's failure, as
+    /// the keeper's `ensureInitialized` throws it, not `TurnError.closed`.
     /// The resume, the teardown and the initialization's two owner sends are `.control`: a closed
     /// or full queue must never refuse the input that opens the freeze's barriers, ends the land,
     /// or answers the initialization's waiters (Review on #948, on #966). The choice
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
+        case .resume, .shutdown, .awaitDrained, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }

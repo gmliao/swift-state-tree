@@ -96,27 +96,26 @@ extension LiveLandTurns {
     }
 }
 
-/// A facade entry the live owner refuses because its land hasn't finished initializing (plan
-/// §15, 4d-2, rev 16). The keeper's `join` and `leave` first await the initialization; the core's
-/// `.join` and `.leave` don't, until 4d-4 adds that wait. Until then the facade refuses the call
-/// loudly instead of forwarding it to a land that isn't open. PR 2 carries 4d-2 to 4d-4, so the
-/// refusal never reaches a wired facade.
-struct KeeperFacadeNotInitialized: Error, Equatable {
-    let entry: String
-    let phase: InitializationPhase
-}
-
 /// The facade's joins and leaves on the live owner (plan §15, 4d-2). Each is the keeper's entry
 /// of the same name, as a `.join` or `.leave` call. They are `async`, so no call reaches them
 /// while a core step runs (the step holds the executor): they need no step refusal (4d-1's first
 /// deviation). The kick's leave (`leave(…, entryGeneration:)` on the keeper) has no entry here:
 /// the core's `.join` flow kicks through `joinAfterKick`.
 extension LiveLandTurns {
-    /// Throws `KeeperFacadeNotInitialized` unless the land has finished initializing (4d-2's
-    /// stand-in for 4d-4's wait).
-    func requireInitialized(_ entry: String) throws {
-        let phase = core.read { $0.initializationPhase }
-        guard phase == .done else { throw KeeperFacadeNotInitialized(entry: entry, phase: phase) }
+    /// The keeper's `ensureInitialized`: the core's `.awaitInitialized` wait (4d-4). Answered
+    /// at once once the land initialized, else by the step that ends the initialization; a
+    /// failed one throws its failure, to this caller and every later one. Not withdrawn by the
+    /// caller's cancel (`.ignoresCancel`): the keeper's wait is a task's value, which a cancel
+    /// doesn't end either.
+    func ensureInitialized() async throws {
+        guard case .done = try await callNoted(.awaitInitialized, cancellation: .ignoresCancel) else {
+            preconditionFailure("LiveLandTurns: .awaitInitialized answers .done")
+        }
+    }
+
+    /// `LandKeeper.awaitInitialization()`: the wait, with a failure dropped, as the keeper's.
+    func awaitInitialization() async {
+        try? await ensureInitialized()
     }
 
     /// `LandKeeper.joinReportingAdmission(…)`: the `.join` call. The caller's cancel withdraws
@@ -129,7 +128,11 @@ extension LiveLandTurns {
         services: LandServices,
         admitThroughTransport: Bool
     ) async throws -> KeeperJoinOutcome {
-        try requireInitialized("join")
+        do {
+            try await ensureInitialized()
+        } catch {
+            throw JoinError.landShuttingDown
+        }
         let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport)
         guard case let .join(result) = try await callNoted(.join(call), cancellation: .cancelsCall) else {
             preconditionFailure("LiveLandTurns: .join answers .join")
@@ -153,7 +156,7 @@ extension LiveLandTurns {
     /// `LandKeeper.leave(playerID:clientID:sessionID:)`: the `.leave` call. The caller's cancel
     /// doesn't withdraw it (`.ignoresCancel`): the keeper's leave runs to its end once begun.
     func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID? = nil) async throws {
-        try requireInitialized("leave")
+        try await ensureInitialized()
         guard case .done = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)), cancellation: .ignoresCancel) else {
             preconditionFailure("LiveLandTurns: .leave answers .done")
         }
@@ -165,7 +168,7 @@ extension LiveLandTurns {
 /// place (`.admitAction`, `.admitClientEvent`, `.admitServerInput`); a tickless land in a call
 /// that its input turn answers (`.action`, `.clientEvent`, `.serverInput`). They are `async`,
 /// so no call reaches them while a core step runs: they need no step refusal (4d-1's first
-/// deviation). Until 4d-4 they refuse before the land initialized, as 4d-2's do.
+/// deviation). Each first waits for the initialization (4d-4), as the keeper's entries do.
 extension LiveLandTurns {
     /// `LandKeeper.submitAction(…)`: the intake, with the job caps enforced.
     func submitAction(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws -> ActionSubmission {
@@ -188,7 +191,7 @@ extension LiveLandTurns {
     /// and the cancel already seen at intake as `cancelled`, where the keeper reads
     /// `Task.isCancelled`.
     private func submit(_ envelope: ActionEnvelope, _ caller: KeeperCaller, enforcingLimits: Bool) async throws -> ActionSubmission {
-        try requireInitialized("action")
+        try await ensureInitialized()
         let cancelled = Task.isCancelled
         guard isTickless else {
             guard case let .actionSubmission(result) = query(.admitAction(envelope, caller, enforcingLimits: enforcingLimits, cancelled: cancelled)) else {
@@ -206,10 +209,23 @@ extension LiveLandTurns {
         return try result.get()
     }
 
-    /// `LandKeeper.awaitActionResult(sequence:)`: the job's slot, through the box, with
-    /// `.ignoresCancel` (§10's last row: a cancelled caller must not skip a filled slot).
+    /// `LandKeeper.awaitActionResult(sequence:)`: the job's slot, with `.ignoresCancel` (§10's
+    /// last row: a cancelled caller must not skip a filled slot). The caller's cancel reaches the
+    /// job through its box, as the keeper's does: `onCancel` marks the job and cancels its task,
+    /// synchronously, so a completion that hasn't run yet fails with `CancellationError` instead
+    /// of applying the action (#1004 r1, MF1: an adapter that cancels a disconnected session's
+    /// waiters must not see its action applied). A caller cancelled before the wait gets the same
+    /// at once: `withTaskCancellationHandler` runs `onCancel` before the operation then. The box
+    /// is read in the segment that sends the call, with no await between.
     func awaitActionResult(sequence: Int64) async throws -> InputOutcome {
-        guard case let .input(result) = try await callNoted(.awaitActionResult(sequence: sequence), cancellation: .ignoresCancel) else {
+        let box = store.withSide { $0.actions.jobTask(sequence) }
+        let reply = try await withTaskCancellationHandler {
+            try await callNoted(.awaitActionResult(sequence: sequence), cancellation: .ignoresCancel)
+        } onCancel: {
+            box?.callerCancelled.set()
+            box?.cancel()
+        }
+        guard case let .input(result) = reply else {
             preconditionFailure("LiveLandTurns: .awaitActionResult answers .input")
         }
         return try result.get()
@@ -218,7 +234,7 @@ extension LiveLandTurns {
     /// `LandKeeper.handleClientEvent(…)`: a tick land queues it for its next tick; a tickless
     /// land returns once its input turn applied it, or throws the handler's error.
     func handleClientEvent(_ event: AnyClientEvent, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws {
-        try requireInitialized("clientEvent")
+        try await ensureInitialized()
         let caller = KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)
         guard isTickless else {
             guard case let .clientEventQueued(result) = query(.admitClientEvent(event, caller)) else {
@@ -231,23 +247,33 @@ extension LiveLandTurns {
         }
     }
 
-    /// `LandKeeper.submitServerInput(_:)`: the `.serverInput` facade contract. A tick land's
-    /// query or a tickless land's call, answered with the outcome. Until 4d-4 it throws
-    /// `KeeperFacadeNotInitialized` before the land initialized, as 4d-2's entries do; 4d-4 adds
-    /// the wait, drops the throw, and answers a failed initialization `.refused(.draining)`, as
-    /// the keeper does.
-    func submitServerInput(_ input: any ServerInputPayload) async throws -> ServerInputOutcome {
-        try requireInitialized("serverInput")
+    /// `LandKeeper.submitServerInput(_:)`: the `.serverInput` sender contract (KeeperInput's
+    /// `.serverInput`). It waits for the initialization first and answers `.refused(.draining)`
+    /// when that failed; a closed intake (`TurnError.closed`) is `.refused(.draining)` too, not a
+    /// throw. A tick land takes it in the `.admitServerInput` query, a tickless land in the call.
+    func submitServerInput(_ input: any ServerInputPayload) async -> ServerInputOutcome {
+        do {
+            try await ensureInitialized()
+        } catch {
+            return .refused(.draining)
+        }
         guard isTickless else {
             guard case let .serverInput(outcome) = query(.admitServerInput(input)) else {
                 preconditionFailure("LiveLandTurns: .admitServerInput answers .serverInput")
             }
             return outcome
         }
-        guard case let .serverInput(outcome) = try await callNoted(.serverInput(input), cancellation: .ignoresCancel) else {
-            preconditionFailure("LiveLandTurns: .serverInput answers .serverInput")
+        do {
+            guard case let .serverInput(outcome) = try await callNoted(.serverInput(input), cancellation: .ignoresCancel) else {
+                preconditionFailure("LiveLandTurns: .serverInput answers .serverInput")
+            }
+            return outcome
+        } catch {
+            // `.serverInput` replies with its outcome and never fails: only the core's own
+            // refusals reach here (`TurnError.closed` on a closing land, the contract's case).
+            // The keeper's entry never throws, so any of them is the closing land's answer.
+            return .refused(.draining)
         }
-        return outcome
     }
 
     private nonisolated var isTickless: Bool { definition.lifetimeHandlers.tickHandler == nil }
