@@ -865,4 +865,39 @@ struct PlainDataMacroTests {
         let (_, messages) = expand("@PlainData\nstruct Room {\nvar size: Int\ninit() { size = 0 }\n\(allowed)\n}")
         #expect(!messages.contains { $0.contains("a macro attached to a member") }, "\(messages)")
     }
+
+    /// A `let` with an initial value is never decoded: a synthesized `Decodable` skips it, while
+    /// the synthesized `Encodable` writes it (#1022). One rule for every stored `let`, `Codable`
+    /// or not: a type may gain `Codable` later, and a constant belongs in a `static let`.
+    @Test("A stored let with an initial value is refused, in an #if branch too")
+    func refusesAnInitializedLet() {
+        let (_, messages) = expand("""
+            @PlainData
+            struct Inner: Codable {
+                let fixed: Int = 3
+                var amount: Int
+                #if DEBUG
+                let debugOnly: Int = 1
+                #endif
+            }
+            """)
+        #expect(messages == [
+            "'fixed' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant",
+            "'debugOnly' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant",
+        ], "\(messages)")
+    }
+
+    @Test("A var with a default, a let without one, a static let and a computed var aren't refused")
+    func otherBindingsAreNotRefused() {
+        let (_, messages) = expand("""
+            @PlainData
+            struct Tuning {
+                var speed: Int = 3
+                let maxSpeed: Int
+                static let limit: Int = 10
+                var doubled: Int { speed * 2 }
+            }
+            """)
+        #expect(messages.isEmpty, "\(messages)")
+    }
 }

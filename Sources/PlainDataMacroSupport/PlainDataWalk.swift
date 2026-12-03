@@ -29,6 +29,7 @@ public enum PlainDataWalk {
         _ members: MemberBlockItemListSyntax,
         isEnum: Bool,
         readThrough: Set<String> = [],
+        refusesInitializedLet: Bool = false,
         failed: inout Bool,
         _ context: some MacroExpansionContext
     ) -> String {
@@ -40,7 +41,9 @@ public enum PlainDataWalk {
                     let keyword = clause.poundKeyword.text
                     block.append(clause.condition.map { "\(keyword) \($0.trimmedDescription)" } ?? keyword)
                     if case .decls(let nested) = clause.elements {
-                        let inner = checkLines(nested, isEnum: isEnum, readThrough: readThrough, failed: &failed, context)
+                        let inner = checkLines(
+                            nested, isEnum: isEnum, readThrough: readThrough,
+                            refusesInitializedLet: refusesInitializedLet, failed: &failed, context)
                         if !inner.isEmpty { block.append(inner) }
                     }
                 }
@@ -94,8 +97,19 @@ public enum PlainDataWalk {
                 continue
             }
             let isWrapped = variable.attributes.contains { isReadThrough($0, readThrough) }
+            let isLet = variable.bindingSpecifier.tokenKind == .keyword(.let)
             for binding in variable.bindings {
                 if isComputed(binding) { continue }
+                // A synthesized `Decodable` skips a `let` with an initial value while the
+                // synthesized `Encodable` writes it, so the value on the wire never reaches the
+                // decoded one (#611, #1022).
+                if refusesInitializedLet, isLet, binding.initializer != nil {
+                    context.diagnose(Diagnostic(
+                        node: binding.pattern,
+                        message: PlainDataDiagnostic.initializedLet(binding.pattern.trimmedDescription)))
+                    failed = true
+                    continue
+                }
                 guard binding.pattern.is(IdentifierPatternSyntax.self) else {
                     context.diagnose(Diagnostic(node: binding.pattern, message: PlainDataDiagnostic.pattern))
                     failed = true
@@ -423,6 +437,8 @@ public enum PlainDataDiagnostic: DiagnosticMessage {
     case sharedCaseName(String)
     /// A freestanding macro expansion among a checked type's members.
     case macroExpansion
+    /// A stored `let` with an initial value, which a synthesized `Decodable` never sets (#1022).
+    case initializedLet(String)
 
     /// What to store instead of a Foundation value type, or nil for any other name.
     public static func foundationReplacement(_ name: String) -> String? {
@@ -451,6 +467,7 @@ public enum PlainDataDiagnostic: DiagnosticMessage {
         case .tuple: "a tuple can't conform to PlainData; use PlainPair or a @PlainData struct"
         case .sharedCaseName(let name): "@PlainData can't check enum cases that share the base name '\(name)'; give each case its own name"
         case .macroExpansion: "the PlainData check can't see the storage a macro expansion adds; declare the stored properties in the type"
+        case .initializedLet(let name): "'\(name)' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant"
         }
     }
 

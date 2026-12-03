@@ -1,0 +1,15 @@
+// expect-error: 'fixed' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant
+// A @SnapshotConvertible field type of a payload: the same trap as a @PlainData one (#1022).
+import SwiftStateTree
+
+@SnapshotConvertible
+struct HealDetail: Codable, Sendable {
+    let fixed: Int = 3
+    var amount: Int
+}
+
+@Payload
+struct Heal: ActionPayload {
+    typealias Response = SnippetResponse
+    var detail: HealDetail
+}
