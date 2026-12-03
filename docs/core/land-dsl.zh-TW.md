@@ -129,6 +129,8 @@ HandleAction(BuyAction.self,
 - 透過狀態中持有的 class 參照寫入。state 不能放 class：state 欄位的值是 `PlainData`，在編譯期檢查（#464，[Sync](sync.zh-TW.md#同步狀態只能由-value-type-組成)）。
 - `validate` 中的副作用，例如寫 log：replay 會重複它們。
 
+測試可以抓到第一種，以及不具決定性的 handler：[測試 handler 的決定性](reevaluation.zh-TW.md#測試-handler-的決定性)。
+
 ### Join 檢查
 
 `OnJoin` 不會失敗：玩家能否加入由 `CanJoin` 在 join 收件時決定。`OnJoin` 在之後的 turn 才套用，因此 `CanJoin` 對其他 input 會改變的狀態所做的檢查，到那時可能已經過時（turn 內的 join 檢查由 #588 追蹤）。不要把這類依賴狀態的檢查放在 `CanJoin`，改在 `OnJoin` 處理已經不適合加入的 joiner：讓他成為旁觀者，或發出 event 請他離開。`MaxPlayers` 不受影響：它在插入玩家時檢查，並計入仍在等待中的 joiner。`OnLeave` 也不會失敗：離開一定會發生。
