@@ -129,6 +129,8 @@ A land declares one `HandleAction` per action type, one `HandleEvent` per client
 - A write through a class reference held in the state. State can't hold classes: a state field's value is `PlainData`, checked at compile time (#464, [Sync](sync.md#synced-state-is-made-of-value-types)).
 - Side effects in `validate`, such as logging: replay repeats them.
 
+A test can catch the first kind, and a handler that isn't deterministic: [Testing Handlers for Determinism](reevaluation.md#testing-handlers-for-determinism).
+
 ### Join Checks
 
 `OnJoin` can't fail: whether a player may join is `CanJoin`'s decision, made at join intake. `OnJoin` applies in a later turn, so a `CanJoin` check on state that other inputs change can be stale by then (an in-turn join check is tracked in #588). Keep such state-dependent checks out of `CanJoin`, and handle a joiner that no longer fits in `OnJoin`: make them a spectator, or emit an event asking them to leave. `MaxPlayers` is unaffected: it is checked when the player is inserted, counting the joiners still pending. `OnLeave` can't fail either: a leave always happens.

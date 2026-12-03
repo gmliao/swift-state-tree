@@ -767,6 +767,35 @@ struct PlainDataMacroTests {
         #expect(member.filter { $0.contains("a macro attached to a member") }.map { $0.prefix(while: { $0 != "'" }) } == ["@Other::TaskLocal on "], "\(member)")
     }
 
+    @Test("A module selector on a member type, or on a freestanding directive, isn't the project's spelling or the built-in (#1002)")
+    func moduleSelectorOnMemberTypeAndDirective() {
+        // In `@SwiftStateTree.Other::SnapshotConvertible` the selector sits on the member type:
+        // the name is looked up in `Other`, inside a type named `SwiftStateTree`.
+        let rest = "can't be on a PlainData type: a macro there can add members the PlainData check doesn't see; this type takes only @PlainData, @SnapshotConvertible and attributes that add no members"
+        let (_, member) = expand("""
+            @PlainData
+            @SwiftStateTree.Other::SnapshotConvertible
+            struct Room {
+                var size: Int
+            }
+            """)
+        #expect(member.filter { $0.contains("can't be on a PlainData type") } == [
+            "@SwiftStateTree.Other::SnapshotConvertible " + rest,
+        ], "\(member)")
+        // `#Other::warning` is a macro of `Other` named `warning`, not the compiler directive,
+        // so its storage can't be checked; the bare directive stays exempt.
+        let expansion = "the PlainData check can't see the storage a macro expansion adds; declare the stored properties in the type"
+        let (_, directive) = expand("""
+            @PlainData
+            struct Room {
+                var size: Int
+                #Other::warning("adds storage")
+                #warning("check this")
+            }
+            """)
+        #expect(directive.filter { $0 == expansion }.count == 1, "\(directive)")
+    }
+
     @Test("A macro of the user's own spelled bare like one of the project's isn't refused, and the storage it adds isn't checked: the known limit (#774)")
     func bareNamesakeAddsUncheckedStorage() {
         // An attached macro reads the declaration as written, so the witness checks only the
