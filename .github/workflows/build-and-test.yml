@@ -279,7 +279,9 @@ jobs:
 
     # Catches tests that read DEBUG-only probes (#748), and shows that release registration
     # runs the value walks (RegistrationValueWalkTests, SyncRegistrationTests), and that the
-    # keeper's debug-only fields are absent in release (KeeperCensusTests).
+    # keeper's debug-only fields are absent in release (KeeperCensusTests). It also runs the
+    # keeper turns' allocation budgets (LandKeeperAllocationBudgetTests), which count only in
+    # release on Linux and are disabled in the debug runs.
     - name: Run the keeper, transport and registration tests in release
       shell: bash
       run: |
