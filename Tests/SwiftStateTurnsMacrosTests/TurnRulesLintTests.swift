@@ -22,7 +22,7 @@
 // Together with plain-data (PlainDataLintTests) these tests are the authoritative check.
 // scripts/lint-turns.sh keeps the same rules on a line-oriented reader as a fast pre-filter for
 // scripts/pre-push-checks.sh (no build): it can miss what a line reader can't see. The `facade`
-// rule (inert until K2-2) stays in the script alone. The allow markers and the boundary list are
+// rule (over the file that declares `KeeperOwner`, KeeperOwner.swift) stays in the script alone. The allow markers and the boundary list are
 // listed here; the script holds a copy for its pre-filter, and `scriptListsMatch` keeps the two
 // equal (rows split on any white space; a row that doesn't parse or repeats a path fails).
 //
@@ -344,7 +344,7 @@ private final class FactsVisitor: SyntaxVisitor {
     /// The parser recovers from what it can't read; a member it puts into unexpected nodes or
     /// patches a token in loses its facts, so the first such line is a finding. The walk is source
     /// accurate and never visits a token the parser made up, so a file whose only defect is a
-    /// missing token has no line here; the tree's own `hasError` reports it at line 1 (below).
+    /// missing token has no line here; the tree's own `hasError` reports it at line 1, in `facts(in:)`.
     private func noteParseError(_ node: some SyntaxProtocol) {
         let at = line(node)
         facts.parseErrorLine = min(facts.parseErrorLine ?? at, at)

@@ -17,7 +17,8 @@ import SwiftStateTreeTransport
 package let testHangBound: Duration = .seconds(60)
 
 /// A freeze, settle or auto-resume deadline for tests that hold work while frozen: far above any
-/// runner stall, so only the test's release ends the wait. The suite's time limit bounds a hang.
+/// runner stall, so only the test's release ends the wait. The suite's time limit reports a
+/// hang, but doesn't end a wait that ignores cancellation, as `arrive()` does (#1006).
 /// A test of the deadline itself sets its own short value (#904, #928).
 package let freezeWithoutDeadline: Duration = .seconds(3600)
 
