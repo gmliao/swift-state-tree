@@ -22,6 +22,13 @@ public protocol PlainData {
 /// which fails to compile unless that type is `PlainData`. Every stored property needs a type
 /// annotation; a generic type gets `where T: PlainData` for each parameter a stored value names
 /// (one stored nowhere adds no condition); a class, actor or protocol is refused.
+///
+/// The checks read the declaration as written: an attached macro doesn't see what another one
+/// adds. So the type takes no other attached macro, on itself or on a member that could add
+/// declarations, except this project's macros and built-in attributes that add no members
+/// (`@available`, `@frozen`, `@inlinable`). An attribute inside `#if` is refused too. The
+/// attributes are told apart by spelling: a macro of your own spelled bare like one of this
+/// project's (`@SnapshotConvertible`) passes, and a stored property it adds isn't checked.
 @attached(extension, conformances: PlainData, names: named(_plainDataCheck))
 public macro PlainData() = #externalMacro(module: "SwiftStateTurnsMacros", type: "PlainDataMacro")
 

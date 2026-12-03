@@ -22,18 +22,34 @@ private func squashed(_ text: String) -> String {
 /// The expansion squashed to single spaces, and the diagnostics' messages. `missing`: the
 /// conformances the compiler would report as not yet declared (none when the type declares
 /// PlainData itself).
-private func expand(_ source: String, missing: [String] = ["PlainData"]) -> (text: String, messages: [String]) {
+private func expand(
+    _ source: String,
+    missing: [String] = ["PlainData"],
+    others: [String: MacroSpec] = [:]
+) -> (text: String, messages: [String]) {
     let sourceFile = Parser.parse(source: source)
     let context = BasicMacroExpansionContext(
         sourceFiles: [sourceFile: .init(moduleName: "TestModule", fullFilePath: "test.swift")]
     )
     let spec = MacroSpec(type: PlainDataMacro.self, conformances: missing.map { TypeSyntax(stringLiteral: $0) })
     let expanded = sourceFile.expand(
-        macroSpecs: ["PlainData": spec],
+        macroSpecs: others.merging(["PlainData": spec]) { $1 },
         contextGenerator: { BasicMacroExpansionContext(sharingWith: context, lexicalContext: $0.allMacroLexicalContexts()) },
         indentationWidth: .spaces(4)
     )
     return (squashed(expanded.description), context.diagnostics.map(\.message))
+}
+
+/// A user's member macro that adds a stored reference, for the known limit's test.
+private struct AddsReferenceMacro: MemberMacro {
+    static func expansion(
+        of node: AttributeSyntax,
+        providingMembersOf declaration: some DeclGroupSyntax,
+        conformingTo protocols: [TypeSyntax],
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] {
+        ["var cache: Ref = Ref()"]
+    }
 }
 
 @Suite("@PlainData expansion")
@@ -713,6 +729,25 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(inIf.contains("an attribute inside #if " + rest), "\(inIf)")
+    }
+
+    @Test("A macro of the user's own spelled bare like one of the project's isn't refused, and the storage it adds isn't checked: the known limit (#774)")
+    func bareNamesakeAddsUncheckedStorage() {
+        // An attached macro reads the declaration as written, so the witness checks only the
+        // written fields, and the attribute check can't tell a bare `@SnapshotConvertible` from
+        // this project's. Any other spelling of such a macro is refused (#837). This turns red
+        // if either becomes visible to the macro; then the limit in @PlainData's doc goes too.
+        let (text, messages) = expand("""
+            @PlainData
+            @SnapshotConvertible
+            struct Room {
+                var size: Int
+            }
+            """, others: ["SnapshotConvertible": MacroSpec(type: AddsReferenceMacro.self)])
+        #expect(messages.isEmpty, "\(messages)")
+        #expect(text.contains("var cache: Ref = Ref()"), "\(text)")
+        #expect(text.contains("SwiftStateTurns::PlainDataCheck.field(value.size)"), "\(text)")
+        #expect(!text.contains("value.cache"), "\(text)")
     }
 
     @Test("Beside another of the project's macros, @PlainData leaves the type's attributes to it: one report per type")
