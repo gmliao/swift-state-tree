@@ -29,6 +29,8 @@ enum KeeperFieldHome: Hashable, CustomStringConvertible {
 
     enum OutsideGroup: String {
         case bindingToken, recorder, drainFlag, loopDriver, resolverAbandonment, serverInputCap, playerServices, failureTable, reentrySentinel, stepScope
+        /// The land's serial executor host, shared by the keeper and its core (4d-5, plan rev 4).
+        case executor
     }
 
     var description: String {
@@ -63,6 +65,7 @@ enum KeeperCensus {
         var homes: [String: KeeperFieldHome] = [
             "actor.abandonmentCounter": .outside(.resolverAbandonment),
             "actor.appliedSyncPhaseOffset": .outside(.loopDriver),
+            "actor.executorHost": .outside(.executor),
             "actor.appliedTickPhaseOffset": .outside(.loopDriver),
             "actor.behavior": .container,
             "actor.boundRequester": .outside(.bindingToken),

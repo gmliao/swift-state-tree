@@ -153,6 +153,12 @@ final class DestroyTicket: @unchecked Sendable {
 }
 
 public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
+    /// The land's serial executor (#700 K2-2 4d-5, plan rev 4): this keeper borrows its host's,
+    /// and a core built for it borrows the same one, so the keeper, its core and its adapter
+    /// share one default actor's executor.
+    package nonisolated let executorHost = LandExecutorHost()
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { executorHost.unownedExecutor }
+
     /// Unified pending item for every input kind (`package`: nothing public takes or returns it).
     @PlainData
     package enum PendingItem: Sendable {
