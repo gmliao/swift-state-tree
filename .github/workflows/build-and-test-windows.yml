@@ -132,6 +132,11 @@ jobs:
 
     # The whole suite. POSIX-only suites (ProcessSignalsTests, ShutdownSignalsTests) are compiled
     # out on Windows.
+    #
+    # A failed run re-runs only its failed tests, once (scripts/retry-failed-tests.sh): the shared
+    # runners stall for minutes, and the tests' own short deadlines expire in the stall (#1026:
+    # three runs on 2026-12-03). The step is green only if the retry passes, and it prints both
+    # runs. A test that fails twice, a crash, or more than 25 failed tests stays red.
     - name: Tests
       shell: bash
       env:
@@ -139,9 +144,22 @@ jobs:
         SST_SLOW_RUNNER: "1"
       run: |
         set -o pipefail
-        swift test --skip-build 2>&1 | tee "$RUNNER_TEMP/tests.log" \
-          || { echo "::error title=Tests::the tests failed"; exit 1; }
+        status=0
+        swift test --skip-build --xunit-output "$RUNNER_TEMP/xunit.xml" 2>&1 \
+          | tee "$RUNNER_TEMP/tests.log" || status=$?
         scripts/check-test-run.sh "$RUNNER_TEMP/tests.log" "Tests"
+        if [ "$status" != 0 ]; then
+          filters=$(scripts/retry-failed-tests.sh "$RUNNER_TEMP/xunit-swift-testing.xml") \
+            || { echo "::error title=Tests::the tests failed (exit $status) and weren't retried"; exit 1; }
+          echo "The tests failed (exit $status); re-running only the failed tests once:"
+          echo "$filters"
+          args=()
+          while IFS= read -r filter; do args+=(--filter "$filter"); done <<< "$filters"
+          swift test --skip-build "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/tests-retry.log" \
+            || { echo "::error title=Tests::the tests failed, and failed again on the retry"; exit 1; }
+          scripts/check-test-run.sh "$RUNNER_TEMP/tests-retry.log" "Tests (retry)"
+          echo "::warning title=Tests::tests failed and then passed on the retry (a runner stall?): $(tr '\n' ' ' <<< "$filters")"
+        fi
       timeout-minutes: 30
 
     - name: Keep the test log
@@ -149,7 +167,10 @@ jobs:
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: windows-tests-log
-        path: ${{ runner.temp }}/tests.log
+        path: |
+          ${{ runner.temp }}/tests.log
+          ${{ runner.temp }}/tests-retry.log
+          ${{ runner.temp }}/xunit-swift-testing.xml
         retention-days: 3
         if-no-files-found: ignore
 
