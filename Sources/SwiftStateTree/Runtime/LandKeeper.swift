@@ -1083,7 +1083,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             destroyHandlersStarted: model.destroyHandlersStarted,
             destructionFinished: model.destructionFinished,
             pendingInputs: model.pendingItems.count,
-            tickLoopConfigured: tickLoopConfiguredAt != nil,
+            tickLoopConfigured: actorTickLoopConfiguredAt != nil,
             hasBoundRequester: boundRequester.object != nil
         )
     }
@@ -1697,7 +1697,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             case .startLoops:
                 // In the segment the request came from: no await since its drain check.
                 configureLoops()
-                let tickLoopConfigured = tickLoopConfiguredAt != nil, syncLoopConfigured = syncTask != nil
+                let tickLoopConfigured = actorTickLoopConfiguredAt != nil, syncLoopConfigured = syncTask != nil
                 withTurn { m, side, outputs in
                     m.initializeDone(behavior, &side, &outputs, tickLoopConfigured: tickLoopConfigured, syncLoopConfigured: syncLoopConfigured)
                 }
@@ -3435,12 +3435,31 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Offsets the tick and sync loops captured when they were configured (nil: not started).
-    private(set) var appliedTickPhaseOffset: Duration?
+    private(set) var actorTickPhaseOffset: Duration?
 
     /// When the tick loop was last configured: the reference its phase offset and first
     /// interval are measured from (tests).
-    private(set) var tickLoopConfiguredAt: ContinuousClock.Instant?
-    private(set) var appliedSyncPhaseOffset: Duration?
+    private(set) var actorTickLoopConfiguredAt: ContinuousClock.Instant?
+    private(set) var actorSyncPhaseOffset: Duration?
+
+    /// The tick loop's phase offset, as applied when it was configured (nil: not started). On the
+    /// core path the core's loops (4d-5 PR C, 4e); else this keeper's.
+    var appliedTickPhaseOffset: Duration? {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.appliedTickPhaseOffset } }
+        return actorTickPhaseOffset
+    }
+
+    /// When the tick loop was last configured (tests), on the path that owns the loops.
+    var tickLoopConfiguredAt: ContinuousClock.Instant? {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.tickLoopConfiguredAt } }
+        return actorTickLoopConfiguredAt
+    }
+
+    /// The sync loop's phase offset, as applied (nil: not started), on the path that owns it.
+    var appliedSyncPhaseOffset: Duration? {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.appliedSyncPhaseOffset } }
+        return actorSyncPhaseOffset
+    }
 
     /// Delay before the first iteration of a loop with `interval`: `LandLoopPhase.offset` of
     /// this land's instance ID, or `.zero` when disabled. A keeper created without `landID:`
@@ -3458,8 +3477,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         tickTask?.cancel()
         let phaseOffset = loopPhaseOffset(interval: interval)
         let clock = tickLoopClock
-        appliedTickPhaseOffset = phaseOffset
-        tickLoopConfiguredAt = clock.now()
+        actorTickPhaseOffset = phaseOffset
+        actorTickLoopConfiguredAt = clock.now()
         // The loop holds the keeper only for each iteration's work, never across its sleep: a
         // keeper dropped without a drain then ends its loop and is released, with its recorder
         // and the recorder's spool file (#910). The deinit's cancel can't run while a strong
@@ -5010,7 +5029,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     private func configureSyncLoop(interval: Duration) {
         syncTask?.cancel()
         let phaseOffset = loopPhaseOffset(interval: interval)
-        appliedSyncPhaseOffset = phaseOffset
+        actorSyncPhaseOffset = phaseOffset
         // Weak across the sleep, as the tick loop (#910).
         syncTask = Task { [weak self] in
             if phaseOffset > .zero {
@@ -8906,7 +8925,7 @@ extension KeeperModel {
     /// I4: the initialization is done. Runs after the driver configured the loops, so
     /// `didInitialize` follows the loops, and it is set before the initialization's task ends,
     /// so a waiter that resumes before the starter sees it (#934). The two flags say whether
-    /// the tick and sync loops are configured (`tickLoopConfiguredAt`, `syncTask`: actor
+    /// the tick and sync loops are configured (`actorTickLoopConfiguredAt`, `syncTask`: actor
     /// fields).
     mutating func initializeDone(
         _ behavior: KeeperBehavior<State>,
