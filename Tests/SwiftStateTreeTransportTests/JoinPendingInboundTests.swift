@@ -586,6 +586,9 @@ struct JoinPendingInboundTests {
         // The first drain resumes and runs to its end while the second still holds "b". Its
         // session ended: it must not pop "c" from the new queue.
         firstDispatched.open()
+        // Waiting for the first drain's end before releasing the second is what makes the
+        // failure deterministic: without it, the two resumes race and a missing check shows
+        // only some of the time.
         #expect(await firstEnded.waitForArrivals(1))
         firstEnded.open()
         secondBeforeB.open()

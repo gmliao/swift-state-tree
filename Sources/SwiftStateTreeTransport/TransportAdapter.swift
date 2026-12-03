@@ -565,11 +565,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// Starts the session's drain in a Task of its own and records it until the Task ends.
-    private func startInboundDrain(_ sessionID: SessionID) {
+    private func startInboundDrain(_ sessionID: SessionID, ticket: Ticket<SessionID>) {
         nextInboundDrainToken += 1
         let token = nextInboundDrainToken
-        // The queue this drain owns: a later join under the same session ID has a new one.
-        let ticket = inboundAfterFlip[sessionID]?.ticket
+        // `ticket` is the queue's this drain owns: a later join under the same session ID has
+        // a new one.
         // Actor-isolated: the Task can't run before this segment records it.
         let task = Task {
             await self.drainInbound(sessionID, ticket: ticket)
@@ -2513,7 +2513,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// ID after each awaited dispatch, so it stops once the entry there is another join's (the
     /// session ended and joined again under the same ID, which starts that join's own drain):
     /// it neither pops nor removes that queue (#1033).
-    private func drainInbound(_ sessionID: SessionID, ticket: Ticket<SessionID>?) async {
+    private func drainInbound(_ sessionID: SessionID, ticket: Ticket<SessionID>) async {
         while true {
             guard var drain = inboundAfterFlip[sessionID], drain.ticket == ticket else { return }
             guard !drain.frames.isEmpty else {
@@ -4332,7 +4332,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // The flips (#69), in the commit's segment: the joins end, their waiters resume. Each
         // flip's held events follow its firstSync in this element.
         var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
-        var drainsToStart: [SessionID] = []
+        var drainsToStart: [(sessionID: SessionID, ticket: Ticket<SessionID>)] = []
         for flip in plan.flips where joiningSessions[flip.sessionID]?.ticket == flip.ticket {
             guard let joining = joiningSessions.removeValue(forKey: flip.sessionID) else { continue }
             noteSessionJoined(flip.sessionID, playerID: joining.playerID)
@@ -4348,7 +4348,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                     frames: joining.deferredInbound,
                     bytes: joining.deferredInboundBytes
                 )
-                drainsToStart.append(flip.sessionID)
+                drainsToStart.append((flip.sessionID, joining.ticket))
             }
             eventsHeldForJoiningSessions += joining.heldEvents.count
             inTurnJoinFlips += 1
@@ -4392,8 +4392,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             enqueueFrames(frames, isSyncCycle: isSyncCycle)
             // After the whole flip element (JoinResponse, firstSync, held events) is enqueued: the
             // flipped sessions' deferred frames, each from a Task of its own, never inline here.
-            for sessionID in drainsToStart {
-                startInboundDrain(sessionID)
+            for drain in drainsToStart {
+                startInboundDrain(drain.sessionID, ticket: drain.ticket)
             }
         }
         // After the commit: the joins this plan's events took over the held-event bound. A full
