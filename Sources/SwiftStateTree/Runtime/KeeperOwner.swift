@@ -124,6 +124,13 @@ extension LiveLandTurns {
     /// real result. So `.join` ignores the core's cancel, and the caller's cancel is a set-once
     /// flag the call carries, set synchronously in `onCancel`; every pre-insert step reads it.
     /// `.joinCallerCancelled` then wakes a join parked on its player's leave.
+    ///
+    /// The cut is the pre-insert step's read of the flag, cooperative cancellation's
+    /// linearization point, not the wall-clock moment of the insert: a cancel that lands on
+    /// another thread after that read lets the same step insert, and the caller gets the real
+    /// result. No lock spans the player write. Before the insert a cancel wins over a CanJoin
+    /// or kick resolver's error, but not over a drain that started (`landShuttingDown`, the
+    /// keeper's order at the barrier's release; plan §15).
     func joinReportingAdmission(
         session: PlayerSession,
         clientID: ClientID,

@@ -2327,8 +2327,9 @@ extension KeeperModel {
         case let .canJoinResolvers(call):
             switch result {
             case let .failure(error):
-                // Before J2: no reservation yet.
-                finishJoin(behavior, store, &turn, .failure(error), decided: nil, caller: caller)
+                // Before J2: no reservation yet. Before the insert a cancel voids, so a cancelled
+                // caller gets CancellationError over the resolver's own error (Codex on #1004, C2).
+                finishJoin(behavior, store, &turn, .failure(call.callerCancelled ? CancellationError() : error), decided: nil, caller: caller)
             case let .success(resolverOutputs):
                 joinDrive(behavior, store, &turn, call: call, caller: caller, decided: nil) { m, side, outputs in
                     // Cancelled during CanJoin's resolvers: void before J2 (MF2), with no
@@ -2385,6 +2386,8 @@ extension KeeperModel {
                 let cancelledWhileWaiting = wait.cancelled || decided.call.callerCancelled
                 joinDrive(behavior, store, &turn, call: decided.call, caller: wait.caller, decided: decided) { m, side, outputs in
                     // The keeper's order after the wait: the drain first, then the cancel, then J2c.
+                    // The one place a cancel doesn't win before the insert: a drain that started
+                    // answers landShuttingDown (W6d, b4; plan §15's precedence).
                     guard !side.isDraining else { throw JoinError.landShuttingDown }
                     if cancelledWhileWaiting { throw CancellationError() }
                     return try m.joinAfterKick(behavior, &side, &outputs, decided, kickedGeneration: leavingGeneration)
@@ -2470,7 +2473,9 @@ extension KeeperModel {
         case let .joinAfterKick(decided, kickedGeneration, caller):
             switch result {
             case let .failure(error):
-                finishJoin(behavior, store, &turn, .failure(error), decided: decided, caller: caller)
+                // The kick failed before the insert: a cancelled caller gets CancellationError over
+                // the kick's own error (Codex on #1004, C2).
+                finishJoin(behavior, store, &turn, .failure(decided.call.callerCancelled ? CancellationError() : error), decided: decided, caller: caller)
             case .success:
                 joinDrive(behavior, store, &turn, call: decided.call, caller: caller, decided: decided) { m, side, outputs in
                     // J2c inserts: a caller cancelled during the kick voids the join, after the
