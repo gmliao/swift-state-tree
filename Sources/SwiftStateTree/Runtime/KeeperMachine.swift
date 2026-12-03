@@ -44,6 +44,15 @@ struct KeeperActionJobsWait: Sendable, Equatable {
     let jobs: [Int64]
 }
 
+/// One `stepTickOnce` caller and its tick (4d-5 PR C): answered once that tick's in-flight work
+/// ended, its record taken (`.tickRecordTaken`), as the keeper's `runTick` returns after
+/// `submitTurnRecord`.
+@PlainData
+struct KeeperTickWait: Sendable, Equatable {
+    let caller: InputID
+    let tickId: Int64
+}
+
 @PlainData
 struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// A freeze's callers, by generation: answered true once the in-flight work is 0 with that
@@ -65,10 +74,12 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// registered when it arrived: answered by the first step after which none of them is in the
     /// job table, or by the core's end (4d-5 PR B, B2).
     var actionJobs: [KeeperActionJobsWait] = []
+    /// `stepTickOnce`'s callers (a `.tickDue` with a caller), in tick order (4d-5 PR C).
+    var ticks: [KeeperTickWait] = []
 
     var isEmpty: Bool {
         freeze.isEmpty && initialized.isEmpty && drained.isEmpty && drainEnded.isEmpty && stopsAwaitingInitialization.isEmpty
-            && actionJobs.isEmpty
+            && actionJobs.isEmpty && ticks.isEmpty
     }
 }
 
@@ -657,9 +668,13 @@ extension KeeperModel: TurnMachine {
         switch input {
         case let .tickDue(fold, foldStart, epoch):
             // A tick from a loop the drain or a restart replaced: no step, no work (M5).
-            if let epoch, epoch != loopEpoch { break }
+            if let epoch, epoch != loopEpoch {
+                if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+                break
+            }
             if behavior.isTickless {
                 ticklessTickStep(behavior, store, &turn)
+                if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
             } else {
                 tickDueStep(behavior, store, &turn, fold: fold, foldStart: foldStart)
             }
@@ -945,6 +960,7 @@ extension KeeperModel: TurnMachine {
             // The tick-record hold (plan §13.1): the tick's in-flight work ends here, once.
             precondition(ticksInFlight > 0, "the record of tick \(tickId) was taken with no tick in flight")
             endTick(behavior, store, &turn)
+            answerTickWaits(&turn, through: tickId)
         case .shutdown:
             // The keeper's `forceShutdown`: `ensureInitialized` first, so a stop before the
             // initialization ended, done or failed, waits for it, whatever drain runs meanwhile.
@@ -1220,8 +1236,25 @@ extension KeeperModel: TurnMachine {
         // An ended core runs no job step: its jobs were released or abandoned with the land.
         done += coreBarrierWaits.actionJobs.map(\.caller)
         coreBarrierWaits.actionJobs.removeAll()
+        // An ended core takes no record: its ticks' callers return, as the job waits do.
+        done += coreBarrierWaits.ticks.map(\.caller)
+        coreBarrierWaits.ticks.removeAll()
         for caller in done { turn.reply(to: caller, .success(.done)) }
         turn.endAll()
+    }
+
+    /// Answers the `stepTickOnce` callers whose tick ended, up to `tickId` (4d-5 PR C).
+    mutating func answerTickWaits(_ turn: inout Turn<KeeperModel<State>>, through tickId: Int64) {
+        guard !coreBarrierWaits.ticks.isEmpty else { return }
+        var waiting: [KeeperTickWait] = []
+        for wait in coreBarrierWaits.ticks {
+            if wait.tickId <= tickId {
+                turn.reply(to: wait.caller, .success(.done))
+            } else {
+                waiting.append(wait)
+            }
+        }
+        coreBarrierWaits.ticks = waiting
     }
 
     /// Answers each `.awaitActionJobs` caller whose jobs have all left the job table, after a
@@ -1855,9 +1888,15 @@ extension KeeperModel {
         guard let handler = behavior.definition.lifetimeHandlers.tickHandler else {
             preconditionFailure("K2-1: a tickless land's tick is routed with the input drain")
         }
-        guard tickAdmit() == .admitted else { return }
+        // `stepTickOnce`'s call (the loops send without one): answered when the tick ended.
+        let caller = turn.input
+        guard tickAdmit() == .admitted else {
+            if let caller { turn.reply(to: caller, .success(.done)) }
+            return
+        }
         guard let tickId = store.withSide({ side in tickStart(side) }) else {
             store.withSide { side in debugEndWork(&side) }
+            if let caller { turn.reply(to: caller, .success(.done)) }
             return
         }
         // `runTick` fires it right before the turn; `tickTurnBody` fires only "turn-end".
@@ -1873,9 +1912,11 @@ extension KeeperModel {
         // and the work count across `submitTurnRecord`'s await, a tick with a submission ends in
         // `.tickRecordTaken`'s step. Without one it ends here, in this step, as before.
         if let submission {
+            if let caller { coreBarrierWaits.ticks.append(KeeperTickWait(caller: caller, tickId: tickId)) }
             turn.run(.awaitTickRecord(submission: submission, tickId: tickId))
         } else {
             endTick(behavior, store, &turn)
+            if let caller { turn.reply(to: caller, .success(.done)) }
         }
     }
 

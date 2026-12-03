@@ -354,7 +354,9 @@ extension LiveLandTurns {
         guard (try? await ensureInitialized()) != nil else { return }
         // As the keeper's `runTickTurn`: the pending fold goes with the tick (4e).
         let (fold, foldStart) = takePendingFold()
-        sendNoted(.tickDue(fold: fold, foldStart: foldStart))
+        // A call: it returns once the tick ended, its record taken, as the keeper's `runTick`
+        // returns after `submitTurnRecord` (4d-5 PR C, the core barrier `ticks`).
+        _ = try? await callNoted(.tickDue(fold: fold, foldStart: foldStart), cancellation: .ignoresCancel)
     }
 
     /// `LandKeeper.waitForActionJobs()`: returns once every action job registered when it
