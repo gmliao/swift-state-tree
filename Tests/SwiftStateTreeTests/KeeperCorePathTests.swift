@@ -70,6 +70,7 @@ private final class ReenteringWitnessTransport: LandKeeperTransport, @unchecked 
 extension LiveLandTurns where State == RoutingPinState {
     /// The core's state log (tests).
     func logForTesting() -> [String] { core.read { $0.state.log } }
+    func lastCommittedTickIdForTesting() -> Int64 { core.read { $0.lastCommittedTickId } }
 }
 
 /// A land whose OnInitialize resolver throws: its initialization fails and it tears itself down.
@@ -191,6 +192,60 @@ struct KeeperCorePathTests {
         await keeper.waitForDrainTaskForTesting()
         await keeper.waitForFailedInitializationTeardownForTesting()
         #expect(transport.destroyedCount == 1)
+    }
+
+    /// Each forwarded input entry reaches the core: the core's log has its entry, and the
+    /// keeper's own model, which would answer if the forward were gone, stays untouched.
+    @Test("Under .core, the input entries forward: join(session:), the action entries, the client event and the server input reach the core")
+    func inputEntriesForward() async throws {
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+        }
+        let core = try #require(keeper.liveTurns)
+        _ = try await keeper.join(session: PlayerSession(playerID: p1.rawValue), clientID: c1, sessionID: s1, services: LandServices())
+        let action = ActionEnvelope(typeIdentifier: String(describing: RoutingPinAction.self), payload: AnyCodable(RoutingPinAction(tag: "a")))
+        _ = try await keeper.handleActionEnvelope(action, playerID: p1, clientID: c1, sessionID: s1)
+        let submitted = ActionEnvelope(typeIdentifier: String(describing: RoutingPinAction.self), payload: AnyCodable(RoutingPinAction(tag: "s")))
+        guard case .completed = try await keeper.submitAction(submitted, playerID: p1, clientID: c1, sessionID: s1) else {
+            Issue.record("a tickless action without resolvers completes in its call")
+            return
+        }
+        try await keeper.handleClientEvent(AnyClientEvent(RoutingPinClientEvent(tag: "e")), playerID: p1, clientID: c1, sessionID: s1)
+        _ = await keeper.submitServerInput(RoutingPinInput(tag: "i"))
+        #expect(await core.logForTesting() == ["initialize", "join:p1", "action:a", "action:s", "event:e", "input:i"])
+        #expect(await keeper.differentialReadForTesting().model.state.log.isEmpty, "no keeper body ran")
+        await keeper.forceShutdown()
+    }
+
+    @Test("Under .core, the debug entries forward: a freeze is the core's, its drain and resume too")
+    func debugEntriesForward() async throws {
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+        }
+        let core = try #require(keeper.liveTurns)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
+        #expect(await keeper.isDebugFrozen() == true, "the keeper's own model isn't frozen; the core is")
+        #expect(await keeper.debugDrain(generation: 1, timeout: .seconds(10)) == .drained)
+        await keeper.debugResume(generation: 1)
+        #expect(await keeper.isDebugFrozen() == false)
+        // The committed tick id is the core's (on a tickless land, the keeper's model has the
+        // same value, so this one doesn't tell a missing forward apart).
+        #expect(await keeper.debugLastCommittedTickId() == (await core.lastCommittedTickIdForTesting()))
+        await keeper.forceShutdown()
+    }
+
+    @Test("Under .core, the sync queries forward: the core's attached port gets a ticket and a sync turn, which the keeper's model, with no port, would refuse")
+    func syncQueriesForward() async throws {
+        let transport = CycleTransport()
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
+        }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        #expect(await keeper.syncTurnTicket(via: transport) != nil)
+        let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
+        #expect(result != InTurnSyncResult.unsupported, "the core ran the sync turn for its attached port")
+        await keeper.forceShutdown()
     }
 
     /// Runs on the cloud worker (an exit test). The child has no task-local of the parent, so
