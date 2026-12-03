@@ -162,7 +162,7 @@ public struct SnapshotConvertibleMacro: ExtensionMacro {
             // The sibling writes the conformance and the checks.
         } else if PlainDataWalk.hasAttribute(named: "StateNodeBuilder", in: attributes) {
             if protocols.contains(where: { $0.trimmedDescription.hasSuffix("PlainData") }) {
-                extensions.append(try ExtensionDeclSyntax("extension \(type.trimmed): SwiftStateTurns.PlainData {}"))
+                extensions.append(try ExtensionDeclSyntax("extension \(type.trimmed): SwiftStateTurns::PlainData {}"))
             }
         } else {
             extensions += PlainDataExtension.build(
