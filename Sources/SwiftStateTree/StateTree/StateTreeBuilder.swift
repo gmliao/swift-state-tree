@@ -101,9 +101,11 @@ public macro SnapshotConvertible(atomic: Bool = false) = #externalMacro(
 ///
 /// A stored property inside `#if` is refused (#1031): the generated members read only the
 /// type's top-level fields, while the synthesized `Codable` keeps a conditional one, so the
-/// positional encodings would drop it. Generating them per branch isn't done: a schema is
-/// generated once, so a field that exists in one build configuration only would also differ
-/// between a client and a server built differently.
+/// positional encodings would drop it. A `CodingKeys` declared inside `#if`, or one of its cases
+/// inside `#if`, is refused too: the wire keys would depend on the build configuration. Declare
+/// them outside `#if`, and keep debug-only data out of the payload. Generating the members per
+/// branch isn't done: a schema is generated once, so a field that exists in one build
+/// configuration only would also differ between a client and a server built differently.
 ///
 /// Example:
 /// ```swift

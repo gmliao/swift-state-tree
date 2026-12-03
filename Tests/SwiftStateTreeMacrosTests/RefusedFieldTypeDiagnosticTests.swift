@@ -177,6 +177,106 @@ struct RefusedFieldTypeDiagnosticTests {
             }
             """)
         #expect(notStored.isEmpty, "\(notStored)")
+        let elseIfOnly = diagnostics("""
+            @Payload
+            struct Hit: ServerEventPayload {
+                var hp: Int
+                #if os(Linux)
+                #elseif DEBUG
+                var trace: Int = 0
+                #endif
+            }
+            """)
+        #expect(elseIfOnly == [message], "\(elseIfOnly)")
+        let observed = diagnostics("""
+            @Payload
+            struct Hit: ServerEventPayload {
+                var hp: Int
+                #if DEBUG
+                var trace: Int = 0 {
+                    didSet {}
+                }
+                #endif
+            }
+            """)
+        #expect(observed == [message], "\(observed)")
+    }
+
+    @Test("@Payload refuses a CodingKeys inside #if, or a CodingKeys case inside #if, once; other CodingKeys members there are fine (#1031)")
+    func payloadCodingKeysInIfConfig() {
+        let keysMessage = "@Payload: CodingKeys inside #if makes the wire keys depend on the build configuration; declare it outside #if"
+        let keys = diagnostics("""
+            @Payload
+            struct Hit: ServerEventPayload {
+                var hp: Int
+                #if DEBUG
+                enum CodingKeys: String, CodingKey {
+                    case hp = "h"
+                }
+                #endif
+            }
+            """)
+        #expect(keys == [keysMessage], "\(keys)")
+        let nestedKeys = diagnostics("""
+            @Payload
+            struct Hit: ServerEventPayload {
+                var hp: Int
+                #if os(Linux)
+                #else
+                #if DEBUG
+                enum CodingKeys: String, CodingKey {
+                    case hp = "h"
+                }
+                #endif
+                #endif
+            }
+            """)
+        #expect(nestedKeys == [keysMessage], "\(nestedKeys)")
+        let caseMessage = "@Payload: CodingKeys case 'name' inside #if makes the wire keys depend on the build configuration; declare it outside #if"
+        let keyCase = diagnostics("""
+            @Payload
+            struct Hit: ServerEventPayload {
+                var hp: Int
+                var name: String
+                enum CodingKeys: String, CodingKey {
+                    case hp
+                    #if DEBUG
+                    case name = "n"
+                    #else
+                    case name
+                    #endif
+                }
+            }
+            """)
+        #expect(keyCase == [caseMessage], "\(keyCase)")
+        let elseIfCase = diagnostics("""
+            @Payload
+            struct Hit: ServerEventPayload {
+                var hp: Int
+                var name: String
+                enum CodingKeys: String, CodingKey {
+                    case hp
+                    #if os(Linux)
+                    #elseif DEBUG
+                    case name = "n"
+                    #endif
+                }
+            }
+            """)
+        #expect(elseIfCase == [caseMessage], "\(elseIfCase)")
+        let otherMember = diagnostics("""
+            @Payload
+            struct Hit: ServerEventPayload {
+                var hp: Int
+                enum CodingKeys: String, CodingKey {
+                    case hp = "h"
+                    #if DEBUG
+                    static let note: String = "debug"
+                    #endif
+                }
+            }
+            """)
+        #expect(otherMember.isEmpty, "\(otherMember)")
     }
 
     // MARK: Decimal (#597)

@@ -360,6 +360,34 @@ struct StatePlainDataMacroTests {
         #expect(messages.first == "@SnapshotConvertible: stored property 'trace' inside #if isn't converted; declare it outside #if", "\(messages)")
     }
 
+    @Test("@SnapshotConvertible refuses a stored property in an #elseif clause only, and an observed one inside #if (#1031)")
+    func snapshotStoredInElseIfAndObserved() {
+        let message = "@SnapshotConvertible: stored property 'trace' inside #if isn't converted; declare it outside #if"
+        let (_, elseIfOnly) = expand("""
+            @SnapshotConvertible
+            struct Value: Codable {
+                var count: Int = 0
+                #if os(Linux)
+                #elseif DEBUG
+                var trace: Int = 0
+                #endif
+            }
+            """)
+        #expect(elseIfOnly.first == message, "\(elseIfOnly)")
+        let (_, observed) = expand("""
+            @SnapshotConvertible
+            struct Value: Codable {
+                var count: Int = 0
+                #if DEBUG
+                var trace: Int = 0 {
+                    didSet {}
+                }
+                #endif
+            }
+            """)
+        #expect(observed.first == message, "\(observed)")
+    }
+
     @Test("A state type's allowed attributes, qualified or not, add no diagnostic")
     func stateTypeAttributesAllowed() {
         let (_, messages) = expand("""
