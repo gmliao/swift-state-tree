@@ -44,7 +44,15 @@ public struct PayloadMacro: MemberMacro {
             throw DiagnosticsError(diagnostics: [Diagnostic(node: Syntax(declaration), message: error)])
         }
         
-        // Collect all stored properties
+        // The field metadata, the positional writer and the wire keys read only the type's
+        // top-level fields, while the synthesized `Codable` keeps a conditional one, so the
+        // positional encodings would drop it: refused, as `@SnapshotConvertible` does (#1031).
+        if let stored = PlainDataWalk.firstStoredPropertyInIfConfig(structDecl.memberBlock.members) {
+            let name = stored.bindings.first?.pattern.trimmedDescription ?? "?"
+            let diagnostic = Diagnostic(node: Syntax(stored), message: PayloadDiagnostics.storedInIfConfig(name))
+            throw DiagnosticsError(diagnostics: [diagnostic])
+        }
+
         // Collect all stored properties and sort them by name (ASCII)
         var diagnostics: [Diagnostic] = []
         let properties = collectStoredProperties(from: structDecl, diagnostics: &diagnostics)
@@ -501,6 +509,14 @@ private struct PayloadDiagnostics: DiagnosticMessage, @unchecked Sendable {
         PayloadDiagnostics(
             message: "generic parameter '\(name)' is stored in '\(field)'; a payload must declare '\(name): PlainData'",
             diagnosticID: MessageID(domain: "SwiftStateTreeMacros", id: "payloadUnconstrainedParameter"),
+            severity: .error
+        )
+    }
+
+    static func storedInIfConfig(_ name: String) -> PayloadDiagnostics {
+        PayloadDiagnostics(
+            message: "@Payload: stored property '\(name)' inside #if isn't in the field metadata or the positional encodings; declare it outside #if",
+            diagnosticID: MessageID(domain: "SwiftStateTreeMacros", id: "payloadStoredInIfConfig"),
             severity: .error
         )
     }

@@ -99,6 +99,12 @@ public macro SnapshotConvertible(atomic: Bool = false) = #externalMacro(
 /// method that returns metadata for schema generation. For types conforming to `ActionPayload`,
 /// it also generates `static func getResponseType()` to surface the associated `Response` type.
 ///
+/// A stored property inside `#if` is refused (#1031): the generated members read only the
+/// type's top-level fields, while the synthesized `Codable` keeps a conditional one, so the
+/// positional encodings would drop it. Generating them per branch isn't done: a schema is
+/// generated once, so a field that exists in one build configuration only would also differ
+/// between a client and a server built differently.
+///
 /// Example:
 /// ```swift
 /// @Payload
