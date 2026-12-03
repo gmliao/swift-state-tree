@@ -90,7 +90,7 @@ dependent on the machine), 12 and 13 (permessage-deflate).
 
 `expected-failures.txt` lists the FAILED cases the gate lets through: none from the baseline run
 since #822, whose Autobahn workflow run had 0 FAILED, 11 NON-STRICT, 3 INFORMATIONAL and 233 OK of
-247, plus `6.4.4`, listed as `timing` because its result depends on timing (below). Before #822,
+247, plus `6.4.3` and `6.4.4`, listed as `timing` because their result depends on timing (below). Before #822,
 #813's run had 11 FAILED: 5.9–5.18, a bad fragment sequence the server didn't fail (#822 fails it
 with 1002), and 6.4.4.
 
@@ -99,9 +99,8 @@ The NON-STRICT cases, for reference:
 | Cases | What the suite saw |
 |-------|--------------------|
 | 3.2, 3.3, 4.1.3, 4.1.4, 4.2.3, 4.2.4, 5.15 | The connection is failed with 1002 as expected, but a message sent before the bad frame in the same chop isn't echoed first: the failure closes the connection before the message's echo goes out. |
-| 6.4.1–6.4.3 | Invalid UTF-8 across fragments: the check runs on the complete message, so the connection fails at the message's end, not at the first bad fragment. |
-| 6.4.4 | One invalid frame sent in three chops. NIO's frame decoder hands over a frame only once all of it has arrived, so the check can't fail fast inside one frame. On #813's run the suite timed out and closed first (FAILED); on #822's it saw the 1007 close (NON-STRICT). It depends on timing, so it may show as FAILED again; that is why it is listed. When it is
-NON-STRICT the run warns that a listed case isn't FAILED. |
+| 6.4.1, 6.4.2 | Invalid UTF-8 across fragments: the check runs on the complete message, so the connection fails at the message's end, not at the first bad fragment. |
+| 6.4.3, 6.4.4 | One invalid text frame sent in three chops, 1 s apart. NIO's frame decoder hands over a frame only once all of it has arrived, so the check can't fail fast inside one frame, and the connection fails with 1007 at the frame's end (NON-STRICT). They are listed as `timing` because of the keepalive ping (#1014): a session's first ping comes at a hash-derived offset in (0, 30 s) (`WebSocketSessionHandler.initialPingDelay`), then every 30 s. When one lands between the chops, the suite's client sends its Pong inside its own unfinished frame (in 6.4.3 on run 47027468164: `RO 89 00`, then a 6-byte Pong with 10 bytes of the text frame still unsent). The rest of the stream is misframed, the server closes with 1002 instead of 1007, and the suite reports FAILED, or NON-STRICT if its own timeout lands first. Across 25 runs every FAILED 6.4.3 or 6.4.4 had a ping inside the case and none without one; in the separate-frame cases (6.4.1, 6.4.2, 5.19, 5.20) a ping is harmless, because a Pong between frames is legal. When they are NON-STRICT the run warns that a listed case isn't FAILED. |
 
 A case that fails and isn't listed is a regression: the run fails. A listed case that passes is a
 fix: update the file with the second command above in the same change.
