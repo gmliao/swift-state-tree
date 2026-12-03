@@ -353,31 +353,37 @@ struct ResolverDeadlineTests {
         #expect(await keeper.playerCount() == 1)
     }
 
-    @Test("Cancelling the caller cancels its resolvers: the join fails at once, no player is left, nothing times out")
+    /// The core's join contract (plan §15, divergence (e), flipped at 4d-5): after the insert the
+    /// join runs to completion, and a caller's cancel doesn't reach OnJoin's resolvers. A
+    /// resolver that only ends when cancelled therefore runs to its deadline, which rolls the
+    /// entry back, as any resolver timeout does.
+    @Test("Cancelling the caller after the insert doesn't cancel its OnJoin resolver: the resolver's deadline ends it, and the entry rolls back")
     func callerCancellation() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
         let joining = Task {
-            try await withDeadline(generous, metrics: metrics) { try await join(keeper, "sleep-6") }
+            // Long enough for the case to see the insert, short enough to wait out.
+            try await withDeadline(.seconds(2), metrics: metrics) { try await join(keeper, "sleep-6") }
         }
         // Inserted, then in its OnJoin resolver.
         _ = try await withinDeadline("the join is in its resolver") { () async -> Void in
             while await keeper.playerCount() == 0 { await Task.yield() }
         }
         joining.cancel()
-        _ = try await withinDeadline("the cancelled join returns") { () async -> Void in
+        _ = try await withinDeadline("the join returns at its resolver's deadline") { () async -> Void in
             _ = await joining.result
         }
-        await #expect(throws: CancellationError.self) { try await joining.value }
-        #expect(await keeper.playerCount() == 0)
-        // Abandoned while its task ends, which it does at once: it honours cancellation.
-        _ = try await withinDeadline("the cancelled group ends") { () async -> Void in
+        await #expect(throws: ResolverExecutionError.self) { try await joining.value }
+        #expect(await keeper.playerCount() == 0, "the timeout rolled the entry back")
+        #expect(metrics.snapshot.timeouts == 1, "the deadline ended the resolver, not the cancel")
+        _ = try await withinDeadline("the timed-out resolver ends") { () async -> Void in
             while metrics.snapshot.abandoned != 0 { await Task.yield() }
         }
-        #expect(metrics.snapshot == .init(timeouts: 0, abandoned: 0, onLeaveDropped: 0))
     }
 
-    @Test("Cancelling the caller of a resolver that ignores cancellation returns at once: abandoned, not timed out")
+    /// The same contract with a resolver held at its gate: the cancel neither ends the join nor
+    /// abandons the resolver; the join completes once the resolver does.
+    @Test("Cancelling the caller of a held OnJoin resolver after the insert: the join completes when the resolver does, nothing abandoned or timed out")
     func callerCancellationWithStuckResolver() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
@@ -389,18 +395,14 @@ struct ResolverDeadlineTests {
         }
         guard await gate.waitUntilEntered() else { return }
         joining.cancel()
+        gate.release()
         // Well before the 30 s deadline.
         _ = try await withinDeadline("the cancelled join returns", deadline: .seconds(10)) { () async -> Void in
             _ = await joining.result
         }
-        await #expect(throws: CancellationError.self) { try await joining.value }
-        #expect(await keeper.playerCount() == 0)
-        #expect(metrics.snapshot == .init(timeouts: 0, abandoned: 1, onLeaveDropped: 0, abandonedOnJoin: 1))
-
-        gate.release()
-        _ = try await withinDeadline("the abandoned group ends") { () async -> Void in
-            while metrics.snapshot.abandoned != 0 { await Task.yield() }
-        }
+        try await joining.value
+        #expect(await keeper.playerCount() == 1, "the join completed after the insert")
+        #expect(metrics.snapshot == .init(timeouts: 0, abandoned: 0, onLeaveDropped: 0))
     }
 
     @Test("A caller cancelled before its resolvers start: the call throws CancellationError, it doesn't hang")
