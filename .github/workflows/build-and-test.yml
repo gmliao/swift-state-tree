@@ -31,15 +31,18 @@ on:
         type: boolean
         default: false
 
-# A new push to a pull request cancels that pull request's run still in progress. Nothing else
-# shares a group, so nothing else is ever cancelled: a push (main, exp/**) and every call from the
-# nightly (`full_matrix`, whatever event started the nightly) each get a group of their own run.
-# That matters even with cancel-in-progress false: GitHub keeps one pending run per group and
-# cancels the older pending one. The prefix keeps this workflow's groups apart from
-# the other called workflow's in the same nightly run, which shares its run_id.
+# A new push to a pull request cancels that pull request's run still in progress, and a new push
+# to main cancels main's older run still queued or in progress (one `main-push` group). Trade-off:
+# an intermediate main SHA may end unverified; its pull request's head was verified, and a red on
+# the newest SHA is bisected by rerunning the cancelled runs. Nothing else shares a group: a push
+# to exp/** (a measurement round may need every SHA) and every call from the nightly
+# (`full_matrix`, whatever event started the nightly) each get a group of their own run. That
+# matters even with cancel-in-progress false: GitHub keeps one pending run per group and cancels
+# the older pending one. The prefix keeps this workflow's groups apart from the other called
+# workflow's in the same nightly run, which shares its run_id.
 concurrency:
-  group: build-and-test-${{ github.event_name == 'pull_request' && !inputs.full_matrix && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && !inputs.full_matrix }}
+  group: build-and-test-${{ github.event_name == 'pull_request' && !inputs.full_matrix && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.full_matrix && 'main-push' || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ !inputs.full_matrix && (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   # One debug build of the package and its tests serves every variant: the variants differ only in

@@ -28,6 +28,22 @@ on:
       - 'Notes/**'
       - '.devcontainer/**'
       - 'README*'
+      # Read by no job of this workflow: other workflows' files and scripts, the pre-push
+      # checks, and deep-research (build-and-test runs those).
+      - 'deep-research/**'
+      - 'scripts/autobahn/**'
+      - 'scripts/nightly-*.sh'
+      - 'scripts/test-nightly-scripts.sh'
+      - 'scripts/pre-push-checks.sh'
+      - 'scripts/test-pre-push-checks.sh'
+      - 'scripts/check-plan-index.sh'
+      - 'scripts/check-plan-probes.sh'
+      - 'scripts/check-ci-image-pin.sh'
+      - '.github/workflows/autobahn.yml'
+      - '.github/workflows/nightly.yml'
+      - '.github/workflows/plan-index.yml'
+      - '.github/workflows/image-pin.yml'
+      - '.github/workflows/differential-paths.yml'
   pull_request:
     # Experiment branches (exp/**) get the same CI as in the Linux workflow.
     branches: [ "main", "exp/**" ]
@@ -37,13 +53,33 @@ on:
       - 'Notes/**'
       - '.devcontainer/**'
       - 'README*'
+      # Read by no job of this workflow: other workflows' files and scripts, the pre-push
+      # checks, and deep-research (build-and-test runs those).
+      - 'deep-research/**'
+      - 'scripts/autobahn/**'
+      - 'scripts/nightly-*.sh'
+      - 'scripts/test-nightly-scripts.sh'
+      - 'scripts/pre-push-checks.sh'
+      - 'scripts/test-pre-push-checks.sh'
+      - 'scripts/check-plan-index.sh'
+      - 'scripts/check-plan-probes.sh'
+      - 'scripts/check-ci-image-pin.sh'
+      - '.github/workflows/autobahn.yml'
+      - '.github/workflows/nightly.yml'
+      - '.github/workflows/plan-index.yml'
+      - '.github/workflows/image-pin.yml'
+      - '.github/workflows/differential-paths.yml'
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels that pull request's run, and a new push to main cancels
+# main's older run still queued or in progress (one `main-push` group): an intermediate main SHA
+# may end unverified (its pull request's head was verified; a red on the newest SHA is bisected by
+# rerunning the cancelled runs). A push to exp/** keeps a group of its own run.
 concurrency:
-  group: build-and-test-windows-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: build-and-test-windows-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-push' || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   windows:

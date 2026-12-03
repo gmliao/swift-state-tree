@@ -8,10 +8,63 @@ name: Differential harness
 on:
   push:
     branches: [ "main" ]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - 'Notes/**'
+      - '.devcontainer/**'
+      - 'README*'
+      # Read by no job of this workflow: other workflows' files and scripts, the pre-push
+      # checks, and deep-research (build-and-test runs those).
+      - 'deep-research/**'
+      - 'scripts/autobahn/**'
+      - 'scripts/nightly-*.sh'
+      - 'scripts/test-nightly-scripts.sh'
+      - 'scripts/pre-push-checks.sh'
+      - 'scripts/test-pre-push-checks.sh'
+      - 'scripts/check-plan-index.sh'
+      - 'scripts/check-plan-probes.sh'
+      - 'scripts/check-ci-image-pin.sh'
+      - '.github/workflows/autobahn.yml'
+      - '.github/workflows/nightly.yml'
+      - '.github/workflows/plan-index.yml'
+      - '.github/workflows/image-pin.yml'
+      - '.github/workflows/differential-paths.yml'
   pull_request:
     branches: [ "main" ]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - 'Notes/**'
+      - '.devcontainer/**'
+      - 'README*'
+      # Read by no job of this workflow: other workflows' files and scripts, the pre-push
+      # checks, and deep-research (build-and-test runs those).
+      - 'deep-research/**'
+      - 'scripts/autobahn/**'
+      - 'scripts/nightly-*.sh'
+      - 'scripts/test-nightly-scripts.sh'
+      - 'scripts/pre-push-checks.sh'
+      - 'scripts/test-pre-push-checks.sh'
+      - 'scripts/check-plan-index.sh'
+      - 'scripts/check-plan-probes.sh'
+      - 'scripts/check-ci-image-pin.sh'
+      - '.github/workflows/autobahn.yml'
+      - '.github/workflows/nightly.yml'
+      - '.github/workflows/plan-index.yml'
+      - '.github/workflows/image-pin.yml'
+      - '.github/workflows/differential-paths.yml'
   merge_group:
   workflow_dispatch:
+
+# A new push to a pull request cancels that pull request's run, and a new push to main cancels
+# main's older run still queued or in progress (one `main-push` group): an intermediate main SHA
+# may end unverified (its pull request's head was verified; a red on the newest SHA is bisected by
+# rerunning the cancelled runs). A merge_group or workflow_dispatch run keeps a group of its own
+# run, so a gate run in a merge queue is never cancelled by another.
+concurrency:
+  group: differential-harness-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-push' || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: read
