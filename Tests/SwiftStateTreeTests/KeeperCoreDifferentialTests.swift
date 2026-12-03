@@ -2170,7 +2170,9 @@ struct KeeperCoreDifferentialTests {
         guard await coreGate.waitUntilEntered("the core's resolver") else { return }
         coreWait.cancel()
         // The facade's `onCancel` cancelled the job's task through its box, not only marked it.
-        #expect(coreBox?.installedTask?.isCancelled == true && coreBox?.callerCancelled.isSet == true, "the box: task cancelled \(String(describing: coreBox?.installedTask?.isCancelled)), marked \(String(describing: coreBox?.callerCancelled.isSet))")
+        // The box's decision: the start may install its task after the resolver entered the gate,
+        // so a cancel before the install is the pending mark (Review r3 on #1004).
+        #expect(coreBox?.isCancelledForTesting == true && coreBox?.callerCancelled.isSet == true, "the box: cancelled \(String(describing: coreBox?.isCancelledForTesting)), marked \(String(describing: coreBox?.callerCancelled.isSet))")
         coreGate.release()
         let coreResult = await coreWait.value
 
@@ -2583,9 +2585,9 @@ private func coreDrain(_ pair: CoreDiffPair, _ generation: UInt64, _ timeout: Du
     return outcome
 }
 
+/// Through the facade's entry (4d-4).
 private func coreFreeze(_ pair: CoreDiffPair, _ generation: UInt64, _ timeout: Duration) async -> Bool? {
-    guard case let .frozen(outcome)? = try? await pair.harness.call(.freeze(generation: generation, timeout: timeout)) else { return nil }
-    return outcome == .drained
+    await pair.harness.debugFreeze(generation: generation, timeout: timeout)
 }
 
 /// A probe's name as an event: yields once each time the probe opens it.
@@ -5599,14 +5601,14 @@ struct KeeperCoreAttachedGateTests {
 struct KeeperFacadeSyncEntryTests {
     /// The table's rows.
     enum Entry: String, CaseIterable, Sendable, CustomTestStringConvertible {
-        case setTransport, syncTurnNow, settleTurn, syncTurnTicket, requestJoinSyncTurn
+        case setTransport, syncTurnNow, settleTurn, syncTurnTicket, requestJoinSyncTurn, debugResume
         var testDescription: String { rawValue }
         /// The keeper refuses it during a body today (`bodyDepth`, `noteReentry`).
         var keeperRefuses: Bool { self == .setTransport || self == .syncTurnNow || self == .settleTurn }
         /// What the refused call answers on the facade.
         var refusedAnswer: String {
             switch self {
-            case .setTransport, .requestJoinSyncTurn: "-"
+            case .setTransport, .requestJoinSyncTurn, .debugResume: "-"
             case .syncTurnNow: "skipped"
             case .settleTurn: "closed -"
             case .syncTurnTicket: "nil"
@@ -5649,6 +5651,7 @@ struct KeeperFacadeSyncEntryTests {
         case .settleTurn: return describe(turns.settleTurn(via: port, fence: fence))
         case .syncTurnTicket: return turns.syncTurnTicket(via: port) == nil ? "nil" : "ticket"
         case .requestJoinSyncTurn: turns.requestJoinSyncTurn(); return "-"
+        case .debugResume: turns.debugResume(generation: 1); return "-"
         }
     }
 
@@ -5661,7 +5664,7 @@ struct KeeperFacadeSyncEntryTests {
         case .setTransport: keeper.setTransport(nil); return "-"
         case .syncTurnNow: return "\(keeper.syncTurnNow(via: port, reason: .syncNow))"
         case .settleTurn: return describe(keeper.settleTurn(via: port, fence: fence))
-        case .syncTurnTicket, .requestJoinSyncTurn: preconditionFailure("no keeper twin for \(entry)")
+        case .syncTurnTicket, .requestJoinSyncTurn, .debugResume: preconditionFailure("no keeper twin for \(entry)")
         }
     }
 

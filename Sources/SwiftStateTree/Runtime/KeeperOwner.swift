@@ -288,3 +288,51 @@ extension LiveLandTurns {
         _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel)
     }
 }
+
+/// The facade's freeze, debug and stop entries on the live owner (plan §15, 4d-4).
+extension LiveLandTurns {
+    /// `LandKeeper.debugDrain(generation:timeout:)`: the `.freeze` call, answered with how the
+    /// drain ended. A closed intake refuses the call: the land is closing, and the keeper's
+    /// closed-first rule answers `.closed` with the land's failure then (`debugDrainClosed`). Not withdrawn by the
+    /// caller's cancel: the keeper's drain waiter isn't either.
+    func debugDrain(generation: UInt64, timeout: Duration) async -> DebugDrainOutcome {
+        do {
+            guard case let .frozen(outcome) = try await callNoted(.freeze(generation: generation, timeout: timeout), cancellation: .ignoresCancel) else {
+                preconditionFailure("LiveLandTurns: .freeze answers .frozen")
+            }
+            return outcome
+        } catch {
+            return .closed(store.drainFlag.failure)
+        }
+    }
+
+    /// `LandKeeper.debugFreeze(generation:timeout:)`: true when the drain ended `.drained`.
+    func debugFreeze(generation: UInt64, timeout: Duration) async -> Bool {
+        await debugDrain(generation: generation, timeout: timeout) == .drained
+    }
+
+    /// `LandKeeper.debugResume(generation:)`: the `.resume` input (`.control`), which steps now
+    /// when no step or batch runs. Synchronous, as the keeper's, so a callback inside a step can
+    /// reach it: refused then, nothing sent, as `requestJoinSyncTurn` (4d-1). The keeper doesn't
+    /// guard it; no production caller makes it from a step (the adapter awaits it from
+    /// `debugResume(freezeToken:)`), so the refusal can't fire for today's adapter.
+    func debugResume(generation: UInt64) {
+        guard !refusesDuringStep("debugResume") else { return }
+        sendNoted(.resume(generation: generation))
+    }
+
+    /// `LandKeeper.isDebugFrozen()`.
+    func isDebugFrozen() -> Bool { core.read { $0.debugFrozen } }
+
+    /// `LandKeeper.debugLastCommittedTickId()`.
+    func debugLastCommittedTickId() -> Int64 { core.read { $0.lastCommittedTickId } }
+
+    /// `LandKeeper.forceShutdown()`: the `.shutdown` call (`.control`). A stop that arrives
+    /// during the initialization begins at its end (`stopsAwaitingInitialization`), as the
+    /// keeper's `forceShutdown` awaits `ensureInitialized` first; concurrent stops join one
+    /// drain. Non-throwing, as the keeper's.
+    func forceShutdown() async {
+        _ = try? await callNoted(.shutdown, cancellation: .ignoresCancel)
+    }
+}
+

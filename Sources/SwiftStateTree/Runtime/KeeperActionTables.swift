@@ -52,6 +52,12 @@ final class KeeperActionJobTask: @unchecked Sendable {
         lock.withLock { task }
     }
 
+    /// Tests: whether a cancel reached the box, before the install (the pending mark) or after
+    /// it (the installed task's cancel).
+    var isCancelledForTesting: Bool {
+        lock.withLock { cancelled || task?.isCancelled == true }
+    }
+
     /// Installs the job's started task; cancels it at once when a cancel came first.
     func install(_ started: Task<Void, Never>) {
         let cancelNow = lock.withLock { () -> Bool in
