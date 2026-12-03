@@ -3601,7 +3601,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             ])
         }
         // Every input loaded for the frame, applied or (after a mismatch) not, in one scan.
-        model.removePendingItems(inputs)
+        model.removePendingItems(inputs[...])
         return syncBroadcastOnly
     }
 
@@ -5819,12 +5819,44 @@ extension KeeperModel {
         return isTickless ? .awaitInputTurn(sequence: sequence) : .done(.completed(.none))
     }
 
-    /// Removes `items` from the pending queue (by sequence).
-    mutating func removePendingItems(_ items: [PendingItem]) {
+    /// At most this many items are removed by a linear match; more go through a set of sequences.
+    /// An input turn's batch is at most `inputTurnBatchLimit` (64) and usually one or a few;
+    /// replay removes a whole tick's inputs at once.
+    static var linearPendingRemovalLimit: Int { 16 }
+
+    /// Removes `items` from the pending queue (by sequence). The queue isn't in sequence order
+    /// (held items are appended back, a resolved action is re-queued), and `items` needn't be a
+    /// prefix of it, so the match is by sequence.
+    ///
+    /// Written as loops over `Array` and `ArraySlice` on purpose: `removeAll(where:)`,
+    /// `contains(where:)` and `map` run unspecialized here (the queue's element is generic over
+    /// `State`) and allocate inside the standard library, `contains` once per queued item; a key
+    /// path literal is a runtime key path, two more (LandKeeperAllocationBudgetTests counts
+    /// them). A small batch is matched by a linear scan with no allocation; a larger one builds a
+    /// set.
+    mutating func removePendingItems(_ items: ArraySlice<PendingItem>) {
         guard !items.isEmpty else { return }
-        let executedSequences = Set(items.map(\.sequence))
         pendingItemScans += pendingItems.count
-        pendingItems.removeAll { executedSequences.contains($0.sequence) }
+        if items.count <= Self.linearPendingRemovalLimit {
+            compactPendingItems { sequence in
+                for item in items where item.sequence == sequence { return true }
+                return false
+            }
+        } else {
+            var executed = Set<Int64>(minimumCapacity: items.count)
+            for item in items { executed.insert(item.sequence) }
+            compactPendingItems { executed.contains($0) }
+        }
+    }
+
+    /// Drops the pending items whose sequence `isRemoved` names, keeping the others in order.
+    private mutating func compactPendingItems(_ isRemoved: (Int64) -> Bool) {
+        var kept = 0
+        for index in pendingItems.indices where !isRemoved(pendingItems[index].sequence) {
+            if kept != index { pendingItems.swapAt(kept, index) }
+            kept += 1
+        }
+        if kept < pendingItems.count { pendingItems.removeSubrange(kept...) }
     }
 
     /// The pending items ready to execute (`resolvedAtTick < nextTickId`), in execution order:
@@ -7868,7 +7900,7 @@ extension KeeperModel {
                 break
             }
         }
-        if removingFromQueue { removePendingItems(Array(items.prefix(consumed))) }
+        if removingFromQueue { removePendingItems(items.prefix(consumed)) }
         // A failure noted on the mailbox came first, even when another closer's submit queued its
         // item ahead of the noted one's (#704): the noted failure stays the cause. Applied before
         // the join report, so a re-entry refused in that report can't outrank it. (A batch holds
