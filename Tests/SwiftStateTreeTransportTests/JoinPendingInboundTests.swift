@@ -538,6 +538,67 @@ struct JoinPendingInboundTests {
         #expect(await !h.log.contains("a"))
     }
 
+    @Test("A drain whose session ended during a dispatch doesn't take the next join's frames under the same session ID (#1033)")
+    func staleDrainLeavesTheNextQueue() async throws {
+        let h = try await PendingHarness.make()
+        // A reused session ID can join again only once the ended-session set has evicted it.
+        await h.adapter.setEndedSessionCapacityForTesting(1)
+        try await h.joinPending()
+        try await h.send("a")
+        let firstDispatched = TestGate(), secondBeforeB = TestGate(), firstEnded = TestGate()
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.inboundDrainDispatched, arrival: 1) { await firstDispatched.arrive() }
+            .on(.inboundDrainDispatch, arrival: 2) { await secondBeforeB.arrive() }
+            .on(.inboundDrainEnded, arrival: 1) { await firstEnded.arrive() }
+            .hook)
+        await h.flip()
+        // The first drain dispatched "a" and waits after the dispatch's await.
+        #expect(await firstDispatched.waitForArrivals(1))
+
+        // The session leaves and joins again under the same ID, as another player, with "b"
+        // and "c" deferred; another session's end evicts this one from the ended set first.
+        await h.transport.handleDisconnection(sessionID: h.session)
+        try await bounded("the disconnect forwards") { [router = h.router] in await router.waitForDisconnectForwardsForTesting() }
+        let other = SessionID("s-other")
+        await h.transport.handleConnection(sessionID: other, connection: PendingConnection(), authInfo: nil)
+        let otherJoin = try JSONEncoder().encode(TransportMessage.join(
+            requestID: "join-o", landType: "pending-inbound", landInstanceId: "one",
+            playerID: "p3", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+        ))
+        await h.transport.handleIncomingMessage(sessionID: other, data: otherJoin)
+        await h.adapter.syncNow()
+        #expect(await h.adapter.isJoined(sessionID: other))
+        await h.transport.handleDisconnection(sessionID: other)
+        try await bounded("the disconnect forwards") { [router = h.router] in await router.waitForDisconnectForwardsForTesting() }
+        await h.transport.handleConnection(sessionID: h.session, connection: h.connection, authInfo: nil)
+        await h.adapter.setJoinFlipHeldForTesting(true)
+        let join = try JSONEncoder().encode(TransportMessage.join(
+            requestID: "join-2", landType: "pending-inbound", landInstanceId: "one",
+            playerID: "p2", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+        ))
+        await h.transport.handleIncomingMessage(sessionID: h.session, data: join)
+        #expect(await h.router.isJoinPending(h.session), "the router returned after the admission")
+        for tag in ["b", "c"] { try await h.send(tag) }
+        await h.flip()
+        // The second drain popped "b" and waits before dispatching it.
+        #expect(await secondBeforeB.waitForArrivals(1))
+
+        // The first drain resumes and runs to its end while the second still holds "b". Its
+        // session ended: it must not pop "c" from the new queue.
+        firstDispatched.open()
+        // Waiting for the first drain's end before releasing the second is what makes the
+        // failure deterministic: without it, the two resumes race and a missing check shows
+        // only some of the time.
+        #expect(await firstEnded.waitForArrivals(1))
+        firstEnded.open()
+        secondBeforeB.open()
+        try await bounded("the second drain") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        let applied = await h.log.filter { $0 == "a" || $0 == "b" || $0 == "c" }
+        #expect(applied == ["a", "b", "c"], "the frames apply once each, in order")
+    }
+
     @Test("A disconnect while a drained action waits in its resolver: the rest is dispatched, the action is never applied, nothing is sent, and its slot is released")
     func disconnectInsideDispatchedAction() async throws {
         let h = try await PendingHarness.make()
