@@ -208,7 +208,63 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
     )
 }
 
+/// The adapter's in-step admission, called on its executor as a turn core's join step calls it.
+private func admitInStep(_ adapter: isolated TransportAdapter<TurnBoundaryState>, player: String, session: String, records: Bool) -> InStepJoinAdmission {
+    adapter.admitJoiningSessionInStep(playerID: PlayerID(player), clientID: ClientID("c-\(session)"), sessionID: SessionID(session), joinSequence: nil, recordsSyncStream: records)
+}
+
 struct SyncStreamLeaveReplayTests {
+    /// The adapter's side of the in-step admission (#700 K2-2 commit 4, plan §14.1): a
+    /// superseding admission collects the old session's clear in the sink it returns, and calls
+    /// the keeper for nothing, so the keeper records no clear. Told not to record, it collects
+    /// none. The adapter's supersede is otherwise the same: the old session is superseded.
+    @Test("The adapter's in-step admission returns a superseded session's clear instead of submitting it to the keeper; told not to record, it returns none (plan §14.1)", arguments: [true, false])
+    func inStepAdmissionReturnsTheClear(records: Bool) async throws {
+        let keeper = LandKeeper<TurnBoundaryState>(
+            definition: makeLeaveReplayLand(tick: false),
+            initialState: TurnBoundaryState(),
+            enableLiveStateHashRecording: true,
+            autoStartLoops: false,
+            landID: leaveReplayLandID
+        )
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        let transport = VerifierTransport()
+        let adapter = TransportAdapter<TurnBoundaryState>(keeper: keeper, transport: transport, landID: leaveReplayLandID)
+        await transport.setDelegate(adapter)
+        await keeper.awaitInitialization()
+        await keeper.setTransport(adapter)
+        #expect(await keeper.recordsSyncStream)
+        // p2's first session joins the adapter's way (tickless: it flips in a sync-only turn).
+        await adapter.onConnect(sessionID: SessionID("s2"), clientID: ClientID("c-s2"))
+        let joined = try await adapter.performJoin(
+            playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
+            clientID: ClientID("c-s2"), sessionID: SessionID("s2"), authInfo: nil,
+            joinResponse: { playerID, slot in
+                try? JSONEncoder().encode(TransportMessage.joinResponse(
+                    requestID: "r-s2", success: true, playerID: playerID.rawValue, playerSlot: slot, encoding: "json"
+                ))
+            }
+        )
+        #expect(joined?.completedInTurn == true)
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let supersededBefore = await adapter.supersededSessionCount
+
+        // A second session of p2, admitted in a core's step.
+        await adapter.onConnect(sessionID: SessionID("s2b"), clientID: ClientID("c-s2b"))
+        await adapter.expectAdmissionForTesting(SessionID("s2b"))
+        let answer = await admitInStep(adapter, player: "p2", session: "s2b", records: records)
+        await keeper.waitForRecorderSubmissionsForTesting()
+
+        #expect(answer.admission == .admitted, "\(answer.admission)")
+        #expect(await adapter.supersededSessionCount - supersededBefore == 1, "s2 was superseded")
+        #expect(answer.syncStreamDrafts.count == (records ? 1 : 0), "the clear is returned, not submitted: \(answer.syncStreamDrafts.count) drafts")
+        let clears = ReevaluationSyncStreamEntry.stream(of: await recorder.getAllFrames()).filter { entry in
+            if case .marker(let marker) = entry { return marker.kind == .clear && marker.playerID == "p2" } else { return false }
+        }
+        #expect(clears.isEmpty, "the keeper recorded no clear: \(clears.count)")
+        #expect(await keeper.reentryViolationsForTesting == 0 && keeper.failure == nil, "\(String(describing: keeper.failure))")
+    }
+
     /// A superseding join on a land with OnJoin: it kicks the old entry, inserts a first entry
     /// and appends its OnJoin input, then the transport admits it, recording the old session's
     /// clear through the keeper. The admission runs after the append, between two segments,

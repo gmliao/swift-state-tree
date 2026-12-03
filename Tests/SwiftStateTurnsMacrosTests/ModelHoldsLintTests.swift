@@ -119,6 +119,7 @@ enum ModelHoldsLint {
         "ticklessTickStep": "the tickless tick's driver segments (tickAdmit, scheduleInputDrain, debugEndWork)",
         "inputDrainStep": "the input drain's loop: the batch, the record's submission and the waiters' resume around its steps",
         "stepSubmitting": "the turn frame, returning the submission: borrows the side for the body, the flush and the late re-entry",
+        "applyLateReentryOutsideFrame": "the frame's backstop outside a frame: after a frame, after the sync handler and at a step's end; borrows the side for the failure, then for the flush (Review r1 on #997, MF1)",
         "joinDrive": "the join's driver loop: its segments as steps, the transport's admission between two of them, its awaits as runs or waits",
         "joinStepped": "the join's resumes after its resolvers: the next segment as a step, or the rollback and the end",
         "finishJoin": "the join's end: the reservation's end as a step, then the reply",
@@ -1758,7 +1759,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 43, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 44, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model

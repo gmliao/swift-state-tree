@@ -1,0 +1,280 @@
+// Sources/SwiftStateTree/Runtime/LiveLandTurns.swift
+//
+// #700 K2-2 commit 4c (plan §15): the turn core's adopter for a live land. It runs
+// `KeeperModel` on a `TurnCore`, performs its effects (the resolvers, the record's hand-off, the
+// port's waits) and does the owner work a step's outputs ask for. Unwired until the cutover
+// (4d-5): only tests construct it, through the differential's harness.
+
+import Foundation
+import SwiftStateTurns
+
+/// Where `LiveLandTurns` lets a test hold its work or watch it (plan §15, rev 11): one optional
+/// registry. Production passes none, so each point costs a nil check where it sits, with no hop,
+/// no task and no await.
+protocol LiveLandTurnsTestHooks<State>: AnyObject, Sendable {
+    associatedtype State: StateNodeProtocol
+    /// Awaited in an effect, at `point`, before the work it names; return to let it go on.
+    func hold(_ point: LiveLandTurnsHoldPoint) async
+    /// A flush-time point (`.failureTeardown`, `.drainStart`), taken in the flush itself: the
+    /// wait to await before the work, or nil for none. Nil keeps the unheld order: the drain
+    /// start is then sent in the flush, behind it, with no task.
+    func takeFlushHold(_ point: LiveLandTurnsHoldPoint) -> (@Sendable () async -> Void)?
+    /// An input sent, or an effect's result returned, by route name, before it steps.
+    func noteInput(_ name: String)
+    /// What a flush received, in order (before the owner work it asks for).
+    func noteFlush(_ outputs: [KeeperOutput])
+    /// The `.initializeResolvers` effect's request, as it starts.
+    func noteInitializeResolving(_ resolving: LandKeeper<State>.InitializeResolving)
+    /// The `.initializeRecord` effect, as it starts its wait: whether the step gave it a
+    /// submission.
+    func noteInitializeRecord(hasSubmission: Bool)
+    /// A sync follow-up's wake returned.
+    func noteFollowUpWake(_ id: UInt64)
+    /// Called at the end of each flush, on the actor, after the owner work: a test's armed
+    /// flush-time send and query (§16 item 5) runs here.
+    func afterFlush(_ turns: isolated LiveLandTurns<State>)
+}
+
+/// The points `LiveLandTurnsTestHooks.hold` is awaited at.
+enum LiveLandTurnsHoldPoint: Hashable, Sendable {
+    /// Before an `.afterTurn` sync follow-up's wake returns.
+    case followUpWake
+    /// Before a tick's or an input turn's record hand-off is awaited (`.awaitRecordTaken`,
+    /// `.awaitTickRecord`).
+    case recordHandOff
+    /// Before the initialization's record hand-off is awaited (`.initializeRecord`).
+    case initializeRecordHandOff
+    /// Before the `.initializeResolvers` effect starts its run through the request's box.
+    case initializeStart
+    /// Before the port hears of a land failure (the keeper's `.landFailedTeardown`).
+    case failureTeardown
+    /// Before `.drainStart` is sent for a `.drainStarting` output (the keeper's `.drainStart`).
+    case drainStart
+}
+
+actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
+    typealias M = KeeperModel<State>
+    let core: TurnCore<KeeperModel<State>>
+    let store: KeeperSideStore
+    nonisolated let definition: LandDefinition<State>
+    /// The keeper whose executor this actor shares; the adapter shares it too
+    /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`.
+    nonisolated let owner: LandKeeper<State>
+    nonisolated var unownedExecutor: UnownedSerialExecutor { owner.unownedExecutor }
+    /// The land's abandoned-resolver counter (the side's), for the resolver runs.
+    nonisolated let abandonmentCounter: LandAbandonmentCounter
+    /// The owner's `.startLoops` (K2-2 commit 1a): it configures the loops and sends
+    /// `.initializeDone`. The keeper's loops are 4e's; until then the caller supplies it.
+    private let startLoops: (isolated LiveLandTurns<State>, _ epoch: UInt64) -> Void
+    nonisolated let hooks: (any LiveLandTurnsTestHooks<State>)?
+    /// The behavior's re-entry sentinel, the one a step's `callOut` reads: a facade entry
+    /// refused during a step counts and reports through it (`refusesDuringStep`). Used on the
+    /// owner's executor only.
+    let sentinel: KeeperReentrySentinel
+
+    init(
+        model: KeeperModel<State>,
+        behavior: KeeperBehavior<State>,
+        store: KeeperSideStore,
+        owner: LandKeeper<State>,
+        clock: any TurnClock = SystemTurnClock(),
+        startLoops: @escaping (isolated LiveLandTurns<State>, _ epoch: UInt64) -> Void,
+        hooks: (any LiveLandTurnsTestHooks<State>)? = nil
+    ) {
+        self.owner = owner
+        self.store = store
+        self.definition = behavior.definition
+        self.abandonmentCounter = store.abandonmentCounter
+        self.startLoops = startLoops
+        self.hooks = hooks
+        self.sentinel = behavior.reentrySentinel
+        self.core = TurnCore(machine: model, behavior: behavior, queueLimit: 1024, maxReleasesPerBatch: 64, clock: clock)
+    }
+
+    /// Sends `input` (no reply), noted for the hooks first.
+    func sendNoted(_ input: KeeperInput<State>) {
+        hooks?.noteInput(input.routeName)
+        send(input)
+    }
+
+    @concurrent nonisolated func perform(_ effect: KeeperEffect<State>) async -> KeeperInput<State>? {
+        let handlers = definition.lifetimeHandlers
+        let counter = abandonmentCounter
+        let result: KeeperInput<State>?
+        switch effect {
+        case let .join(request, stage, caller):
+            switch request {
+            case let .runCanJoinResolvers(resolverContext, landContext):
+                result = .joinStepped(stage, caller: caller, await Self.resolve(handlers.canJoinResolverExecutors, resolverContext, landContext, .canJoin, counter))
+            case let .runOnJoinResolvers(_, _, resolverContext, landContext):
+                result = .joinStepped(stage, caller: caller, await Self.resolve(handlers.onJoinResolverExecutors, resolverContext, landContext, .onJoin, counter))
+            default:
+                assertionFailure("LiveLandTurns: a join effect that isn't a resolver run: \(request)")
+                result = nil
+            }
+        case let .leave(request, continuation):
+            guard case let .runOnLeaveResolvers(capture, resolverContext, landContext) = request else {
+                assertionFailure("LiveLandTurns: a leave effect that isn't a resolver run: \(request)")
+                return nil
+            }
+            result = .leaveStepped(capture, continuation, await Self.resolve(handlers.onLeaveResolverExecutors, resolverContext, landContext, .onLeave, counter))
+        case let .syncFollowUp(id, kind, port):
+            // The follow-up's wake (K2-2 commit 3c), as the keeper's staged Task: at once, after
+            // the delay, or once the writer drained; a cancelled wait returns early.
+            switch kind {
+            case .afterTurn:
+                if let hooks { await hooks.hold(.followUpWake) }
+            case let .joinSync(delay):
+                if delay > .zero { try? await safeTaskSleep(for: delay) }
+            case .writerDrain:
+                await port.waitForWriterDrainForInTurnSync()
+            }
+            hooks?.noteFollowUpWake(id)
+            result = .syncFollowUpDue(id: id)
+        case let .awaitRecordTaken(submission, applied, results, endsTickWork):
+            if let hooks { await hooks.hold(.recordHandOff) }
+            await submission?.taken()
+            result = .recordTaken(applied: applied, results: results, endsTickWork: endsTickWork)
+        case let .actionJob(start):
+            // As the keeper's staged start: the task goes into the box (a cancel that came first
+            // cancels it), runs the resolvers under the job's own abandonment, and its result
+            // comes back as `.actionResolved`.
+            let resolved = LiveLandTurnsResolved()
+            let task = Task<Void, Never> {
+                do {
+                    let ctx = try await ResolverExecutor.executeResolvers(
+                        executors: start.executors, resolverContext: start.resolverContext,
+                        landContext: start.landContext, abandonment: start.box.abandonment)
+                    resolved.set(.success(ctx.getAllResolverOutputs()))
+                } catch {
+                    resolved.set(.failure(error))
+                }
+            }
+            start.box.install(task)
+            await task.value
+            result = .actionResolved(sequence: start.sequence, resolved.value)
+        case let .actionJobRelease(sequence, abandonment):
+            await abandonment.waitUntilEnded()
+            result = .actionJobReleased(sequence: sequence)
+        case let .initializeResolvers(resolving):
+            hooks?.noteInitializeResolving(resolving)
+            // As the keeper's driver: the resolvers in a task started through the request's box,
+            // which a land failure cancels (#955), then this task's cancellation, read here
+            // (Notes/solutions/2026-11-27-a-core-step-reads-the-drivers-task-not-the-callers.md).
+            let abandonment = ResolverAbandonment(kind: .onInitialize, counter: counter, metrics: ResolverDeadline.metrics)
+            let makeRun = {
+                Task { () -> Result<LandContext, any Error> in
+                    do {
+                        return .success(try await ResolverExecutor.executeInitializeResolvers(
+                            executors: resolving.executors,
+                            resolverContext: resolving.resolverContext,
+                            landContext: resolving.ctx,
+                            abandonment: abandonment
+                        ))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+            if let hooks { await hooks.hold(.initializeStart) }
+            let resolved: Result<LandContext, any Error>
+            if let run = resolving.cancellation.start(makeRun) {
+                resolved = await withTaskCancellationHandler { await run.value } onCancel: { run.cancel() }
+            } else {
+                // The box was cancelled before the start (a land failure stepped first).
+                resolved = .failure(CancellationError())
+            }
+            result = .initializeResolved(resolving, resolved, initializationTaskCancelled: Task.isCancelled)
+        case let .initializeRecord(submission):
+            if let hooks { await hooks.hold(.initializeRecordHandOff) }
+            hooks?.noteInitializeRecord(hasSubmission: submission != nil)
+            await submission?.taken()
+            result = .initializeRecorded
+        case let .destroyResolvers(destroyStep):
+            // As the keeper's drain: no deadline, a failure skips the handler in the next step.
+            let resolved: Result<LandContext, any Error>
+            do {
+                resolved = .success(try await ResolverExecutor.executeResolversWithoutDeadline(
+                    executors: destroyStep.resolvers, resolverContext: destroyStep.resolverContext, landContext: destroyStep.ctx))
+            } catch {
+                resolved = .failure(error)
+            }
+            result = .destroyHandlerResolved(destroyStep, resolved)
+        case let .afterFinalize(finalizeStep, scoped, scope):
+            await finalizeStep.handler(finalizeStep.snapshot, scoped)
+            scope.close()
+            result = .afterFinalizeReturned
+        case let .notifyTransport(port):
+            await port?.onLandDestroyed()
+            result = .drainFinished
+        case let .awaitTickRecord(submission, tickId):
+            if let hooks { await hooks.hold(.recordHandOff) }
+            await submission?.taken()
+            result = .tickRecordTaken(tickId: tickId)
+        case let .shutdownRecord(submission):
+            await submission?.taken()
+            result = .shutdownRecorded
+        }
+        if let result, let hooks { hooks.noteInput(result.routeName) }
+        return result
+    }
+
+    func flush(_ outputs: consuming [KeeperOutput]) {
+        let outputs = Array(outputs)
+        hooks?.noteFlush(outputs)
+        for case let .startLoops(epoch) in outputs {
+            startLoops(self, epoch)
+        }
+        for case let .failureTeardown(failure, port) in outputs {
+            // The keeper's `runFailureTeardown`: the port hears of the failure, then the drain.
+            let wait = hooks?.takeFlushHold(.failureTeardown)
+            Task {
+                if let wait { await wait() }
+                await port?.landDidFail(failure)
+                await self.sendNoted(.drainStart)
+            }
+        }
+        if outputs.contains(where: { if case .drainStarting = $0 { true } else { false } }) {
+            // The owner's drain start (M7). Unheld, `.drainStart` is queued behind this flush;
+            // held, it is sent from a task once the hold returns, as the keeper's
+            // `drainAfterIdleCheck` awaits its hold before `drainBegin`.
+            if let wait = hooks?.takeFlushHold(.drainStart) {
+                Task {
+                    await wait()
+                    await self.sendNoted(.drainStart)
+                }
+            } else {
+                sendNoted(.drainStart)
+            }
+        }
+        hooks?.afterFlush(self)
+    }
+
+    private static func resolve(
+        _ executors: [any AnyResolverExecutor],
+        _ resolverContext: ResolverContext,
+        _ landContext: LandContext,
+        _ kind: ResolverAbandonment.Kind,
+        _ counter: LandAbandonmentCounter
+    ) async -> Result<[String: HeldResolverOutput], any Error> {
+        do {
+            let ctx = try await ResolverExecutor.executeResolvers(
+                executors: executors,
+                resolverContext: resolverContext,
+                landContext: landContext,
+                abandonment: ResolverAbandonment(kind: kind, counter: counter, metrics: ResolverDeadline.metrics)
+            )
+            return .success(ctx.getAllResolverOutputs())
+        } catch {
+            return .failure(error)
+        }
+    }
+}
+
+/// An action job's result, set by its task and read after it returns.
+private final class LiveLandTurnsResolved: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Result<[String: HeldResolverOutput], any Error> = .failure(CancellationError())
+    func set(_ value: Result<[String: HeldResolverOutput], any Error>) { lock.withLock { stored = value } }
+    var value: Result<[String: HeldResolverOutput], any Error> { lock.withLock { stored } }
+}

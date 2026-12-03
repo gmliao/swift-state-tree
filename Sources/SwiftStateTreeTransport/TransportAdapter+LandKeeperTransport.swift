@@ -38,6 +38,16 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         }
     }
 
+    /// Called by a turn core in its join's step, on the shared executor: the admission, with the
+    /// superseded sessions' clears returned instead of submitted (the keeper isn't called).
+    public nonisolated func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, recordsSyncStream: Bool) -> InStepJoinAdmission {
+        assumeIsolated { adapter in
+            let clears = SyncStreamClearSink(recordsSyncStream: recordsSyncStream)
+            let admission = adapter.admitJoiningSessionIsolated(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, clears: clears)
+            return InStepJoinAdmission(admission, syncStreamDrafts: clears.drafts)
+        }
+    }
+
     /// Called by the keeper in its join, in the segment of the CanJoin decision.
     public nonisolated func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
         assumeIsolated { adapter in
