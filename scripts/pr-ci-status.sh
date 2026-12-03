@@ -24,10 +24,16 @@
 # is. Per other workflow it is the newest run. Advisory jobs (ADVISORY: the non-blocking
 # Windows job, the disabled matchmaking job) print WARN when red and don't decide.
 #
-# A run from before the draft gate has no `full-ci` job: then every job of it must succeed,
-# skipped included (advisory ones aside). A job that already failed fails the verdict at once,
-# even while its run goes on. The workflows read are those the checkout has plus those any run
-# on the head came from, so a checkout older or newer than the runs still reads every run.
+# A workflow is heavy when the checkout's file has a `full-ci` job or any of its runs on the
+# head lists one, so an old checkout still reads a gated run's marker. A run from before the
+# draft gate has no `full-ci` job: then every job of it must succeed, skipped included. The
+# workflows read are those the checkout has plus those any run on the head came from.
+#
+# Only success passes, and skipped where allowed (a job of a cheap workflow, an advisory job, a
+# cheap run whose jobs all skipped); any other conclusion, null or unknown included, is 1, and a
+# job that has one fails the verdict at once, even while its run goes on. A workflow the files
+# trigger with no run on the head yet is 3 (its runs may not exist yet, right after a push or
+# `gh pr ready`); a heavy one whose runs all skipped the full CI is 1.
 #
 # A run counts for the pull request when it lists it, or, listing none (a fork's run, or one
 # after the merge), ran on its branch in its head repository; if that branch is open to more
@@ -66,8 +72,13 @@ ARGS = sys.argv[2:]
 # the matchmaking E2E job is disabled (`if: false`), and in the nightly's run `report` is
 # schedule-only and the called build-and-test's macos skips under full_matrix (the standalone
 # macos job of build-and-test's own run is blocking). A red one prints WARN.
-ADVISORY = re.compile(r"(?:^|/ )(?:build and test \(Windows\)|e2e-matchmaking-tests)$|^build-and-test / macos \(.*\)$|^report$")
-FAILED = {"failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale"}
+ADVISORY = re.compile(r"(?:^|/ )(?:build and test \(Windows\)|e2e-matchmaking-tests)$")
+# The nightly's own: `report` is schedule-only, and its build-and-test call skips macos.
+NIGHTLY_ADVISORY = re.compile(r"^report$|^build-and-test / macos \(.*\)$")
+
+
+def advisory(path, name):
+    return bool(ADVISORY.search(name)) or (path.endswith("/nightly.yml") and bool(NIGHTLY_ADVISORY.search(name)))
 
 
 class ApiError(Exception):
@@ -81,19 +92,24 @@ class Unreadable(Exception):
 def gh_api(path):
     """The parsed JSON of `gh api <path>`, all pages of a list merged."""
     try:
-        out = subprocess.run(["gh", "api", "--paginate", "--slurp", path], check=True,
+        out = subprocess.run(["gh", "api", "--paginate", "--slurp", path], check=True, cwd=ROOT,
                              capture_output=True, text=True, encoding="utf-8").stdout
     except (OSError, subprocess.CalledProcessError) as error:
         raise ApiError(f"gh api {path}: {error}")
-    pages = json.loads(out)
-    if len(pages) == 1:
-        return pages[0]
+    return merge_pages(json.loads(out), path)
+
+
+def merge_pages(pages, path=""):
+    """One response from `--paginate --slurp`'s pages. A list endpoint with a `total_count` must
+    deliver that many items: a short read is an error, never a smaller verdict."""
     if all(isinstance(p, list) for p in pages):
         return [x for p in pages for x in p]
     merged = dict(pages[0])
     for key, value in pages[0].items():
         if isinstance(value, list):
             merged[key] = [x for p in pages for x in p[key]]
+            if "total_count" in merged and len(merged[key]) != merged["total_count"]:
+                raise ApiError(f"gh api {path}: {len(merged[key])} {key} read of total_count {merged['total_count']}")
     return merged
 
 
@@ -243,10 +259,15 @@ def verdict(number, api, workflows):
     for path in sorted(set(workflows) | {r["path"] for r in runs}):
         text = workflows.get(path, "")
         mine = [r for r in runs if r["path"] == path]
-        heavy = has_full_ci(text)
+        jobs_of_run = {r["id"]: api(f"repos/{{owner}}/{{repo}}/actions/runs/{r['id']}/jobs?per_page=100")["jobs"]
+                       for r in mine}
+        # Heavy if the checkout says so, or if any run on the head has the marker: a checkout
+        # older than the draft gate (or the piped form in an old clone) has no full-ci job in its
+        # text, yet its runs do.
+        heavy = has_full_ci(text) or any(j["name"] == "full-ci" for js in jobs_of_run.values() for j in js)
         chosen, full_ci, chosen_jobs = None, None, []
         for r in mine:
-            jobs = api(f"repos/{{owner}}/{{repo}}/actions/runs/{r['id']}/jobs?per_page=100")["jobs"]
+            jobs = jobs_of_run[r["id"]]
             if not heavy:
                 chosen, chosen_jobs = r, jobs
                 break
@@ -257,24 +278,39 @@ def verdict(number, api, workflows):
                 chosen, full_ci, chosen_jobs = r, (marker[0] if marker else None), jobs
                 break
         if chosen is None:
-            if heavy and triggered(pull_request_filters(text), base, files, pr.get("changed_files", len(files))):
+            if triggered(pull_request_filters(text), base, files, pr.get("changed_files", len(files))):
                 shown = ", ".join(files[:10]) + (f" (+{len(files) - 10} more)" if len(files) > 10 else "")
-                lines.append(f"FAIL {path}: no full run on {head[:8]}, and these files trigger it: {shown}")
+                if not mine:
+                    # Its runs may not exist yet (right after a push or `gh pr ready`).
+                    lines.append(f"WAIT {path}: no run on {head[:8]} yet, and these files trigger it: {shown}")
+                    worse(3)
+                else:
+                    lines.append(f"FAIL {path}: no full run on {head[:8]}, and these files trigger it: {shown}")
+                    worse(1)
+            elif heavy and mine:
+                lines.append(f"FAIL {path}: its runs on {head[:8]} all skipped the full CI")
                 worse(1)
             continue
         name = f"{path} run {chosen['id']}"
-        # A job that already failed decides at once, even while the run goes on.
-        failed_jobs = [j for j in chosen_jobs if j["conclusion"] in FAILED and not ADVISORY.search(j["name"])]
-        if failed_jobs:
-            for j in failed_jobs:
+        # Allow-list: a job passes only as success, or skipped where that is allowed (a cheap
+        # workflow, or an advisory job). Any other conclusion fails at once, even while the run
+        # goes on; an advisory job prints WARN.
+        skip_ok = not heavy
+        bad = [j for j in chosen_jobs if j["conclusion"] is not None and j["conclusion"] != "success"
+               and not (j["conclusion"] == "skipped" and skip_ok)]
+        hard = [j for j in bad if not advisory(path, j["name"])]
+        for j in bad:
+            if j in hard:
                 lines.append(f"FAIL {name}: job {j['name']!r} {j['conclusion']}")
+            elif j["conclusion"] != "skipped":
+                lines.append(f"WARN {name}: job {j['name']!r} {j['conclusion']} (advisory)")
+        if hard:
             worse(1)
-            continue
-        if chosen["status"] != "completed":
+        elif chosen["status"] != "completed":
             lines.append(f"WAIT {name}: {chosen['status']}")
             worse(3)
-        elif chosen["conclusion"] in FAILED:
-            lines.append(f"FAIL {name}: {chosen['conclusion']}")
+        elif chosen["conclusion"] not in ("success",) and not (chosen["conclusion"] == "skipped" and skip_ok):
+            lines.append(f"FAIL {name}: run {chosen['conclusion']}")
             worse(1)
         elif heavy and not chosen_jobs:
             lines.append(f"FAIL {name}: the run lists no jobs")
@@ -283,21 +319,7 @@ def verdict(number, api, workflows):
             lines.append(f"FAIL {name}: full-ci {full_ci['conclusion']}")
             worse(1)
         else:
-            # Per job: in a full run, or a run from before the draft gate (no full-ci job: every
-            # job had to run), every job must succeed, except the advisory ones; a failed job
-            # under a green run (continue-on-error) is printed either way.
-            bad = [j for j in chosen_jobs if j["conclusion"] not in ("success", "neutral")
-                   and not (not heavy and j["conclusion"] == "skipped")]
-            hard = [j for j in bad if heavy and not ADVISORY.search(j["name"])]
-            for j in bad:
-                if j in hard:
-                    lines.append(f"FAIL {name}: job {j['name']!r} {j['conclusion']}")
-                elif j["conclusion"] != "skipped":
-                    lines.append(f"WARN {name}: job {j['name']!r} {j['conclusion']} (advisory)")
-            if hard:
-                worse(1)
-            else:
-                lines.append(f"ok   {name}: {chosen['conclusion']}")
+            lines.append(f"ok   {name}: {chosen['conclusion']}")
     lines.append(f"pr-ci-status: #{number} @ {head[:8]}: " + {0: "passed", 1: "not passed", 3: "still running"}[status])
     return status, lines
 
@@ -414,6 +436,24 @@ CASES = [
      fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("build", "success"), ("examples", "skipped"))})),
     ("no workflow files read (a wrong root) is an error, never a pass", 1,
      reading({}, fixture(runs=[run(2, H, "T2", status="in_progress")], job_map={2: jobs_of(("build", None))}))),
+    # #1042 round 1: the states with no evidence, not only the failures.
+    ("MF1: from a pre-gate checkout, a newer all-skipped label run doesn't hide an older failed full run", 1,
+     reading(PRE_GATE, fixture(runs=[run(3, H, "T3"), run(2, H, "T2", conclusion="failure")],
+                               job_map={3: jobs_of(("full-ci", "skipped"), ("build", "skipped")),
+                                        2: jobs_of(("full-ci", "success"), ("build", "failure"))}))),
+    ("MF1: from a pre-gate checkout, a newer all-skipped run beside no full run isn't a pass", 1,
+     reading(PRE_GATE, fixture(runs=[run(3, H, "T3")],
+                               job_map={3: jobs_of(("full-ci", "skipped"), ("build", "skipped"))}))),
+    ("MF2: a triggered cheap workflow with no run yet waits", 3,
+     fixture(files=("Notes/plans/x.md",), runs=[])),
+    ("a triggered heavy workflow with no run at all waits (the runs may not exist yet)", 3,
+     fixture(runs=[])),
+    ("a completed run with no conclusion doesn't pass", 1,
+     fixture(runs=[run(2, H, "T2", conclusion=None)], job_map={2: jobs("success")})),
+    ("an unknown job conclusion in a cheap workflow doesn't pass", 1,
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "neutral"))})),
+    ("a failed job named report outside the nightly isn't advisory", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build", "success"), ("report", "failure"))})),
     ("a failed run of a workflow the checkout doesn't have still fails", 1,
      fixture(runs=[run(2, H, "T2"), run(6, ".github/workflows/gone.yml", "T6", conclusion="failure")],
              job_map={2: jobs("success")})),
@@ -437,7 +477,7 @@ CASES = [
     ("a conflicting pull request (no runs start) doesn't pass, even with a passed full run", 1,
      fixture(mergeable=False, runs=[run(2, H, "T2")], job_map={2: jobs("success")})),
     ("a docs-only change needs no heavy run", 0, fixture(files=("docs/a.md", "README.md"))),
-    ("over 300 changed files, a docs-only list still needs the heavy run", 1,
+    ("over 300 changed files, a docs-only list still needs the heavy run (none yet: waits)", 3,
      fixture(files=("docs/a.md",), changed=301)),
     ("a cheap workflow's failure on the head fails", 1,
      fixture(files=("Notes/plans/p.md",), runs=[run(4, C, "T4", conclusion="failure")])),
@@ -445,7 +485,7 @@ CASES = [
      fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5"), run(4, C, "T4", conclusion="failure")])),
     ("a run with no pull_requests on the pull request's branch counts", 0,
      fixture(runs=[run(2, H, "T2", prs=())], job_map={2: jobs("success")})),
-    ("a run with no pull_requests on another branch isn't read", 1,
+    ("a run with no pull_requests on another branch isn't read (so none yet: waits)", 3,
      fixture(runs=[run(2, H, "T2", prs=(), branch="other")], job_map={2: jobs("success")})),
     ("a newer run whose jobs aren't listed yet waits; the older green run isn't the verdict", 3,
      fixture(runs=[run(3, H, "T3", status="queued"), run(2, H, "T2")],
@@ -461,7 +501,7 @@ CASES = [
          {"name": "build and test (Windows)", "status": "completed", "conclusion": "failure"},
          {"name": "e2e-matchmaking-tests", "status": "completed", "conclusion": "skipped"}]}}), "WARN"),
     ("a nightly-shaped full run (report, macos, matchmaking skipped by design) passes", 0,
-     fixture(runs=[run(2, H, "T2")], job_map={2: {"total_count": 6, "jobs": [
+     fixture(files=("docs/x.md",), runs=[run(2, ".github/workflows/nightly.yml", "T2")], job_map={2: {"total_count": 6, "jobs": [
          {"name": "full-ci", "status": "completed", "conclusion": "success"},
          {"name": "gate", "status": "completed", "conclusion": "success"},
          {"name": "build-and-test / build (variants)", "status": "completed", "conclusion": "success"},
@@ -482,12 +522,12 @@ CASES = [
     ("a closed pull request to another base at an older head doesn't make it unresolved", 0,
      fixture(runs=[run(2, H, "T2", prs=())], job_map={2: jobs("success")},
              closed_prs=(("exp/next", 9, "1" * 40),))),
-    ("a run with no pull_requests from another repository's branch of the same name isn't read", 1,
+    ("a run with no pull_requests from another repository's branch of the same name isn't read (waits)", 3,
      fixture(runs=[run(2, H, "T2", prs=(), repo=200)], job_map={2: jobs("success")})),
     ("a run with no pull_requests, its branch open to two bases, is unresolved", 3,
      fixture(runs=[run(2, H, "T2", prs=())], job_map={2: jobs("success")},
              open_prs=(("main", 7), ("exp/next", 9)))),
-    ("a run for another pull request or head isn't read", 1,
+    ("a run for another pull request or head isn't read (waits)", 3,
      fixture(runs=[run(1, H, "T1", prs=(8,)), run(2, H, "T2", head="0" * 40)],
              job_map={1: jobs("success"), 2: jobs("success")})),
 ]
@@ -521,7 +561,17 @@ def self_test():
         if f["trigger"] and f["paths"] is not None and f["paths-ignore"] is not None:
             print(f"FAIL {path}: both paths and paths-ignore")
             failed += 1
-    total = len(CASES) + len(GLOBS) + 1
+    # Pagination: pages merge, and a short read against total_count is an error.
+    merged = merge_pages([{"total_count": 3, "jobs": [1, 2]}, {"total_count": 3, "jobs": [3]}])
+    ok = merged["jobs"] == [1, 2, 3]
+    try:
+        merge_pages([{"total_count": 3, "jobs": [1, 2]}])
+        ok = False
+    except ApiError:
+        pass
+    failed += not ok
+    print(f"{'ok  ' if ok else 'FAIL'} pages merge, and a short read against total_count is an error")
+    total = len(CASES) + len(GLOBS) + 2
     print(f"pr-ci-status: {total - failed} of {total} cases ok")
     return failed
 
