@@ -800,7 +800,7 @@ When `isStepping` is true, the facade's `setTransport` increments `reentryViolat
       - a disconnect's leave queues behind the join in the same membership queue and removes the player after it.
       - The old ghost (Notes/plans/2026-11-06-cross-boundary-deadlines.md, the OnJoin resolvers row) was a resolver error, fixed by `onJoinResolversFailed`, which stays for errors.
       - Only a direct caller of the public `LandKeeper.join` shapes from a cancelled task meets this contract.
-    - **Tests:** a hold at each stage, on both paths, in the differential, asserting the same void or the same completed join, except at (b), (c) and (e), where the case asserts each side's answer:
+    - **Tests:** a hold at each stage, on both paths, in the differential. Where the keeper already voids, the case asserts the same void. At (b), (c) and (e) it asserts the divergence, the keeper's answer against the core's, and 4d-5 flips the keeper side. The stages:
       - before the insert: queued (core), the initialization's wait, the CanJoin resolver, the `.join` hold, the kick's OnLeave resolver (OnLeave applied, join void), `.awaitLeave`, J2c;
       - after the insert: OnJoin's resolver (no rollback, real result) and the input turn;
       - an OnJoin resolver error still rolls back.
