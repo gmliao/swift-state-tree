@@ -608,8 +608,8 @@ enum InitializationPhase: Equatable, Sendable {
     case done
     /// Failed: the failure is held (`initializationFailure`) and the teardown staged.
     case failed
-    /// A drain began before OnInitialize applied (during its resolvers): OnInitialize is
-    /// dropped and the failure held, with no teardown of its own (#952).
+    /// A drain began before OnInitialize applied (before or during its resolvers): OnInitialize
+    /// is dropped and the failure held, with no teardown of its own (#952, #955).
     case abandonedByDrain
 
     var isOver: Bool {

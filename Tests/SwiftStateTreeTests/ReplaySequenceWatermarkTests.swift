@@ -148,6 +148,8 @@ final class WatermarkGate: @unchecked Sendable {
 
     /// Tests of the gate itself: entry waits still registered.
     var registeredEntryWaitsForTesting: Int { lock.withLock { enteredWaiters.count } }
+    /// Whether any caller has entered the gate (#996: a resolver that must never start).
+    var hasEnteredForTesting: Bool { lock.withLock { entered } }
 
     /// Tests of the gate itself: `observer` gets one element per entry wait that registers.
     func observeRegistrationsForTesting(_ observer: AsyncStream<Void>.Continuation) {

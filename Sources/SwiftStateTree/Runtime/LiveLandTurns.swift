@@ -44,6 +44,8 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     case recordHandOff
     /// Before the initialization's record hand-off is awaited (`.initializeRecord`).
     case initializeRecordHandOff
+    /// Before the `.initializeResolvers` effect starts its run through the request's box.
+    case initializeStart
     /// Before the port hears of a land failure (the keeper's `.landFailedTeardown`).
     case failureTeardown
     /// Before `.drainStart` is sent for a `.drainStarting` output (the keeper's `.drainStart`).
@@ -60,7 +62,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     nonisolated let owner: LandKeeper<State>
     nonisolated var unownedExecutor: UnownedSerialExecutor { owner.unownedExecutor }
     /// The land's abandoned-resolver counter (the side's), for the resolver runs.
-    private nonisolated let abandonmentCounter: LandAbandonmentCounter
+    nonisolated let abandonmentCounter: LandAbandonmentCounter
     /// The owner's `.startLoops` (K2-2 commit 1a): it configures the loops and sends
     /// `.initializeDone`. The keeper's loops are 4e's; until then the caller supplies it.
     private let startLoops: (isolated LiveLandTurns<State>, _ epoch: UInt64) -> Void
@@ -156,18 +158,31 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             result = .actionJobReleased(sequence: sequence)
         case let .initializeResolvers(resolving):
             hooks?.noteInitializeResolving(resolving)
-            // As the keeper's driver: the resolvers, then this task's cancellation, read here
+            // As the keeper's driver: the resolvers in a task started through the request's box,
+            // which a land failure cancels (#955), then this task's cancellation, read here
             // (Notes/solutions/2026-11-27-a-core-step-reads-the-drivers-task-not-the-callers.md).
+            let abandonment = ResolverAbandonment(kind: .onInitialize, counter: counter, metrics: ResolverDeadline.metrics)
+            let makeRun = {
+                Task { () -> Result<LandContext, any Error> in
+                    do {
+                        return .success(try await ResolverExecutor.executeInitializeResolvers(
+                            executors: resolving.executors,
+                            resolverContext: resolving.resolverContext,
+                            landContext: resolving.ctx,
+                            abandonment: abandonment
+                        ))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+            if let hooks { await hooks.hold(.initializeStart) }
             let resolved: Result<LandContext, any Error>
-            do {
-                resolved = .success(try await ResolverExecutor.executeInitializeResolvers(
-                    executors: resolving.executors,
-                    resolverContext: resolving.resolverContext,
-                    landContext: resolving.ctx,
-                    abandonment: ResolverAbandonment(kind: .onInitialize, counter: counter, metrics: ResolverDeadline.metrics)
-                ))
-            } catch {
-                resolved = .failure(error)
+            if let run = resolving.cancellation.start(makeRun) {
+                resolved = await withTaskCancellationHandler { await run.value } onCancel: { run.cancel() }
+            } else {
+                // The box was cancelled before the start (a land failure stepped first).
+                resolved = .failure(CancellationError())
             }
             result = .initializeResolved(resolving, resolved, initializationTaskCancelled: Task.isCancelled)
         case let .initializeRecord(submission):
