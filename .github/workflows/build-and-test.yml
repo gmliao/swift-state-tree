@@ -14,6 +14,7 @@ on:
       - '.devcontainer/**'
       - 'README*'
   pull_request:
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled ]
     # Experiment branches (exp/**) take reviewed PRs too; they get the same CI.
     branches: [ "main", "exp/**" ]
     paths-ignore:
@@ -43,10 +44,25 @@ on:
 # the older pending one. The prefix keeps this workflow's groups apart from the other called
 # workflow's in the same nightly run, which shares its run_id.
 concurrency:
-  group: build-and-test-${{ github.event_name == 'pull_request' && !inputs.full_matrix && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.full_matrix && 'main-push' || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ !inputs.full_matrix && (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  group: build-and-test-${{ github.event_name == 'pull_request' && !inputs.full_matrix && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.full_matrix && 'main-push' || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ !inputs.full_matrix && (github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
+# Draft gate. A draft pull request runs only the cheap jobs; the heavy ones run once it is ready
+# (`gh pr ready` after Review's GO) or labelled ci:full, and on every push, merge group, dispatch
+# and nightly call. Sorting rule: a job is cheap if it builds no Swift and takes under about
+# 5 minutes; anything else is heavy and gets the heavy jobs' `if`. `full-ci` has that `if` and
+# does nothing else: scripts/pr-ci-status.sh reads it to tell a full run from one whose heavy jobs
+# skipped (a skipped job reads as passing in `gh pr checks`). GitHub can't filter `labeled` by
+# name, so a label other than ci:full starts a run that skips every job, in a group of its own
+# run: it never cancels the pull request's run.
 jobs:
+  full-ci:
+    if: ${{ github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+    - run: echo "Full CI runs on this head; scripts/pr-ci-status.sh reads this job."
+
   # One debug build of the package and its tests serves every variant: the variants differ only in
   # environment variables read at run time, never at build time, so each is a `swift test
   # --skip-build` run of its own on the same products (Notes/plans/2026-11-19-ci-one-test-build.md).
@@ -56,6 +72,7 @@ jobs:
   # The job's limit is above the sum of its steps' own.
   build:
     name: build (variants)
+    if: ${{ github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     runs-on: ubuntu-22.04 # Linux runner (matching production environment)
     container:
       image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
@@ -76,48 +93,6 @@ jobs:
         key: swiftpm-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a-${{ hashFiles('Package.resolved', 'Examples/*/Package.resolved') }}
         restore-keys: |
           swiftpm-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a-
-
-    # Lessons enforced in code (CLAUDE.md § Coding Conventions); the self-test proves the
-    # checks still find what they look for before the repository is checked for zero findings.
-    - name: Lint lessons
-      run: |
-        scripts/lint-lessons.sh --self-test
-        scripts/lint-lessons.sh
-
-    # The index of Notes/solutions/README.md is generated from each entry's front matter; the
-    # self-test proves the check still finds a stale index and a malformed entry first.
-    - name: Install python3
-      run: scripts/ci-apt-install.sh python3  # the image has no python3 binary; apt retried on mirror errors (#453)
-
-    - name: Check the solutions index
-      run: |
-        python3 scripts/solutions-index.py --self-test
-        python3 scripts/solutions-index.py --check
-
-    # The turn core's rules the compiler can't check (Notes/plans/2026-11-18-swift-state-turns-core.md §7).
-    - name: Lint turns
-      run: |
-        scripts/lint-turns.sh --self-test
-        scripts/lint-turns.sh
-
-    # Every test step's log goes through scripts/check-test-run.sh: `swift test` exits 0 when a
-    # bundle discovers no tests or a filter matches none (#975). Its self-test proves it still
-    # fails a zero-test, a no-match and an empty log, in CRLF and UTF-16 too.
-    - name: Test-run check self-test
-      run: scripts/check-test-run.sh --self-test
-
-    # The Windows job re-runs a failed test step's failed tests once, with filters this script
-    # reads from Swift Testing's xunit results (#1026). Its self-test proves the filters, and that
-    # a crash, a cut-off file, no failed case or too many failures aren't retried.
-    - name: Retry filter self-test
-      run: scripts/retry-failed-tests.sh --self-test
-
-    # Every close of a land's output gate outside a keeper turn notes the failure on the keeper
-    # (#704; Notes/plans/2026-11-21-closed-gate-replies-and-pending-failure.md §2.2).
-    - name: Gate-close census
-      run: |
-        scripts/gate-close-census.sh --self-test
-        scripts/gate-close-census.sh
 
     # `swift package clean` only: on a fresh runner there is no .build yet (the build is the next
     # step), so `rm -rf .build` removed nothing.
@@ -286,6 +261,7 @@ jobs:
   # Also the keeper and transport tests in release.
   turns-release:
     name: release (turns, keeper, transport)
+    if: ${{ github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     runs-on: ubuntu-22.04
     container:
       image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
@@ -358,6 +334,7 @@ jobs:
   # does not cover. One configuration: the GameDemo tests drive keepers without a transport.
   # The Demo tests pin its lands' sync table fallback lists.
   examples:
+    if: ${{ github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     runs-on: ubuntu-22.04
     container:
       image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
@@ -498,7 +475,63 @@ jobs:
   # Python, git and Node, and the image has no python3 binary. Python 3.12 and Node 20 come
   # from official builds, so the job doesn't depend on the Ubuntu mirrors (#453, #635); the
   # full history.
+  # The lint scripts and their self-tests: find, grep and python3 over the sources, no Swift, so a
+  # cheap job (the runner image has python3).
+  lints:
+    if: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v4
+
+    # Lessons enforced in code (CLAUDE.md § Coding Conventions); the self-test proves the
+    # checks still find what they look for before the repository is checked for zero findings.
+    - name: Lint lessons
+      run: |
+        scripts/lint-lessons.sh --self-test
+        scripts/lint-lessons.sh
+
+    # The index of Notes/solutions/README.md is generated from each entry's front matter; the
+    # self-test proves the check still finds a stale index and a malformed entry first.
+    - name: Check the solutions index
+      run: |
+        python3 scripts/solutions-index.py --self-test
+        python3 scripts/solutions-index.py --check
+
+    # The turn core's rules the compiler can't check (Notes/plans/2026-11-18-swift-state-turns-core.md §7).
+    - name: Lint turns
+      run: |
+        scripts/lint-turns.sh --self-test
+        scripts/lint-turns.sh
+
+    # Every test step's log goes through scripts/check-test-run.sh: `swift test` exits 0 when a
+    # bundle discovers no tests or a filter matches none (#975). Its self-test proves it still
+    # fails a zero-test, a no-match and an empty log, in CRLF and UTF-16 too.
+    - name: Test-run check self-test
+      run: scripts/check-test-run.sh --self-test
+
+    # The Windows job re-runs a failed test step's failed tests once, with filters this script
+    # reads from Swift Testing's xunit results (#1026). Its self-test proves the filters, and that
+    # a crash, a cut-off file, no failed case or too many failures aren't retried.
+    - name: Retry filter self-test
+      run: scripts/retry-failed-tests.sh --self-test
+
+    # Every close of a land's output gate outside a keeper turn notes the failure on the keeper
+    # (#704; Notes/plans/2026-11-21-closed-gate-replies-and-pending-failure.md §2.2).
+    - name: Gate-close census
+      run: |
+        scripts/gate-close-census.sh --self-test
+        scripts/gate-close-census.sh
+
+    # The draft gate's two scripts: the merge verdict (recorded API fixtures, a draft head with
+    # every heavy job skipped must not pass) and the open-as-draft guard agent sessions' hook runs.
+    - name: Draft gate scripts
+      run: |
+        scripts/pr-ci-status.sh --self-test
+        python3 -I scripts/check-draft-pr.py --self-test
+
   deep-research-tests:
+    if: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
     runs-on: ubuntu-22.04
     steps:
     - uses: actions/checkout@v4
@@ -594,6 +627,7 @@ jobs:
   # fail, and so do counts below it until it is lowered. On a pull request, a count raised over
   # the base branch's baseline prints `BASELINE RAISED` and a warning; the PR states the reason.
   wall-clock-tests:
+    if: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
     runs-on: ubuntu-22.04
     steps:
     - uses: actions/checkout@v4
@@ -615,6 +649,7 @@ jobs:
   # Every tracked shell script passes ShellCheck (options in .shellcheckrc). A finding is fixed, or
   # disabled on its line with the reason beside it. The pinned release is checked against its hash.
   shellcheck:
+    if: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
     runs-on: ubuntu-22.04
     steps:
     - uses: actions/checkout@v4
@@ -674,6 +709,7 @@ jobs:
       timeout-minutes: 5
 
   test-typescript-sdk:
+    if: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
     runs-on: ubuntu-22.04
     container:
       image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
@@ -716,6 +752,7 @@ jobs:
       run: npm test
 
   test-ws-loadtest:
+    if: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
     # ws-loadtest is CommonJS and loads the ESM SDK (file: dependency) through a native dynamic
     # import. Pinned to Node 20: no require(esm), the strictest loader it supports.
     runs-on: ubuntu-22.04
@@ -777,7 +814,7 @@ jobs:
   # its test log as an artifact (3 days), since nobody can rerun a red macOS job locally.
   macos:
     name: macos (6.4.3)
-    if: ${{ !inputs.full_matrix }}
+    if: ${{ !inputs.full_matrix && (github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full'))) }}
     runs-on: macos-26
     timeout-minutes: 120
     env:
