@@ -659,6 +659,17 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The destruction in progress (single-flight): `shutdownIfIdle` runs it once. Held in a box
     /// the side shares, so `failLand`'s staged start installs it from a body.
     private nonisolated let drainHandle: KeeperDrainHandle
+    /// The failed initialization's teardown task (the actor path), set once by the failing
+    /// initialization's staged start: kept so a test can await its end (`waitForFailedInitialization
+    /// TeardownForTesting`). A plain task box, as `drainHandle`.
+    nonisolated let failedInitializationTeardown = KeeperDrainHandle()
+
+    /// Tests: waits until the failed initialization's teardown task, if one was started, has
+    /// returned (it holds the keeper until then).
+    package func waitForFailedInitializationTeardownForTesting() async {
+        await failedInitializationTeardown.task?.value
+    }
+
     /// Tests: waits until this keeper's drain task (the actor path's teardown) has ended.
     /// `waitUntilDrained` returns when the drain finished, which can be before its task returns
     /// and releases the keeper (a release case reads the keeper's weak reference after it).
@@ -8730,7 +8741,9 @@ extension KeeperModel {
         let keeperReference = side.keeperReference
         outputs.stage { [weak keeperReference] in
             guard let keeper = keeperReference?.keeper as? LandKeeper<State> else { return }
-            Task { await keeper.tearDownAfterFailedInitialization() }
+            // Kept, so a test can await it: it holds the keeper until it returns, after the
+            // drain it runs (the release cases, Review S1 on #1017).
+            keeper.failedInitializationTeardown.task = Task { await keeper.tearDownAfterFailedInitialization() }
         }
         return .done
     }

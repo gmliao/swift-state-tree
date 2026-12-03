@@ -52,14 +52,6 @@ private func makeFailingInitLand() -> LandDefinition<DeadlineTestState> {
 
 private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
 
-/// Waits (bounded) until `released()` is true: for an object held only by an untracked task that
-/// ends on its own. Returns at the bound; the case's expectation then reports it.
-private func waitUntilReleased(_ released: () -> Bool) async {
-    let end = ContinuousClock.now + .seconds(30)
-    while !released(), ContinuousClock.now < end { // wall-clock: no event marks an untracked teardown task's end (actor path only)
-        await Task.yield() // wall-clock: as above
-    }
-}
 
 /// The path a case builds its keeper on.
 enum CorePathCase: String, CaseIterable, Sendable {
@@ -180,15 +172,14 @@ struct KeeperCorePathTests {
                 try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
             }
             await keeper.waitUntilDrained()
-            // The drain finished; its task may not have returned yet (it holds the keeper).
+            // The drain finished; its task may not have returned yet (it holds the keeper), nor
+            // the actor path's failed-initialization teardown task that ran it (it holds the
+            // keeper until it returns, after the drain).
             await keeper.waitForDrainTaskForTesting()
+            await keeper.waitForFailedInitializationTeardownForTesting()
             weakKeeper = keeper
             weakTransport = transport
         }
-        // The actor path starts its failed initialization's teardown in an untracked task
-        // (`tearDownAfterFailedInitialization`), which holds the keeper until it returns, after
-        // the drain it ran: a delayed release, not a leak. No event marks that task's end.
-        if path == .actor { await waitUntilReleased { weakKeeper == nil } }
         #expect(weakKeeper == nil, "the keeper is released")
         #expect(weakTransport == nil, "the transport is released")
     }
