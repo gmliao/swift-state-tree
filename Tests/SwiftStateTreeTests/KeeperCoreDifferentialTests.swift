@@ -1585,7 +1585,7 @@ private let shapes: [CoreDiffShape] = [
     CoreDiffShape(tick: true, joinResolvers: true, leaveResolver: true),
 ]
 
-@Suite("The keeper's routed flows on a test core match the keeper's own path (#700 K2-1)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The keeper's routed flows on a test core match the keeper's own path (#700 K2-1)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct KeeperCoreDifferentialTests {
     @Test("A join and a leave", arguments: shapes)
     func joinThenLeave(shape: CoreDiffShape) async {
@@ -5475,7 +5475,7 @@ extension KeeperCoreDifferentialTests {
 /// K2-2 commit 3a: `setTransport` as a step on the core, and the stored binding it writes
 /// (rev 3's MF1). Each case drives the keeper's `setTransport` and the core's `.setTransport`
 /// on the same shapes.
-@Suite("The core's setTransport step and its stored binding (#700 K2-2 commit 3a)", .timeLimit(.minutes(1)))
+@Suite("The core's setTransport step and its stored binding (#700 K2-2 commit 3a)", .timeLimit(.minutes(1)), .actorPath)
 struct KeeperCoreSetTransportTests {
     private func attach(_ pair: CoreDiffPair, keeperPort: CoreDiffTraceTransport?, corePort: CoreDiffTraceTransport?) async {
         await pair.keeper.setTransport(keeperPort)
@@ -5585,7 +5585,7 @@ struct KeeperCoreSetTransportTests {
 
 /// K2-2 commit 3b: the join's admission on the core reads the stored binding, and the
 /// transport's `requestJoinSyncTurn` is a core input (rev 3's MF3, MF4).
-@Suite("The core's in-turn admission and join-sync turn (#700 K2-2 commit 3b)", .timeLimit(.minutes(1)))
+@Suite("The core's in-turn admission and join-sync turn (#700 K2-2 commit 3b)", .timeLimit(.minutes(1)), .actorPath)
 struct KeeperCoreAdmissionTests {
     private func attachedPair(_ name: String, autoStartLoops: Bool = false) async -> (pair: CoreDiffPair, keeperPort: CoreDiffTraceTransport, corePort: CoreDiffTraceTransport) {
         var pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), name, autoStartLoops: autoStartLoops)
@@ -5991,7 +5991,7 @@ extension KeeperCoreDifferentialTests {
 /// K2-2 commit 4 (plan §14.1): the join's admission in the core's step returns the clear it
 /// makes, and the core records it there, at the place and position the keeper's depth-zero
 /// admission records it.
-@Suite("The core records the admission's clear in its step (#700 K2-2 commit 4)", .timeLimit(.minutes(1)))
+@Suite("The core records the admission's clear in its step (#700 K2-2 commit 4)", .timeLimit(.minutes(1)), .actorPath)
 struct KeeperCoreInStepAdmissionTests {
     private func recordingPair(_ name: String, tick: Bool, records: Bool = true, keeperPort: CoreDiffTraceTransport, corePort: any LandKeeperTransport) async -> CoreDiffPair {
         var pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false), name, records: records)
@@ -6105,7 +6105,7 @@ struct KeeperCoreInStepAdmissionTests {
 
 /// K2-2 commit 4 (plan §14.2): the attached gate's copy follows every write of the attached
 /// transport, a refused attach included.
-@Suite("The attached gate's copy follows the attached transport (#700 K2-2 commit 4)", .timeLimit(.minutes(1)))
+@Suite("The attached gate's copy follows the attached transport (#700 K2-2 commit 4)", .timeLimit(.minutes(1)), .actorPath)
 struct KeeperCoreAttachedGateTests {
     @Test("A side built with a transport seeds the gate's copy with it, before any step reads it (Review r2 mutants on #997: the init's seed)")
     func initSeedsTheCopy() async throws {
@@ -6142,7 +6142,7 @@ struct KeeperCoreAttachedGateTests {
 
 /// K2-2 commit 4d-1 (plan §14.2, §15's table): the facade's attach and sync queries on the live
 /// owner (`KeeperOwner.swift`), outside a step and from inside one.
-@Suite("The facade's attach and sync queries on the core (#700 K2-2 commit 4d-1)", .timeLimit(.minutes(1)))
+@Suite("The facade's attach and sync queries on the core (#700 K2-2 commit 4d-1)", .timeLimit(.minutes(1)), .actorPath)
 struct KeeperFacadeSyncEntryTests {
     /// The table's rows.
     enum Entry: String, CaseIterable, Sendable, CustomTestStringConvertible {
@@ -6570,7 +6570,7 @@ struct KeeperFacadeSyncEntryTests {
 /// The facade's joins and leaves on the live owner (#700 K2-2 commit 4d-2). The differential's
 /// `coreJoin` and `coreLeave` call them, so every join and leave case above runs through them;
 /// this suite pins what only the facade does.
-@Suite("The facade's joins and leaves on the live owner (#700 K2-2 commit 4d-2)")
+@Suite("The facade's joins and leaves on the live owner (#700 K2-2 commit 4d-2)", .actorPath)
 struct KeeperFacadeJoinLeaveTests {
     @Test("Before the land initialized, the facade's join waits for the initialization (.awaitInitialized) and joins once it ended, as the keeper's join does (4d-4)")
     func joinWaitsForTheInitialization() async throws {
@@ -6649,7 +6649,7 @@ struct KeeperFacadeJoinLeaveTests {
 /// The facade's actions, client events and server inputs on the live owner (#700 K2-2 commit
 /// 4d-3). The differential's core helpers call them, so every action, event and server-input
 /// case above runs through them; this suite pins what only the facade does.
-@Suite("The facade's actions, client events and server inputs on the live owner (#700 K2-2 commit 4d-3)")
+@Suite("The facade's actions, client events and server inputs on the live owner (#700 K2-2 commit 4d-3)", .actorPath)
 struct KeeperFacadeInputsTests {
     @Test("A join on a destroyed land: the facade answers landShuttingDown before CanJoin runs, where the keeper's CanJoin runs first and a denying one answers its reason; a stated contract change (Review r6 on #1004, should 1; Main's pick: shutdown first)")
     func joinOnADestroyedLandAnswersShuttingDownFirst() async throws {
@@ -6840,7 +6840,7 @@ struct KeeperFacadeInputsTests {
 }
 
 /// The facade's freeze, debug reads and stop on the live owner (#700 K2-2 commit 4d-4).
-@Suite("The facade's freeze, debug reads and stop on the live owner (#700 K2-2 commit 4d-4)")
+@Suite("The facade's freeze, debug reads and stop on the live owner (#700 K2-2 commit 4d-4)", .actorPath)
 struct KeeperFacadeFreezeStopTests {
     @Test("On a closing land the facade's debugDrain answers .closed, as the keeper's closed-first rule does: the refused .freeze isn't a throw (Review r4 on #1004)")
     func debugDrainOnAClosingLandAnswersClosed() async throws {
@@ -6899,7 +6899,7 @@ struct KeeperFacadeFreezeStopTests {
 
 /// The facade's drain wait on the live owner (#700 K2-2 commit 4d-4): `.awaitDrained`, the core
 /// input `waitUntilDrained` lacked (a core gap).
-@Suite("The facade's drain wait on the live owner (#700 K2-2 commit 4d-4)")
+@Suite("The facade's drain wait on the live owner (#700 K2-2 commit 4d-4)", .actorPath)
 struct KeeperFacadeDrainWaitTests {
     @Test("waitUntilDrained returns at once before any drain and after it finished, and during a drain held at onLandDestroyed returns only after onLandDestroyed, on both paths (.awaitDrained, 4d-4)")
     func waitUntilDrainedWaitsForTheDrainsEnd() async throws {
