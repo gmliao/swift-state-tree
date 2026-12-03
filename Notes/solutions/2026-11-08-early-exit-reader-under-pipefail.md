@@ -55,4 +55,4 @@ Tests:
 - A Python producer hides the 141. Python ignores SIGPIPE and exits 1 with `BrokenPipeError`. Use `seq` or another C tool when reproducing the problem.
 - **A helper used as `x=$(helper …)` under `set -e` must say why it fails.** The assignment stops the script silently otherwise: `saved_file` (`grep -m1` with no match) and the default `RUN_ID` (`git rev-parse` outside a checkout) both did. Each now prints what is missing and exits; `deep-research/test_run_scripts_fail_loudly.py` runs them from every run.sh.
 - **`for x in $(helper)` ignores the helper's failure**: the loop runs zero times and the script goes on. Assign first (`xs=$(helper)`), then loop.
-- `test_pipefail_readers.py` lists the forms it doesn't catch (loops that `break`, programs beyond the listed readers, workflow YAML).
+- `test_pipefail_readers.py` lists the forms it doesn't catch (loops that `break`, programs beyond the listed readers, shell run by actions). Since #1008 it also checks workflow `run:` blocks under their effective shell: an explicit `shell: bash` (step, job or workflow default) runs with pipefail, the default `bash -e {0}` doesn't.
