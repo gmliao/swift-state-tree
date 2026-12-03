@@ -106,6 +106,20 @@ private actor PendingConnection: WebSocketConnection {
         await withCheckedContinuation { frameWaiters.append((count, $0)) }
     }
 
+    /// Whether a sent frame carries `requestID` (quoted, as both codecs' map forms write it).
+    func hasAnswer(to requestID: String) -> Bool {
+        let needle = Data("\"\(requestID)\"".utf8)
+        return frames.contains { $0.range(of: needle) != nil }
+    }
+
+    /// Returns once a frame carrying `requestID` has been sent. Other frames (a sync, a join's
+    /// events) can come first, so it waits frame by frame, not for a count.
+    func waitForAnswer(to requestID: String) async {
+        while !hasAnswer(to: requestID) {
+            await waitForFrames(frames.count + 1)
+        }
+    }
+
     func close() async throws { entries.append(.close) }
 
     var closed: Bool { entries.contains(.close) }
@@ -536,6 +550,102 @@ struct JoinPendingInboundTests {
         #expect(await h.adapter.inboundDrainsRunningForTesting() == 0)
         #expect(await h.log.contains("b"))
         #expect(await !h.log.contains("a"))
+    }
+
+    /// Ends the session and joins it again under the same ID as p2, fully flipped: another
+    /// session's join and end first evicts this one from the ended-session set (capacity 1).
+    private func leaveAndRejoinAsP2(_ h: PendingHarness) async throws {
+        await h.transport.handleDisconnection(sessionID: h.session)
+        try await bounded("the disconnect forwards") { [router = h.router] in await router.waitForDisconnectForwardsForTesting() }
+        #expect(await !h.adapter.isJoined(sessionID: h.session))
+        let other = SessionID("s-other")
+        await h.transport.handleConnection(sessionID: other, connection: PendingConnection(), authInfo: nil)
+        let otherJoin = try JSONEncoder().encode(TransportMessage.join(
+            requestID: "join-o", landType: "pending-inbound", landInstanceId: "one",
+            playerID: "p3", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+        ))
+        await h.transport.handleIncomingMessage(sessionID: other, data: otherJoin)
+        await h.adapter.syncNow()
+        #expect(await h.adapter.isJoined(sessionID: other))
+        await h.transport.handleDisconnection(sessionID: other)
+        try await bounded("the disconnect forwards") { [router = h.router] in await router.waitForDisconnectForwardsForTesting() }
+        await h.transport.handleConnection(sessionID: h.session, connection: h.connection, authInfo: nil)
+        await h.adapter.setJoinFlipHeldForTesting(true)
+        let join = try JSONEncoder().encode(TransportMessage.join(
+            requestID: "join-2", landType: "pending-inbound", landInstanceId: "one",
+            playerID: "p2", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+        ))
+        await h.transport.handleIncomingMessage(sessionID: h.session, data: join)
+        #expect(await h.router.isJoinPending(h.session), "the router returned after the admission")
+        await h.flip()
+        #expect(await h.adapter.isJoined(sessionID: h.session), "p2 joined under the reused session ID")
+    }
+
+    /// After a stale frame "x" was released: it wasn't applied, no action job waits on it, and
+    /// the new connection got no answer for it. A probe action "y" sent after it on the new
+    /// session is answered; the session's send queue is FIFO, so an answer to "x" queued before
+    /// it would be there by then.
+    private func expectStaleFrameDropped(_ h: PendingHarness) async throws {
+        try await bounded("the action jobs") { [keeper = h.container.keeper] in
+            await keeper.waitForActionJobsForTesting()
+        }
+        #expect(await !h.log.contains("x"), "the stale frame was applied as the new player")
+        try await h.send("y")
+        try await bounded("the probe's answer") { [connection = h.connection] in
+            await connection.waitForAnswer(to: "a-y")
+        }
+        #expect(await !h.connection.hasAnswer(to: "a-x"), "the new connection got an answer for the stale frame")
+        #expect(await h.log.contains("y"))
+    }
+
+    @Test("Direct ingress: a frame routed while its session leaves and joins again under the same ID as another player is dropped, not submitted as the new player (#1039)")
+    func directIngressFrameAcrossRejoinIsDropped() async throws {
+        let h = try await PendingHarness.make()
+        await h.adapter.setEndedSessionCapacityForTesting(1)
+        try await h.joinPending()
+        await h.flip()
+        #expect(await h.adapter.isJoined(sessionID: h.session))
+        let routed = TestGate()
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.playerMessageRouted, arrival: 1) { await routed.arrive() }
+            .hook)
+        // "x" comes in on the direct ingress path (joined and flipped, nothing queued), and
+        // holds between the routing table's call and the sender's lookup.
+        let frame = try h.actionFrame("x")
+        let ingress = Task { [transport = h.transport, session = h.session] in
+            await transport.handleIncomingMessage(sessionID: session, data: frame)
+        }
+        #expect(await routed.waitForArrivals(1))
+
+        try await leaveAndRejoinAsP2(h)
+        routed.open()
+        try await bounded("the held frame's ingress") { await ingress.value }
+        try await expectStaleFrameDropped(h)
+    }
+
+    @Test("Drain: a deferred frame routed while its session leaves and joins again under the same ID as another player is dropped, not submitted as the new player (#1039)")
+    func drainedFrameAcrossRejoinIsDropped() async throws {
+        let h = try await PendingHarness.make()
+        await h.adapter.setEndedSessionCapacityForTesting(1)
+        try await h.joinPending()
+        try await h.send("x")
+        let routed = TestGate()
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.playerMessageRouted, arrival: 1) { await routed.arrive() }
+            .hook)
+        // The flip's drain dispatches "x" (its session still current), which holds between the
+        // routing table's call and the sender's lookup.
+        await h.flip()
+        #expect(await routed.waitForArrivals(1))
+
+        // p2's join defers nothing, so it starts no drain: the session's record stays the old
+        // drain's.
+        try await leaveAndRejoinAsP2(h)
+        routed.open()
+        try await bounded("the old drain") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        try await expectStaleFrameDropped(h)
     }
 
     @Test("A drain whose session ended during a dispatch doesn't take the next join's frames under the same session ID (#1033)")
