@@ -72,8 +72,9 @@ public enum PlainDataAttributes {
     /// Diagnoses every attribute on the type that isn't in `rule.allowed` or `builtins`.
     ///
     /// The syntax shows only spellings. A bare `@SnapshotConvertible` is taken as this
-    /// project's, so a macro of the user's own with that name passes; a qualified spelling passes
-    /// only with a module that declares or re-exports the macro (`PlainDataWalk.modules`). An
+    /// project's, so a macro of the user's own with that name passes; a qualified spelling, with a
+    /// dot or a module selector (`@Other::SnapshotConvertible`), passes only with a module that
+    /// declares or re-exports the macro (`PlainDataWalk.modules`). A built-in passes only bare. An
     /// attribute inside `#if` is refused, since its condition can't be read here.
     public static func diagnoseType(
         _ attributes: AttributeListSyntax,
@@ -151,7 +152,8 @@ public enum PlainDataAttributes {
     }
 
     private static func isAllowedOnMember(_ attribute: AttributeSyntax, isType: Bool) -> Bool {
-        if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self) {
+        // A built-in is spelled bare: `@Other::TaskLocal` can name a macro of `Other`.
+        if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self), identifier.moduleSelector == nil {
             let name = identifier.name.text
             if memberBuiltins.contains(name) || (isType && builtins.contains(name)) { return true }
         }
@@ -176,7 +178,8 @@ public enum PlainDataAttributes {
     }
 
     private static func isAllowed(_ attribute: AttributeSyntax, allowed: Set<String>) -> Bool {
-        if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self), builtins.contains(identifier.name.text) {
+        if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self), identifier.moduleSelector == nil,
+           builtins.contains(identifier.name.text) {
             return true
         }
         return allowed.contains { PlainDataWalk.isProjectAttribute(attribute, named: $0) }

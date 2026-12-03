@@ -231,7 +231,7 @@ fi
 # Fields are separated by tabs.
 readers="$(cat <<'EOF'
 serverenv	^Sources/	deep-research/test_serverenv.py	
-pipefail-readers	\.(sh|bash)$	deep-research/test_pipefail_readers.py	
+pipefail-readers	\.(sh|bash)$|^\.github/workflows/[^/]*\.ya?ml$	deep-research/test_pipefail_readers.py	
 sync-lag-defaults	^Sources/SwiftStateTreeTransport/(SyncLag|TransportEnvKeys)\.swift$|^Examples/GameDemo/ws-loadtest/src/worker\.ts$	deep-research/network-impairment-2026-11/test_topic.py	SyncLagDefaults
 stateshape-fixtures	^Examples/GameDemo/ws-loadtest/tests/fixtures/	deep-research/entity-delta-baseline/test_stateshape.py	
 runmeta-ignored	(^|/)\.gitignore$	deep-research/test_runmeta_dirty.py	

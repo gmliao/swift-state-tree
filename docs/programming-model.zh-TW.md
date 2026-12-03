@@ -176,6 +176,8 @@ StateTree 的設計使其具備重播（replay）能力：
 * 支援狀態重播與除錯
 * 未來可實現基於狀態的日誌系統（state-based logging）
 
+單元測試可以檢查 land 的 handler 是否具決定性：[測試 handler 的決定性](core/reevaluation.zh-TW.md#測試-handler-的決定性)。
+
 **後續規劃**：
 
 * 添加狀態為主的日誌系統，記錄狀態快照與 Action 序列
