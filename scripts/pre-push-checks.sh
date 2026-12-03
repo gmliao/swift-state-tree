@@ -15,6 +15,8 @@
 #               SwiftStateTurnsTests makes after a build (CI: build › swift test)
 #   plan-index  scripts/check-plan-index.sh --self-test, then Notes/plans/README.md: one row per plan
 #               and no conflict marker, after a union merge (CI: the Plan index workflow)
+#   plan-probes scripts/check-plan-probes.sh --self-test, then the plans changed since the base: each
+#               adds a Probes entry, and a new plan has a Probes section (CI: the Plan index workflow)
 #   image-pin   scripts/check-ci-image-pin.sh --self-test, then the repository: one Swift image
 #               digest in the workflows and the Dockerfiles, named by every SwiftPM cache key
 #               (CI: the Image pin workflow)
@@ -214,6 +216,7 @@ run turns bash -c 'scripts/lint-turns.sh --self-test && scripts/lint-turns.sh'
 run gate-close bash -c 'scripts/gate-close-census.sh --self-test && scripts/gate-close-census.sh'
 run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-test && python3 scripts/check-turns-doc-blocks.py'
 run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh'
+run plan-probes bash -c 'scripts/check-plan-probes.sh --self-test && scripts/check-plan-probes.sh "$1"' _ "$base"
 run image-pin bash -c 'scripts/check-ci-image-pin.sh --self-test && scripts/check-ci-image-pin.sh'
 run variant-selection variant_selection
 run text-encoding bash -c 'python3 scripts/lint-text-encoding.py --self-test && python3 scripts/lint-text-encoding.py'
