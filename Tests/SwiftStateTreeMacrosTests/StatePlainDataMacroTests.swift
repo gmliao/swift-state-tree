@@ -51,14 +51,14 @@ struct StatePlainDataMacroTests {
         #expect(messages.isEmpty, "\(messages)")
         #expect(expanded.contains("static func _plainDataCheck()"))
         #expect(checkLines(expanded) == [
-            "SwiftStateTurns.PlainDataCheck.field(value._players)",
-            "SwiftStateTurns.PlainDataCheck.field(value.players)",
-            "SwiftStateTurns.PlainDataCheck.field(value._deck)",
-            "SwiftStateTurns.PlainDataCheck.field(value.deck)",
-            "SwiftStateTurns.PlainDataCheck.field(value._lastTick)",
-            "SwiftStateTurns.PlainDataCheck.field(value.lastTick)",
-            "SwiftStateTurns.PlainDataCheck.field(value._cache)",
-            "SwiftStateTurns.PlainDataCheck.field(value.cache)",
+            "SwiftStateTurns::PlainDataCheck.field(value._players)",
+            "SwiftStateTurns::PlainDataCheck.field(value.players)",
+            "SwiftStateTurns::PlainDataCheck.field(value._deck)",
+            "SwiftStateTurns::PlainDataCheck.field(value.deck)",
+            "SwiftStateTurns::PlainDataCheck.field(value._lastTick)",
+            "SwiftStateTurns::PlainDataCheck.field(value.lastTick)",
+            "SwiftStateTurns::PlainDataCheck.field(value._cache)",
+            "SwiftStateTurns::PlainDataCheck.field(value.cache)",
         ], "\(expanded)")
     }
 
@@ -88,8 +88,8 @@ struct StatePlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty, "\(messages)")
-        #expect(checkLines(expanded) == ["SwiftStateTurns.PlainDataCheck.field(value._value)", "SwiftStateTurns.PlainDataCheck.field(value.value)"], "\(expanded)")
-        #expect(!expanded.contains("where T: SwiftStateTurns.PlainData"))
+        #expect(checkLines(expanded) == ["SwiftStateTurns::PlainDataCheck.field(value._value)", "SwiftStateTurns::PlainDataCheck.field(value.value)"], "\(expanded)")
+        #expect(!expanded.contains("where T: SwiftStateTurns::PlainData"))
     }
 
     @Test("A field inside #if is checked under its condition")
@@ -105,11 +105,11 @@ struct StatePlainDataMacroTests {
             """)
         #expect(messages.isEmpty, "\(messages)")
         #expect(checkLines(expanded) == [
-            "SwiftStateTurns.PlainDataCheck.field(value._count)",
-            "SwiftStateTurns.PlainDataCheck.field(value.count)",
+            "SwiftStateTurns::PlainDataCheck.field(value._count)",
+            "SwiftStateTurns::PlainDataCheck.field(value.count)",
             "#if DEBUG",
-            "SwiftStateTurns.PlainDataCheck.field(value._trace)",
-            "SwiftStateTurns.PlainDataCheck.field(value.trace)",
+            "SwiftStateTurns::PlainDataCheck.field(value._trace)",
+            "SwiftStateTurns::PlainDataCheck.field(value.trace)",
             "#endif",
         ], "\(expanded)")
     }
@@ -148,14 +148,17 @@ struct StatePlainDataMacroTests {
             struct Node: StateNodeProtocol {
                 @SwiftStateTree.Sync(.broadcast) var count: Int = 0
                 @SwiftStateTree.Internal var `default`: Int = 0
+                @SwiftStateTree::Sync(.broadcast) var selected: Int = 0
             }
             """)
         #expect(messages.isEmpty, "\(messages)")
         #expect(checkLines(expanded) == [
-            "SwiftStateTurns.PlainDataCheck.field(value._count)",
-            "SwiftStateTurns.PlainDataCheck.field(value.count)",
-            "SwiftStateTurns.PlainDataCheck.field(value._default)",
-            "SwiftStateTurns.PlainDataCheck.field(value.`default`)",
+            "SwiftStateTurns::PlainDataCheck.field(value._count)",
+            "SwiftStateTurns::PlainDataCheck.field(value.count)",
+            "SwiftStateTurns::PlainDataCheck.field(value._default)",
+            "SwiftStateTurns::PlainDataCheck.field(value.`default`)",
+            "SwiftStateTurns::PlainDataCheck.field(value._selected)",
+            "SwiftStateTurns::PlainDataCheck.field(value.selected)",
         ], "\(expanded)")
     }
 
@@ -170,24 +173,28 @@ struct StatePlainDataMacroTests {
             """)
         #expect(messages.isEmpty, "\(messages)")
         #expect(checkLines(expanded).suffix(2) == [
-            "SwiftStateTurns.PlainDataCheck.field(value._hits)",
-            "SwiftStateTurns.PlainDataCheck.field(value.hits)",
+            "SwiftStateTurns::PlainDataCheck.field(value._hits)",
+            "SwiftStateTurns::PlainDataCheck.field(value.hits)",
         ], "\(expanded)")
     }
 
-    @Test("A wrapper qualified by another module isn't read through as the library's")
+    @Test("A wrapper qualified by another module, with a dot or a module selector, isn't read through as the library's")
     func readThroughOtherModule() {
         let (_, messages) = expand("""
             @StateNodeBuilder
             struct Node: StateNodeProtocol {
                 @Sync(.broadcast) @MyModule.Internal var hits: Int = 0
                 @Sync(.broadcast) @SwiftStateTurns.Internal var misses: Int = 0
+                @Sync(.broadcast) @MyModule::Internal var selected: Int = 0
+                @Sync(.broadcast) @MyModule::SwiftStateTree.Internal var nested: Int = 0
             }
             """)
         // Each field passes the marker check through its bare `@Sync`; the qualified wrapper is
-        // not read through, so the walk refuses it as a wrapper it can't read.
+        // not read through, so the walk refuses it as a wrapper it can't read. `@M::X` parses as
+        // an identifier with a module selector, not as a member type, and in
+        // `@M::SwiftStateTree.Internal` the selector names `M`'s own `SwiftStateTree` (#1000 review).
         let refusals = messages.filter { $0.hasPrefix("the PlainData check reads only @Internal and @Sync fields") }
-        #expect(refusals.count == 2, "\(messages)")
+        #expect(refusals.count == 4, "\(messages)")
     }
 
     @Test("SwiftStateTreeNIO-qualified wrappers are read through, and a SwiftStateTreeNIO-qualified sibling passes the type's allow list")
@@ -201,7 +208,7 @@ struct StatePlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty, "\(messages)")
-        #expect(checkLines(expanded).contains("SwiftStateTurns.PlainDataCheck.field(value._hits)"), "\(expanded)")
+        #expect(checkLines(expanded).contains("SwiftStateTurns::PlainDataCheck.field(value._hits)"), "\(expanded)")
     }
 
     @Test("A @Sync field inside #if is refused: the sync tables read only top-level members")
@@ -438,8 +445,8 @@ struct StatePlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty, "\(messages)")
-        #expect(checkLines(expanded).prefix(2) == ["SwiftStateTurns.PlainDataCheck.field(value._token)", "SwiftStateTurns.PlainDataCheck.optional(value.token) {"], "\(expanded)")
-        #expect(expanded.contains("SwiftStateTurns.PlainDataCheck.existential($0)"), "\(expanded)")
+        #expect(checkLines(expanded).prefix(2) == ["SwiftStateTurns::PlainDataCheck.field(value._token)", "SwiftStateTurns::PlainDataCheck.optional(value.token) {"], "\(expanded)")
+        #expect(expanded.contains("SwiftStateTurns::PlainDataCheck.existential($0)"), "\(expanded)")
     }
 
     @Test("@SnapshotConvertible writes the PlainData extension and its checks")
@@ -454,8 +461,8 @@ struct StatePlainDataMacroTests {
         #expect(messages.isEmpty, "\(messages)")
         #expect(expanded.contains("static func _plainDataCheck()"), "\(expanded)")
         #expect(checkLines(expanded) == [
-            "SwiftStateTurns.PlainDataCheck.field(value.rank)",
-            "SwiftStateTurns.PlainDataCheck.field(value.suit)",
+            "SwiftStateTurns::PlainDataCheck.field(value.rank)",
+            "SwiftStateTurns::PlainDataCheck.field(value.suit)",
         ], "\(expanded)")
     }
 
@@ -499,7 +506,7 @@ struct StatePlainDataMacroTests {
             indentationWidth: .spaces(4)
         ).description
         #expect(context.diagnostics.isEmpty, "\(context.diagnostics.map(\.message))")
-        #expect(expanded.contains("extension UnitState: SwiftStateTurns.PlainData {\n}") || expanded.contains("extension UnitState: SwiftStateTurns.PlainData {}"), "\(expanded)")
+        #expect(expanded.contains("extension UnitState: SwiftStateTurns::PlainData {\n}") || expanded.contains("extension UnitState: SwiftStateTurns::PlainData {}"), "\(expanded)")
         // A qualified spelling isn't expanded here (the specs map bare names), so its member
         // isn't there; the bare one is the only witness.
         let count = expanded.components(separatedBy: "func _plainDataCheck()").count - 1

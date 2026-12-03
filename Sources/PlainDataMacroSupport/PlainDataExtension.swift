@@ -40,8 +40,10 @@ public enum PlainDataExtension {
         }
         if failed { return [] }
 
-        // The expansion names the core's module, so a namesake type in the user's module can't
-        // stand in for `PlainData` or `PlainDataCheck`.
+        // The expansion names the core's module with a module selector (`SwiftStateTurns::`), so
+        // a namesake type in the user's module can't stand in for `PlainData` or
+        // `PlainDataCheck`, and a declaration named `SwiftStateTurns` there (a type, a generic
+        // parameter, a member) doesn't hide the module from it.
         let members = declaration.memberBlock.members
         let requirements = declaration.as(StructDeclSyntax.self)?.genericWhereClause
             ?? declaration.as(EnumDeclSyntax.self)?.genericWhereClause
@@ -56,9 +58,9 @@ public enum PlainDataExtension {
         let all = !named.isDisjoint(with: localTypeNames(members))
         let own = parameters.filter { all || named.contains(name(of: $0)) }.map(\.name.text)
         let enclosing = enclosingParameters(named: named, in: context).filter { !ownNames.contains(String($0.filter { $0 != "`" })) }
-        let constraints = constrainGenerics ? (own + enclosing).map { "\($0): SwiftStateTurns.PlainData" } : []
+        let constraints = constrainGenerics ? (own + enclosing).map { "\($0): SwiftStateTurns::PlainData" } : []
         let whereClause = constraints.isEmpty ? "" : " where " + constraints.joined(separator: ", ")
-        let conformance = protocols.isEmpty ? "" : ": SwiftStateTurns.PlainData"
+        let conformance = protocols.isEmpty ? "" : ": SwiftStateTurns::PlainData"
         let access = witnessAccess(of: declaration, in: context)
         // A local function, not a closure: the compiler checks each statement of a function on
         // its own, so every field that isn't plain data gets its error, where a closure's body

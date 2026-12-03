@@ -305,7 +305,10 @@ jobs:
 
     # Catches tests that read DEBUG-only probes (#748), and shows that release registration
     # runs the value walks (RegistrationValueWalkTests, SyncRegistrationTests), and that the
-    # keeper's debug-only fields are absent in release (KeeperCensusTests).
+    # keeper's debug-only fields are absent in release (KeeperCensusTests). It also runs the
+    # keeper turns' allocation budgets (LandKeeperAllocationBudgetTests), which count only in
+    # release on Linux and are disabled in the debug runs. Both budgets must have passed by
+    # name: the other bundles' passing lines would hide a budget suite renamed out of the filter.
     - name: Run the keeper, transport and registration tests in release
       shell: bash
       run: |
@@ -313,6 +316,15 @@ jobs:
         log="$RUNNER_TEMP/keeper-release.log"
         swift test -c release --filter "LandKeeper|KeeperCensus|Transport|RegistrationValueWalk|SyncRegistration" 2>&1 | tee "$log"
         scripts/check-test-run.sh "$log" "Run the keeper, transport and registration tests in release"
+        for budget in "A tick turn with an empty tick handler, no inputs and no transport allocates its budget" \
+                      "A tickless action turn with a writing handler allocates its budget"; do
+          # grep reads the file itself: piped into `grep -q` under pipefail, the writer's SIGPIPE
+          # would fail a passing check (Notes/solutions/2026-11-08-early-exit-reader-under-pipefail.md).
+          if ! grep -qF "Test \"$budget\" passed" "$log"; then
+            echo "::error title=Allocation budgets::\"$budget\" did not pass in this step (renamed out of the filter, skipped, or failed)"
+            exit 1
+          fi
+        done
       timeout-minutes: 40
 
     # Nightly only: the same tests in release with the turn core's runtime exclusivity checks
