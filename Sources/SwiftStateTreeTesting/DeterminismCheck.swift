@@ -24,14 +24,15 @@ import SwiftStateTree
 ///
 /// Every keeper gets the same land ID, so the same RNG seed. What it doesn't catch: action
 /// responses (a tick land acknowledges an action at intake and runs its handler in the tick, so
-/// the response isn't returned to the caller), values that only go out in server events,
-/// `@Internal` properties until they reach a `@Sync` field,
-/// nondeterminism shared by every run (a service that answers the same in each), and the
-/// framework's own replay bugs. `SWIFT_DETERMINISTIC_HASHING` must be unset: it hides the
-/// hash-order class, so the check refuses to run with it.
+/// the response isn't returned to the caller), an action job's resolver failure except through
+/// its effect on state, steps after the script's last `.ticks` except through their outcome at
+/// intake, values that only go out in server events, `@Internal` properties until they reach a
+/// `@Sync` field, nondeterminism shared by every run (a service that answers the same in each),
+/// and the framework's own replay bugs. `SWIFT_DETERMINISTIC_HASHING` must be unset: it hides
+/// the hash-order class, so the check refuses to run with it.
 ///
-/// Every failure is a thrown `DeterminismFailure`, so the check works under Swift Testing and
-/// XCTest:
+/// A check failure is a thrown `DeterminismFailure`, so the check works under Swift Testing and
+/// XCTest; writing the trace file can also throw Foundation's I/O error. For example:
 ///
 /// ```swift
 /// @Test func handlersAreDeterministic() async throws {
@@ -53,10 +54,10 @@ public enum DeterminismCheck {
     ///   - script: The inputs, in order; `.ticks(n)` steps every run `n` ticks.
     ///   - ticks: The sum of the script's `.ticks` steps, stated again so a script edit that
     ///     drops a `.ticks` step fails (`scriptTickMismatch`) instead of checking less.
-    ///   - sessions: How many times A, B and C run.
+    ///   - sessions: How many times A, B and C run; at least 1.
     ///   - trace: A file of the per-tick hashes. Missing or written for another script, it fails
     ///     unless `SST_DETERMINISM_TRACE_UPDATE` is truthy, which writes it instead of comparing.
-    /// - Throws: `DeterminismFailure`.
+    /// - Throws: `DeterminismFailure`, or Foundation's error when the trace can't be written.
     public static func run<State: StateNodeProtocol>(
         _ definition: LandDefinition<State>,
         initialState: @autoclosure () -> State,
@@ -141,7 +142,9 @@ public enum DeterminismCheck {
         if let hashing = environment[DeterminismEnvKeys.deterministicHashing], !hashing.isEmpty {
             throw DeterminismFailure.deterministicHashingSet
         }
-        guard definition.lifetimeHandlers.tickInterval != nil else {
+        // The keeper's own rule (`KeeperModel.isTickless`): a `Tick(every:)` without a body
+        // runs the land tickless.
+        guard definition.lifetimeHandlers.tickHandler != nil else {
             throw DeterminismFailure.ticklessLand
         }
         let scripted = script.reduce(0) { total, step in
@@ -151,7 +154,7 @@ public enum DeterminismCheck {
         guard scripted == ticks else {
             throw DeterminismFailure.scriptTickMismatch(declared: ticks, scripted: scripted)
         }
-        precondition(sessions >= 1, "DeterminismCheck.run: sessions must be at least 1")
+        guard sessions >= 1 else { throw DeterminismFailure.invalidSessions(sessions) }
 
         let landID = "determinism:\(definition.id)"
         var firstRecord: RunRecord?
@@ -200,11 +203,26 @@ public enum DeterminismCheck {
     /// One run's observations, kept from A for C and the trace.
     struct RunRecord {
         /// Each input's outcome, in script order, with the tick it was applied before.
-        var outcomes: [(tick: Int64, inputs: [String], outcome: String)] = []
-        /// The snapshot after each tick.
-        var snapshots: [StateSnapshot] = []
+        var outcomes: [(tick: Int64, inputs: [String], outcome: Outcome)] = []
+        /// The state after each tick.
+        var snapshots: [Observed] = []
         /// The inputs applied before each tick.
         var tickInputs: [[String]] = []
+    }
+
+    /// An input's outcome at intake. Runs and the trace compare `kind`: accepted, resolving,
+    /// sent, joined, left, a server input's refusal case, or the error's type. `detail` is the
+    /// full text (a server input's sequence, the error's message), for the failure's message
+    /// only: it would make a committed trace fail when the framework renumbers or rewords.
+    struct Outcome {
+        let kind: String
+        let detail: String
+    }
+
+    /// A state snapshot and its canonical encoding, which the runs compare.
+    struct Observed {
+        let snapshot: StateSnapshot
+        let encoded: Data
     }
 
     /// Applies `script` to `keepers`, comparing them with each other after every input and tick
@@ -220,7 +238,13 @@ public enum DeterminismCheck {
         let between = expected == nil
             ? "\(labels.joined(separator: " and ")), session \(session)"
             : "A and \(labels[0]), session \(session)"
-        for keeper in keepers { await keeper.awaitInitialization() }
+        for (index, keeper) in keepers.enumerated() {
+            do {
+                try await keeper.initialize()
+            } catch {
+                throw DeterminismFailure.landFailed(run: labels[index], reason: "its initialization failed: \(error)")
+            }
+        }
 
         var tick: Int64 = 0
         var inputs: [String] = []
@@ -228,21 +252,17 @@ public enum DeterminismCheck {
         for step in script {
             if case let .ticks(n) = step.kind {
                 for _ in 0..<n {
-                    // An action with resolvers is a job that delivers its action when its
-                    // resolvers end; a tick land applies it at the next tick after that. Every
-                    // keeper steps only once its jobs have delivered, so one keeper's slower
-                    // resolver can't move its action to a later tick than another's.
-                    for keeper in keepers { await keeper.waitForActionJobs() }
-                    var snapshots: [StateSnapshot] = []
+                    var snapshots: [Observed] = []
                     for (index, keeper) in keepers.enumerated() {
                         await keeper.stepTickOnce()
-                        snapshots.append(try await snapshot(of: keeper, run: labels[index]))
+                        snapshots.append(try await observe(keeper, run: labels[index]))
                     }
                     let reference = expected.map { $0.snapshots[Int(tick)] } ?? snapshots[0]
-                    for other in (expected == nil ? snapshots.dropFirst() : snapshots[...]) where other != reference {
+                    for other in (expected == nil ? snapshots.dropFirst() : snapshots[...])
+                    where other.encoded != reference.encoded {
                         throw DeterminismFailure.diverged(
                             tick: tick, between: between, inputs: inputs,
-                            fields: differingFields(reference, other), outcome: nil,
+                            fields: differingFields(reference.snapshot, other.snapshot), outcome: nil,
                             hashes: (hash(reference), hash(other))
                         )
                     }
@@ -255,16 +275,24 @@ public enum DeterminismCheck {
             }
 
             inputs.append(step.description)
-            var outcomes: [String] = []
+            var outcomes: [Outcome] = []
             for keeper in keepers {
                 outcomes.append(await apply(step, to: keeper))
             }
+            if case .action = step.kind {
+                // An action with resolvers is a job that delivers its action when its resolvers
+                // end; a tick land applies it at the next tick after that. Every keeper takes
+                // the next step only once its jobs have delivered, so one keeper's slower
+                // resolver can't move its action a tick later, and every intake sees the same
+                // job table (a player's job cap counts the jobs not yet delivered).
+                for keeper in keepers { await keeper.waitForActionJobs() }
+            }
             let reference = expected.map { $0.outcomes[outcomeIndex].outcome } ?? outcomes[0]
-            for other in (expected == nil ? outcomes.dropFirst() : outcomes[...]) where other != reference {
+            for other in (expected == nil ? outcomes.dropFirst() : outcomes[...]) where other.kind != reference.kind {
                 throw DeterminismFailure.diverged(
                     tick: tick, between: between, inputs: inputs, fields: [],
-                    outcome: "\(reference) vs \(other)",
-                    hashes: (hashString(reference), hashString(other))
+                    outcome: "\(reference.detail) vs \(other.detail)",
+                    hashes: (hashString(reference.kind), hashString(other.kind))
                 )
             }
             record.outcomes.append((tick: tick, inputs: inputs, outcome: outcomes[0]))
@@ -278,42 +306,55 @@ public enum DeterminismCheck {
     /// here (`LandKeeper.submit`'s tick-land branch).
     private static func apply<State: StateNodeProtocol>(
         _ step: DeterminismStep, to keeper: LandKeeper<State>
-    ) async -> String {
+    ) async -> Outcome {
         do {
             switch step.kind {
             case let .join(player):
                 let ids = ids(player)
                 try await keeper.join(playerID: ids.player, clientID: ids.client, sessionID: ids.session)
-                return "joined"
+                return Outcome(kind: "joined", detail: "joined")
             case let .leave(player):
                 let ids = ids(player)
                 try await keeper.leave(playerID: ids.player, clientID: ids.client, sessionID: ids.session)
-                return "left"
+                return Outcome(kind: "left", detail: "left")
             case let .action(player, typeIdentifier, payload):
                 let ids = ids(player)
                 // Not awaited: a job's result comes after a tick, which the driver steps only
-                // after this returns. `waitForActionJobs` before the tick lets the job deliver.
+                // after this returns. `waitForActionJobs` after the action lets the job deliver.
                 switch try await keeper.submitAction(
                     ActionEnvelope(typeIdentifier: typeIdentifier, payload: payload),
                     playerID: ids.player, clientID: ids.client, sessionID: ids.session
                 ) {
-                case .completed: return "accepted"
-                case .pending: return "accepted, resolving"
+                case .completed: return Outcome(kind: "accepted", detail: "accepted")
+                case .pending: return Outcome(kind: "resolving", detail: "accepted, resolving")
                 }
             case let .event(player, event):
                 let ids = ids(player)
                 try await keeper.handleClientEvent(
                     event, playerID: ids.player, clientID: ids.client, sessionID: ids.session
                 )
-                return "sent"
+                return Outcome(kind: "sent", detail: "sent")
             case let .serverInput(input):
-                return "\(await submit(input, to: keeper))"
+                switch await submit(input, to: keeper) {
+                case let .accepted(sequence):
+                    return Outcome(kind: "accepted", detail: "accepted (sequence \(sequence))")
+                case let .refused(refusal):
+                    return Outcome(kind: "refused(\(caseName(refusal)))", detail: "refused(\(refusal))")
+                }
             case .ticks:
                 preconditionFailure("DeterminismCheck: .ticks is stepped, not applied")
             }
         } catch {
-            return "error \(String(reflecting: error))"
+            return Outcome(
+                kind: "error \(String(reflecting: type(of: error)))",
+                detail: "error \(String(reflecting: error))"
+            )
         }
+    }
+
+    /// An enum value's case name, without its associated values.
+    private static func caseName(_ value: Any) -> String {
+        Mirror(reflecting: value).children.first?.label ?? String(describing: value)
     }
 
     private static func submit<State: StateNodeProtocol, I: ServerInputPayload>(
@@ -326,42 +367,59 @@ public enum DeterminismCheck {
         (PlayerID(player), ClientID("determinism-client-\(player)"), SessionID("determinism-session-\(player)"))
     }
 
-    private static func snapshot<State: StateNodeProtocol>(
-        of keeper: LandKeeper<State>, run: String
-    ) async throws -> StateSnapshot {
+    /// The keeper's state after a tick. A failed or destroyed land has no state to compare: a
+    /// destroyed one stops stepping, so every run would compare the same last state.
+    private static func observe<State: StateNodeProtocol>(
+        _ keeper: LandKeeper<State>, run: String
+    ) async throws -> Observed {
         if let failure = keeper.failure {
             throw DeterminismFailure.landFailed(run: run, reason: failure.description)
         }
+        if let cause = keeper.destructionCause {
+            throw DeterminismFailure.landFailed(run: run, reason: "the land was destroyed (\(cause))")
+        }
         let state = await keeper.currentState()
+        let snapshot: StateSnapshot
         do {
-            return try state.fullStateSnapshot()
+            snapshot = try state.fullStateSnapshot()
         } catch {
             throw DeterminismFailure.landFailed(run: run, reason: "its state didn't convert: \(error)")
+        }
+        do {
+            return Observed(snapshot: snapshot, encoded: try canonicalEncoder().encode(snapshot))
+        } catch {
+            throw DeterminismFailure.landFailed(run: run, reason: "its state didn't encode: \(error)")
         }
     }
 
     // MARK: - Hashes
 
-    private static func sortedEncoder() -> JSONEncoder {
+    /// Sorted keys; NaN and the infinities as strings, so a state holding one encodes, and NaN
+    /// compares equal to NaN, as a synced leaf does (`SyncLeafWritable`'s `syncLeafSame`).
+    static func canonicalEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "+inf", negativeInfinity: "-inf", nan: "nan"
+        )
         return encoder
     }
 
-    /// The snapshot's hash: FNV-1a 64 over its sorted-key JSON.
-    static func hash(_ snapshot: StateSnapshot) -> String {
-        guard let data = try? sortedEncoder().encode(snapshot) else { return "<unencodable>" }
-        return DeterministicHash.toHex64(DeterministicHash.fnv1a64(data))
+    /// The state's hash: FNV-1a 64 over its canonical encoding.
+    static func hash(_ observed: Observed) -> String {
+        DeterministicHash.toHex64(DeterministicHash.fnv1a64(observed.encoded))
     }
 
     static func hashString(_ text: String) -> String {
         DeterministicHash.toHex64(DeterministicHash.fnv1a64(Data(text.utf8)))
     }
 
-    /// The top-level fields whose values differ, sorted.
+    /// The top-level fields whose values differ, sorted, compared as the runs are: by their
+    /// canonical encoding.
     private static func differingFields(_ lhs: StateSnapshot, _ rhs: StateSnapshot) -> [String] {
-        Set(lhs.values.keys).union(rhs.values.keys)
-            .filter { lhs.values[$0] != rhs.values[$0] }
+        let encoder = canonicalEncoder()
+        return Set(lhs.values.keys).union(rhs.values.keys)
+            .filter { (try? encoder.encode(lhs.values[$0])) != (try? encoder.encode(rhs.values[$0])) }
             .sorted()
     }
 
@@ -369,7 +427,8 @@ public enum DeterminismCheck {
 
     /// The trace file's contents.
     struct Trace: Codable, Equatable {
-        var format: Int = 1
+        /// 2: outcomes hash their kind only, states their canonical encoding.
+        var format: Int = 2
         /// The script's and the land schema's hash: a trace is valid only for both.
         var fingerprint: String
         /// The state hash after each tick.
@@ -378,14 +437,15 @@ public enum DeterminismCheck {
         var outcomes: [String]
     }
 
-    /// The hash of the script, the tick count and the land's schema.
+    /// The hash of the script, the tick count and the land's schema. A step counts by its
+    /// canonical form (kind, player, type and sorted-key JSON payload), not its description,
+    /// which can print a dictionary in hash order. The schema counts by the replay's schema
+    /// fingerprint, which leaves out defaults computed when the process runs.
     static func fingerprint<State: StateNodeProtocol>(
         _ definition: LandDefinition<State>, script: [DeterminismStep], ticks: Int
     ) -> String {
-        var text = "ticks \(ticks)\n" + script.map(\.description).joined(separator: "\n")
-        let schema = (try? AnyLandDefinition(definition).extractSchema())
-            .flatMap { try? sortedEncoder().encode($0) }
-            .map { String(decoding: $0, as: UTF8.self) }
+        var text = "ticks \(ticks)\n" + script.map(\.canonical).joined(separator: "\n")
+        let schema = try? ReevaluationSchemaFingerprint.compute(for: definition)
         text += "\nschema " + (schema ?? "state \(String(reflecting: State.self))")
         return hashString(text)
     }
@@ -394,10 +454,10 @@ public enum DeterminismCheck {
         let current = Trace(
             fingerprint: fingerprint,
             ticks: record.snapshots.map(hash),
-            outcomes: record.outcomes.map { hashString($0.outcome) }
+            outcomes: record.outcomes.map { hashString($0.outcome.kind) }
         )
         if update {
-            let encoder = sortedEncoder()
+            let encoder = canonicalEncoder()
             encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -412,7 +472,10 @@ public enum DeterminismCheck {
               let stored = try? JSONDecoder().decode(Trace.self, from: data) else {
             throw DeterminismFailure.traceStale(url, expected: fingerprint, found: "unreadable")
         }
-        guard stored.format == current.format, stored.fingerprint == fingerprint,
+        guard stored.format == current.format else {
+            throw DeterminismFailure.traceStale(url, expected: fingerprint, found: "format \(stored.format)")
+        }
+        guard stored.fingerprint == fingerprint,
               stored.ticks.count == current.ticks.count, stored.outcomes.count == current.outcomes.count else {
             throw DeterminismFailure.traceStale(url, expected: fingerprint, found: stored.fingerprint)
         }
@@ -424,7 +487,7 @@ public enum DeterminismCheck {
                     let entry = record.outcomes[outcomeIndex]
                     throw DeterminismFailure.diverged(
                         tick: entry.tick, between: "this run and the trace", inputs: entry.inputs,
-                        fields: [], outcome: "outcome of \(entry.inputs.last ?? "an input") differs: \(entry.outcome)",
+                        fields: [], outcome: "outcome of \(entry.inputs.last ?? "an input") differs: \(entry.outcome.detail)",
                         hashes: (stored.outcomes[outcomeIndex], current.outcomes[outcomeIndex])
                     )
                 }
@@ -441,7 +504,7 @@ public enum DeterminismCheck {
             let entry = record.outcomes[index]
             throw DeterminismFailure.diverged(
                 tick: entry.tick, between: "this run and the trace", inputs: entry.inputs,
-                fields: [], outcome: "outcome of \(entry.inputs.last ?? "an input") differs: \(entry.outcome)",
+                fields: [], outcome: "outcome of \(entry.inputs.last ?? "an input") differs: \(entry.outcome.detail)",
                 hashes: (stored.outcomes[index], current.outcomes[index])
             )
         }

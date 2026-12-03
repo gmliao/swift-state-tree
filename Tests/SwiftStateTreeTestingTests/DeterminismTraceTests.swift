@@ -67,6 +67,70 @@ struct DeterminismTraceTests {
         }
     }
 
+    @Test("A script edit that keeps the tick count is stale too")
+    func sameCountEditIsStale() async throws {
+        let url = temporaryTrace()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try await runTrace(.none, at: url, environment: update)
+        var edited = detScript
+        edited[2] = .action("p1", DetBump(tag: "z"))
+        do {
+            try await runTrace(.none, at: url, script: edited, environment: [:])
+            Issue.record("expected traceStale")
+        } catch let DeterminismFailure.traceStale(_, expected, found) {
+            #expect(expected != found)
+        }
+    }
+
+    @Test("An unreadable trace, or one in another format, is stale")
+    func unreadableOrOtherFormatIsStale() async throws {
+        let url = temporaryTrace()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try await runTrace(.none, at: url, environment: update)
+        var trace = try JSONDecoder().decode(DeterminismCheck.Trace.self, from: Data(contentsOf: url))
+        trace.format = 1
+        try JSONEncoder().encode(trace).write(to: url)
+        do {
+            try await runTrace(.none, at: url, environment: [:])
+            Issue.record("expected traceStale")
+        } catch let DeterminismFailure.traceStale(_, _, found) {
+            #expect(found == "format 1")
+        }
+        try Data("not a trace".utf8).write(to: url)
+        do {
+            try await runTrace(.none, at: url, environment: [:])
+            Issue.record("expected traceStale")
+        } catch let DeterminismFailure.traceStale(_, _, found) {
+            #expect(found == "unreadable")
+        }
+    }
+
+    @Test("An input whose outcome at intake differs from the trace's fails before its tick")
+    func outcomeDivergesFromTheTrace() async throws {
+        let url = temporaryTrace()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let script: [DeterminismStep] = [.join("p1"), .ticks(1)]
+        // The same land ID and state: only CanJoin's answer differs, which the fingerprint
+        // doesn't see. Each land is deterministic, so only the trace can tell them apart.
+        try await DeterminismCheck.run(
+            detJoinGateLand { false }, initialState: DetState(), script: script, ticks: 1, trace: url,
+            environment: update
+        )
+        do {
+            try await DeterminismCheck.run(
+                detJoinGateLand { true }, initialState: DetState(), script: script, ticks: 1, trace: url,
+                environment: [:]
+            )
+            Issue.record("expected diverged")
+        } catch let DeterminismFailure.diverged(tick, between, inputs, fields, outcome, _) {
+            #expect(tick == 0)
+            #expect(between == "this run and the trace")
+            #expect(inputs == [#".join("p1")"#])
+            #expect(fields.isEmpty)
+            #expect(outcome != nil)
+        }
+    }
+
     @Test("A changed tick hash fails at that tick")
     func changedHashDiverges() async throws {
         let url = temporaryTrace()

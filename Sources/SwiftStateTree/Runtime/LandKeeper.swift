@@ -104,6 +104,8 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     /// The start of the teardown a failed initialization stages in a task, before it drops the
     /// land's inputs and starts the destroy: the drain flag isn't set yet.
     case failedInitializationTeardown
+    /// The start of `waitForActionJobs`, before it reads the job table (#854).
+    case waitForActionJobs
 }
 
 /// What `LandKeeper.submitAction` did with an action.
@@ -1307,6 +1309,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// evaluation replays recorded resolver outputs, so its initialization has no deadline.
     package func awaitInitialization() async {
         try? await ensureInitialized()
+    }
+
+    /// Waits for the initialization and throws its `LandInitializationError` if it failed (#104).
+    /// `SwiftStateTreeTesting`'s determinism check uses it, so a land whose OnInitialize fails
+    /// fails the check instead of comparing its initial state (#854).
+    package func initialize() async throws {
+        try await ensureInitialized()
     }
 
     /// Runs the initialization once; every caller waits for it. Throws `LandInitializationError`
@@ -2700,7 +2709,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// before each tick, so every keeper it compares steps with the same actions queued (#854).
     /// Observation only: it never releases a job, and a job that never ends keeps it waiting.
     package func waitForActionJobs() async {
-        // Captured before the first await: the tables change while this waits.
+        await holds.at(.waitForActionJobs)
+        // Captured after the hold, before the next await: the tables change while this waits.
         for (sequence, side) in turnSide.actions.jobTasks {
             let task = side.installedTask, abandonment = side.abandonment
             await task?.value

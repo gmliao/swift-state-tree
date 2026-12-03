@@ -28,6 +28,18 @@ struct DetAck: ResponsePayload {
 }
 
 @Payload
+struct DetTagged: ActionPayload {
+    typealias Response = DetAck
+    let tags: [String: Int]
+}
+
+/// A state whose default differs on every construction, as a `UUID()` default does.
+@StateNodeBuilder
+struct DetStampedState: StateNodeProtocol {
+    @Sync(.broadcast) var token: String = UUID().uuidString
+}
+
+@Payload
 struct DetPing: ClientEventPayload {
     let note: String
 }
@@ -45,6 +57,22 @@ final class DetCounter: @unchecked Sendable {
     func next() -> Int { lock.withLock { n += 1; return n } }
 }
 
+/// A per-call nonce, as a clock read gives: every call returns a new number, so two runs never
+/// read the same one.
+enum DetNonce {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var n = 0
+    static func next() -> Int { lock.withLock { n += 1; return n } }
+}
+
+/// Answers its first two calls alike and its third differently: A's and B's reads match, C's
+/// doesn't.
+final class DetThirdCallDiffers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    func value() -> Int { lock.withLock { calls += 1; return calls < 3 ? 0 : 1 } }
+}
+
 /// Counts OnInitialize calls: one per keeper.
 final class DetInitCounter: @unchecked Sendable {
     private let lock = NSLock()
@@ -56,14 +84,18 @@ final class DetInitCounter: @unchecked Sendable {
 enum DetFlaw: String, Sendable {
     /// Deterministic.
     case none
-    /// The action writes `Date()` into `stamp`.
-    case date
+    /// The action writes a per-call nonce into `stamp`, as a clock read would.
+    case nonce
     /// The action writes a shared counter service's next number into `counter`.
     case service
     /// The tick appends the state dictionary's whole iteration order (across processes only).
     case stateDictWalk
     /// The tick appends a handler-local dictionary's whole iteration order (across processes only).
     case localDictWalk
+    /// The tick adds `DetThirdCallDiffers`'s answer to `counter`.
+    case thirdCall
+    /// The tick writes NaN into `stamp`.
+    case nan
 }
 
 func detLand(_ flaw: DetFlaw, id: String = "determinism-test") -> LandDefinition<DetState> {
@@ -74,7 +106,7 @@ func detLand(_ flaw: DetFlaw, id: String = "determinism-test") -> LandDefinition
                 state.counter += 1
                 state.log.append(action.tag)
                 switch flaw {
-                case .date: state.stamp = Date().timeIntervalSince1970
+                case .nonce: state.stamp = Double(DetNonce.next())
                 case .service: state.counter = ctx.services.get(DetCounter.self)!.next()
                 default: break
                 }
@@ -102,10 +134,38 @@ func detLand(_ flaw: DetFlaw, id: String = "determinism-test") -> LandDefinition
                     var local: [String: Int] = [:]
                     for i in 0..<16 { local["t\(i)"] = i }
                     state.log.append(local.keys.joined(separator: ","))
+                case .thirdCall:
+                    state.counter += ctx.services.get(DetThirdCallDiffers.self)?.value() ?? 0
+                case .nan:
+                    state.stamp = .nan
                 default:
                     break
                 }
             }
+        }
+    }
+}
+
+/// A land whose CanJoin refuses a join when `refuse` says so.
+func detJoinGateLand(refuse: @escaping @Sendable () -> Bool) -> LandDefinition<DetState> {
+    Land("determinism-join-gate", using: DetState.self) {
+        Rules {
+            CanJoin { _, session, _ in
+                if refuse() { throw JoinError.custom("refused") }
+                return .allow(playerID: PlayerID(session.playerID))
+            }
+        }
+        Lifetime {
+            Tick(every: .seconds(3600)) { state, _ in state.counter += 1 }
+        }
+    }
+}
+
+/// A land with `Tick(every:)` and no body: the keeper runs it tickless.
+func detBodylessTickLand() -> LandDefinition<DetState> {
+    Land("determinism-bodyless-tick", using: DetState.self) {
+        Lifetime {
+            Tick(every: .seconds(3600))
         }
     }
 }
@@ -149,14 +209,15 @@ struct DeterminismCheckTests {
         )
     }
 
-    @Test("Date() in an action fails at that action's tick, naming the field")
-    func dateFails() async throws {
-        let failure = await failure(of: detLand(.date))
-        guard case let .diverged(tick, _, inputs, fields, outcome, _) = failure else {
+    @Test("A per-call nonce (a clock read) in an action fails between A and B at that action's tick, naming the field")
+    func nonceFails() async throws {
+        let failure = await failure(of: detLand(.nonce))
+        guard case let .diverged(tick, between, inputs, fields, outcome, _) = failure else {
             Issue.record("expected diverged, got \(String(describing: failure))")
             return
         }
         #expect(tick == 0)
+        #expect(between == "A and B, session 1")
         #expect(fields == ["stamp"])
         #expect(outcome == nil)
         #expect(inputs == [#".join("p1")"#, #".join("p2")"#, #".action("p1", DetBump(tag: "a"))"#])
@@ -174,6 +235,77 @@ struct DeterminismCheckTests {
         #expect(tick == 0)
         #expect(between == "A and B, session 1")
         #expect(fields == ["counter"])
+    }
+
+    @Test("C is compared: a service whose third answer differs fails between A and C")
+    func thirdKeeperIsCompared() async throws {
+        var services = LandServices()
+        services.register(DetThirdCallDiffers(), as: DetThirdCallDiffers.self)
+        do {
+            try await DeterminismCheck.run(
+                detLand(.thirdCall), initialState: DetState(), services: services,
+                script: [.join("p1"), .ticks(1)], ticks: 1, environment: emptyEnvironment
+            )
+            Issue.record("expected diverged")
+        } catch let DeterminismFailure.diverged(tick, between, _, fields, _, _) {
+            #expect(tick == 0)
+            #expect(between == "A and C, session 1")
+            #expect(fields == ["counter"])
+        }
+    }
+
+    @Test("An input whose outcome at intake differs fails before its tick, with both outcomes")
+    func intakeOutcomeDiverges() async throws {
+        let calls = DetCounter()
+        do {
+            try await DeterminismCheck.run(
+                detJoinGateLand { calls.next() > 1 }, initialState: DetState(),
+                script: [.join("p1"), .ticks(1)], ticks: 1, environment: emptyEnvironment
+            )
+            Issue.record("expected diverged")
+        } catch let DeterminismFailure.diverged(tick, between, inputs, fields, outcome, _) {
+            #expect(tick == 0)
+            #expect(between == "A and B, session 1")
+            #expect(inputs == [#".join("p1")"#])
+            #expect(fields.isEmpty)
+            let text = try #require(outcome)
+            #expect(text.hasPrefix("joined vs error"))
+        }
+    }
+
+    @Test("NaN in a synced field compares equal to NaN, in the runs and in the trace")
+    func nanComparesEqual() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("determinism-\(UUID().uuidString)").appendingPathComponent("trace.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        for environment in [[DeterminismEnvKeys.traceUpdate: "1"], emptyEnvironment] {
+            try await DeterminismCheck.run(
+                detLand(.nan), initialState: DetState(), script: detScript, ticks: 5, trace: url,
+                environment: environment
+            )
+        }
+    }
+
+    @Test("A failing OnInitialize fails the check instead of comparing initial states")
+    func initializationFailureFails() async throws {
+        let definition = Land("determinism-init-fails", using: DetState.self) {
+            Lifetime {
+                OnInitialize(resolvers: { _, _ in DetFailingFetch() }) { state, fetched, _ in
+                    state.counter = fetched?.value ?? -1
+                }
+                Tick(every: .seconds(3600)) { state, _ in state.counter += 1 }
+            }
+        }
+        do {
+            try await DeterminismCheck.run(
+                definition, initialState: DetState(), script: [.ticks(2)], ticks: 2,
+                environment: emptyEnvironment
+            )
+            Issue.record("expected landFailed")
+        } catch let DeterminismFailure.landFailed(run, reason) {
+            #expect(run == "A")
+            #expect(reason.hasPrefix("its initialization failed"))
+        }
     }
 
     @Test("Three keepers per session: OnInitialize runs three times a session")
@@ -220,6 +352,33 @@ struct DeterminismCheckTests {
         }
     }
 
+    @Test("A land with Tick(every:) and no body runs tickless, and is refused")
+    func bodylessTickRefused() async throws {
+        let error = await #expect(throws: DeterminismFailure.self) {
+            try await DeterminismCheck.run(
+                detBodylessTickLand(), initialState: DetState(), script: [.join("p1"), .ticks(1)], ticks: 1,
+                environment: emptyEnvironment
+            )
+        }
+        guard case .ticklessLand = error else {
+            Issue.record("expected ticklessLand, got \(String(describing: error))")
+            return
+        }
+    }
+
+    @Test("sessions: below 1 is refused with a thrown error")
+    func zeroSessionsRefused() async throws {
+        do {
+            try await DeterminismCheck.run(
+                detLand(.none), initialState: DetState(), script: detScript, ticks: 5, sessions: 0,
+                environment: emptyEnvironment
+            )
+            Issue.record("expected invalidSessions")
+        } catch let DeterminismFailure.invalidSessions(sessions) {
+            #expect(sessions == 0)
+        }
+    }
+
     @Test("A tickless land is refused")
     func ticklessRefused() async throws {
         let error = await #expect(throws: DeterminismFailure.self) {
@@ -253,6 +412,29 @@ struct DeterminismCheckTests {
         #expect(DeterminismStep.action("p1", DetBump(tag: "a")).description == #".action("p1", DetBump(tag: "a"))"#)
         #expect(DeterminismStep.ticks(3).description == ".ticks(3)")
         #expect(DeterminismStep.serverInput(DetGrant(amount: 5)).description == ".serverInput(DetGrant(amount: 5))")
+    }
+
+    @Test("A dictionary payload fingerprints by its sorted-key JSON, whatever order it prints in")
+    func dictionaryPayloadFingerprintIsCanonical() {
+        var forward: [String: Int] = [:]
+        for i in 0..<32 { forward["k\(i)"] = i }
+        var backward: [String: Int] = [:]
+        backward.reserveCapacity(256)
+        for i in (0..<32).reversed() { backward["k\(i)"] = i }
+        let a = DeterminismStep.action("p1", DetTagged(tags: forward))
+        let b = DeterminismStep.action("p1", DetTagged(tags: backward))
+        #expect(a.canonical == b.canonical)
+        #expect(a.canonical.contains(#""k0":0,"k1":1,"k10":10"#))
+    }
+
+    @Test("A state default computed per run doesn't change the fingerprint")
+    func perRunDefaultKeepsTheFingerprint() {
+        let definition = Land("determinism-per-run-default", using: DetStampedState.self) {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
+        let first = DeterminismCheck.fingerprint(definition, script: [.ticks(1)], ticks: 1)
+        let second = DeterminismCheck.fingerprint(definition, script: [.ticks(1)], ticks: 1)
+        #expect(first == second)
     }
 
     @Test("The public run reads the process environment")

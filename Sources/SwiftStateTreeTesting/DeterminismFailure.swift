@@ -17,8 +17,9 @@ public enum DeterminismFailure: Error, CustomStringConvertible {
     /// - `fields`: the top-level state fields whose values differ. Empty when only an input's
     ///   outcome differed.
     /// - `outcome`: the two outcomes at intake, when an input's outcome differed: accepted, an
-    ///   action job started, a server input's outcome, or the error the input threw. An action's
-    ///   response isn't one: a tick land runs the handler in the tick.
+    ///   action job started, a server input's outcome, or the error the input threw. Runs
+    ///   compare the outcome's kind (a refusal's case, an error's type); this gives the full
+    ///   text. An action's response isn't one: a tick land runs the handler in the tick.
     /// - `hashes`: the two state hashes, or the two outcome hashes when only an outcome differed.
     case diverged(
         tick: Int64,
@@ -30,17 +31,20 @@ public enum DeterminismFailure: Error, CustomStringConvertible {
     )
     /// The trace file doesn't exist, and `SST_DETERMINISM_TRACE_UPDATE` isn't set.
     case traceMissing(URL)
-    /// The trace file was written for another script or state type (or can't be read), and
-    /// `SST_DETERMINISM_TRACE_UPDATE` isn't set.
+    /// The trace file was written for another script, state type or trace format (or can't be
+    /// read), and `SST_DETERMINISM_TRACE_UPDATE` isn't set.
     case traceStale(URL, expected: String, found: String)
     /// `SWIFT_DETERMINISTIC_HASHING` is set: it would hide a hash-order dependency.
     case deterministicHashingSet
-    /// The land has no `Tick`: its inputs can apply after `stepTickOnce` returns, so a per-tick
-    /// comparison would race.
+    /// The land has no `Tick` handler (a `Tick(every:)` without a body runs it tickless): its
+    /// inputs can apply after `stepTickOnce` returns, so a per-tick comparison would race.
     case ticklessLand
     /// `ticks:` isn't the sum of the script's `.ticks` steps.
     case scriptTickMismatch(declared: Int, scripted: Int)
-    /// A run's land failed, or its state couldn't be converted, so there is nothing to compare.
+    /// `sessions:` is below 1.
+    case invalidSessions(Int)
+    /// A run's land failed, its initialization failed, it was destroyed, or its state couldn't
+    /// be converted or encoded, so there is nothing to compare.
     case landFailed(run: String, reason: String)
 
     public var description: String {
@@ -57,9 +61,11 @@ public enum DeterminismFailure: Error, CustomStringConvertible {
         case .deterministicHashingSet:
             return "\(DeterminismEnvKeys.deterministicHashing) is set; it would hide a hash-order dependency"
         case .ticklessLand:
-            return "the land has no Tick; the determinism check compares after each tick"
+            return "the land has no Tick handler; the determinism check compares after each tick"
         case let .scriptTickMismatch(declared, scripted):
             return "ticks: \(declared), but the script's .ticks steps add up to \(scripted)"
+        case let .invalidSessions(sessions):
+            return "sessions: \(sessions); it must be at least 1"
         case let .landFailed(run, reason):
             return "run \(run) failed: \(reason)"
         }

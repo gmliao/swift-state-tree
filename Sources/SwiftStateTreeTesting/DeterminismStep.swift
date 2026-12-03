@@ -12,7 +12,10 @@ import SwiftStateTree
 /// `PlayerID`; its client and session IDs are derived from it, the same in every run.
 ///
 /// A step prints as it was written, for example `.action("p1", Bump(tag: "a"))`. That is how it
-/// appears in a failure's `inputs`.
+/// appears in a failure's `inputs`. The trace's fingerprint uses the payload's sorted-key JSON
+/// instead, so a dictionary field doesn't change it between processes. A `Set` field still
+/// encodes in hash order, so a traced script with one fails as `traceStale` in a new process
+/// (a false failure, never a pass); keep sets sorted in an array in a traced payload.
 public struct DeterminismStep: Sendable, CustomStringConvertible {
     enum Kind: Sendable {
         case join(String)
@@ -25,46 +28,69 @@ public struct DeterminismStep: Sendable, CustomStringConvertible {
 
     let kind: Kind
     public let description: String
+    /// The step's kind, player, payload type and sorted-key JSON payload: what the trace's
+    /// fingerprint hashes.
+    let canonical: String
 
     /// The player joins.
     public static func join(_ player: String) -> DeterminismStep {
-        DeterminismStep(kind: .join(player), description: ".join(\(quoted(player)))")
+        let text = ".join(\(quoted(player)))"
+        return DeterminismStep(kind: .join(player), description: text, canonical: text)
     }
 
     /// The player leaves.
     public static func leave(_ player: String) -> DeterminismStep {
-        DeterminismStep(kind: .leave(player), description: ".leave(\(quoted(player)))")
+        let text = ".leave(\(quoted(player)))"
+        return DeterminismStep(kind: .leave(player), description: text, canonical: text)
     }
 
     /// The player sends `action`. Its outcome at intake is compared between the runs, and its
     /// effect on state after the tick that applies it.
     public static func action<A: ActionPayload>(_ player: String, _ action: A) -> DeterminismStep {
-        DeterminismStep(
+        let description = ".action(\(quoted(player)), \(String(describing: action)))"
+        return DeterminismStep(
             kind: .action(player, typeIdentifier: String(describing: A.self), payload: AnyCodable(action)),
-            description: ".action(\(quoted(player)), \(String(describing: action)))"
+            description: description,
+            canonical: ".action(\(quoted(player)), \(String(reflecting: A.self)), \(json(action, else: description)))"
         )
     }
 
     /// The player sends the client event `event`.
     public static func event<E: ClientEventPayload>(_ player: String, _ event: E) -> DeterminismStep {
-        DeterminismStep(
+        let description = ".event(\(quoted(player)), \(String(describing: event)))"
+        return DeterminismStep(
             kind: .event(player, AnyClientEvent(event)),
-            description: ".event(\(quoted(player)), \(String(describing: event)))"
+            description: description,
+            canonical: ".event(\(quoted(player)), \(String(reflecting: E.self)), \(json(event, else: description)))"
         )
     }
 
     /// The server submits `input`. The keeper applies it in a turn of its own.
     public static func serverInput<I: ServerInputPayload>(_ input: I) -> DeterminismStep {
-        DeterminismStep(kind: .serverInput(input), description: ".serverInput(\(String(describing: input)))")
+        let description = ".serverInput(\(String(describing: input)))"
+        return DeterminismStep(
+            kind: .serverInput(input), description: description,
+            canonical: ".serverInput(\(String(reflecting: I.self)), \(json(input, else: description)))"
+        )
     }
 
     /// Steps the land `n` ticks, comparing the runs after each.
     public static func ticks(_ n: Int) -> DeterminismStep {
         precondition(n >= 0, "DeterminismStep.ticks: a negative count")
-        return DeterminismStep(kind: .ticks(n), description: ".ticks(\(n))")
+        let text = ".ticks(\(n))"
+        return DeterminismStep(kind: .ticks(n), description: text, canonical: text)
     }
 
     private static func quoted(_ player: String) -> String {
         String(reflecting: player)
+    }
+
+    /// The payload's canonical JSON; its description if it doesn't encode, which the trace then
+    /// fingerprints as written.
+    private static func json<T: Encodable>(_ value: T, else description: String) -> String {
+        guard let data = try? DeterminismCheck.canonicalEncoder().encode(value) else {
+            return "unencodable \(description)"
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 }
