@@ -637,7 +637,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Transport calls made after the destruction finished, dropped (events, sync requests).
     /// The adapter counted such late frames as dropped (`droppedAfterFinish`) while it was
     /// attached; once it is released the keeper counts them here (#346).
-    package var transportCallsAfterDestruction: Int { releasedTransport?.dropped ?? 0 }
+    package var transportCallsAfterDestruction: Int {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.transportCallsAfterDestruction() } }
+        return releasedTransport?.dropped ?? 0
+    }
 
 
     /// Tests: the transport attached now (after the destruction, the released placeholder,
