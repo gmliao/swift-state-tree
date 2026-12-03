@@ -15,9 +15,21 @@
 # - A Probes section starts at a heading of level 2 to 6 whose text is `Probes`, after an optional
 #   section number (`## Probes`, `## 7. Probes`, `### 13.5 Probes`), and ends at the next heading
 #   of the same or a higher level. Lines inside fenced code blocks are never headings, so a
-#   `# comment` in a probe's quoted output doesn't end the section.
+#   `# comment` in a probe's quoted output doesn't end the section. Setext headings (a line
+#   underlined with `===` or `---`) aren't read as headings; no plan uses them.
 #
-# Usage: scripts/check-plan-probes.sh [--self-test] [base]   (base: default origin/main)
+# Two ways to pick what "changed" means:
+# - `[base]` (default origin/main): everything since the merge base of base and HEAD. This is what
+#   scripts/pre-push-checks.sh runs; a branch whose earlier revision added a Probes line passes it
+#   even if a later one is prose only.
+# - `--since <before> [<target>]`: only what changed since `before`, the branch's previous head,
+#   so each push needs its own Probes entry. This is the gate, run by CI's Plan index workflow on
+#   every push and every pull request update. When `before` can't be used (empty for an opened
+#   or reopened pull request, all zeros for a new branch, not in the clone after a force push, or
+#   rewritten so HEAD no longer descends from it), it falls back to the merge base of `target`
+#   and HEAD; with no target, a new branch has nothing to compare.
+#
+# Usage: scripts/check-plan-probes.sh [--self-test] [base] | --since <before> [<target>]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 exec python3 - "$@" <<'PY'
@@ -111,6 +123,94 @@ def errors_in(root, base):
     return errors, checked
 
 
+def commit_of(root, rev):
+    """The commit rev names, or None (empty, all zeros, or not in this clone)."""
+    if not rev or re.fullmatch(r"0+", rev):
+        return None
+    try:
+        return git(root, "rev-parse", "--verify", "-q", rev + "^{commit}").strip()
+    except subprocess.CalledProcessError:
+        return None
+
+
+def resolve_base(root, base, fallback=""):
+    """The commit to compare with and a note, or None and why.
+
+    `base` is used when it names a commit HEAD descends from (the branch's previous head, so the
+    check covers this push alone). Otherwise (empty for an opened pull request, all zeros for a new
+    branch, not in the clone after a force push, or rewritten so HEAD no longer descends from it)
+    the comparison falls back to the merge base of `fallback` (the pull request's target branch)
+    and HEAD. With no fallback, an empty or all-zero base means nothing to compare; any other is an
+    error."""
+    sha = commit_of(root, base)
+    if sha and subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], cwd=root, capture_output=True).returncode == 0:
+        return sha, ""
+    if not sha:
+        why = "no base" if not base or re.fullmatch(r"0+", base) else f"{base[:12]} is not in this clone"
+    else:
+        why = f"HEAD doesn't descend from {base[:12]}"
+    target = commit_of(root, fallback)
+    if target:
+        try:
+            return git(root, "merge-base", target, "HEAD").strip(), f"{why}: comparing with the merge base of {fallback}"
+        except subprocess.CalledProcessError:
+            pass
+    if fallback:
+        return None, f"::error::plan probes: {why}, and no merge base with {fallback}"
+    if why == "no base":
+        return None, "no base (a new branch's first push): nothing to compare"
+    return None, f"::error::plan probes: {why}"
+
+
+def fallback_self_test():
+    """The base on a small history: main, a branch pushed as r1 (with a Probes line) then r2
+    (prose only), a rewritten r2', and a sha the clone doesn't have."""
+    plan = "Notes/plans/2026-12-03-p.md"
+    body = "# P\n\n## Design\n\nProse.\n{}\n## Probes\n\nP1: ok.\n"
+    failed = 0
+
+    def report(name, ok, got):
+        print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {got}"))
+        return not ok
+
+    with tempfile.TemporaryDirectory() as root:
+        def write_commit(extra, message):
+            p = pathlib.Path(root) / plan
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body.format(extra), encoding="utf-8", newline="\n")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", message)
+            return git(root, "rev-parse", "HEAD").strip()
+
+        git(root, "init", "-q")
+        for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"), ("core.autocrlf", "false")):
+            git(root, "config", key, value)
+        main = write_commit("", "main")
+        git(root, "branch", "-f", "target")
+        git(root, "checkout", "-q", "-b", "topic")
+        r1 = write_commit("Rev 1.\nProbes: test A.\n", "r1")
+        r2 = write_commit("Rev 1.\nProbes: test A.\nRev 2, prose only.\n", "r2")
+        cases = [
+            ("the previous push is the base", r1, "target", r1, ""),
+            ("an all-zero before falls back to the target branch", "0" * 40, "target", main, "no base: comparing"),
+            ("an empty before (an opened pull request) falls back", "", "target", main, "no base: comparing"),
+            ("a before not in the clone (a force push) falls back", "1234567" * 5 + "89abc", "target", main, "is not in this clone: comparing"),
+            ("no fallback and an all-zero before: nothing to compare", "0" * 40, "", None, "nothing to compare"),
+        ]
+        for name, base, fallback, want, note_has in cases:
+            fork, note = resolve_base(root, base, fallback)
+            failed += report(name, fork == want and note_has in note, (fork, note))
+        errors, _ = errors_in(root, r1)
+        failed += report("per push, prose-only r2 after r1 fails", [e.split(":", 1)[0] for e in errors] == [plan], errors)
+        errors, _ = errors_in(root, main)
+        failed += report("against the target branch, r1's Probes line would cover r2", errors == [], errors)
+        git(root, "checkout", "-q", "-B", "topic", main)
+        write_commit("Rewritten.\nProbes: test B.\n", "r2'")
+        fork, note = resolve_base(root, r2, "target")
+        failed += report("a rewritten branch falls back", fork == main and "doesn't descend" in note, (fork, note))
+    return failed
+
+
 def self_test():
     plan = "Notes/plans/2026-12-03-p.md"
     base_plan = ("# P\n\n## 1. Design\n\nProse.\n\n## Probes\n\n```\n# a shell comment in quoted output\n$ run\nok\n```\n\n"
@@ -166,21 +266,24 @@ def self_test():
             ok = got == sorted(want)
             print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {errors}, wanted {want}"))
             failed += not ok
-    return failed
+    return failed + fallback_self_test()
 
 
 args = sys.argv[1:]
 if args[:1] == ["--self-test"]:
     sys.exit(1 if self_test() else 0)
-base = args[0] if args else "origin/main"
-if re.fullmatch(r"0+", base):
-    print("plan probes: no base (a new branch's first push): nothing to compare")
-    sys.exit(0)
-try:
-    fork = git(".", "merge-base", base, "HEAD").strip()
-except subprocess.CalledProcessError:
-    print(f"::error::plan probes: no merge base with {base}")
+if args[:1] == ["--since"] and len(args) in (2, 3):
+    fork, note = resolve_base(".", args[1], args[2] if len(args) == 3 else "")
+elif len(args) <= 1 and not (args and args[0].startswith("-")):
+    fork, note = resolve_base(".", "", args[0] if args else "origin/main")
+    note = "" if fork else note
+else:
+    print("usage: scripts/check-plan-probes.sh [--self-test] [base] | --since <before> [<target>]", file=sys.stderr)
     sys.exit(2)
+if note:
+    print(note if note.startswith("::") else f"plan probes: {note}")
+if fork is None:
+    sys.exit(0 if note.endswith("nothing to compare") else 2)
 errors, checked = errors_in(".", fork)
 for e in errors:
     print(f"::error::{e}")

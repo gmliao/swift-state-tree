@@ -50,12 +50,18 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
-        # The base (the pull request's target branch, or the push's previous head) must be here.
+        # The pull request's head, not the merge commit, so it descends from the previous push.
+        ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        # The previous head and the target branch must be here.
         fetch-depth: 0
-    - name: Each changed plan adds a Probes entry
+    - name: Each push adds a Probes entry to each plan it changes
       env:
-        # A push's previous head is all zeros for a new branch: the check then has nothing to compare.
-        BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        # Per push: since the branch's previous head (a push's before; a pull request update's
+        # before). An opened or reopened pull request has none, and a force push's before isn't
+        # fetched or isn't an ancestor: those compare with the target branch's merge base. A new
+        # branch pushed without a pull request (all zeros, no target) has nothing to compare.
+        BEFORE: ${{ github.event_name == 'pull_request' && (github.event.action == 'synchronize' && github.event.before || '') || github.event.before }}
+        TARGET: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
       run: |
         scripts/check-plan-probes.sh --self-test
-        scripts/check-plan-probes.sh "$BASE"
+        scripts/check-plan-probes.sh --since "$BEFORE" "$TARGET"
