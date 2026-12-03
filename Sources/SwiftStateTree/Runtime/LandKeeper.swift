@@ -3362,6 +3362,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         package let recordedActions: [ReevaluationRecordedAction]
     }
 
+    /// Tests: queues `item` as pending without a drain, as an input queued before the land
+    /// recorded would be (its `recorded` nil), for a core twin copied after it. The item is
+    /// synthetic: its sequence is the caller's, not taken from the allocator.
+    package func appendPendingItemForTesting(_ item: PendingItem) {
+        model.pendingItems.append(item)
+    }
+
     /// Tests: one input turn on `batch` (hand-built items, not taken from the queue), as the
     /// live drain runs one, then the waiters' step that clears the turn's outcomes. Returns the
     /// turn's recorded actions.
@@ -4205,32 +4212,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `callOut` sees the count grow and ends the land before the body reads the call's answer;
     /// `withTurn`'s backstop does it for any other path.
     private func noteReentry(through entry: String) {
-        sentinel.reentryViolations += 1
-        let reported = LandFailure(
-            kind: .keeperReentry,
-            detail: "\(entry) was called while a turn body ran",
-            position: LandFailurePosition(stage: .syncPhase)
-        )
-        if sentinel.reentryFailure == nil { sentinel.reentryFailure = reported }
+        let reported = sentinel.noteRefusal(through: entry)
         notePendingFailure(reported)
-        // A gate the sentinel already closed isn't closed again by a further refusal in the turn.
-        // The check needs class identity: a value-type port, or a close that re-enters during
-        // `failLand`'s own close, can close the gate twice.
-        if let gate = transport ?? boundSyncRequester ?? reentryGateForTesting, !sentinel.closingGateForReentry,
-           !(Self.gateObject(gate).map { $0 === sentinel.reentryClosedGate } ?? false) {
-            sentinel.closingGateForReentry = true
-            defer { sentinel.closingGateForReentry = false }
-            gate.closeOutputs(for: reported)
-            sentinel.reentryGateClosed = true
-            sentinel.reentryClosedGate = Self.gateObject(gate)
-        }
+        sentinel.closeGate(transport ?? boundSyncRequester ?? reentryGateForTesting, for: reported)
     }
 
-    /// A gate as an object when it is a class instance. A value-type gate has no identity, so it
-    /// is closed again by `failLand`, as before the skip.
+    /// A gate as an object when it is a class instance (`KeeperReentrySentinel.gateObject`).
     fileprivate static func gateObject(_ gate: any LandKeeperTransport) -> AnyObject? {
-        guard type(of: gate) is AnyObject.Type else { return nil }
-        return gate as AnyObject
+        KeeperReentrySentinel.gateObject(gate)
     }
 
 
