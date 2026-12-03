@@ -4826,6 +4826,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The plan's lifecycle ticket isn't needed: a transport serves one keeper instance, and a
     /// further failure of the same instance is a no-op (the first failure wins).
     package func submitLandFailure(_ failure: LandFailure) {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.submitLandFailure(failure) } }
         guard behavior.config.mode == .live else { return }
         guard !isDraining else {
             behavior.logger.debug("A land failure after the land started ending; the first cause stays", metadata: [
