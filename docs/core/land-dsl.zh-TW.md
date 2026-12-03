@@ -114,10 +114,10 @@ HandleAction(BuyAction.self,
 
 `validate` 收到的是 `ValidateContext`，不是 `LandContext`：
 
-- **可用：** `landID`、`playerID`、`clientID`、`sessionID`、`deviceID`、`isGuest`、`metadata`、`tickId`、`playerSlot`、`logger`，以及只限 `ReadOnlyLandService` 型別的 `services`。
+- **可用：** `landID`、`playerID`、`clientID`、`sessionID`、`deviceID`、`isGuest`、`metadata`、`tickId`、`playerSlot`、`logger`，以及只限 `PureLandService` 型別的 `services`。
 - **不可用：** `emitEvent`、`requestSyncNow()` / `requestSyncBroadcastOnly()`、server input、亂數、排程。
 
-`ReadOnlyLandService` 是 marker protocol，也是編譯器無法檢查的約定：該 service 只讀取，且相同輸入給出相同答案，因為 replay 會再執行一次 `validate`。不具決定性的資料（時鐘、遠端呼叫、亂數來源）應放在 resolver，其輸出會被錄製。以 existential 型別註冊的 service（`register(x, as: (any P).self)`）無法透過 marker 取得；請以其具體型別註冊。
+`PureLandService` 是 marker protocol，也是編譯器無法檢查的約定：該 service 只讀取，且相同輸入給出相同答案，因為 replay 會再執行一次 `validate`。不具決定性的資料（時鐘、遠端呼叫、亂數來源）應放在 resolver，其輸出會被錄製。以 existential 型別註冊的 service（`register(x, as: (any P).self)`）無法透過 marker 取得；請以其具體型別註冊。
 
 #### 每種型別一個 Handler
 
@@ -125,7 +125,7 @@ HandleAction(BuyAction.self,
 
 #### 編譯器擋不住的事
 
-- 不具決定性的 `validate`：讀取全域可變狀態或時鐘，或呼叫遵循 `ReadOnlyLandService` 卻不守約定的 service。Replay 再執行 `validate` 時可能做出不同決定。
+- 不具決定性的 `validate`：讀取全域可變狀態或時鐘，或呼叫遵循 `PureLandService` 卻不守約定的 service。Replay 再執行 `validate` 時可能做出不同決定。
 - 透過狀態中持有的 class 參照寫入。state 不能放 class：state 欄位的值是 `PlainData`，在編譯期檢查（#464，[Sync](sync.zh-TW.md#同步狀態只能由-value-type-組成)）。
 - `validate` 中的副作用，例如寫 log：replay 會重複它們。
 
@@ -270,10 +270,37 @@ Handler 會取得 `LandContext`，包含：
 
 - `landID`, `playerID`, `clientID`, `sessionID`, `deviceID`
 - `metadata`（來自 join/JWT/guest）
-- `services`（注入外部服務）
+- `services`（注入外部服務，只限有標記的型別；見下文）
 - `emitEvent(...)`, `requestSyncNow()`, `requestSyncBroadcastOnly()`
 
 LandContext 是 request-scoped，請避免保存引用。
+
+### Handler 能取得哪些 service
+
+handler 在 replay 時會再執行一次，所以它呼叫的 service 必須能安全地再被呼叫，或者不能再被呼叫。`ctx.services` 只能取得以下兩個 protocol 之一標記的 service：
+
+- **`PureLandService`**：只讀取、相同輸入給出相同答案的 service，例如遊戲設定。replay 再呼叫一次，會得到相同答案。
+- **`LandSinkService`**：handler 只寫入的 service，例如 metrics 計數器或統計記錄器。在 handler 的 step 中，它的方法是同步的、不會阻塞：只把資料排入佇列，I/O 在別處執行。它回傳的東西不會進入 state，也從不回頭呼叫 land。replay 的 keeper 會丟掉 sink，所以在那裡 `ctx.services.get(Stats.self)` 回傳 nil，`?.note()` 什麼都不做：sink 的呼叫永遠不會重複。
+
+不要依 sink 是否存在而分支。`guard let stats = ctx.services.get(Stats.self) else { return }` 只在 replay 時提早返回，所以它之後的每個寫入在 live 時發生、在 replay 時不發生，兩者便會分歧。請用 optional chaining（`?.note(…)`）呼叫 sink，`if let` 的 body 也只放 sink 自己的呼叫。
+
+```swift
+struct PriceCatalog: PureLandService { let price: Int }
+final class Stats: LandSinkService, @unchecked Sendable { func note(_ value: Int) { ... } }
+
+HandleAction(Buy.self) { state, action, ctx in
+    let price = ctx.services.get(PriceCatalog.self)?.price ?? 1
+    state.gold -= price
+    ctx.services.get(Stats.self)?.note(price)
+    return BuyResult(paid: price)
+}
+```
+
+取得其他任何 service 都無法編譯：「'get' is unavailable: a handler can fetch only a PureLandService or a LandSinkService; read other services in a resolver」。時鐘、資料庫或遠端呼叫應放在 resolver，其輸出會被錄製（[Resolver](resolver.zh-TW.md)）。`AfterFinalize` 也一樣：關閉時的存檔是 sink。
+
+一個 service 只能是 pure 或 sink，不能兩者皆是。handler 取得同時有兩個標記的型別是模稜兩可的（「ambiguous use of 'get'」）：請拆成兩個 service。`validate` 會把同時有兩個標記的型別當成 pure 讀取，只限定一個標記的泛型也一樣；replay 會保留這種型別，所以它的 sink 那一面會在 replay 時再執行一次。
+
+以 existential 型別註冊的 service（`register(x, as: (any P).self)`）無法取得，因為 existential 不遵循它所寫的 marker。請以其具體型別註冊。
 
 ## Resolver
 

@@ -52,6 +52,8 @@ public enum GenericReplayLand<State: StateFromSnapshotDecodable> {
     ) -> LandDefinition<State> {
         let config = definition.config
         let tickInterval = definition.lifetimeHandlers.tickInterval ?? .milliseconds(50)
+        // The runner and policy services aren't marked services, so this land's handlers read
+        // them through `ctx.allServices` (framework modules only, #855); #612 deletes this land.
 
         let replayLand = Land(
             definition.id,
@@ -66,7 +68,7 @@ public enum GenericReplayLand<State: StateFromSnapshotDecodable> {
 
             Lifetime {
                 Tick(every: tickInterval) { state, ctx in
-                    guard let runnerService = ctx.services.get(ReevaluationRunnerService.self) else {
+                    guard let runnerService = ctx.allServices.get(ReevaluationRunnerService.self) else {
                         return
                     }
 
@@ -110,7 +112,7 @@ public enum GenericReplayLand<State: StateFromSnapshotDecodable> {
                     ctx.requestSyncBroadcastOnly()
 
                     // Emit server events for this tick (projectedOnly vs projectedWithFallback).
-                    let policy = ctx.services.get(ReevaluationReplayPolicyService.self)?.eventPolicy ?? .projectedOnly
+                    let policy = ctx.allServices.get(ReevaluationReplayPolicyService.self)?.eventPolicy ?? .projectedOnly
                     let eventsToSend = selectReplayEventsToEmit(
                         policy: policy,
                         emittedServerEvents: frame.projectedEvents,

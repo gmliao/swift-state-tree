@@ -76,7 +76,7 @@ struct TwoPhaseLimitResolver: Resolver {
 }
 
 /// A read-only service `validate` may fetch.
-struct TwoPhaseCatalog: ReadOnlyLandService {
+struct TwoPhaseCatalog: PureLandService {
     let maxAmount: Int
 }
 

@@ -12,7 +12,7 @@ import Testing
 import SwiftStateTreeTestSupport
 
 /// One service type, registered with different values at different scopes.
-struct PlayerServicesTag: Sendable, Equatable {
+struct PlayerServicesTag: PureLandService, Equatable {
     let value: String
 }
 

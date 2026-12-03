@@ -1,6 +1,9 @@
 import Foundation
 import SwiftStateTree
 
+/// The game's configuration. Handlers read it through `GameConfigProviderService`, a
+/// `PureLandService`, so every provider must keep that contract: it only reads, and gives the
+/// same answer for the same inputs, because replay runs the handlers again (#855).
 public protocol GameConfigProvider: Sendable {
     var worldWidth: Float { get }
     var worldHeight: Float { get }
@@ -42,7 +45,7 @@ extension GameConfigProvider {
     public var monsterActiveEvery: Int { 1 }
 }
 
-public struct GameConfigProviderService: Sendable {
+public struct GameConfigProviderService: PureLandService {
     public let provider: any GameConfigProvider
 
     public init(provider: any GameConfigProvider) {

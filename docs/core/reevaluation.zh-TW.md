@@ -186,7 +186,7 @@ await client.sendAction("resumeVerification", {});
 
 錄製格式 3.6（#521）記錄 land 的 schema fingerprint（`ReevaluationRecordMetadata.schemaFingerprint`）：16 位 hex，雜湊錄製中 payload 與 snapshot 解碼時所依據的形狀。它涵蓋 state tree（欄位、型別、同步 policy，以及欄位是否有預設值）、action 與各自回傳的 response、client 與 server event、server input、`Set` 的元素型別，以及 `CaseIterable` raw-value enum 的 raw value。它不涵蓋行為（handler、tick 邏輯、tick 間隔、service、設定），也不涵蓋預設值本身的值：macro 在 process 執行時才計算它（`UUID()`、`Date()`）。`ReevaluationEngine.run` 與 monitor 的 runner 以每個 tick 的 state hash 比對檢查這些。payload 欄位的預設值不屬於形狀：synthesized `Decodable` 不論有無預設值都會讀取 `var` 的 key。它是嚴格的：新增 action、event 或欄位也會改變它；文件說明、欄位順序，以及在同一個 wire key 下改名的 property 則不會（`ReevaluationSchemaFingerprint.compute(for:)`）。
 
-它看不到的：經 `Codable` sample fallback 讀取的型別，或 `CodingKeys` 宣告在 extension 中、或自訂 `encode(to:)` 的 `@Payload` 型別，其欄位以 Swift property 名稱命名。這時 property 改名會改變 fingerprint，只改 wire key 則看不出來。非 `CaseIterable` 的 raw-value enum 的 case 也看不到。`@Payload` 型別中有初始值的 `let` 也一樣：synthesized `Decodable` 不解碼它，所以 action replay 時用的是初始值而不是錄製的值，改變初始值就會改變錄製 replay 出來的結果（#611）。
+它看不到的：經 `Codable` sample fallback 讀取的型別，或 `CodingKeys` 宣告在 extension 中、或自訂 `encode(to:)` 的 `@Payload` 型別，其欄位以 Swift property 名稱命名。這時 property 改名會改變 fingerprint，只改 wire key 則看不出來。非 `CaseIterable` 的 raw-value enum 的 case 也看不到。payload 欄位的型別中有初始值的 `let` 也看不到，例如含 `let fixed: Int = 3` 的 `@PlainData` struct：payload 的 encode 會寫入它，所以錄製帶的是 client 的值，但 synthesized `Decodable` 會略過它，所以 live 與 replay 看到的都是初始值，改變初始值就會改變錄製 replay 出來的結果。`@Payload` 只在 payload 自己的欄位中拒絕這種 `let`（#611；欄位型別：#1022）。
 
 fingerprint 缺少或與目前定義的不同時，replay 在第一步之前就拒絕該錄製（`ReevaluationSchemaFingerprint.checkRecord`）。除了直接建構的 `LandKeeper(mode: .reevaluation, reevaluationSource:)`，每個進入點皆然：
 
