@@ -44,7 +44,32 @@ public struct PayloadMacro: MemberMacro {
             throw DiagnosticsError(diagnostics: [Diagnostic(node: Syntax(declaration), message: error)])
         }
         
-        // Collect all stored properties
+        // The field metadata, the positional writer and the wire keys read only the type's
+        // top-level fields, while the synthesized `Codable` keeps a conditional one, so the
+        // positional encodings would drop it: refused, as `@SnapshotConvertible` does (#1031).
+        if let stored = PlainDataWalk.firstStoredPropertyInIfConfig(structDecl.memberBlock.members) {
+            let name = stored.bindings.first?.pattern.trimmedDescription ?? "?"
+            let diagnostic = Diagnostic(node: Syntax(stored), message: PayloadDiagnostics.storedInIfConfig(name))
+            throw DiagnosticsError(diagnostics: [diagnostic])
+        }
+
+        // The wire keys (`_payloadWireKeys`, and the fingerprint that reads them) come from a
+        // `CodingKeys` declared directly in the type and its top-level cases. One declared inside
+        // `#if`, or a case inside `#if`, makes the synthesized `Codable`'s keys depend on the
+        // build configuration where the wire keys can't see it: refused the same way (#1031).
+        if let keys = firstCodingKeysInIfConfig(structDecl.memberBlock.members) {
+            let diagnostic = Diagnostic(node: Syntax(keys.name), message: PayloadDiagnostics.codingKeysInIfConfig)
+            throw DiagnosticsError(diagnostics: [diagnostic])
+        }
+        for member in structDecl.memberBlock.members {
+            guard let keys = member.decl.as(EnumDeclSyntax.self), keys.name.text == "CodingKeys",
+                  let element = firstCaseInIfConfig(keys.memberBlock.members)
+            else { continue }
+            let name = String(element.name.text.filter { $0 != "`" })
+            let diagnostic = Diagnostic(node: Syntax(element), message: PayloadDiagnostics.codingKeyCaseInIfConfig(name))
+            throw DiagnosticsError(diagnostics: [diagnostic])
+        }
+
         // Collect all stored properties and sort them by name (ASCII)
         var diagnostics: [Diagnostic] = []
         let properties = collectStoredProperties(from: structDecl, diagnostics: &diagnostics)
@@ -262,6 +287,40 @@ public struct PayloadMacro: MemberMacro {
     /// `_payloadWireKeys` (#521 D15): each stored property whose `CodingKeys` case has a raw
     /// value other than its name. Only a `CodingKeys` enum in the struct's own body is read; one
     /// declared in an extension, and a custom `encode(to:)`, are outside the expansion.
+    /// The first `CodingKeys` enum inside an `#if` clause of `members`, at any depth.
+    private static func firstCodingKeysInIfConfig(_ members: MemberBlockItemListSyntax) -> EnumDeclSyntax? {
+        for member in members {
+            guard let ifConfig = member.decl.as(IfConfigDeclSyntax.self) else { continue }
+            for clause in ifConfig.clauses {
+                guard case .decls(let nested) = clause.elements else { continue }
+                for item in nested {
+                    if let keys = item.decl.as(EnumDeclSyntax.self), keys.name.text == "CodingKeys" {
+                        return keys
+                    }
+                }
+                if let deeper = firstCodingKeysInIfConfig(nested) { return deeper }
+            }
+        }
+        return nil
+    }
+
+    /// The first enum case inside an `#if` clause of an enum's `members`, at any depth.
+    private static func firstCaseInIfConfig(_ members: MemberBlockItemListSyntax) -> EnumCaseElementSyntax? {
+        for member in members {
+            guard let ifConfig = member.decl.as(IfConfigDeclSyntax.self) else { continue }
+            for clause in ifConfig.clauses {
+                guard case .decls(let nested) = clause.elements else { continue }
+                for item in nested {
+                    if let element = item.decl.as(EnumCaseDeclSyntax.self)?.elements.first {
+                        return element
+                    }
+                }
+                if let deeper = firstCaseInIfConfig(nested) { return deeper }
+            }
+        }
+        return nil
+    }
+
     private static func generateWireKeys(of structDecl: StructDeclSyntax, properties: [PropertyInfo]) -> DeclSyntax {
         var keys: [(String, String)] = []
         let stored = Set(properties.map(\.wireName))
@@ -501,6 +560,28 @@ private struct PayloadDiagnostics: DiagnosticMessage, @unchecked Sendable {
         PayloadDiagnostics(
             message: "generic parameter '\(name)' is stored in '\(field)'; a payload must declare '\(name): PlainData'",
             diagnosticID: MessageID(domain: "SwiftStateTreeMacros", id: "payloadUnconstrainedParameter"),
+            severity: .error
+        )
+    }
+
+    static func storedInIfConfig(_ name: String) -> PayloadDiagnostics {
+        PayloadDiagnostics(
+            message: "@Payload: stored property '\(name)' inside #if isn't in the field metadata or the positional encodings; declare it outside #if",
+            diagnosticID: MessageID(domain: "SwiftStateTreeMacros", id: "payloadStoredInIfConfig"),
+            severity: .error
+        )
+    }
+
+    static let codingKeysInIfConfig = PayloadDiagnostics(
+        message: "@Payload: CodingKeys inside #if makes the wire keys depend on the build configuration; declare it outside #if",
+        diagnosticID: MessageID(domain: "SwiftStateTreeMacros", id: "payloadCodingKeysInIfConfig"),
+        severity: .error
+    )
+
+    static func codingKeyCaseInIfConfig(_ name: String) -> PayloadDiagnostics {
+        PayloadDiagnostics(
+            message: "@Payload: CodingKeys case '\(name)' inside #if makes the wire keys depend on the build configuration; declare it outside #if",
+            diagnosticID: MessageID(domain: "SwiftStateTreeMacros", id: "payloadCodingKeyCaseInIfConfig"),
             severity: .error
         )
     }
