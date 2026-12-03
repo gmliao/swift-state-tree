@@ -511,3 +511,23 @@ struct JoinPendingInboundTests {
         #expect(await h.log == ["joined"], "nothing is dispatched after the teardown")
     }
 }
+
+@Suite(
+    "A held join flip re-arms no join sync turn (#700 4d-5)",
+    .timeLimit(.minutes(1)),
+    .resolverDeadlinesOff
+)
+struct HeldJoinFlipTests {
+    /// The phase gets no joiner while the flip is held. A join that still read as awaiting made
+    /// every committed phase re-arm a join sync turn at once: a busy loop. On the core path the
+    /// effect worker holds the core, so a land a test left held kept spinning after it ended.
+    @Test("While the flip is held, no join awaits a sync turn; the release asks for one, which flips the join")
+    func heldFlipAwaitsNoSyncTurn() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        #expect(await h.adapter.hasJoinsAwaitingSyncForTesting() == false, "a held join isn't awaiting a sync turn")
+        // The release alone flips it: no syncNow.
+        await h.adapter.setJoinFlipHeldForTesting(false)
+        #expect(await pendingPoll { await !h.router.isJoinPending(h.session) }, "the released join flipped")
+    }
+}
