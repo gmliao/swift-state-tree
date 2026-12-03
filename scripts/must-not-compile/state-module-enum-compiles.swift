@@ -16,9 +16,11 @@ struct UnitState: StateNodeProtocol {
     init() {}
 }
 
+// Every stored property is a `var` with a default, so the generated `init(fromSnapshotValue:)`
+// has the `init()` it calls.
 @SnapshotConvertible
 struct Loadout: Codable, Sendable {
-    var slots: [String]
+    var slots: [String] = []
 }
 
 @Payload
