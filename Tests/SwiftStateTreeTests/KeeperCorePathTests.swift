@@ -141,6 +141,7 @@ struct KeeperCorePathTests {
             await keeper.setTransport(transport)
             try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
             await keeper.forceShutdown()
+            await keeper.waitForDrainTaskForTesting()
             weakKeeper = keeper
             weakTransport = transport
         }
@@ -165,6 +166,8 @@ struct KeeperCorePathTests {
                 try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
             }
             await keeper.waitUntilDrained()
+            // The drain finished; its task may not have returned yet (it holds the keeper).
+            await keeper.waitForDrainTaskForTesting()
             weakKeeper = keeper
             weakTransport = transport
         }
@@ -257,6 +260,22 @@ struct KeeperCorePathTests {
         await keeper.setTransport(transport)
         #expect(await keeper.recordsSyncStream == true, "a recorder and a transport that syncs in turn")
         await keeper.forceShutdown()
+    }
+
+    @Test("B3: submitLandFailure fails the owner's land (core gap: the core had no input for it), and the keeper's failure read shows it", arguments: CorePathCase.allCases)
+    func submitLandFailureFailsTheOwnersLand(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        let failure = LandFailure(kind: .syncPlan, detail: "core-path", position: LandFailurePosition(stage: .syncPhase))
+        await keeper.submitLandFailure(failure)
+        // The actor path applies it in its kick's turn, after the submit returns: wait for it
+        // there. The core path steps `.landFailure` and its input turn before the submit returns.
+        if path == .actor { #expect(await keeper.waitForFailureForTesting()) }
+        await keeper.waitUntilDrained()
+        #expect(keeper.isDraining)
+        #expect(keeper.failure?.detail == "core-path", "\(String(describing: keeper.failure))")
+        // A second failure after the land started ending is dropped: the first cause stays.
+        await keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "second", position: LandFailurePosition(stage: .syncPhase)))
+        #expect(keeper.failure?.detail == "core-path")
     }
 }
 

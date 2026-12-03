@@ -445,6 +445,14 @@ extension LiveLandTurns {
         core.isStepping ? store.debugMirror.syncsInTurn : store.withSide { $0.syncsInTurn(keeperBehavior) }
     }
 
+    /// `LandKeeper.submitLandFailure(_:)`: the `.landFailure` input (core gap: the core had no
+    /// input for it). Not refused during a step: the transport posts the failure that must be
+    /// seen first to the land's mailbox (`notePendingFailure`, read at the step boundaries), and
+    /// this send, queued behind a running step, only applies it, as the keeper's kick does.
+    func submitLandFailure(_ failure: LandFailure) {
+        sendNoted(.landFailure(failure))
+    }
+
     /// `LandKeeper.submitSyncStream(_:outsideTurn:)`: the `.syncStreamDraft` input, which steps
     /// now when no step or batch runs. The adapter submits only outside a turn (a standalone
     /// initial sync's entries, a disconnect's clear); an in-turn phase returns its drafts with

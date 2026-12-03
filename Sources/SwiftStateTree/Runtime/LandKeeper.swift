@@ -656,6 +656,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The destruction in progress (single-flight): `shutdownIfIdle` runs it once. Held in a box
     /// the side shares, so `failLand`'s staged start installs it from a body.
     private nonisolated let drainHandle: KeeperDrainHandle
+    /// Tests: waits until this keeper's drain task (the actor path's teardown) has ended.
+    /// `waitUntilDrained` returns when the drain finished, which can be before its task returns
+    /// and releases the keeper (a release case reads the keeper's weak reference after it).
+    package func waitForDrainTaskForTesting() async {
+        await drainHandle.task?.value
+    }
+
     /// The task in `drainHandle`.
     private var drainTask: Task<Void, Never>? {
         get { drainHandle.task }
@@ -4755,6 +4762,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The plan's lifecycle ticket isn't needed: a transport serves one keeper instance, and a
     /// further failure of the same instance is a no-op (the first failure wins).
     package func submitLandFailure(_ failure: LandFailure) {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.submitLandFailure(failure) } }
         guard behavior.config.mode == .live else { return }
         guard !isDraining else {
             behavior.logger.debug("A land failure after the land started ending; the first cause stays", metadata: [
