@@ -629,6 +629,44 @@ struct KeeperCorePathTests {
         await keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "second", position: LandFailurePosition(stage: .syncPhase)))
         #expect(keeper.failure?.detail == "core-path")
     }
+
+    @Test("B3: getReevaluationRecorder is the same recorder on both paths (the shared behavior)", arguments: CorePathCase.allCases)
+    func recorderIsTheBehaviorsOnBothPaths(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
+                                        enableLiveStateHashRecording: true, autoStartLoops: false, landID: "core-path-b3-recorder")
+        }
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        if let core = keeper.liveTurns {
+            #expect(core.keeperBehavior.reevaluationRecorder === recorder, "the core's behavior holds the same recorder")
+        }
+        await keeper.forceShutdown()
+    }
+
+    @Test("B3: transport calls after the destruction are counted on the owner's released stand-in", arguments: CorePathCase.allCases)
+    func lateCallsCountedOnTheOwner(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        await keeper.setTransport(CycleTransport())
+        await keeper.forceShutdown()
+        #expect(await keeper.transportCallsAfterDestruction == 0)
+        let standIn: (any LandKeeperTransport)?
+        if let core = keeper.liveTurns {
+            standIn = await core.releasedStandInForTesting()
+        } else {
+            standIn = await keeper.transportForTesting
+        }
+        let released = try #require(standIn as? ReleasedLandTransport, "the released stand-in is attached after the drain")
+        await released.syncNowFromTransport()
+        await released.sendEventToTransport(AnyServerEvent(type: "late", payload: AnyCodable([String: Int]())), to: .all)
+        #expect(await keeper.transportCallsAfterDestruction == 2, "late calls are counted, not dropped silently")
+    }
+}
+
+extension LiveLandTurns {
+    /// The core's attached transport after its drain: the released stand-in (tests).
+    func releasedStandInForTesting() -> (any LandKeeperTransport)? {
+        store.withSide { $0.attachedTransport }
+    }
 }
 
 /// Holds the core's destroy timers at `.destroyTimerFired`: the first arrival on `first`, every
