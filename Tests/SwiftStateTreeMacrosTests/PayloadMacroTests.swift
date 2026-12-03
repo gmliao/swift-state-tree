@@ -81,9 +81,9 @@ final class PayloadMacroTests {
                 static func _plainDataCheck() {
                     @available(*, deprecated, message: "the @PlainData checks; never called")
                     func check(_ value: inout Self) {
-                        SwiftStateTurns.PlainDataCheck.field(value.amount)
-                        SwiftStateTurns.PlainDataCheck.field(value.bonus)
-                        SwiftStateTurns.PlainDataCheck.field(value.target)
+                        SwiftStateTurns::PlainDataCheck.field(value.amount)
+                        SwiftStateTurns::PlainDataCheck.field(value.bonus)
+                        SwiftStateTurns::PlainDataCheck.field(value.target)
                     }
                 }
             }
