@@ -1235,3 +1235,98 @@ struct KeeperCoreLoopTests {
     }
 }
 
+
+/// Released when the transport deinits: the core's side is its last holder.
+private final class ReleaseSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var released = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    func fire() {
+        let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            defer { self.waiter = nil }
+            return self.waiter
+        }
+        waiter?.resume()
+    }
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let done = lock.withLock { () -> Bool in
+                if released { return true }
+                waiter = continuation
+                return false
+            }
+            if done { continuation.resume() }
+        }
+    }
+}
+
+/// A port whose every committed phase keeps its events: each sync-only turn then asks for the
+/// next one (`requestSyncTurnAfterThisTurn`, `.keptEvents`), a chain with no end of its own.
+private final class KeepsEventsTransport: LandKeeperTransport, @unchecked Sendable {
+    private let signal: ReleaseSignal
+    private let lock = NSLock()
+    private var phases = 0
+    private var phaseWaiter: (count: Int, continuation: CheckedContinuation<Void, Never>)?
+    init(signal: ReleaseSignal) { self.signal = signal }
+    deinit { signal.fire() }
+
+    /// Waits until `count` phases ran.
+    func waitForPhases(_ count: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let done = lock.withLock { () -> Bool in
+                if phases >= count { return true }
+                phaseWaiter = (count, continuation)
+                return false
+            }
+            if done { continuation.resume() }
+        }
+    }
+
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func syncNowFromTransport() async {}
+    func syncBroadcastOnlyFromTransport() async {}
+    func onLandDestroyed() async {}
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        let resumed = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            phases += 1
+            guard let waiter = phaseWaiter, phases >= waiter.count else { return nil }
+            phaseWaiter = nil
+            return waiter.continuation
+        }
+        resumed?.resume()
+        return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: [], keepsEvents: true)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
+@Suite("A core whose keeper is gone stops its follow-ups (#700 4d-5 PR C)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct KeeperCoreOwnerGoneTests {
+    /// The keeper's staged follow-up Task held the keeper weakly, so a chain of follow-ups ended
+    /// with it. The core's follow-up worker holds the core: without a stop, a dropped keeper's
+    /// core keeps running sync-only turns, and holds its transport, forever.
+    @Test("A keeper dropped while its follow-up chain runs: the core's worker stops, and the core and its transport are released")
+    func droppedKeeperStopsTheChain() async throws {
+        let signal = ReleaseSignal()
+        do {
+            let keeper = LandKeeperTesting.$path.withValue(.core) {
+                LandKeeper<RoutingPinState>(
+                    definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
+                    transport: KeepsEventsTransport(signal: signal)
+                )
+            }
+            #expect(keeper.liveTurns != nil)
+            // The join's turn runs a phase (OnJoin requests a sync), which keeps its events: the
+            // chain starts, and runs on its own.
+            try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        }
+        // The keeper is gone (no drain: the drain would detach the transport and end the chain
+        // another way). The core's side is the transport's last holder.
+        if case .timedOut = await raceDeadline(.seconds(10), { await signal.wait() }) {
+            Issue.record("the dropped keeper's core kept its follow-up chain, and its transport, alive")
+        }
+    }
+}
