@@ -307,6 +307,34 @@ struct DeterminismCheckTests {
         }
     }
 
+    @Test("Two refusals of one error case with different associated values diverge at intake")
+    func sameErrorCaseOtherValueDiverges() async throws {
+        // The kind ("error JoinError.custom") is the same in both runs; only the detail differs.
+        let calls = DetCounter()
+        let definition = Land("determinism-join-values", using: DetState.self) {
+            Rules {
+                CanJoin { _, _, _ in
+                    throw JoinError.custom(calls.next() == 1 ? "first" : "second")
+                }
+            }
+            Lifetime {
+                Tick(every: .seconds(3600)) { state, _ in state.counter += 1 }
+            }
+        }
+        do {
+            try await DeterminismCheck.run(
+                definition, initialState: DetState(), script: [.join("p1"), .ticks(1)], ticks: 1,
+                environment: emptyEnvironment
+            )
+            Issue.record("expected diverged")
+        } catch let DeterminismFailure.diverged(tick, between, _, fields, outcome, _) {
+            #expect(tick == 0)
+            #expect(between == "A and B, session 1")
+            #expect(fields.isEmpty)
+            #expect(outcome != nil)
+        }
+    }
+
     @Test("A private payload type's name in the fingerprint is the same in every process")
     func privateTypeNameIsStable() {
         let step = DeterminismStep.action("p1", DetPrivateBump(tag: "a"))
