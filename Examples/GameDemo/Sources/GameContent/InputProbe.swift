@@ -12,7 +12,7 @@ import SwiftStateTree
 ///
 /// The keeper calls `noteApplied()` from its handlers; the benchmark reads `applied` after a run.
 /// A lock, not an atomic: it was written for a macOS 14 floor, and a lock is enough for a counter.
-public final class InputProbe: @unchecked Sendable {
+public final class InputProbe: LandSinkService, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 

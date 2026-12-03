@@ -42,7 +42,7 @@ public struct HeroDefenseLandSample: Codable, Equatable, Sendable {
 
 /// The process's lands: each land's latest sample, with its kill and base totals kept here
 /// (outside the state). A window holds the lands that ticked since the last one was taken.
-public final class HeroDefenseStatsRecorder: @unchecked Sendable {
+public final class HeroDefenseStatsRecorder: LandSinkService, @unchecked Sendable {
     private let lock = NSLock()
     private var lands: [String: HeroDefenseLandSample] = [:]
     /// Each land's tick as of the last window taken: a land is in the next window once it ticks past it.
