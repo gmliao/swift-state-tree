@@ -25,7 +25,8 @@
 #
 # A run counts for the pull request when it lists it, or, listing none (a fork's run, or one
 # after the merge), ran on its branch in its head repository; if that branch is open to more
-# than one base, such runs can't be attributed and the verdict is 3. "Its files trigger" reads
+# than one base (open, or closed at this head), such runs can't be attributed and the verdict
+# is 3. "Its files trigger" reads
 # the workflow's pull_request `branches`, `paths` and `paths-ignore` with GitHub's glob rules
 # (`*` stops at `/`, `**` doesn't, `!` negates in `paths`); over 300 changed files every
 # workflow counts as triggered, as GitHub runs them all.
@@ -49,8 +50,9 @@ ARGS = sys.argv[2:]
 # Jobs whose result doesn't decide the verdict, by name (a called workflow's job is named
 # "<caller job> / <job>"): the Windows job is non-blocking by policy (#845; continue-on-error),
 # the matchmaking E2E job is disabled (`if: false`), and in the nightly's run `report` is
-# schedule-only and macos skips under full_matrix. A red one prints WARN.
-ADVISORY = re.compile(r"(?:^|/ )(?:build and test \(Windows\)|e2e-matchmaking-tests|macos \(.*\))$|^report$")
+# schedule-only and the called build-and-test's macos skips under full_matrix (the standalone
+# macos job of build-and-test's own run is blocking). A red one prints WARN.
+ADVISORY = re.compile(r"(?:^|/ )(?:build and test \(Windows\)|e2e-matchmaking-tests)$|^build-and-test / macos \(.*\)$|^report$")
 FAILED = {"failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale"}
 
 
@@ -202,9 +204,11 @@ def verdict(number, api, workflows):
     status = 0
     if unlisted:
         # An empty association can't tell apart two pull requests from this branch to different
-        # bases (main and exp/next): their runs would credit each other.
-        others = api(f"repos/{{owner}}/{{repo}}/pulls?head={pr['head']['label']}&state=open&per_page=100")
-        bases = {o["base"]["ref"] for o in others} | {base}
+        # bases (main and exp/next): their runs would credit each other. A closed one counts only
+        # when it was closed at this head; older heads have no runs here.
+        others = api(f"repos/{{owner}}/{{repo}}/pulls?head={pr['head']['label']}&state=all&per_page=100")
+        bases = {o["base"]["ref"] for o in others
+                 if o["state"] == "open" or o["head"]["sha"] == head} | {base}
         if len(bases) > 1:
             return 3, [f"WAIT unresolved: {len(unlisted)} run(s) on {branch} list no pull request, and the "
                        f"branch is open to {', '.join(sorted(bases))}; can't tell which they ran for.",
@@ -320,7 +324,7 @@ def jobs(full_ci, build=None):
 
 
 def fixture(draft=False, files=("Sources/A.swift",), runs=(), job_map=None, changed=None, mergeable=True,
-            open_prs=(("main", 7),)):
+            open_prs=(("main", 7),), closed_prs=()):
     api = {
         "repos/{owner}/{repo}/pulls/7": {"number": 7, "draft": draft,
                                          "head": {"sha": HEAD, "ref": "topic", "label": "me:topic", "repo": {"id": 100}},
@@ -330,8 +334,9 @@ def fixture(draft=False, files=("Sources/A.swift",), runs=(), job_map=None, chan
         "repos/{owner}/{repo}/pulls/7/files?per_page=100": [{"filename": f} for f in files],
         f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={HEAD}&event=pull_request&per_page=100":
             {"total_count": len(runs), "workflow_runs": list(runs)},
-        "repos/{owner}/{repo}/pulls?head=me:topic&state=open&per_page=100":
-            [{"number": n, "base": {"ref": b}} for b, n in open_prs],
+        "repos/{owner}/{repo}/pulls?head=me:topic&state=all&per_page=100":
+            [{"number": n, "state": "open", "base": {"ref": b}, "head": {"sha": HEAD}} for b, n in open_prs]
+            + [{"number": n, "state": "closed", "base": {"ref": b}, "head": {"sha": sha}} for b, n, sha in closed_prs],
     }
     for r in runs:
         j = (job_map or {}).get(r["id"], {"total_count": 0, "jobs": []})
@@ -396,6 +401,16 @@ CASES = [
      fixture(runs=[run(2, H, "T2")], job_map={2: {"total_count": 2, "jobs": [
          {"name": "full-ci", "status": "completed", "conclusion": "success"},
          {"name": "build-and-test / build (variants)", "status": "completed", "conclusion": "skipped"}]}})),
+    ("a full run that skipped the standalone macos job fails (only the nightly call's macos is advisory)", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: {"total_count": 2, "jobs": [
+         {"name": "full-ci", "status": "completed", "conclusion": "success"},
+         {"name": "macos (6.4.3)", "status": "completed", "conclusion": "skipped"}]}})),
+    ("a run with no pull_requests, a closed pull request from the branch to another base at this head, is unresolved", 3,
+     fixture(runs=[run(2, H, "T2", prs=())], job_map={2: jobs("success")},
+             closed_prs=(("exp/next", 9, HEAD),))),
+    ("a closed pull request to another base at an older head doesn't make it unresolved", 0,
+     fixture(runs=[run(2, H, "T2", prs=())], job_map={2: jobs("success")},
+             closed_prs=(("exp/next", 9, "1" * 40),))),
     ("a run with no pull_requests from another repository's branch of the same name isn't read", 1,
      fixture(runs=[run(2, H, "T2", prs=(), repo=200)], job_map={2: jobs("success")})),
     ("a run with no pull_requests, its branch open to two bases, is unresolved", 3,

@@ -39,9 +39,10 @@ permissions:
   contents: read
 
 jobs:
-  # The draft gate's marker (scripts/pr-ci-status.sh reads it): the calls below have its `if`.
+  # The draft gate's marker (scripts/pr-ci-status.sh reads it), on pull request runs only: it has
+  # the pull request part of the calls' `if`.
   full-ci:
-    if: ${{ github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    if: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 2
     steps:

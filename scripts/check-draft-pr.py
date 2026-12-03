@@ -20,7 +20,9 @@ How a command is read:
   clustered (`-dw` is draft and web), `--draft=false` isn't a draft, and `--` ends the flags.
 - Inside `$( ... )` a here-document's body is skipped to its terminator line, as bash parses a
   command substitution: `--body "$(cat <<'EOF' ... EOF)"` with an apostrophe or a lone
-  parenthesis in the body reads fine.
+  parenthesis in the body reads fine. A delimiter is any word with quote removal (`<<'END-BODY'`,
+  `<<\\EOF`, `<<"X"`); `<<<` is a here-string. A `#` at a word's start, outside quotes, comments
+  out the rest of the line.
 - Reserved words before a command (`if`, `then`, `else`, `while`, `until`, `do`, `!`, `{`) are
   skipped like the wrappers, and the last `--draft` / `--draft=false` wins.
 - A command it can't read (an unbalanced quote or substitution) is refused when it contains
@@ -31,6 +33,8 @@ Known limitations (not caught):
 - a pull request opened another way: `gh api` (POST .../pulls), the GitHub web page, another
   client or wrapper (an alias, a function, a script file that runs gh, `xargs gh ...`, `eval`);
 - a command assembled at run time (`$cmd`, `${GH:-gh}`, a variable holding the flags);
+- a create spelled with quotes (`gh "pr" create`, `g\\h pr create`) in a command the reader
+  can't parse: the fail-closed match looks for the plain words, so that command passes;
 - a human at a terminal, whose commands don't go through the hook.
 
 Usage: scripts/check-draft-pr.py < hook-input.json
@@ -63,7 +67,35 @@ class Unreadable(Exception):
     pass
 
 
-HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|()<>'"\\])+)""")
+COMMENT_AFTER = set(" \t\n;&|()<>")
+
+
+def heredoc_at(text, i):
+    """(end, word, quoted, strip_tabs) for a here-document operator at `i`, or None.
+
+    The delimiter is any word, with quote removal (POSIX 2.7.4): `<<'END-BODY'`, `<<\\EOF` and
+    `<<"X"` are delimiters too, and any quoting makes the body literal. `<<<` is a here-string."""
+    if text.startswith("<<<", i) or (i > 0 and text[i - 1] == "<"):
+        return None
+    m = HEREDOC.match(text, i)
+    if not m:
+        return None
+    raw = m.group(2)
+    quoted = any(c in raw for c in "'\"\\")
+    word = re.sub(r"""'([^']*)'|"([^"]*)"|\\(.)""", lambda x: next(g for g in x.groups() if g is not None), raw)
+    return m.end(), word, quoted, m.group(1) == "-"
+
+
+def comment_at(text, i):
+    """Whether a `#` at `i`, outside quotes, starts a comment: it does at a word's start."""
+    return text[i] == "#" and (i == 0 or text[i - 1] in COMMENT_AFTER)
+
+
+def comment_end(text, i):
+    """The index of the new line that ends the comment starting at `i` (or the text's end)."""
+    nl = text.find("\n", i)
+    return len(text) if nl < 0 else nl
 
 
 def heredoc_body_end(text, i, word, strip_tabs):
@@ -99,10 +131,13 @@ def substitution_end(text, start):
             i += 1
         elif c in "'\"":
             quote = c
-        elif c == "<" and HEREDOC.match(text, i):
-            m = HEREDOC.match(text, i)
-            pending.append((m.group(3), m.group(1) == "-"))
-            i = m.end()
+        elif c == "<" and heredoc_at(text, i):
+            end, word, _, strip_tabs = heredoc_at(text, i)
+            pending.append((word, strip_tabs))
+            i = end
+            continue
+        elif comment_at(text, i):
+            i = comment_end(text, i)
             continue
         elif c == "\n" and pending:
             i += 1
@@ -165,11 +200,15 @@ def split_out(text):
             out.append(c)
             i += 1
             continue
-        m = re.match(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2", text[i:])
-        if m:
-            pending_heredocs.append((m.group(3), bool(m.group(2)), m.group(1) == "-"))
+        heredoc = heredoc_at(text, i) if c == "<" else None
+        if heredoc:
+            end, word, quoted, strip_tabs = heredoc
+            pending_heredocs.append((word, quoted, strip_tabs))
             out.append(" ")
-            i += m.end()
+            i = end
+            continue
+        if comment_at(text, i):
+            i = comment_end(text, i)
             continue
         if c == "\n":
             out.append(" ; ")
@@ -393,6 +432,15 @@ CASES = [
     ("! gh pr create -t x", True),
     ("{ gh pr create -t x; }", True),
     ("if true; then gh pr create -t x; else echo no; fi", True),
+    # A delimiter is any word, quotes removed (POSIX 2.7.4); `<<<` is a here-string.
+    ("gh pr create --draft -t x --body \"$(cat <<'END-BODY'\nIt's here (see #1.\nEND-BODY\n)\"", False),
+    ("gh pr create --draft -t x --body \"$(cat <<\\EOF\nIt's here.\nEOF\n)\"", False),
+    ("gh pr create --draft -t x --body \"$(cat <<\"X\"\nIt's (here.\nX\n)\"", False),
+    ("cat <<<EOF\ngh pr create -t x\nEOF", True),
+    # A comment at a word's start ends the command.
+    ("git show # gh pr create (it's broken", False),
+    ("gh pr create -t x # add --draft later", True),
+    ("echo a#b && gh pr create -t x", True),
     # The last --draft wins.
     ("gh pr create --draft --draft=false -t x", True),
     ("gh pr create --draft=false --draft -t x", False),
