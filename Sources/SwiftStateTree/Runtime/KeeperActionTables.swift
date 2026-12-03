@@ -9,6 +9,8 @@ import Foundation
 
 /// Set by an action job's caller when it is cancelled, from its cancellation handler, which
 /// can't wait for the keeper; read by the job's completion segment.
+typealias KeeperCallerCancellation = ActionJobCallerCancellation
+
 final class ActionJobCallerCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
@@ -50,6 +52,12 @@ final class KeeperActionJobTask: @unchecked Sendable {
     /// The installed task, if any.
     var installedTask: Task<Void, Never>? {
         lock.withLock { task }
+    }
+
+    /// Tests: whether a cancel reached the box, before the install (the pending mark) or after
+    /// it (the installed task's cancel).
+    var isCancelledForTesting: Bool {
+        lock.withLock { cancelled || task?.isCancelled == true }
     }
 
     /// Installs the job's started task; cancels it at once when a cancel came first.

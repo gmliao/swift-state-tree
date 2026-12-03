@@ -112,6 +112,34 @@ struct RefusedFieldTypeDiagnosticTests {
             """).isEmpty)
     }
 
+    @Test("@SnapshotConvertible refuses a stored let with an initial value, which decoding never sets (#1022)")
+    func snapshotConvertibleInitializedLet() {
+        let messages = diagnostics("""
+            @SnapshotConvertible
+            struct Inner: Codable {
+                let fixed: Int = 3
+                var amount: Int
+            }
+            """)
+        #expect(messages == ["'fixed' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant"], "\(messages)")
+    }
+
+    @Test("@Payload refuses its own stored let with an initial value once, and nothing else (#611, #1022)")
+    func payloadInitializedLet() {
+        let messages = diagnostics("""
+            @Payload
+            struct Heal: ActionPayload {
+                typealias Response = EmptyResponse
+                let amount: Int = 5
+                var bonus: Int = 0
+                let target: String
+            }
+            """)
+        #expect(messages == [
+            "'amount' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant",
+        ], "\(messages)")
+    }
+
     // MARK: Decimal (#597)
 
     static let decimalSpellings: [(String, String)] = [

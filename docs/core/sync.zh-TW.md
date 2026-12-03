@@ -115,6 +115,7 @@ struct TableState: StateNodeProtocol {
 - 由本專案 macro（`@StateNodeBuilder`、`@SnapshotConvertible`、`@PlainData` 或 `@Payload`）檢查的型別，只能掛這些 macro（掛在適合的地方），以及不加入成員的內建 attribute（例如 `@available`）。可能替型別加入宣告的成員（method、initializer、subscript、computed 或 `static` property、enum case、typealias 或巢狀型別）只能掛不加入宣告的內建 attribute（例如 `@inlinable`）；巢狀型別另外可以掛本專案的 macro。型別或這類成員上的其他 attached macro 會被拒絕，因為它可能加入檢查看不到的成員。attribute 只靠寫法區分：加上 module 名稱的寫法（`@Other.SnapshotConvertible`、`@Other::SnapshotConvertible`）只有在 module 屬於本專案時才會通過，內建 attribute 只認不加 module 名稱的寫法。自己寫、不加 module 名稱、名字和本專案 macro 相同的 macro 會通過，它加入的 stored property 不會被檢查：這是已知限制（#774）。
 - `@StateNodeBuilder` 旁邊加 `@PlainData` 會被拒絕，因為這個 macro 已經寫出檢查。旁邊加 `@SnapshotConvertible` 沒有問題。
 - `@SnapshotConvertible` 型別的每個 stored property 都要標註型別，與 `@PlainData` 相同。
+- `@PlainData`、`@SnapshotConvertible` 或 `@Payload` 型別中有初始值的 stored `let` 會被拒絕：synthesized `Decodable` 永遠不會設定它，encode 卻會寫入它，所以 payload 中送來的值到不了 handler。請改成 `var`、改在 initializer 裡設定，或者常數請用 `static let`。不是 `Codable` 的型別也一樣拒絕：規則只有一條，而且型別日後可能加上 `Codable`。有兩處不在這項檢查內：手寫 `PlainData` conformance 的型別，以及 state node；state node 的每個 stored 欄位都需要 `@Sync` 或 `@Internal`，而 property wrapper 不能用在 `let` 上，所以那裡不會出現這種情況。
 
 Land 需要但不同步的參照（例如快取或 service handle）放在 land 的 services。
 

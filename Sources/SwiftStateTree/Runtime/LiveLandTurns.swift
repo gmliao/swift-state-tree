@@ -50,6 +50,9 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     case failureTeardown
     /// Before `.drainStart` is sent for a `.drainStarting` output (the keeper's `.drainStart`).
     case drainStart
+    /// Before the facade's `forceShutdown` returns (the keeper's `.forceShutdownReturn`, plan
+    /// §11.1).
+    case forceShutdownReturn
 }
 
 actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
@@ -95,6 +98,12 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     func sendNoted(_ input: KeeperInput<State>) {
         hooks?.noteInput(input.routeName)
         send(input)
+    }
+
+    /// `sendAndWait`, noted to the test hooks as `sendNoted` notes a send (the facade's calls).
+    func callNoted(_ input: KeeperInput<State>, cancellation: CallerCancellation) async throws -> KeeperReply<State> {
+        hooks?.noteInput(input.routeName)
+        return try await sendAndWait(input, cancellation: cancellation)
     }
 
     @concurrent nonisolated func perform(_ effect: KeeperEffect<State>) async -> KeeperInput<State>? {

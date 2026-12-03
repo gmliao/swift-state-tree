@@ -10,6 +10,22 @@ on:
       - 'Notes/**'
       - '.devcontainer/**'
       - 'README*'
+      # Read by no job of this workflow: other workflows' files and scripts, the pre-push
+      # checks, and deep-research (build-and-test runs those).
+      - 'deep-research/**'
+      - 'scripts/autobahn/**'
+      - 'scripts/nightly-*.sh'
+      - 'scripts/test-nightly-scripts.sh'
+      - 'scripts/pre-push-checks.sh'
+      - 'scripts/test-pre-push-checks.sh'
+      - 'scripts/check-plan-index.sh'
+      - 'scripts/check-plan-probes.sh'
+      - 'scripts/check-ci-image-pin.sh'
+      - '.github/workflows/autobahn.yml'
+      - '.github/workflows/nightly.yml'
+      - '.github/workflows/plan-index.yml'
+      - '.github/workflows/image-pin.yml'
+      - '.github/workflows/differential-paths.yml'
   pull_request:
     # Experiment branches (exp/**) take reviewed PRs too; they get the same CI.
     branches: [ "main", "exp/**" ]
@@ -19,6 +35,22 @@ on:
       - 'Notes/**'
       - '.devcontainer/**'
       - 'README*'
+      # Read by no job of this workflow: other workflows' files and scripts, the pre-push
+      # checks, and deep-research (build-and-test runs those).
+      - 'deep-research/**'
+      - 'scripts/autobahn/**'
+      - 'scripts/nightly-*.sh'
+      - 'scripts/test-nightly-scripts.sh'
+      - 'scripts/pre-push-checks.sh'
+      - 'scripts/test-pre-push-checks.sh'
+      - 'scripts/check-plan-index.sh'
+      - 'scripts/check-plan-probes.sh'
+      - 'scripts/check-ci-image-pin.sh'
+      - '.github/workflows/autobahn.yml'
+      - '.github/workflows/nightly.yml'
+      - '.github/workflows/plan-index.yml'
+      - '.github/workflows/image-pin.yml'
+      - '.github/workflows/differential-paths.yml'
   workflow_dispatch: # Allow manual triggering
   # The nightly (nightly.yml) calls this workflow with full_matrix: true. The work the push runs
   # leave out (Notes/plans/2026-11-19-ci-test-audit.md, V1–V5) is kept behind that input.
@@ -29,15 +61,20 @@ on:
         type: boolean
         default: false
 
-# A new push to a pull request cancels that pull request's run still in progress. Nothing else
-# shares a group, so nothing else is ever cancelled: a push (main, exp/**), a workflow_dispatch and
-# every call from the nightly (`full_matrix`, whatever event started the nightly) each get a group
-# of their own run. That matters even with cancel-in-progress false: GitHub keeps one pending run
-# per group and cancels the older pending one. The prefix keeps this workflow's groups apart from
-# the other called workflow's in the same nightly run, which shares its run_id.
+# A new push to a pull request cancels that pull request's run still in progress, and a new push
+# to main cancels main's older run still queued or in progress (one `main-push` group). Trade-off:
+# an intermediate main SHA may end unverified; its pull request's head was verified, and a red on
+# the newest SHA is bisected by rerunning the cancelled runs, one at a time and only after the
+# newest main run has finished: a rerun keeps its push context, so it joins `main-push`, cancels
+# main's run in flight, and is itself cancelled by the next push to main. Nothing else shares a
+# group: a push to exp/** (a measurement round may need every SHA), a workflow_dispatch and every
+# call from the nightly (`full_matrix`, whatever event started the nightly) each get a group of
+# their own run. That matters even with cancel-in-progress false: GitHub keeps one pending run per
+# group and cancels the older pending one. The prefix keeps this workflow's groups apart from the
+# other called workflow's in the same nightly run, which shares its run_id.
 concurrency:
-  group: e2e-tests-${{ github.event_name == 'pull_request' && !inputs.full_matrix && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && !inputs.full_matrix }}
+  group: e2e-tests-${{ github.event_name == 'pull_request' && !inputs.full_matrix && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.full_matrix && 'main-push' || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ !inputs.full_matrix && (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   e2e-tests:
