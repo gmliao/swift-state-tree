@@ -4,8 +4,9 @@
 //   swiftc -swift-version 6 -I out -L out -lLand main.swift -o out/ok && out/ok
 //   swiftc -swift-version 6 -typecheck -I out -package-name client bad-<case>.swift
 // P2: swiftc -swift-version 6 sinkfilter.swift && ./sinkfilter
+// P3: model.swift with -DFALLBACK -DBOTHUNAVAILABLE; validate-model.swift as module V, with and without -DVALIDATEBOTH
 
-// ===== model.swift
+// ===== model.swift (rev 2: adds BOTHUNAVAILABLE)
 /*
 // A standalone model of the #855 API: LandServices as today, the two markers, and the handler's view.
 public struct LandServices: Sendable {
@@ -41,7 +42,10 @@ public struct HandlerServices: Sendable {
     @available(*, unavailable, message: "a handler can fetch only a PureLandService or a LandSinkService; read other services in a resolver")
     public func get<S>(_ type: S.Type) -> S? { nil }
     #endif
-    #if !NOBOTH
+    #if BOTHUNAVAILABLE
+    @available(*, unavailable, message: "a service is either pure or a sink; split it into two")
+    public func get<S: PureLandService & LandSinkService>(_ type: S.Type) -> S? { nil }
+    #elseif !NOBOTH
     public func get<S: PureLandService & LandSinkService>(_ type: S.Type) -> S? { base.get(type) }
     #endif
 }
@@ -117,4 +121,47 @@ struct Both: PureLandService, LandSinkService {}
 let bag: [ObjectIdentifier: any Sendable] = [ObjectIdentifier(Stats.self): Stats(), ObjectIdentifier(Config.self): Config(), ObjectIdentifier(Both.self): Both()]
 let kept = bag.filter { !($0.value is any LandSinkService) }
 print("kept:", kept.values.map { String(describing: type(of: $0)) }.sorted())
+*/
+
+// ===== ok-split.swift (P3, rev 2)
+/*
+import Land
+struct Config: PureLandService { let damage = 3 }
+final class Stats: LandSinkService, @unchecked Sendable { func note() {} }
+protocol ConfigP: PureLandService { var damage: Int { get } }
+struct ConfigImpl: ConfigP { let damage = 5 }
+func handler(_ ctx: LandContext) -> Int {
+    ctx.services.get(Stats.self)?.note()
+    return (ctx.services.get(Config.self)?.damage ?? 0) + (ctx.services.get(ConfigImpl.self)?.damage ?? 0)
+}
+*/
+
+// ===== bad-both.swift (P3, rev 2)
+/*
+import Land
+struct Both: PureLandService, LandSinkService {}
+func handler(_ ctx: LandContext) -> Bool { ctx.services.get(Both.self) != nil }
+*/
+
+// ===== validate-model.swift (P3, rev 2)
+/*
+// validate's view: one pure overload, plus (VALIDATEBOTH) an unavailable both-markers overload.
+public protocol PureLandService: Sendable {}
+public protocol LandSinkService: Sendable {}
+public struct PureLandServices: Sendable {
+    public init() {}
+    public func get<S: PureLandService>(_ type: S.Type) -> S? { nil }
+    #if VALIDATEBOTH
+    @available(*, unavailable, message: "a service is either pure or a sink; split it into two")
+    public func get<S: PureLandService & LandSinkService>(_ type: S.Type) -> S? { nil }
+    #endif
+}
+*/
+
+// ===== validate-both.swift (P3, rev 2)
+/*
+import V
+struct Both: PureLandService, LandSinkService {}
+struct Config: PureLandService {}
+func validate(_ s: PureLandServices) -> Bool { s.get(Both.self) != nil && s.get(Config.self) == nil }
 */
