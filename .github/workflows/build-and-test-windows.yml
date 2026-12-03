@@ -135,8 +135,13 @@ jobs:
     #
     # A failed run re-runs only its failed tests, once (scripts/retry-failed-tests.sh): the shared
     # runners stall for minutes, and the tests' own short deadlines expire in the stall (#1026:
-    # three runs on 2026-12-03). The step is green only if the retry passes, and it prints both
-    # runs. A test that fails twice, a crash, or more than 25 failed tests stays red.
+    # three runs on 2026-12-03). The step is green only if every retried test passed in the
+    # retry's own results, and it prints both runs. Not retried, so red: a crash, results that
+    # don't hold every test the log ran, an XCTest failure, more than 25 failed tests; a test that
+    # fails twice is red too. A retry hides a test that fails only in the full run (shared state, a
+    # parallel neighbour, a race the stall exposed): Linux and macOS run the same suite with no
+    # retry, and the ::warning names each retried test. A test retried on two runs gets an issue,
+    # filed by hand from the warnings.
     - name: Tests
       shell: bash
       env:
@@ -148,16 +153,21 @@ jobs:
         swift test --skip-build --xunit-output "$RUNNER_TEMP/xunit.xml" 2>&1 \
           | tee "$RUNNER_TEMP/tests.log" || status=$?
         scripts/check-test-run.sh "$RUNNER_TEMP/tests.log" "Tests"
+        scripts/retry-failed-tests.sh counts "$RUNNER_TEMP/xunit-swift-testing.xml" "$RUNNER_TEMP/tests.log" || true
         if [ "$status" != 0 ]; then
-          filters=$(scripts/retry-failed-tests.sh "$RUNNER_TEMP/xunit-swift-testing.xml") \
+          filters=$(scripts/retry-failed-tests.sh filters "$RUNNER_TEMP/xunit-swift-testing.xml" "$RUNNER_TEMP/tests.log") \
             || { echo "::error title=Tests::the tests failed (exit $status) and weren't retried"; exit 1; }
+          printf '%s\n' "$filters" > "$RUNNER_TEMP/retry-filters.txt"
           echo "The tests failed (exit $status); re-running only the failed tests once:"
           echo "$filters"
           args=()
           while IFS= read -r filter; do args+=(--filter "$filter"); done <<< "$filters"
-          swift test --skip-build "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/tests-retry.log" \
+          swift test --skip-build "${args[@]}" --xunit-output "$RUNNER_TEMP/xunit-retry.xml" 2>&1 \
+            | tee "$RUNNER_TEMP/tests-retry.log" \
             || { echo "::error title=Tests::the tests failed, and failed again on the retry"; exit 1; }
           scripts/check-test-run.sh "$RUNNER_TEMP/tests-retry.log" "Tests (retry)"
+          scripts/retry-failed-tests.sh verify "$RUNNER_TEMP/xunit-retry-swift-testing.xml" "$RUNNER_TEMP/retry-filters.txt" \
+            || { echo "::error title=Tests::the retry didn't re-run and pass every failed test"; exit 1; }
           echo "::warning title=Tests::tests failed and then passed on the retry (a runner stall?): $(tr '\n' ' ' <<< "$filters")"
         fi
       timeout-minutes: 30
@@ -171,6 +181,8 @@ jobs:
           ${{ runner.temp }}/tests.log
           ${{ runner.temp }}/tests-retry.log
           ${{ runner.temp }}/xunit-swift-testing.xml
+          ${{ runner.temp }}/xunit-retry-swift-testing.xml
+          ${{ runner.temp }}/retry-filters.txt
         retention-days: 3
         if-no-files-found: ignore
 
