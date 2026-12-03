@@ -482,6 +482,13 @@ extension LiveLandTurns {
         return core.read { $0.serverInputCapRejections }
     }
 
+    /// `LandKeeper.transportCallsAfterDestruction`: the calls the core's released stand-in
+    /// dropped (#346). Refused during a step, it answers 0.
+    func transportCallsAfterDestruction() -> Int {
+        guard !refusesDuringStep("transportCallsAfterDestruction") else { return 0 }
+        return store.withSide { $0.releasedStandIn?.dropped ?? 0 }
+    }
+
     func stateHashUnavailableCount() -> Int {
         guard !refusesDuringStep("stateHashUnavailableCount") else { return 0 }
         return core.read { $0.stateHashUnavailableTotal }
