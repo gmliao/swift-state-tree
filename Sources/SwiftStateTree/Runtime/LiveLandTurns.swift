@@ -81,12 +81,19 @@ enum LandExecutorSource: Sendable {
 final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable {
     private let lock = NSLock()
     private weak var stored: LandKeeper<State>?
-    init(_ keeper: LandKeeper<State>?) { stored = keeper }
+    private var hadKeeper = false
+    init(_ keeper: LandKeeper<State>?) {
+        stored = keeper
+        hadKeeper = keeper != nil
+    }
     /// Set once, at the end of the keeper's init, for a core the keeper builds.
     var keeper: LandKeeper<State>? {
         get { lock.withLock { stored } }
-        set { lock.withLock { stored = newValue } }
+        set { lock.withLock { stored = newValue; if newValue != nil { hadKeeper = true } } }
     }
+    /// Whether the keeper this core was built for has been released. A core with no owner (the
+    /// differential's twin) is never released.
+    var isReleased: Bool { lock.withLock { hadKeeper && stored == nil } }
 }
 
 /// The keeper's test holds, as the core's action-job effect reads them (4d-5 PR B, 3c): set by
@@ -453,6 +460,12 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
                 await port.waitForWriterDrainForInTurnSync()
             }
             hooks?.noteFollowUpWake(id)
+            // A follow-up's worker holds this core, and a sync-only turn can arm the next one
+            // (events kept by the commit, joins left after it). The keeper's staged Task held
+            // the keeper weakly and ended with it; here the worker stops once the keeper this
+            // core was built for is gone, or the chain would keep the core alive and running
+            // (#700 4d-5 PR C). Nobody can wait on the follow-up's work then.
+            if ownerBox.isReleased { return nil }
             result = .syncFollowUpDue(id: id)
         case let .awaitRecordTaken(submission, applied, results, endsTickWork):
             if let hooks { await hooks.hold(.recordHandOff) }
