@@ -47,7 +47,7 @@
 #                runtime exclusivity check. Debug builds, and release builds with
 #                `-Xswiftc -DTURNS_EXCLUSIVITY_CHECKED`, keep the checks.
 #   facade       in the file that declares `enum KeeperOwner` (the keeper's facade, #700 K2 plan
-#                §3; no file declares it before K2-2, so the rule is inert until then), on
+#                §3; Sources/SwiftStateTree/Runtime/KeeperOwner.swift since K2-2), on
 #                `LandKeeper`'s declaration and its extensions there:
 #                - every `public` or `package` entry (func, var, subscript; not init) is one
 #                  forwarding expression: `live.…` (`return`, `try` and `await` before it are
@@ -82,7 +82,7 @@ Sources/SwiftStateTreeTransport/TransportAdapter.swift 3 the adapter submits syn
 '
 
 # Public or package entries of the facade that don't forward, per file, with their counts and
-# the reason each may (the `facade` rule; empty until K2-2 declares the facade).
+# the reason each may (the `facade` rule; none so far).
 FACADE_EXCEPTIONS='
 '
 
@@ -429,7 +429,7 @@ unchecked_state() {
 }
 
 # facade, over the file that declares `enum KeeperOwner` (K2 plan §3): the facade is
-# `LandKeeper`'s declaration and extensions there. Inert until K2-2 declares the owner.
+# `LandKeeper`'s declaration and extensions there (KeeperOwner.swift since K2-2).
 facade_rule() {  # heads corpus
   # shellcheck disable=SC2016 # awk program, not shell
   LINT_FACADE="$FACADE_EXCEPTIONS" awk -F'\t' '
