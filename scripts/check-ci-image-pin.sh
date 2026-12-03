@@ -21,7 +21,7 @@
 #   workflows can't carry it. Its tag must be the workflows' tag plus `-slim`
 #   (`swift:6.4.3-noble` → `swift:6.4.3-noble-slim`), and SLIM_PIN must be for that tag too.
 # Both pins move together on a toolchain bump: change the workflows' digest and tag, every Dockerfile
-# `FROM`, and SLIM_PIN in one change. A `FROM ubuntu` line (the run images' runtime stage) must name the Swift
+# `FROM`, and SLIM_PIN in one change. A `FROM ubuntu` line (a hand-built runtime stage, none today) must name the Swift
 # pin's distro, by its release or its codename (`swift:6.4.3-noble` → `ubuntu:24.04` or
 # `ubuntu:noble`): a stage that runs the builder's Swift runtime libraries needs the libicu and glibc
 # they were built against (#780). No Dockerfile has one today, since the runtime stages run on the
@@ -58,6 +58,13 @@ PINNED_TAG = re.compile(r"^swift:([\w.-]+)@sha256:([0-9a-f]{64})$")
 # The runtime-only image of the toolchain image's tag, with its own digest (the image index's, as
 # `docker buildx imagetools inspect swift:6.4.3-noble-slim` prints it). Moves together with the
 # workflows' pin and the Dockerfiles' `FROM` lines on a toolchain bump (see the header).
+# Bump step: the digest belongs to the tag in this string, and nothing offline can prove that (the
+# check would have to ask Docker Hub). On a toolchain bump run, with the NEW tag,
+#   docker buildx imagetools inspect swift:<tag>-noble-slim
+# take the `Digest:` line of the output, and change the tag and the digest here in the same edit. The
+# check fails when this string's tag is not the workflows' tag plus `-slim` (self-test case "a slim pin of
+# another tag than the workflows'"), so a bump that forgets the tag is caught; a digest left unchanged or
+# copied from another tag is not, and only the bump step above prevents it.
 SLIM_PIN = "swift:6.4.3-noble-slim@sha256:89834dbf6746338e3f5fcc243fcb3a05ab0f81d965cfa5aee28e5c95392433fe"
 # A Dockerfile `FROM` line: its options (`--platform=…`), the image, and an optional `AS <stage>`.
 FROM_LINE = re.compile(r"^\s*FROM\s+((?:--\S+\s+)*)(\S+)(?:\s+AS\s+(\S+))?\s*$", re.IGNORECASE)

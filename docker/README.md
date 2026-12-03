@@ -13,6 +13,8 @@ Run images use the `swift:<tag>-noble-slim` image of the builder's toolchain: th
 
 The builder stage is pinned by digest, to the same `swift:<tag>@sha256:…` as CI. The runtime stage is pinned by its own digest, the slim image's (`SLIM_PIN` in `scripts/check-ci-image-pin.sh`; read it with `docker buildx imagetools inspect swift:<tag>-noble-slim`). The two digests move together when the toolchain is bumped, and `scripts/check-ci-image-pin.sh` checks both: the builder's digest against the workflows' pin, the slim digest against `SLIM_PIN`, and the slim tag against the workflows' tag plus `-slim`.
 
+The digest pin has a cost: it freezes the runtime image's OS and security packages (libicu, libcurl, libxml2, tzdata, ca-certificates) at the day swift-docker built that image, until the next toolchain bump moves the pin. The hand-built `ubuntu:24.04` stage took the current Ubuntu packages on every rebuild. This is accepted because the pin makes the image reproducible and the toolchain bumps regularly; a rebuild alone does not pick up Ubuntu security fixes. See [the measurement and the trade-off](../Notes/solutions/2026-11-28-an-official-slim-runtime-image-isnt-smaller-and-a-digest-pin-freezes-its-os-updates.md).
+
 ### Why not as small as Node Alpine?
 
 | Factor | Node | Swift (this project) |
