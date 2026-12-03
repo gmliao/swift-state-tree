@@ -772,6 +772,18 @@ When `isStepping` is true, the facade's `setTransport` increments `reentryViolat
     - **Pinned:** a differential case cancels a leave's caller while OnLeave's resolver is held and asserts both outcomes (keeper: OnLeave dropped, `CancellationError`; core: OnLeave applied, returns).
     - **The contract (pending the maintainer's pick; Main recommends the core's):** applying OnLeave keeps the game state the player's leave was meant to write, which a caller's cancel has no reason to lose. If the core's behavior is the contract, it is a stated contract change that lands with the cutover (4d-5), as 4d-1's two did, and that commit flips the case's keeper assertion.
 
+    **4d-3's rows (2026-12-03, as built on the PR 2 branch).** Each entry is `async`, so it needs no step refusal. Until 4d-4 each one is refused with `KeeperFacadeNotInitialized` before the land is `.done`, sending nothing. A tick land takes it in a query, answered in place; a tickless land in a call that its input turn answers.
+
+    | Entry | Step-only check on the keeper today | On the facade | Replay branch |
+    |---|---|---|---|
+    | `submitAction` (package) | none (`async`); awaits `ensureInitialized()`; reads `Task.isCancelled` at intake | tick: `.admitAction(…, enforcingLimits: true, cancelled:)`; tickless: `.action(…, cancelled:, cancellation: flag)` with `.ignoresCancel`, the flag set in `withTaskCancellationHandler`'s `onCancel` (§10's held-caller row) | the replay owner's path |
+    | `handleActionEnvelope` | the same intake with `enforcingLimits: false`, then `awaitActionResult` for `.pending` | the same composition over the facade's own two entries | the replay owner's path |
+    | `awaitActionResult(sequence:)` (package) | none (`async`) | `.awaitActionResult` with `.ignoresCancel` (§10's last row) | the replay owner's path |
+    | `handleClientEvent` | none (`async`); awaits `ensureInitialized()` | tick: `.admitClientEvent`; tickless: `.clientEvent` with `.ignoresCancel` | the replay owner's path |
+    | `submitServerInput` | none (`async`, non-throwing); a failed initialization answers `.refused(.draining)` | tick: `.admitServerInput`; tickless: `.serverInput` with `.ignoresCancel`. **Throws** `KeeperFacadeNotInitialized` before the land initialized, until 4d-4, which drops the throw and answers a failed initialization `.refused(.draining)`, as the keeper does (a design point for Review) | the replay owner's path (`.refused(.notLive)` on a replaying keeper) |
+
+    The differential's core helpers (`coreTicklessAction`, `coreTickAction`, `coreJobIntake`, `coreJobResult`, `coreEvent`, `coreServerInput`) call these entries, so every action, event and server-input case runs through them. The cases that pass a pre-set `cancelled:` or their own flag keep the raw input. `KeeperFacadeInputsTests` pins the refusal before the initialization.
+
     The refusal is one shared implementation: `KeeperReentrySentinel.noteRefusal(through:)` and `closeGate(_:for:)`, called by the keeper's `noteReentry` (which also writes the mailbox) and by the facade's `refusesDuringStep`. The facade reads the gate from `KeeperSideStore`'s `let` copies of the side's two boxes, so it borrows nothing.
 - **4e, the drivers.** The loop Tasks send `.tickDue` and `.syncDue`. A stale tick's epoch is the keeper's existing loop generation; 4e names the field after reading the loop code at its base.
 - **4f, the sentinel** moves into `KeeperBehavior` as its one reference field (K2 §4.2 (a)), and the behavior lint lists it.
