@@ -315,17 +315,6 @@ struct KeeperCorePathTests {
         await failing.waitUntilDrained()
     }
 
-    /// Runs on the cloud worker (an exit test). The child has no task-local of the parent, so
-    /// it sets the path itself.
-    @Test("Until 4e, a core-path keeper of a land with a tick loop refuses autoStartLoops: true")
-    func coreRefusesAutoStartLoops() async {
-        await #expect(processExitsWith: .failure) {
-            _ = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState())
-            }
-        }
-    }
-
     /// Review r1/r2 on #1037, MF1's second half: with no init transport, a first entry that
     /// attaches one must not let a synchronous initialization failure drain first (before
     /// d043fec9 the forward sent `.initialize` ahead of `.setTransport`, so the drain read no
