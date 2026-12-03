@@ -119,25 +119,33 @@ public protocol RngSeedProvider: Sendable {
 }
 
 public struct LandServices: Sendable {
-    private var services: [ObjectIdentifier: any Sendable] = [:]
+    /// A registered service, and whether its registered type makes it sink-only (#1018).
+    private struct Entry: Sendable {
+        let value: any Sendable
+        /// The registered type is a `LandSinkService` and not a `PureLandService`.
+        let sinkOnly: Bool
+    }
+
+    private var services: [ObjectIdentifier: Entry] = [:]
     
     public init() {}
     
     /// Register a service instance with a specific type identifier
     public mutating func register<Service: Sendable>(_ service: Service, as type: Service.Type) {
-        services[ObjectIdentifier(type)] = service
+        let sinkOnly = type is any LandSinkService.Type && !(type is any PureLandService.Type)
+        services[ObjectIdentifier(type)] = Entry(value: service, sinkOnly: sinkOnly)
     }
     
     /// Retrieve a service by its type
     public func get<Service: Sendable>(_ type: Service.Type) -> Service? {
-        return services[ObjectIdentifier(type)] as? Service
+        return services[ObjectIdentifier(type)]?.value as? Service
     }
     
     /// Extract RNG seed from any service implementing RngSeedProvider.
     /// Returns the first RNG seed found, or nil if no RNG service is registered.
     public func extractRngSeed() -> UInt64? {
-        for service in services.values {
-            if let rngProvider = service as? RngSeedProvider {
+        for entry in services.values {
+            if let rngProvider = entry.value as? RngSeedProvider {
                 return rngProvider.seed
             }
         }
@@ -157,13 +165,19 @@ public struct LandServices: Sendable {
         return copy
     }
 
-    /// A copy without the services that are a `LandSinkService` and not a `PureLandService`: a
-    /// replaying keeper's contexts, so a sink's call isn't repeated on replay (#855). A service
-    /// with both markers stays: `validate` can read it as pure, and the same read must give the
-    /// same answer live and replayed.
+    /// A copy without the sink-only services: a replaying keeper's contexts, so a sink's call
+    /// isn't repeated on replay (#855). A service is sink-only when its registered type is a
+    /// `LandSinkService` and not a `PureLandService`, or when its stored value is (#1018). The
+    /// registered type is what a handler fetches by, so a pure subclass registered under a sink
+    /// class goes; the value catches a sink registered under a type with no marker, such as
+    /// `any LandSinkService`. A service with both markers stays: `validate` can read it as pure,
+    /// and the same read must give the same answer live and replayed.
     func removingSinks() -> LandServices {
         var copy = self
-        copy.services = copy.services.filter { !($0.value is any LandSinkService) || $0.value is any PureLandService }
+        copy.services = copy.services.filter { _, entry in
+            let valueSinkOnly = entry.value is any LandSinkService && !(entry.value is any PureLandService)
+            return !(entry.sinkOnly || valueSinkOnly)
+        }
         return copy
     }
 

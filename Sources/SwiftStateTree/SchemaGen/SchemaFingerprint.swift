@@ -53,8 +53,9 @@ public enum ReevaluationSchemaFingerprint {
     /// a `@Payload` type whose `CodingKeys` are in an extension or that encodes itself, is named
     /// by its Swift property name, so a rename changes it and a change of the key alone isn't
     /// seen; the cases of a raw-value enum that isn't `CaseIterable`; and a `let` with an initial
-    /// value in the type of a payload's field, which a synthesized `Decodable` doesn't decode
-    /// (#1022). `@Payload` refuses one among the payload's own fields (#611).
+    /// value, which a synthesized `Decodable` doesn't decode, in a field type with a hand-written
+    /// `PlainData` witness. `@Payload`, `@PlainData` and `@SnapshotConvertible` refuse one (#611,
+    /// #1022).
     ///
     /// - Throws: `SchemaFingerprintError` for a type whose fields it can't list or tell apart;
     ///   `SchemaTypeNameCollisionError` for distinct types the walk (the land's schema, its

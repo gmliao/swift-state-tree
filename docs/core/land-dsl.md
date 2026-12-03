@@ -119,6 +119,8 @@ HandleAction(BuyAction.self,
 
 `PureLandService` is a marker protocol and a contract the compiler can't check: the service only reads, and answers the same for the same inputs, because replay runs `validate` again. Data that isn't deterministic (a clock, a remote call, a random source) belongs in a resolver, whose output is recorded. A service registered under an existential type (`register(x, as: (any P).self)`) can't be fetched through the marker; register it under its concrete type.
 
+The markers are a typed guard, not a sandbox: a handler can't name another service, but `Mirror(reflecting: ctx.services)` still shows the bag the context holds. A `ResolverContext` built in a handler takes the services you pass it (`init(landContext:currentState:services:)`), so it reaches only a bag the handler built itself. On a replaying keeper, the resolvers that still run (an observer's `CanJoin` resolvers) lose the sink-only services too; a service with both markers stays.
+
 #### One Handler per Type
 
 A land declares one `HandleAction` per action type, one `HandleEvent` per client-event type and one `HandleServerInput` per server-input type. A second declaration is refused at registration with `LandRegistrationError.duplicateHandlers`, which names the type and the `fileID:line` of both declarations. A keeper built without registration refuses it at initialization too. Inputs are dispatched by name, so two distinct types that share a name are refused the same way (#599): two action types whose names, last components or schema names meet (`Ping` and `PingAction`, or `A.Move` and `B.Move`), two server-input types with one name, and two registered client- or server-event types with one event name (`Hit` and `HitEvent`).

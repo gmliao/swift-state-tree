@@ -38,14 +38,14 @@ public struct ResolverContext: Sendable {
 
     /// `nil` in every context the runtime builds: an action declares `Resolver` values (#769),
     /// which take what they need from the action as fields when they are built. Only a context
-    /// built by hand with `init(landContext:actionPayload:eventPayload:currentState:)` can carry a
-    /// value.
+    /// built by hand with `init(landContext:actionPayload:eventPayload:currentState:services:)` can
+    /// carry a value.
     public let actionPayload: (any Sendable)?
 
     /// `nil` in every context the runtime builds: client events take no resolvers
     /// (`HandleEvent` has no `resolvers:` parameter), so the runtime never sets it. Only a
-    /// context built by hand with `init(landContext:actionPayload:eventPayload:currentState:)`
-    /// can carry a value.
+    /// context built by hand with
+    /// `init(landContext:actionPayload:eventPayload:currentState:services:)` can carry a value.
     public let eventPayload: (any Sendable)?
 
     /// Current state (read-only)
@@ -70,18 +70,25 @@ public struct ResolverContext: Sendable {
     /// `register(_:services:)` or `LandKeeper(land:resolverServices:)` gave, or `NoServices()`.
     package var resolverServices: (any Sendable)?
 
-    /// Create a ResolverContext from a LandContext and additional information.
+    /// Create a ResolverContext from a LandContext, with the services you pass: a test of a
+    /// resolver builds one this way.
+    ///
+    /// The services are an argument, not the land context's own: a handler's context reaches
+    /// only pure services and sinks (#855), and a resolver context built from it must not hand
+    /// back the rest (#1019). The runtime builds its contexts with the land's full services.
     ///
     /// - Parameters:
-    ///   - landContext: The base LandContext
+    ///   - landContext: The base LandContext: the land, player, client and session IDs
     ///   - actionPayload: Optional action payload
     ///   - eventPayload: Optional event payload
     ///   - currentState: Current state snapshot
+    ///   - services: The services the resolver sees
     public init(
         landContext: LandContext,
         actionPayload: (any Sendable)? = nil,
         eventPayload: (any Sendable)? = nil,
-        currentState: any StateNodeProtocol
+        currentState: any StateNodeProtocol,
+        services: LandServices
     ) {
         self.landID = landContext.landID
         self.playerID = landContext.playerID
@@ -90,7 +97,20 @@ public struct ResolverContext: Sendable {
         self.actionPayload = actionPayload
         self.eventPayload = eventPayload
         self.currentState = currentState
-        self.services = landContext.allServices
+        self.services = services
+    }
+
+    /// The runtime's context: the land context's full services, which a handler can't name.
+    package init(
+        landContext: LandContext,
+        actionPayload: (any Sendable)? = nil,
+        eventPayload: (any Sendable)? = nil,
+        currentState: any StateNodeProtocol
+    ) {
+        self.init(
+            landContext: landContext, actionPayload: actionPayload, eventPayload: eventPayload,
+            currentState: currentState, services: landContext.allServices
+        )
     }
 }
 

@@ -29,7 +29,10 @@ public enum PlainDataExtension {
 
         if let structDecl = declaration.as(StructDeclSyntax.self) {
             generics = structDecl.genericParameterClause
-            checks = PlainDataWalk.checkLines(structDecl.memberBlock.members, isEnum: false, failed: &failed, context)
+            // Every type this builder serves can sit in a payload, so it refuses a `let` with an
+            // initial value; a state node's witness (`memberWitness`) isn't decoded from a client.
+            checks = PlainDataWalk.checkLines(
+                structDecl.memberBlock.members, isEnum: false, refusesInitializedLet: true, failed: &failed, context)
         } else if let enumDecl = declaration.as(EnumDeclSyntax.self) {
             generics = enumDecl.genericParameterClause
             diagnoseSharedCaseNames(enumDecl.memberBlock.members, failed: &failed, context)
