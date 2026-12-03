@@ -4635,6 +4635,26 @@ extension KeeperCoreDifferentialTests {
         try await pair.expectSameTrace("after the drafts")
         let (keeperFrames, coreFrames) = try await pair.frames()
         #expect(keeperFrames == coreFrames)
+
+        // The third path (4d-5 PR B, B3): a live keeper on the core, through its own entry,
+        // records the same frames as the core twin.
+        let live = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<CoreDiffState>(definition: coreDiffDefinition(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)),
+                                      initialState: CoreDiffState(), enableLiveStateHashRecording: true, autoStartLoops: false,
+                                      landID: "core-diff:sync-draft:live-core:\(UUID().uuidString)", transport: CoreDiffTraceTransport(CoreDiffTrace()))
+        }
+        #expect(live.liveTurns != nil, "built on the core")
+        await live.awaitInitialization()
+        let recorder = try #require(await live.getReevaluationRecorder())
+        await recorder.setMetadata(ReevaluationRecordMetadata(landID: "core-diff", landType: "core-diff", createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+                                                              metadata: [:], landDefinitionID: "core-diff", rngSeed: 1, version: ReevaluationRecordVersion.current))
+        await live.submitSyncStream([outputDraft(1), markerDraft()], outsideTurn: outsideTurn)
+        await live.waitForRecorderSubmissionsForTesting()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let liveFrames = try await recorder.getAllFrames().map { String(decoding: try encoder.encode($0), as: UTF8.self) }
+        #expect(liveFrames == coreFrames, "live core \(liveFrames), core twin \(coreFrames)")
+        await live.forceShutdown()
     }
 
     @Test("A re-entering draft factory ends the land in the body on both paths: one violation, no late backstop (Review on #948, MF4)")
