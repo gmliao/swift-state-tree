@@ -14,6 +14,7 @@ import SwiftStateTree
 ///
 /// - Two keepers, A and B, take the script in lockstep. After every tick their full state
 ///   snapshots (every `@Sync` field) are compared, and so is each input's outcome at intake.
+///   A resolver that never returns hangs the check: the wait after each action has no deadline.
 /// - After A and B are released, a third keeper, C, runs the script alone and is compared with
 ///   A's run. C's storage lands at other addresses, which is what catches some hash-order
 ///   dependencies that lockstep doesn't.
@@ -210,10 +211,11 @@ public enum DeterminismCheck {
         var tickInputs: [[String]] = []
     }
 
-    /// An input's outcome at intake. Runs and the trace compare `kind`: accepted, resolving,
-    /// sent, joined, left, a server input's refusal case, or the error's type. `detail` is the
-    /// full text (a server input's sequence, the error's message), for the failure's message
-    /// only: it would make a committed trace fail when the framework renumbers or rewords.
+    /// An input's outcome at intake. Runs in one process compare `detail`, the full text (a
+    /// server input's sequence, the error's message). The trace compares `kind`: accepted,
+    /// resolving, sent, joined, left, a server input's refusal case, or the error's type and
+    /// case. The full text would make a committed trace fail when the framework renumbers or
+    /// rewords.
     struct Outcome {
         let kind: String
         let detail: String
@@ -287,12 +289,14 @@ public enum DeterminismCheck {
                 // job table (a player's job cap counts the jobs not yet delivered).
                 for keeper in keepers { await keeper.waitForActionJobs() }
             }
+            // Runs in one process compare the full text: the same framework numbers and words
+            // it alike, so any difference is the land's.
             let reference = expected.map { $0.outcomes[outcomeIndex].outcome } ?? outcomes[0]
-            for other in (expected == nil ? outcomes.dropFirst() : outcomes[...]) where other.kind != reference.kind {
+            for other in (expected == nil ? outcomes.dropFirst() : outcomes[...]) where other.detail != reference.detail {
                 throw DeterminismFailure.diverged(
                     tick: tick, between: between, inputs: inputs, fields: [],
                     outcome: "\(reference.detail) vs \(other.detail)",
-                    hashes: (hashString(reference.kind), hashString(other.kind))
+                    hashes: (hashString(reference.detail), hashString(other.detail))
                 )
             }
             record.outcomes.append((tick: tick, inputs: inputs, outcome: outcomes[0]))
@@ -345,10 +349,11 @@ public enum DeterminismCheck {
                 preconditionFailure("DeterminismCheck: .ticks is stepped, not applied")
             }
         } catch {
-            return Outcome(
-                kind: "error \(String(reflecting: type(of: error)))",
-                detail: "error \(String(reflecting: error))"
-            )
+            // `String(describing:)` of the type: `String(reflecting:)` prints a private or local
+            // type with an address that changes per launch.
+            let type = String(describing: Swift.type(of: error))
+            let kind = Mirror(reflecting: error).displayStyle == .enum ? "\(type).\(caseName(error))" : type
+            return Outcome(kind: "error \(kind)", detail: "error \(String(reflecting: error))")
         }
     }
 
@@ -446,7 +451,7 @@ public enum DeterminismCheck {
     ) -> String {
         var text = "ticks \(ticks)\n" + script.map(\.canonical).joined(separator: "\n")
         let schema = try? ReevaluationSchemaFingerprint.compute(for: definition)
-        text += "\nschema " + (schema ?? "state \(String(reflecting: State.self))")
+        text += "\nschema " + (schema ?? "state \(String(describing: State.self))")
         return hashString(text)
     }
 

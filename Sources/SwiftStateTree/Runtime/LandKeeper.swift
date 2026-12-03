@@ -2706,7 +2706,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Waits until every action job registered so far has left the job table: its resolvers
     /// ran and its completion delivered the action, which a tick land then applies at its next
     /// tick (or the job was released). `SwiftStateTreeTesting`'s determinism check calls it
-    /// before each tick, so every keeper it compares steps with the same actions queued (#854).
+    /// after each action, so every keeper it compares steps with the same actions queued and
+    /// takes the next action with the same jobs pending (#854).
     /// Observation only: it never releases a job, and a job that never ends keeps it waiting.
     package func waitForActionJobs() async {
         await holds.at(.waitForActionJobs)

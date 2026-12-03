@@ -11,7 +11,8 @@ public enum DeterminismFailure: Error, CustomStringConvertible {
     ///
     /// - `tick`: the first tick whose comparison differed, counted from 0. When an input's
     ///   outcome differed before its tick ran, the tick it was applied before.
-    /// - `between`: which runs, such as "A and B, session 1", "A and C, session 1" or "the trace".
+    /// - `between`: which runs, such as "A and B, session 1", "A and C, session 1" or "this run
+    ///   and the trace".
     /// - `inputs`: the steps applied since the previous tick, as written (`DeterminismStep`'s
     ///   description).
     /// - `fields`: the top-level state fields whose values differ. Empty when only an input's

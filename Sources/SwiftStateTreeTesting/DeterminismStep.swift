@@ -13,9 +13,10 @@ import SwiftStateTree
 ///
 /// A step prints as it was written, for example `.action("p1", Bump(tag: "a"))`. That is how it
 /// appears in a failure's `inputs`. The trace's fingerprint uses the payload's sorted-key JSON
-/// instead, so a dictionary field doesn't change it between processes. A `Set` field still
-/// encodes in hash order, so a traced script with one fails as `traceStale` in a new process
-/// (a false failure, never a pass); keep sets sorted in an array in a traced payload.
+/// instead, so a dictionary field doesn't change it between processes. A `Set` field, or a
+/// dictionary whose keys aren't `String`, `Int` or `CodingKeyRepresentable` (JSON writes it as
+/// an array), still encodes in hash order, so a traced script with one fails as `traceStale` in
+/// a new process (a false failure, never a pass); keep such values sorted in an array.
 public struct DeterminismStep: Sendable, CustomStringConvertible {
     enum Kind: Sendable {
         case join(String)
@@ -29,7 +30,8 @@ public struct DeterminismStep: Sendable, CustomStringConvertible {
     let kind: Kind
     public let description: String
     /// The step's kind, player, payload type and sorted-key JSON payload: what the trace's
-    /// fingerprint hashes.
+    /// fingerprint hashes. The type's name is `String(describing:)`: `String(reflecting:)`
+    /// prints a private or local type with an address that changes per launch.
     let canonical: String
 
     /// The player joins.
@@ -51,7 +53,7 @@ public struct DeterminismStep: Sendable, CustomStringConvertible {
         return DeterminismStep(
             kind: .action(player, typeIdentifier: String(describing: A.self), payload: AnyCodable(action)),
             description: description,
-            canonical: ".action(\(quoted(player)), \(String(reflecting: A.self)), \(json(action, else: description)))"
+            canonical: ".action(\(quoted(player)), \(String(describing: A.self)), \(json(action, else: description)))"
         )
     }
 
@@ -61,7 +63,7 @@ public struct DeterminismStep: Sendable, CustomStringConvertible {
         return DeterminismStep(
             kind: .event(player, AnyClientEvent(event)),
             description: description,
-            canonical: ".event(\(quoted(player)), \(String(reflecting: E.self)), \(json(event, else: description)))"
+            canonical: ".event(\(quoted(player)), \(String(describing: E.self)), \(json(event, else: description)))"
         )
     }
 
@@ -70,7 +72,7 @@ public struct DeterminismStep: Sendable, CustomStringConvertible {
         let description = ".serverInput(\(String(describing: input)))"
         return DeterminismStep(
             kind: .serverInput(input), description: description,
-            canonical: ".serverInput(\(String(reflecting: I.self)), \(json(input, else: description)))"
+            canonical: ".serverInput(\(String(describing: I.self)), \(json(input, else: description)))"
         )
     }
 

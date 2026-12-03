@@ -6,6 +6,7 @@
 // before its job delivered (one keeper's slower job would move its action a tick later).
 
 import Foundation
+import Synchronization
 import Testing
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
@@ -36,6 +37,46 @@ struct DetFailingFetch: Resolver {
     func resolve(_ deps: NoServices) async throws -> DetFetchOutput { throw DetFetchFailed() }
 }
 
+/// A gate whose wait ends on its own: when opened, or after `testHangBound`. A hold that waits
+/// on it can't hang the run when a regression never opens it; the test fails on the result
+/// instead. (`TestGate.arrive` ignores cancellation, so a suite's time limit reports such a
+/// hang but doesn't end it.)
+final class DetBoundedGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [Int: CheckedContinuation<Bool, Never>] = [:]
+    private var nextID = 0
+
+    func open() {
+        let resumed: [CheckedContinuation<Bool, Never>] = lock.withLock {
+            isOpen = true
+            defer { waiters.removeAll() }
+            return Array(waiters.values)
+        }
+        resumed.forEach { $0.resume(returning: true) }
+    }
+
+    /// True when opened; false when the bound ran out first.
+    func wait() async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let id: Int? = lock.withLock {
+                if isOpen { return nil }
+                defer { nextID += 1 }
+                waiters[nextID] = continuation
+                return nextID
+            }
+            guard let id else {
+                continuation.resume(returning: true)
+                return
+            }
+            Task {
+                try? await safeTaskSleep(for: testHangBound)
+                self.lock.withLock { self.waiters.removeValue(forKey: id) }?.resume(returning: false)
+            }
+        }
+    }
+}
+
 /// Notes the tick each keeper's fetched action applied at.
 final class DetAppliedTicks: @unchecked Sendable {
     private let lock = NSLock()
@@ -59,7 +100,7 @@ func detResolverLand() -> LandDefinition<DetState> {
     }
 }
 
-@Suite("DeterminismCheck resolver actions", .timeLimit(.minutes(1)))
+@Suite("DeterminismCheck resolver actions", .timeLimit(.minutes(2)))
 struct DeterminismResolverActionTests {
     @Test("A's job completes only once the driver waits for it: it still applies at tick 0")
     func jobCompletesInsideTheWait() async throws {
@@ -67,7 +108,8 @@ struct DeterminismResolverActionTests {
         var services = LandServices()
         services.register(applied, as: DetAppliedTicks.self)
         let definition = detResolverLand()
-        let gate = TestGate()
+        let gate = DetBoundedGate()
+        let openedInTime = Mutex<Bool?>(nil)
         var made = 0
         try await DeterminismCheck.check(
             definition, script: [.join("p1"), .action("p1", DetFetched(tag: "f")), .ticks(2)], ticks: 2,
@@ -80,11 +122,14 @@ struct DeterminismResolverActionTests {
             )
             if made == 1 {
                 // A: the job's completion waits until the driver's wait for it starts. Without
-                // that wait, it can't complete before A's tick 0, and A applies it at tick 1.
+                // that wait (or its hold), the gate opens only when its bound runs out, and the
+                // test fails on `openedInTime` instead of hanging.
                 await keeper.installHolds { point in
                     switch point {
                     case .waitForActionJobs: gate.open()
-                    case .actionComplete: await gate.arrive()
+                    case .actionComplete:
+                        let opened = await gate.wait()
+                        openedInTime.withLock { $0 = opened }
                     default: break
                     }
                 }
@@ -92,6 +137,7 @@ struct DeterminismResolverActionTests {
             return keeper
         }
         #expect(made == 3)
+        #expect(openedInTime.withLock { $0 } == true, "the driver's wait opened A's gate")
         #expect(applied.all == [0, 0, 0])
     }
 

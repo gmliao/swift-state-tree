@@ -39,6 +39,13 @@ struct DetStampedState: StateNodeProtocol {
     @Sync(.broadcast) var token: String = UUID().uuidString
 }
 
+/// A private payload: `String(reflecting:)` prints its type with a per-launch address.
+@Payload
+private struct DetPrivateBump: ActionPayload {
+    typealias Response = DetAck
+    let tag: String
+}
+
 @Payload
 struct DetPing: ClientEventPayload {
     let note: String
@@ -271,6 +278,40 @@ struct DeterminismCheckTests {
             let text = try #require(outcome)
             #expect(text.hasPrefix("joined vs error"))
         }
+    }
+
+    @Test("Two refusals of one error type but different cases diverge at intake")
+    func sameErrorTypeOtherCaseDiverges() async throws {
+        let calls = DetCounter()
+        let definition = Land("determinism-join-cases", using: DetState.self) {
+            Rules {
+                CanJoin { _, _, _ in
+                    throw calls.next() == 1 ? JoinError.custom("first") : JoinError.roomIsFull
+                }
+            }
+            Lifetime {
+                Tick(every: .seconds(3600)) { state, _ in state.counter += 1 }
+            }
+        }
+        do {
+            try await DeterminismCheck.run(
+                definition, initialState: DetState(), script: [.join("p1"), .ticks(1)], ticks: 1,
+                environment: emptyEnvironment
+            )
+            Issue.record("expected diverged")
+        } catch let DeterminismFailure.diverged(tick, between, _, fields, outcome, _) {
+            #expect(tick == 0)
+            #expect(between == "A and B, session 1")
+            #expect(fields.isEmpty)
+            #expect(outcome != nil)
+        }
+    }
+
+    @Test("A private payload type's name in the fingerprint is the same in every process")
+    func privateTypeNameIsStable() {
+        let step = DeterminismStep.action("p1", DetPrivateBump(tag: "a"))
+        #expect(!step.canonical.contains("unknown context"))
+        #expect(step.canonical.contains("DetPrivateBump"))
     }
 
     @Test("NaN in a synced field compares equal to NaN, in the runs and in the trace")
