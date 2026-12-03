@@ -28,7 +28,7 @@ case "${SST_DIFFERENTIAL_MAIN_LISTS:-}" in
     *) echo "differential-gate: SST_DIFFERENTIAL_MAIN_LISTS must be 0 or 1 (the workflow states whose lists these are)" >&2; exit 1 ;;
 esac
 [[ -f "$INDEX" ]] || { echo "differential-gate: no golden index" >&2; exit 1; }
-LISTED=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['files']))" "$INDEX")
+LISTED=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1], encoding='utf-8'))['files']))" "$INDEX")
 
 git config --global --add safe.directory "$PWD" 2>/dev/null || true
 echo "differential-gate: building $(git rev-parse HEAD) with $VERSION"
@@ -63,7 +63,7 @@ for case in cases:
 missing = []
 for path in files:
     suite = "SwiftStateTreeNIOTests.DifferentialHarness." + path.rsplit("/", 1)[-1].removesuffix(".swift")
-    text = open(path).read()
+    text = open(path, encoding="utf-8").read()
     names = re.findall(r"@Test\b[^\n]*\n\s*func\s+(\w+)\(", text)
     declared = len(re.findall(r"^\s*@Test\b", text, re.M))
     if not names or len(names) != declared:

@@ -80,7 +80,7 @@ import json, pathlib, sys
 work, runs = pathlib.Path(sys.argv[1]), int(sys.argv[2])
 for i in range(1, runs + 1):
     folder = work / f"run{i}"
-    index = json.loads((folder / "index.json").read_text())["files"]
+    index = json.loads((folder / "index.json").read_text(encoding="utf-8"))["files"]
     present = sorted(p.name for p in folder.glob("*.json") if p.name != "index.json")
     if present != sorted(index):
         missing = sorted(set(index) - set(present))
@@ -117,7 +117,7 @@ def first(x, y, path=""):
 for f in sorted(a.glob("*.json")):
     g = b / f.name
     if not g.exists() or f.read_bytes() != g.read_bytes():
-        where = first(json.loads(f.read_text()), json.loads(g.read_text())) if g.exists() else "<missing>"
+        where = first(json.loads(f.read_text(encoding="utf-8")), json.loads(g.read_text(encoding="utf-8"))) if g.exists() else "<missing>"
         print(f"record-differential-goldens: run 1 and run {run} differ in {f.name} at {where}")
 PY
         echo "record-differential-goldens: the runs differ; nothing published" >&2
