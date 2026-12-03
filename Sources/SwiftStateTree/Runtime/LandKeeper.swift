@@ -462,14 +462,22 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.serverInputCapRejections() } }
         return model.serverInputCapRejections
     }
-    var foldedSyncs: Int { model.foldedSyncs }
-    var overdueFoldedSyncs: Int { model.overdueFoldedSyncs }
-    var lateFoldedSyncs: Int { model.lateFoldedSyncs }
-    var inTurnDeferredTurns: Int { model.inTurnDeferredTurns }
-    var inputsSkippedAfterDestroy: Int { model.inputsSkippedAfterDestroy }
-    var joinSyncTicks: Int { model.joinSyncTicks }
-    var supersededSenderRejections: Int { model.supersededSenderRejections }
-    var joinSyncWaitsForCommit: Bool { model.joinSyncWaitsForCommit }
+    // On the core path these read the core's model (4d-5 PR C); the keeper's own model is
+    // never stepped there.
+    var foldedSyncs: Int { modelCounter("foldedSyncs", refused: 0) { $0.foldedSyncs } }
+    var overdueFoldedSyncs: Int { modelCounter("overdueFoldedSyncs", refused: 0) { $0.overdueFoldedSyncs } }
+    var lateFoldedSyncs: Int { modelCounter("lateFoldedSyncs", refused: 0) { $0.lateFoldedSyncs } }
+    var inTurnDeferredTurns: Int { modelCounter("inTurnDeferredTurns", refused: 0) { $0.inTurnDeferredTurns } }
+    var inputsSkippedAfterDestroy: Int { modelCounter("inputsSkippedAfterDestroy", refused: 0) { $0.inputsSkippedAfterDestroy } }
+    var joinSyncTicks: Int { modelCounter("joinSyncTicks", refused: 0) { $0.joinSyncTicks } }
+    var supersededSenderRejections: Int { modelCounter("supersededSenderRejections", refused: 0) { $0.supersededSenderRejections } }
+    var joinSyncWaitsForCommit: Bool { modelCounter("joinSyncWaitsForCommit", refused: false) { $0.joinSyncWaitsForCommit } }
+
+    /// One of the model's plain counters, from the core's model on the core path.
+    private func modelCounter<R: Sendable>(_ name: String, refused: R, _ body: @escaping @Sendable (borrowing KeeperModel<State>) -> R) -> R {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.modelCounter(name, refused: refused, body) } }
+        return body(model)
+    }
     package var joinSyncRequestTurnsForTesting: Int { model.joinSyncRequestTurnsForTesting }
     var joinSyncTurnsForTesting: Int { model.joinSyncTurnsForTesting }
     var requestedSyncTurnsForTesting: [SyncTurnReason: Int] { model.requestedSyncTurnsForTesting }

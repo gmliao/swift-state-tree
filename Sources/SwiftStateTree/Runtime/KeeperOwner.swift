@@ -501,6 +501,14 @@ extension LiveLandTurns {
         return core.read { $0.serverInputCapRejections }
     }
 
+    /// `LandKeeper.foldedSyncs`, `supersededSenderRejections` and the model's other plain
+    /// counters (4d-5 PR C): one read of the core's model. Refused during a step, it answers
+    /// `refused`, as the other counters answer 0.
+    func modelCounter<R>(_ name: String, refused: R, _ body: (borrowing KeeperModel<State>) -> R) -> R {
+        guard !refusesDuringStep(name) else { return refused }
+        return core.read(body)
+    }
+
     /// `LandKeeper.transportCallsAfterDestruction`: the calls the core's released stand-in
     /// dropped (#346). Refused during a step, it answers 0.
     func transportCallsAfterDestruction() -> Int {
