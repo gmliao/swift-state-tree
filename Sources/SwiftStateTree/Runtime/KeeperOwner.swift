@@ -403,3 +403,14 @@ extension LiveLandTurns {
     }
 }
 
+/// The core path's synchronous forward (#700 K2-2 4d-5 step 3a): a keeper entry with a facade
+/// twin runs it on its core, started, on the executor the keeper and the core share (the
+/// keeper's `LandExecutorHost`), so no hop is needed. The async entries forward with `await`.
+extension LandKeeper {
+    nonisolated func forwardSync<R: Sendable>(to live: LiveLandTurns<State>, _ body: @Sendable (isolated LiveLandTurns<State>) -> R) -> R {
+        live.assumeIsolated { live in
+            live.startOwned()
+            return body(live)
+        }
+    }
+}

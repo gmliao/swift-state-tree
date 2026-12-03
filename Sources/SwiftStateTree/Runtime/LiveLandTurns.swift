@@ -81,7 +81,11 @@ final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable
     private let lock = NSLock()
     private weak var stored: LandKeeper<State>?
     init(_ keeper: LandKeeper<State>?) { stored = keeper }
-    var keeper: LandKeeper<State>? { lock.withLock { stored } }
+    /// Set once, at the end of the keeper's init, for a core the keeper builds.
+    var keeper: LandKeeper<State>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
 }
 
 actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
@@ -112,13 +116,17 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         model: KeeperModel<State>,
         behavior: KeeperBehavior<State>,
         store: KeeperSideStore,
-        owner: LandKeeper<State>,
+        owner: LandKeeper<State>?,
+        executorHost: LandExecutorHost? = nil,
         clock: any TurnClock = SystemTurnClock(),
         startLoops: @escaping (isolated LiveLandTurns<State>, _ epoch: UInt64) -> Void,
         hooks: (any LiveLandTurnsTestHooks<State>)? = nil
     ) {
         self.ownerBox = LiveLandTurnsOwnerBox(owner)
-        self.executorSource = .host(owner.executorHost)
+        // The keeper's host: given by a keeper that builds this core in its init (it isn't
+        // initialized yet), else the owner's.
+        guard let host = executorHost ?? owner?.executorHost else { preconditionFailure("LiveLandTurns: an executor host or an owner") }
+        self.executorSource = .host(host)
         self.store = store
         self.definition = behavior.definition
         self.abandonmentCounter = store.abandonmentCounter
@@ -126,6 +134,40 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         self.hooks = hooks
         self.sentinel = behavior.reentrySentinel
         self.core = TurnCore(machine: model, behavior: behavior, queueLimit: 1024, maxReleasesPerBatch: 64, clock: clock)
+    }
+
+    /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills
+    /// the weak box once it exists) and the keeper's executor host. Until 4e's loop drivers, it
+    /// configures no loops: `.startLoops` is answered `.initializeDone` with both flags false.
+    init(owned model: KeeperModel<State>, behavior: KeeperBehavior<State>, store: KeeperSideStore, executorHost: LandExecutorHost) {
+        self.init(
+            model: model, behavior: behavior, store: store, owner: nil, executorHost: executorHost,
+            startLoops: { turns, _ in
+                turns.sendNoted(.initializeDone(tickLoopConfigured: false, syncLoopConfigured: false))
+            }
+        )
+    }
+
+    /// Whether `startOwned` ran: a core a live keeper builds starts once (#700 4d-5).
+    private var ownedStart = false
+
+    /// The start of a core a live keeper built (#700 K2-2 4d-5): binds the side store, starts
+    /// `.land` and sends `.initialize`, once. The keeper calls it before each forwarded entry,
+    /// on the shared executor, so the first entry finds the core started, and from its eager
+    /// start task. Until 4e's loops, `.startLoops` is answered with no loop configured.
+    func startOwned() {
+        guard !ownedStart else { return }
+        ownedStart = true
+        store.bind(to: self)
+        // A transport given at the keeper's init: its stored binding, as `.setTransport`'s step
+        // stores it, asked once the owner exists (the init couldn't name it).
+        if let owner = ownerKeeper {
+            store.withSide { side in
+                side.attachedSyncsInTurn = side.attachedTransport?.runsSyncPhaseInTurn(of: owner) ?? false
+            }
+        }
+        sendNoted(.startLand)
+        sendNoted(.initialize)
     }
 
     /// Sends `input` (no reply), noted for the hooks first.
