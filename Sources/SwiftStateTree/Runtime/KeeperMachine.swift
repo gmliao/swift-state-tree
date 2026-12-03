@@ -574,9 +574,10 @@ extension KeeperModel: TurnMachine {
     typealias BarrierKey = KeeperBarrierKey
     typealias BarrierPayload = KeeperBarrierPayload
 
-    /// `.awaitInitialized` is `.control` too (4d-4): after a failed initialization's drain the
-    /// intake is closed, and every later caller must still get the initialization's failure, as
-    /// the keeper's `ensureInitialized` throws it, not `TurnError.closed`.
+    /// `.awaitInitialized` is `.control` too (4d-4): once the core's intake is closed (no step
+    /// closes it yet; the cutover's drain will), every later caller must still get the
+    /// initialization's answer, as the keeper's `ensureInitialized` gives it, not
+    /// `TurnError.closed`.
     /// The resume, the teardown and the initialization's two owner sends are `.control`: a closed
     /// or full queue must never refuse the input that opens the freeze's barriers, ends the land,
     /// or answers the initialization's waiters (Review on #948, on #966). The choice
