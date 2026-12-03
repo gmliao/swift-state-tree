@@ -25,7 +25,7 @@ private func foldReportLandInitializing() -> LandDefinition<FoldReportState> {
     }
 }
 
-@Suite("A tick land's failure before its first tick ends frame 0's inputs (#901)", .timeLimit(.minutes(1)))
+@Suite("A tick land's failure before its first tick ends frame 0's inputs (#901)", .timeLimit(.minutes(1)), .actorPath)
 struct TickLandFailureBeforeFirstTickTests {
     /// Where the land fails, outside any tick turn.
     enum Site: String, CaseIterable {

@@ -88,7 +88,7 @@ private let monitorCells: [String] = monitorEncodings.flatMap { encoding in
     [true, false].map { "\(encoding.0)|\($0)" }
 }
 
-@Suite("The typed tables on and off send the same frames: the reevaluation monitor", .serialized, .timeLimit(.minutes(2)))
+@Suite("The typed tables on and off send the same frames: the reevaluation monitor", .serialized, .timeLimit(.minutes(2)), .actorPath)
 struct ReevaluationMonitorFrameIdentityTests {
     @Test("The reevaluation monitor", arguments: monitorCells)
     func monitor(cell: String) async throws {

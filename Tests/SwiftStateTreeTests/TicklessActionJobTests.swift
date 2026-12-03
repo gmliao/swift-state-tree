@@ -236,7 +236,7 @@ private func saveRecord(_ keeper: LandKeeper<TicklessJobState>, name: String) as
     return path
 }
 
-@Suite("Tickless action jobs: resolvers off the session's line", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("Tickless action jobs: resolvers off the session's line", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct TicklessActionJobTests {
     @Test("Under .core, awaitActionResult forwards: the core's slot answers the job; the keeper's own model has no slot and would throw (P-B3)")
     func awaitActionResultForwardsOnCore() async throws {

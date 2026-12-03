@@ -139,7 +139,7 @@ private func runReadOnlyOutputs(tick: Bool) async throws -> ReadOnlyOutputsRun {
     return ReadOnlyOutputsRun(keeper: keeper, recorder: recorder, keysAfter: keysAfter)
 }
 
-@Suite("CanJoin's and the sync handler's outputs are dropped and counted (#700 K2-E2)", .timeLimit(.minutes(1)))
+@Suite("CanJoin's and the sync handler's outputs are dropped and counted (#700 K2-E2)", .timeLimit(.minutes(1)), .actorPath)
 struct ReadOnlyHandlerOutputsTests {
     @Test("no event or sync request is left in the keeper's tables after any call", arguments: [true, false])
     func noOutputIsStranded(tick: Bool) async throws {

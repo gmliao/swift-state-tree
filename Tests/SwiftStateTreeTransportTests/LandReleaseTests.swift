@@ -196,7 +196,7 @@ private actor SharedTransportDelegate: TransportDelegate {
     func onMessage(_ message: Data, from sessionID: SessionID) async {}
 }
 
-@Suite("A destroyed land is released (#346)", .timeLimit(.minutes(1)))
+@Suite("A destroyed land is released (#346)", .timeLimit(.minutes(1)), .actorPath)
 struct LandReleaseTests {
     private func makeManager(
         transport: WebSocketTransport? = nil,

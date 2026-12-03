@@ -34,7 +34,7 @@ struct FingerprintHostEvent: ServerEventPayload {
 /// so the fingerprint can list it.
 struct FingerprintHostNotAPayload: Codable, Sendable {}
 
-@Suite("NIOLandHost record schema fingerprint")
+@Suite("NIOLandHost record schema fingerprint", .actorPath)
 struct RecordSchemaFingerprintRegistrationTests {
     @Test("register refuses a recording land whose fingerprint can't be computed, naming the type, and registers nothing")
     func refusesUnlistableWhenRecording() async throws {

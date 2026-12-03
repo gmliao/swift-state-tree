@@ -93,7 +93,7 @@ private func unrecordedAction(sequence: Int64, n: Int) -> LandKeeper<InputTurnHo
     ))
 }
 
-@Suite("The input turn's hold: user code it newly covers runs before it (#700 K1b-5a)", .serialized, .timeLimit(.minutes(1)))
+@Suite("The input turn's hold: user code it newly covers runs before it (#700 K1b-5a)", .serialized, .timeLimit(.minutes(1)), .actorPath)
 struct InputTurnHoldTests {
     @Test("A payload whose encode reads the keeper's state runs before the hold: no trap, and the input applies and is recorded")
     func fallbackEncodeRunsBeforeTheHold() async throws {
