@@ -2868,6 +2868,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Observation only: it never releases a job, and a job that never ends keeps it waiting.
     package func waitForActionJobs() async {
         await holds.at(.waitForActionJobs)
+        // The core path (4d-5 PR B, B2): the hold above is the facade's too, then the core's wait.
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.waitForActionJobs() }
         // Captured after the hold, before the next await: the tables change while this waits.
         for (sequence, side) in turnSide.actions.jobTasks {
             let task = side.installedTask, abandonment = side.abandonment

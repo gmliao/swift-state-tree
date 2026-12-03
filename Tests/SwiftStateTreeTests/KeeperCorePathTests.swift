@@ -599,6 +599,102 @@ struct KeeperCorePathTests {
         let log = await keeper.currentState().log
         #expect(log.contains("input:from-body"), "\(log)")
     }
+
+    @Test("B2: initialize() runs OnInitialize once, on the land's owner, and throws a failed one's error on both paths", arguments: CorePathCase.allCases)
+    func initializeRunsOnTheOwner(_ path: CorePathCase) async throws {
+        let counter = CorePathRunCounter()
+        // Not deferred: on the core path the core starts its initialization at once, so a keeper
+        // that ran its own as well would count two runs.
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: makeB2Land(counter), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b2-init")
+        }
+        try await keeper.initialize()
+        try await keeper.initialize()
+        // The stop waits for the owner's initialization to end before it drains.
+        await keeper.forceShutdown()
+        #expect(counter.value == 1, "OnInitialize ran \(counter.value) times")
+
+        let failing = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<DeadlineTestState>(definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false, landID: "init-failure:throw:b2:\(path.rawValue)")
+            }
+        }
+        await #expect(throws: LandInitializationError.self) { try await failing.initialize() }
+        await failing.waitUntilDrained()
+    }
+
+    @Test("B2: waitForActionJobs waits for the owner's jobs: it returns after the gated resolver ended and its action applied", arguments: CorePathCase.allCases)
+    func waitForActionJobsWaitsOnTheOwner(_ path: CorePathCase) async throws {
+        let gate = try #require(CorePathGatedResolver.gates[path.rawValue])
+        await gate.close()
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: makeB2Land(CorePathRunCounter()), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b2-jobs")
+        }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        // The gate opens at the wait's start (its hold), so the job is still running when the
+        // wait reads the job table.
+        await keeper.installHolds { point in
+            if point == .waitForActionJobs { await gate.open() }
+        }
+        let action = Task {
+            try await keeper.handleActionEnvelope(
+                ActionEnvelope(typeIdentifier: String(describing: CorePathGatedAction.self), payload: AnyCodable(CorePathGatedAction(path: path.rawValue))),
+                playerID: p1, clientID: c1, sessionID: s1
+            )
+        }
+        while await gate.waitingCount == 0 { await Task.yield() } // wall-clock: the resolver's arrival has no event; bounded by the suite's time limit
+        await keeper.waitForActionJobs()
+        let log = await keeper.currentState().log
+        #expect(log.contains("gated:\(path.rawValue)"), "the action applied before the wait returned: \(log)")
+        if let core = keeper.liveTurns {
+            #expect(await core.differentialRead().model.actionJobs.isEmpty, "no job left on the core")
+        }
+        _ = try await action.value
+        await keeper.forceShutdown()
+    }
+}
+
+/// Counts OnInitialize runs (B2): the core path must run it once, on the core.
+final class CorePathRunCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = 0
+    func increment() { lock.withLock { stored += 1 } }
+    var value: Int { lock.withLock { stored } }
+}
+
+@Payload
+struct CorePathGatedAction: ActionPayload {
+    typealias Response = DebugFreezeAck
+    let path: String
+}
+
+/// A resolver that waits on its path's gate (B2), so a wait for the action jobs must outlast it.
+@PlainData
+struct CorePathGatedResolver: Resolver {
+    typealias Dependencies = NoServices
+    typealias Output = DebugFreezeGatedResolverOutput
+    static let gates: [String: DebugFreezeGate] = ["actor": DebugFreezeGate(open: false), "core": DebugFreezeGate(open: false)]
+    let path: String
+
+    func resolve(_ deps: NoServices) async throws -> DebugFreezeGatedResolverOutput {
+        await Self.gates[path]?.pass()
+        return DebugFreezeGatedResolverOutput(ok: true)
+    }
+}
+
+/// A tickless land with a counted OnInitialize and a gated resolver action (B2).
+private func makeB2Land(_ counter: CorePathRunCounter) -> LandDefinition<RoutingPinState> {
+    Land("core-path-b2", using: RoutingPinState.self) {
+        Rules {
+            HandleAction(CorePathGatedAction.self, resolvers: { _, action, _ in CorePathGatedResolver(path: action.path) }) { state, action, _, _ in
+                state.log.append("gated:\(action.path)")
+                return DebugFreezeAck(ok: true)
+            }
+        }
+        Lifetime {
+            OnInitialize { _, _ in counter.increment() }
+        }
+    }
 }
 
 /// A tickless land whose OnJoin hands its context's server-input submitter to `box` (B5).
