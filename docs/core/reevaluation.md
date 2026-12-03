@@ -336,13 +336,14 @@ import SwiftStateTreeTesting
 
 The script is a list of steps: `.join`, `.leave`, `.action`, `.event`, `.serverInput` and `.ticks(n)`. The steps between two `.ticks` steps apply before the next tick. `ticks:` repeats the total of the `.ticks` steps, so a script edit that drops one fails instead of checking less.
 
-**How it compares.** Two keepers, A and B, take the script side by side. After every tick, the check compares their full state snapshots: every `@Sync` field. It also compares each input's outcome when it is taken in: accepted, or the error it threw. An action with resolvers counts as accepted when its resolvers start; before each tick, the check waits until every keeper's resolvers have finished, so the action applies at the same tick everywhere. A third keeper, C, then runs the script alone and is compared with A. Every keeper has the same land ID, so `ctx.random` gives each the same numbers. `sessions:` repeats all of this.
+**How it compares.** Two keepers, A and B, take the script side by side. After every tick, the check compares their full state snapshots: every `@Sync` field. It also compares each input's outcome when it is taken in: accepted, refused, or the type of the error it threw. An action with resolvers counts as accepted when its resolvers start. After each action, the check waits until every keeper's resolvers have finished, so the action applies at the same tick everywhere, and every keeper takes in the next action with the same jobs pending. A NaN compares equal to NaN. A third keeper, C, then runs the script alone and is compared with A. Every keeper has the same land ID, so `ctx.random` gives each the same numbers. `sessions:` repeats all of this.
 
-**What a failure says.** A failure is a thrown `DeterminismFailure`, so the check works with Swift Testing and with XCTest. A divergence names the first tick that differs, the steps applied before it, and the state fields that differ. For example: `tick 0 diverged between A and B, session 1 after [.join("p1"), .action("p1", Move(dx: 1))]: fields [stamp] differ`. The field name points at the write: here, a `Date()` stored in `stamp`.
+**What a failure says.** A failure is a thrown `DeterminismFailure`, so the check works with Swift Testing and with XCTest. Writing the trace file (below) can also throw Foundation's I/O error. A divergence names the first tick that differs, the steps applied before it, and the state fields that differ. For example: `tick 0 diverged between A and B, session 1 after [.join("p1"), .action("p1", Move(dx: 1))]: fields [stamp] differ`. The field name points at the write: here, a `Date()` stored in `stamp`.
 
-**Dictionary order.** Swift gives each process its own hash seed. A handler that walks a dictionary and keeps the order it got (`dict.keys.first`, a joined list of keys) can give another state in another process. In one process, the check catches this only sometimes. To catch it every time, pass `trace:` a file URL. The file holds each tick's state hash. Run the test once with `SST_DETERMINISM_TRACE_UPDATE=1` to write it, and commit it. Later runs, in new processes, compare against it.
+**Dictionary order.** Swift gives each process its own hash seed. A handler that walks a dictionary and keeps the order it got (`dict.keys.first`, a joined list of keys) can give another state in another process. In one process, the check catches this only sometimes. To catch it very likely, pass `trace:` a file URL. The file holds each tick's state hash. Run the test once with `SST_DETERMINISM_TRACE_UPDATE=1` to write it, and commit it. Later runs, in new processes, compare against it. Two processes can still walk a dictionary in the same order by chance, so a trace makes a catch very likely, not certain.
 
-- A missing trace fails the test, and so does a trace written for another script or another state type. The check never writes the file unless the variable is set, so a trace can't pass without comparing.
+- A missing trace fails the test, and so does a trace written for another script, another state type or another trace format. The check never writes the file unless the variable is set, so a trace can't pass without comparing.
+- The trace knows a step by its payload's JSON with sorted keys, so a dictionary in an input doesn't make it stale. A `Set` in a payload still encodes in hash order, so a trace whose script holds one fails as stale in a new process, though the land is deterministic: send it as a sorted array. Encoded JSON doesn't say which arrays were sets, so the check can't sort them for you.
 - After a deliberate change to a handler, rerun with the variable set and commit the new trace.
 
 `SWIFT_DETERMINISTIC_HASHING` fixes the hash seed, which hides this class of bug. The check refuses to run while it is set.
@@ -351,10 +352,12 @@ The script is a list of steps: `.join`, `.leave`, `.action`, `.event`, `.serverI
 - An action's response. A tick land acknowledges an action when it takes it in, and runs its handler in the tick, so the response never comes back to the caller. A value that only goes into a response isn't caught ([#1005](https://github.com/gmliao/swift-state-tree/issues/1005)).
 - A value that only goes out in a server event. The check has no transport, so it sees no events.
 - `@Internal` properties, until a difference reaches a `@Sync` field.
+- An action job's resolver failure or refusal, except through its effect on state.
+- Steps after the script's last `.ticks` step. Only their outcome when taken in is compared, never their effect on state, so end the script with `.ticks`.
 - Nondeterminism that every run shares, such as a `Date()` rounded to seconds.
 - Bugs in the framework's own replay.
 
-Limit: the land must have a `Tick`. The check compares after each tick, and a tickless land's inputs can apply after `stepTickOnce` returns. A tickless land is refused.
+Limit: the land must have a `Tick` handler. The check compares after each tick, and a tickless land's inputs can apply after `stepTickOnce` returns. A tickless land is refused, and so is a land whose `Tick(every:)` has no body, which runs tickless too. A land whose initialization fails, or that is destroyed during the script (by `DestroyWhenEmpty`, for example), fails with `landFailed`: it has no state to compare.
 
 ## Best Practices
 

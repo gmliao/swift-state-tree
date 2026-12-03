@@ -41,15 +41,17 @@ So the helper uses **only the live keeper's facade** and none of the above:
 | Call | Where (main ce1ec25b) | Access | Why it survives #612 and K2 |
 |---|---|---|---|
 | `LandKeeper.init(definition:initialState:services:autoStartLoops: false, landID:)`, and `init(land:resolverServices:…)` | `LandKeeper.swift:1079`, `:1118` | public | The facade's live constructor; `mode` keeps its default `.live`. #612 removes the `mode:`/`reevaluation*` parameters, which the helper doesn't pass. |
-| `awaitInitialization()` | `:1308` | package | A facade method; the helper target is in this package. |
+| `initialize()` (added by #1006: `awaitInitialization` that throws the initialization's error) | beside `awaitInitialization`, `:1308` | package | A facade method; the helper target is in this package. |
 | `join(playerID:clientID:sessionID:services:)`, `leave(playerID:clientID:sessionID:)` | `:1865`, `:2749` | public | Facade input methods. Live keepers already route through the turn (`routesThroughTurn`, #546 L2d), and 4d-5 reroutes them onto the core. |
-| `handleActionEnvelope`, `handleClientEvent`, `submitServerInput` | `:2921`, `:3046`, `:3096` | public | Same. |
+| `submitAction` (package), `handleClientEvent`, `submitServerInput` | `submitAction`'s intake; `:3046`, `:3096` | package, public | Same. As implemented (#1006), actions go through `submitAction`, not `handleActionEnvelope`: an action with resolvers returns at intake instead of waiting for a tick the driver hasn't stepped. |
+| `waitForActionJobs()` (added by #1006) | beside `waitForActionJobsForTesting` | package | Observation only; the driver calls it after each action. |
+| `ReevaluationSchemaFingerprint.compute(for:)` (#1006 r1) | `SchemaGen/SchemaFingerprint.swift:62` | public | The trace's schema part. #612's Q7 renames the `Reevaluation*` names; the helper follows the rename. |
 | `stepTickOnce()` | `:3323` | public | The manual tick for `autoStartLoops: false`. On the core this becomes `.tickDue` through the facade. |
 | `currentState()` | `:1613` | public | Facade query. |
 | `fullStateSnapshot()` on the state | `StateNodeProtocol.swift:154` | public | A requirement of every state node, written by `@StateNodeBuilder`. #612 and K2 don't touch the state-tree layer. |
 | `DeterministicHash.fnv1a64(_:)`, `toHex64(_:)` | `Core/DeterministicHash.swift:27`, `:129` | public | Used by the helper to hash the snapshot's sorted-keys JSON, the same definition as today's full-state hash. |
 
-The helper computes the hash itself, from those two. It doesn't call `ReevaluationEngine.calculateStateHash`: the #612 plan's §4 deletes `ReevaluationEngine` at S2 ("Replaced by `ReplayRun` and `TurnComparator`"). Its Q7 moves the `Reevaluation*` names too. The per-tick compare is `StateSnapshot` equality (`Equatable`); the hash is only for the report and the trace file (D5).
+The helper computes the hash itself, from those two. It doesn't call `ReevaluationEngine.calculateStateHash`: the #612 plan's §4 deletes `ReevaluationEngine` at S2 ("Replaced by `ReplayRun` and `TurnComparator`"). Its Q7 moves the `Reevaluation*` names too. The per-tick compare is `StateSnapshot` equality (`Equatable`); the hash is only for the report and the trace file (D5). As implemented (#1006 r1), the compare is the snapshots' canonical encoding (sorted keys, NaN and the infinities as strings), so NaN compares equal to NaN, as `SyncLeafWritable.syncLeafSame` does.
 
 Not called:
 - the recorder (`enableLiveStateHashRecording`, `ReevaluationRecorder`, `setMetadata`), because its format and header change in #612 S1;
