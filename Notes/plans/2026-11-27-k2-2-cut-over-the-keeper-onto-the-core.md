@@ -781,32 +781,33 @@ When `isStepping` is true, the facade's `setTransport` increments `reentryViolat
     - **Leave:** OnLeave runs to completion whatever the caller's cancel (the leave contract above; the player is removed in L1, before any await).
     - **Join: the cut point is the insert** (`joinInsert`'s `players[playerID] = …`, LandKeeper.swift, in J2b's segment through `joinKickCheck` or J2c's through `joinAfterKick`; after K6 #588 the admission step that validates and inserts; the cut doesn't move).
       - **Before the insert, a cancel voids the join.** This covers every pre-insert stage: queued, the initialization's wait, CanJoin's resolvers, the `.join` hold, the kick, `.awaitLeave`, and J2c. Voiding means no insert and no record entry (CanJoin isn't recorded, and the first recorded take is the OnJoin sequence at the insert). The reservation and the arrival token end, and the caller gets `CancellationError`.
-      - **The kick's nested leave follows the leave case.** Its OnLeave runs to completion even when the join's caller is cancelled, and then the join voids. That is a change on the keeper: today the cancel reaches the nested leave's resolvers and drops its OnLeave.
-      - **After the insert, the join runs to completion:** OnJoin's resolvers, the append, the admission and the input turn. The caller gets the real result. That is a change on the keeper: today a cancel during OnJoin's resolvers rolls the entry back (`onJoinResolversFailed`). A resolver's own error, or its timeout, still rolls back.
-    - **Keeper (the code):**
-      - CanJoin's resolvers stay cancel-aware (the race answers `CancellationError` at once).
-      - The kick's `leave` and `runOnJoinResolvers` run in an unstructured task, which doesn't inherit the caller's cancel.
-      - Both inserting segments (`joinKickCheck`, `joinAfterKick`) read `Task.isCancelled` first and void. That subsumes J2c's check after `.awaitLeave`. The order stays drain first, then cancel, so a draining land still answers `landShuttingDown` (W6d).
-      - `awaitLeaveEnd`'s cancel throw stays (a void).
+      - **The kick's nested leave follows the leave case.** Its OnLeave runs to completion even when the join's caller is cancelled, and then the join voids. On the keeper this is divergence (c) below until 4d-5.
+      - **After the insert, the join runs to completion:** OnJoin's resolvers, the append, the admission and the input turn. The caller gets the real result. On the keeper this is divergence (e) below until 4d-5. A resolver's own error, or its timeout, still rolls back.
+    - **Keeper: unchanged in PR 2; it flips at 4d-5** (Main, 2026-12-03: the keeper is still the live path, and PR 2 doesn't change production behavior; the leave contract was handled the same way). The known divergences, each pinned by a differential case that asserts both sides:
+      - **(b) Not cancel-aware before the insert.** The `.join` hold, and J2b's segment when it inserts with no kick and no leave in flight, don't read the cancel. A cancel there inserts on the keeper and voids on the core.
+      - **(c) The kick's OnLeave.** The cancel reaches the nested leave's resolvers, which drop OnLeave on the keeper; the join then voids. The core applies OnLeave, then voids.
+      - **(e) OnJoin's resolvers after the insert.** A caller cancel rolls the entry back on the keeper (`onJoinResolversFailed`, `CancellationError`). The core completes the join with the real result.
+      - At 4d-5 the cutover makes the core's contract the keeper's, and the three cases flip their keeper assertions. No unstructured task is added to the keeper (K2-3 deletes its join driver).
+      - Where the keeper already voids, the paths agree: CanJoin's resolvers (the race), `awaitLeaveEnd`'s throw, J2c's check after `.awaitLeave`.
     - **Core (the code):**
       - `.join` drops `.cancelsCall` for `.ignoresCancel`. A set-once flag (the `ActionJobCallerCancellation` shape, generalised to a keeper caller-cancel type) rides `.join`. The facade's `withTaskCancellationHandler` sets it synchronously in `onCancel`.
       - Every pre-insert step reads it and voids through `finishJoin(.failure(CancellationError()))`: the CanJoin resolvers' completion step, and the steps that run `joinKickCheck` and `joinAfterKick`.
       - **The barrier's cancel arms stay voids.** With `.ignoresCancel` the core no longer withdraws a parked waiter, so `onCancel` also posts a control input, `.joinCallerCancelled(caller)`. The flag is set before the post, so the post only wakes. Its step ends a leave-barrier wait parked by that caller (a void, as `.withdrawn` today) and does nothing otherwise; a later pre-insert step reads the flag. This isn't round 3's reverted hop: there the hop carried the cancel itself and could lose the race to `.resume`; here the flag decides and the hop only wakes.
-      - **One remaining difference, for Review:** during CanJoin's resolvers the keeper's caller gets `CancellationError` at once, but the core's gets it when the resolvers end or hit their deadline (the effect isn't raced against the caller). Both void the join. A cancel of the run's effect would close the gap if wanted.
+      - **A known difference, kept (Main, 2026-12-03):** during CanJoin's resolvers the keeper's caller gets `CancellationError` at once, but the core's gets it when the resolvers end or hit their deadline (the effect isn't raced against the caller). Both void the join, and the resolvers move in K5, so the effect isn't cancelled.
     - **The adapter: no ghost from a cancel.** `TransportAdapter.performJoinQueued` calls `keeper.joinReportingAdmission` inside `enqueueMembership`'s unstructured `Task { }` (TransportAdapter.swift, `enqueueMembership`). The router's `try await task.value` doesn't pass its cancel into that task, so the keeper's join is never cancelled from the adapter. A caller that left is handled without a cancel:
       - the budget's end before the keeper join (`attemptEnd.isEnded`, #242) refuses before any keeper change;
       - after `markKeeperJoinStarted` (#860), the keeper's outcome is the attempt's answer;
       - a disconnect's leave queues behind the join in the same membership queue and removes the player after it.
       - The old ghost (Notes/plans/2026-11-06-cross-boundary-deadlines.md, the OnJoin resolvers row) was a resolver error, fixed by `onJoinResolversFailed`, which stays for errors.
       - Only a direct caller of the public `LandKeeper.join` shapes from a cancelled task meets this contract.
-    - **Tests:** a hold at each stage, on both paths, in the differential, asserting the same void or the same completed join:
+    - **Tests:** a hold at each stage, on both paths, in the differential, asserting the same void or the same completed join, except at (b), (c) and (e), where the case asserts each side's answer:
       - before the insert: queued (core), the initialization's wait, the CanJoin resolver, the `.join` hold, the kick's OnLeave resolver (OnLeave applied, join void), `.awaitLeave`, J2c;
       - after the insert: OnJoin's resolver (no rollback, real result) and the input turn;
       - an OnJoin resolver error still rolls back.
       - The three barrier cases (`rejoinCancelledWhileItWaits`, `…AsTheLeaveEnds`, `…BeforeItWaits`) keep their void answers, now through the flag and the wake.
     - **Mutants:**
-      - drop the flag check (core) or the `Task.isCancelled` check (keeper) in `joinAfterKick`'s and `joinKickCheck`'s segments: the pre-insert cases go red;
-      - put `onJoinResolversFailed` back on a caller cancel: the post-insert OnJoin case goes red;
+      - drop the flag check in the core's steps that run `joinAfterKick` and `joinKickCheck`: the pre-insert cases go red;
+      - roll the entry back on a caller cancel in the core's OnJoin step: the post-insert OnJoin case (e) goes red on its core side;
       - drop the `.joinCallerCancelled` wake: `rejoinCancelledWhileItWaits` hangs (its hang bound fails).
 
     **4d-3's rows (2026-12-03, as built on the PR 2 branch).** Each entry is `async`, so it needs no step refusal. Each first waits for the initialization (`.awaitInitialized`, 4d-4; its failure rethrown, except as the rows say). A tick land takes it in a query, answered in place; a tickless land in a call that its input turn answers.
