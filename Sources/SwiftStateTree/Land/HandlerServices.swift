@@ -12,7 +12,9 @@ import Foundation
 /// A service is pure or a sink, never both: split one that does both into two services. A
 /// handler's fetch of a type with both markers is ambiguous and doesn't compile. A generic
 /// constrained to one marker still reaches such a type, and so does `validate`, which reads it
-/// as pure: replay keeps it, and its sink side then runs again on replay.
+/// as pure: replay keeps it, and its sink side then runs again on replay. Replay decides by the
+/// stored value's type, so a sink class with a pure subclass, registered under the sink class,
+/// is kept on replay too.
 public protocol PureLandService: Sendable {}
 
 /// A service a handler may write to and never read from: a metrics counter, a stats recorder,
@@ -24,9 +26,14 @@ public protocol PureLandService: Sendable {}
 /// - nothing they return reaches the state;
 /// - they never call back into the land.
 ///
-/// A replaying keeper doesn't register sinks: `get` returns nil there, so a handler's
+/// A replaying keeper drops sinks: `get` returns nil there, so a handler's
 /// `ctx.services.get(Stats.self)?.note()` does nothing on replay, and a sink's call is never
 /// repeated. A service is pure or a sink, never both (`PureLandService`).
+///
+/// Never branch on whether a sink is present: `guard let stats = ctx.services.get(Stats.self)
+/// else { return }` returns early on replay only, so every write after it happens live and not
+/// on replay. Call a sink through optional chaining, and keep an `if let` body to the sink's own
+/// calls.
 public protocol LandSinkService: Sendable {}
 
 /// `ReadOnlyLandService` was renamed `PureLandService` (#855).
@@ -46,7 +53,8 @@ public typealias ReadOnlyLandServices = PureLandServices
 /// type (`register(x, as: (any P).self)`) can't be fetched either, because an existential
 /// doesn't conform to the marker. Register it under its concrete type.
 public struct HandlerServices: Sendable {
-    private let base: LandServices
+    /// Every registered service; `LandContext.allServices` reads it.
+    let base: LandServices
 
     init(_ base: LandServices) {
         self.base = base

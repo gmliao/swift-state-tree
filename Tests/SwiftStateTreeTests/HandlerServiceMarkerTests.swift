@@ -51,6 +51,12 @@ private let markerLandID = "handler-service-markers:local"
 private func markerLand() -> LandDefinition<MarkerState> {
     Land("handler-service-markers", using: MarkerState.self) {
         Rules {
+            // An observer's join on a replaying keeper runs CanJoin with its join services as
+            // the context's override: the merge's other half.
+            CanJoin { _, session, ctx in
+                ctx.services.get(MarkerStats.self)?.note()
+                return .allow(playerID: PlayerID(session.playerID))
+            }
             OnJoin { state, ctx in
                 state.priceAtJoin = ctx.services.get(MarkerPrice.self)?.value ?? -1
                 ctx.services.get(MarkerStats.self)?.note()
@@ -117,12 +123,13 @@ struct HandlerServiceMarkerTests {
     @Test("Live, handlers reach the pure service and the sink; validate reads the both-markers service")
     func liveReachesBoth() async throws {
         let stats = MarkerStats()
-        let (_, live) = try await recordLive(stats: stats)
+        let (path, live) = try await recordLive(stats: stats)
+        defer { try? FileManager.default.removeItem(atPath: path) }
         #expect(live.priceAtJoin == 3)
         #expect(live.bothInValidate == 5)
         #expect(live.ticks == 2)
-        // OnJoin, the action and two ticks.
-        #expect(stats.calls == 4)
+        // CanJoin, OnJoin, the action and two ticks.
+        #expect(stats.calls == 5)
     }
 
     @Test("Replayed, the sink is never called, and the pure and both-markers reads match the live run")
@@ -162,8 +169,9 @@ struct HandlerServiceMarkerTests {
             services: landServices, autoStartLoops: false
         )
         await replay.awaitInitialization()
-        // An observer under the recorded player's ID: a reevaluation keeper adds it to the
-        // players without OnJoin, and the replayed handlers for that ID merge its services.
+        // An observer under the recorded player's ID: a reevaluation keeper runs its CanJoin with
+        // the join services as the override, adds it to the players without OnJoin, and the
+        // replayed handlers for that ID merge its services.
         let observerStats = MarkerStats()
         var joinServices = LandServices()
         joinServices.register(observerStats, as: MarkerStats.self)
