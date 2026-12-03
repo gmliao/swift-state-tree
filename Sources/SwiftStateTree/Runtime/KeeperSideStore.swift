@@ -118,12 +118,12 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
         // Every core table a step can leave a caller or an effect in: the input-turn waits, the
         // dropped ones, the job slots' waits and ready replies, the job lane, the held intakes,
         // and the model's barrier waits (the freeze's and the initialization's: Review on #966;
-        // the stop's two lists: Review r2 on #969).
+        // the stop's two lists: Review r2 on #969; `waitUntilDrained`'s, 4d-4).
         let replies = side.coreInputReplies
         coreWaitsLeft = replies.waits.count + replies.dropped.count + replies.slots.waits.count + replies.slots.ready.count
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
             + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count } + model.coreBarrierWaits.initialized.count
-            + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
+            + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.drainEnded.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
         holdsDestroyTicket = side.destroyTicket != nil
         lastDestroyTicket = side.lastDestroyTicketForTesting

@@ -198,7 +198,7 @@ extension LiveLandTurns {
         }
         let flag = ActionJobCallerCancellation()
         let reply = try await withTaskCancellationHandler {
-            try await callNoted(.action(envelope, caller, cancelled: cancelled, cancellation: flag), cancellation: .ignoresCancel)
+            try await callNoted(.action(envelope, caller, cancelled: cancelled, cancellation: flag, enforcingLimits: enforcingLimits), cancellation: .ignoresCancel)
         } onCancel: {
             flag.set()
         }
@@ -251,4 +251,14 @@ extension LiveLandTurns {
     }
 
     private nonisolated var isTickless: Bool { definition.lifetimeHandlers.tickHandler == nil }
+}
+
+/// The facade's drain wait on the live owner (plan §15, 4d-4).
+extension LiveLandTurns {
+    /// `LandKeeper.waitUntilDrained()`: returns at once when no drain started or it finished,
+    /// else once the drain ended, the port's `onLandDestroyed` included (`.awaitDrained`).
+    /// Non-throwing, as the keeper's: a core that already ended has no drain left to wait for.
+    func waitUntilDrained() async {
+        _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel)
+    }
 }

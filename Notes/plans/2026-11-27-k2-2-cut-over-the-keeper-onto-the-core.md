@@ -777,10 +777,16 @@ When `isStepping` is true, the facade's `setTransport` increments `reentryViolat
     | Entry | Step-only check on the keeper today | On the facade | Replay branch |
     |---|---|---|---|
     | `submitAction` (package) | none (`async`); awaits `ensureInitialized()`; reads `Task.isCancelled` at intake | tick: `.admitAction(…, enforcingLimits: true, cancelled:)`; tickless: `.action(…, cancelled:, cancellation: flag)` with `.ignoresCancel`, the flag set in `withTaskCancellationHandler`'s `onCancel` (§10's held-caller row) | the replay owner's path |
-    | `handleActionEnvelope` | the same intake with `enforcingLimits: false`, then `awaitActionResult` for `.pending` | the same composition over the facade's own two entries | the replay owner's path |
+    | `handleActionEnvelope` | the same intake with `enforcingLimits: false`, then `awaitActionResult` for `.pending` | the same composition over the facade's own two entries. The tickless `.action` carries `enforcingLimits` as `.admitAction` does (core gap found by Review on #1004: it was hardcoded `true`, so the tickless facade enforced the job caps where the keeper doesn't); a differential case pins both entries at the cap | the replay owner's path |
     | `awaitActionResult(sequence:)` (package) | none (`async`) | `.awaitActionResult` with `.ignoresCancel` (§10's last row) | the replay owner's path |
     | `handleClientEvent` | none (`async`); awaits `ensureInitialized()` | tick: `.admitClientEvent`; tickless: `.clientEvent` with `.ignoresCancel` | the replay owner's path |
     | `submitServerInput` | none (`async`, non-throwing); a failed initialization answers `.refused(.draining)` | tick: `.admitServerInput`; tickless: `.serverInput` with `.ignoresCancel`. **Throws** `KeeperFacadeNotInitialized` before the land initialized, until 4d-4, which drops the throw and answers a failed initialization `.refused(.draining)`, as the keeper does (a design point for Review) | the replay owner's path (`.refused(.notLive)` on a replaying keeper) |
+
+    **4d-4's first rows (2026-12-03).**
+
+    | Entry | Step-only check on the keeper today | On the facade | Replay branch |
+    |---|---|---|---|
+    | `waitUntilDrained` | none (`async`); awaits `drainTask` when one exists | `.awaitDrained` (`.control`, `.ignoresCancel`): `.done` at once when no drain was requested or it finished, else parked in `coreBarrierWaits.drainEnded` until `.drainFinished`'s step, after `onLandDestroyed`. Core gap: the core had no input for it; added in 4d-4, census row 35 | the replay owner's path |
 
     The differential's core helpers (`coreTicklessAction`, `coreTickAction`, `coreJobIntake`, `coreJobResult`, `coreEvent`, `coreServerInput`) call these entries, so every action, event and server-input case runs through them. The cases that pass a pre-set `cancelled:` or their own flag keep the raw input. `KeeperFacadeInputsTests` pins the refusal before the initialization.
 

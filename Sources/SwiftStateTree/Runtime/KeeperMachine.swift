@@ -47,12 +47,15 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// The drain's callers (a `.shutdown`, and a second one that joins it): answered by
     /// `.drainFinished`'s step (K2-2 commit 1b).
     var drained: [InputID] = []
+    /// `waitUntilDrained`'s callers (`.awaitDrained`), parked while a drain runs: answered by
+    /// `.drainFinished`'s step, whatever the stop's phase, as the keeper's `drainTask.value`.
+    var drainEnded: [InputID] = []
     /// Stops that arrived before the initialization ended (`forceShutdown`'s `ensureInitialized`):
     /// admitted at its end, never answered by a drain that ends before it (Review r1 on #969,
     /// MF4: a land failure's drain during OnInitialize's resolvers).
     var stopsAwaitingInitialization: [InputID] = []
 
-    var isEmpty: Bool { freeze.isEmpty && initialized.isEmpty && drained.isEmpty && stopsAwaitingInitialization.isEmpty }
+    var isEmpty: Bool { freeze.isEmpty && initialized.isEmpty && drained.isEmpty && drainEnded.isEmpty && stopsAwaitingInitialization.isEmpty }
 }
 
 /// Who an entry speaks for: the three identities every player entry takes.
@@ -73,7 +76,9 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// cancelled after the send; the intake's step reads it where the keeper reads
     /// `Task.isCancelled`, after the freeze's barrier (#948 round 3, as `awaitActionResult`'s
     /// `box.callerCancelled`).
-    case action(ActionEnvelope, KeeperCaller, cancelled: Bool = false, cancellation: ActionJobCallerCancellation? = nil)
+    /// `enforcingLimits`: the entry's choice, as `.admitAction`'s (`submitAction` enforces the
+    /// job caps, `handleActionEnvelope` doesn't; Review on #1004).
+    case action(ActionEnvelope, KeeperCaller, cancelled: Bool = false, cancellation: ActionJobCallerCancellation? = nil, enforcingLimits: Bool = true)
     case clientEvent(AnyClientEvent, KeeperCaller)
     /// A join. Its admission reads the stored binding at the `.admit` stage (K2-2 commit 3b).
     case join(LandKeeper<State>.JoinCall)
@@ -93,6 +98,11 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     case resume(generation: UInt64)
     case shutdown
     case awaitInitialized
+    /// The keeper's `waitUntilDrained` (K2-2 commit 4d-4): answered `.done` at once when no
+    /// drain was requested or the drain finished, else by `.drainFinished`'s step, once the
+    /// port's `onLandDestroyed` returned. It starts nothing. A `.control` input, so the closed
+    /// intake of a draining land never refuses it.
+    case awaitDrained
     /// `submitSyncStream`'s drafts (the adapter's awaited callers: the `.legacyCycle` branch, the
     /// disconnect's clear). `outsideTurn`: the adapter's standalone registration and fallback
     /// admission, as the keeper's entry takes it (K2 §16 item 6).
@@ -186,7 +196,7 @@ enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
         .tickDue, .syncDue, .recordTaken, .inputDrainDue, .join, .joinStepped, .leave, .leaveStepped, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
-        .freeze, .resume, .awaitInitialized, .freezeTimedOut,
+        .freeze, .resume, .awaitInitialized, .awaitDrained, .freezeTimedOut,
         .syncStreamDraft,
         .initialize, .initializeResolved, .initializeRecorded, .initializeDone,
         .shutdown, .drainStart, .destroyHandlerResolved, .afterFinalizeReturned, .drainFinished,
@@ -225,7 +235,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput
 }
 
 extension KeeperInput {
@@ -242,6 +252,7 @@ extension KeeperInput {
         case .resume: .resume
         case .shutdown: .shutdown
         case .awaitInitialized: .awaitInitialized
+        case .awaitDrained: .awaitDrained
         case .syncStreamDraft: .syncStreamDraft
         case .joinStepped: .joinStepped
         case .leaveStepped: .leaveStepped
@@ -384,7 +395,7 @@ struct KeeperCoreInputReplies: Sendable {
 /// A core's refusal of an input K2-1 doesn't route on the core (`KeeperCoreInputReplies.refusals`).
 /// A tickless intake held at the freeze's barrier, with what its step needs to run again.
 enum KeeperHeldIntake: Sendable {
-    case action(ActionEnvelope, KeeperCaller, cancelled: Bool, cancellation: ActionJobCallerCancellation?, caller: InputID?)
+    case action(ActionEnvelope, KeeperCaller, cancelled: Bool, cancellation: ActionJobCallerCancellation?, enforcingLimits: Bool, caller: InputID?)
     case clientEvent(AnyClientEvent, KeeperCaller, caller: InputID?)
 }
 
@@ -569,7 +580,7 @@ extension KeeperModel: TurnMachine {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
+        case .resume, .shutdown, .awaitDrained, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -626,9 +637,9 @@ extension KeeperModel: TurnMachine {
         case .requestJoinSyncTurn:
             step(behavior, store) { m, side, outputs in m.requestJoinSyncTurnBody(behavior, &side, &outputs) }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
-        case let .action(envelope, who, cancelled, cancellation):
+        case let .action(envelope, who, cancelled, cancellation, enforcingLimits):
             let caller = turn.input
-            actionStep(behavior, store, &turn, envelope, who, caller: caller, cancelled: cancelled, cancellation: cancellation)
+            actionStep(behavior, store, &turn, envelope, who, caller: caller, cancelled: cancelled, cancellation: cancellation, enforcingLimits: enforcingLimits)
         case let .clientEvent(event, who):
             let caller = turn.input
             clientEventStep(behavior, store, &turn, event, who, caller: caller)
@@ -755,6 +766,15 @@ extension KeeperModel: TurnMachine {
             } else {
                 coreBarrierWaits.initialized.append(caller)
             }
+        case .awaitDrained:
+            // The keeper's `waitUntilDrained`: no `drainTask` returns at once, a finished one too;
+            // a running one is awaited to its end.
+            guard let caller = turn.input else { break }
+            if !drainRequested || drainPhase == .finished {
+                turn.reply(to: caller, .success(.done))
+            } else {
+                coreBarrierWaits.drainEnded.append(caller)
+            }
         case let .syncStreamDraft(drafts, outsideTurn):
             // The keeper's `submitSyncStream` body: the drafts' factories run in the step, and one
             // that re-entered ends the land in this body, in place, as the keeper's does (no late
@@ -819,6 +839,9 @@ extension KeeperModel: TurnMachine {
                 transportRecordsFolds = false
                 turn.emit(.detachTransport, for: .land)
                 answerStopCallers(&turn)
+                let drainWaiters = coreBarrierWaits.drainEnded
+                coreBarrierWaits.drainEnded.removeAll()
+                for caller in drainWaiters { turn.reply(to: caller, .success(.done)) }
             case .notStarted, .waitingForTick, .destroyResolving, .afterFinalize, .finished:
                 preconditionFailure("onLandDestroyed returned in phase \(drainPhase)")
             }
@@ -2052,8 +2075,8 @@ extension KeeperModel {
         }
         for intake in held {
             switch intake {
-            case let .action(envelope, who, cancelled, cancellation, caller):
-                actionStep(behavior, store, &turn, envelope, who, caller: caller, cancelled: cancelled, cancellation: cancellation, held: true)
+            case let .action(envelope, who, cancelled, cancellation, enforcingLimits, caller):
+                actionStep(behavior, store, &turn, envelope, who, caller: caller, cancelled: cancelled, cancellation: cancellation, enforcingLimits: enforcingLimits, held: true)
             case let .clientEvent(event, who, caller):
                 clientEventStep(behavior, store, &turn, event, who, caller: caller, held: true)
             }
@@ -2073,6 +2096,7 @@ extension KeeperModel {
         caller: InputID?,
         cancelled: Bool,
         cancellation: ActionJobCallerCancellation?,
+        enforcingLimits: Bool,
         held: Bool = false
     ) {
         precondition(behavior.isTickless, "K2-1: a tick land's action is the .admitAction query")
@@ -2087,14 +2111,14 @@ extension KeeperModel {
                 return
             }
         }
-        if holdAtFreezeBarrier(store, .action(envelope, who, cancelled: cancelled, cancellation: cancellation, caller: caller)) { return }
+        if holdAtFreezeBarrier(store, .action(envelope, who, cancelled: cancelled, cancellation: cancellation, enforcingLimits: enforcingLimits, caller: caller)) { return }
         // The keeper reads `Task.isCancelled` here, after `debugWaitWhileFrozen`: the send's read,
         // or the flag the caller's `onCancel` set since, synchronously (#948 round 3).
         let callerCancelled = cancelled || cancellation?.isSet == true
         let intake = step(behavior, store) { m, side, outputs in
             Result {
                 try m.actionIntakeBody(behavior, &side, &outputs, envelope, playerID: who.playerID, clientID: who.clientID,
-                                       sessionID: who.sessionID ?? behavior.config.systemSessionID, enforcingLimits: true, isTickless: true,
+                                       sessionID: who.sessionID ?? behavior.config.systemSessionID, enforcingLimits: enforcingLimits, isTickless: true,
                                        callerCancelled: callerCancelled)
             }
         }

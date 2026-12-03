@@ -6096,4 +6096,108 @@ struct KeeperFacadeInputsTests {
         let model = await pair.harness.differentialRead().model
         #expect(model.pendingItems.isEmpty && model.state.log.isEmpty, "a refused entry queued or applied something: \(model.pendingItems.count), \(model.state.log)")
     }
+
+    @Test("On a tickless land at its in-flight job cap, the facade's submitAction is rejected as the keeper's is, and its handleActionEnvelope isn't, as the keeper's isn't: the tickless .action carries enforcingLimits (Review on #1004, core gap)")
+    func handleActionEnvelopeSkipsTheJobCapsOnTickless() async throws {
+        try await ActionJobLimits.$inFlightPerSessionOverrideForTesting.withValue(1) {
+            try await ActionJobLimits.$abandonedActionsOverrideForTesting.withValue(0) {
+                try await ActionJobLimits.$abandonedActionsPerLandOverrideForTesting.withValue(0) {
+                    try await capsCase()
+                }
+            }
+        }
+    }
+
+    private func capsCase() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-envelope-caps")
+        _ = await bothJoin(pair, "p1", "c1")
+        let gate = WatermarkGate()
+        CoreDiffJobGates.set(pair.landID, gate)
+        defer { gate.release(); CoreDiffJobGates.set(pair.landID, nil) }
+        func job(_ n: Int) -> ActionEnvelope { jobEnvelope(CoreDiffJobAction(n: n, fails: false)) }
+        let ids = (PlayerID("p1"), ClientID("c1"), SessionID("c1"))
+
+        // Each path: one job held in its resolver fills the session's cap of one.
+        let keeperFirst = try await pair.keeper.submitAction(job(1), playerID: ids.0, clientID: ids.1, sessionID: ids.2)
+        let coreFirst = try await pair.harness.submitAction(job(1), playerID: ids.0, clientID: ids.1, sessionID: ids.2)
+        guard case .pending = keeperFirst, case .pending = coreFirst else { Issue.record("keeper \(keeperFirst), core \(coreFirst)"); return }
+
+        // submitAction enforces the cap on both paths.
+        let keeperOver = await Result { try await pair.keeper.submitAction(job(2), playerID: ids.0, clientID: ids.1, sessionID: ids.2) }
+        let coreOver = await Result { try await pair.harness.submitAction(job(2), playerID: ids.0, clientID: ids.1, sessionID: ids.2) }
+        for (label, result) in [("keeper", keeperOver), ("core", coreOver)] {
+            guard case let .failure(error) = result else { Issue.record("\(label): submitAction over the cap wasn't rejected: \(result)"); continue }
+            #expect(error as? ActionLimitRejection == .inFlightLimit(limit: 1), "\(label): \(error)")
+        }
+
+        // handleActionEnvelope doesn't: its job starts and its result comes back once released.
+        let keeperEnvelope = Task { await Result { try await pair.keeper.handleActionEnvelope(job(3), playerID: ids.0, clientID: ids.1, sessionID: ids.2) } }
+        let coreEnvelope = Task { await Result { try await pair.harness.handleActionEnvelope(job(3), playerID: ids.0, clientID: ids.1, sessionID: ids.2) } }
+        gate.release()
+        guard let keeperResult = await valueWithinHangBound(keeperEnvelope), let coreResult = await valueWithinHangBound(coreEnvelope) else {
+            Issue.record("a handleActionEnvelope never returned"); return
+        }
+        guard case let .success(keeperValue) = keeperResult, case let .success(coreValue) = coreResult else {
+            Issue.record("handleActionEnvelope over the cap was rejected: keeper \(keeperResult), core \(coreResult)"); return
+        }
+        #expect(String(describing: keeperValue) == String(describing: coreValue), "keeper \(keeperValue), core \(coreValue)")
+    }
+}
+
+/// The facade's drain wait on the live owner (#700 K2-2 commit 4d-4): `.awaitDrained`, the core
+/// input `waitUntilDrained` lacked (a core gap).
+@Suite("The facade's drain wait on the live owner (#700 K2-2 commit 4d-4)")
+struct KeeperFacadeDrainWaitTests {
+    @Test("waitUntilDrained returns at once before any drain and after it finished, and during a drain held at onLandDestroyed returns only after onLandDestroyed, on both paths (.awaitDrained, 4d-4)")
+    func waitUntilDrainedWaitsForTheDrainsEnd() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-drain-wait")
+        let keeperTrace = CoreDiffTrace(), coreTrace = CoreDiffTrace()
+        let keeperPort = CoreDiffTraceTransport(keeperTrace), corePort = CoreDiffTraceTransport(coreTrace)
+        await pair.keeper.setTransport(keeperPort)
+        await pair.harness.drive(.setTransport(corePort, owner: pair.harness.owner))
+
+        // No drain yet: both return at once.
+        guard await valueWithinHangBound(Task { await pair.keeper.waitUntilDrained(); return true }) != nil,
+              await valueWithinHangBound(Task { await pair.harness.waitUntilDrained(); return true }) != nil else {
+            Issue.record("a wait with no drain didn't return"); return
+        }
+        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.isEmpty)
+
+        // The keeper: the stop's drain held at onLandDestroyed; the wait returns after it.
+        let keeperHold = WatermarkGate(), coreHold = WatermarkGate()
+        defer { keeperHold.release(); coreHold.release() }
+        keeperPort.destroyedHold.arm(keeperHold)
+        let keeperStop = Task { await pair.keeper.forceShutdown() }
+        guard await keeperHold.waitUntilEntered("the keeper's onLandDestroyed") else { return }
+        let keeperWait = Task { await pair.keeper.waitUntilDrained(); keeperTrace.append("drain waited") }
+        keeperHold.release()
+        guard await valueWithinHangBound(keeperWait) != nil, await valueWithinHangBound(keeperStop) != nil else {
+            Issue.record("the keeper's wait or stop never returned"); return
+        }
+
+        // The core: the same, with the waiter parked in `drainEnded` while the notify is held.
+        corePort.destroyedHold.arm(coreHold)
+        let coreStop = Task { try await pair.harness.call(.shutdown) }
+        guard await coreHold.waitUntilEntered("the core's onLandDestroyed") else { return }
+        #expect(await pair.harness.differentialRead().model.drainPhase == .notifyingTransport)
+        let coreWait = Task { await pair.harness.waitUntilDrained(); coreTrace.append("drain waited") }
+        guard await pair.harness.waitForInputs(named: "awaitDrained", count: 2) else { return }
+        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.count == 1, "the wait isn't parked while the drain runs")
+        coreHold.release()
+        guard await valueWithinHangBound(coreWait) != nil, await resultWithinHangBound(coreStop) != nil else {
+            Issue.record("the core's wait or stop never returned"); return
+        }
+
+        // Each wait returned after its port's onLandDestroyed.
+        for (label, trace) in [("keeper", keeperTrace), ("core", coreTrace)] {
+            let ends = trace.all.filter { $0 == "onLandDestroyed" || $0 == "drain waited" }
+            #expect(ends == ["onLandDestroyed", "drain waited"], "\(label): \(trace.all)")
+        }
+        // Finished: both return at once again, and nothing is left parked.
+        guard await valueWithinHangBound(Task { await pair.keeper.waitUntilDrained(); return true }) != nil,
+              await valueWithinHangBound(Task { await pair.harness.waitUntilDrained(); return true }) != nil else {
+            Issue.record("a wait after the drain didn't return"); return
+        }
+        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.isEmpty)
+    }
 }
