@@ -1275,3 +1275,93 @@ struct KeeperCoreDestroyTimerTests {
         }
     }
 }
+/// The loop drivers on the core (#700 K2-2 4d-5 PR C, 4e): a tick land with the loops started,
+/// on a manual tick clock (`ManualTickClock`): the loop reports each sleep, the case advances to
+/// its deadline. The sync loop sleeps on the continuous clock (the land's hour), as the keeper's.
+@Suite("The loops of a live keeper on the core path (#700 K2-2 4d-5 PR C, 4e)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct KeeperCoreLoopTests {
+    private func looping(_ path: CorePathCase, _ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
+        TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
+            LandKeeperTesting.$path.withValue(path.path) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
+                                            enableLoopPhaseOffset: false, landID: "core-loops-\(name)")
+            }
+        }
+    }
+
+    /// Advances through `count` tick deadlines, each after the loop reached its sleep.
+    private func tick(_ clock: ManualTickClock, _ count: Int) async throws {
+        for k in 0..<count {
+            let deadline = try #require(await clock.nextSleep(), "no deadline before tick \(k)")
+            clock.advance(to: deadline)
+        }
+        // The last tick ran once the loop reached its next sleep.
+        _ = try #require(await clock.nextSleep(), "no deadline after the last tick")
+    }
+
+    @Test("4e: the owner's tick loop ticks on its clock: five deadlines, ticks 0 to 4", arguments: CorePathCase.allCases)
+    func loopTicks(_ path: CorePathCase) async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(path, clock, "ticks-\(path.rawValue)")
+        await keeper.awaitInitialization()
+        try await tick(clock, 5)
+        #expect(await keeper.debugLastCommittedTickId() == 4)
+        await keeper.forceShutdown()
+    }
+
+    @Test("4e: the drain ends the core's loops: their tasks end, and no tick runs after it")
+    func drainEndsTheLoops() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "drain")
+        await keeper.awaitInitialization()
+        try await tick(clock, 2)
+        let core = try #require(keeper.liveTurns)
+        let (tickLoop, syncLoop) = await core.loopTasksForTesting()
+        #expect(tickLoop != nil && syncLoop != nil, "both loops run")
+        await keeper.forceShutdown()
+        await tickLoop?.value
+        await syncLoop?.value
+        let committed = await keeper.debugLastCommittedTickId()
+        clock.advance(to: clock.now + .seconds(36_000))
+        #expect(await keeper.debugLastCommittedTickId() == committed)
+    }
+
+    @Test("4e S2: a second start cancels the old loops first: the old tasks end, and one tick runs per deadline")
+    func restartCancelsTheOldLoops() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "restart")
+        await keeper.awaitInitialization()
+        let core = try #require(keeper.liveTurns)
+        let (oldTick, oldSync) = await core.loopTasksForTesting()
+        #expect(oldTick != nil && oldSync != nil, "both loops run")
+        // The first loop's first sleep, then the restart's: the same epoch, so only the task differs.
+        _ = try #require(await clock.nextSleep(), "the first loop never slept")
+        await core.restartLoopsForTesting(epoch: await core.differentialRead().model.loopEpoch)
+        await oldTick?.value
+        await oldSync?.value
+        let before = await keeper.debugLastCommittedTickId()
+        try await tick(clock, 3)
+        #expect(await keeper.debugLastCommittedTickId() == before + 3, "one tick per deadline")
+        await keeper.forceShutdown()
+    }
+
+    @Test("4e S2: a keeper dropped without a drain releases its core while both loops sleep, and the loops end")
+    func droppedKeeperReleasesTheCore() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        weak var weakCore: LiveLandTurns<RoutingPinState>?
+        var loops: (tick: Task<Void, Never>?, sync: Task<Void, Never>?) = (nil, nil)
+        do {
+            let keeper = looping(.core, clock, "dropped")
+            await keeper.awaitInitialization()
+            _ = try #require(await clock.nextSleep(), "the tick loop never slept")
+            let core = try #require(keeper.liveTurns)
+            loops = await core.loopTasksForTesting()
+            weakCore = core
+        }
+        #expect(loops.tick != nil && loops.sync != nil, "both loops ran")
+        await loops.tick?.value
+        await loops.sync?.value
+        #expect(weakCore == nil, "the core is released")
+    }
+}
+
