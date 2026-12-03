@@ -46,6 +46,8 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case initialSyncAfterRead
     /// A flipped session's deferred-inbound drain, before it dispatches its next frame (#69).
     case inboundDrainDispatch
+    /// A drain's Task, after its drain ended and it removed its own record (#610).
+    case inboundDrainEnded
     /// The sync the lag timer requested (#332), before its `syncNow()`.
     case syncLagTimerSync
     /// A terminal lag close's Task (#332), before it asks the transport to close.
@@ -541,17 +543,37 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         inboundAfterFlip[sessionID]?.frames.count
     }
 
-    #if DEBUG
-    /// Debug only: the last drain started for each session, so a test can await its end.
-    private var inboundDrainTasksForTesting: [SessionID: Task<Void, Never>] = [:]
-    #endif
+    /// The drain running for each session, and the token of the start that made it, so a test
+    /// can await its end in every build (#610). An entry goes when its drain's Task ends, so
+    /// none outlives the drain; the token keeps an ending drain from removing a later one's.
+    private var inboundDrainsRunning: [SessionID: (token: UInt64, task: Task<Void, Never>)] = [:]
+    private var nextInboundDrainToken: UInt64 = 0
 
-    /// Tests only: returns once the session's last started drain has ended (it dispatched every
-    /// frame it held, or the session ended). Returns at once in release builds.
+    /// Tests only: returns once the session's running drain has ended (it dispatched every frame
+    /// it held, or the session ended), or at once when none runs. Production never awaits it:
+    /// work that must follow a session's drained frames goes through the membership queue.
     func waitForInboundDrainForTesting(_ sessionID: SessionID) async {
-        #if DEBUG
-        await inboundDrainTasksForTesting[sessionID]?.value
-        #endif
+        await inboundDrainsRunning[sessionID]?.task.value
+    }
+
+    /// Tests only: how many sessions have a drain running.
+    func inboundDrainsRunningForTesting() -> Int {
+        inboundDrainsRunning.count
+    }
+
+    /// Starts the session's drain in a Task of its own and records it until the Task ends.
+    private func startInboundDrain(_ sessionID: SessionID) {
+        nextInboundDrainToken += 1
+        let token = nextInboundDrainToken
+        // Actor-isolated: the Task can't run before this segment records it.
+        let task = Task {
+            await self.drainInbound(sessionID)
+            if self.inboundDrainsRunning[sessionID]?.token == token {
+                self.inboundDrainsRunning.removeValue(forKey: sessionID)
+            }
+            await self.holds.at(.inboundDrainEnded)
+        }
+        inboundDrainsRunning[sessionID] = (token, task)
     }
 
     func setDeferredInboundLimitForTesting(count: Int, bytes: Int) {
@@ -4361,10 +4383,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             // After the whole flip element (JoinResponse, firstSync, held events) is enqueued: the
             // flipped sessions' deferred frames, each from a Task of its own, never inline here.
             for sessionID in drainsToStart {
-                let drain = Task { await self.drainInbound(sessionID) }
-                #if DEBUG
-                inboundDrainTasksForTesting[sessionID] = drain
-                #endif
+                startInboundDrain(sessionID)
             }
         }
         // After the commit: the joins this plan's events took over the held-event bound. A full

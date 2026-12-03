@@ -22,9 +22,9 @@ package let testHangBound: Duration = .seconds(60)
 /// A test of the deadline itself sets its own short value (#904, #928).
 package let freezeWithoutDeadline: Duration = .seconds(3600)
 
-/// Whether the test support (and so the package) was built in debug. A test whose ordering
-/// depends on a wait probe that returns at once outside DEBUG builds gates on it
-/// (`.enabled(if: isDebugBuild, …)`), so a release run reports it skipped. A test that only
+/// Whether the test support (and so the package) was built in debug. A test that depends on a
+/// DEBUG-only behavior gates on it (`.enabled(if: isDebugBuild, …)`), so a release run reports
+/// it skipped; a wait probe is the same in every build (#610). A test that only
 /// reads a DEBUG-only observation puts `#if DEBUG` around that capture and its expectations
 /// instead, so release keeps the rest of its coverage (#748).
 #if DEBUG
