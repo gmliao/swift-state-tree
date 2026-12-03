@@ -9118,4 +9118,16 @@ package enum LandKeeperTesting {
     /// A keeper built under this skips its eager initialization: the first entry that awaits it
     /// starts it, and a core twin copied before then runs it on the core (K2-2 commit 1a).
     @TaskLocal package static var defersInitialization = false
+    /// The path a live keeper built under this takes (#700 K2-2 4d-5): `.actor` for today's
+    /// actor path, `.core` for the turn core behind the facade, nil for the default. The
+    /// differential keeps the actor path as its reference until K2-3 deletes it (suite trait
+    /// `.actorPath`); until the switch, `.core` builds a live keeper on the core. Read once, in
+    /// the keeper's init; `KeeperCensusTests.keeperPathIsTestOnly` checks no source sets it.
+    @TaskLocal package static var path: LandKeeperPath? = nil
+}
+
+/// The two paths a live keeper can be built on (`LandKeeperTesting.path`).
+package enum LandKeeperPath: Sendable {
+    case actor
+    case core
 }
