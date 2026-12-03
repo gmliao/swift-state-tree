@@ -92,7 +92,7 @@ private actor MockSink: ReevaluationSink {
 
 // MARK: - Tests
 
-@Suite("LandKeeper Reevaluation Output Mode Tests")
+@Suite("LandKeeper Reevaluation Output Mode Tests", .actorPath)
 struct LandKeeperReevaluationOutputModeTests {
 
     @Test("mode .reevaluation with outputMode .sinkOnly keeps current behavior - sink receives events, transport does not")

@@ -95,7 +95,7 @@ private final class TurnAllocationLog: @unchecked Sendable {
     var errors: [String] { lock.withLock { pairingErrors } }
 }
 
-@Suite("Keeper turn allocation budgets", .enabled(if: budgetsRequired, "release build on Linux (glibc) only"))
+@Suite("Keeper turn allocation budgets", .enabled(if: budgetsRequired, "release build on Linux (glibc) only"), .actorPath)
 struct LandKeeperAllocationBudgetTests {
     /// Turns run before counting: first-turn growth (tables, buffers) is not a turn's cost.
     static let warmupTurns = 8

@@ -343,7 +343,7 @@ private final class FailFirstStartMiddleware: HostMiddleware, @unchecked Sendabl
     func onShutdown(context: HostContext) async throws {}
 }
 
-@Suite("Shutdown budget (#351, decision C2a)")
+@Suite("Shutdown budget (#351, decision C2a)", .actorPath)
 struct ShutdownBudgetTests {
     @Test("the default 8 s: steps 1–2 get 2 s, the leaves end at 4 s, the destroy keeps a 4 s floor")
     func defaultSplit() {
@@ -376,7 +376,7 @@ struct ShutdownBudgetTests {
     }
 }
 
-@Suite("NIOLandHost graceful shutdown (#351)", .serialized, .timeLimit(.minutes(1)))
+@Suite("NIOLandHost graceful shutdown (#351)", .serialized, .timeLimit(.minutes(1)), .actorPath)
 struct GracefulShutdownTests {
     @Test("shutdown closes every session with 1001 after its leave, then destroys the land through the normal path")
     func leavesThenDestroy() async throws {
@@ -1193,7 +1193,7 @@ private final class StopResultRecorder: @unchecked Sendable {
     var value: StopLandResult? { lock.lock(); defer { lock.unlock() }; return stored }
 }
 
-@Suite("Land stop: the admin DELETE (#102)")
+@Suite("Land stop: the admin DELETE (#102)", .actorPath)
 struct LandStopTests {
     @Test("a stop runs its sessions' leaves, closes them with 4014, then destroys the land")
     func stopLeavesClosesAndDestroys() async throws {
@@ -1610,7 +1610,7 @@ private final class ProbeLog: @unchecked Sendable {
 @Suite(
     "A hosted land that fails (#535), without the host's stop hook",
     .timeLimit(.minutes(1))
-)
+, .actorPath)
 struct HostedLandFailureTests {
     private struct PlanFault: Error {}
 
@@ -1757,7 +1757,7 @@ private final class BoundedRace<T: Sendable>: @unchecked Sendable {
     }
 }
 
-@Suite("Land stop: a failed land (#535 B2)", .serialized, .timeLimit(.minutes(1)))
+@Suite("Land stop: a failed land (#535 B2)", .serialized, .timeLimit(.minutes(1)), .actorPath)
 struct FailedLandStopTests {
     @Test("a failed land is stopped by its host: sessions closed with 4016, no OnLeave, destroyed with .failed, detached")
     func failedLandIsStopped() async throws {
@@ -2102,7 +2102,7 @@ struct FailedLandStopTests {
     }
 }
 
-@Suite("Land stop flights: the sessions-closed latch (#535 B2)")
+@Suite("Land stop flights: the sessions-closed latch (#535 B2)", .actorPath)
 struct StopLatchTests {
     @Test("latches are by epoch: removing an old epoch's latch keeps a newer one, and a waiter holding a removed latch still returns")
     func latchesAreByEpoch() async {

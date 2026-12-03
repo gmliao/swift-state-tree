@@ -169,7 +169,7 @@ func releaseAndDrain(_ land: UntypedPayloadLand, _ submit: TestGate, _ failing: 
 
 // MARK: - Tests
 
-@Suite("A closed gate stops every frame, and the keeper sees a failure noted outside a turn (#696, #704)", .serialized, .timeLimit(.minutes(1)))
+@Suite("A closed gate stops every frame, and the keeper sees a failure noted outside a turn (#696, #704)", .serialized, .timeLimit(.minutes(1)), .actorPath)
 struct ClosedGatePendingFailureTests {
     @Test("an answer completed after another answer's failure closed the gate doesn't reach the transport (#696)", arguments: UntypedPayloadEncoding.allCases)
     func replyAfterAdapterCloseIsDropped(encoding: UntypedPayloadEncoding) async throws {

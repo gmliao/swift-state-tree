@@ -80,7 +80,7 @@ private func feature() -> ReevaluationFeatureConfiguration {
     )
 }
 
-@Suite("NIOLandHost: event names at registration (#521 PR 1b-2b)")
+@Suite("NIOLandHost: event names at registration (#521 PR 1b-2b)", .actorPath)
 struct EventNameHostRegistrationTests {
     @Test("register refuses a land with a registered event missing from the configuration's eventHashes, and maps nothing")
     func registerRefusesMissingHash() async throws {

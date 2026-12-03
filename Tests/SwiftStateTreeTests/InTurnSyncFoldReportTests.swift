@@ -300,7 +300,7 @@ final class FirstTickSleepSignal: @unchecked Sendable {
 /// The land's coincident-sync window: min(5 ms, tick / 4, sync / 4) with hourly loops.
 private let window = Duration.milliseconds(5)
 
-@Suite("In-turn sync: folds reported to the transport", .timeLimit(.minutes(1)))
+@Suite("In-turn sync: folds reported to the transport", .timeLimit(.minutes(1)), .actorPath)
 struct InTurnSyncFoldReportTests {
     func makeKeeper(
         _ transport: FoldRecordingTransport,
