@@ -13,10 +13,13 @@
 //   hop:     each call into the keeper hops on into the core's actor of the same land and back
 //            (the keeper/LiveLandTurns pair). Executor objects: both actors share one object;
 //            default actors: two default executors.
+//   fan-in:  8 caller tasks per land each await 250 calls into the keeper actor at once (2000
+//            calls per land), so the land's queue holds several jobs and the executor object's
+//            lock is contended, as a land's transport, adapter and loops are.
 // and the ratio executor objects / default actors for each.
 //
-// Expected: every ratio printed; the plan's bar is a ratio of at least 0.8 for both patterns at
-// both scales (see the plan's Gates for what happens below it).
+// Expected: every ratio printed; the plan's bar is a ratio of at least 0.8 for all three patterns
+// at both scales (see the plan's Gates for what happens below it).
 import Foundation
 
 final class Counter: @unchecked Sendable {
@@ -33,6 +36,7 @@ let executorDeinits = Counter()
 final class LandExecutor: SerialExecutor, @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [UnownedJob] = []
+    private var head = 0  // next job to run; O(1) take under fan-in (no removeFirst)
     private var draining = false
 
     func enqueue(_ job: UnownedJob) {
@@ -54,8 +58,15 @@ final class LandExecutor: SerialExecutor, @unchecked Sendable {
     /// The next job, or nil (and the drain marked stopped) when the queue is empty.
     private func takeNext() -> UnownedJob? {
         lock.withLock {
-            if queue.isEmpty { draining = false; return nil }
-            return queue.removeFirst()
+            if head == queue.count {
+                queue.removeAll(keepingCapacity: true)
+                head = 0
+                draining = false
+                return nil
+            }
+            let job = queue[head]
+            head += 1
+            return job
         }
     }
 
@@ -96,10 +107,14 @@ actor DefaultCore {
 
 let callsPerLand = 2000
 
-func measure(_ lands: Int, _ run: @escaping @Sendable (Int) async -> Void) async -> Double {
+let fanIn = 8
+
+func measure(_ lands: Int, callers: Int = 1, _ run: @escaping @Sendable (Int, Int) async -> Void) async -> Double {
     let start = ContinuousClock.now
     await withTaskGroup(of: Void.self) { group in
-        for i in 0..<lands { group.addTask { await run(i) } }
+        for i in 0..<lands {
+            for _ in 0..<callers { group.addTask { await run(i, callsPerLand / callers) } }
+        }
     }
     let elapsed = ContinuousClock.now - start
     let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
@@ -110,16 +125,17 @@ func median(_ xs: [Double]) -> Double { xs.sorted()[xs.count / 2] }
 
 func pThroughput() async {
     for lands in [100, 1000] {
-        for pattern in ["outside", "hop"] {
+        for pattern in ["outside", "hop", "fan-in"] {
+            let callers = pattern == "fan-in" ? fanIn : 1
             var objectRuns: [Double] = [], defaultRuns: [Double] = []
             for _ in 0..<5 {
                 let objects = (0..<lands).map { _ in ObjectKeeper(LandExecutor()) }
-                objectRuns.append(await measure(lands) { i in
-                    for _ in 0..<callsPerLand { _ = pattern == "hop" ? await objects[i].hop() : await objects[i].work() }
+                objectRuns.append(await measure(lands, callers: callers) { i, calls in
+                    for _ in 0..<calls { _ = pattern == "hop" ? await objects[i].hop() : await objects[i].work() }
                 })
                 let defaults = (0..<lands).map { _ in DefaultKeeper() }
-                defaultRuns.append(await measure(lands) { i in
-                    for _ in 0..<callsPerLand { _ = pattern == "hop" ? await defaults[i].hop() : await defaults[i].work() }
+                defaultRuns.append(await measure(lands, callers: callers) { i, calls in
+                    for _ in 0..<calls { _ = pattern == "hop" ? await defaults[i].hop() : await defaults[i].work() }
                 })
             }
             let o = median(objectRuns), d = median(defaultRuns)
