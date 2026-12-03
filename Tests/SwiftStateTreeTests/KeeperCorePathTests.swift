@@ -106,13 +106,6 @@ private final class ReenteringWitnessTransport: LandKeeperTransport, @unchecked 
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-/// An exit test of the loop refusal must stop on the refusal itself, not on another crash such
-/// as the eager start's debug `initializeDone` assert (Review r4 on #1037).
-private func expectLoopRefusal(_ result: ExitTest.Result?, sourceLocation: SourceLocation = #_sourceLocation) {
-    let text = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
-    #expect(text.contains("the core path builds no loops until 4e"), sourceLocation: sourceLocation)
-}
-
 extension LiveLandTurns {
     /// Whether the core's side holds an empty keeper reference (tests): the core reaches its
     /// keeper only through the owner box, never through the side's actor-path stagings.
@@ -485,36 +478,6 @@ struct KeeperCorePathTests {
         }
         await #expect(throws: LandInitializationError.self) { try await failing.initialize() }
         await failing.waitUntilDrained()
-    }
-
-    /// Runs on the cloud worker (an exit test). The child has no task-local of the parent, so
-    /// it sets the path itself.
-    @Test("Until 4e, a core-path keeper of a land with a tick loop refuses autoStartLoops: true")
-    func coreRefusesAutoStartLoops() async {
-        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            _ = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState())
-            }
-        }
-        expectLoopRefusal(result)
-    }
-
-    /// Runs on the cloud worker (an exit test): the sync interval alone is refused too (Review
-    /// r3 on #1037, mutant #18).
-    @Test("Until 4e, a core-path keeper of a land with only a sync loop refuses autoStartLoops: true")
-    func coreRefusesAutoStartSyncLoop() async {
-        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            _ = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeper<RoutingPinState>(
-                    definition: Land("core-path-sync-only", using: RoutingPinState.self) {
-                        Rules {}
-                        Lifetime { StateSync(every: .seconds(3600)) { _, _ in } }
-                    },
-                    initialState: RoutingPinState()
-                )
-            }
-        }
-        expectLoopRefusal(result)
     }
 
     /// Review r1/r2 on #1037, MF1's second half: with no init transport, a first entry that
