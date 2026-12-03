@@ -393,7 +393,7 @@ private func accepted(_ outcome: ServerInputOutcome, sourceLocation: SourceLocat
     return sequence
 }
 
-@Suite("Server-originated turn inputs (#387)", .timeLimit(.minutes(1)))
+@Suite("Server-originated turn inputs (#387)", .timeLimit(.minutes(1)), .actorPath)
 struct ServerInputTests {
     @Test("A tick land applies a server input in its next tick, with the system identity, and records it")
     func appliedInNextTickWithSystemIdentity() async throws {

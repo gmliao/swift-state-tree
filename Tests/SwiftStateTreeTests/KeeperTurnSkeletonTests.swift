@@ -445,7 +445,7 @@ private func attachedKeeper(
     return (keeper, transport, tracker)
 }
 
-@Suite("The turn skeleton: outputs, the depth and the re-entry sentinel (#700 K1b-5a)", .timeLimit(.minutes(1)))
+@Suite("The turn skeleton: outputs, the depth and the re-entry sentinel (#700 K1b-5a)", .timeLimit(.minutes(1)), .actorPath)
 struct KeeperTurnSkeletonTests {
     @Test("A re-entry during a requested sync-only turn ends the land in that turn", arguments: [
         TurnSkeletonReenteringTransport.Where.phase, .joinsAwaitingSync, .phaseRequestingSyncTurn,

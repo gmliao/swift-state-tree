@@ -375,7 +375,7 @@ struct CensusState: StateNodeProtocol {
     public init() {}
 }
 
-@Suite("The keeper's census: every stored field has one home (#700 K1b-4)")
+@Suite("The keeper's census: every stored field has one home (#700 K1b-4)", .actorPath)
 struct KeeperCensusTests {
     private func keeper() -> LandKeeper<CensusState> {
         let land = Land("census", using: CensusState.self) {

@@ -287,7 +287,7 @@ private func recordedAdd(_ amount: Int, sequence: Int64, tickId: Int64, player: 
     )
 }
 
-@Suite("Forced shutdown as a turn (#382)", .timeLimit(.minutes(1)))
+@Suite("Forced shutdown as a turn (#382)", .timeLimit(.minutes(1)), .actorPath)
 struct ShutdownTurnTests {
     @Test("The clear, the drop and the drain flag are seen together right after the shutdown turn, before the destroy", arguments: ShutdownPath.allCases)
     func oneTurn(path: ShutdownPath) async throws {

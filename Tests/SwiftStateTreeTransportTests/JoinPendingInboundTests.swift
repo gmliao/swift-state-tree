@@ -252,7 +252,7 @@ private struct PendingHarness {
     "Frames of a session whose join waits for its flip (#69)",
     .timeLimit(.minutes(1)),
     .resolverDeadlinesOff
-)
+, .actorPath)
 struct JoinPendingInboundTests {
     @Test("Frames sent during the join are applied after OnJoin, in order, after the JoinResponse")
     func framesDuringJoinApplyAfterOnJoin() async throws {

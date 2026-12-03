@@ -231,7 +231,7 @@ private func expectReplayMatchesLive(_ run: RecordedPayloadRun, sourceLocation: 
     )
 }
 
-@Suite("A recorded payload's bytes replay to the value live applied (#700 K1a)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A recorded payload's bytes replay to the value live applied (#700 K1a)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct RecordedPayloadReplayTests {
     static let encodings: [TransportEncoding] = [.json, .opcodeJsonArray, .messagepack]
 
