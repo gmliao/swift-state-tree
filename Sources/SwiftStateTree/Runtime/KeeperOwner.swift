@@ -403,6 +403,83 @@ extension LiveLandTurns {
     }
 }
 
+/// The facade's reads of the state and the players (#700 K2-2 4d-5 step 3b, B1).
+extension LiveLandTurns {
+    /// An entry session's two fields (`entrySession(for:)`), a Sendable pair.
+    struct EntrySession: Sendable {
+        let clientID: ClientID?
+        let sessionID: SessionID?
+    }
+
+    /// `LandKeeper.currentState()`. Refused during a step (4d-5 plan, P-state): the core can't be
+    /// read while a step holds it, where the keeper's own read traps. The refusal fails the land
+    /// (`keeperReentry`) and answers an empty `State()`, which no caller can mistake for the
+    /// land's: the land has failed by the time the call returns.
+    func currentState() -> State {
+        guard !refusesDuringStep("currentState") else { return State() }
+        return core.read { $0.state }
+    }
+
+    /// `LandKeeper.currentStateLocated()`: the state, its read position and whether the sync
+    /// stream is recorded, from one read. Refused during a step, as `currentState()`: an empty
+    /// state at the position of the last step's end, unrecorded.
+    func currentStateLocated() -> (state: State, position: SyncReadPosition, recordsSyncStream: Bool) {
+        guard !refusesDuringStep("currentStateLocated") else {
+            return (State(), SyncReadPosition(observedTickId: store.debugMirror.lastCommittedTickId, sequence: 0, afterPass: nil), false)
+        }
+        let records = recordsSyncStream()
+        let position = store.withSide { side in core.read { $0.syncReadPosition(keeperBehavior, side) } }
+        return (core.read { $0.state }, position, records)
+    }
+
+    /// `LandKeeper.recordsSyncStream`: a live land with a recorder whose attached transport syncs
+    /// in turn (the core's stored binding).
+    func recordsSyncStream() -> Bool {
+        keeperBehavior.config.mode == .live && keeperBehavior.reevaluationRecorder != nil && isUsingInTurnSync()
+    }
+
+    /// `LandKeeper.isUsingInTurnSync()`: the core's stored binding for its attached transport.
+    /// A read: during a step (the adapter asks while recording a clear) it answers the binding as
+    /// of the last step's end, as the debug reads do, since the step holds the side.
+    func isUsingInTurnSync() -> Bool {
+        core.isStepping ? store.debugMirror.syncsInTurn : store.withSide { $0.syncsInTurn(keeperBehavior) }
+    }
+
+    /// `LandKeeper.submitSyncStream(_:outsideTurn:)`: the `.syncStreamDraft` input, which steps
+    /// now when no step or batch runs. The adapter submits only outside a turn (a standalone
+    /// initial sync's entries, a disconnect's clear); an in-turn phase returns its drafts with
+    /// its output. Refused during a step, as the keeper's (`bodyDepth`, `noteReentry`).
+    func submitSyncStream(_ drafts: [SyncStreamDraft], outsideTurn: Bool) {
+        guard !refusesDuringStep("submitSyncStream") else { return }
+        sendNoted(.syncStreamDraft(drafts, outsideTurn: outsideTurn))
+    }
+
+    /// `LandKeeper.playerCount()`. During a step, the count at the last step's end is not kept,
+    /// so the read is refused as `currentState()` and answers 0.
+    func playerCount() -> Int {
+        guard !refusesDuringStep("playerCount") else { return 0 }
+        return core.read { $0.players.count }
+    }
+
+    /// `LandKeeper.entrySession(for:)`. Refused during a step, as `playerCount()`: nil.
+    func entrySession(for playerID: PlayerID) -> EntrySession? {
+        guard !refusesDuringStep("entrySession") else { return nil }
+        return core.read { $0.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID) } }
+    }
+
+    /// `LandKeeper.serverInputCapRejections` and `stateHashUnavailableCount`: the model's
+    /// counters. Refused during a step, they answer 0.
+    func serverInputCapRejections() -> Int {
+        guard !refusesDuringStep("serverInputCapRejections") else { return 0 }
+        return core.read { $0.serverInputCapRejections }
+    }
+
+    func stateHashUnavailableCount() -> Int {
+        guard !refusesDuringStep("stateHashUnavailableCount") else { return 0 }
+        return core.read { $0.stateHashUnavailableTotal }
+    }
+}
+
 /// The core path's synchronous forward (#700 K2-2 4d-5 step 3a): a keeper entry with a facade
 /// twin runs it on its core, started, on the executor the keeper and the core share (the
 /// keeper's `LandExecutorHost`), so no hop is needed. The async entries forward with `await`.

@@ -617,6 +617,7 @@ extension KeeperModel: TurnMachine {
         defer {
             store.debugMirror.debugFrozen = debugFrozen
             store.debugMirror.lastCommittedTickId = lastCommittedTickId
+            store.debugMirror.syncsInTurn = store.withSide { $0.syncsInTurn(behavior) }
         }
         if let kind = coreRefusal(behavior, hasTransport: store.withSide({ side in side.holdsLivePort }), input) {
             store.withSide { side in side.coreInputReplies.refusals.append("\(input.routeName): \(kind.message)") }
@@ -1228,6 +1229,7 @@ extension KeeperModel: TurnMachine {
         defer {
             store.debugMirror.debugFrozen = debugFrozen
             store.debugMirror.lastCommittedTickId = lastCommittedTickId
+            store.debugMirror.syncsInTurn = store.withSide { $0.syncsInTurn(behavior) }
         }
         let answer = answerQuery(behavior, store, query)
         // A query step can fail the land (a refused `callOut` → `failLand`): its teardown, the
