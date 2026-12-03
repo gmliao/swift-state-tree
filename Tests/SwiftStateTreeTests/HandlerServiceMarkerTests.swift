@@ -24,6 +24,16 @@ final class MarkerStats: LandSinkService, @unchecked Sendable {
     var calls: Int { count.withLock { $0 } }
 }
 
+/// A sink base class. Its pure subclass, registered under it, is a sink to handlers (#1018).
+class MarkerBaseSink: LandSinkService, @unchecked Sendable {
+    private let count = Mutex(0)
+    func note() { count.withLock { $0 += 1 } }
+    var calls: Int { count.withLock { $0 } }
+}
+
+/// A pure subclass of a sink class.
+final class MarkerPureSub: MarkerBaseSink, PureLandService, @unchecked Sendable {}
+
 /// A service with both markers. A handler can't fetch it; validate reads it as pure.
 struct MarkerBoth: PureLandService, LandSinkService {
     let value: Int
@@ -73,13 +83,16 @@ private func markerLand() -> LandDefinition<MarkerState> {
             Tick(every: .seconds(3600)) { state, ctx in
                 state.ticks += 1
                 ctx.services.get(MarkerStats.self)?.note()
+                ctx.services.get(MarkerBaseSink.self)?.note()
             }
         }
     }
 }
 
-private func markerServices(_ stats: MarkerStats) -> LandServices {
+/// The land's services; `baseSink`, when given, is registered under `MarkerBaseSink`.
+private func markerServices(_ stats: MarkerStats, baseSink: MarkerBaseSink? = nil) -> LandServices {
     var services = LandServices()
+    if let baseSink { services.register(baseSink, as: MarkerBaseSink.self) }
     services.register(MarkerPrice(value: 3), as: MarkerPrice.self)
     services.register(stats, as: MarkerStats.self)
     services.register(MarkerBoth(value: 5), as: MarkerBoth.self)
@@ -93,9 +106,11 @@ private func tempRecordPath() -> String {
 }
 
 /// The live run, recorded: a join, an action and two ticks. Returns the record and the state.
-private func recordLive(stats: MarkerStats) async throws -> (path: String, state: MarkerState) {
+private func recordLive(
+    stats: MarkerStats, baseSink: MarkerBaseSink? = nil
+) async throws -> (path: String, state: MarkerState) {
     let keeper = LandKeeper<MarkerState>(
-        definition: markerLand(), initialState: MarkerState(), services: markerServices(stats),
+        definition: markerLand(), initialState: MarkerState(), services: markerServices(stats, baseSink: baseSink),
         enableLiveStateHashRecording: true, autoStartLoops: false, landID: markerLandID
     )
     let recorder = try #require(await keeper.getReevaluationRecorder())
@@ -181,5 +196,65 @@ struct HandlerServiceMarkerTests {
 
         #expect(await replay.currentState().bothInValidate == 5, "the recorded action replayed")
         #expect(observerStats.calls == 0, "a replaying keeper drops a sink from a player's services")
+    }
+}
+
+@Suite("A replaying keeper decides a sink by the type it was registered under too (#1018)")
+struct SinkRegisteredTypeTests {
+    @Test("A pure subclass registered under a sink base class is dropped")
+    func pureSubclassUnderSinkBaseIsDropped() {
+        var services = LandServices()
+        services.register(MarkerPureSub(), as: MarkerBaseSink.self)
+        #expect(services.get(MarkerBaseSink.self) != nil)
+        #expect(services.removingSinks().get(MarkerBaseSink.self) == nil)
+    }
+
+    @Test("A sink registered under the existential is still dropped, by its value")
+    func existentialSinkIsDropped() {
+        var services = LandServices()
+        services.register(MarkerStats() as any LandSinkService, as: (any LandSinkService).self)
+        #expect(services.get((any LandSinkService).self) != nil)
+        #expect(services.removingSinks().get((any LandSinkService).self) == nil)
+    }
+
+    @Test("A both-markers type and a pure subclass registered under itself stay")
+    func pureRegistrationsStay() {
+        var services = LandServices()
+        services.register(MarkerBoth(value: 5), as: MarkerBoth.self)
+        services.register(MarkerPureSub(), as: MarkerPureSub.self)
+        let replayed = services.removingSinks()
+        #expect(replayed.get(MarkerBoth.self)?.value == 5)
+        #expect(replayed.get(MarkerPureSub.self) != nil)
+    }
+
+    @Test("A merge keeps the registration that wins, with its registered type")
+    func mergeKeepsTheWinnersRegistration() {
+        var base = LandServices()
+        base.register(MarkerPureSub(), as: MarkerPureSub.self)
+        var player = LandServices()
+        player.register(MarkerPureSub(), as: MarkerBaseSink.self)
+        let merged = base.merging(player).removingSinks()
+        #expect(merged.get(MarkerBaseSink.self) == nil)
+        #expect(merged.get(MarkerPureSub.self) != nil)
+    }
+
+    @Test("Replayed, a pure subclass registered under a sink base class is never called")
+    func replayNeverCallsIt() async throws {
+        let liveSink = MarkerPureSub()
+        let (path, live) = try await recordLive(stats: MarkerStats(), baseSink: liveSink)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        #expect(liveSink.calls == 2, "live, both ticks call it")
+
+        let replaySink = MarkerPureSub()
+        let replay = LandKeeper<MarkerState>(
+            definition: markerLand(), initialState: MarkerState(), mode: .reevaluation,
+            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
+            services: markerServices(MarkerStats(), baseSink: replaySink), autoStartLoops: false
+        )
+        await replay.stepTickOnce()
+        await replay.stepTickOnce()
+
+        #expect(await replay.currentState().ticks == live.ticks)
+        #expect(replaySink.calls == 0, "a replaying keeper drops a service whose registered type is a sink")
     }
 }
