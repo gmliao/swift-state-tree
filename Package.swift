@@ -282,6 +282,22 @@ let package = Package(
             path: "Tests/SwiftStateTreeTestSupport"
         ),
 
+        // 🔹 Allocation budgets: a keeper turn's exact allocation count (release, Linux). Its own
+        // test target, so the counter's allocation functions are linked into this runner only.
+        .target(
+            name: "CAllocationCounter",
+            path: "Tests/CAllocationCounter"
+        ),
+        .testTarget(
+            name: "SwiftStateTreeAllocationTests",
+            dependencies: [
+                "CAllocationCounter",
+                "SwiftStateTree",
+                "SwiftStateTreeMacros",
+            ],
+            path: "Tests/SwiftStateTreeAllocationTests"
+        ),
+
         // 🔹 Transport tests
         .testTarget(
             name: "SwiftStateTreeTransportTests",
