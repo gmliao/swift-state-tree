@@ -5197,29 +5197,32 @@ extension KeeperCoreDifferentialTests {
     @Test("A resolution of another sequence, while the core's initialization is in .resolving, stops the process: the result step checks the sequence its request left, not only the phase (966 mutant (f))")
     func staleInitializeResolutionStops() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
-            let gate = WatermarkGate()
-            let pair = await CoreDiffPair.make(shape, "init-stale-resolution", initializes: false, before: { CoreDiffInitGates.set($0, gate) })
-            await pair.harness.drive(.initialize)
-            // The core's resolvers are held, so its phase is `.resolving(sequence:)` of this
-            // request; a resolution carrying another sequence is a broken flow.
-            guard await gate.waitUntilEntered("the core's OnInitialize resolver"),
-                  let resolving = pair.harness.initializeResolvingSeen.value else { return }
-            let stale = LandKeeper<CoreDiffState>.InitializeResolving(
-                handler: resolving.handler,
-                ctx: resolving.ctx,
-                sequence: resolving.sequence + 1,
-                sequenceAfterTake: resolving.sequenceAfterTake,
-                executors: resolving.executors,
-                resolverContext: resolving.resolverContext,
-                cancellation: resolving.cancellation
-            )
-            await pair.harness.drive(.initializeResolved(stale, .success(resolving.ctx), initializationTaskCancelled: false))
-            // A waiter queued behind it: answered only if the stale resolution was applied, so
-            // the body doesn't end (and the process exit 0) before the stale input steps. The
-            // harness calls with `.ignoresCancel`: bounded, a lost reply ends the body (exit 0,
-            // the case fails) instead of hanging the child.
-            _ = await replyWithinHangBound(pair, .awaitInitialized)
+            // The child process has no task-local from the suite's trait: set the path here.
+            await LandKeeperTesting.$path.withValue(.actor) {
+                let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
+                let gate = WatermarkGate()
+                let pair = await CoreDiffPair.make(shape, "init-stale-resolution", initializes: false, before: { CoreDiffInitGates.set($0, gate) })
+                await pair.harness.drive(.initialize)
+                // The core's resolvers are held, so its phase is `.resolving(sequence:)` of this
+                // request; a resolution carrying another sequence is a broken flow.
+                guard await gate.waitUntilEntered("the core's OnInitialize resolver"),
+                      let resolving = pair.harness.initializeResolvingSeen.value else { return }
+                let stale = LandKeeper<CoreDiffState>.InitializeResolving(
+                    handler: resolving.handler,
+                    ctx: resolving.ctx,
+                    sequence: resolving.sequence + 1,
+                    sequenceAfterTake: resolving.sequenceAfterTake,
+                    executors: resolving.executors,
+                    resolverContext: resolving.resolverContext,
+                    cancellation: resolving.cancellation
+                )
+                await pair.harness.drive(.initializeResolved(stale, .success(resolving.ctx), initializationTaskCancelled: false))
+                // A waiter queued behind it: answered only if the stale resolution was applied, so
+                // the body doesn't end (and the process exit 0) before the stale input steps. The
+                // harness calls with `.ignoresCancel`: bounded, a lost reply ends the body (exit 0,
+                // the case fails) instead of hanging the child.
+                _ = await replyWithinHangBound(pair, .awaitInitialized)
+            }
         }
         #if DEBUG
         // An optimized build's `preconditionFailure` traps without its message: the message is
@@ -5681,10 +5684,13 @@ struct KeeperCoreSetTransportTests {
     @Test("A live core's attach of a port whose witness rejects the owner stops the process with the keeper's message (MF1)")
     func rejectingWitnessStopsTheProcess() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "attach-rejecting")
-            let port = CoreDiffTraceTransport(CoreDiffTrace())
-            port.witnessAnswer = false
-            await pair.harness.drive(.setTransport(port, owner: pair.harness.owner))
+            // The child process has no task-local from the suite's trait: set the path here.
+            await LandKeeperTesting.$path.withValue(.actor) {
+                let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "attach-rejecting")
+                let port = CoreDiffTraceTransport(CoreDiffTrace())
+                port.witnessAnswer = false
+                await pair.harness.drive(.setTransport(port, owner: pair.harness.owner))
+            }
         }
         let stderr = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
         #expect(stderr.contains("a live keeper's transport must run its sync phase in turn"), "\(stderr)")

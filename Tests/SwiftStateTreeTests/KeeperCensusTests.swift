@@ -497,6 +497,42 @@ struct KeeperCensusTests {
         #expect(setters.isEmpty, "a production path could pick the keeper's path: \(setters)")
     }
 
+    /// An exit test's body runs in a child process, which has no task-local from the suite's
+    /// trait (4d-5 PR C): an exit test in an `.actorPath` suite (or test) that doesn't set the
+    /// path itself builds its keepers on the core. Each one sets it within its first lines.
+    @Test("Every exit test in an .actorPath scope sets the path in its child (4d-5 PR C)")
+    func exitTestsInActorPathScopesSetThePath() throws {
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        // Spelled in parts, so this file's own lines don't match.
+        let exitTest = "processExits" + "With", actorPath = ".actor" + "Path", setter = "$path.withValue(.actor)"
+        var missing: [String] = []
+        let files = FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil)
+        while let file = files?.nextObject() as? URL {
+            guard file.pathExtension == "swift" else { continue }
+            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            // An attribute may span lines: it is read from its `@Suite` / `@Test(` line up to the
+            // declaration it applies to (a type for a suite, a `func` for a test).
+            var suiteIsActor = false, testIsActor = false
+            var readingSuite = false, readingTest = false
+            for (index, line) in lines.enumerated() {
+                let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
+                let trimmed = code.trimmingCharacters(in: .whitespaces)
+                if code.hasPrefix("@Suite") { readingSuite = true; suiteIsActor = false }
+                if trimmed.hasPrefix("@Test(") { readingTest = true; testIsActor = false }
+                if readingSuite, code.contains(actorPath) { suiteIsActor = true }
+                if readingTest, code.contains(actorPath) { testIsActor = true }
+                if readingSuite, ["struct ", "final class ", "class ", "enum ", "extension "].contains(where: { trimmed.hasPrefix($0) }) { readingSuite = false }
+                if readingTest, trimmed.contains("func ") { readingTest = false }
+                guard code.contains(exitTest), suiteIsActor || testIsActor else { continue }
+                let body = lines[(index + 1)..<min(lines.count, index + 4)]
+                if !body.contains(where: { $0.contains(setter) }) {
+                    missing.append("\(file.lastPathComponent):\(index + 1)")
+                }
+            }
+        }
+        #expect(missing.isEmpty, "exit tests in an .actorPath scope whose child doesn't set the path: \(missing)")
+    }
+
     @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`; 4d-5: `.destroyTimerFired`, `.landFailure`, `.awaitActionJobs`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")
     func inputRoutesSplitTheCases() {
         let routed = KeeperInputRoutes.routed, deferred = Set(KeeperInputRoutes.deferred.keys)
