@@ -379,11 +379,18 @@ struct KeeperCorePathTests {
         }
         while await gate.waitingCount == 0 { await Task.yield() } // wall-clock: the resolver's arrival has no event; bounded by the suite's time limit
         await keeper.waitForActionJobs()
-        let log = await keeper.currentState().log
-        #expect(log.contains("gated:\(path.rawValue)"), "the action applied before the wait returned: \(log)")
+        // The wait's contract: every job registered when it started has left the owner's table
+        // (delivered). A tickless land applies the delivered action in its input drain, which
+        // may run after the wait returns, so the log is read after a freeze settles the work.
         if let core = keeper.liveTurns {
             #expect(await core.differentialRead().model.actionJobs.isEmpty, "no job left on the core")
+        } else {
+            #expect(await keeper.differentialReadForTesting().model.actionJobs.isEmpty, "no job left on the keeper")
         }
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(30)))
+        await keeper.debugResume(generation: 1)
+        let log = await keeper.currentState().log
+        #expect(log.contains("gated:\(path.rawValue)"), "the action applied: \(log)")
         _ = try await action.value
         await keeper.forceShutdown()
     }
