@@ -836,6 +836,7 @@ When `isStepping` is true, the facade's `setTransport` increments `reentryViolat
       ✔ facadeRejoinCancelledAsTheLeaveEndsIsVoid, joinCancelledDuringOnJoinCompletes, (e), W6, W6c, W6d
       ```
       Both C2 cases pass after the `.failure` arms read the flag. `facadeRejoinCancelledAsTheLeaveEndsIsVoid` pins code that was already right: a facade rejoin cancelled from the `leave-ended` probe is released with only its flag set, so the release's `|| callerCancelled` voids it (mutant m6d drops that half). The OnJoin cases now wait for the `.joinCallerCancelled` wake to step before releasing OnJoin's resolver (m5e). Each "cancel during X" case waits for the cancel to be taken before it releases X.
+    - **Probes:** the three failing-first runs above (at f80ea1f5, 66465444 and 82fc8514), recorded before each fix and committed with it (#1004).
     - **A test-only end state (Codex's nit).** After `.endCoreForTesting` in `.recording` with no drain, a later `.shutdown` parks: `.shutdownRecorded` asks for a drain on the ended `.land`. No production path ends the core early. If 4d-5 adds an early teardown, it gets an explicit end state that a later `.shutdown` and `.awaitDrained` answer from.
 
     **4d-3's rows (2026-12-03, as built on the PR 2 branch).** Each entry is `async`, so it needs no step refusal. Each first waits for the initialization (`.awaitInitialized`, 4d-4; its failure rethrown, except as the rows say). A tick land takes it in a query, answered in place; a tickless land in a call that its input turn answers.
