@@ -8,6 +8,7 @@
 // on replay, so validate reads the same answer live and replayed.
 
 import Foundation
+import Logging
 import Synchronization
 import Testing
 @testable import SwiftStateTree
@@ -256,5 +257,42 @@ struct SinkRegisteredTypeTests {
 
         #expect(await replay.currentState().ticks == live.ticks)
         #expect(replaySink.calls == 0, "a replaying keeper drops a service whose registered type is a sink")
+    }
+}
+
+/// A service with no marker: a handler's context can't fetch it.
+private struct MarkerUnmarkedClock: Sendable {
+    let now: Int
+}
+
+@Suite("A ResolverContext built by hand sees only the services it is given (#1019)")
+struct ResolverContextServicesTests {
+    private func landContext() -> LandContext {
+        var services = LandServices()
+        services.register(MarkerUnmarkedClock(now: 7), as: MarkerUnmarkedClock.self)
+        return LandContext(
+            landID: markerLandID, playerID: markerPlayer, clientID: markerClient, sessionID: markerSession,
+            services: services, logger: Logger(label: "test"), deviceID: nil, metadata: [:],
+            emitEventHandler: { _, _ in }, requestSyncNowHandler: { }, requestSyncBroadcastOnlyHandler: { }
+        )
+    }
+
+    @Test("The public init reads the services argument, not the land context's bag")
+    func publicInitTakesItsArgument() {
+        let ctx = landContext()
+        let empty = ResolverContext(landContext: ctx, currentState: MarkerState(), services: LandServices())
+        #expect(empty.services.get(MarkerUnmarkedClock.self) == nil)
+
+        var given = LandServices()
+        given.register(MarkerUnmarkedClock(now: 9), as: MarkerUnmarkedClock.self)
+        let withGiven = ResolverContext(landContext: ctx, currentState: MarkerState(), services: given)
+        #expect(withGiven.services.get(MarkerUnmarkedClock.self)?.now == 9)
+        #expect(withGiven.playerID == markerPlayer)
+    }
+
+    @Test("The runtime's init keeps the land context's full services")
+    func runtimeInitKeepsAll() {
+        let resolverContext = ResolverContext(landContext: landContext(), currentState: MarkerState())
+        #expect(resolverContext.services.get(MarkerUnmarkedClock.self)?.now == 7)
     }
 }

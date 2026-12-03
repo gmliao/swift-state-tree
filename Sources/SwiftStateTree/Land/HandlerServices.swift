@@ -52,6 +52,9 @@ public typealias ReadOnlyLandServices = PureLandServices
 /// read it in a resolver, whose output is recorded. A service registered under an existential
 /// type (`register(x, as: (any P).self)`) can't be fetched either, because an existential
 /// doesn't conform to the marker. Register it under its concrete type.
+///
+/// The markers are a typed guard, not a sandbox: `Mirror(reflecting:)` still shows the stored
+/// bag.
 public struct HandlerServices: Sendable {
     /// Every registered service; `LandContext.allServices` reads it.
     let base: LandServices

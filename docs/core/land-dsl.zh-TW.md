@@ -302,6 +302,8 @@ HandleAction(Buy.self) { state, action, ctx in
 
 以 existential 型別註冊的 service（`register(x, as: (any P).self)`）無法取得，因為 existential 不遵循它所寫的 marker。請以其具體型別註冊。
 
+這兩個 marker 是型別上的防護，不是沙箱：handler 無法寫出其他 service 的型別，但 `Mirror(reflecting: ctx.services)` 仍看得到 context 持有的整包 service。在 handler 裡建立的 `ResolverContext` 使用你傳入的 services（`init(landContext:currentState:services:)`），因此只碰得到 handler 自己建立的那一包。在 replaying keeper 上，仍會執行的 resolver（observer 的 `CanJoin` resolver）也看不到 sink。
+
 ## Resolver
 
 `HandleAction`、`CanJoin`、`OnJoin`、`OnLeave`、`OnInitialize` 與 `OnFinalize` 可宣告 resolver。Resolver 在 handler 之前並行執行，handler 以參數收到其輸出：
