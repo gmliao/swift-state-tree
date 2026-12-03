@@ -154,7 +154,7 @@ private actor GatedRunner: ReevaluationRunnerProtocol {
     }
 }
 
-@Suite("Monitor tickets", .timeLimit(.minutes(1)))
+@Suite("Monitor tickets", .timeLimit(.minutes(1)), .actorPath)
 struct MonitorTicketTests {
     // MARK: Ticket kinds
 
@@ -633,7 +633,7 @@ private struct MonitorFixture {
     }
 }
 
-@Suite("Monitor tickets gate monitor land creation", .timeLimit(.minutes(1)))
+@Suite("Monitor tickets gate monitor land creation", .timeLimit(.minutes(1)), .actorPath)
 struct MonitorTicketGateTests {
     @Test("A forged ID creates no monitor land and builds no services", arguments: ["uuid", "replay-ticket", "bad-mac", "other-key"])
     func forged(kind: String) async throws {

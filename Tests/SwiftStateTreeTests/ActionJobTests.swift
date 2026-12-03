@@ -271,7 +271,7 @@ private func expectCancellation(
     }
 }
 
-@Suite("Action jobs: resolvers off the caller's wait", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("Action jobs: resolvers off the caller's wait", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct ActionJobTests {
     @Test("A tick land's action with resolvers is submitted without waiting for them")
     func submitReturnsBeforeResolvers() async throws {
@@ -679,7 +679,7 @@ private func expectTimedOut(_ keeper: LandKeeper<ActionJobTestState>, _ sequence
     }
 }
 
-@Suite("Action jobs: the in-flight and abandoned caps", .timeLimit(.minutes(1)))
+@Suite("Action jobs: the in-flight and abandoned caps", .timeLimit(.minutes(1)), .actorPath)
 struct ActionJobLimitTests {
     @Test("The session's jobs past the cap are rejected; a resolver-free action and another session's job still pass")
     func perSessionCap() async throws {
@@ -1163,7 +1163,7 @@ private func abandonOneByGate(_ keeper: LandKeeper<ActionJobTestState>, _ kind: 
     return gate
 }
 
-@Suite("Resolver abandonment: per land and per kind (#364)", .timeLimit(.minutes(1)))
+@Suite("Resolver abandonment: per land and per kind (#364)", .timeLimit(.minutes(1)), .actorPath)
 struct ResolverAbandonmentTests {
     @Test("At the per-land cap, a land's next resolver action is refused; another land's runs; the land's own runs again once its groups end")
     func perLandActionCap() async throws {
@@ -1287,7 +1287,7 @@ struct ResolverAbandonmentTests {
     }
 }
 
-@Suite("A cache-hit action in the record (#825)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A cache-hit action in the record (#825)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct CacheHitActionReplayTests {
     @Test("A cache-hit action, delivered inline, records and replays the same as live")
     func cacheHitReplaysAsLive() async throws {

@@ -291,7 +291,7 @@ private func landCellPathHashes<State: StateNodeProtocol>(_ definition: LandDefi
     return try #require(schema.lands[landID]?.pathHashes)
 }
 
-@Suite("The typed tables on and off send the same frames: land cells", .timeLimit(.minutes(2)))
+@Suite("The typed tables on and off send the same frames: land cells", .timeLimit(.minutes(2)), .actorPath)
 struct SyncTablesLandCellTests {
     private func compare<State: StateNodeProtocol>(
         cell: String,

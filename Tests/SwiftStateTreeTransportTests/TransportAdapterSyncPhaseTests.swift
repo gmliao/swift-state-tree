@@ -715,7 +715,7 @@ private func count(_ message: String, in frames: [Data]) -> Int {
 
 // MARK: - Tests
 
-@Suite("TransportAdapter sync phase: plan + commit", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter sync phase: plan + commit", .timeLimit(.minutes(1)), .actorPath)
 struct TransportAdapterSyncPhaseTests {
 
     @Test("a legacy plan that throws ends the land at its first throw, with no follow-up (#535 row 15)", arguments: SyncPhaseEncoding.allCases)
@@ -1118,7 +1118,7 @@ struct TransportAdapterSyncPhaseTests {
 
 // MARK: - Late joiners and the broadcast key table (#90)
 
-@Suite("TransportAdapter sync phase: late joiners decode merged broadcast frames (#90)", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter sync phase: late joiners decode merged broadcast frames (#90)", .timeLimit(.minutes(1)), .actorPath)
 struct TransportAdapterSyncPhaseLateJoinerTests {
     @Test(
         "A player joining after a broadcast dynamic key was defined decodes every later frame, and so does the member",
@@ -1214,7 +1214,7 @@ extension SyncPhaseFixture {
 
 @Suite(
     "A late joiner flipped in a turn decodes every frame (#69, #90)"
-)
+, .actorPath)
 struct TransportAdapterSyncPhaseJoinFlipTests {
     @Test(
         "A joiner flipped after a broadcast dynamic key was defined decodes every later frame, and so does the member",

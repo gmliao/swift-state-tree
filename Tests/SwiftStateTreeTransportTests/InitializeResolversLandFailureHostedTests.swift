@@ -36,7 +36,7 @@ struct HostedInitStuckResolver: Resolver {
     }
 }
 
-@Suite("A land failure during OnInitialize's resolvers, hosted (#955)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A land failure during OnInitialize's resolvers, hosted (#955)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct InitializeResolversLandFailureHostedTests {
     @Test("A join admitted through the adapter and queued at a held initialization, and the session's disconnect queued behind it, both end once the land fails, while the resolver still runs: the join gets JoinError.landShuttingDown")
     func queuedJoinAndDisconnectEndAfterTheFailure() async throws {

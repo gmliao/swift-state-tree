@@ -212,7 +212,7 @@ private func playTies(_ f: OrdinalFixture) async throws {
     await f.adapter.waitForOutboundIdleForTesting()
 }
 
-@Suite("Tickless pass ordinals (#563) and the recorded land failure (#535 D9)", .timeLimit(.minutes(1)), .drainsFixtureKeepers)
+@Suite("Tickless pass ordinals (#563) and the recorded land failure (#535 D9)", .timeLimit(.minutes(1)), .drainsFixtureKeepers, .actorPath)
 struct TicklessPassOrdinalTests {
     @Test("Each pass is numbered from 1, and every output and seed records the pass it read after")
     func passesAndEntriesAreNumbered() async throws {

@@ -50,7 +50,7 @@ private actor StateTextRunner: ReevaluationRunnerProtocol {
     }
 }
 
-@Suite("The monitor sends a step's state as JSON text", .serialized, .timeLimit(.minutes(1)))
+@Suite("The monitor sends a step's state as JSON text", .serialized, .timeLimit(.minutes(1)), .actorPath)
 struct ReevaluationMonitorStateTextTests {
     @Test("A step result's state reaches TickProcessedEvent as JSON text: an object tree with sorted keys, a String as is, a scalar as a fragment; one JSON can't hold is logged and its event skipped")
     func objectTreeBecomesJSONText() async throws {

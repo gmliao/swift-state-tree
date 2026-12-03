@@ -469,7 +469,7 @@ private func makeDestroyDefinition(failingResolver: Bool) -> LandDefinition<Room
 
 // MARK: - Tests
 
-@Suite("OnInitialize in two stages (#593)", .timeLimit(.minutes(1)))
+@Suite("OnInitialize in two stages (#593)", .timeLimit(.minutes(1)), .actorPath)
 struct InitializeTwoStageTests {
     @Test("The docs' example: with .continue, a resolver that throws leaves no config, and validate refuses: the initialization fails with nothing written; log only, no metric")
     func refusalFailsTheInitialization() async throws {

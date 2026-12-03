@@ -1352,15 +1352,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // keeper's (the shared boxes: drain flag, collector, mailbox; its own gate box), and
         // borrows this keeper's executor host. It holds the keeper weakly, filled once `self`
         // exists.
-        if mode == .live, LandKeeperTesting.path == .core {
-            // Until 4e's loop drivers, the core answers `.startLoops` with no loop configured, so
-            // a land with a tick or sync loop would trip `initializeDone`'s assert (debug) or run
-            // with no ticks (release). Refused here instead (Review on #1037), with `fatalError`
-            // so the message prints in every build.
-            let loopHandlers = definition.lifetimeHandlers
-            guard !autoStartLoops || (loopHandlers.tickInterval == nil && loopHandlers.syncInterval == nil) else {
-                fatalError("LandKeeper: the core path builds no loops until 4e: pass autoStartLoops: false for a land with a tick or sync interval")
-            }
+        // The switch (4d-5 PR C): a live keeper is built on the core unless a test asks for the
+        // actor path (`LandKeeperTesting.path == .actor`, the differential's reference).
+        if mode == .live, LandKeeperTesting.path != .actor {
             // The core's own side, built as the differential's twin builds it: a fresh keeper
             // reference (a failure in a core step must not stage the keeper's actor-path
             // teardown, which would hold the keeper), its own drain handle and gate box. It
@@ -9440,10 +9434,11 @@ package enum LandKeeperTesting {
     /// starts it, and a core twin copied before then runs it on the core (K2-2 commit 1a).
     @TaskLocal package static var defersInitialization = false
     /// The path a live keeper built under this takes (#700 K2-2 4d-5): `.actor` for today's
-    /// actor path, `.core` for the turn core behind the facade, nil for the default. The
-    /// differential keeps the actor path as its reference until K2-3 deletes it (suite trait
-    /// `.actorPath`); until the switch, `.core` builds a live keeper on the core. Read once, in
-    /// the keeper's init; `KeeperCensusTests.keeperPathIsTestOnly` checks no source sets it.
+    /// actor path, `.core` for the turn core behind the facade, nil for the default, which is
+    /// the core since the switch (PR C). The differential and the suites that read the actor
+    /// path's internals keep `.actor` (suite trait `.actorPath`) until K2-3 deletes it. Read
+    /// once, in the keeper's init; `KeeperCensusTests.keeperPathIsTestOnly` checks no source
+    /// sets it.
     @TaskLocal package static var path: LandKeeperPath? = nil
 }
 

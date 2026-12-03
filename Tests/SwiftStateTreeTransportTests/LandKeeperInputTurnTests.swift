@@ -285,7 +285,7 @@ private struct InputTurnFixture {
 @Suite(
     "In-turn sync: tickless input turns",
     .timeLimit(.minutes(1))
-)
+, .actorPath)
 struct LandKeeperInputTurnTests {
 
     @Test("concurrent actions: each caller gets its own input's response")

@@ -85,7 +85,7 @@ private func setTotal(_ state: inout BehindCommitState, _ action: BehindCommitSe
     return BehindCommitResponse(total: action.total)
 }
 
-@Suite("A firstSync whose state read a sync commit passed (#564)")
+@Suite("A firstSync whose state read a sync commit passed (#564)", .actorPath)
 struct InitialSyncBehindCommitTests {
 
     @Test("A cycle commits during a joiner's firstSync read: the joiner gets its whole view from the next cycle", arguments: [true, false])

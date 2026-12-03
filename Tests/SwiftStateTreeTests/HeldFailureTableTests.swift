@@ -41,7 +41,7 @@ private func expectAligned(_ keeper: LandKeeper<HeldFailureState>, _ step: Strin
     #expect(await keeper.failureTableMissesForTesting() == 0, "\(step)", sourceLocation: sourceLocation)
 }
 
-@Suite("The failure table and the action tables", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The failure table and the action tables", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
 struct HeldFailureTableTests {
     @Test("A core's input-turn wait on the keeper's own side is a violation, counted at a check site (#700 K2-1)")
     func coreInputWaitOnTheKeepersSideIsAViolation() async throws {

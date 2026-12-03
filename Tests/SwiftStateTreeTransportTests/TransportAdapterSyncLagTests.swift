@@ -98,7 +98,7 @@ func syncLagTestLand() -> LandDefinition<SyncLagTestState> {
 
 /// The adapter side of sync-lag tracking (#332): frames carry an increasing sequence, acks reach
 /// the lag state without the keeper, and a lagging reader is resynced in place.
-@Suite("Sync lag: the adapter")
+@Suite("Sync lag: the adapter", .actorPath)
 struct TransportAdapterSyncLagTests {
     struct Fixture {
         let adapter: TransportAdapter<SyncLagTestState>
