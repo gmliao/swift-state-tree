@@ -114,10 +114,10 @@ HandleAction(BuyAction.self,
 
 `validate` gets a `ValidateContext`, not a `LandContext`:
 
-- **Available:** `landID`, `playerID`, `clientID`, `sessionID`, `deviceID`, `isGuest`, `metadata`, `tickId`, `playerSlot`, `logger`, and `services`, restricted to `ReadOnlyLandService` types.
+- **Available:** `landID`, `playerID`, `clientID`, `sessionID`, `deviceID`, `isGuest`, `metadata`, `tickId`, `playerSlot`, `logger`, and `services`, restricted to `PureLandService` types.
 - **Not available:** `emitEvent`, `requestSyncNow()` / `requestSyncBroadcastOnly()`, server inputs, random numbers, scheduling.
 
-`ReadOnlyLandService` is a marker protocol and a contract the compiler can't check: the service only reads, and answers the same for the same inputs, because replay runs `validate` again. Data that isn't deterministic (a clock, a remote call, a random source) belongs in a resolver, whose output is recorded. A service registered under an existential type (`register(x, as: (any P).self)`) can't be fetched through the marker; register it under its concrete type.
+`PureLandService` is a marker protocol and a contract the compiler can't check: the service only reads, and answers the same for the same inputs, because replay runs `validate` again. Data that isn't deterministic (a clock, a remote call, a random source) belongs in a resolver, whose output is recorded. A service registered under an existential type (`register(x, as: (any P).self)`) can't be fetched through the marker; register it under its concrete type.
 
 #### One Handler per Type
 
@@ -125,7 +125,7 @@ A land declares one `HandleAction` per action type, one `HandleEvent` per client
 
 #### What the Compiler Can't Stop
 
-- A `validate` that isn't deterministic: one that reads global mutable state or a clock, or calls a service that conforms to `ReadOnlyLandService` but doesn't keep its contract. Replay runs `validate` again and can decide differently.
+- A `validate` that isn't deterministic: one that reads global mutable state or a clock, or calls a service that conforms to `PureLandService` but doesn't keep its contract. Replay runs `validate` again and can decide differently.
 - A write through a class reference held in the state. State can't hold classes: a state field's value is `PlainData`, checked at compile time (#464, [Sync](sync.md#synced-state-is-made-of-value-types)).
 - Side effects in `validate`, such as logging: replay repeats them.
 
@@ -268,10 +268,35 @@ Handlers receive `LandContext`, containing:
 
 - `landID`, `playerID`, `clientID`, `sessionID`, `deviceID`
 - `metadata` (from join/JWT/guest)
-- `services` (injected external services)
+- `services` (injected external services, restricted to marked types; below)
 - `emitEvent(...)`, `requestSyncNow()`, `requestSyncBroadcastOnly()`
 
 LandContext is request-scoped, avoid saving references.
+
+### Which Services a Handler Can Fetch
+
+A handler runs again on replay, so a service it calls must be safe to call again, or must not be called again. `ctx.services` fetches only services marked with one of two protocols:
+
+- **`PureLandService`**: a service that only reads, and gives the same answer for the same inputs. Game configuration is one. Replay calls it again and gets the same answer.
+- **`LandSinkService`**: a service a handler only writes to, such as a metrics counter or a stats recorder. Its methods are synchronous and don't block: they enqueue, and the I/O runs elsewhere. Nothing they return reaches the state, and they never call back into the land. A replaying keeper doesn't register sinks, so `ctx.services.get(Stats.self)` returns nil there, and `?.note()` does nothing: a sink's call is never repeated.
+
+```swift
+struct PriceCatalog: PureLandService { let price: Int }
+final class Stats: LandSinkService, @unchecked Sendable { func note(_ value: Int) { ... } }
+
+HandleAction(Buy.self) { state, action, ctx in
+    let price = ctx.services.get(PriceCatalog.self)?.price ?? 1
+    state.gold -= price
+    ctx.services.get(Stats.self)?.note(price)
+    return BuyResult(paid: price)
+}
+```
+
+Fetching any other service doesn't compile: "'get' is unavailable: a handler can fetch only a PureLandService or a LandSinkService; read other services in a resolver". A clock, a database or a remote call belongs in a resolver, whose output is recorded ([Resolver](resolver.md)). The same holds in `AfterFinalize`: a save at shutdown is a sink.
+
+A service is pure or a sink, never both. A handler's fetch of a type with both markers is ambiguous ("ambiguous use of 'get'"): split it into two services. `validate` reads a both-markers type as pure, and replay keeps it, so its sink side would run again on replay.
+
+A service registered under an existential type (`register(x, as: (any P).self)`) can't be fetched, because an existential doesn't conform to the marker it names. Register it under its concrete type.
 
 ## Resolver
 
