@@ -213,6 +213,11 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// next input turn (a tickless land's kick) or tick. A failure after the land started ending
     /// is dropped; the first cause stays. Answers `.done` to a caller.
     case landFailure(LandFailure)
+    /// The empty-room timer fired (4d-5 PR C): the keeper's `destroyTimerFired`, on the core.
+    /// Its step drains only while `ticket` is still the side's current one (#896), and answers
+    /// `.done`, so the timer's task ends after the step. The core side's keeper reference is
+    /// empty by design, so the timer reaches the core through this input, not the keeper.
+    case destroyTimerFired(DestroyTicket)
     /// The owner starts `.land` at initialization, which a step's outputs for it need (K2-1: the
     /// test harness's start; K2-2: the core's initialization).
     case startLand
@@ -237,6 +242,8 @@ enum KeeperInputRoutes {
         .serverInput,
         // 4d-5 PR B: the transport's land failure (core gap: the core had no input for it).
         .landFailure,
+        // 4d-5 PR C: the empty-room timer's firing (core gap, as `.landFailure`).
+        .destroyTimerFired,
     ]
     /// Empty since K2-2 commit 1b: every input is routed.
     static let deferred: [KeeperInputRoute: String] = [:]
@@ -270,7 +277,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, awaitActionJobs, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, landFailure
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, awaitActionJobs, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, landFailure, destroyTimerFired
 }
 
 extension KeeperInput {
@@ -316,6 +323,7 @@ extension KeeperInput {
         case .syncFollowUpDue: .syncFollowUpDue
         case .serverInput: .serverInput
         case .landFailure: .landFailure
+        case .destroyTimerFired: .destroyTimerFired
         }
     }
 
@@ -680,6 +688,14 @@ extension KeeperModel: TurnMachine {
             let drainWasScheduled = inputDrainScheduled
             step(behavior, store) { m, side, outputs in m.landFailureBody(behavior, &side, &outputs, failure) }
             if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }
+            if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+        case let .destroyTimerFired(ticket):
+            // As the keeper's `destroyTimerFired`: the ticket check and the drain's start are one
+            // step. A stale ticket (a rejoin cancelled it, a later leave replaced it) drains nothing.
+            let current = store.withSide { $0.destroyTicket === ticket }
+            if current, players.isEmpty {
+                startDrainIfIdle(behavior, store, &turn, cause: .emptyTimeout)
+            }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .serverInput(input):
             precondition(behavior.isTickless, "a tick land's server input is the .admitServerInput query")

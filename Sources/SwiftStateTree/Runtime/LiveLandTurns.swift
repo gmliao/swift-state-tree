@@ -309,6 +309,12 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         sendNoted(.syncDue(now: ContinuousClock.now, tickDeadline: tickLoop != nil ? nextTickDeadline : nil, foldPending: pendingFold != nil, epoch: epoch))
     }
 
+    /// The empty-room timer fired (4d-5 PR C): an awaited call, so the timer's task ends after
+    /// the core stepped it.
+    func destroyTimerFired(_ ticket: DestroyTicket) async {
+        _ = try? await callNoted(.destroyTimerFired(ticket), cancellation: .ignoresCancel)
+    }
+
     /// Tests: the tick and sync loops' tasks (4e).
     func loopTasksForTesting() -> (tick: Task<Void, Never>?, sync: Task<Void, Never>?) { (tickLoop, syncLoop) }
 

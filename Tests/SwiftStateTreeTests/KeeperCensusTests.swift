@@ -162,6 +162,7 @@ enum KeeperCensus {
             "turnSide.sharedAttachedGate": .outside(.bindingToken),
             "turnSide.keeperReference": .replaced(by: "K2"),
             "turnSide.destroyTicket": .replaced(by: "K7"),
+            "turnSide.destroyTimerTarget": .replaced(by: "K7"),
             "turnSide.lastDestroyTicketForTesting": .testHook,
             "turnSide.replay": .container,
             "turnSide.lateStepOutputAssertsForTesting": .testHook,
@@ -333,6 +334,7 @@ extension KeeperCensus {
         "turnSide.shutdownTurnWaiters": ".shutdown's sendAndWait reply",
         "turnSide.pendingSyncTurnAfterTurn": "staged until K3's follow-up slot",
         "turnSide.destroyTicket": "a keyed core timer (.land)",
+        "turnSide.destroyTimerTarget": "goes with the slot: the core timer's firing is then the core's own timer input, not a target on the side",
         "turnSide.lastDestroyTicketForTesting": "goes with the slot: the core timer's own test read",
         "turnSide.playerServices": "in-step side writes (K2-2 plan §9): the join's insert, the leave's remove and the two removeAll sites move with the slot in commit 4; the teardown's and the no-turn shutdown's go in commit 1",
         "turnSide.attachedTransport": "the binding token on the inputs that need the port",
@@ -495,12 +497,12 @@ struct KeeperCensusTests {
         #expect(setters.isEmpty, "a production path could pick the keeper's path: \(setters)")
     }
 
-    @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`; 4d-5: `.landFailure`, `.awaitActionJobs`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")
+    @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`; 4d-5: `.landFailure`, `.awaitActionJobs`, `.destroyTimerFired`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")
     func inputRoutesSplitTheCases() {
         let routed = KeeperInputRoutes.routed, deferred = Set(KeeperInputRoutes.deferred.keys)
         #expect(routed.isDisjoint(with: deferred), "both: \(routed.intersection(deferred).map(\.rawValue).sorted())")
         #expect(routed.union(deferred) == Set(KeeperInputRoute.allCases), "neither: \(Set(KeeperInputRoute.allCases).subtracting(routed.union(deferred)).map(\.rawValue).sorted())")
-        #expect(routed.count == 39 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        #expect(routed.count == 40 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

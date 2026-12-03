@@ -9,6 +9,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 
 /// Holds its keeper strongly, as the adapter does, so keeper → transport → keeper is a cycle
@@ -639,3 +640,86 @@ struct KeeperCoreLoopTests {
     }
 }
 
+
+/// Holds the core's destroy timers at `.destroyTimerFired`: the first arrival on `first`, every
+/// later one on `later` (as LandDSLTests' actor-path case holds them).
+private final class CoreDestroyTimerHolds: @unchecked Sendable {
+    let first = TestGate()
+    let later = TestGate()
+    private let lock = NSLock()
+    private var arrivals = 0
+
+    func hold() async {
+        let index = lock.withLock { () -> Int in
+            arrivals += 1
+            return arrivals
+        }
+        await (index == 1 ? first : later).arrive()
+    }
+}
+
+@Suite("The empty-room timer of a live keeper on the core path (#700 K2-2 4d-5 PR C)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct KeeperCoreDestroyTimerTests {
+    private func makeKeeper(_ name: String) -> LandKeeper<DemoLandState> {
+        let definition = Land(name, using: DemoLandState.self) {
+            Lifetime { DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in } }
+        }
+        return LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        }
+    }
+
+    /// The core side's keeper reference is empty by design, so a timer staged through it would
+    /// fire into nil: the core gets the timer's firing as its own input.
+    @Test("The last leave arms the timer, and its firing drains the land")
+    func timerDrains() async throws {
+        let keeper = makeKeeper("core-destroy-timer")
+        #expect(keeper.liveTurns != nil)
+        let playerID = PlayerID("p1"), clientID = ClientID("c1")
+        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
+        try await keeper.leave(playerID: playerID, clientID: clientID)
+        let timer = try #require(await keeper.destroyTimerForTesting(), "the last leave arms the timer")
+        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
+            Issue.record("the timer never ended")
+        }
+        #expect(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the timer's firing drains the land")
+        await keeper.waitUntilDrained()
+    }
+
+    /// A rejoin replaces the ticket after the timer's own check: the core's step checks the
+    /// ticket, so the stale timer doesn't drain (the keeper's #896 guard, on the core).
+    @Test("A timer whose ticket was replaced after its own check doesn't drain")
+    func staleTimerDoesNotDrain() async throws {
+        let keeper = makeKeeper("core-stale-destroy-timer")
+        let holds = CoreDestroyTimerHolds()
+        await keeper.installHolds { point in
+            guard point == .destroyTimerFired else { return }
+            await holds.hold()
+        }
+        defer { holds.first.open(); holds.later.open() }
+        let playerID = PlayerID("p1"), clientID = ClientID("c1"), sessionID = SessionID("s1")
+
+        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+        try await keeper.leave(playerID: playerID, clientID: clientID)
+        let stale = try #require(await keeper.destroyTimerForTesting())
+        #expect(await holds.first.waitForArrivals(1), "the first timer is past its own check")
+
+        // A rejoin cancels the first ticket, and a leave arms a second timer.
+        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+        try await keeper.leave(playerID: playerID, clientID: clientID)
+        let current = try #require(await keeper.destroyTimerForTesting())
+        #expect(current != stale)
+
+        holds.first.open()
+        // The timer's task ends once the core stepped its firing (an awaited call).
+        await stale.value
+        try #require(!keeper.isDraining, "the stale timer drained the land")
+
+        // Control: the current timer drains.
+        #expect(await holds.later.waitForArrivals(1))
+        holds.later.open()
+        await current.value
+        #expect(keeper.isDraining)
+        await keeper.waitUntilDrained()
+    }
+}
