@@ -104,6 +104,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     let core: TurnCore<KeeperModel<State>>
     let store: KeeperSideStore
     nonisolated let definition: LandDefinition<State>
+    /// The core's behavior (the machine's, fixed at init), for the facade's reads that need it.
+    nonisolated let keeperBehavior: KeeperBehavior<State>
     /// The keeper this core is the owner for, held weak (plan rev 4): nil once it is released.
     nonisolated let ownerBox: LiveLandTurnsOwnerBox<State>
     nonisolated var ownerKeeper: LandKeeper<State>? { ownerBox.keeper }
@@ -140,6 +142,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         self.executorSource = .host(host)
         self.store = store
         self.definition = behavior.definition
+        self.keeperBehavior = behavior
         self.abandonmentCounter = store.abandonmentCounter
         self.startLoops = startLoops
         self.hooks = hooks

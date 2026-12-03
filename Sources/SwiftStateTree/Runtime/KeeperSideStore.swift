@@ -53,7 +53,7 @@ final class KeeperSideStore: @unchecked Sendable {
     let attachedGate: KeeperAttachedGate
     let boundRequester: KeeperBoundRequester
     let drainFlag: KeeperDrainFlag
-    /// The model's two public debug reads as of the last core step's end: what
+    /// The model's public debug reads (and the sync binding) as of the last core step's end: what
     /// `isDebugFrozen` and `debugLastCommittedTickId` answer while a step runs, when the core
     /// can't be read (Review r4 on #1004). Owner's executor only.
     let debugMirror = KeeperDebugMirror()
@@ -161,4 +161,7 @@ extension KeeperSideStore {
 final class KeeperDebugMirror: @unchecked Sendable {
     var debugFrozen = false
     var lastCommittedTickId: Int64 = -1
+    /// Whether the attached transport syncs in turn (the stored binding), for the adapter's
+    /// `recordsSyncStream` read during a step (4d-5 step 3b).
+    var syncsInTurn = false
 }
