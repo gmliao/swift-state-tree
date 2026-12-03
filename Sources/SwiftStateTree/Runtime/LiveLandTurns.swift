@@ -506,6 +506,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             result = .drainFinished
         case let .awaitTickRecord(submission, tickId):
             if let hooks { await hooks.hold(.recordHandOff) }
+            // A live keeper's `.turnRecord` (4d-5 PR C): the seam `submitTurnRecord` takes it at,
+            // the record enqueued and not yet taken.
+            await keeperHolds.holds.at(.turnRecord)
             await submission?.taken()
             result = .tickRecordTaken(tickId: tickId)
         case let .shutdownRecord(submission):
@@ -548,6 +551,14 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             if let wait = hooks?.takeFlushHold(.drainStart) {
                 Task {
                     await wait()
+                    await self.sendNoted(.drainStart)
+                }
+            } else if keeperHolds.holds.isInstalled {
+                // A live keeper's test hold at `.drainStart` (4d-5 PR C): the same seam, the
+                // drain's start held before `drainBegin`, as the keeper's `drainAfterIdleCheck`.
+                let holds = keeperHolds.holds
+                Task {
+                    await holds.at(.drainStart)
                     await self.sendNoted(.drainStart)
                 }
             } else {
