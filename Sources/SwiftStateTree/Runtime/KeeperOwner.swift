@@ -347,6 +347,14 @@ extension LiveLandTurns {
         _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel)
     }
 
+    /// `LandKeeper.stepTickOnce()`: one tick, after the initialization, as the keeper's manual
+    /// step (a failed initialization steps nothing). The `.tickDue` carries no epoch, so no loop
+    /// restart drops it, and its step and flush run before the send returns.
+    func stepTickOnce() async {
+        guard (try? await ensureInitialized()) != nil else { return }
+        sendNoted(.tickDue(fold: nil, foldStart: nil))
+    }
+
     /// `LandKeeper.waitForActionJobs()`: returns once every action job registered when it
     /// arrived has left the core's job table (`.awaitActionJobs`). Non-throwing, as the keeper's:
     /// an ended core has no job left to wait for. The keeper's hold
