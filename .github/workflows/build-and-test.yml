@@ -139,6 +139,30 @@ jobs:
         scripts/check-test-run.sh "$RUNNER_TEMP/tests.log" "Tests"
       timeout-minutes: 30
 
+    # The determinism check's trace across two processes (#854). Each process has its own hash
+    # seed, so a dictionary walked in hash order matches one process's trace only by chance. The
+    # first run writes a trace per land; the second, a new process, compares. Its tests assert
+    # that both dictionary walks diverge and that a deterministic control land still matches, so a
+    # fingerprint or hash that varied per process can't pass as a catch. Both tests are skipped
+    # unless SST_DETERMINISM_TRACE_DIR is set, so the Tests step above doesn't run them.
+    - name: Determinism trace across processes
+      id: determinism_trace
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      shell: bash
+      env:
+        SST_DETERMINISM_TRACE_DIR: ${{ runner.temp }}/determinism-traces
+      run: |
+        set -o pipefail
+        write_log="$RUNNER_TEMP/determinism-write.log"
+        compare_log="$RUNNER_TEMP/determinism-compare.log"
+        SST_DETERMINISM_TRACE_UPDATE=1 swift test --skip-build --filter DeterminismTraceWriteTests 2>&1 | tee "$write_log" \
+          || { echo "::error title=Determinism trace across processes::writing the traces failed"; exit 1; }
+        scripts/check-test-run.sh "$write_log" "Determinism trace across processes (write)"
+        swift test --skip-build --filter DeterminismTraceCompareTests 2>&1 | tee "$compare_log" \
+          || { echo "::error title=Determinism trace across processes::comparing against the traces failed"; exit 1; }
+        scripts/check-test-run.sh "$compare_log" "Determinism trace across processes (compare)"
+      timeout-minutes: 10
+
     # The broadcast diff on the typed sync tables and typed leaf values are on by default. This
     # step runs the tests again with both opted out, so the snapshot-diff fallback keeps coverage
     # until it is removed. On a push it runs only the Transport and NIO targets: the flags reach no
@@ -228,6 +252,7 @@ jobs:
         TABLES_OFF_OUTCOME: ${{ steps.sync_tables_off.outcome }}
         PER_PLAYER_OFF_OUTCOME: ${{ steps.per_player_off.outcome }}
         WALL_CLOCK_OUTCOME: ${{ steps.wall_clock.outcome }}
+        DETERMINISM_TRACE_OUTCOME: ${{ steps.determinism_trace.outcome }}
       run: |
         row() {
           local result
@@ -242,6 +267,7 @@ jobs:
           row "Tests, sync tables off" "$TABLES_OFF_OUTCOME" sync-tables-off
           row "Tests, per-player sync tables off" "$PER_PLAYER_OFF_OUTCOME" per-player-sync-tables-off
           row "Run wall-clock tests" "$WALL_CLOCK_OUTCOME" wall-clock
+          row "Determinism trace across processes (compare)" "$DETERMINISM_TRACE_OUTCOME" determinism-compare
         } >> "$GITHUB_STEP_SUMMARY"
 
   # The turn core in release (its debug run is the build job's `swift test`): the ordered,
@@ -279,7 +305,10 @@ jobs:
 
     # Catches tests that read DEBUG-only probes (#748), and shows that release registration
     # runs the value walks (RegistrationValueWalkTests, SyncRegistrationTests), and that the
-    # keeper's debug-only fields are absent in release (KeeperCensusTests).
+    # keeper's debug-only fields are absent in release (KeeperCensusTests). It also runs the
+    # keeper turns' allocation budgets (LandKeeperAllocationBudgetTests), which count only in
+    # release on Linux and are disabled in the debug runs. Both budgets must have passed by
+    # name: the other bundles' passing lines would hide a budget suite renamed out of the filter.
     - name: Run the keeper, transport and registration tests in release
       shell: bash
       run: |
@@ -287,6 +316,15 @@ jobs:
         log="$RUNNER_TEMP/keeper-release.log"
         swift test -c release --filter "LandKeeper|KeeperCensus|Transport|RegistrationValueWalk|SyncRegistration" 2>&1 | tee "$log"
         scripts/check-test-run.sh "$log" "Run the keeper, transport and registration tests in release"
+        for budget in "A tick turn with an empty tick handler, no inputs and no transport allocates its budget" \
+                      "A tickless action turn with a writing handler allocates its budget"; do
+          # grep reads the file itself: piped into `grep -q` under pipefail, the writer's SIGPIPE
+          # would fail a passing check (Notes/solutions/2026-11-08-early-exit-reader-under-pipefail.md).
+          if ! grep -qF "Test \"$budget\" passed" "$log"; then
+            echo "::error title=Allocation budgets::\"$budget\" did not pass in this step (renamed out of the filter, skipped, or failed)"
+            exit 1
+          fi
+        done
       timeout-minutes: 40
 
     # Nightly only: the same tests in release with the turn core's runtime exclusivity checks

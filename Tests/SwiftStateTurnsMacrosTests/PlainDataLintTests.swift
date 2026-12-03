@@ -30,9 +30,12 @@ enum PlainDataLint {
         "a declaration named \(name) shadows a name @PlainData's expansion relies on"
     }
 
-    /// Names the expansion qualifies with, and the standard library's wrappers it pins through
-    /// `PlainDataCheck`'s helpers. `PlainDataCheck` itself is refused as any token.
-    static let reservedNames: Set<String> = ["SwiftStateTurns", "Swift", "Optional", "Array", "ContiguousArray", "Dictionary"]
+    /// The standard library's wrappers the expansion pins through `PlainDataCheck`'s helpers.
+    /// `PlainDataCheck` itself is refused as any token: an extension of it can add an overload
+    /// that overload resolution picks, module selector or not. `SwiftStateTurns` and `Swift` are
+    /// free: the expansion names the core with a module selector (`SwiftStateTurns::`), which
+    /// reaches the module past any declaration of that name (#776).
+    static let reservedNames: Set<String> = ["Optional", "Array", "ContiguousArray", "Dictionary"]
 
     /// The turn core: it declares the requirement and its built-in conformances. The macro target
     /// names them only inside string literals, which the rule doesn't read.
@@ -305,8 +308,7 @@ struct PlainDataLintTests {
         ("protocol Hook {}\ntypealias Check = PlainDataCheck\nextension Check: Hook {}", 2, PlainDataLint.helper),
         ("let call: () = PlainDataCheck.field(Int.self)", 1, PlainDataLint.helper),
         ("struct X {}\r_ = 0; static func _plainDataCheck() {}", 2, PlainDataLint.witness),
-        ("enum SwiftStateTurns {}", 1, PlainDataLint.reserved("SwiftStateTurns")),
-        ("enum Swift { struct Array<E> {} }", 1, PlainDataLint.reserved("Swift")),
+        ("enum Swift { struct Array<E> {} }", 1, PlainDataLint.reserved("Array")),
         ("typealias PlainDataCheck = Int", 1, PlainDataLint.helper),
         ("typealias Array<E> = Swift.Array<Ref>", 1, PlainDataLint.reserved("Array")),
         // `_plainDataCheck` is allowed only where a macro declaration names a member it writes.
@@ -318,8 +320,6 @@ struct PlainDataLintTests {
         ("struct Optional<W> {}", 1, PlainDataLint.reserved("Optional")),
         ("enum Dictionary {}", 1, PlainDataLint.reserved("Dictionary")),
         ("final class ContiguousArray {}", 1, PlainDataLint.reserved("ContiguousArray")),
-        ("struct Wrap<SwiftStateTurns> {}", 1, PlainDataLint.reserved("SwiftStateTurns")),
-        ("struct K {\n    static let SwiftStateTurns = 0\n}", 2, PlainDataLint.reserved("SwiftStateTurns")),
     ])
     func refuses(source: String, line: Int, message: String) {
         #expect(PlainDataLint.findings(in: source) == [PlainDataFinding(line: line, message: message)], "\(source)")
@@ -346,6 +346,11 @@ struct PlainDataLintTests {
         "let version = \"Swift 6\"; let swift = 6",
         "let text = \"SwiftStateTurns.PlainDataCheck.field((Int).self)\"",
         "let names: Swift.Array<Int> = []; let d: Dictionary<String, Int> = [:]",
+        // The expansion names the core as `SwiftStateTurns::`, past these (#776).
+        "enum SwiftStateTurns {}",
+        "enum Swift {}",
+        "struct Wrap<SwiftStateTurns> {}",
+        "struct K {\n    static let SwiftStateTurns = 0\n}",
     ])
     func allows(source: String) {
         #expect(PlainDataLint.findings(in: source).isEmpty, "\(source)")

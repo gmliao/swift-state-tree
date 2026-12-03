@@ -44,9 +44,9 @@ struct PayloadExtensionRoleTests {
             """, conforming: false)
         #expect(messages.isEmpty, "\(messages)")
         #expect(text.contains("extension HitEvent { /// Compiled, never called"), "\(text)")
-        #expect(text.contains("SwiftStateTurns.PlainDataCheck.field(value.damage)"), "\(text)")
-        #expect(text.contains("SwiftStateTurns.PlainDataCheck.field(value.tags)"), "\(text)")
-        #expect(!text.contains("extension HitEvent: SwiftStateTurns.PlainData"), "\(text)")
+        #expect(text.contains("SwiftStateTurns::PlainDataCheck.field(value.damage)"), "\(text)")
+        #expect(text.contains("SwiftStateTurns::PlainDataCheck.field(value.tags)"), "\(text)")
+        #expect(!text.contains("extension HitEvent: SwiftStateTurns::PlainData"), "\(text)")
     }
 
     @Test("A @Payload struct that isn't a payload yet: the extension also declares the conformance")
@@ -58,7 +58,7 @@ struct PayloadExtensionRoleTests {
             }
             """, conforming: true)
         #expect(messages.isEmpty, "\(messages)")
-        #expect(text.contains("extension Line: SwiftStateTurns.PlainData {"), "\(text)")
+        #expect(text.contains("extension Line: SwiftStateTurns::PlainData {"), "\(text)")
     }
 
     @Test("A generic payload that declares its parameter PlainData gets an unconditional witness; a nested one in a generic type too")
@@ -85,7 +85,7 @@ struct PayloadExtensionRoleTests {
                 let first: A
             }
             """, conforming: true)
-        #expect(conditional.contains("extension Pair: SwiftStateTurns.PlainData where A: SwiftStateTurns.PlainData {"), "\(conditional)")
+        #expect(conditional.contains("extension Pair: SwiftStateTurns::PlainData where A: SwiftStateTurns::PlainData {"), "\(conditional)")
     }
 
     @Test("A stored generic parameter without PlainData is refused at the parameter, naming the field; what the macro can't read with certainty is left to the compiler")

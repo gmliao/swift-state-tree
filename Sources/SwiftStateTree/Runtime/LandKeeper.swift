@@ -104,6 +104,8 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     /// The start of the teardown a failed initialization stages in a task, before it drops the
     /// land's inputs and starts the destroy: the drain flag isn't set yet.
     case failedInitializationTeardown
+    /// The start of `waitForActionJobs`, before it reads the job table (#854).
+    case waitForActionJobs
 }
 
 /// What `LandKeeper.submitAction` did with an action.
@@ -1403,6 +1405,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { await liveTurns.startOwned(); return await liveTurns.awaitInitialization() }
         try? await ensureInitialized()
+    }
+
+    /// Waits for the initialization and throws its `LandInitializationError` if it failed (#104).
+    /// `SwiftStateTreeTesting`'s determinism check uses it, so a land whose OnInitialize fails
+    /// fails the check instead of comparing its initial state (#854).
+    package func initialize() async throws {
+        try await ensureInitialized()
     }
 
     /// Runs the initialization once; every caller waits for it. Throws `LandInitializationError`
@@ -2817,7 +2826,18 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// resolvers ended). It never releases a job itself; a job that is never released keeps it
     /// waiting, so callers bound it.
     package func waitForActionJobsForTesting() async {
-        // Captured before the first await: the tables change while this waits.
+        await waitForActionJobs()
+    }
+
+    /// Waits until every action job registered so far has left the job table: its resolvers
+    /// ran and its completion delivered the action, which a tick land then applies at its next
+    /// tick (or the job was released). `SwiftStateTreeTesting`'s determinism check calls it
+    /// after each action, so every keeper it compares steps with the same actions queued and
+    /// takes the next action with the same jobs pending (#854).
+    /// Observation only: it never releases a job, and a job that never ends keeps it waiting.
+    package func waitForActionJobs() async {
+        await holds.at(.waitForActionJobs)
+        // Captured after the hold, before the next await: the tables change while this waits.
         for (sequence, side) in turnSide.actions.jobTasks {
             let task = side.installedTask, abandonment = side.abandonment
             await task?.value

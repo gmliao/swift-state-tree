@@ -77,6 +77,11 @@ let package = Package(
             name: "SwiftStateTreeReevaluationMonitor",
             targets: ["SwiftStateTreeReevaluationMonitor"]
         ),
+        // 🧪 Testing: a land author's determinism check, for test targets (#854)
+        .library(
+            name: "SwiftStateTreeTesting",
+            targets: ["SwiftStateTreeTesting"]
+        ),
         // 🔹 Benchmark executable
         .executable(
             name: "SwiftStateTreeBenchmarks",
@@ -85,9 +90,10 @@ let package = Package(
     ],
     dependencies: [
         // The macros' swift-syntax. Package.resolved pins 604.0.0, the line of CI's Swift 6.4.3,
-        // which builds it from source (no prebuilt is used). The range keeps 602 open for packages
-        // that depend on this one.
-        .package(url: "https://github.com/apple/swift-syntax.git", "602.0.0"..<"605.0.0"),
+        // which builds it from source (no prebuilt is used). The range starts at 603.0.0, the
+        // first release that parses module selectors (`SwiftStateTurns::PlainData`), which the
+        // `@PlainData` expansion writes (#776).
+        .package(url: "https://github.com/apple/swift-syntax.git", "603.0.0"..<"605.0.0"),
         .package(url: "https://github.com/apple/swift-atomics.git", from: "1.3.0"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.6.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "4.0.0"),
@@ -281,6 +287,22 @@ let package = Package(
             path: "Tests/SwiftStateTreeTestSupport"
         ),
 
+        // 🔹 Allocation budgets: a keeper turn's exact allocation count (release, Linux). Its own
+        // test target, so the counter's allocation functions are linked into this runner only.
+        .target(
+            name: "CAllocationCounter",
+            path: "Tests/CAllocationCounter"
+        ),
+        .testTarget(
+            name: "SwiftStateTreeAllocationTests",
+            dependencies: [
+                "CAllocationCounter",
+                "SwiftStateTree",
+                "SwiftStateTreeMacros",
+            ],
+            path: "Tests/SwiftStateTreeAllocationTests"
+        ),
+
         // 🔹 Transport tests
         .testTarget(
             name: "SwiftStateTreeTransportTests",
@@ -335,6 +357,19 @@ let package = Package(
                 .product(name: "SwiftDiagnostics", package: "swift-syntax"),
             ],
             path: "Tests/SwiftStateTreeMacrosTests"
+        ),
+
+        // 🧪 Testing: the determinism check a land author runs from a test target (#854). It
+        // imports no test framework: a failure is a thrown error, which fails a test in either.
+        .target(
+            name: "SwiftStateTreeTesting",
+            dependencies: ["SwiftStateTree"],
+            path: "Sources/SwiftStateTreeTesting"
+        ),
+        .testTarget(
+            name: "SwiftStateTreeTestingTests",
+            dependencies: ["SwiftStateTreeTesting", "SwiftStateTree", "SwiftStateTreeTestSupport"],
+            path: "Tests/SwiftStateTreeTestingTests"
         ),
 
         // 🔢 Deterministic Math tests
