@@ -862,8 +862,10 @@ struct HeldJoinFlipTests {
         let h = try await PendingHarness.make()
         try await h.joinPending()
         #expect(await h.adapter.hasJoinsAwaitingSyncForTesting() == false, "a held join isn't awaiting a sync turn")
-        // The release alone flips it: no syncNow.
+        #expect(await h.adapter.isJoiningInTurn(h.session))
+        // The release alone flips it, no syncNow: it awaits the keeper's join sync turn, whose
+        // phase flips the join.
         await h.adapter.setJoinFlipHeldForTesting(false)
-        #expect(await pendingPoll { await !h.router.isJoinPending(h.session) }, "the released join flipped")
+        #expect(await !h.adapter.isJoiningInTurn(h.session), "the released join flipped")
     }
 }
