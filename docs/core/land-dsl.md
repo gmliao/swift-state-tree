@@ -278,7 +278,9 @@ LandContext is request-scoped, avoid saving references.
 A handler runs again on replay, so a service it calls must be safe to call again, or must not be called again. `ctx.services` fetches only services marked with one of two protocols:
 
 - **`PureLandService`**: a service that only reads, and gives the same answer for the same inputs. Game configuration is one. Replay calls it again and gets the same answer.
-- **`LandSinkService`**: a service a handler only writes to, such as a metrics counter or a stats recorder. Its methods are synchronous and don't block: they enqueue, and the I/O runs elsewhere. Nothing they return reaches the state, and they never call back into the land. A replaying keeper doesn't register sinks, so `ctx.services.get(Stats.self)` returns nil there, and `?.note()` does nothing: a sink's call is never repeated.
+- **`LandSinkService`**: a service a handler only writes to, such as a metrics counter or a stats recorder. Inside a handler's step its methods are synchronous and don't block: they enqueue, and the I/O runs elsewhere. Nothing they return reaches the state, and they never call back into the land. A replaying keeper drops sinks, so `ctx.services.get(Stats.self)` returns nil there, and `?.note()` does nothing: a sink's call is never repeated.
+
+Never branch on whether a sink is present. `guard let stats = ctx.services.get(Stats.self) else { return }` returns early on replay only, so every write after it happens live and not on replay, and the two diverge. Call a sink through optional chaining (`?.note(…)`), and keep an `if let` body to the sink's own calls.
 
 ```swift
 struct PriceCatalog: PureLandService { let price: Int }
@@ -294,7 +296,7 @@ HandleAction(Buy.self) { state, action, ctx in
 
 Fetching any other service doesn't compile: "'get' is unavailable: a handler can fetch only a PureLandService or a LandSinkService; read other services in a resolver". A clock, a database or a remote call belongs in a resolver, whose output is recorded ([Resolver](resolver.md)). The same holds in `AfterFinalize`: a save at shutdown is a sink.
 
-A service is pure or a sink, never both. A handler's fetch of a type with both markers is ambiguous ("ambiguous use of 'get'"): split it into two services. `validate` reads a both-markers type as pure, and replay keeps it, so its sink side would run again on replay.
+A service is pure or a sink, never both. A handler's fetch of a type with both markers is ambiguous ("ambiguous use of 'get'"): split it into two services. `validate` reads a both-markers type as pure, and so does a generic constrained to one marker; replay keeps such a type, so its sink side would run again on replay.
 
 A service registered under an existential type (`register(x, as: (any P).self)`) can't be fetched, because an existential doesn't conform to the marker it names. Register it under its concrete type.
 

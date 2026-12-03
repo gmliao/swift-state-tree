@@ -278,7 +278,9 @@ LandContext 是 request-scoped，請避免保存引用。
 handler 在 replay 時會再執行一次，所以它呼叫的 service 必須能安全地再被呼叫，或者不能再被呼叫。`ctx.services` 只能取得以下兩個 protocol 之一標記的 service：
 
 - **`PureLandService`**：只讀取、相同輸入給出相同答案的 service，例如遊戲設定。replay 再呼叫一次，會得到相同答案。
-- **`LandSinkService`**：handler 只寫入的 service，例如 metrics 計數器或統計記錄器。它的方法是同步的、不會阻塞：只把資料排入佇列，I/O 在別處執行。它回傳的東西不會進入 state，也從不回頭呼叫 land。replay 的 keeper 不註冊 sink，所以在那裡 `ctx.services.get(Stats.self)` 回傳 nil，`?.note()` 什麼都不做：sink 的呼叫永遠不會重複。
+- **`LandSinkService`**：handler 只寫入的 service，例如 metrics 計數器或統計記錄器。在 handler 的 step 中，它的方法是同步的、不會阻塞：只把資料排入佇列，I/O 在別處執行。它回傳的東西不會進入 state，也從不回頭呼叫 land。replay 的 keeper 會丟掉 sink，所以在那裡 `ctx.services.get(Stats.self)` 回傳 nil，`?.note()` 什麼都不做：sink 的呼叫永遠不會重複。
+
+不要依 sink 是否存在而分支。`guard let stats = ctx.services.get(Stats.self) else { return }` 只在 replay 時提早返回，所以它之後的每個寫入在 live 時發生、在 replay 時不發生，兩者便會分歧。請用 optional chaining（`?.note(…)`）呼叫 sink，`if let` 的 body 也只放 sink 自己的呼叫。
 
 ```swift
 struct PriceCatalog: PureLandService { let price: Int }
@@ -294,7 +296,7 @@ HandleAction(Buy.self) { state, action, ctx in
 
 取得其他任何 service 都無法編譯：「'get' is unavailable: a handler can fetch only a PureLandService or a LandSinkService; read other services in a resolver」。時鐘、資料庫或遠端呼叫應放在 resolver，其輸出會被錄製（[Resolver](resolver.zh-TW.md)）。`AfterFinalize` 也一樣：關閉時的存檔是 sink。
 
-一個 service 只能是 pure 或 sink，不能兩者皆是。handler 取得同時有兩個標記的型別是模稜兩可的（「ambiguous use of 'get'」）：請拆成兩個 service。`validate` 會把同時有兩個標記的型別當成 pure 讀取，replay 也會保留它，所以它的 sink 那一面會在 replay 時再執行一次。
+一個 service 只能是 pure 或 sink，不能兩者皆是。handler 取得同時有兩個標記的型別是模稜兩可的（「ambiguous use of 'get'」）：請拆成兩個 service。`validate` 會把同時有兩個標記的型別當成 pure 讀取，只限定一個標記的泛型也一樣；replay 會保留這種型別，所以它的 sink 那一面會在 replay 時再執行一次。
 
 以 existential 型別註冊的 service（`register(x, as: (any P).self)`）無法取得，因為 existential 不遵循它所寫的 marker。請以其具體型別註冊。
 
