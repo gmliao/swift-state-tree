@@ -356,7 +356,9 @@ extension LiveLandTurns {
     func stepTickOnce() async {
         guard (try? await ensureInitialized()) != nil else { return }
         guard !Task.isCancelled else { return }
-        _ = try? await callNoted(.tickDue(fold: nil, foldStart: nil), cancellation: .ignoresCancel)
+        // As the keeper's `runTickTurn`: the pending fold goes with the tick (4e).
+        let (fold, foldStart) = takePendingFold()
+        _ = try? await callNoted(.tickDue(fold: fold, foldStart: foldStart), cancellation: .ignoresCancel)
     }
 
     /// `LandKeeper.waitForActionJobs()`: returns once every action job registered when it
