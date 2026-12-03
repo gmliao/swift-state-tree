@@ -6036,4 +6036,50 @@ struct KeeperFacadeJoinLeaveTests {
         try await pair.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"))
         await pair.expectSame("after the leaves")
     }
+
+    @Test("A leave whose caller is cancelled while OnLeave's resolver is held, with a resolver deadline on: the keeper drops OnLeave and throws CancellationError, the core applies OnLeave and returns (today's stated difference, plan §15; no production caller is cancelled)")
+    func cancelledLeaveCallerKeeperDropsCoreApplies() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "facade-leave-cancel")
+        _ = await bothJoin(pair, "p1", "c1")
+        let keeperGate = WatermarkGate(), coreGate = WatermarkGate()
+        defer { keeperGate.release(); coreGate.release() }
+        let metrics = ResolverDeadlineMetrics()
+
+        // The keeper: the resolvers run in the caller's task, under its deadline race; the
+        // caller's cancel wins that race at once, while the resolver is still held.
+        CoreDiffLeaveGates.arm(pair.landID, keeperGate)
+        let keeperLeft = Task {
+            await ResolverDeadline.$overrideForTesting.withValue(.seconds(60)) {
+                await ResolverDeadline.$metricsForTesting.withValue(metrics) { await keeperLeave(pair, "p1", "c1") }
+            }
+        }
+        guard await keeperGate.waitUntilEntered("the keeper's OnLeave resolver") else { return }
+        keeperLeft.cancel()
+        guard let keeperResult = await valueWithinHangBound(keeperLeft) else {
+            Issue.record("the keeper's cancelled leave never returned while its resolver was held"); return
+        }
+        keeperGate.release()
+
+        // The core: `.leave` is `.ignoresCancel`, and the resolvers run as an effect, off the
+        // caller's task, so the cancel reaches neither.
+        CoreDiffLeaveGates.arm(pair.landID, coreGate)
+        let coreLeft = Task { await coreLeave(pair, "p1", "c1") }
+        guard await coreGate.waitUntilEntered("the core's OnLeave resolver") else { return }
+        coreLeft.cancel()
+        coreGate.release()
+        guard let coreResult = await valueWithinHangBound(coreLeft) else {
+            Issue.record("the core's leave never returned"); return
+        }
+
+        #expect(keeperResult == String(describing: CancellationError()), "keeper: \(keeperResult)")
+        #expect(coreResult == "done", "core: \(coreResult)")
+        #expect(metrics.snapshot.onLeaveDropped == 1, "the keeper's OnLeave wasn't counted as dropped: \(metrics.snapshot)")
+        await pair.keeper.waitForInFlightWorkForTesting()
+        await pair.keeper.waitForInputDrainIdleForTesting()
+        let (keeperDigest, coreDigest) = await pair.digests()
+        #expect(!keeperDigest.log.contains("leave:p1"), "the keeper applied OnLeave: \(keeperDigest.log)")
+        #expect(coreDigest.log.contains("leave:p1"), "the core dropped OnLeave: \(coreDigest.log)")
+        let keeperModel = await pair.keeper.differentialReadForTesting().model, coreModel = await pair.harness.differentialRead().model
+        #expect(keeperModel.players[PlayerID("p1")] == nil && coreModel.players[PlayerID("p1")] == nil, "the player is removed on both paths")
+    }
 }
