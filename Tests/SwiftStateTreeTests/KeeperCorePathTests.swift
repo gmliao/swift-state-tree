@@ -419,6 +419,53 @@ struct KeeperCorePathTests {
         #expect(await keeper.debugLastCommittedTickId() == 0, "the owner stepped its tick")
         await keeper.forceShutdown()
     }
+
+    /// Yields until `parked()` (bounded by a count, not the clock): a waiter's registration has
+    /// no event of its own. Returns whether it parked.
+    private func yieldUntilParked(_ parked: () -> Bool) async -> Bool {
+        for _ in 0..<100_000 where !parked() { await Task.yield() } // wall-clock: no event marks a waiter's registration; bounded by a count
+        return parked()
+    }
+
+    @Test("3c twin: waitForFailureForTesting parked before the failure is resumed by it on both paths", arguments: CorePathCase.allCases)
+    func failureWaiterResumedOnBothPaths(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        let waiter = Task { await keeper.waitForFailureForTesting(hangBound: .seconds(3)) }
+        if path == .core {
+            #expect(await yieldUntilParked { keeper.drainFlagWaitersForTesting.failure == 1 }, "the waiter parks on the shared flag")
+        }
+        await keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "3c", position: LandFailurePosition(stage: .syncPhase)))
+        #expect(await waiter.value, "resumed by the failure, not its bound")
+        #expect(keeper.drainFlagWaitersForTesting.failure == 0)
+        await keeper.waitUntilDrained()
+    }
+
+    @Test("3c twin: waitUntilDrainStartedForTesting parked before the drain is resumed by its start on both paths", arguments: CorePathCase.allCases)
+    func drainStartedWaiterResumedOnBothPaths(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        let waiter = Task { await keeper.waitUntilDrainStartedForTesting() }
+        if path == .core {
+            let parked = await yieldUntilParked { keeper.drainFlagWaitersForTesting.drainStarted == 1 }
+            #expect(parked, "the waiter parks on the shared flag")
+            // Without the twin the waiter parks on the keeper, which no core drain resumes.
+            if !parked { waiter.cancel() }
+        }
+        await keeper.forceShutdown()
+        await waiter.value
+        #expect(keeper.drainFlagWaitersForTesting.drainStarted == 0)
+    }
+
+    @Test("3c twin: failLandForTesting fails the owner's land before it returns, on both paths", arguments: CorePathCase.allCases)
+    func failLandFailsTheOwner(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "3c-fail", position: LandFailurePosition(stage: .syncPhase)))
+        #expect(keeper.failure?.detail == "3c-fail")
+        if let core = keeper.liveTurns {
+            #expect(await core.differentialRead().failure?.detail == "3c-fail", "the core's side holds the failure")
+        }
+        await keeper.waitUntilDrained()
+        #expect(keeper.isDraining)
+    }
 }
 
 /// Counts OnInitialize runs (B2): the core path must run it once, on the core.

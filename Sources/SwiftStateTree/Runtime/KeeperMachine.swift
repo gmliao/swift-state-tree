@@ -870,6 +870,7 @@ extension KeeperModel: TurnMachine {
                 // (`startDrainIfIdle` keys on the request, as the keeper on `drainTask`).
                 loopEpoch &+= 1
                 drainRequested = true
+                store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
                 let request = step(behavior, store) { m, side, outputs in m.drainBegin(behavior, &side, &outputs) }
                 drainDrive(behavior, store, &turn, request)
             case .waitingForTick, .destroyResolving, .afterFinalize, .notifyingTransport, .finished:
@@ -2007,6 +2008,7 @@ extension KeeperModel {
         }
         // The owner holds `.drainStart`, cancels its loops, then sends `.drainStart` (M7).
         drainRequested = true
+        store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
         turn.emit(.drainStarting, for: .land)
     }
 
@@ -2043,6 +2045,7 @@ extension KeeperModel {
         guard !drainRequested else { return }
         guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.attachedTransport ?? side.sharedBoundRequester.port) } }) else { return }
         drainRequested = true
+        store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
         turn.emit(.failureTeardown(failure, port: port), for: .land)
     }
 
