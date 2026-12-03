@@ -203,9 +203,13 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// Holds every in-turn join before its flip while set (tests only): the sync phase plans and
     /// commits without them, so a join stays admitted and unflipped without a plan that throws
-    /// (a throw ends the land since #535).
-    func setJoinFlipHeldForTesting(_ held: Bool) {
+    /// (a throw ends the land since #535). A held join isn't awaiting a sync turn
+    /// (`hasJoinsAwaitingSyncIsolated`): no turn could flip it, so a committed phase must not
+    /// re-arm the keeper's join sync for it. The release asks for that turn instead.
+    func setJoinFlipHeldForTesting(_ held: Bool) async {
         joinFlipHeldForTesting = held
+        guard !held, hasJoinsAwaitingSyncIsolated() else { return }
+        await keeper.requestJoinSyncTurn()
     }
 
     /// Installs `syncPlanFaultForTesting` (tests only).
@@ -1975,7 +1979,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// `LandKeeperTransport.hasJoinsAwaitingSync`, on the keeper's executor.
     func hasJoinsAwaitingSyncIsolated() -> Bool {
-        joiningSessions.values.contains { joining in
+        // The same joins `readyInTurnJoins` hands the phase: with the flip held there are none,
+        // and a join the phase can't flip must not read as awaiting, or every committed phase
+        // re-arms a join sync turn at once (a busy loop that, on the core, outlives the land).
+        guard !joinFlipHeldForTesting else { return false }
+        return joiningSessions.values.contains { joining in
             joining.inTurn?.isAwaitingJoinSync == true && sessionTickets.isCurrent(joining.ticket)
         }
     }
