@@ -458,7 +458,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     // The model's fields that tests and diagnostics read, under their old names.
     /// Server inputs refused because the in-flight cap was reached.
-    public var serverInputCapRejections: Int { model.serverInputCapRejections }
+    public var serverInputCapRejections: Int {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.serverInputCapRejections() } }
+        return model.serverInputCapRejections
+    }
     var foldedSyncs: Int { model.foldedSyncs }
     var overdueFoldedSyncs: Int { model.overdueFoldedSyncs }
     var lateFoldedSyncs: Int { model.lateFoldedSyncs }
@@ -1085,7 +1088,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Whether this keeper runs its sync phases in its turns (tests and diagnostics).
     public func isUsingInTurnSync() -> Bool {
-        syncsInTurn
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.isUsingInTurnSync() } }
+        return syncsInTurn
     }
 
     // MARK: Debug freeze state (see `debugFreeze(generation:timeout:)`)
@@ -1736,13 +1740,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///
     /// This is a read-only view of the state. Mutations should be done through action/event handlers.
     public func currentState() -> State {
-        model.state
+        // The core path (4d-5 step 3b): the facade twin answers.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.currentState() } }
+        return model.state
     }
 
     /// `currentState()`, with where it was read and whether the sync stream is recorded, from
     /// the same job.
     package func currentStateLocated() -> (state: State, position: SyncReadPosition, recordsSyncStream: Bool) {
-        (model.state, model.syncReadPosition(behavior, turnSide), recordsSyncStream)
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.currentStateLocated() } }
+        return (model.state, model.syncReadPosition(behavior, turnSide), recordsSyncStream)
     }
 
     /// Whether this keeper syncs the land periodically on its own: its loops auto-start and either
@@ -1756,14 +1763,19 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// refuse a registration whose session the entry doesn't name (#531), by the rule of
     /// `rejectSenderIfSuperseded`.
     package func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?)? {
-        model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID) }
+        if let liveTurns {
+            let entry = forwardSync(to: liveTurns) { $0.entrySession(for: playerID) }
+            return entry.map { (clientID: $0.clientID, sessionID: $0.sessionID) }
+        }
+        return model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID) }
     }
 
     /// Returns the current number of players in the land.
     ///
     /// This counts unique players (not connections), as a player can have multiple connections.
     public func playerCount() -> Int {
-        model.players.count
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.playerCount() } }
+        return model.players.count
     }
 
     /// Get the ReevaluationRecorder instance (for testing/debugging).
@@ -4291,7 +4303,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Ticks (and initialize) whose live state hash could not be computed and were recorded as
     /// `ReevaluationEngine.unavailableHash`.
-    public var stateHashUnavailableCount: Int { model.stateHashUnavailableTotal }
+    public var stateHashUnavailableCount: Int {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.stateHashUnavailableCount() } }
+        return model.stateHashUnavailableTotal
+    }
 
 
 
@@ -4300,7 +4315,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Whether this keeper records its sync stream: live, with a recorder, and in-turn sync on.
     /// The adapter asks it (through `assumeIsolated`, on the shared executor) before planning.
     package var recordsSyncStream: Bool {
-        behavior.config.mode == .live && reevaluationRecorder != nil && syncsInTurn
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.recordsSyncStream() } }
+        return behavior.config.mode == .live && reevaluationRecorder != nil && syncsInTurn
     }
 
 
@@ -4486,6 +4502,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// keeper's port calls) is refused and ends the land (`noteReentry`); the bodies record
     /// through `recordSyncStream`.
     package func submitSyncStream(_ drafts: [SyncStreamDraft], outsideTurn: Bool = false) {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.submitSyncStream(drafts, outsideTurn: outsideTurn) } }
         guard sentinel.bodyDepth == 0 else {
             noteReentry(through: "submitSyncStream")
             return
@@ -7299,7 +7316,7 @@ extension KeeperModel {
     }
 
     /// Where a plan reading the state now reads it, on the model a turn body holds.
-    fileprivate func syncReadPosition(_ behavior: KeeperBehavior<State>, _ side: KeeperTurnSide) -> SyncReadPosition {
+    func syncReadPosition(_ behavior: KeeperBehavior<State>, _ side: KeeperTurnSide) -> SyncReadPosition {
         SyncReadPosition(
             observedTickId: lastCommittedTickId,
             sequence: sequence.next,

@@ -526,6 +526,93 @@ struct KeeperCorePathTests {
         #expect(weakKeeper == nil, "the keeper is released")
         #expect(weakTransport == nil, "the transport is released")
     }
+
+    // PR B, B1 (#700 K2-2 4d-5 step 3b): reads of the state and the players answer from the
+    // land's owner on both paths.
+
+    private func joinedKeeper(_ path: CorePathCase) async throws -> LandKeeper<RoutingPinState> {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b1")
+        }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        return keeper
+    }
+
+    @Test("B1: currentState() answers the owner's state", arguments: CorePathCase.allCases)
+    func currentStateAnswersFromTheOwner(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        #expect(await keeper.currentState().log == ["initialize", "join:p1"])
+    }
+
+    @Test("B1: currentStateLocated() answers the owner's state and its read position", arguments: CorePathCase.allCases)
+    func currentStateLocatedAnswersFromTheOwner(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        let located = await keeper.currentStateLocated()
+        #expect(located.state.log == ["initialize", "join:p1"])
+        #expect(located.position.observedTickId == -1)
+        #expect(located.recordsSyncStream == false, "no recorder")
+    }
+
+    @Test("B1: playerCount() and entrySession(for:) answer the owner's players", arguments: CorePathCase.allCases)
+    func playersAnswerFromTheOwner(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        #expect(await keeper.playerCount() == 1)
+        let entry = await keeper.entrySession(for: p1)
+        #expect(entry?.clientID == c1 && entry?.sessionID == s1)
+        #expect(await keeper.entrySession(for: PlayerID("nobody")) == nil)
+    }
+
+    @Test("B1: the seed, the mode and the in-turn sync flag are the same on both paths", arguments: CorePathCase.allCases)
+    func configReadsMatch(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        #expect(await keeper.getRngSeed() == DeterministicSeed.fromLandID("core-path-b1"))
+        #expect(await keeper.getMode() == .live)
+        #expect(await keeper.isUsingInTurnSync() == false, "no transport attached")
+        await keeper.setTransport(CycleTransport())
+        #expect(await keeper.isUsingInTurnSync() == true, "an attached transport that syncs in turn")
+    }
+
+    @Test("B1: the counters answer the owner's model", arguments: CorePathCase.allCases)
+    func countersAnswerFromTheOwner(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        #expect(await keeper.serverInputCapRejections == 0)
+        #expect(await keeper.stateHashUnavailableCount == 0)
+    }
+
+    @Test("B4: the nonisolated reads (shared boxes) follow the owner: a failed initialization drains the land, and the keeper's reads show it", arguments: CorePathCase.allCases)
+    func nonisolatedReadsFollowTheOwner(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<DeadlineTestState>(
+                definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                landID: "init-failure:throw:b4-\(path.rawValue)"
+            )
+        }
+        #expect(keeper.isLive && keeper.definition.id == "core-path-init-failure")
+        #expect(!keeper.hasPeriodicSync)
+        await #expect(throws: JoinError.self) {
+            try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        }
+        await keeper.waitUntilDrained()
+        #expect(keeper.isDraining, "the drain flag is set")
+        // A failed initialization is not a land failure (`failure` stays nil on both paths);
+        // B3's `submitLandFailure` case moves `failure`.
+        #expect(keeper.failure == nil, "\(String(describing: keeper.failure))")
+        #expect(keeper.destructionCause != nil, "the destruction cause is readable on the keeper")
+    }
+
+    @Test("B3: recordsSyncStream answers the owner's binding: a recording land records once a transport that syncs in turn is attached", arguments: CorePathCase.allCases)
+    func recordsSyncStreamFollowsTheOwner(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
+                                        enableLiveStateHashRecording: true, autoStartLoops: false, landID: "core-path-b3")
+        }
+        await keeper.awaitInitialization()
+        #expect(await keeper.recordsSyncStream == false, "no transport")
+        let transport = CycleTransport()
+        await keeper.setTransport(transport)
+        #expect(await keeper.recordsSyncStream == true, "a recorder and a transport that syncs in turn")
+        await keeper.forceShutdown()
+    }
 }
 
 /// Holds the core's destroy timers at `.destroyTimerFired`: the first arrival on `first`, every
