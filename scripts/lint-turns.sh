@@ -6,7 +6,7 @@
 #   plain-data   moved to a test on SwiftSyntax's tokens: Tests/SwiftStateTurnsMacrosTests/
 #                PlainDataLintTests.swift (no hand-written `_plainDataCheck` or PlainData
 #                conformance outside Sources/SwiftStateTurns, no PlainDataCheck in code, no
-#                declaration named SwiftStateTurns, Swift or a standard wrapper). Its `lint-allow`
+#                declaration named after a standard wrapper the expansion pins). Its `lint-allow`
 #                markers are still validated and counted here, one per line.
 #   let-core     a type that conforms to TurnActor (in its declaration or in an extension, in any
 #                file) declares `let core` as a member of its declaration, and no `var core`

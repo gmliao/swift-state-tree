@@ -51,9 +51,9 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("extension Room: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension Room: SwiftStateTurns::PlainData {"))
         // Each check reads the stored value, never a spelled type.
-        #expect(text.contains("@available(*, deprecated, message: \"the @PlainData checks; never called\") func check(_ value: inout Self) { SwiftStateTurns.PlainDataCheck.field(value.players)"))
+        #expect(text.contains("@available(*, deprecated, message: \"the @PlainData checks; never called\") func check(_ value: inout Self) { SwiftStateTurns::PlainDataCheck.field(value.players)"))
         #expect(text.contains("PlainDataCheck.field(value.open)"))
         #expect(text.contains("PlainDataCheck.field(value.ticks)"))
         // `ticks` is checked once (Int); `count` and `shared` aren't checked at all.
@@ -69,7 +69,7 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("PlainDataCheck.field(value.a) SwiftStateTurns.PlainDataCheck.field(value.b)"))
+        #expect(text.contains("PlainDataCheck.field(value.a) SwiftStateTurns::PlainDataCheck.field(value.b)"))
     }
 
     @Test("A generic struct's conformance requires each parameter to be PlainData")
@@ -82,7 +82,7 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("extension Box: SwiftStateTurns.PlainData where T: SwiftStateTurns.PlainData, U: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension Box: SwiftStateTurns::PlainData where T: SwiftStateTurns::PlainData, U: SwiftStateTurns::PlainData {"))
         #expect(text.contains("PlainDataCheck.field(value.value)"))
         #expect(text.contains("PlainDataCheck.field(value.index)"))
     }
@@ -108,10 +108,10 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("extension ProductInfo: SwiftStateTurns.PlainData {"))
-        #expect(text.contains("extension Choice: SwiftStateTurns.PlainData where T: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension ProductInfo: SwiftStateTurns::PlainData {"))
+        #expect(text.contains("extension Choice: SwiftStateTurns::PlainData where T: SwiftStateTurns::PlainData {"))
         // Named inside another type, or by a member type: `[A]` names A, `C.Element` names C.
-        #expect(text.contains("extension Nested: SwiftStateTurns.PlainData where A: SwiftStateTurns.PlainData, C: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension Nested: SwiftStateTurns::PlainData where A: SwiftStateTurns::PlainData, C: SwiftStateTurns::PlainData {"))
     }
 
     @Test("A same-type requirement makes the other side's generic parameters named when one side's are, either way round and transitively")
@@ -139,15 +139,15 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("extension First: SwiftStateTurns.PlainData where C: SwiftStateTurns.PlainData, T: SwiftStateTurns.PlainData {"))
-        #expect(text.contains("extension Reversed: SwiftStateTurns.PlainData where C: SwiftStateTurns.PlainData, T: SwiftStateTurns.PlainData, U: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension First: SwiftStateTurns::PlainData where C: SwiftStateTurns::PlainData, T: SwiftStateTurns::PlainData {"))
+        #expect(text.contains("extension Reversed: SwiftStateTurns::PlainData where C: SwiftStateTurns::PlainData, T: SwiftStateTurns::PlainData, U: SwiftStateTurns::PlainData {"))
         // `U == T` comes first, before anything names `T`: only a second pass over the
         // requirements reaches `U`.
-        #expect(text.contains("extension OutOfOrder: SwiftStateTurns.PlainData where C: SwiftStateTurns.PlainData, T: SwiftStateTurns.PlainData, U: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension OutOfOrder: SwiftStateTurns::PlainData where C: SwiftStateTurns::PlainData, T: SwiftStateTurns::PlainData, U: SwiftStateTurns::PlainData {"))
         // A concrete type isn't a parameter: a field of `Int` doesn't reach `D` through `D.ID == Int`.
-        #expect(text.contains("extension Concrete: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension Concrete: SwiftStateTurns::PlainData {"))
         // A requirement whose sides no field names adds nothing.
-        #expect(text.contains("extension Unrelated: SwiftStateTurns.PlainData where U: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension Unrelated: SwiftStateTurns::PlainData where U: SwiftStateTurns::PlainData {"))
     }
 
     @Test("A field of a type or typealias the body declares constrains every parameter, `#if` included", arguments: [
@@ -165,7 +165,7 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("extension Outer: SwiftStateTurns.PlainData where A: SwiftStateTurns.PlainData, B: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension Outer: SwiftStateTurns::PlainData where A: SwiftStateTurns::PlainData, B: SwiftStateTurns::PlainData {"))
     }
 
     @Test("An enum checks every associated value of every case")
@@ -179,11 +179,11 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("extension Phase: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("extension Phase: SwiftStateTurns::PlainData {"))
         // Each case's values are bound by position and checked; a case without values has none.
-        #expect(text.contains("if case let .joining(v0, v1) = value { SwiftStateTurns.PlainDataCheck.field(v0) SwiftStateTurns.PlainDataCheck.field(v1) }"))
-        #expect(text.contains("if case let .running(v0) = value { SwiftStateTurns.PlainDataCheck.field(v0) }"))
-        #expect(text.contains("if case let .ended(v0) = value { SwiftStateTurns.PlainDataCheck.field(v0) }"))
+        #expect(text.contains("if case let .joining(v0, v1) = value { SwiftStateTurns::PlainDataCheck.field(v0) SwiftStateTurns::PlainDataCheck.field(v1) }"))
+        #expect(text.contains("if case let .running(v0) = value { SwiftStateTurns::PlainDataCheck.field(v0) }"))
+        #expect(text.contains("if case let .ended(v0) = value { SwiftStateTurns::PlainDataCheck.field(v0) }"))
         #expect(!text.contains(".idle"))
     }
 
@@ -216,7 +216,7 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("PlainDataCheck.field(value.n) #if DEBUG SwiftStateTurns.PlainDataCheck.field(value.trace) #elseif os(Linux) SwiftStateTurns.PlainDataCheck.field(value.linuxOnly) #else #endif"))
+        #expect(text.contains("PlainDataCheck.field(value.n) #if DEBUG SwiftStateTurns::PlainDataCheck.field(value.trace) #elseif os(Linux) SwiftStateTurns::PlainDataCheck.field(value.linuxOnly) #else #endif"))
     }
 
     @Test("A closure inside `#if` is refused like one outside it; so is an enum case inside `#if`")
@@ -314,7 +314,7 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        let check = "SwiftStateTurns.PlainDataCheck."
+        let check = "SwiftStateTurns::PlainDataCheck."
         // An existential field is checked as a value; inside a wrapper, every element is passed
         // to the closure and checked there, with the dictionary's key checked as a whole. The
         // wrapper's helper takes the standard library's type, however the field spells it.
@@ -344,8 +344,8 @@ struct PlainDataMacroTests {
                 var value: T
             }
             """)
-        #expect(text.contains("extension Box: SwiftStateTurns.PlainData where T: SwiftStateTurns.PlainData {"))
-        #expect(text.contains("SwiftStateTurns.PlainDataCheck.field(value.value)"))
+        #expect(text.contains("extension Box: SwiftStateTurns::PlainData where T: SwiftStateTurns::PlainData {"))
+        #expect(text.contains("SwiftStateTurns::PlainDataCheck.field(value.value)"))
     }
 
     @Test("The checks' witness is as visible as the type: public for a public type, internal otherwise")
@@ -523,7 +523,7 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty, "\(messages)")
-        #expect(text.contains("PlainDataCheck.field(value.degrees) SwiftStateTurns.PlainDataCheck.field(value.old) }"))
+        #expect(text.contains("PlainDataCheck.field(value.degrees) SwiftStateTurns::PlainDataCheck.field(value.old) }"))
         // A macro attached to a computed property can add a stored peer the witness doesn't see.
         let (_, attached) = expand("""
             @PlainData
@@ -632,11 +632,11 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("Inner: SwiftStateTurns.PlainData where V: SwiftStateTurns.PlainData, T: SwiftStateTurns.PlainData {"))
-        #expect(!text.contains("Inner: SwiftStateTurns.PlainData where V: SwiftStateTurns.PlainData, T: SwiftStateTurns.PlainData, U"))
+        #expect(text.contains("Inner: SwiftStateTurns::PlainData where V: SwiftStateTurns::PlainData, T: SwiftStateTurns::PlainData {"))
+        #expect(!text.contains("Inner: SwiftStateTurns::PlainData where V: SwiftStateTurns::PlainData, T: SwiftStateTurns::PlainData, U"))
         // Only stored values count: a method's or a computed property's parameter adds nothing.
-        #expect(text.contains("Counter: SwiftStateTurns.PlainData {"))
-        #expect(text.contains("Wrapped: SwiftStateTurns.PlainData where U: SwiftStateTurns.PlainData {"))
+        #expect(text.contains("Counter: SwiftStateTurns::PlainData {"))
+        #expect(text.contains("Wrapped: SwiftStateTurns::PlainData where U: SwiftStateTurns::PlainData {"))
         // A parameter the nested type redeclares is its own, constrained once.
         let (shadow, _) = expand("""
             struct Outer<T> {
@@ -646,7 +646,7 @@ struct PlainDataMacroTests {
                 }
             }
             """)
-        #expect(shadow.contains("Inner: SwiftStateTurns.PlainData where T: SwiftStateTurns.PlainData {"))
+        #expect(shadow.contains("Inner: SwiftStateTurns::PlainData where T: SwiftStateTurns::PlainData {"))
         // A keyword name is compared without its backticks and emitted with them.
         let (keyword, _) = expand("""
             struct Outer<`repeat`> {
@@ -656,7 +656,7 @@ struct PlainDataMacroTests {
                 }
             }
             """)
-        #expect(keyword.contains("Inner: SwiftStateTurns.PlainData where `repeat`: SwiftStateTurns.PlainData {"))
+        #expect(keyword.contains("Inner: SwiftStateTurns::PlainData where `repeat`: SwiftStateTurns::PlainData {"))
     }
 
     @Test("A deprecated field or case is read inside a deprecated `check`, so the expansion doesn't warn")
@@ -668,7 +668,7 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        #expect(text.contains("@available(*, deprecated, message: \"the @PlainData checks; never called\") func check(_ value: inout Self) { SwiftStateTurns.PlainDataCheck.field(value.old) }"))
+        #expect(text.contains("@available(*, deprecated, message: \"the @PlainData checks; never called\") func check(_ value: inout Self) { SwiftStateTurns::PlainDataCheck.field(value.old) }"))
     }
 
     @Test("An enum case's closure payload is refused")

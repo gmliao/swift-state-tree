@@ -178,7 +178,7 @@ public enum PlainDataWalk {
     }
 
     private static func check(_ value: String) -> String {
-        "SwiftStateTurns.PlainDataCheck.field(\(value))"
+        "SwiftStateTurns::PlainDataCheck.field(\(value))"
     }
 
     /// The checks for one stored value, read by the expression `value`, or nil after a
@@ -200,7 +200,7 @@ public enum PlainDataWalk {
                 return nil
             }
             guard accept(existential.constraint, context) else { return nil }
-            return ["SwiftStateTurns.PlainDataCheck.existential(\(value))"]
+            return ["SwiftStateTurns::PlainDataCheck.existential(\(value))"]
         }
         // A closure or a tuple holding an existential is refused as a closure or a tuple.
         var bare = type
@@ -242,7 +242,7 @@ public enum PlainDataWalk {
             guard let elementChecks = checks(arguments[0], "$0", context) else { return nil }
             inner = elementChecks
         }
-        return ["SwiftStateTurns.PlainDataCheck.\(helper)(\(value)) { \(inner.joined(separator: "; ")) }"]
+        return ["SwiftStateTurns::PlainDataCheck.\(helper)(\(value)) { \(inner.joined(separator: "; ")) }"]
     }
 
     /// `Optional<…>`, `Array<…>`, `ContiguousArray<…>` or `Dictionary<…, …>` spelled out, bare or

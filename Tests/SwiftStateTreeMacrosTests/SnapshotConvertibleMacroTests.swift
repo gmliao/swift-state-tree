@@ -71,9 +71,9 @@ final class SnapshotConvertibleMacroTests {
                 static func _plainDataCheck() {
                     @available(*, deprecated, message: "the @PlainData checks; never called")
                     func check(_ value: inout Self) {
-                        SwiftStateTurns.PlainDataCheck.field(value.name)
-                        SwiftStateTurns.PlainDataCheck.field(value.hpCurrent)
-                        SwiftStateTurns.PlainDataCheck.field(value.hpMax)
+                        SwiftStateTurns::PlainDataCheck.field(value.name)
+                        SwiftStateTurns::PlainDataCheck.field(value.hpCurrent)
+                        SwiftStateTurns::PlainDataCheck.field(value.hpMax)
                     }
                 }
             }
@@ -217,8 +217,8 @@ final class SnapshotConvertibleMacroTests {
                 static func _plainDataCheck() {
                     @available(*, deprecated, message: "the @PlainData checks; never called")
                     func check(_ value: inout Self) {
-                        SwiftStateTurns.PlainDataCheck.field(value.players)
-                        SwiftStateTurns.PlainDataCheck.field(value.round)
+                        SwiftStateTurns::PlainDataCheck.field(value.players)
+                        SwiftStateTurns::PlainDataCheck.field(value.round)
                     }
                 }
             }
@@ -294,7 +294,7 @@ final class SnapshotConvertibleMacroTests {
                 static func _plainDataCheck() {
                     @available(*, deprecated, message: "the @PlainData checks; never called")
                     func check(_ value: inout Self) {
-                        SwiftStateTurns.PlainDataCheck.field(value.count)
+                        SwiftStateTurns::PlainDataCheck.field(value.count)
                     }
                 }
             }
@@ -368,8 +368,8 @@ final class SnapshotConvertibleMacroTests {
                 static func _plainDataCheck() {
                     @available(*, deprecated, message: "the @PlainData checks; never called")
                     func check(_ value: inout Self) {
-                        SwiftStateTurns.PlainDataCheck.field(value.name)
-                        SwiftStateTurns.PlainDataCheck.field(value.score)
+                        SwiftStateTurns::PlainDataCheck.field(value.name)
+                        SwiftStateTurns::PlainDataCheck.field(value.score)
                     }
                 }
             }
@@ -455,9 +455,9 @@ final class SnapshotConvertibleMacroTests {
                 static func _plainDataCheck() {
                     @available(*, deprecated, message: "the @PlainData checks; never called")
                     func check(_ value: inout Self) {
-                        SwiftStateTurns.PlainDataCheck.field(value.name)
-                        SwiftStateTurns.PlainDataCheck.field(value.hpCurrent)
-                        SwiftStateTurns.PlainDataCheck.field(value.hpMax)
+                        SwiftStateTurns::PlainDataCheck.field(value.name)
+                        SwiftStateTurns::PlainDataCheck.field(value.hpCurrent)
+                        SwiftStateTurns::PlainDataCheck.field(value.hpMax)
                     }
                 }
             }
