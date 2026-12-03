@@ -343,7 +343,7 @@ The script is a list of steps: `.join`, `.leave`, `.action`, `.event`, `.serverI
 **Dictionary order.** Swift gives each process its own hash seed. A handler that walks a dictionary and keeps the order it got (`dict.keys.first`, a joined list of keys) can give another state in another process. In one process, the check catches this only sometimes. To catch it very likely, pass `trace:` a file URL. The file holds each tick's state hash. Run the test once with `SST_DETERMINISM_TRACE_UPDATE=1` to write it, and commit it. Later runs, in new processes, compare against it. Two processes can still walk a dictionary in the same order by chance, so a trace makes a catch very likely, not certain.
 
 - A missing trace fails the test, and so does a trace written for another script, another state type or another trace format. The check never writes the file unless the variable is set, so a trace can't pass without comparing.
-- The trace knows a step by its payload's JSON with sorted keys, so a dictionary in an input doesn't make it stale. A `Set` in a payload still encodes in hash order, so a trace whose script holds one fails as stale in a new process, though the land is deterministic: send it as a sorted array. Encoded JSON doesn't say which arrays were sets, so the check can't sort them for you.
+- The trace knows a step by its payload's JSON with sorted keys, so a dictionary in an input doesn't make it stale. A `Set` in a payload still encodes in hash order, and so does a dictionary whose keys aren't `String`, `Int` or a `CodingKeyRepresentable` type (JSON writes it as an array of keys and values). A trace whose script holds one fails as stale in a new process, though the land is deterministic: send it as a sorted array. Encoded JSON doesn't say which arrays came from a set, so the check can't sort them for you.
 - After a deliberate change to a handler, rerun with the variable set and commit the new trace.
 
 `SWIFT_DETERMINISTIC_HASHING` fixes the hash seed, which hides this class of bug. The check refuses to run while it is set.
@@ -357,7 +357,7 @@ The script is a list of steps: `.join`, `.leave`, `.action`, `.event`, `.serverI
 - Nondeterminism that every run shares, such as a `Date()` rounded to seconds.
 - Bugs in the framework's own replay.
 
-Limit: the land must have a `Tick` handler. The check compares after each tick, and a tickless land's inputs can apply after `stepTickOnce` returns. A tickless land is refused, and so is a land whose `Tick(every:)` has no body, which runs tickless too. A land whose initialization fails, or that is destroyed during the script (by `DestroyWhenEmpty`, for example), fails with `landFailed`: it has no state to compare.
+Limit: the land must have a `Tick` handler. The check compares after each tick, and a tickless land's inputs can apply after `stepTickOnce` returns. A tickless land is refused, and so is a land whose `Tick(every:)` has no body, which runs tickless too. A land whose initialization fails, or that is destroyed during the script before a later tick (by `DestroyWhenEmpty`, for example), fails with `landFailed`: it has no state to compare. A resolver that never returns hangs the check, because the wait after each action has no deadline.
 
 ## Best Practices
 

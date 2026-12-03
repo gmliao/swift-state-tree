@@ -343,7 +343,7 @@ import SwiftStateTreeTesting
 **Dictionary 的順序。** Swift 給每個 process 自己的 hash seed。handler 若走訪 dictionary 並保留得到的順序（`dict.keys.first`、把 key 串起來的清單），在另一個 process 中可能得到另一個 state。在同一個 process 裡，檢查只能有時抓到。要極可能抓到，請給 `trace:` 一個檔案 URL。這個檔案存放每個 tick 的 state hash。用 `SST_DETERMINISM_TRACE_UPDATE=1` 執行一次測試把它寫出來，再 commit。之後在新 process 中的執行都會與它比較。兩個 process 仍可能碰巧以相同順序走訪 dictionary，所以 trace 讓抓到的機會極高，但不保證。
 
 - trace 檔不存在時測試失敗；trace 是為別的腳本、別的 state 型別或別的 trace 格式寫的，也會失敗。只有設定這個變數時檢查才會寫檔，所以 trace 不可能沒比較就通過。
-- trace 以 payload 的 JSON（key 排序）認得每個步驟，所以輸入中的 dictionary 不會讓 trace 過期。payload 中的 `Set` 仍以 hash 順序編碼，所以腳本含有 `Set` 的 trace 在新 process 中會以過期失敗，即使 land 是決定性的：請改用排序過的 array。編碼後的 JSON 看不出哪些 array 原本是 set，所以檢查無法替你排序。
+- trace 以 payload 的 JSON（key 排序）認得每個步驟，所以輸入中的 dictionary 不會讓 trace 過期。payload 中的 `Set` 仍以 hash 順序編碼；key 不是 `String`、`Int` 或 `CodingKeyRepresentable` 型別的 dictionary 也一樣（JSON 把它寫成 key 與 value 交錯的 array）。腳本含有這類值的 trace 在新 process 中會以過期失敗，即使 land 是決定性的：請改用排序過的 array。編碼後的 JSON 看不出哪些 array 來自 set，所以檢查無法替你排序。
 - 刻意修改 handler 之後，設定變數再執行一次，並 commit 新的 trace。
 
 `SWIFT_DETERMINISTIC_HASHING` 會固定 hash seed，這會把這類 bug 藏起來。設定它時，檢查拒絕執行。
@@ -357,7 +357,7 @@ import SwiftStateTreeTesting
 - 每次執行都共有的非決定性，例如四捨五入到秒的 `Date()`。
 - 框架本身 replay 的 bug。
 
-限制：land 必須有 `Tick` handler。檢查在每個 tick 之後比較，而沒有 tick 的 land，其輸入可能在 `stepTickOnce` 回傳之後才套用。沒有 tick 的 land 會被拒絕；`Tick(every:)` 沒有 body 的 land 也一樣，因為它同樣以沒有 tick 的方式執行。初始化失敗的 land，或在腳本中途被銷毀的 land（例如因 `DestroyWhenEmpty`），會以 `landFailed` 失敗：它沒有 state 可比較。
+限制：land 必須有 `Tick` handler。檢查在每個 tick 之後比較，而沒有 tick 的 land，其輸入可能在 `stepTickOnce` 回傳之後才套用。沒有 tick 的 land 會被拒絕；`Tick(every:)` 沒有 body 的 land 也一樣，因為它同樣以沒有 tick 的方式執行。初始化失敗的 land，或在腳本中途、之後還有 tick 時被銷毀的 land（例如因 `DestroyWhenEmpty`），會以 `landFailed` 失敗：它沒有 state 可比較。永不回傳的 resolver 會讓檢查卡住，因為每個 action 之後的等待沒有期限。
 
 ## 最佳實踐
 
