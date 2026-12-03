@@ -779,6 +779,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     func installHolds(_ hook: (@Sendable (LandKeeperHoldPoint) async -> Void)?) {
         holds.install(hook)
         turnSide.holdPoints.install(hook)
+        // The core path: the core's action-job effect takes `.actionComplete` (4d-5 PR B, 3c).
+        liveTurns?.keeperHolds.holds.install(hook)
     }
 
     /// Tests: `HoldPoints.installResumed` on the keeper's own hold points (not the side's).
