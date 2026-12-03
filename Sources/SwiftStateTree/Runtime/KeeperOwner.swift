@@ -118,9 +118,12 @@ extension LiveLandTurns {
         try? await ensureInitialized()
     }
 
-    /// `LandKeeper.joinReportingAdmission(…)`: the `.join` call. The caller's cancel withdraws
-    /// it (`.cancelsCall`, #953): a join waiting for a leave's end then ends with
-    /// `CancellationError`, as the keeper's does.
+    /// `LandKeeper.joinReportingAdmission(…)`: the `.join` call (MF2 on #1004, plan §15). The cut
+    /// point is the insert: a caller cancelled before it voids the join (`CancellationError`, no
+    /// insert, no record entry); after it the join runs to completion and the caller gets the
+    /// real result. So `.join` ignores the core's cancel, and the caller's cancel is a set-once
+    /// flag the call carries, set synchronously in `onCancel`; every pre-insert step reads it.
+    /// `.joinCallerCancelled` then wakes a join parked on its player's leave.
     func joinReportingAdmission(
         session: PlayerSession,
         clientID: ClientID,
@@ -133,10 +136,17 @@ extension LiveLandTurns {
         } catch {
             throw JoinError.landShuttingDown
         }
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport)
+        let cancellation = KeeperCallerCancellation()
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation)
         let reply: KeeperReply<State>
         do {
-            reply = try await callNoted(.join(call), cancellation: .cancelsCall)
+            reply = try await withTaskCancellationHandler {
+                try await callNoted(.join(call), cancellation: .ignoresCancel)
+            } onCancel: {
+                cancellation.set()
+                // Only a wake: the flag, set first, decides.
+                Task { await self.sendNoted(.joinCallerCancelled) }
+            }
         } catch let error as TurnError where error == .closed {
             // A closed intake: the land is draining, the keeper's `landShuttingDown`.
             throw JoinError.landShuttingDown

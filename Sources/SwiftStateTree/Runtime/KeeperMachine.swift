@@ -107,6 +107,10 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// drain hasn't finished, for the barrier arms a drain can't reach (b6, b7: the drain's
     /// start ends every leave in flight first, `endAllLeavesInFlight`). A `.control` input.
     case endCoreForTesting
+    /// A join's caller cancelled (MF2 on #1004): sent by the facade's `onCancel`, after it set
+    /// the call's flag. It only wakes a join parked on its player's leave, which the flag then
+    /// voids; every other pre-insert step reads the flag itself. A `.control` input.
+    case joinCallerCancelled
     /// `submitSyncStream`'s drafts (the adapter's awaited callers: the `.legacyCycle` branch, the
     /// disconnect's clear). `outsideTurn`: the adapter's standalone registration and fallback
     /// admission, as the keeper's entry takes it (K2 §16 item 6).
@@ -200,7 +204,7 @@ enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
         .tickDue, .syncDue, .recordTaken, .inputDrainDue, .join, .joinStepped, .leave, .leaveStepped, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
-        .freeze, .resume, .awaitInitialized, .awaitDrained, .endCoreForTesting, .freezeTimedOut,
+        .freeze, .resume, .awaitInitialized, .awaitDrained, .endCoreForTesting, .joinCallerCancelled, .freezeTimedOut,
         .syncStreamDraft,
         .initialize, .initializeResolved, .initializeRecorded, .initializeDone,
         .shutdown, .drainStart, .destroyHandlerResolved, .afterFinalizeReturned, .drainFinished,
@@ -239,7 +243,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput
 }
 
 extension KeeperInput {
@@ -258,6 +262,7 @@ extension KeeperInput {
         case .awaitInitialized: .awaitInitialized
         case .awaitDrained: .awaitDrained
         case .endCoreForTesting: .endCoreForTesting
+        case .joinCallerCancelled: .joinCallerCancelled
         case .syncStreamDraft: .syncStreamDraft
         case .joinStepped: .joinStepped
         case .leaveStepped: .leaveStepped
@@ -589,7 +594,7 @@ extension KeeperModel: TurnMachine {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .endCoreForTesting, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
+        case .resume, .shutdown, .awaitDrained, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -660,7 +665,9 @@ extension KeeperModel: TurnMachine {
         case let .join(call):
             let caller = turn.input
             joinDrive(behavior, store, &turn, call: call, caller: caller, decided: nil) { m, side, outputs in
-                try m.joinBegin(behavior, &side, &outputs, call)
+                // Cancelled while queued or during the initialization's wait: void (MF2).
+                if call.callerCancelled { throw CancellationError() }
+                return try m.joinBegin(behavior, &side, &outputs, call)
             }
         case let .joinStepped(stage, caller, result):
             joinStepped(behavior, store, &turn, stage, caller: caller, result)
@@ -781,6 +788,8 @@ extension KeeperModel: TurnMachine {
             } else {
                 coreBarrierWaits.initialized.append(caller)
             }
+        case .joinCallerCancelled:
+            wakeCancelledLeaveWaits(behavior, store, &turn)
         case .endCoreForTesting:
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
@@ -1075,6 +1084,31 @@ extension KeeperModel: TurnMachine {
     /// the generation in effect answers `.drained`, a stale one `.released` (Review on #948: a
     /// stale generation's caller is answered here, not at its timeout), both through the
     /// closed-first rule.
+    /// `.joinCallerCancelled` (MF2 on #1004): a join parked on its player's leave whose caller's
+    /// flag is set is voided, as at the release (`CancellationError`, its reservation and token
+    /// ended); every other parked join waits again on its key. The flag decides, so a wake that
+    /// lands after the join moved on finds nothing. `Turn.release` takes waits by key, not by
+    /// caller, hence the re-wait (oldest first, as released).
+    mutating func wakeCancelledLeaveWaits(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
+        let released = turn.release { _ in true }
+        for wait in released {
+            switch wait.payload {
+            case let .joinAfterLeave(decided, _) where decided.call.callerCancelled:
+                finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: wait.caller)
+            case .joinAfterLeave:
+                switch turn.wait(wait.caller, on: wait.key, holding: wait.payload) {
+                case .waiting:
+                    break
+                case let .refused(payload, _), let .expired(payload):
+                    // Its caller can't wait again (answered meanwhile): as `.noWaiter`.
+                    if case let .joinAfterLeave(decided, _) = payload {
+                        finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: nil)
+                    }
+                }
+            }
+        }
+    }
+
     /// The owner's teardown of the core (plan §15, 4d-4): `Turn.endAll` closes the intake, so a
     /// later `.normal` call is refused `closed` (the facade answers each entry as the keeper's on
     /// a destroyed land), and ends the core's barrier waits (a rejoin parked on a leave steps
@@ -1097,8 +1131,19 @@ extension KeeperModel: TurnMachine {
         coreBarrierWaits.initialized.removeAll()
         let initializedAnswer: Result<KeeperReply<State>, any Error> = didInitialize ? initializationAnswer(behavior, store) : .failure(TurnError.closed)
         for caller in initialized { turn.reply(to: caller, initializedAnswer) }
-        let done = coreBarrierWaits.drained + coreBarrierWaits.drainEnded + coreBarrierWaits.stopsAwaitingInitialization
-        coreBarrierWaits.drained.removeAll()
+        // A stop still waiting for its tick, its shutdown turn or its record keeps its callers:
+        // `answerStopCallers` answers them once its record is taken, as the keeper returns only
+        // after the record and the drain (Review r7 on #1004, should 1).
+        let stopKeepsDrained: Bool
+        switch stopPhase {
+        case .waitingForTick, .awaitingShutdownTurn, .recording: stopKeepsDrained = true
+        case .notStarted, .draining, .ended: stopKeepsDrained = false
+        }
+        var done = coreBarrierWaits.drainEnded + coreBarrierWaits.stopsAwaitingInitialization
+        if !stopKeepsDrained {
+            done = coreBarrierWaits.drained + done
+            coreBarrierWaits.drained.removeAll()
+        }
         coreBarrierWaits.drainEnded.removeAll()
         coreBarrierWaits.stopsAwaitingInitialization.removeAll()
         stopAwaitsInitialization = false
@@ -2044,7 +2089,13 @@ extension KeeperModel {
             case let .holdThenKickCheck(made):
                 // J2 took the reservation and the arrival in the segment that just ended.
                 decided = made
-                next = step(behavior, store) { m, side, outputs in Result { try m.joinKickCheck(behavior, &side, &outputs, made) } }
+                next = step(behavior, store) { m, side, outputs in
+                    Result {
+                        // Before J2b, which may insert: a cancelled caller voids the join (MF2).
+                        if made.call.callerCancelled { throw CancellationError() }
+                        return try m.joinKickCheck(behavior, &side, &outputs, made)
+                    }
+                }
             case let .awaitLeave(made, leavingGeneration):
                 // A join waiting for its player's leave in flight (#943) waits in the core's
                 // barrier (#953) on the leave's end; the step that ends the leave releases it
@@ -2062,9 +2113,10 @@ extension KeeperModel {
                     // The keeper's `awaitLeaveEnd`: a join already cancelled never registers.
                     finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: made, caller: caller)
                 case .refused(_, .ended):
-                    // Unreachable until the core is first ended: only `Turn.endAll()` makes `wait`
-                    // refuse `.ended`, and the keeper's model calls none before commit 4's owner
-                    // teardown. The keeper's answer stays (barrier plan §4.1, b7).
+                    // After the core ended (`endCore`, 4d-4): only `Turn.endAll()` makes `wait`
+                    // refuse `.ended`. A drain can't reach it (its start ends every leave in
+                    // flight first); `.endCoreForTesting` does. The keeper's answer (barrier plan
+                    // §4.1, b7).
                     finishJoin(behavior, store, &turn, .failure(JoinError.landShuttingDown), decided: made, caller: caller)
                 case .refused(_, .noWaiter):
                     // Its caller has no waiter (cancelled while the join's resolvers ran, or
@@ -2274,6 +2326,9 @@ extension KeeperModel {
                 finishJoin(behavior, store, &turn, .failure(error), decided: nil, caller: caller)
             case let .success(resolverOutputs):
                 joinDrive(behavior, store, &turn, call: call, caller: caller, decided: nil) { m, side, outputs in
+                    // Cancelled during CanJoin's resolvers: void before J2 (MF2), with no
+                    // reservation taken yet.
+                    if call.callerCancelled { throw CancellationError() }
                     // Rebuilt after the resolvers (only their outputs come back, plan §4.3); the
                     // keeper reuses J1's. The two read the model in two places only:
                     // `players["_pending"]` (CanJoin's placeholder ID: it differs only if a
@@ -2320,7 +2375,9 @@ extension KeeperModel {
                 // one, since the newer leave needs an entry only this released join can insert.
                 // So a released wait's player has no marker left (b3 is equivalent by it).
                 assert(inFlight[decided.playerID] == nil, "a newer leave of \(decided.playerID.rawValue) began in the step that ended generation \(leavingGeneration)")
-                let cancelledWhileWaiting = wait.cancelled
+                // The facade's join carries its caller's flag (MF2) and ignores the core's cancel; a
+                // raw `.cancelsCall` join (the barrier cases) still has the core's.
+                let cancelledWhileWaiting = wait.cancelled || decided.call.callerCancelled
                 joinDrive(behavior, store, &turn, call: decided.call, caller: wait.caller, decided: decided) { m, side, outputs in
                     // The keeper's order after the wait: the drain first, then the cancel, then J2c.
                     guard !side.isDraining else { throw JoinError.landShuttingDown }
@@ -2344,9 +2401,9 @@ extension KeeperModel {
             case .withdrawn, .answered:
                 finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: nil)
             case .ended:
-                // Unreachable until the core is first ended (`Turn.endAll()`, commit 4's owner
-                // teardown): no wait ends `.ended` before then. The keeper's answer stays (barrier
-                // plan §4.1, b6).
+                // The core ended (`endCore`, 4d-4) with the join parked: reachable through
+                // `.endCoreForTesting` only, as a drain's start ends every leave in flight first.
+                // The keeper's answer (barrier plan §4.1, b6).
                 finishJoin(behavior, store, &turn, .failure(JoinError.landShuttingDown), decided: decided, caller: ended.caller)
             case .timedOut:
                 preconditionFailure("K2-2: a join's leave wait has no timeout")
@@ -2411,7 +2468,10 @@ extension KeeperModel {
                 finishJoin(behavior, store, &turn, .failure(error), decided: decided, caller: caller)
             case .success:
                 joinDrive(behavior, store, &turn, call: decided.call, caller: caller, decided: decided) { m, side, outputs in
-                    try m.joinAfterKick(behavior, &side, &outputs, decided, kickedGeneration: kickedGeneration)
+                    // J2c inserts: a caller cancelled during the kick voids the join, after the
+                    // kick's OnLeave ran to completion (MF2; the keeper drops it until 4d-5).
+                    if decided.call.callerCancelled { throw CancellationError() }
+                    return try m.joinAfterKick(behavior, &side, &outputs, decided, kickedGeneration: kickedGeneration)
                 }
             }
         }
