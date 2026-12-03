@@ -138,6 +138,9 @@ class ServerEnvTests(unittest.TestCase):
         "DIFF_BENCHMARK_MODE", "JWT_SECRET_KEY", "JWT_ALGORITHM", "JWT_ISSUER", "JWT_AUDIENCE",
         "PROVISIONING_BASE_URL", "PROVISIONING_SERVER_ID", "PROVISIONING_HEARTBEAT_INTERVAL_SECONDS",
         "PROVISIONING_CONNECT_HOST", "PROVISIONING_CONNECT_PORT", "PROVISIONING_CONNECT_SCHEME",
+        # the land authors' determinism check (SwiftStateTreeTesting, #854): read by a test, never
+        # by a server
+        "SST_DETERMINISM_TRACE_UPDATE", "SWIFT_DETERMINISTIC_HASHING",
     }
 
     @staticmethod

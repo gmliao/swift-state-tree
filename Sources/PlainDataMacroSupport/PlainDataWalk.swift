@@ -51,7 +51,8 @@ public enum PlainDataWalk {
             if let expansion = member.decl.as(MacroExpansionDeclSyntax.self) {
                 // `#warning` and `#error` are compiler directives that parse as expansions; they
                 // add no member, and an `#error` in an inactive `#if` branch is honest code.
-                if compilerDirectives.contains(expansion.macroName.text) { continue }
+                // Only the bare spelling: `#Other::warning` is a macro of `Other` (#1002).
+                if expansion.moduleSelector == nil, compilerDirectives.contains(expansion.macroName.text) { continue }
                 context.diagnose(Diagnostic(node: expansion, message: PlainDataDiagnostic.macroExpansion))
                 failed = true
                 continue
@@ -151,15 +152,23 @@ public enum PlainDataWalk {
     }
 
     /// Whether `attribute` spells this project's attribute `name`: bare, or qualified by a module
-    /// that declares or re-exports it (`@SwiftStateTree.Sync`, `@SwiftStateTurns.PlainData`).
-    /// `@Other.Sync` isn't. The syntax shows only spellings, so a bare namesake passes.
+    /// that declares or re-exports it, with a dot or a module selector (`@SwiftStateTree.Sync`,
+    /// `@SwiftStateTurns::PlainData`). `@Other.Sync` and `@Other::Sync` aren't. The syntax shows
+    /// only spellings, so a bare namesake passes.
     public static func isProjectAttribute(_ attribute: AttributeSyntax, named name: String) -> Bool {
         if let identifier = attribute.attributeName.as(IdentifierTypeSyntax.self) {
+            // `@M::X` parses as an identifier with a module selector, not as a member type.
+            if let selector = identifier.moduleSelector {
+                return identifier.name.text == name && modules(declaring: name).contains(selector.moduleName.text)
+            }
             return identifier.name.text == name
         }
         if let member = attribute.attributeName.as(MemberTypeSyntax.self),
            let base = member.baseType.as(IdentifierTypeSyntax.self) {
-            return member.name.text == name && modules(declaring: name).contains(base.name.text)
+            // `@Other::SwiftStateTree.Sync` names a type `SwiftStateTree` in `Other`, and
+            // `@SwiftStateTree.Other::Sync` looks `Sync` up in `Other` (#1002).
+            return base.moduleSelector == nil && member.moduleSelector == nil && member.name.text == name
+                && modules(declaring: name).contains(base.name.text)
         }
         return false
     }
@@ -178,7 +187,7 @@ public enum PlainDataWalk {
     }
 
     private static func check(_ value: String) -> String {
-        "SwiftStateTurns.PlainDataCheck.field(\(value))"
+        "SwiftStateTurns::PlainDataCheck.field(\(value))"
     }
 
     /// The checks for one stored value, read by the expression `value`, or nil after a
@@ -200,7 +209,7 @@ public enum PlainDataWalk {
                 return nil
             }
             guard accept(existential.constraint, context) else { return nil }
-            return ["SwiftStateTurns.PlainDataCheck.existential(\(value))"]
+            return ["SwiftStateTurns::PlainDataCheck.existential(\(value))"]
         }
         // A closure or a tuple holding an existential is refused as a closure or a tuple.
         var bare = type
@@ -242,7 +251,7 @@ public enum PlainDataWalk {
             guard let elementChecks = checks(arguments[0], "$0", context) else { return nil }
             inner = elementChecks
         }
-        return ["SwiftStateTurns.PlainDataCheck.\(helper)(\(value)) { \(inner.joined(separator: "; ")) }"]
+        return ["SwiftStateTurns::PlainDataCheck.\(helper)(\(value)) { \(inner.joined(separator: "; ")) }"]
     }
 
     /// `Optional<…>`, `Array<…>`, `ContiguousArray<…>` or `Dictionary<…, …>` spelled out, bare or

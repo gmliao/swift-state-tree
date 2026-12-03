@@ -112,7 +112,7 @@ struct TableState: StateNodeProtocol {
 - `#if` 裡的 `@Sync` 欄位會被拒絕：同步只讀型別最上層的欄位，所以它永遠不會被同步。請宣告在 `#if` 之外，或標記為 `@Internal`。若 node 同時是 `@SnapshotConvertible`，`#if` 裡的 `@Internal` 欄位也會被拒絕，因為轉換會漏掉它。
 - 有 observer（`willSet`、`didSet`）的 property 是 stored property，所以和其他欄位一樣需要標記。標記 `@Sync` 的會被拒絕：產生的 mutator 與 snapshot decode 直接寫入欄位的儲存內容，observer 只會在部分寫入時執行。標記 `@Internal` 的可以保留 observer。
 - 成員中的 freestanding macro 展開（`#someMacro()`）會被拒絕，因為它加入的儲存內容不在檢查所讀的語法裡。`#warning` 與 `#error` 是編譯器指令，可以使用。
-- 由本專案 macro（`@StateNodeBuilder`、`@SnapshotConvertible`、`@PlainData` 或 `@Payload`）檢查的型別，只能掛這些 macro（掛在適合的地方），以及不加入成員的內建 attribute（例如 `@available`）。可能替型別加入宣告的成員（method、initializer、subscript、computed 或 `static` property、enum case、typealias 或巢狀型別）只能掛不加入宣告的內建 attribute（例如 `@inlinable`）；巢狀型別另外可以掛本專案的 macro。型別或這類成員上的其他 attached macro 會被拒絕，因為它可能加入檢查看不到的成員。
+- 由本專案 macro（`@StateNodeBuilder`、`@SnapshotConvertible`、`@PlainData` 或 `@Payload`）檢查的型別，只能掛這些 macro（掛在適合的地方），以及不加入成員的內建 attribute（例如 `@available`）。可能替型別加入宣告的成員（method、initializer、subscript、computed 或 `static` property、enum case、typealias 或巢狀型別）只能掛不加入宣告的內建 attribute（例如 `@inlinable`）；巢狀型別另外可以掛本專案的 macro。型別或這類成員上的其他 attached macro 會被拒絕，因為它可能加入檢查看不到的成員。attribute 只靠寫法區分：加上 module 名稱的寫法（`@Other.SnapshotConvertible`、`@Other::SnapshotConvertible`）只有在 module 屬於本專案時才會通過，內建 attribute 只認不加 module 名稱的寫法。自己寫、不加 module 名稱、名字和本專案 macro 相同的 macro 會通過，它加入的 stored property 不會被檢查：這是已知限制（#774）。
 - `@StateNodeBuilder` 旁邊加 `@PlainData` 會被拒絕，因為這個 macro 已經寫出檢查。旁邊加 `@SnapshotConvertible` 沒有問題。
 - `@SnapshotConvertible` 型別的每個 stored property 都要標註型別，與 `@PlainData` 相同。
 

@@ -253,7 +253,7 @@ The test hooks of §5.3 and §5.4 keep their meaning on the branch. One that ret
 A change to them goes to `main` first, under the same review, and reaches the branch by merging `main`.
 
 **The gate, anchored in `main`'s workflows.** A `pull_request` workflow runs from the PR's own branch, so the branch could change the gate outside the protected paths. So the gate has two jobs:
-1. **The path check**, a `pull_request_target` job. It runs `main`'s copy of the workflow and executes none of the PR's code: it only reads git objects, with a read-only token and no secrets. It:
+1. **The path check**, a `pull_request_target` job. (Its trigger is off until a `rewrite/546-*` PR is opened: since 2026-12-02 GitHub blocks `pull_request_target` on public repositories unless a repository Actions policy allows it, so re-adding it needs that policy, scoped to `differential-paths.yml`; #1012.) It runs `main`'s copy of the workflow and executes none of the PR's code: it only reads git objects, with a read-only token and no secrets. It:
    - fetches `main` and records the SHA it fetched;
    - takes the PR's head SHA from the event, not from a checkout;
    - requires that the head contains the fetched `main` tip (`git merge-base --is-ancestor`);
