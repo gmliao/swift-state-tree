@@ -82,12 +82,12 @@ struct GameState: StateNodeProtocol {
     static func _plainDataCheck() {
         @available(*, deprecated, message: "the PlainData checks; never called")
         func check(_ value: inout Self) {
-            SwiftStateTurns.PlainDataCheck.field(value._players)
-            SwiftStateTurns.PlainDataCheck.field(value.players)
-            SwiftStateTurns.PlainDataCheck.field(value._hands)
-            SwiftStateTurns.PlainDataCheck.field(value.hands)
-            SwiftStateTurns.PlainDataCheck.field(value._hiddenDeck)
-            SwiftStateTurns.PlainDataCheck.field(value.hiddenDeck)
+            SwiftStateTurns::PlainDataCheck.field(value._players)
+            SwiftStateTurns::PlainDataCheck.field(value.players)
+            SwiftStateTurns::PlainDataCheck.field(value._hands)
+            SwiftStateTurns::PlainDataCheck.field(value.hands)
+            SwiftStateTurns::PlainDataCheck.field(value._hiddenDeck)
+            SwiftStateTurns::PlainDataCheck.field(value.hiddenDeck)
         }
     }
 }
