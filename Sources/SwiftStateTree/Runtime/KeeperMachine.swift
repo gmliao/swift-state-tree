@@ -197,6 +197,12 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// keeper reference is empty by design, so the timer reaches the core through this input,
     /// not the keeper.
     case destroyTimerFired(DestroyTicket)
+    /// A land failure the transport found outside the keeper (`LandKeeper.submitLandFailure`,
+    /// #700 K2-2 4d-5 PR B: core gap, the core had no input for it). As the keeper's: on a live
+    /// land not yet ending, a pending `.landFailure` item at the next sequence, applied by the
+    /// next input turn (a tickless land's kick) or tick. A failure after the land started ending
+    /// is dropped; the first cause stays. Answers `.done` to a caller.
+    case landFailure(LandFailure)
     /// The owner starts `.land` at initialization, which a step's outputs for it need (K2-1: the
     /// test harness's start; K2-2: the core's initialization).
     case startLand
@@ -221,6 +227,8 @@ enum KeeperInputRoutes {
         .serverInput,
         // 4d-5: the empty-room timer's firing (core gap: the core had no input for it).
         .destroyTimerFired,
+        // 4d-5 PR B: the transport's land failure (core gap: the core had no input for it).
+        .landFailure,
     ]
     /// Empty since K2-2 commit 1b: every input is routed.
     static let deferred: [KeeperInputRoute: String] = [:]
@@ -254,7 +262,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure
 }
 
 extension KeeperInput {
@@ -299,6 +307,7 @@ extension KeeperInput {
         case .syncFollowUpDue: .syncFollowUpDue
         case .serverInput: .serverInput
         case .destroyTimerFired: .destroyTimerFired
+        case .landFailure: .landFailure
         }
     }
 
@@ -690,6 +699,11 @@ extension KeeperModel: TurnMachine {
                     turn.reply(to: caller, .success(.done))
                 }
             }
+        case let .landFailure(failure):
+            let drainWasScheduled = inputDrainScheduled
+            step(behavior, store) { m, side, outputs in m.landFailureBody(behavior, &side, &outputs, failure) }
+            if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }
+            if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .serverInput(input):
             precondition(behavior.isTickless, "a tick land's server input is the .admitServerInput query")
             let drainWasScheduled = inputDrainScheduled
@@ -1573,6 +1587,25 @@ extension KeeperModel {
             scheduleInputDrain(side, &outputs)
         }
         return outcome
+    }
+
+    /// `.landFailure`'s body: the keeper's `submitLandFailure`, on the core.
+    mutating func landFailureBody(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ failure: LandFailure) {
+        guard behavior.config.mode == .live else { return }
+        guard !side.isDraining else {
+            behavior.logger.debug("A land failure after the land started ending; the first cause stays", metadata: [
+                "failure": .string(failure.description),
+            ])
+            return
+        }
+        let sequence = self.sequence.take()
+        pendingItems.append(.landFailure(LandKeeper<State>.PendingLandFailureItem(sequence: sequence, resolvedAtTick: lastCommittedTickId, failure: failure)))
+        kickServerInputTurn(behavior, &side, &outputs, upTo: sequence)
+        if let kick = side.coreInputReplies.serverInputKick {
+            side.coreInputReplies.serverInputKick = nil
+            side.coreInputReplies.waits[kick] = .serverInputKick
+            scheduleInputDrain(side, &outputs)
+        }
     }
 
     mutating func syncFollowUpDueBody(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, id: UInt64) {
