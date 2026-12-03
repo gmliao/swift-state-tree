@@ -46,6 +46,8 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case initialSyncAfterRead
     /// A flipped session's deferred-inbound drain, before it dispatches its next frame (#69).
     case inboundDrainDispatch
+    /// A drain's Task, after its drain ended and it removed its own record (#610).
+    case inboundDrainEnded
     /// The sync the lag timer requested (#332), before its `syncNow()`.
     case syncLagTimerSync
     /// A terminal lag close's Task (#332), before it asks the transport to close.
@@ -548,7 +550,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     private var nextInboundDrainToken: UInt64 = 0
 
     /// Tests only: returns once the session's running drain has ended (it dispatched every frame
-    /// it held, or the session ended), or at once when none runs.
+    /// it held, or the session ended), or at once when none runs. Production never awaits it:
+    /// work that must follow a session's drained frames goes through the membership queue.
     func waitForInboundDrainForTesting(_ sessionID: SessionID) async {
         await inboundDrainsRunning[sessionID]?.task.value
     }
@@ -568,6 +571,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             if self.inboundDrainsRunning[sessionID]?.token == token {
                 self.inboundDrainsRunning.removeValue(forKey: sessionID)
             }
+            await self.holds.at(.inboundDrainEnded)
         }
         inboundDrainsRunning[sessionID] = (token, task)
     }
