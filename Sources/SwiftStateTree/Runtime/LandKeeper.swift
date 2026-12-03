@@ -2936,8 +2936,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// entry records a session, the leave applies only to that session. Client IDs are short and
     /// can collide, so a client's leave can't remove another client's entry that shares its ID.
     public func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?) async throws {
-        // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.leave(playerID: playerID, clientID: clientID, sessionID: sessionID) }
+        // The core path (4d-5 step 3a): the facade twin answers. `.leave` is taken here, at the
+        // leave's start before any check, the seam the actor path takes it at (4d-5 PR C).
+        if let liveTurns {
+            await holds.at(.leave)
+            await liveTurns.startOwned()
+            return try await liveTurns.leave(playerID: playerID, clientID: clientID, sessionID: sessionID)
+        }
         try await leave(playerID: playerID, clientID: clientID, sessionID: sessionID, entryGeneration: nil)
     }
 

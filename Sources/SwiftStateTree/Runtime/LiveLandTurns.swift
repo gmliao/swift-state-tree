@@ -507,6 +507,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             result = .drainFinished
         case let .awaitTickRecord(submission, tickId):
             if let hooks { await hooks.hold(.recordHandOff) }
+            // A live keeper's `.turnRecord` (4d-5 PR C): the seam `submitTurnRecord` takes it at,
+            // the record enqueued and not yet taken.
+            await keeperHolds.holds.at(.turnRecord)
             await submission?.taken()
             result = .tickRecordTaken(tickId: tickId)
         case let .shutdownRecord(submission):
