@@ -1,12 +1,25 @@
 #!/usr/bin/env bash
 # The turn core's rules that the compiler can't check (Notes/plans/2026-11-18-swift-state-turns-core.md §7).
+#
+# The authoritative check is the Swift Testing lints on SwiftSyntax's tree: PlainDataLintTests
+# (plain-data) and TurnRulesLintTests (let-core, let-mailbox, machine-file, isolated,
+# unchecked-state, the allow markers and the two lists below), under
+# Tests/SwiftStateTurnsMacrosTests/. This script stays as a fast pre-filter for the pre-push
+# checks (no build): it reads lines, so an unclosed block comment holding
+# triple quotes, nested block comments, code after a closing triple quote, a raw string `#"\"#`
+# or code inside an interpolation can hide a violation from it. It keeps no state across lines, so
+# any block comment that spans lines can trip it, and so can the tail of a nested one. A pass here
+# is not a pass; the tests decide. Its copies of ALLOW_MARKERS and
+# ISOLATED_BOUNDARIES are kept equal to the tests' by `TurnRulesLintTests.scriptListsMatch`,
+# which compares paths and counts: change a list in both places. `facade` has no test; it lives here.
+#
 # Per Swift file under Sources/, Tests/ and Examples/ (comments and string literals ignored; a
 # declaration whose header spans several lines is read as one):
 #
 #   plain-data   moved to a test on SwiftSyntax's tokens: Tests/SwiftStateTurnsMacrosTests/
 #                PlainDataLintTests.swift (no hand-written `_plainDataCheck` or PlainData
 #                conformance outside Sources/SwiftStateTurns, no PlainDataCheck in code, no
-#                declaration named SwiftStateTurns, Swift or a standard wrapper). Its `lint-allow`
+#                declaration named after a standard wrapper the expansion pins). Its `lint-allow`
 #                markers are still validated and counted here, one per line.
 #   let-core     a type that conforms to TurnActor (in its declaration or in an extension, in any
 #                file) declares `let core` as a member of its declaration, and no `var core`

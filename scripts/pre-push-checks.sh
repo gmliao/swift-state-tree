@@ -8,7 +8,8 @@
 #               index is what the entries' front matter generates (CI: build › Check the solutions index)
 #   wall-clock  scripts/lint-wall-clock-tests.sh --self-test, then with the base's baseline
 #               (CI: wall-clock-tests)
-#   turns       scripts/lint-turns.sh --self-test, then the repository (CI: build › Lint turns)
+#   turns       scripts/lint-turns.sh --self-test, then the repository (CI: build › Lint turns); a
+#               line-reading pre-filter: the SwiftSyntax lint tests are authoritative
 #   gate-close  scripts/gate-close-census.sh --self-test, then Sources (CI: build › Gate-close census)
 #   turns-doc-blocks  scripts/check-turns-doc-blocks.py --self-test, then the repository: every
 #               Swift block of the Turns docs appears in a tested file, the comparison
@@ -44,7 +45,7 @@
 #               tracked shell script, the sync-lag defaults against Sources and ws-loadtest, the
 #               state-shape fixtures, and the ignore rules the record paths rely on
 # Not covered (the build-slot verification and the push's own CI): swift build and test (with
-# them the plain-data lint, a test), E2E, generated schemas and codegen, the TypeScript SDK and
+# them the SwiftSyntax lint tests), E2E, generated schemas and codegen, the TypeScript SDK and
 # ws-loadtest tests.
 #
 # As a pre-push hook, git writes one `<local ref> <local sha> <remote ref> <remote sha>` line per
@@ -230,7 +231,7 @@ fi
 # Fields are separated by tabs.
 readers="$(cat <<'EOF'
 serverenv	^Sources/	deep-research/test_serverenv.py	
-pipefail-readers	\.(sh|bash)$	deep-research/test_pipefail_readers.py	
+pipefail-readers	\.(sh|bash)$|^\.github/workflows/[^/]*\.ya?ml$	deep-research/test_pipefail_readers.py	
 sync-lag-defaults	^Sources/SwiftStateTreeTransport/(SyncLag|TransportEnvKeys)\.swift$|^Examples/GameDemo/ws-loadtest/src/worker\.ts$	deep-research/network-impairment-2026-11/test_topic.py	SyncLagDefaults
 stateshape-fixtures	^Examples/GameDemo/ws-loadtest/tests/fixtures/	deep-research/entity-delta-baseline/test_stateshape.py	
 runmeta-ignored	(^|/)\.gitignore$	deep-research/test_runmeta_dirty.py	
@@ -253,7 +254,7 @@ else
   done <<<"$readers"
   [ $ran_reader -eq 1 ] || echo "skip  deep-research and its readers (nothing they read changed)"
 fi
-echo "not covered: swift build/test (incl. the plain-data lint test), E2E, generated schemas/codegen, TypeScript SDK and ws-loadtest tests (build-slot verification and CI)"
+echo "not covered: swift build/test (incl. the SwiftSyntax lint tests: plain-data and the turn rules), E2E, generated schemas/codegen, TypeScript SDK and ws-loadtest tests (build-slot verification and CI)"
 if [ ${#failed[@]} -ne 0 ]; then
   echo "pre-push-checks: FAILED: ${failed[*]}"
   exit 1
