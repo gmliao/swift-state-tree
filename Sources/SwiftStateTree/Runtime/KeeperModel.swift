@@ -218,6 +218,10 @@ struct KeeperModel<State: StateNodeProtocol> {
     var stopPhase: StopPhase = .notStarted
     /// A `.shutdown` arrived before the initialization ended: the stop begins at its end.
     var stopAwaitsInitialization: Bool = false
+    /// The drain finished before the initialization ended (a land failure during OnInitialize's
+    /// resolvers): the core ends at the initialization's end instead, after its waiters and its
+    /// parked stops are answered (`endCore`, 4d-4).
+    var endsCoreAfterInitialization: Bool = false
     /// The drain's start was asked of the owner (`.drainStarting` or `.failureTeardown`): every
     /// later start joins it (the keeper's `drainTask`, set before its task's first await, and
     /// never cleared).

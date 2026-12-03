@@ -95,3 +95,306 @@ extension LiveLandTurns {
         sendNoted(.requestJoinSyncTurn)
     }
 }
+
+/// The facade's joins and leaves on the live owner (plan §15, 4d-2). Each is the keeper's entry
+/// of the same name, as a `.join` or `.leave` call. They are `async`, so no call reaches them
+/// while a core step runs (the step holds the executor): they need no step refusal (4d-1's first
+/// deviation). The kick's leave (`leave(…, entryGeneration:)` on the keeper) has no entry here:
+/// the core's `.join` flow kicks through `joinAfterKick`.
+extension LiveLandTurns {
+    /// The keeper's `ensureInitialized`: the core's `.awaitInitialized` wait (4d-4). Answered
+    /// at once once the land initialized, else by the step that ends the initialization; a
+    /// failed one throws its failure, to this caller and every later one. Not withdrawn by the
+    /// caller's cancel (`.ignoresCancel`): the keeper's wait is a task's value, which a cancel
+    /// doesn't end either.
+    func ensureInitialized() async throws {
+        guard case .done = try await callNoted(.awaitInitialized, cancellation: .ignoresCancel) else {
+            preconditionFailure("LiveLandTurns: .awaitInitialized answers .done")
+        }
+    }
+
+    /// `LandKeeper.awaitInitialization()`: the wait, with a failure dropped, as the keeper's.
+    func awaitInitialization() async {
+        try? await ensureInitialized()
+    }
+
+    /// `LandKeeper.joinReportingAdmission(…)`: the `.join` call (MF2 on #1004, plan §15). The cut
+    /// point is the insert: a caller cancelled before it voids the join (`CancellationError`, no
+    /// insert, no record entry); after it the join runs to completion and the caller gets the
+    /// real result. So `.join` ignores the core's cancel, and the caller's cancel is a set-once
+    /// flag the call carries, set synchronously in `onCancel`; every pre-insert step reads it.
+    /// `.joinCallerCancelled` then wakes a join parked on its player's leave.
+    ///
+    /// The cut is the pre-insert step's read of the flag, cooperative cancellation's
+    /// linearization point, not the wall-clock moment of the insert: a cancel that lands on
+    /// another thread after that read lets the same step insert, and the caller gets the real
+    /// result. No lock spans the player write. Before the insert a cancel wins over a CanJoin
+    /// or kick resolver's error. When a parked rejoin is released, a drain that started wins
+    /// over the cancel (`landShuttingDown`, the keeper's order; plan §15).
+    func joinReportingAdmission(
+        session: PlayerSession,
+        clientID: ClientID,
+        sessionID: SessionID,
+        services: LandServices,
+        admitThroughTransport: Bool
+    ) async throws -> KeeperJoinOutcome {
+        do {
+            try await ensureInitialized()
+        } catch {
+            throw JoinError.landShuttingDown
+        }
+        let cancellation = KeeperCallerCancellation()
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation)
+        let reply: KeeperReply<State>
+        do {
+            reply = try await withTaskCancellationHandler {
+                try await callNoted(.join(call), cancellation: .ignoresCancel)
+            } onCancel: {
+                cancellation.set()
+                // Only a wake: the flag, set first, decides.
+                Task { await self.sendNoted(.joinCallerCancelled) }
+            }
+        } catch let error as TurnError where error == .closed {
+            // A closed intake: the land is draining, the keeper's `landShuttingDown`.
+            throw JoinError.landShuttingDown
+        }
+        guard case let .join(result) = reply else {
+            preconditionFailure("LiveLandTurns: .join answers .join")
+        }
+        return try result.get()
+    }
+
+    /// `LandKeeper.join(session:clientID:sessionID:services:)`: the decision of a join that
+    /// doesn't admit through the transport.
+    func join(session: PlayerSession, clientID: ClientID, sessionID: SessionID, services: LandServices) async throws -> JoinDecision {
+        try await joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: false).decision
+    }
+
+    /// `LandKeeper.join(playerID:clientID:sessionID:services:)`: a denied join throws, as the
+    /// keeper's does.
+    func join(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, services: LandServices = LandServices()) async throws {
+        let decision = try await join(session: PlayerSession(playerID: playerID.rawValue), clientID: clientID, sessionID: sessionID, services: services)
+        if case .deny(let reason) = decision { throw JoinError.custom(reason ?? "join denied") }
+    }
+
+    /// `LandKeeper.leave(playerID:clientID:sessionID:)`: the `.leave` call. The caller's cancel
+    /// doesn't withdraw it (`.ignoresCancel`): the keeper's leave runs to its end once begun.
+    func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID? = nil) async throws {
+        try await ensureInitialized()
+        let reply: KeeperReply<State>
+        do {
+            reply = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)), cancellation: .ignoresCancel)
+        } catch let error as TurnError where error == .closed {
+            // A closed intake: the land is draining, and its drain has the departures; the
+            // keeper's leave doesn't throw for a draining land either (plan §15's closed-intake
+            // row).
+            return
+        }
+        guard case .done = reply else {
+            preconditionFailure("LiveLandTurns: .leave answers .done")
+        }
+    }
+}
+
+/// The facade's actions, client events and server inputs on the live owner (plan §15, 4d-3).
+/// Each is the keeper's entry of the same name. A tick land takes them in a query, answered in
+/// place (`.admitAction`, `.admitClientEvent`, `.admitServerInput`); a tickless land in a call
+/// that its input turn answers (`.action`, `.clientEvent`, `.serverInput`). They are `async`,
+/// so no call reaches them while a core step runs: they need no step refusal (4d-1's first
+/// deviation). Each first waits for the initialization (4d-4), as the keeper's entries do.
+extension LiveLandTurns {
+    /// `LandKeeper.submitAction(…)`: the intake, with the job caps enforced.
+    func submitAction(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws -> ActionSubmission {
+        try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID), enforcingLimits: true)
+    }
+
+    /// `LandKeeper.handleActionEnvelope(…)`: the intake without the job caps (an awaiting caller
+    /// holds its own wait), then the job's result for a `.pending` one.
+    func handleActionEnvelope(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws -> AnyCodable {
+        switch try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID), enforcingLimits: false) {
+        case .completed(let outcome):
+            return outcome.boundaryValue
+        case .pending(let sequence):
+            return try await awaitActionResult(sequence: sequence).boundaryValue
+        }
+    }
+
+    /// The keeper's `submit`: a tick land's query, or a tickless land's call. The caller's
+    /// cancel rides the call as a set-once flag, set inside `cancel()` (§10's held-caller row),
+    /// and the cancel already seen at intake as `cancelled`, where the keeper reads
+    /// `Task.isCancelled`.
+    private func submit(_ envelope: ActionEnvelope, _ caller: KeeperCaller, enforcingLimits: Bool) async throws -> ActionSubmission {
+        try await ensureInitialized()
+        let cancelled = Task.isCancelled
+        guard isTickless else {
+            guard case let .actionSubmission(result) = query(.admitAction(envelope, caller, enforcingLimits: enforcingLimits, cancelled: cancelled)) else {
+                preconditionFailure("LiveLandTurns: .admitAction answers .actionSubmission")
+            }
+            return try result.get()
+        }
+        let flag = ActionJobCallerCancellation()
+        let reply: KeeperReply<State>
+        do {
+            reply = try await withTaskCancellationHandler {
+                try await callNoted(.action(envelope, caller, cancelled: cancelled, cancellation: flag, enforcingLimits: enforcingLimits), cancellation: .ignoresCancel)
+            } onCancel: {
+                flag.set()
+            }
+        } catch let error as TurnError where error == .closed {
+            // A closed intake: the keeper's tickless intake rejects a draining land first.
+            throw LandInputRejection.landClosed
+        }
+        guard case let .action(result) = reply else { preconditionFailure("LiveLandTurns: .action answers .action") }
+        return try result.get()
+    }
+
+    /// `LandKeeper.awaitActionResult(sequence:)`: the job's slot, with `.ignoresCancel` (§10's
+    /// last row: a cancelled caller must not skip a filled slot). The caller's cancel reaches the
+    /// job through its box, as the keeper's does: `onCancel` marks the job and cancels its task,
+    /// synchronously, so a completion that hasn't run yet fails with `CancellationError` instead
+    /// of applying the action (#1004 r1, MF1: an adapter that cancels a disconnected session's
+    /// waiters must not see its action applied). A caller cancelled before the wait gets the same
+    /// at once: `withTaskCancellationHandler` runs `onCancel` before the operation then. The box
+    /// is read in the segment that sends the call, with no await between.
+    func awaitActionResult(sequence: Int64) async throws -> InputOutcome {
+        let box = store.withSide { $0.actions.jobTask(sequence) }
+        let reply = try await withTaskCancellationHandler {
+            try await callNoted(.awaitActionResult(sequence: sequence), cancellation: .ignoresCancel)
+        } onCancel: {
+            box?.callerCancelled.set()
+            box?.cancel()
+        }
+        guard case let .input(result) = reply else {
+            preconditionFailure("LiveLandTurns: .awaitActionResult answers .input")
+        }
+        return try result.get()
+    }
+
+    /// `LandKeeper.handleClientEvent(…)`: a tick land queues it for its next tick; a tickless
+    /// land returns once its input turn applied it, or throws the handler's error.
+    func handleClientEvent(_ event: AnyClientEvent, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws {
+        try await ensureInitialized()
+        let caller = KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)
+        guard isTickless else {
+            guard case let .clientEventQueued(result) = query(.admitClientEvent(event, caller)) else {
+                preconditionFailure("LiveLandTurns: .admitClientEvent answers .clientEventQueued")
+            }
+            return try result.get()
+        }
+        let reply: KeeperReply<State>
+        do {
+            reply = try await callNoted(.clientEvent(event, caller), cancellation: .ignoresCancel)
+        } catch let error as TurnError where error == .closed {
+            // A closed intake: as the action's.
+            throw LandInputRejection.landClosed
+        }
+        guard case .done = reply else {
+            preconditionFailure("LiveLandTurns: .clientEvent answers .done")
+        }
+    }
+
+    /// `LandKeeper.submitServerInput(_:)`: the `.serverInput` sender contract (KeeperInput's
+    /// `.serverInput`). It waits for the initialization first and answers `.refused(.draining)`
+    /// when that failed; a closed intake (`TurnError.closed`) is `.refused(.draining)` too, not a
+    /// throw. A tick land takes it in the `.admitServerInput` query, a tickless land in the call.
+    func submitServerInput(_ input: any ServerInputPayload) async -> ServerInputOutcome {
+        do {
+            try await ensureInitialized()
+        } catch {
+            return .refused(.draining)
+        }
+        guard isTickless else {
+            guard case let .serverInput(outcome) = query(.admitServerInput(input)) else {
+                preconditionFailure("LiveLandTurns: .admitServerInput answers .serverInput")
+            }
+            return outcome
+        }
+        do {
+            guard case let .serverInput(outcome) = try await callNoted(.serverInput(input), cancellation: .ignoresCancel) else {
+                preconditionFailure("LiveLandTurns: .serverInput answers .serverInput")
+            }
+            return outcome
+        } catch let error as TurnError where error == .closed {
+            // A closed intake (the core ended): the keeper's answer on a destroyed land, after
+            // the type check its intake runs first (`serverInputIntake`): an undeclared type is
+            // `.unknownType` on a draining land too.
+            let type = type(of: input)
+            guard let handler = definition.serverInputHandlers[String(describing: type)],
+                  ObjectIdentifier(handler.inputType) == ObjectIdentifier(type)
+            else { return .refused(.unknownType) }
+            return .refused(.draining)
+        } catch {
+            // `.serverInput` replies with its outcome and never fails, and `.ignoresCancel` isn't
+            // withdrawn: no other refusal reaches here. The keeper's entry never throws.
+            return .refused(.draining)
+        }
+    }
+
+    private nonisolated var isTickless: Bool { definition.lifetimeHandlers.tickHandler == nil }
+}
+
+/// The facade's drain wait on the live owner (plan §15, 4d-4).
+extension LiveLandTurns {
+    /// `LandKeeper.waitUntilDrained()`: returns at once when no drain started or it finished,
+    /// else once the drain ended, the port's `onLandDestroyed` included (`.awaitDrained`).
+    /// Non-throwing, as the keeper's: a core that already ended has no drain left to wait for.
+    func waitUntilDrained() async {
+        _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel)
+    }
+}
+
+/// The facade's freeze, debug and stop entries on the live owner (plan §15, 4d-4).
+extension LiveLandTurns {
+    /// `LandKeeper.debugDrain(generation:timeout:)`: the `.freeze` call, answered with how the
+    /// drain ended. A closed intake refuses the call: the land is closing, and the keeper's
+    /// closed-first rule answers `.closed` with the land's failure then (`debugDrainClosed`). Not withdrawn by the
+    /// caller's cancel: the keeper's drain waiter isn't either.
+    func debugDrain(generation: UInt64, timeout: Duration) async -> DebugDrainOutcome {
+        do {
+            guard case let .frozen(outcome) = try await callNoted(.freeze(generation: generation, timeout: timeout), cancellation: .ignoresCancel) else {
+                preconditionFailure("LiveLandTurns: .freeze answers .frozen")
+            }
+            return outcome
+        } catch {
+            return .closed(store.drainFlag.failure)
+        }
+    }
+
+    /// `LandKeeper.debugFreeze(generation:timeout:)`: true when the drain ended `.drained`.
+    func debugFreeze(generation: UInt64, timeout: Duration) async -> Bool {
+        await debugDrain(generation: generation, timeout: timeout) == .drained
+    }
+
+    /// `LandKeeper.debugResume(generation:)`: the `.resume` input (`.control`), which steps now
+    /// when no step or batch runs. Synchronous, as the keeper's, so a callback inside a step can
+    /// reach it: refused then, nothing sent, as `requestJoinSyncTurn` (4d-1). The keeper doesn't
+    /// guard it; no production caller makes it from a step (the adapter awaits it from
+    /// `debugResume(freezeToken:)`), so the refusal can't fire for today's adapter.
+    func debugResume(generation: UInt64) {
+        guard !refusesDuringStep("debugResume") else { return }
+        sendNoted(.resume(generation: generation))
+    }
+
+    /// `LandKeeper.isDebugFrozen()`. Public and synchronous on the keeper, so a callback inside
+    /// a step can reach it, where the core can't be read: it answers then from the copy taken at
+    /// the last step's end (`debugMirror`), not the value the running step may have written
+    /// (the keeper reads its model live). Not a refusal: a read changes nothing.
+    func isDebugFrozen() -> Bool {
+        core.isStepping ? store.debugMirror.debugFrozen : core.read { $0.debugFrozen }
+    }
+
+    /// `LandKeeper.debugLastCommittedTickId()`; inside a step, as `isDebugFrozen`.
+    func debugLastCommittedTickId() -> Int64 {
+        core.isStepping ? store.debugMirror.lastCommittedTickId : core.read { $0.lastCommittedTickId }
+    }
+
+    /// `LandKeeper.forceShutdown()`: the `.shutdown` call (`.control`). A stop that arrives
+    /// during the initialization begins at its end (`stopsAwaitingInitialization`), as the
+    /// keeper's `forceShutdown` awaits `ensureInitialized` first; concurrent stops join one
+    /// drain. Non-throwing, as the keeper's.
+    func forceShutdown() async {
+        _ = try? await callNoted(.shutdown, cancellation: .ignoresCancel)
+        if let hooks { await hooks.hold(.forceShutdownReturn) }
+    }
+}
+

@@ -12,6 +12,14 @@ struct KeeperJoinCall: Sendable {
     /// entry and its resolvers' contexts. No segment calls through it.
     let services: LandServices
     let admitThroughTransport: Bool
+    /// The core's join: its caller's cancel, set once by the facade's `onCancel` (MF2 on #1004).
+    /// Every step before the insert reads it and voids the join; after the insert the join runs
+    /// to completion. Nil on the keeper's path, which reads `Task.isCancelled` (it diverges at
+    /// the kick and after the insert until 4d-5, plan §15).
+    var callerCancellation: KeeperCallerCancellation? = nil
+
+    /// The caller cancelled (the core's join only).
+    var callerCancelled: Bool { callerCancellation?.isSet == true }
 }
 
 /// What the reporting join carries from J2's decision on.
