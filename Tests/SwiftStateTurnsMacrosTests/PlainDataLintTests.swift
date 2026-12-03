@@ -199,32 +199,46 @@ private final class PlainDataVisitor: SyntaxVisitor {
 private let repositoryRoot = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
+/// A path discovery could not read.
+struct SwiftFilesError: Error, CustomStringConvertible {
+    let path: String
+    var description: String { "cannot read \(path)" }
+}
+
 /// The Swift files under `tops` of `root`, relative to `root`, sorted: what SwiftPM can compile.
 /// A symlinked directory is followed (each real directory once, so a cycle ends). A `.build` or
 /// `node_modules` directory is skipped only at a package's root (beside a `Package.swift` or a
-/// `package.json`); anywhere else it may hold a target's sources.
-func swiftFiles(under root: URL, in tops: [String]) -> [String] {
+/// `package.json`); anywhere else it may hold a target's sources. A top or a directory that can't
+/// be listed, or a name that doesn't resolve, throws with its path instead of shrinking the scan.
+/// The script's `find` differs on purpose: it follows no directory symlink and skips `.build`
+/// anywhere. No such symlink or stray `.build` exists today, and this reads the superset.
+func swiftFiles(under root: URL, in tops: [String]) throws -> [String] {
     let files = FileManager.default
     var paths: [String] = []
     var visited: Set<String> = []
-    func walk(_ relative: String) {
+    func walk(_ relative: String) throws {
         let url = root.appendingPathComponent(relative)
-        guard visited.insert(url.resolvingSymlinksInPath().path).inserted,
-              let names = try? files.contentsOfDirectory(atPath: url.path) else { return }
+        guard visited.insert(url.resolvingSymlinksInPath().path).inserted else { return }
+        // A directory that can't be listed would drop its whole subtree from the scan: refuse it.
+        let names: [String]
+        do { names = try files.contentsOfDirectory(atPath: url.path) } catch { throw SwiftFilesError(path: relative) }
         let packageRoot = names.contains("Package.swift") || names.contains("package.json")
         for name in names.sorted() {
             let child = relative + "/" + name
             var isDirectory: ObjCBool = false
-            guard files.fileExists(atPath: root.appendingPathComponent(child).path, isDirectory: &isDirectory) else { continue }
+            // A name the directory lists that doesn't resolve (a dangling symlink) is refused too.
+            guard files.fileExists(atPath: root.appendingPathComponent(child).path, isDirectory: &isDirectory) else {
+                throw SwiftFilesError(path: child)
+            }
             if isDirectory.boolValue {
                 if packageRoot, name == ".build" || name == "node_modules" { continue }
-                walk(child)
+                try walk(child)
             } else if name.hasSuffix(".swift") {
                 paths.append(child)
             }
         }
     }
-    for top in tops { walk(top) }
+    for top in tops { try walk(top) }
     return paths.sorted()
 }
 
@@ -247,7 +261,7 @@ func scan(_ paths: [String], under root: URL) async throws -> [String] {
 struct PlainDataLintTests {
     @Test("The repository: no hand-written witness, conformance or reserved name outside the core")
     func repository() async throws {
-        let files = swiftFiles(under: repositoryRoot, in: ["Sources", "Tests", "Examples"])
+        let files = try swiftFiles(under: repositoryRoot, in: ["Sources", "Tests", "Examples"])
         // A path change that finds nothing would pass vacuously; these must be read.
         #expect(files.count > 300, "found \(files.count) Swift files under \(repositoryRoot.path)")
         let marked = "Tests/SwiftStateTurnsTests/Support/DemoActor.swift"
@@ -371,7 +385,7 @@ struct PlainDataLintTests {
         try write("Examples/W/node_modules/dep.swift")
         try files.createSymbolicLink(atPath: root.appendingPathComponent("Sources/Link").path, withDestinationPath: "../Elsewhere")
         try files.createSymbolicLink(atPath: root.appendingPathComponent("Sources/A/loop").path, withDestinationPath: "..")
-        #expect(swiftFiles(under: root, in: ["Sources", "Examples"]) == [
+        #expect(try swiftFiles(under: root, in: ["Sources", "Examples"]) == [
             "Examples/P/Package.swift",
             "Examples/P/Sources/p.swift",
             "Sources/A/.build/nested.swift",
@@ -379,6 +393,22 @@ struct PlainDataLintTests {
             "Sources/A/node_modules/vendored.swift",
             "Sources/Link/linked.swift",
         ])
+    }
+
+    @Test("Discovery fails with the path of what it can't read: a missing top, a symlink that doesn't resolve")
+    func discoveryFailsLoudly() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("plain-data-discovery-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: root.appendingPathComponent("Sources"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Sources/a.swift"))
+        #expect(try swiftFiles(under: root, in: ["Sources"]) == ["Sources/a.swift"])
+        func failure(_ tops: [String]) -> String? {
+            do { _ = try swiftFiles(under: root, in: tops); return nil } catch let error as SwiftFilesError { return error.path } catch { return "\(error)" }
+        }
+        #expect(failure(["Missing"]) == "Missing")
+        try files.createSymbolicLink(atPath: root.appendingPathComponent("Sources/dangling").path, withDestinationPath: "../nowhere")
+        #expect(failure(["Sources"]) == "Sources/dangling")
     }
 
     @Test("The scan reads every file: one whose only finding is a witness, with no other trigger word, is reported")
@@ -390,7 +420,7 @@ struct PlainDataLintTests {
         try Data("extension AppState { static func _plainDataCheck() {} }\n".utf8)
             .write(to: root.appendingPathComponent("Sources/App/Evil.swift"))
         try Data("let n = 0\n".utf8).write(to: root.appendingPathComponent("Sources/App/Fine.swift"))
-        let report = try await scan(swiftFiles(under: root, in: ["Sources"]), under: root)
+        let report = try await scan(try swiftFiles(under: root, in: ["Sources"]), under: root)
         #expect(report == ["Sources/App/Evil.swift:1: \(PlainDataLint.witness)"])
     }
 }
