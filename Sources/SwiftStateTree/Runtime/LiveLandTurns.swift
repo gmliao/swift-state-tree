@@ -163,13 +163,20 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// stages it: kept so a test can await its end (`waitForTeardownTasksForTesting`).
     nonisolated let failureTeardown = KeeperDrainHandle()
 
-    /// Tests: waits until the failure teardown's task, if one was started, has returned, then
-    /// takes a turn on this core's executor. A launched effect's worker and the failure
-    /// teardown's task run on that executor and release what they hold (the port, so the
-    /// transport and the keeper) when their job ends; the drain's waiter can resume before that.
-    /// A job enqueued here runs after them.
+    /// Tests: waits until the failure teardown's task, if one was started, has returned. That
+    /// task holds the port (so the transport) until it has sent `.drainStart`. The effect
+    /// workers are covered by the caller's order: it awaited `waitUntilDrained` first, so the
+    /// worker that published `.drainFinished` has left its segment, and this call, a job on the
+    /// same executor, can't overlap it.
     func waitForTeardownTasksForTesting() async {
         await failureTeardown.task?.value
+    }
+
+    deinit {
+        // The core's side holds the armed empty-room timer's ticket: a released core cancels
+        // it, as the keeper's deinit cancels its own (Review r2 on #1037), or a long
+        // `DestroyWhenEmpty` delay keeps the task asleep until its deadline.
+        store.cancelDestroyTimerAtRelease()
     }
 
     /// Whether `bindOwned` ran: a core a live keeper builds is bound once (#700 4d-5).

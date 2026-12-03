@@ -658,10 +658,23 @@ extension KeeperModel: TurnMachine {
             // As the keeper's `destroyTimerFired`: the ticket check and the drain's start are one
             // step. A stale ticket (a rejoin cancelled it, a later leave replaced it) drains nothing.
             let current = store.withSide { $0.destroyTicket === ticket }
+            var drains = false
             if current, players.isEmpty {
                 startDrainIfIdle(behavior, store, &turn, cause: .emptyTimeout)
+                drains = drainRequested && drainPhase != .finished
             }
-            if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+            // The keeper's timer task ends after the destruction it started (`shutdownIfIdle`
+            // awaits the drain), and callers rely on it (`destroyTimerForTesting`'s value): a
+            // drain this firing started, or found running, answers once it ends, as
+            // `.awaitDrained` does (Review r2 on #1037). A stale ticket or a room no longer
+            // empty answers at once.
+            if let caller = turn.input {
+                if drains {
+                    coreBarrierWaits.drainEnded.append(caller)
+                } else {
+                    turn.reply(to: caller, .success(.done))
+                }
+            }
         case let .serverInput(input):
             precondition(behavior.isTickless, "a tick land's server input is the .admitServerInput query")
             let drainWasScheduled = inputDrainScheduled

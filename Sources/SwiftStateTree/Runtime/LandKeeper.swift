@@ -968,9 +968,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// the timer and the destruction it starts, or returns at once once it was cancelled.
     func destroyTimerForTesting() -> Task<Void, Never>? {
         if let liveTurns {
+            // A read: `forwardSync` binds, and like the actor accessor it initializes nothing.
             return forwardSync(to: liveTurns) { core in
-                core.startOwned()
-                return core.store.withSide { $0.destroyTicket?.installedTask }
+                core.store.withSide { $0.destroyTicket?.installedTask }
             }
         }
         return turnSide.destroyTicket?.installedTask
@@ -1405,9 +1405,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // Tests that copy a model before its initialization defer it (`LandKeeperTesting`).
         if LandKeeperTesting.defersInitialization { return }
         if let liveTurns {
-            // The core path's eager start: the core is held by this task until it has sent
-            // `.initialize`, not the keeper.
-            Task { [liveTurns] in await liveTurns.startOwned() }
+            // The core path's eager start, weak as the actor path's `[weak self]`: the keeper holds
+            // its core, so a keeper dropped before this runs initializes nothing (Review r2 on
+            // #1037).
+            Task { [weak liveTurns] in await liveTurns?.startOwned() }
             return
         }
         Task { [weak self] in
@@ -1808,8 +1809,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///   frozen until `debugResume(generation:)` either way. Debug tooling only; the transport layer owns
     ///   reference counting.
     public func debugFreeze(generation: UInt64, timeout: Duration) async -> Bool {
-        // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.debugFreeze(generation: generation, timeout: timeout) }
+        // The core path reaches the core through `debugDrain`'s forward.
         return await debugDrain(generation: generation, timeout: timeout) == .drained
     }
 
@@ -2076,8 +2076,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices
     ) async throws -> JoinDecision {
-        // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.join(session: session, clientID: clientID, sessionID: sessionID, services: services) }
+        // The core path reaches the core through `joinReportingAdmission`'s forward.
         return try await joinReportingAdmission(
             session: session,
             clientID: clientID,
