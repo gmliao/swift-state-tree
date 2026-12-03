@@ -346,6 +346,15 @@ extension LiveLandTurns {
     func waitUntilDrained() async {
         _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel)
     }
+
+    /// `LandKeeper.waitForActionJobs()`: returns once every action job registered when it
+    /// arrived has left the core's job table (`.awaitActionJobs`). Non-throwing, as the keeper's:
+    /// an ended core has no job left to wait for. The keeper's hold
+    /// (`LandKeeperHoldPoint.waitForActionJobs`) is taken in the keeper's entry, before it
+    /// forwards, so a test's hold reaches the same point on both paths.
+    func waitForActionJobs() async {
+        _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
+    }
 }
 
 /// The facade's freeze, debug and stop entries on the live owner (plan §15, 4d-4).

@@ -495,12 +495,12 @@ struct KeeperCensusTests {
         #expect(setters.isEmpty, "a production path could pick the keeper's path: \(setters)")
     }
 
-    @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")
+    @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`; 4d-5: `.landFailure`, `.awaitActionJobs`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")
     func inputRoutesSplitTheCases() {
         let routed = KeeperInputRoutes.routed, deferred = Set(KeeperInputRoutes.deferred.keys)
         #expect(routed.isDisjoint(with: deferred), "both: \(routed.intersection(deferred).map(\.rawValue).sorted())")
         #expect(routed.union(deferred) == Set(KeeperInputRoute.allCases), "neither: \(Set(KeeperInputRoute.allCases).subtracting(routed.union(deferred)).map(\.rawValue).sorted())")
-        #expect(routed.count == 38 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        #expect(routed.count == 39 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

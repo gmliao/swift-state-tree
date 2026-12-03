@@ -37,6 +37,13 @@ enum KeeperBarrierPayload: Sendable {
 /// "Barriers, not holds" (K2 §4.2): the core parks no intake behind a key, so a query can't
 /// overtake a parked call. The freeze's barrier holds an intake on the side instead
 /// (`heldWhileFrozen`), released by the step that opens it.
+/// One `waitForActionJobs` caller and the jobs registered when it arrived (4d-5 PR B, B2).
+@PlainData
+struct KeeperActionJobsWait: Sendable, Equatable {
+    let caller: InputID
+    let jobs: [Int64]
+}
+
 @PlainData
 struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// A freeze's callers, by generation: answered true once the in-flight work is 0 with that
@@ -54,8 +61,15 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// admitted at its end, never answered by a drain that ends before it (Review r1 on #969,
     /// MF4: a land failure's drain during OnInitialize's resolvers).
     var stopsAwaitingInitialization: [InputID] = []
+    /// `waitForActionJobs`' callers (`.awaitActionJobs`) in arrival order, each with the jobs
+    /// registered when it arrived: answered by the first step after which none of them is in the
+    /// job table, or by the core's end (4d-5 PR B, B2).
+    var actionJobs: [KeeperActionJobsWait] = []
 
-    var isEmpty: Bool { freeze.isEmpty && initialized.isEmpty && drained.isEmpty && drainEnded.isEmpty && stopsAwaitingInitialization.isEmpty }
+    var isEmpty: Bool {
+        freeze.isEmpty && initialized.isEmpty && drained.isEmpty && drainEnded.isEmpty && stopsAwaitingInitialization.isEmpty
+            && actionJobs.isEmpty
+    }
 }
 
 /// Who an entry speaks for: the three identities every player entry takes.
@@ -103,6 +117,11 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// port's `onLandDestroyed` returned. It starts nothing. A `.control` input, so the closed
     /// intake of a draining land never refuses it.
     case awaitDrained
+    /// The keeper's `waitForActionJobs` (4d-5 PR B, B2): answered `.done` once every action job
+    /// registered when it arrived has left the job table (its completion delivered it, or it was
+    /// released), at once when there is none. Observation only: it releases nothing. A `.control`
+    /// input, as `.awaitDrained`: a draining land's closed intake never refuses it.
+    case awaitActionJobs
     /// Tests only: ends the core as `.drainFinished`'s step does (`endCore`), on a land whose
     /// drain hasn't finished, for the barrier arms a drain can't reach (b6, b7: the drain's
     /// start ends every leave in flight first, `endAllLeavesInFlight`). A `.control` input.
@@ -210,7 +229,7 @@ enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
         .tickDue, .syncDue, .recordTaken, .inputDrainDue, .join, .joinStepped, .leave, .leaveStepped, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
-        .freeze, .resume, .awaitInitialized, .awaitDrained, .endCoreForTesting, .joinCallerCancelled, .freezeTimedOut,
+        .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .freezeTimedOut,
         .syncStreamDraft,
         .initialize, .initializeResolved, .initializeRecorded, .initializeDone,
         .shutdown, .drainStart, .destroyHandlerResolved, .afterFinalizeReturned, .drainFinished,
@@ -251,7 +270,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, landFailure
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, awaitActionJobs, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, landFailure
 }
 
 extension KeeperInput {
@@ -269,6 +288,7 @@ extension KeeperInput {
         case .shutdown: .shutdown
         case .awaitInitialized: .awaitInitialized
         case .awaitDrained: .awaitDrained
+        case .awaitActionJobs: .awaitActionJobs
         case .endCoreForTesting: .endCoreForTesting
         case .joinCallerCancelled: .joinCallerCancelled
         case .syncStreamDraft: .syncStreamDraft
@@ -603,7 +623,7 @@ extension KeeperModel: TurnMachine {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
+        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -808,6 +828,15 @@ extension KeeperModel: TurnMachine {
         case .endCoreForTesting:
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+        case .awaitActionJobs:
+            // The keeper's `waitForActionJobs`: the jobs registered now, answered once all left.
+            guard let caller = turn.input else { break }
+            let pending = actionJobs.keys.sorted()
+            if pending.isEmpty {
+                turn.reply(to: caller, .success(.done))
+            } else {
+                coreBarrierWaits.actionJobs.append(KeeperActionJobsWait(caller: caller, jobs: pending))
+            }
         case .awaitDrained:
             // The keeper's `waitUntilDrained`: no `drainTask` returns at once, a finished one too;
             // a running one is awaited to its end.
@@ -966,6 +995,7 @@ extension KeeperModel: TurnMachine {
         runCoreJobEffects(store, &turn)
         // The side is read only when a freeze caller is parked: this runs after every step.
         if !coreBarrierWaits.freeze.isEmpty { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
+        if !coreBarrierWaits.actionJobs.isEmpty { answerActionJobWaits(&turn) }
         // The attached gate's copy agrees with the port (plan §14.2): a writer that bypassed
         // `attachedTransport` would leave a refusal during a step closing the wrong gate.
         assert(store.withSide { $0.attachedGateMatches }, "KeeperModel: the attached gate's copy differs from the attached transport")
@@ -1170,8 +1200,26 @@ extension KeeperModel: TurnMachine {
         coreBarrierWaits.drainEnded.removeAll()
         coreBarrierWaits.stopsAwaitingInitialization.removeAll()
         stopAwaitsInitialization = false
+        // An ended core runs no job step: its jobs were released or abandoned with the land.
+        done += coreBarrierWaits.actionJobs.map(\.caller)
+        coreBarrierWaits.actionJobs.removeAll()
         for caller in done { turn.reply(to: caller, .success(.done)) }
         turn.endAll()
+    }
+
+    /// Answers each `.awaitActionJobs` caller whose jobs have all left the job table, after a
+    /// step (4d-5 PR B, B2), in arrival order.
+    mutating func answerActionJobWaits(_ turn: inout Turn<KeeperModel<State>>) {
+        let jobs = actionJobs
+        var waiting: [KeeperActionJobsWait] = []
+        for wait in coreBarrierWaits.actionJobs {
+            if wait.jobs.allSatisfy({ jobs[$0] == nil }) {
+                turn.reply(to: wait.caller, .success(.done))
+            } else {
+                waiting.append(wait)
+            }
+        }
+        coreBarrierWaits.actionJobs = waiting
     }
 
     mutating func answerCoreFreezeWaits(_ turn: inout Turn<KeeperModel<State>>, landEnd: DebugDrainLandEnd) {
