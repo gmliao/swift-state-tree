@@ -126,7 +126,7 @@ struct KeeperSlotWatchKey: Hashable {
 struct KeeperActionTables {
     /// Each job's task handle and abandonment, keyed as `model.actionJobs`.
     private(set) var jobTasks: [Int64: KeeperActionJobTask] = [:]
-    /// Tests only: waiters for a job to leave the job table (`waitForActionJobsForTesting`).
+    /// Waiters for a job to leave the job table (`waitForActionJobs`: tests and the determinism check).
     var removalWaiters: [Int64: [CheckedContinuation<Void, Never>]] = [:]
     /// The caller waiting on a slot, until K2's `InputID`. A slot holds at most one of a result
     /// and a waiter.

@@ -77,6 +77,11 @@ let package = Package(
             name: "SwiftStateTreeReevaluationMonitor",
             targets: ["SwiftStateTreeReevaluationMonitor"]
         ),
+        // 🧪 Testing: a land author's determinism check, for test targets (#854)
+        .library(
+            name: "SwiftStateTreeTesting",
+            targets: ["SwiftStateTreeTesting"]
+        ),
         // 🔹 Benchmark executable
         .executable(
             name: "SwiftStateTreeBenchmarks",
@@ -352,6 +357,19 @@ let package = Package(
                 .product(name: "SwiftDiagnostics", package: "swift-syntax"),
             ],
             path: "Tests/SwiftStateTreeMacrosTests"
+        ),
+
+        // 🧪 Testing: the determinism check a land author runs from a test target (#854). It
+        // imports no test framework: a failure is a thrown error, which fails a test in either.
+        .target(
+            name: "SwiftStateTreeTesting",
+            dependencies: ["SwiftStateTree"],
+            path: "Sources/SwiftStateTreeTesting"
+        ),
+        .testTarget(
+            name: "SwiftStateTreeTestingTests",
+            dependencies: ["SwiftStateTreeTesting", "SwiftStateTree", "SwiftStateTreeTestSupport"],
+            path: "Tests/SwiftStateTreeTestingTests"
         ),
 
         // 🔢 Deterministic Math tests

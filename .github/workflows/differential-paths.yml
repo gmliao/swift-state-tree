@@ -7,12 +7,19 @@
 # - the head contains the fetched main tip;
 # - the protected paths at the head equal main's.
 # It reports both SHAs, so the result is bound to one head and one main.
+#
+# The pull_request_target trigger is off for now (#1012): since 2026-12-02 GitHub blocks
+# pull_request_target on public repositories unless a repository Actions policy allows it, and the
+# blocked run failed on every PR. Bring it back when a PR from a `rewrite/546-*` branch is opened,
+# together with a repository Actions policy that allows pull_request_target for this workflow
+# path only: re-add the two lines below `on:`
+#   pull_request_target:
+#     branches: [ "main" ]
+# The job, its `if` and its pull_request env stay as they were, so nothing else changes.
 
 name: Differential paths
 
 on:
-  pull_request_target:
-    branches: [ "main" ]
   merge_group:
 
 permissions:

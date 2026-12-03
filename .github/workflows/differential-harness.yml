@@ -1,6 +1,6 @@
 # The differential harness's gate run (#555, plan rev 10 "The gate"), job 2 of 2. Its file and
 # scripts are protected paths: on the rewrite branch's PR, job 1 (differential-paths.yml) proves
-# they are main's. The run compares every cell with its golden, bytes included, under the verify
+# they are main's (its PR trigger is off until that PR exists, #1012). The run compares every cell with its golden, bytes included, under the verify
 # key, in the pinned image; scripts/differential-gate.sh fails it closed.
 
 name: Differential harness

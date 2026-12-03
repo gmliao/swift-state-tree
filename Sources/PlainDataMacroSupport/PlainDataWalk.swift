@@ -51,7 +51,8 @@ public enum PlainDataWalk {
             if let expansion = member.decl.as(MacroExpansionDeclSyntax.self) {
                 // `#warning` and `#error` are compiler directives that parse as expansions; they
                 // add no member, and an `#error` in an inactive `#if` branch is honest code.
-                if compilerDirectives.contains(expansion.macroName.text) { continue }
+                // Only the bare spelling: `#Other::warning` is a macro of `Other` (#1002).
+                if expansion.moduleSelector == nil, compilerDirectives.contains(expansion.macroName.text) { continue }
                 context.diagnose(Diagnostic(node: expansion, message: PlainDataDiagnostic.macroExpansion))
                 failed = true
                 continue
@@ -164,8 +165,9 @@ public enum PlainDataWalk {
         }
         if let member = attribute.attributeName.as(MemberTypeSyntax.self),
            let base = member.baseType.as(IdentifierTypeSyntax.self) {
-            // `@Other::SwiftStateTree.Sync` names a type `SwiftStateTree` in `Other`.
-            return base.moduleSelector == nil && member.name.text == name
+            // `@Other::SwiftStateTree.Sync` names a type `SwiftStateTree` in `Other`, and
+            // `@SwiftStateTree.Other::Sync` looks `Sync` up in `Other` (#1002).
+            return base.moduleSelector == nil && member.moduleSelector == nil && member.name.text == name
                 && modules(declaring: name).contains(base.name.text)
         }
         return false
