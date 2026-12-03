@@ -773,6 +773,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     func installHolds(_ hook: (@Sendable (LandKeeperHoldPoint) async -> Void)?) {
         holds.install(hook)
         turnSide.holdPoints.install(hook)
+        // The core path: the core's side takes the side's hold points (the empty-room timer's).
+        if let liveTurns { forwardSync(to: liveTurns) { core in core.store.withSide { $0.holdPoints.install(hook) } } }
     }
 
     /// Tests: `HoldPoints.installResumed` on the keeper's own hold points (not the side's).
@@ -961,7 +963,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The empty-room destroy timer, if one is armed (tests only): awaiting its value waits for
     /// the timer and the destruction it starts, or returns at once once it was cancelled.
     func destroyTimerForTesting() -> Task<Void, Never>? {
-        turnSide.destroyTicket?.installedTask
+        if let liveTurns {
+            return forwardSync(to: liveTurns) { core in
+                core.startOwned()
+                return core.store.withSide { $0.destroyTicket?.installedTask }
+            }
+        }
+        return turnSide.destroyTicket?.installedTask
     }
 
     /// Whether the tick loop has been started (tests only).
@@ -1334,7 +1342,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // The transport moves to the core's side, whose drain detaches it (M10). Kept on the
             // keeper too, the keeper would hold it after that detach: the adapter holds the
             // keeper, so the two would never be released (Review S1 on #1017).
-            let coreSide = KeeperTurnSide(
+            let coreReference = LiveLandTurnsReference<State>()
+            var coreSide = KeeperTurnSide(
                 submissions: recorderSubmissions,
                 keeperReference: KeeperReference(),
                 drainHandle: KeeperDrainHandle(),
@@ -1350,12 +1359,20 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 transportFailure: pendingTransportFailure,
                 transport: transport
             )
+            // The empty-room timer reports to the core (the side's keeper reference stays empty),
+            // reached through a weak reference filled once the core exists.
+            coreSide.destroyTimerTarget = { [coreReference] ticket in
+                guard let core = coreReference.core else { return }
+                await core.destroyTimerFired(ticket)
+            }
             self.transport = nil
             self.turnSide.attachedTransport = nil
             let store = KeeperSideStore(side: coreSide)
             var coreBehavior = behavior
             coreBehavior.sideStore = store
-            self.liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
+            let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
+            coreReference.core = liveTurns
+            self.liveTurns = liveTurns
         } else {
             self.liveTurns = nil
         }
@@ -5044,6 +5061,26 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
     }
 
+    /// The core path's timer (4d-5): the same sleep and cancellation check, the side's hold
+    /// point, then `target`, which sends the core `.destroyTimerFired`.
+    fileprivate static func destroyTimer(
+        after delay: Duration,
+        ticket: DestroyTicket,
+        holds: HoldPoints<LandKeeperHoldPoint>,
+        target: @escaping @Sendable (DestroyTicket) async -> Void
+    ) -> Task<Void, Never> {
+        Task {
+            do {
+                try await safeTaskSleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await holds.at(.destroyTimerFired)
+            await target(ticket)
+        }
+    }
+
     /// The timer's drain, only while its ticket is still the current one: a timer whose ticket
     /// was cancelled or replaced after its own check would drain on a stale deadline. The check
     /// and `shutdownIfIdle`'s emptiness check and drain flag are one synchronous segment.
@@ -6477,6 +6514,14 @@ extension KeeperModel {
         let holds = side.holdPoints
         let keeperReference = side.keeperReference
         let probe = side.probe
+        if let target = side.destroyTimerTarget {
+            // The core path: the firing is the core's input, after the side's hold point.
+            outputs.stage {
+                ticket.install(LandKeeper<State>.destroyTimer(after: delay, ticket: ticket, holds: holds, target: target))
+                probe?("destroy-timer-installed")
+            }
+            return
+        }
         outputs.stage { [weak keeperReference] in
             let keeper = keeperReference?.keeper as? LandKeeper<State>
             ticket.install(LandKeeper<State>.destroyTimer(after: delay, keeper: keeper, ticket: ticket, holds: holds))

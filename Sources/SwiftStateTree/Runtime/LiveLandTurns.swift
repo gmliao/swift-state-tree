@@ -88,6 +88,17 @@ final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable
     }
 }
 
+/// A weak reference to a core, filled once it exists (4d-5): the core's side is built before
+/// the core, and the empty-room timer reaches the core through it.
+final class LiveLandTurnsReference<State: StateNodeProtocol>: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var stored: LiveLandTurns<State>?
+    var core: LiveLandTurns<State>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     typealias M = KeeperModel<State>
     let core: TurnCore<KeeperModel<State>>
@@ -171,6 +182,12 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         if let owner = ownerKeeper, let transport = store.withSide({ $0.attachedTransport }) {
             sendNoted(.setTransport(transport, owner: owner))
         }
+    }
+
+    /// The empty-room timer fired (4d-5): an awaited call, so the timer's task ends after the
+    /// core stepped it.
+    func destroyTimerFired(_ ticket: DestroyTicket) async {
+        _ = try? await callNoted(.destroyTimerFired(ticket), cancellation: .ignoresCancel)
     }
 
     /// The start of a core a live keeper built: `bindOwned`, then `.initialize`, once. The keeper
