@@ -352,7 +352,9 @@ extension LiveLandTurns {
     /// restart drops it, and its step and flush run before the send returns.
     func stepTickOnce() async {
         guard (try? await ensureInitialized()) != nil else { return }
-        sendNoted(.tickDue(fold: nil, foldStart: nil))
+        // As the keeper's `runTickTurn`: the pending fold goes with the tick (4e).
+        let (fold, foldStart) = takePendingFold()
+        sendNoted(.tickDue(fold: fold, foldStart: foldStart))
     }
 
     /// `LandKeeper.waitForActionJobs()`: returns once every action job registered when it
