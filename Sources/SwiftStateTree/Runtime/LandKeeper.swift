@@ -1334,8 +1334,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // Initialization is performed lazily (first entry point call) to avoid escaping self in init.
 
         // The core path (4d-5 step 3a): the core takes the model and a side built from this
-        // keeper's (the same shared boxes: drain flag, gates, collector, mailbox), and borrows
-        // this keeper's executor host. It holds the keeper weakly, filled once `self` exists.
+        // keeper's (the shared boxes: drain flag, collector, mailbox; its own gate box), and
+        // borrows this keeper's executor host. It holds the keeper weakly, filled once `self`
+        // exists.
         if mode == .live, LandKeeperTesting.path == .core {
             // Until 4e's loop drivers, the core answers `.startLoops` with no loop configured, so
             // a land with a tick or sync loop would trip `initializeDone`'s assert (debug) or run
