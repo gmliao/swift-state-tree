@@ -12,9 +12,9 @@ import Foundation
 /// A service is pure or a sink, never both: split one that does both into two services. A
 /// handler's fetch of a type with both markers is ambiguous and doesn't compile. A generic
 /// constrained to one marker still reaches such a type, and so does `validate`, which reads it
-/// as pure: replay keeps it, and its sink side then runs again on replay. Replay decides by the
-/// stored value's type, so a sink class with a pure subclass, registered under the sink class,
-/// is kept on replay too.
+/// as pure: replay keeps it, and its sink side then runs again on replay. Replay drops a service
+/// when its registered type or its stored value is a sink and not pure, so a pure subclass
+/// registered under a sink class is dropped too.
 public protocol PureLandService: Sendable {}
 
 /// A service a handler may write to and never read from: a metrics counter, a stats recorder,
@@ -52,6 +52,9 @@ public typealias ReadOnlyLandServices = PureLandServices
 /// read it in a resolver, whose output is recorded. A service registered under an existential
 /// type (`register(x, as: (any P).self)`) can't be fetched either, because an existential
 /// doesn't conform to the marker. Register it under its concrete type.
+///
+/// The markers are a typed guard, not a sandbox: `Mirror(reflecting:)` still shows the stored
+/// bag.
 public struct HandlerServices: Sendable {
     /// Every registered service; `LandContext.allServices` reads it.
     let base: LandServices
