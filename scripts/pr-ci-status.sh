@@ -4,19 +4,28 @@
 # A draft runs only the cheap checks; every heavy job shows "skipped", which `gh pr checks`
 # reports as passing. So the verdict is this script's exit status, not `gh pr checks`:
 #   0  the pull request is ready, every heavy workflow that its files trigger ran its full CI on
-#      the head and passed, and no other run on the head failed;
-#   1  the pull request is a draft or conflicts with its base (GitHub starts no pull_request
-#      run while it conflicts, even when a local `git merge-tree` merges cleanly; `mergeable`
-#      null, GitHub still computing it, isn't read as a conflict: the runs decide), a run on the head failed, was cancelled or timed out, or a
-#      heavy workflow its files trigger has no full run on the head (the files are listed);
-#   3  a run that decides the verdict is still queued or running;
+#      the head and every job of that run passed (advisory jobs aside), and no other run on the
+#      head failed;
+#   1  the pull request is a draft; or it conflicts with its base (GitHub starts no
+#      pull_request run while it conflicts, even when a local `git merge-tree` merges cleanly;
+#      `mergeable` null, GitHub still computing it, isn't read as a conflict: the runs decide);
+#      or a deciding run failed, was cancelled or timed out, or a job of a full run didn't
+#      succeed (skipped included); or a heavy workflow its files trigger has no full run on the
+#      head (the files are listed);
+#   3  a deciding run is still queued or running, or runs can't be attributed (below);
 #   2  the GitHub API couldn't be read; 64 usage.
 #
 # A heavy workflow is one with a `full-ci` job: that job has the heavy jobs' `if` (ready, or
 # labelled ci:full) and does nothing else, so a run whose `full-ci` succeeded is a full run. Per
-# heavy workflow the verdict run is the newest pull_request run for the head, listing this pull
-# request, whose `full-ci` didn't skip: a later run that skipped it (a label other than ci:full)
-# is never the verdict. Per other workflow it is the newest such run. "Its files trigger" reads
+# heavy workflow the verdict run is the newest pull_request run for the head whose `full-ci`
+# didn't skip: a later run that skipped it (a label other than ci:full) is never the verdict,
+# while a newer run whose jobs aren't listed yet (queued) or never started (cancelled first)
+# is. Per other workflow it is the newest run. Advisory jobs (ADVISORY: the non-blocking
+# Windows job, the disabled matchmaking job) print WARN when red and don't decide.
+#
+# A run counts for the pull request when it lists it, or, listing none (a fork's run, or one
+# after the merge), ran on its branch in its head repository; if that branch is open to more
+# than one base, such runs can't be attributed and the verdict is 3. "Its files trigger" reads
 # the workflow's pull_request `branches`, `paths` and `paths-ignore` with GitHub's glob rules
 # (`*` stops at `/`, `**` doesn't, `!` negates in `paths`); over 300 changed files every
 # workflow counts as triggered, as GitHub runs them all.
@@ -37,6 +46,11 @@ import sys
 
 ROOT = pathlib.Path(sys.argv[1])
 ARGS = sys.argv[2:]
+# Jobs whose result doesn't decide the verdict, by name (a called workflow's job is named
+# "<caller job> / <job>"): the Windows job is non-blocking by policy (#845; continue-on-error),
+# the matchmaking E2E job is disabled (`if: false`), and in the nightly's run `report` is
+# schedule-only and macos skips under full_matrix. A red one prints WARN.
+ADVISORY = re.compile(r"(?:^|/ )(?:build and test \(Windows\)|e2e-matchmaking-tests|macos \(.*\))$|^report$")
 FAILED = {"failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale"}
 
 
@@ -179,13 +193,23 @@ def verdict(number, api, workflows):
     files = [f["filename"] for f in api(f"repos/{{owner}}/{{repo}}/pulls/{number}/files?per_page=100")]
     runs = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&event=pull_request&per_page=100")["workflow_runs"]
     # A run lists its pull requests only while they are open in this repository; a run with an
-    # empty list (a fork's, or after the merge) counts when it ran on the pull request's branch.
-    branch = pr["head"]["ref"]
-    runs = [r for r in runs if r["head_sha"] == head and (
-        any(p["number"] == number for p in r["pull_requests"])
-        or not r["pull_requests"] and r.get("head_branch") == branch)]
-    runs.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
+    # empty list (a fork's, or after the merge) counts when it ran on the pull request's branch in
+    # the pull request's head repository.
+    branch, repo_id = pr["head"]["ref"], (pr["head"].get("repo") or {}).get("id")
+    listed = [r for r in runs if r["head_sha"] == head and any(p["number"] == number for p in r["pull_requests"])]
+    unlisted = [r for r in runs if r["head_sha"] == head and not r["pull_requests"]
+                and r.get("head_branch") == branch and (r.get("head_repository") or {}).get("id") == repo_id]
     status = 0
+    if unlisted:
+        # An empty association can't tell apart two pull requests from this branch to different
+        # bases (main and exp/next): their runs would credit each other.
+        others = api(f"repos/{{owner}}/{{repo}}/pulls?head={pr['head']['label']}&state=open&per_page=100")
+        bases = {o["base"]["ref"] for o in others} | {base}
+        if len(bases) > 1:
+            return 3, [f"WAIT unresolved: {len(unlisted)} run(s) on {branch} list no pull request, and the "
+                       f"branch is open to {', '.join(sorted(bases))}; can't tell which they ran for.",
+                       f"pr-ci-status: #{number} @ {head[:8]}: unresolved"]
+    runs = sorted(listed + unlisted, key=lambda r: (r["created_at"], r["id"]), reverse=True)
 
     def worse(code):
         nonlocal status
@@ -195,15 +219,17 @@ def verdict(number, api, workflows):
         text = workflows[path]
         mine = [r for r in runs if r["path"] == path]
         heavy = has_full_ci(text)
-        chosen, full_ci = None, None
+        chosen, full_ci, chosen_jobs = None, None, []
         for r in mine:
-            if not heavy:
-                chosen = r
-                break
             jobs = api(f"repos/{{owner}}/{{repo}}/actions/runs/{r['id']}/jobs?per_page=100")["jobs"]
+            if not heavy:
+                chosen, chosen_jobs = r, jobs
+                break
             marker = [j for j in jobs if j["name"] == "full-ci"]
-            if marker and marker[0]["conclusion"] != "skipped":
-                chosen, full_ci = r, marker[0]
+            # Only a marker that skipped passes to an older run: a newer run whose jobs aren't
+            # listed yet (queued) or never started (cancelled first) is the verdict run.
+            if not marker or marker[0]["conclusion"] != "skipped":
+                chosen, full_ci, chosen_jobs = r, (marker[0] if marker else None), jobs
                 break
         if chosen is None:
             if heavy and triggered(pull_request_filters(text), base, files, pr.get("changed_files", len(files))):
@@ -218,11 +244,27 @@ def verdict(number, api, workflows):
         elif chosen["conclusion"] in FAILED:
             lines.append(f"FAIL {name}: {chosen['conclusion']}")
             worse(1)
+        elif heavy and full_ci is None:
+            lines.append(f"FAIL {name}: no full-ci job in this run")
+            worse(1)
         elif heavy and full_ci["conclusion"] != "success":
             lines.append(f"FAIL {name}: full-ci {full_ci['conclusion']}")
             worse(1)
         else:
-            lines.append(f"ok   {name}: {chosen['conclusion']}")
+            # Per job: in a full run every job must succeed, except the advisory ones; a failed
+            # job under a green run (continue-on-error) is printed either way.
+            bad = [j for j in chosen_jobs if j["conclusion"] not in ("success", "neutral")
+                   and not (not heavy and j["conclusion"] == "skipped")]
+            hard = [j for j in bad if heavy and not ADVISORY.search(j["name"])]
+            for j in bad:
+                if j in hard:
+                    lines.append(f"FAIL {name}: job {j['name']!r} {j['conclusion']}")
+                elif j["conclusion"] != "skipped":
+                    lines.append(f"WARN {name}: job {j['name']!r} {j['conclusion']} (advisory)")
+            if hard:
+                worse(1)
+            else:
+                lines.append(f"ok   {name}: {chosen['conclusion']}")
     lines.append(f"pr-ci-status: #{number} @ {head[:8]}: " + {0: "passed", 1: "not passed", 3: "still running"}[status])
     return status, lines
 
@@ -262,11 +304,12 @@ WORKFLOWS = {".github/workflows/heavy.yml": HEAVY, ".github/workflows/cheap.yml"
 HEAD = "5e9228c13383eb2c1bd2cc16495cbf23d28fec21"
 
 
-def run(i, path, t, status="completed", conclusion="success", prs=(7,), head=HEAD, branch="topic"):
+def run(i, path, t, status="completed", conclusion="success", prs=(7,), head=HEAD, branch="topic", repo=100):
     # The fields read, in the shape `gh api .../actions/runs` returns them (recorded 2026-12-03).
     return {"id": i, "path": path, "event": "pull_request", "head_sha": head, "created_at": t,
             "status": status, "conclusion": None if status != "completed" else conclusion,
-            "run_attempt": 1, "head_branch": branch, "pull_requests": [{"number": n} for n in prs]}
+            "run_attempt": 1, "head_branch": branch, "head_repository": {"id": repo},
+            "pull_requests": [{"number": n} for n in prs]}
 
 
 def jobs(full_ci, build=None):
@@ -276,18 +319,23 @@ def jobs(full_ci, build=None):
         {"name": "build", "status": "completed", "conclusion": build or full_ci}]}
 
 
-def fixture(draft=False, files=("Sources/A.swift",), runs=(), job_map=None, changed=None, mergeable=True):
+def fixture(draft=False, files=("Sources/A.swift",), runs=(), job_map=None, changed=None, mergeable=True,
+            open_prs=(("main", 7),)):
     api = {
-        "repos/{owner}/{repo}/pulls/7": {"number": 7, "draft": draft, "head": {"sha": HEAD, "ref": "topic"},
+        "repos/{owner}/{repo}/pulls/7": {"number": 7, "draft": draft,
+                                         "head": {"sha": HEAD, "ref": "topic", "label": "me:topic", "repo": {"id": 100}},
                                          "base": {"ref": "main"}, "mergeable": mergeable,
                                          "mergeable_state": "dirty" if mergeable is False else "clean",
                                          "changed_files": len(files) if changed is None else changed},
         "repos/{owner}/{repo}/pulls/7/files?per_page=100": [{"filename": f} for f in files],
         f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={HEAD}&event=pull_request&per_page=100":
             {"total_count": len(runs), "workflow_runs": list(runs)},
+        "repos/{owner}/{repo}/pulls?head=me:topic&state=open&per_page=100":
+            [{"number": n, "base": {"ref": b}} for b, n in open_prs],
     }
-    for i, j in (job_map or {}).items():
-        api[f"repos/{{owner}}/{{repo}}/actions/runs/{i}/jobs?per_page=100"] = j
+    for r in runs:
+        j = (job_map or {}).get(r["id"], {"total_count": 0, "jobs": []})
+        api[f"repos/{{owner}}/{{repo}}/actions/runs/{r['id']}/jobs?per_page=100"] = j
     return api
 
 
@@ -323,6 +371,36 @@ CASES = [
      fixture(runs=[run(2, H, "T2", prs=())], job_map={2: jobs("success")})),
     ("a run with no pull_requests on another branch isn't read", 1,
      fixture(runs=[run(2, H, "T2", prs=(), branch="other")], job_map={2: jobs("success")})),
+    ("a newer run whose jobs aren't listed yet waits; the older green run isn't the verdict", 3,
+     fixture(runs=[run(3, H, "T3", status="queued"), run(2, H, "T2")],
+             job_map={3: {"total_count": 0, "jobs": []}, 2: jobs("success")})),
+    ("a newer run that completed with no jobs (cancelled before they started) decides", 1,
+     fixture(runs=[run(3, H, "T3", conclusion="cancelled"), run(2, H, "T2")],
+             job_map={3: {"total_count": 0, "jobs": []}, 2: jobs("success")})),
+    ("a heavy job skipped in a full run fails", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs("success", "skipped")})),
+    ("an advisory job (Windows) red under a green full run passes, with a WARN line", 0,
+     fixture(runs=[run(2, H, "T2")], job_map={2: {"total_count": 3, "jobs": [
+         {"name": "full-ci", "status": "completed", "conclusion": "success"},
+         {"name": "build and test (Windows)", "status": "completed", "conclusion": "failure"},
+         {"name": "e2e-matchmaking-tests", "status": "completed", "conclusion": "skipped"}]}}), "WARN"),
+    ("a nightly-shaped full run (report, macos, matchmaking skipped by design) passes", 0,
+     fixture(runs=[run(2, H, "T2")], job_map={2: {"total_count": 6, "jobs": [
+         {"name": "full-ci", "status": "completed", "conclusion": "success"},
+         {"name": "gate", "status": "completed", "conclusion": "success"},
+         {"name": "build-and-test / build (variants)", "status": "completed", "conclusion": "success"},
+         {"name": "build-and-test / macos (6.4.3)", "status": "completed", "conclusion": "skipped"},
+         {"name": "e2e / e2e-matchmaking-tests", "status": "completed", "conclusion": "skipped"},
+         {"name": "report", "status": "completed", "conclusion": "skipped"}]}})),
+    ("a called heavy job skipped in a nightly-shaped run fails", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: {"total_count": 2, "jobs": [
+         {"name": "full-ci", "status": "completed", "conclusion": "success"},
+         {"name": "build-and-test / build (variants)", "status": "completed", "conclusion": "skipped"}]}})),
+    ("a run with no pull_requests from another repository's branch of the same name isn't read", 1,
+     fixture(runs=[run(2, H, "T2", prs=(), repo=200)], job_map={2: jobs("success")})),
+    ("a run with no pull_requests, its branch open to two bases, is unresolved", 3,
+     fixture(runs=[run(2, H, "T2", prs=())], job_map={2: jobs("success")},
+             open_prs=(("main", 7), ("exp/next", 9)))),
     ("a run for another pull request or head isn't read", 1,
      fixture(runs=[run(1, H, "T1", prs=(8,)), run(2, H, "T2", head="0" * 40)],
              job_map={1: jobs("success"), 2: jobs("success")})),
@@ -339,9 +417,9 @@ GLOBS = [  # (patterns, path, matched)
 
 def self_test():
     failed = 0
-    for name, want, api in CASES:
+    for name, want, api, *shown in CASES:
         got, lines = verdict(7, lambda p, a=api: a[p], WORKFLOWS)
-        ok = got == want
+        ok = got == want and all(any(line.startswith(x) for line in lines) for x in shown)
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f": got {got}, want {want}; " + " | ".join(lines)))
     for patterns, path, want in GLOBS:

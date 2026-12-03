@@ -814,7 +814,7 @@ jobs:
   # its test log as an artifact (3 days), since nobody can rerun a red macOS job locally.
   macos:
     name: macos (6.4.3)
-    if: ${{ !inputs.full_matrix && (github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full'))) }}
+    if: ${{ !inputs.full_matrix && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full'))) }}
     runs-on: macos-26
     timeout-minutes: 120
     env:

@@ -17,7 +17,10 @@ on:
   # A change to the nightly itself runs it once on its PR (the report job is schedule-only, so
   # nothing is filed): the workflow_call wiring and the gate can't be tried any other way before
   # they reach main.
+  # Drafts are gated like the heavy workflows (their draft-gate comment): the calls run the full
+  # matrix only once the pull request is ready or labelled ci:full.
   pull_request:
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled ]
     branches: [ "main" ]
     paths:
       - '.github/workflows/nightly.yml'
@@ -25,18 +28,29 @@ on:
 
 # Runs of one event on one ref wait for each other. A group keeps only one pending run, and a
 # newer one cancels it; the event is in the group so a dispatch queued on main can't cancel a
-# pending scheduled run (only scheduled runs report, so they still never race on the issue).
+# pending scheduled run (only scheduled runs report, so they still never race on the issue). On a
+# pull request a newer event cancels the run in flight (a push, converted_to_draft), as in the
+# heavy workflows, and a label other than ci:full gets a group of its own run and skips every job.
 concurrency:
-  group: nightly-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: nightly-${{ github.event_name }}-${{ github.event_name == 'pull_request' && !(github.event.action != 'labeled' || github.event.label.name == 'ci:full') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
 
 permissions:
   contents: read
 
 jobs:
+  # The draft gate's marker (scripts/pr-ci-status.sh reads it): the calls below have its `if`.
+  full-ci:
+    if: ${{ github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+    - run: echo "Full CI runs on this head; scripts/pr-ci-status.sh reads this job."
+
   # A scheduled run skips a commit the last green scheduled run already tested. Dispatch and tag
   # runs always run, and never count for the skip.
   gate:
+    if: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -56,14 +70,14 @@ jobs:
 
   build-and-test:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: needs.gate.outputs.run == 'true' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')))
     uses: ./.github/workflows/build-and-test.yml
     with:
       full_matrix: true
 
   e2e:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: needs.gate.outputs.run == 'true' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')))
     uses: ./.github/workflows/e2e-tests.yml
     with:
       full_matrix: true

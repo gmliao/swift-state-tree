@@ -18,8 +18,14 @@ How a command is read:
   `nice` are skipped; `bash -c`, `sh -c`, `zsh -c` (and `-lc`, ...) read their command string.
 - A gh flag that takes a value consumes the next word (or `--flag=value`), short flags may be
   clustered (`-dw` is draft and web), `--draft=false` isn't a draft, and `--` ends the flags.
-- A command it can't read (an unbalanced quote or substitution) is refused when it mentions
-  `gh` and `pr`: fail closed. Input that isn't the hook's JSON is refused too.
+- Inside `$( ... )` a here-document's body is skipped to its terminator line, as bash parses a
+  command substitution: `--body "$(cat <<'EOF' ... EOF)"` with an apostrophe or a lone
+  parenthesis in the body reads fine.
+- Reserved words before a command (`if`, `then`, `else`, `while`, `until`, `do`, `!`, `{`) are
+  skipped like the wrappers, and the last `--draft` / `--draft=false` wins.
+- A command it can't read (an unbalanced quote or substitution) is refused when it contains
+  `gh pr create` or `gh pr new`: fail closed. Any other unreadable command passes: it can't open
+  a pull request. Input that isn't the hook's JSON is refused.
 
 Known limitations (not caught):
 - a pull request opened another way: `gh api` (POST .../pulls), the GitHub web page, another
@@ -43,18 +49,42 @@ BLOCK = ("Open pull requests as drafts: add --draft to `gh pr create` (Review re
 VALUE_FLAGS_LONG = {"--title", "--body", "--body-file", "--base", "--head", "--label", "--assignee",
                     "--reviewer", "--milestone", "--project", "--template", "--repo", "--recover"}
 VALUE_FLAGS_SHORT = set("tbFBHlarmpTR")
+# Reserved words that can precede a command (`if gh pr create ...; then`, `! gh ...`).
+KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{"}
 WRAPPERS = {"env", "command", "exec", "time", "nohup", "nice"}
 SHELLS = {"bash", "sh", "zsh", "dash"}
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+
+
+CREATE = re.compile(r"\bgh\s+pr\s+(?:create|new)\b")
 
 
 class Unreadable(Exception):
     pass
 
 
+HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+
+
+def heredoc_body_end(text, i, word, strip_tabs):
+    """The index just past the terminator line of a here-document whose body starts at `i`."""
+    while i < len(text):
+        nl = text.find("\n", i)
+        line = text[i:] if nl < 0 else text[i:nl]
+        i = len(text) if nl < 0 else nl + 1
+        if (line.lstrip("\t") if strip_tabs else line) == word:
+            return i
+    raise Unreadable(f"an unterminated here-document ({word})")
+
+
 def substitution_end(text, start):
-    """The index just past the `)` closing the `$(` whose `(` is at `start`."""
-    depth, i, quote = 1, start + 1, None
+    """The index just past the `)` closing the `$(` whose `(` is at `start`.
+
+    As bash parses a command substitution (parse_comsub): quotes, nested parentheses and
+    here-documents. A `<<WORD`, `<<'WORD'` or `<<-WORD` outside quotes is recorded, and at the
+    next new line its body is skipped up to the terminator line, so an apostrophe or a lone
+    parenthesis in the body counts for nothing."""
+    depth, i, quote, pending = 1, start + 1, None, []
     while i < len(text):
         c = text[i]
         if quote == "'":
@@ -69,6 +99,17 @@ def substitution_end(text, start):
             i += 1
         elif c in "'\"":
             quote = c
+        elif c == "<" and HEREDOC.match(text, i):
+            m = HEREDOC.match(text, i)
+            pending.append((m.group(3), m.group(1) == "-"))
+            i = m.end()
+            continue
+        elif c == "\n" and pending:
+            i += 1
+            for word, strip_tabs in pending:
+                i = heredoc_body_end(text, i, word, strip_tabs)
+            pending = []
+            continue
         elif c == "(":
             depth += 1
         elif c == ")":
@@ -216,6 +257,8 @@ def refusal(words):
         if ASSIGNMENT.fullmatch(head):
             allowed = allowed or head == "ALLOW_READY_PR=1"
             words = words[1:]
+        elif head in KEYWORDS:
+            words = words[1:]
         elif head in WRAPPERS:
             words = words[1:]
             while words and (words[0].startswith("-") or (head == "env" and ASSIGNMENT.fullmatch(words[0]))):
@@ -241,7 +284,7 @@ def refusal(words):
         return None
     if allowed:
         return None
-    args, k = words[3:], 0
+    args, k, draft = words[3:], 0, False
     while k < len(args):
         a = args[k]
         if a == "--":
@@ -249,20 +292,20 @@ def refusal(words):
         if a.startswith("--"):
             flag, eq, value = a.partition("=")
             if flag == "--draft":
-                if not eq or value.lower() in ("true", "1", "t"):
-                    return None
+                # The last --draft wins, as gh's flag parsing reads it.
+                draft = not eq or value.lower() in ("true", "1", "t")
             elif flag in VALUE_FLAGS_LONG and not eq:
                 k += 1
         elif a.startswith("-") and len(a) > 1:
             for j, letter in enumerate(a[1:]):
                 if letter == "d":
-                    return None
+                    draft = True
                 if letter in VALUE_FLAGS_SHORT:
                     if j == len(a) - 2:
                         k += 1
                     break
         k += 1
-    return BLOCK
+    return None if draft else BLOCK
 
 
 def check(command):
@@ -270,7 +313,7 @@ def check(command):
     try:
         commands = simple_commands(command)
     except Unreadable as error:
-        if re.search(r"\bgh\b", command) and re.search(r"\bpr\b", command):
+        if CREATE.search(command):
             return f"Couldn't read this command ({error}), and it may open a pull request. " + BLOCK
         return None
     for words in commands:
@@ -328,6 +371,32 @@ CASES = [
     ("gh issue create -t T", False),
     ("gh pr create --web", True),
     ("gh pr create\n", True),
+    # Review's probes (#1034): a here-document inside $( ) with an apostrophe or a lone paren.
+    ("gh pr create --draft --title x --body \"$(cat <<'EOF'\nIt doesn't break.\nEOF\n)\"", False),
+    ("gh pr create --draft --title x --body \"$(cat <<'EOF'\nFixes a race (see #1022.\nEOF\n)\"", False),
+    ("gh pr comment 5 --body \"$(cat <<'EOF'\nCan't repro.\nEOF\n)\"", False),
+    ("gh pr review 5 --comment --body \"$(cat <<'EOF'\nIt's fine.\nEOF\n)\"", False),
+    # Our own shapes: issue create, unquoted and <<- here-documents, a create without --draft.
+    ("gh issue create --title x --body \"$(cat <<'EOF'\nWe don't know (yet.\nEOF\n)\"", False),
+    ("gh pr comment 5 --body \"$(cat <<EOF\nIt's done (see above.\nEOF\n)\"", False),
+    ("gh pr create --draft -t x -b \"$(cat <<-'EOF'\n\tIt's tabbed.\n\tEOF\n)\"", False),
+    ("gh pr create -t x --body \"$(cat <<'EOF'\nIt doesn't say draft.\nEOF\n)\"", True),
+    ("gh pr create -t x --body \"$(cat <<'EOF'\n--draft\nEOF\n)\"", True),
+    # Fail closed only where a create was seen.
+    ("gh pr view 5 $(echo unclosed", False),
+    ("gh pr comment 5 --body 'unbalanced", False),
+    # Shell keywords before the command.
+    ("if gh pr create -t x; then echo ok; fi", True),
+    ("if gh pr create --draft -t x; then echo ok; fi", False),
+    ("while true; do gh pr create -t x; done", True),
+    ("until gh pr create -t x; do sleep 1; done", True),
+    ("! gh pr create -t x", True),
+    ("{ gh pr create -t x; }", True),
+    ("if true; then gh pr create -t x; else echo no; fi", True),
+    # The last --draft wins.
+    ("gh pr create --draft --draft=false -t x", True),
+    ("gh pr create --draft=false --draft -t x", False),
+    ("gh pr create -d --draft=false -t x", True),
 ]
 
 
