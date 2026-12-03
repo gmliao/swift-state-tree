@@ -316,12 +316,53 @@ swift run ReevaluationRunner \
 
 > **注意：** `ENABLE_STATE_SNAPSHOT_RECORDING` 僅供 debug 使用，會增加每 tick 的記憶體與 I/O 用量。
 
+## 測試 handler 的決定性
+
+讀取時鐘的 handler 能通過它自己的測試。它要到之後才會出錯：replay 再執行一次時，得到另一個 state。`DeterminismCheck` 讓單元測試就能發現這種問題。它用同一份輸入腳本執行你的 land 好幾次，只要兩次執行的結果不同就失敗。
+
+在測試 target 加入 `SwiftStateTreeTesting` product，然後寫一個測試：
+
+```swift
+import SwiftStateTreeTesting
+
+@Test func handlersAreDeterministic() async throws {
+    try await DeterminismCheck.run(
+        myLand, initialState: MyState(),
+        script: [.join("p1"), .action("p1", Move(dx: 1)), .ticks(600)],
+        ticks: 600
+    )
+}
+```
+
+腳本是一串步驟：`.join`、`.leave`、`.action`、`.event`、`.serverInput` 與 `.ticks(n)`。兩個 `.ticks` 步驟之間的步驟，會在下一個 tick 之前套用。`ticks:` 再寫一次所有 `.ticks` 步驟的總和，所以修改腳本時漏掉一個 `.ticks`，測試會失敗，而不是少檢查一段。
+
+**怎麼比較。** 兩個 keeper（A 與 B）並排執行腳本。每個 tick 之後，檢查會比較兩者完整的 state snapshot：每個 `@Sync` 欄位。它也會比較每個輸入被接收時的結果：被接受，或它 throw 的錯誤。帶 resolver 的 action 在 resolver 開始時就算被接受；每個 tick 之前，檢查會等所有 keeper 的 resolver 都完成，讓這個 action 在每個 keeper 都於同一個 tick 套用。接著第三個 keeper（C）單獨執行腳本，並與 A 比較。每個 keeper 的 land ID 都相同，所以 `ctx.random` 給每個 keeper 的數字也相同。`sessions:` 會把以上整個過程重複執行。
+
+**失敗時說什麼。** 失敗是 throw 出來的 `DeterminismFailure`，所以 Swift Testing 與 XCTest 都能用。分歧（divergence）會指出第一個不同的 tick、在它之前套用的步驟，以及不同的 state 欄位。例如：`tick 0 diverged between A and B, session 1 after [.join("p1"), .action("p1", Move(dx: 1))]: fields [stamp] differ`。欄位名稱指向寫入的地方：這裡是存進 `stamp` 的 `Date()`。
+
+**Dictionary 的順序。** Swift 給每個 process 自己的 hash seed。handler 若走訪 dictionary 並保留得到的順序（`dict.keys.first`、把 key 串起來的清單），在另一個 process 中可能得到另一個 state。在同一個 process 裡，檢查只能有時抓到。要每次都抓到，請給 `trace:` 一個檔案 URL。這個檔案存放每個 tick 的 state hash。用 `SST_DETERMINISM_TRACE_UPDATE=1` 執行一次測試把它寫出來，再 commit。之後在新 process 中的執行都會與它比較。
+
+- trace 檔不存在時測試失敗；trace 是為別的腳本或別的 state 型別寫的，也會失敗。只有設定這個變數時檢查才會寫檔，所以 trace 不可能沒比較就通過。
+- 刻意修改 handler 之後，設定變數再執行一次，並 commit 新的 trace。
+
+`SWIFT_DETERMINISTIC_HASHING` 會固定 hash seed，這會把這類 bug 藏起來。設定它時，檢查拒絕執行。
+
+**抓不到的東西。**
+- action 的 response。tick land 在接收 action 時就先確認，handler 則在 tick 中執行，所以 response 不會回到呼叫者手上。只放進 response 的值抓不到（[#1005](https://github.com/gmliao/swift-state-tree/issues/1005)）。
+- 只透過 server event 送出的值。檢查沒有 transport，看不到任何 event。
+- `@Internal` 屬性，直到差異傳到某個 `@Sync` 欄位為止。
+- 每次執行都共有的非決定性，例如四捨五入到秒的 `Date()`。
+- 框架本身 replay 的 bug。
+
+限制：land 必須有 `Tick`。檢查在每個 tick 之後比較，而沒有 tick 的 land，其輸入可能在 `stepTickOnce` 回傳之後才套用。沒有 tick 的 land 會被拒絕。
+
 ## 最佳實踐
 
 1. **保持 handlers 決定性** - 避免在 handlers 中直接使用 `Date()`、`random()`、外部 API 呼叫
 2. **用 Resolvers 處理非決定性資料** - 將 async/非決定性操作移到 Resolvers
 3. **啟用 state hash 錄製** - 設定 `enableLiveStateHashRecording: true` 用於驗證
 4. **使用 `emitEvent` 而非 `spawn + sendEvent`** - 確保決定性的事件順序
+5. **測試 handler 的決定性** - 在單元測試中執行 `DeterminismCheck`（[測試 handler 的決定性](#測試-handler-的決定性)）
 
 ## 相關文件
 

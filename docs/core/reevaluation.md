@@ -316,12 +316,53 @@ Any field-level differences between recorded and computed state are printed to s
 
 > **Note:** `ENABLE_STATE_SNAPSHOT_RECORDING` is intended for debug sessions only. It increases memory usage and I/O per tick.
 
+## Testing Handlers for Determinism
+
+A handler that reads the clock passes its own tests. It fails only later, when replay runs it again and gets another state. `DeterminismCheck` finds that in a unit test. It runs your land several times on one script of inputs and fails when two runs differ.
+
+Add the `SwiftStateTreeTesting` product to your test target, then write a test:
+
+```swift
+import SwiftStateTreeTesting
+
+@Test func handlersAreDeterministic() async throws {
+    try await DeterminismCheck.run(
+        myLand, initialState: MyState(),
+        script: [.join("p1"), .action("p1", Move(dx: 1)), .ticks(600)],
+        ticks: 600
+    )
+}
+```
+
+The script is a list of steps: `.join`, `.leave`, `.action`, `.event`, `.serverInput` and `.ticks(n)`. The steps between two `.ticks` steps apply before the next tick. `ticks:` repeats the total of the `.ticks` steps, so a script edit that drops one fails instead of checking less.
+
+**How it compares.** Two keepers, A and B, take the script side by side. After every tick, the check compares their full state snapshots: every `@Sync` field. It also compares each input's outcome when it is taken in: accepted, or the error it threw. An action with resolvers counts as accepted when its resolvers start; before each tick, the check waits until every keeper's resolvers have finished, so the action applies at the same tick everywhere. A third keeper, C, then runs the script alone and is compared with A. Every keeper has the same land ID, so `ctx.random` gives each the same numbers. `sessions:` repeats all of this.
+
+**What a failure says.** A failure is a thrown `DeterminismFailure`, so the check works with Swift Testing and with XCTest. A divergence names the first tick that differs, the steps applied before it, and the state fields that differ. For example: `tick 0 diverged between A and B, session 1 after [.join("p1"), .action("p1", Move(dx: 1))]: fields [stamp] differ`. The field name points at the write: here, a `Date()` stored in `stamp`.
+
+**Dictionary order.** Swift gives each process its own hash seed. A handler that walks a dictionary and keeps the order it got (`dict.keys.first`, a joined list of keys) can give another state in another process. In one process, the check catches this only sometimes. To catch it every time, pass `trace:` a file URL. The file holds each tick's state hash. Run the test once with `SST_DETERMINISM_TRACE_UPDATE=1` to write it, and commit it. Later runs, in new processes, compare against it.
+
+- A missing trace fails the test, and so does a trace written for another script or another state type. The check never writes the file unless the variable is set, so a trace can't pass without comparing.
+- After a deliberate change to a handler, rerun with the variable set and commit the new trace.
+
+`SWIFT_DETERMINISTIC_HASHING` fixes the hash seed, which hides this class of bug. The check refuses to run while it is set.
+
+**What it doesn't catch.**
+- An action's response. A tick land acknowledges an action when it takes it in, and runs its handler in the tick, so the response never comes back to the caller. A value that only goes into a response isn't caught ([#1005](https://github.com/gmliao/swift-state-tree/issues/1005)).
+- A value that only goes out in a server event. The check has no transport, so it sees no events.
+- `@Internal` properties, until a difference reaches a `@Sync` field.
+- Nondeterminism that every run shares, such as a `Date()` rounded to seconds.
+- Bugs in the framework's own replay.
+
+Limit: the land must have a `Tick`. The check compares after each tick, and a tickless land's inputs can apply after `stepTickOnce` returns. A tickless land is refused.
+
 ## Best Practices
 
 1. **Keep handlers deterministic** - Avoid using `Date()`, `random()`, external API calls directly in handlers
 2. **Use Resolvers for non-deterministic data** - Move async/non-deterministic operations to Resolvers
 3. **Enable state hash recording** - Set `enableLiveStateHashRecording: true` for verification
 4. **Use `emitEvent` not `spawn + sendEvent`** - Ensures deterministic event ordering
+5. **Test handlers for determinism** - Run `DeterminismCheck` in a unit test ([Testing Handlers for Determinism](#testing-handlers-for-determinism))
 
 ## Related Documentation
 

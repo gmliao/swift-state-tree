@@ -176,6 +176,8 @@ Since Action handlers are recommended to remain deterministic (same input produc
 * Support state replay and debugging
 * Future implementation of state-based logging systems
 
+A unit test can check that a land's handlers are deterministic: [Testing Handlers for Determinism](core/reevaluation.md#testing-handlers-for-determinism).
+
 **Future Plans**:
 
 * Add state-based logging system, recording state snapshots and Action sequences
