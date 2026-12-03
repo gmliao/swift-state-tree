@@ -60,8 +60,10 @@ on:
 # A new push to a pull request cancels that pull request's run, and a new push to main cancels
 # main's older run still queued or in progress (one `main-push` group): an intermediate main SHA
 # may end unverified (its pull request's head was verified; a red on the newest SHA is bisected by
-# rerunning the cancelled runs). A merge_group or workflow_dispatch run keeps a group of its own
-# run, so a gate run in a merge queue is never cancelled by another.
+# rerunning the cancelled runs, one at a time and only after the newest main run has finished: a
+# rerun keeps its push context, so it joins `main-push`, cancels main's run in flight, and is
+# itself cancelled by the next push to main). A merge_group or workflow_dispatch run keeps a group
+# of its own run, so a gate run in a merge queue is never cancelled by another.
 concurrency:
   group: differential-harness-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-push' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
