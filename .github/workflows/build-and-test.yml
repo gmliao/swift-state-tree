@@ -292,7 +292,9 @@ jobs:
         scripts/check-test-run.sh "$log" "Run the keeper, transport and registration tests in release"
         for budget in "A tick turn with an empty tick handler, no inputs and no transport allocates its budget" \
                       "A tickless action turn with a writing handler allocates its budget"; do
-          if ! tr -d '\r' < "$log" | grep -qF "Test \"$budget\" passed"; then
+          # grep reads the file itself: piped into `grep -q` under pipefail, the writer's SIGPIPE
+          # would fail a passing check (Notes/solutions/2026-11-08-early-exit-reader-under-pipefail.md).
+          if ! grep -qF "Test \"$budget\" passed" "$log"; then
             echo "::error title=Allocation budgets::\"$budget\" did not pass in this step (renamed out of the filter, skipped, or failed)"
             exit 1
           fi
