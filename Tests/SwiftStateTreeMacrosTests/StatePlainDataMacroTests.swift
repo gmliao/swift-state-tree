@@ -187,14 +187,16 @@ struct StatePlainDataMacroTests {
                 @Sync(.broadcast) @SwiftStateTurns.Internal var misses: Int = 0
                 @Sync(.broadcast) @MyModule::Internal var selected: Int = 0
                 @Sync(.broadcast) @MyModule::SwiftStateTree.Internal var nested: Int = 0
+                @Sync(.broadcast) @SwiftStateTree.MyModule::Internal var inner: Int = 0
             }
             """)
         // Each field passes the marker check through its bare `@Sync`; the qualified wrapper is
         // not read through, so the walk refuses it as a wrapper it can't read. `@M::X` parses as
         // an identifier with a module selector, not as a member type, and in
         // `@M::SwiftStateTree.Internal` the selector names `M`'s own `SwiftStateTree` (#1000 review).
+        // In `@SwiftStateTree.M::Internal` it sits on the member type, so `Internal` is `M`'s (#1002).
         let refusals = messages.filter { $0.hasPrefix("the PlainData check reads only @Internal and @Sync fields") }
-        #expect(refusals.count == 4, "\(messages)")
+        #expect(refusals.count == 5, "\(messages)")
     }
 
     @Test("SwiftStateTreeNIO-qualified wrappers are read through, and a SwiftStateTreeNIO-qualified sibling passes the type's allow list")
