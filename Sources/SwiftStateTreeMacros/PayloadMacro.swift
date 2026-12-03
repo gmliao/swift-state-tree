@@ -92,6 +92,7 @@ public struct PayloadMacro: MemberMacro {
             // Fields only: skip computed and `static` properties. An observed one (`willSet`/
             // `didSet` only) has storage: it is a field, as the PlainData witness treats it (#837).
             guard PlainDataWalk.isStoredInstance(variableDecl) else { continue }
+            let isLet = variableDecl.bindingSpecifier.tokenKind == .keyword(.let)
             
             for binding in variableDecl.bindings {
                 guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else {
@@ -115,6 +116,18 @@ public struct PayloadMacro: MemberMacro {
                     )
                 }
                 
+                // A synthesized `Decodable` skips a `let` with an initial value, so the field
+                // would always hold its initializer while the wire, the schema and the record
+                // list it like any other field (#611).
+                if isLet, binding.initializer != nil {
+                    diagnostics.append(
+                        Diagnostic(
+                            node: Syntax(binding.pattern),
+                            message: PayloadDiagnostics.initializedLet(propertyName: propertyName)
+                        )
+                    )
+                }
+
                 let initializer = binding.initializer?.value.description.trimmingCharacters(in: .whitespacesAndNewlines)
                 
                 properties.append(
@@ -501,6 +514,14 @@ private struct PayloadDiagnostics: DiagnosticMessage, @unchecked Sendable {
         PayloadDiagnostics(
             message: "generic parameter '\(name)' is stored in '\(field)'; a payload must declare '\(name): PlainData'",
             diagnosticID: MessageID(domain: "SwiftStateTreeMacros", id: "payloadUnconstrainedParameter"),
+            severity: .error
+        )
+    }
+
+    static func initializedLet(propertyName: String) -> PayloadDiagnostics {
+        PayloadDiagnostics(
+            message: "Payload field '\(propertyName)' is a 'let' with an initial value, which decoding never sets; make it a 'var' or remove the initial value",
+            diagnosticID: MessageID(domain: "SwiftStateTreeMacros", id: "payloadInitializedLet"),
             severity: .error
         )
     }
