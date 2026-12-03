@@ -193,6 +193,17 @@ struct KeeperCorePathTests {
         #expect(transport.destroyedCount == 1)
     }
 
+    /// Runs on the cloud worker (an exit test). The child has no task-local of the parent, so
+    /// it sets the path itself.
+    @Test("Until 4e, a core-path keeper of a land with a tick loop refuses autoStartLoops: true")
+    func coreRefusesAutoStartLoops() async {
+        await #expect(processExitsWith: .failure) {
+            _ = LandKeeperTesting.$path.withValue(.core) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState())
+            }
+        }
+    }
+
     @Test("Under .core, a released keeper leaves its core: the core holds it weakly")
     func coreHoldsTheKeeperWeakly() async throws {
         weak var weakKeeper: LandKeeper<RoutingPinState>?

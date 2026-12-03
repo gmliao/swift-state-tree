@@ -1337,6 +1337,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // keeper's (the same shared boxes: drain flag, gates, collector, mailbox), and borrows
         // this keeper's executor host. It holds the keeper weakly, filled once `self` exists.
         if mode == .live, LandKeeperTesting.path == .core {
+            // Until 4e's loop drivers, the core answers `.startLoops` with no loop configured, so
+            // a land with a tick or sync loop would trip `initializeDone`'s assert (debug) or run
+            // with no ticks (release). Refused here instead (Review on #1037).
+            let loopHandlers = definition.lifetimeHandlers
+            precondition(
+                !autoStartLoops || (loopHandlers.tickInterval == nil && loopHandlers.syncInterval == nil),
+                "LandKeeper: the core path builds no loops until 4e: pass autoStartLoops: false for a land with a tick or sync interval"
+            )
             // The core's own side, built as the differential's twin builds it: a fresh keeper
             // reference (a failure in a core step must not stage the keeper's actor-path
             // teardown, which would hold the keeper), its own drain handle and gate box. It
