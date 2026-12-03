@@ -747,6 +747,22 @@ extension LiveLandTurns {
         (core.barrierWaitersForTesting, core.cancelledCallersForTesting)
     }
 
+    /// Waits (bounded) until the core holds no caller-cancel flag. A `.cancelsCall` cancel sets
+    /// one in its `onCancel`, and its hop's `defer` removes it, so this returns once every such
+    /// hop has run. The facade's `.ignoresCancel` join sets none, so it returns at once (Review r11
+    /// on #1004: m5e's `CancellationError` comes from that hop).
+    func waitForNoCancelFlags(sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+        let end = ContinuousClock.now + .seconds(60)
+        while core.cancelledCallersForTesting > 0 {
+            guard ContinuousClock.now < end else { // wall-clock: no event marks a `.cancelsCall` hop's end; on the real join no flag is set, so the loop never runs
+                Issue.record("a caller-cancel flag outlived the hang bound: \(core.cancelledCallersForTesting)", sourceLocation: sourceLocation)
+                return false
+            }
+            await Task.yield() // wall-clock: as above; only a mutant (m5e) ever spins here
+        }
+        return true
+    }
+
     /// "stale cancellation" once per cancel hop that found its call answered: the hop that
     /// removes the cancel's flag (`callerCancelled`).
     func staleCancellations() -> EventLog {
@@ -1704,8 +1720,10 @@ struct KeeperCoreDifferentialTests {
         #expect(inserted, "the OnJoin resolver runs after the insert")
         let wakes = await pair.harness.steppedCount("joinCallerCancelled")
         joined.cancel()
-        // The cancel is taken (its wake stepped) before OnJoin's resolver ends (Codex on #1004: m5e).
+        // The cancel is taken (its wake stepped, and any core cancel hop ran) before OnJoin's
+        // resolver ends (Codex on #1004 and Review r11: m5e).
         guard await pair.harness.waitForInputs(named: "joinCallerCancelled", count: wakes + 1) else { return }
+        guard await pair.harness.waitForNoCancelFlags() else { return }
         onJoinGate.release()
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the join never ended"); return }
         guard case let .success(outcome) = answer, case .allow = outcome.decision else { Issue.record("a join cancelled after the insert didn't complete: \(answer)"); return }
@@ -1808,7 +1826,10 @@ struct KeeperCoreDifferentialTests {
             let wakes = await pair.harness.steppedCount("joinCallerCancelled")
             joined.cancel()
             // The core's cancel is taken (its wake stepped) before OnJoin's resolver ends (m5e).
-            if side == "core" { guard await pair.harness.waitForInputs(named: "joinCallerCancelled", count: wakes + 1) else { return } }
+            if side == "core" {
+                guard await pair.harness.waitForInputs(named: "joinCallerCancelled", count: wakes + 1) else { return }
+                guard await pair.harness.waitForNoCancelFlags() else { return }
+            }
             onJoinGate.release()
             guard let answer = await resultWithinHangBound(joined) else { Issue.record("the \(side)'s join never ended"); return }
             answers[side] = answer
