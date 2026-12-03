@@ -13,7 +13,8 @@
 #      succeed (skipped included); or a heavy workflow its files trigger has no full run on the
 #      head (the files are listed);
 #   3  a deciding run is still queued or running, or runs can't be attributed (below);
-#   2  the GitHub API couldn't be read; 64 usage.
+#   64 usage. Any error (the API can't be read, no workflow files found, a field missing) is
+#      1: the script fails closed and never passes on what it couldn't read.
 #
 # A heavy workflow is one with a `full-ci` job: that job has the heavy jobs' `if` (ready, or
 # labelled ci:full) and does nothing else, so a run whose `full-ci` succeeded is a full run. Per
@@ -22,6 +23,11 @@
 # while a newer run whose jobs aren't listed yet (queued) or never started (cancelled first)
 # is. Per other workflow it is the newest run. Advisory jobs (ADVISORY: the non-blocking
 # Windows job, the disabled matchmaking job) print WARN when red and don't decide.
+#
+# A run from before the draft gate has no `full-ci` job: then every job of it must succeed,
+# skipped included (advisory ones aside). A job that already failed fails the verdict at once,
+# even while its run goes on. The workflows read are those the checkout has plus those any run
+# on the head came from, so a checkout older or newer than the runs still reads every run.
 #
 # A run counts for the pull request when it lists it, or, listing none (a fork's run, or one
 # after the merge), ran on its branch in its head repository; if that branch is open to more
@@ -37,7 +43,15 @@
 #        scripts/pr-ci-status.sh --self-test
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The repository: the script's own checkout, or, when it is piped in (`git show
+# origin/main:scripts/pr-ci-status.sh | bash -s <n>`, no file to start from), the current one.
+# Neither found is an error: with no workflow files read, the verdict could pass on nothing.
+src="${BASH_SOURCE[0]:-}"
+if [ -n "$src" ] && [ -f "$src" ]; then
+  root="$(cd "$(dirname "$src")/.." && pwd)" || { echo "pr-ci-status: can't find the repository" >&2; exit 1; }
+else
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "pr-ci-status: run it inside the repository" >&2; exit 1; }
+fi
 exec python3 -I - "$root" "$@" <<'PY'
 import json
 import pathlib
@@ -58,6 +72,10 @@ FAILED = {"failure", "cancelled", "timed_out", "startup_failure", "action_requir
 
 class ApiError(Exception):
     pass
+
+
+class Unreadable(Exception):
+    """The script can't judge the pull request: never a pass."""
 
 
 def gh_api(path):
@@ -202,6 +220,8 @@ def verdict(number, api, workflows):
     unlisted = [r for r in runs if r["head_sha"] == head and not r["pull_requests"]
                 and r.get("head_branch") == branch and (r.get("head_repository") or {}).get("id") == repo_id]
     status = 0
+    if not workflows:
+        raise Unreadable("no workflow files read from the checkout (.github/workflows); run it from the repository")
     if unlisted:
         # An empty association can't tell apart two pull requests from this branch to different
         # bases (main and exp/next): their runs would credit each other. A closed one counts only
@@ -219,8 +239,9 @@ def verdict(number, api, workflows):
         nonlocal status
         status = 1 if 1 in (status, code) else max(status, code)
 
-    for path in sorted(workflows):
-        text = workflows[path]
+    # Every workflow the checkout has, and every workflow a run on the head came from.
+    for path in sorted(set(workflows) | {r["path"] for r in runs}):
+        text = workflows.get(path, "")
         mine = [r for r in runs if r["path"] == path]
         heavy = has_full_ci(text)
         chosen, full_ci, chosen_jobs = None, None, []
@@ -242,21 +263,29 @@ def verdict(number, api, workflows):
                 worse(1)
             continue
         name = f"{path} run {chosen['id']}"
+        # A job that already failed decides at once, even while the run goes on.
+        failed_jobs = [j for j in chosen_jobs if j["conclusion"] in FAILED and not ADVISORY.search(j["name"])]
+        if failed_jobs:
+            for j in failed_jobs:
+                lines.append(f"FAIL {name}: job {j['name']!r} {j['conclusion']}")
+            worse(1)
+            continue
         if chosen["status"] != "completed":
             lines.append(f"WAIT {name}: {chosen['status']}")
             worse(3)
         elif chosen["conclusion"] in FAILED:
             lines.append(f"FAIL {name}: {chosen['conclusion']}")
             worse(1)
-        elif heavy and full_ci is None:
-            lines.append(f"FAIL {name}: no full-ci job in this run")
+        elif heavy and not chosen_jobs:
+            lines.append(f"FAIL {name}: the run lists no jobs")
             worse(1)
-        elif heavy and full_ci["conclusion"] != "success":
+        elif heavy and full_ci is not None and full_ci["conclusion"] != "success":
             lines.append(f"FAIL {name}: full-ci {full_ci['conclusion']}")
             worse(1)
         else:
-            # Per job: in a full run every job must succeed, except the advisory ones; a failed
-            # job under a green run (continue-on-error) is printed either way.
+            # Per job: in a full run, or a run from before the draft gate (no full-ci job: every
+            # job had to run), every job must succeed, except the advisory ones; a failed job
+            # under a green run (continue-on-error) is printed either way.
             bad = [j for j in chosen_jobs if j["conclusion"] not in ("success", "neutral")
                    and not (not heavy and j["conclusion"] == "skipped")]
             hard = [j for j in bad if heavy and not ADVISORY.search(j["name"])]
@@ -271,6 +300,14 @@ def verdict(number, api, workflows):
                 lines.append(f"ok   {name}: {chosen['conclusion']}")
     lines.append(f"pr-ci-status: #{number} @ {head[:8]}: " + {0: "passed", 1: "not passed", 3: "still running"}[status])
     return status, lines
+
+
+def decide(number, api, workflows):
+    """verdict(), failing closed: any error is 1, never a pass."""
+    try:
+        return verdict(number, api, workflows)
+    except Exception as error:  # noqa: BLE001 — every error must fail the verdict
+        return 1, [f"pr-ci-status: couldn't judge #{number}: {type(error).__name__}: {error}"]
 
 
 def repo_workflows():
@@ -305,6 +342,9 @@ jobs:
     runs-on: ubuntu-22.04
 """
 WORKFLOWS = {".github/workflows/heavy.yml": HEAVY, ".github/workflows/cheap.yml": CHEAP}
+# A checkout from before the draft gate: the heavy workflow without its full-ci job.
+PRE_GATE = {".github/workflows/heavy.yml": HEAVY.replace("  full-ci:\n    runs-on: ubuntu-22.04\n", ""),
+            ".github/workflows/cheap.yml": CHEAP}
 HEAD = "5e9228c13383eb2c1bd2cc16495cbf23d28fec21"
 
 
@@ -345,7 +385,38 @@ def fixture(draft=False, files=("Sources/A.swift",), runs=(), job_map=None, chan
 
 
 H, C = ".github/workflows/heavy.yml", ".github/workflows/cheap.yml"
+
+
+def jobs_of(*pairs):
+    return {"total_count": len(pairs), "jobs": [
+        {"name": n, "status": "completed" if c else "in_progress", "conclusion": c} for n, c in pairs]}
+
+
+def reading(workflows, api):
+    """The fixture `api`, read against `workflows` instead of WORKFLOWS."""
+    return dict(api, __workflows__=workflows)
+
+
 CASES = [
+    # Runs from before the draft gate carry no full-ci job (#1035, #1029 on 2026-12-03).
+    ("(a) a pre-gate run without the marker, still running, waits", 3,
+     reading(PRE_GATE, fixture(runs=[run(2, H, "T2", status="in_progress")],
+                               job_map={2: jobs_of(("build", None), ("macos (6.4.3)", "success"))}))),
+    ("a run still going with a job that already failed fails at once", 1,
+     reading(PRE_GATE, fixture(runs=[run(2, H, "T2", status="in_progress")],
+                               job_map={2: jobs_of(("build", None), ("macos (6.4.3)", "failure"))}))),
+    ("(b) a pre-gate run that completed with a failed job (the run concluded success) fails", 1,
+     reading(PRE_GATE, fixture(runs=[run(2, H, "T2")],
+                               job_map={2: jobs_of(("build", "success"), ("macos (6.4.3)", "failure"))}))),
+    ("a pre-gate run read against a gated checkout passes when every job passed", 0,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("build", "success"), ("macos (6.4.3)", "success"))})),
+    ("a pre-gate run read against a gated checkout fails on a skipped job", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("build", "success"), ("examples", "skipped"))})),
+    ("no workflow files read (a wrong root) is an error, never a pass", 1,
+     reading({}, fixture(runs=[run(2, H, "T2", status="in_progress")], job_map={2: jobs_of(("build", None))}))),
+    ("a failed run of a workflow the checkout doesn't have still fails", 1,
+     fixture(runs=[run(2, H, "T2"), run(6, ".github/workflows/gone.yml", "T6", conclusion="failure")],
+             job_map={2: jobs("success")})),
     ("a draft head, every heavy job skipped, doesn't pass", 1,
      fixture(draft=True, runs=[run(1, H, "T1")], job_map={1: jobs("skipped")})),
     ("a ready head whose only heavy run skipped full-ci (run before ready) doesn't pass", 1,
@@ -433,7 +504,7 @@ GLOBS = [  # (patterns, path, matched)
 def self_test():
     failed = 0
     for name, want, api, *shown in CASES:
-        got, lines = verdict(7, lambda p, a=api: a[p], WORKFLOWS)
+        got, lines = decide(7, lambda p, a=api: a[p], api.get("__workflows__", WORKFLOWS))
         ok = got == want and all(any(line.startswith(x) for line in lines) for x in shown)
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f": got {got}, want {want}; " + " | ".join(lines)))
@@ -462,10 +533,10 @@ def main():
         print("usage: scripts/pr-ci-status.sh <pr number> | --self-test", file=sys.stderr)
         return 64
     try:
-        status, lines = verdict(int(ARGS[0]), gh_api, repo_workflows())
-    except (ApiError, KeyError, ValueError) as error:
-        print(f"pr-ci-status: couldn't read the pull request's runs: {error}", file=sys.stderr)
-        return 2
+        workflows = repo_workflows()
+    except Exception:  # noqa: BLE001 — no workflows read: verdict() refuses to judge
+        workflows = {}
+    status, lines = decide(int(ARGS[0]), gh_api, workflows)
     print("\n".join(lines))
     return status
 
