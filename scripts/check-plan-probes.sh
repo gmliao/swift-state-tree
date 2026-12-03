@@ -28,10 +28,13 @@
 #   or reopened pull request, all zeros for a new branch, not in the clone after a force push, or
 #   rewritten so HEAD no longer descends from it), it falls back to the merge base of `target`
 #   and HEAD; with no target, a new branch has nothing to compare. Only the plans the push
-#   changed itself are checked: the commits on the pushed branch's own line (`--first-parent`,
-#   none reachable from `target`), where a merge counts only the files its resolution changed
-#   (`--remerge-diff`). So merging the target branch in, which brings its plan revisions along,
-#   needs no Probes entry of its own, while a merge whose conflict resolution edits a plan does.
+#   changed itself are checked: its commits that aren't reachable from `target`, where a merge
+#   counts only the files its resolution changed (`--remerge-diff`). So merging the target branch
+#   in, which brings its plan revisions along, needs no Probes entry of its own, while a merge
+#   whose conflict resolution edits a plan does, and so does a plan revision a merged stacked
+#   branch brings (it isn't on the target). With no target (a push event), the target's commits
+#   can't be told apart, so only the pushed branch's own line is walked (`--first-parent`); there
+#   a stacked branch's plan revision brought by a merge isn't checked.
 #
 # Usage: scripts/check-plan-probes.sh [--self-test] [base] | --since <before> [<target>]
 set -euo pipefail
@@ -107,13 +110,14 @@ def added_lines(root, base, path):
 
 def pushed_paths(root, base, target=""):
     """The paths the commits in base..HEAD changed themselves, leaving out what came in from the
-    target branch. Only the pushed branch's own line is walked (`--first-parent`), without the
-    commits reachable from `target`: an ordinary commit counts what it changed against its
-    parent, and a merge only what its resolution changed against the automatic merge of its
-    parents (`--remerge-diff`): nothing for a clean merge, the edited files for a resolved
-    conflict or an evil merge. The commits a merge brings in aren't walked."""
-    excluded = [f"^{commit_of(root, target)}"] if commit_of(root, target) else []
-    revs = git(root, "rev-list", "--first-parent", f"{base}..HEAD", *excluded).split()
+    target branch: with a target, every commit not reachable from it (a merged stacked branch's
+    commits included); without one, only the pushed branch's own line (`--first-parent`). An
+    ordinary commit counts what it changed against its parent, and a merge only what its
+    resolution changed against the automatic merge of its parents (`--remerge-diff`): nothing
+    for a clean merge, the edited files for a resolved conflict or an evil merge."""
+    target_commit = commit_of(root, target)
+    walk = [f"^{target_commit}"] if target_commit else ["--first-parent"]
+    revs = git(root, "rev-list", f"{base}..HEAD", *walk).split()
     paths = set()
     for rev in revs:
         parents = git(root, "rev-list", "--parents", "-n", "1", rev).split()[1:]
@@ -304,6 +308,18 @@ def merge_self_test():
         write(p, "# P\n\nLine: resolved.\n\n## Probes\n\nP1.\nP2: the topic's probe.\nP3: the merge, rerun.\n")
         commit("merge target, P resolved with a probe")
         failed += report("a merge whose resolution adds a Probes entry passes", since(root, before, "target") == [], since(root, before, "target"))
+
+        # A stacked branch (not the target) revises Q in prose only, and the topic merges it:
+        # with a target, that commit is the push's, so Q needs its Probes entry.
+        before = git(root, "rev-parse", "HEAD").strip()
+        git(root, "checkout", "-q", "-b", "stacked")
+        write(q, (pathlib.Path(root) / q).read_text(encoding="utf-8").replace("Prose.\n", "Prose.\nA stacked branch's prose.\n", 1))
+        commit("stacked: Q prose")
+        git(root, "checkout", "-q", "topic")
+        write("a.txt", "topic, again\n")
+        commit("topic: no plan")
+        git(root, "merge", "-q", "--no-ff", "--no-edit", "stacked")
+        failed += report("with a target, a merged stacked branch's plan revision is the push's and fails", since(root, before, "target") == [q], since(root, before, "target"))
     return failed
 
 
