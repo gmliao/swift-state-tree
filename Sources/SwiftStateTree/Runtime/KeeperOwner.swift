@@ -297,16 +297,18 @@ extension LiveLandTurns {
                 preconditionFailure("LiveLandTurns: .serverInput answers .serverInput")
             }
             return outcome
-        } catch {
-            // `.serverInput` replies with its outcome and never fails: only the core's own
-            // refusals reach here (`TurnError.closed` on a closing land, the contract's case).
-            // The keeper's entry never throws, so any of them is the closing land's answer,
-            // after the type check its intake runs first (`serverInputIntake`): an undeclared
-            // type is `.unknownType` on a draining land too.
+        } catch let error as TurnError where error == .closed {
+            // A closed intake (the core ended): the keeper's answer on a destroyed land, after
+            // the type check its intake runs first (`serverInputIntake`): an undeclared type is
+            // `.unknownType` on a draining land too.
             let type = type(of: input)
             guard let handler = definition.serverInputHandlers[String(describing: type)],
                   ObjectIdentifier(handler.inputType) == ObjectIdentifier(type)
             else { return .refused(.unknownType) }
+            return .refused(.draining)
+        } catch {
+            // `.serverInput` replies with its outcome and never fails, and `.ignoresCancel` isn't
+            // withdrawn: no other refusal reaches here. The keeper's entry never throws.
             return .refused(.draining)
         }
     }

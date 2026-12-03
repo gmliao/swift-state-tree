@@ -103,6 +103,10 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// port's `onLandDestroyed` returned. It starts nothing. A `.control` input, so the closed
     /// intake of a draining land never refuses it.
     case awaitDrained
+    /// Tests only: ends the core as `.drainFinished`'s step does (`endCore`), on a land whose
+    /// drain hasn't finished, for the barrier arms a drain can't reach (b6, b7: the drain's
+    /// start ends every leave in flight first, `endAllLeavesInFlight`). A `.control` input.
+    case endCoreForTesting
     /// `submitSyncStream`'s drafts (the adapter's awaited callers: the `.legacyCycle` branch, the
     /// disconnect's clear). `outsideTurn`: the adapter's standalone registration and fallback
     /// admission, as the keeper's entry takes it (K2 §16 item 6).
@@ -196,7 +200,7 @@ enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
         .tickDue, .syncDue, .recordTaken, .inputDrainDue, .join, .joinStepped, .leave, .leaveStepped, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
-        .freeze, .resume, .awaitInitialized, .awaitDrained, .freezeTimedOut,
+        .freeze, .resume, .awaitInitialized, .awaitDrained, .endCoreForTesting, .freezeTimedOut,
         .syncStreamDraft,
         .initialize, .initializeResolved, .initializeRecorded, .initializeDone,
         .shutdown, .drainStart, .destroyHandlerResolved, .afterFinalizeReturned, .drainFinished,
@@ -235,7 +239,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput
 }
 
 extension KeeperInput {
@@ -253,6 +257,7 @@ extension KeeperInput {
         case .shutdown: .shutdown
         case .awaitInitialized: .awaitInitialized
         case .awaitDrained: .awaitDrained
+        case .endCoreForTesting: .endCoreForTesting
         case .syncStreamDraft: .syncStreamDraft
         case .joinStepped: .joinStepped
         case .leaveStepped: .leaveStepped
@@ -584,7 +589,7 @@ extension KeeperModel: TurnMachine {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
+        case .resume, .shutdown, .awaitDrained, .endCoreForTesting, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -761,6 +766,7 @@ extension KeeperModel: TurnMachine {
                 }
                 answerInitializationWaits(behavior, store, &turn)
                 beginStopAfterInitialization(behavior, store, &turn)
+                endCoreAfterInitializationIfDue(behavior, store, &turn)
             case .notStarted, .replaying, .resolving, .recording, .finishing, .done, .failed, .abandonedByDrain:
                 preconditionFailure("the owner's loops were configured in phase \(initializationPhase)")
             }
@@ -775,6 +781,9 @@ extension KeeperModel: TurnMachine {
             } else {
                 coreBarrierWaits.initialized.append(caller)
             }
+        case .endCoreForTesting:
+            endCore(behavior, store, &turn)
+            if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case .awaitDrained:
             // The keeper's `waitUntilDrained`: no `drainTask` returns at once, a finished one too;
             // a running one is awaited to its end.
@@ -851,6 +860,14 @@ extension KeeperModel: TurnMachine {
                 let drainWaiters = coreBarrierWaits.drainEnded
                 coreBarrierWaits.drainEnded.removeAll()
                 for caller in drainWaiters { turn.reply(to: caller, .success(.done)) }
+                // The land is destroyed: the core ends here (4d-4, the owner's teardown), or at
+                // the initialization's end when the drain overtook it, whose waiters and parked
+                // stops that end answers (`stopsAwaitingInitialization`, Review r1 on #969, MF4).
+                if didInitialize {
+                    endCore(behavior, store, &turn)
+                } else {
+                    endsCoreAfterInitialization = true
+                }
             case .notStarted, .waitingForTick, .destroyResolving, .afterFinalize, .finished:
                 preconditionFailure("onLandDestroyed returned in phase \(drainPhase)")
             }
@@ -1058,6 +1075,37 @@ extension KeeperModel: TurnMachine {
     /// the generation in effect answers `.drained`, a stale one `.released` (Review on #948: a
     /// stale generation's caller is answered here, not at its timeout), both through the
     /// closed-first rule.
+    /// The owner's teardown of the core (plan §15, 4d-4): `Turn.endAll` closes the intake, so a
+    /// later `.normal` call is refused `closed` (the facade answers each entry as the keeper's on
+    /// a destroyed land), and ends the core's barrier waits (a rejoin parked on a leave steps
+    /// `handleWaitEnded(.ended)`, b6; a later `wait` is refused `.ended`, b7). `endAll` leaves the
+    /// model's own waits (`coreBarrierWaits`), so each list is answered here first, in this step
+    /// (Review r3 and r4 on #1004): a freeze as its drain ended (`.closed` on a destroyed land),
+    /// an initialization wait with its answer (or `closed` if it never ended), and the stops and
+    /// drain waits `.done`.
+    mutating func endCore(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
+        let landEnd = store.debugDrainLandEnd
+        for (generation, callers) in coreBarrierWaits.freeze.sorted(by: { $0.key < $1.key }) {
+            let outcome = drainOutcome(generation == debugActiveGeneration ? .drained : .released, landEnd)
+            for caller in callers {
+                turn.reply(to: caller, .success(.frozen(outcome)))
+                turn.end(.freezeWait(caller))
+            }
+        }
+        coreBarrierWaits.freeze.removeAll()
+        let initialized = coreBarrierWaits.initialized
+        coreBarrierWaits.initialized.removeAll()
+        let initializedAnswer: Result<KeeperReply<State>, any Error> = didInitialize ? initializationAnswer(behavior, store) : .failure(TurnError.closed)
+        for caller in initialized { turn.reply(to: caller, initializedAnswer) }
+        let done = coreBarrierWaits.drained + coreBarrierWaits.drainEnded + coreBarrierWaits.stopsAwaitingInitialization
+        coreBarrierWaits.drained.removeAll()
+        coreBarrierWaits.drainEnded.removeAll()
+        coreBarrierWaits.stopsAwaitingInitialization.removeAll()
+        stopAwaitsInitialization = false
+        for caller in done { turn.reply(to: caller, .success(.done)) }
+        turn.endAll()
+    }
+
     mutating func answerCoreFreezeWaits(_ turn: inout Turn<KeeperModel<State>>, landEnd: DebugDrainLandEnd) {
         guard debugInFlightWork == 0, !coreBarrierWaits.freeze.isEmpty else { return }
         let waits = coreBarrierWaits.freeze
@@ -1233,7 +1281,15 @@ extension KeeperModel {
             // (`initializeFail`'s stage finds no keeper on the core).
             if initializationPhase == .failed { tearDownAfterFailedInitialization(behavior, store, &turn) }
             beginStopAfterInitialization(behavior, store, &turn)
+            endCoreAfterInitializationIfDue(behavior, store, &turn)
         }
+    }
+
+    /// The core's end that a drain finished during the initialization left for its end.
+    mutating func endCoreAfterInitializationIfDue(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
+        guard endsCoreAfterInitialization else { return }
+        endsCoreAfterInitialization = false
+        endCore(behavior, store, &turn)
     }
 
     /// Maps one of the drain's requests (#944's `DrainRequest`) onto the core (plan §13.2), and
