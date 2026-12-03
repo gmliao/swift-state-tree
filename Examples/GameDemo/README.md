@@ -220,7 +220,8 @@ func testCanPlayerFireWhenReady() {
 ### Context Pattern（上下文模式）
 
 Systems 透過 `LandContext` 訪問服務與元資料：
-- `ctx.services`：服務容器（config, RNG 等）
+- `ctx.services`：服務容器（config 等）
+- `ctx.random`：決定性亂數產生器
 - `ctx.tickId`：當前 tick ID
 - `ctx.logger`：日誌記錄器
 - `ctx.playerID`：當前玩家 ID

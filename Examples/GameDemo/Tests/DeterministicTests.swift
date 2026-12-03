@@ -71,7 +71,8 @@ struct DeterministicTests {
         
         let resolverCtx = ResolverContext(
             landContext: landContext,
-            currentState: HeroDefenseState()
+            currentState: HeroDefenseState(),
+            services: LandServices()
         )
         
         let output = try await UserLevelResolver.resolve(ctx: resolverCtx)
