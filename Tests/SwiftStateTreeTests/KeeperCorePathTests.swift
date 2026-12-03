@@ -407,6 +407,18 @@ struct KeeperCorePathTests {
         #expect(reached.value == 1, "the hold was reached \(reached.value) times")
         await keeper.forceShutdown()
     }
+
+    @Test("B2: stepTickOnce steps the land's owner: the committed tick goes from -1 to 0", arguments: CorePathCase.allCases)
+    func stepTickOnceStepsTheOwner(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b2-tick")
+        }
+        await keeper.awaitInitialization()
+        #expect(await keeper.debugLastCommittedTickId() == -1)
+        await keeper.stepTickOnce()
+        #expect(await keeper.debugLastCommittedTickId() == 0, "the owner stepped its tick")
+        await keeper.forceShutdown()
+    }
 }
 
 /// Counts OnInitialize runs (B2): the core path must run it once, on the core.

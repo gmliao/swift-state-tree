@@ -3484,6 +3484,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// ready inputs as input turns; when an input drain is already scheduled but has not run
     /// yet, it can return before those inputs are applied (the drain applies them).
     public func stepTickOnce() async {
+        // The core path (4d-5 PR B, B2): the core steps a `.tickDue` (until 4e's loop driver
+        // owns ticks).
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.stepTickOnce() }
         guard (try? await ensureInitialized()) != nil else { return }
         await runTick(allowWhenNoTickTask: true)
     }
