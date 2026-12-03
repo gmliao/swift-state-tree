@@ -1,4 +1,4 @@
-// expect-error: 'maxSpeed' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant
+// expect-error: 'maxSpeed' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant
 import SwiftStateTurns
 
 // Not Codable, so nothing decodes it today. Still refused: one rule for every stored let, the

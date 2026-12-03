@@ -467,7 +467,7 @@ public enum PlainDataDiagnostic: DiagnosticMessage {
         case .tuple: "a tuple can't conform to PlainData; use PlainPair or a @PlainData struct"
         case .sharedCaseName(let name): "@PlainData can't check enum cases that share the base name '\(name)'; give each case its own name"
         case .macroExpansion: "the PlainData check can't see the storage a macro expansion adds; declare the stored properties in the type"
-        case .initializedLet(let name): "'\(name)' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant"
+        case .initializedLet(let name): "'\(name)' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant"
         }
     }
 

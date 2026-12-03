@@ -121,7 +121,7 @@ struct RefusedFieldTypeDiagnosticTests {
                 var amount: Int
             }
             """)
-        #expect(messages == ["'fixed' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant"], "\(messages)")
+        #expect(messages == ["'fixed' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant"], "\(messages)")
     }
 
     @Test("@Payload refuses its own stored let with an initial value once, and nothing else (#611, #1022)")
@@ -136,7 +136,7 @@ struct RefusedFieldTypeDiagnosticTests {
             }
             """)
         #expect(messages == [
-            "'amount' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant",
+            "'amount' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant",
         ], "\(messages)")
     }
 

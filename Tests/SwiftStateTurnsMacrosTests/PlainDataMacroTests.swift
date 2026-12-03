@@ -882,8 +882,23 @@ struct PlainDataMacroTests {
             }
             """)
         #expect(messages == [
-            "'fixed' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant",
-            "'debugOnly' is a 'let' with an initial value, which decoding never sets; make it a 'var', or a 'static let' for a constant",
+            "'fixed' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant",
+            "'debugOnly' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant",
+        ], "\(messages)")
+    }
+
+    @Test("In one declaration, only the binding with an initial value is refused, and a tuple pattern is refused once")
+    func refusesPerBindingAndTuplePattern() {
+        let (_, messages) = expand("""
+            @PlainData
+            struct Mixed {
+                let a = 1, b: Int
+                let (x, y) = (1, 2)
+            }
+            """)
+        #expect(messages == [
+            "'a' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant",
+            "'(x, y)' is a 'let' with an initial value, which decoding never sets; make it a 'var', set it in an initializer instead, or make it a 'static let' for a constant",
         ], "\(messages)")
     }
 
