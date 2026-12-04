@@ -1,6 +1,6 @@
 # A prose-only push to a ready pull request reuses the previous head's full run (#1061)
 
-Status: rev 2, plan only. CI and `scripts/` only; nothing under `Sources/` or `Tests/` except the annotations in step 1.
+Status: rev 3, plan only. CI and `scripts/` only; nothing under `Sources/` or `Tests/` except the annotations in step 1.
 
 - Rev 1 got NOT GO from Review-2 (review 6183075756): 1 must-fix, 5 shoulds, 3 nits.
 - Rev 2 makes these changes:
@@ -13,6 +13,12 @@ Status: rev 2, plan only. CI and `scripts/` only; nothing under `Sources/` or `T
   - A workflow with no run on `before` doesn't skip.
   - Today's filter is described correctly.
   - Assumptions are marked as such.
+- Rev 2 got NOT GO from Review-2 (review 6183145503): 1 must-fix, 1 should, 2 nits.
+- Rev 3 makes these changes:
+  - **Must-fix:** the verdict reads the prose list at the pull request's base, and a change in `E...H` to the list, the gate script, the lint, a workflow or `pr-ci-status.sh` is never prose.
+  - The compare API's silent caps are spelled out: 300 files means at the limit, and fewer commits than `total_commits` means past it (P8).
+  - The cancel rule skips descendants of this head.
+  - The lint walks tracked files only, and covers every `Package.swift`.
 
 ## Problem
 
@@ -139,7 +145,18 @@ One call gives all four facts:
 - `files[].filename` and `files[].previous_filename` give both sides of a rename;
 - `files[].status` gives each file's change.
 
-The documented limits are 250 commits and 300 files. Past either limit, or on any API error, the delta counts as non-prose.
+The documented limits are 250 commits and 300 files. Past either limit, or on any API error, the delta counts as non-prose. P8 shows how to tell "past the limit".
+
+**P8. The compare API truncates silently** (Review-2's check, reproduced):
+
+```
+== dd904ef2...main
+total_commits=500 commits=250 files=300 keys=ahead_by,base_commit,behind_by,commits,diff_url,files,html_url,merge_base_commit,patch_url,permalink_url,status,total_commits,url
+```
+
+The response has no file total, and the list stops at exactly 300. Commits stop at 250, but `total_commits` gives the real count. So the rules are:
+- `len(files) >= 300` is at the limit, and counts as non-prose;
+- `len(commits) < total_commits` is past the commit limit, so the merge check can't see every commit, and that counts as non-prose too.
 
 **Assumptions, not probed.** The post-merge check (Tests) verifies them:
 - a second event on the same head (`ready_for_review` after `synchronize`, a `ci:full` label) replaces that head's run in its per-head group, as it does in today's per-PR group;
@@ -153,9 +170,24 @@ The documented limits are 250 commits and 300 files. Past either limit, or on an
 1. Include `Notes/**`, `docs/**`, `**/*.md`.
 2. Exclude `**/*.docc/**`, `docs/core/resolver*.md`, `docs/turns/README*.md` (P3).
 
-A path is prose if it matches an include and no exclude. A delta is prose only when every path in it is prose, counting both sides of a rename or copy (P6). The gate and `pr-ci-status.sh` both read the list. Both compute the delta from the compare API (P7), so they can't disagree on renames.
+A path is prose if it matches an include and no exclude. A delta is prose only when every path in it is prose, counting both sides of a rename or copy (P6). The gate and `pr-ci-status.sh` both read the list. Both compute the delta from the compare API (P7, with P8's limits), so they can't disagree on renames.
 
-**The reader lint.** It runs in `lints` and in `pre-push-checks.sh`. It flags every line in `Tests/`, `Sources/`, `Examples/` and the TypeScript test trees (`sdk/ts`, `Tools/CLI`, `Examples/*/WebClient`) that contains:
+**Which revision of the policy judges a delta.** A pull request can edit the list, the gate or the verdict in the same change that edits code. Suppose H widens the includes to `Sources/**` and also changes Swift code. A list read at H would call every path prose, including the list itself.
+
+The gate runs the pull request's own workflow and script, so it can't guard against this. The verdict is the guard, and it never reads its policy from the input it judges:
+- `pr-ci-status.sh` reads `scripts/ci-prose-paths.txt` at `pull_request.base.sha`, through the contents API. It already reads unchanged workflow files at the base the same way. It never reads the list from its local checkout or from H.
+- A fixed set of **guarded paths** is never prose, whatever any version of the list says. This set is written in `pr-ci-status.sh` itself, not in the list:
+  - `scripts/ci-prose-paths.txt`;
+  - `scripts/ci-prose-gate.sh`;
+  - the reader lint;
+  - `.github/workflows/**`;
+  - `scripts/pr-ci-status.sh`.
+
+  A change to any of them in `E...H` makes the delta non-prose. The gate applies the same guarded set, so an honest pull request gets a full run instead of a verdict of 1. A dishonest gate (one the pull request rewrote) can at most skip its own heavy jobs, which the verdict then refuses to cover.
+
+The first pull request that adds the list has none at its base. The verdict then reuses nothing, so the pull request that introduces this feature runs in full.
+
+**The reader lint.** It runs in `lints` and in `pre-push-checks.sh`. It walks **tracked files only** (`git ls-files`, or `git grep`). A filesystem walk would enter the gitignored `Examples/*/.build/checkouts`, whose dependencies carry many `.md` literals. It flags every line in `Tests/`, `Sources/`, `Examples/`, **every `Package.swift`** (a future `resources: [.copy("….md")]` makes a `.md` file a build input) and the TypeScript test trees (`sdk/ts`, `Tools/CLI`, `Examples/*/WebClient`) that contains:
 - a `".md"` literal, or
 - an `"md"` literal (`pathExtension == "md"`), or
 - a string ending in `.md`.
@@ -186,12 +218,13 @@ This covers the five workflows with a `full-ci` job that run on `pull_request`:
    - **`prose_only=true`** only when all of these hold:
      - the event is `synchronize` with a `before`;
      - the pull request is from this repository;
-     - compare `before...head` is `ahead`, within its limits, has no merge commit, and every path is prose;
+     - compare `before...head` is `ahead`, within its limits (P8), has no merge commit, touches no guarded path, and every path is prose;
      - **this workflow has a `pull_request` run on `before`** whose `full-ci` succeeded or is in progress, or whose own gate reported prose only. A workflow that a prose file newly triggers (Autobahn's `paths` include `scripts/autobahn/**`, so `scripts/autobahn/README.md` would start its first run) gets a full run, not a skip with nothing to reuse.
    - **Otherwise** it reports `prose_only=false` and, for a same-repository pull request, cancels this workflow's runs on the branch that:
      - are not completed;
      - have another head SHA;
-     - were **created before this run**.
+     - were **created before this run**;
+     - have a head that **isn't a descendant of this head**. One compare per candidate. This holds even if GitHub created the runs out of push order, for example C's run before B's.
    - It never cancels a newer run. Two cases:
      - With quick pushes B (code) then C (prose), B's gate may run after C's run starts. It cancels A, but not C.
      - A re-run (`github.run_attempt > 1`) cancels nothing. "Re-run all jobs" on an old head keeps its original payload, and the newer runs belong to the newer heads.
@@ -204,7 +237,14 @@ This covers the five workflows with a `full-ci` job that run on `pull_request`:
 
 For each heavy workflow, where the head's newest run has `full-ci` skipped, its `prose-gate` job succeeded, and the pull request is ready:
 1. Refuse reuse for a fork's pull request: it is judged as today.
-2. List this workflow's `pull_request` runs on the head branch, newest first, with a full run (`full-ci` success or in progress). Take the newest head E for which compare `E...H` is `ahead`, within its limits, has no merge, and is all prose, counting both sides of renames.
+2. List this workflow's `pull_request` runs on the head branch, newest first, with a full run (`full-ci` success or in progress). Take the newest head E for which compare `E...H`:
+   - is `ahead`;
+   - is within P8's limits;
+   - has no merge;
+   - touches no guarded path;
+   - and is all prose by the list **at `pull_request.base.sha`**, counting both sides of renames.
+
+   The verdict reads neither the list nor the guarded set from H, nor from its local checkout.
 3. If no such E exists, report "not passed: no earlier full run to reuse; label `ci:full` to run it on this head". A newly triggered workflow normally gets a full run from the gate. This message covers what is left.
 4. Judge E's run by today's rules:
    - in progress → 3;
@@ -226,7 +266,8 @@ What this doesn't change: a `pull_request` run tests the merge of its head with 
 - **a rename from `Sources/…swift` to `Notes/….md`**;
 - a merge in range;
 - `behind` or `diverged` (force push);
-- the commit or file limit reached;
+- the limits: exactly 300 files (non-prose); exactly 250 commits with `total_commits` 251 (non-prose); 299 files and 250 commits of 250 (judged);
+- a guarded path in the delta (the list, the gate script, a workflow): non-prose;
 - an API error;
 - no `before`;
 - a label other than `ci:full` (gate skipped);
@@ -236,6 +277,7 @@ What this doesn't change: a `pull_request` run tests the merge of its head with 
 - the cancel set:
   - an older run is cancelled;
   - a newer run is kept;
+  - a run whose head is a descendant of this head is kept, even if it was created first;
   - a re-run attempt cancels nothing.
 
 **`pr-ci-status.sh` self-test fixtures:**
@@ -245,6 +287,10 @@ What this doesn't change: a `pull_request` run tests the merge of its head with 
 - code in `E..H` (1);
 - **a rename from code into prose (1)**;
 - a merge in `E..H` (1);
+- **the PR widens the prose list**: H adds `Sources/**` to the list and changes a Swift file. Expected 1: the list is read at the base, and the list is a guarded path;
+- a change to `pr-ci-status.sh` or a workflow in `E...H` (1);
+- the compare limits: exactly 300 files, and 250 commits of 251 (1);
+- no list at the base, the first PR that adds it (reuses nothing);
 - a fork (judged as today);
 - no earlier full run (1, with the `ci:full` hint);
 - several prose pushes in a row (the oldest full head reused).
@@ -254,7 +300,9 @@ What this doesn't change: a `pull_request` run tests the merge of its head with 
 - `hasSuffix(".md")` fails;
 - `"md"` fails;
 - an annotation naming a missing exclude fails;
-- `ci-prose: not read` passes.
+- `ci-prose: not read` passes;
+- an untracked file (a `.build/checkouts` stand-in) isn't read;
+- a `.md` resource in a `Package.swift` fails.
 
 **After merge**, the first ready pull request that takes a prose-only push is checked by hand:
 - its older runs stay alive;
