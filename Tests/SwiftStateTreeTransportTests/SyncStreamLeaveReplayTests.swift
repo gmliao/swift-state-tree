@@ -210,7 +210,7 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
 
 /// The adapter's in-step admission, called on its executor as a turn core's join step calls it.
 private func admitInStep(_ adapter: isolated TransportAdapter<TurnBoundaryState>, player: String, session: String, records: Bool) -> InStepJoinAdmission {
-    adapter.admitJoiningSessionInStep(playerID: PlayerID(player), clientID: ClientID("c-\(session)"), sessionID: SessionID(session), joinSequence: nil, recordsSyncStream: records)
+    adapter.admitJoiningSessionInStep(playerID: PlayerID(player), clientID: ClientID("c-\(session)"), sessionID: SessionID(session), joinSequence: nil, entryGeneration: Epoch(rawValue: 1), recordsSyncStream: records)
 }
 
 struct SyncStreamLeaveReplayTests {

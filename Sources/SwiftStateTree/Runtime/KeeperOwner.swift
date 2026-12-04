@@ -188,7 +188,7 @@ extension LiveLandTurns {
         try await ensureInitialized()
         let reply: KeeperReply<State>
         do {
-            reply = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)), cancellation: .ignoresCancel)
+            reply = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced)), cancellation: .ignoresCancel)
         } catch let error as TurnError where error == .closed {
             // A closed intake: the land is draining, and its drain has the departures; the
             // keeper's leave doesn't throw for a draining land either (plan §15's closed-intake
@@ -208,15 +208,17 @@ extension LiveLandTurns {
 /// so no call reaches them while a core step runs: they need no step refusal (4d-1's first
 /// deviation). Each first waits for the initialization (4d-4), as the keeper's entries do.
 extension LiveLandTurns {
-    /// `LandKeeper.submitAction(…)`: the intake, with the job caps enforced.
-    func submitAction(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws -> ActionSubmission {
-        try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID), enforcingLimits: true)
+    /// `LandKeeper.submitAction(…ticket:)`: the intake, with the job caps enforced, checked
+    /// against the membership the transport admitted the sender under (#1055).
+    func submitAction(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID, ticket: SenderTicket) async throws -> ActionSubmission {
+        try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket), enforcingLimits: true)
     }
 
     /// `LandKeeper.handleActionEnvelope(…)`: the intake without the job caps (an awaiting caller
     /// holds its own wait), then the job's result for a `.pending` one.
     func handleActionEnvelope(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws -> AnyCodable {
-        switch try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID), enforcingLimits: false) {
+        // A direct caller: unfenced (#1055), today's sender rule.
+        switch try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced), enforcingLimits: false) {
         case .completed(let outcome):
             return outcome.boundaryValue
         case .pending(let sequence):
@@ -275,11 +277,11 @@ extension LiveLandTurns {
         return try result.get()
     }
 
-    /// `LandKeeper.handleClientEvent(…)`: a tick land queues it for its next tick; a tickless
-    /// land returns once its input turn applied it, or throws the handler's error.
-    func handleClientEvent(_ event: AnyClientEvent, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws {
+    /// `LandKeeper.handleClientEvent(…ticket:)`: a tick land queues it for its next tick; a
+    /// tickless land returns once its input turn applied it, or throws the handler's error.
+    func handleClientEvent(_ event: AnyClientEvent, playerID: PlayerID, clientID: ClientID, sessionID: SessionID, ticket: SenderTicket) async throws {
         try await ensureInitialized()
-        let caller = KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)
+        let caller = KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket)
         guard isTickless else {
             guard case let .clientEventQueued(result) = query(.admitClientEvent(event, caller)) else {
                 preconditionFailure("LiveLandTurns: .admitClientEvent answers .clientEventQueued")
@@ -426,10 +428,12 @@ extension LiveLandTurns {
 
 /// The facade's reads of the state and the players (#700 K2-2 4d-5 step 3b, B1).
 extension LiveLandTurns {
-    /// An entry session's two fields (`entrySession(for:)`), a Sendable pair.
+    /// An entry session's fields (`entrySession(for:)`), Sendable: its client, its last session and its generation.
     struct EntrySession: Sendable {
         let clientID: ClientID?
         let sessionID: SessionID?
+        /// The entry's generation, which `registerSession` binds the session's input to (#1055).
+        let generation: Epoch
     }
 
     /// `LandKeeper.currentState()`. Refused during a step (4d-5 plan, P-state): the core can't be
@@ -502,7 +506,7 @@ extension LiveLandTurns {
     /// `LandKeeper.entrySession(for:)`. Refused during a step, as `playerCount()`: nil.
     func entrySession(for playerID: PlayerID) -> EntrySession? {
         guard !refusesDuringStep("entrySession") else { return nil }
-        return core.read { $0.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID) } }
+        return core.read { $0.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) } }
     }
 
     /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitRequestedSyncWork`

@@ -1429,9 +1429,18 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// - Otherwise (the entry names this session or client, or the player has no entry): the
     ///   session is registered and the policy applies (`sessionPerPlayerPolicy`).
     ///
-    /// The read is an await, and a keeper join outside this queue can move the entry after it.
-    /// Then this registration commits a session the keeper no longer names, until that newer
-    /// session is registered: its own check passes, and it supersedes this one.
+    /// The read is an `await`, but the keeper shares this executor and `entrySession` is a
+    /// synchronous read, so the read and the bind are one segment (#700's forward of
+    /// `entrySession` to the turn core must keep it so). A keeper join outside this queue that
+    /// runs after the bind moves the entry: this registration then names a session the keeper
+    /// no longer has, until that newer session is registered. Its own check passes, and it
+    /// supersedes this one.
+    ///
+    /// The session's input is bound to the entry's generation (#1055). With no entry it is
+    /// unfenced, except that a session already bound to the same player keeps its fenced
+    /// ticket (`registerPlayer` never downgrades it). So a host that rejoins a bound session's
+    /// player through the keeper alone must call this again after the keeper's join has
+    /// inserted the entry: until then the session's input is refused as `replaced`.
     func _registerSessionQueued(
         sessionID: SessionID,
         clientID: ClientID,
@@ -1549,12 +1558,17 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                 return
             }
         }
+        // The session's input is bound to the entry the read found (#1055); with none, it is
+        // unfenced, today's rule (`registerPlayer` never downgrades a fenced binding of the
+        // same player). The read and the bind are one segment on the actor path: the hold
+        // between them is a no-op in production, and the keeper shares this executor.
         await _registerSessionImpl(
             sessionID: sessionID,
             clientID: clientID,
             playerID: playerID,
             authInfo: authInfo,
             acceptedConnectionGeneration: acceptedConnectionGeneration,
+            senderTicket: entry.map { .entry($0.generation) } ?? .unfenced,
             ticket: ticket
         )
     }
@@ -1661,6 +1675,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
         acceptedConnectionGeneration: UInt64? = nil,
+        senderTicket: SenderTicket,
         ticket carried: Ticket<SessionID>
     ) async {
         guard var ticket = sessionTickets.resolve(carried) else { return }
@@ -1675,7 +1690,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         _ = membershipCoordinator.registerPlayer(
             sessionID: sessionID,
             playerID: playerID,
-            authInfo: authInfo
+            authInfo: authInfo,
+            ticket: senderTicket
         )
         membershipCoordinator.registerClient(sessionID: sessionID, clientID: clientID)
 
@@ -1810,6 +1826,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         sessionID: SessionID,
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
+        ticket: SenderTicket,
         inTurn: (joinSequence: Int64?, joinResponse: @Sendable (PlayerID, Int32) -> Data?, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?)? = nil,
         clears: SyncStreamClearSink? = nil
     ) -> Int32 {
@@ -1817,7 +1834,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         _ = membershipCoordinator.registerPlayer(
             sessionID: sessionID,
             playerID: playerID,
-            authInfo: authInfo
+            authInfo: authInfo,
+            ticket: ticket
         )
         // Allocate playerSlot (uses playerID as accountKey by default)
         let slot = allocatePlayerSlot(accountKey: playerID.rawValue, for: playerID)
@@ -2057,12 +2075,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSession`), on the
     /// keeper's executor. Admits only a join `performJoinQueued` is waiting for.
-    func admitJoiningSessionIsolated(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, clears: SyncStreamClearSink? = nil) -> JoinAdmission {
+    /// The session's input is bound to `entryGeneration`, the inserted entry's, in this segment
+    /// (#1055): frames it sends while the join still runs carry it.
+    func admitJoiningSessionIsolated(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, clears: SyncStreamClearSink? = nil) -> JoinAdmission {
         guard let expected = expectedAdmissions.removeValue(forKey: sessionID) else { return .notAdmitted }
         _ = admitJoining(
             sessionID: sessionID,
             playerID: playerID,
             authInfo: expected.authInfo,
+            ticket: .entry(entryGeneration),
             inTurn: expected.joinResponse.map { (joinSequence: joinSequence, joinResponse: $0, joinDeadline: expected.joinDeadline, attemptEnd: expected.attemptEnd) },
             clears: clears
         )
@@ -2362,12 +2383,18 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
         switch outcome.decision {
         case .allow(let playerID):
+            // An allowed join that wasn't refused as stale inserted an entry: its outcome carries
+            // the entry's generation (`KeeperJoinOutcome.inserted`), the session's sender ticket.
+            guard let entryGeneration = outcome.entryGeneration else {
+                preconditionFailure("an allowed join that wasn't refused carries its entry's generation (#1055)")
+            }
+            let senderTicket = SenderTicket.entry(entryGeneration)
             // Admission: membership, slot and the `.joining` mark (exactly once).
             let slot: Int32
             if outcome.admitted, let joining = joiningSessions[sessionID] {
                 slot = joining.playerSlot
             } else {
-                slot = admitJoining(sessionID: sessionID, playerID: playerID, authInfo: authInfo)
+                slot = admitJoining(sessionID: sessionID, playerID: playerID, authInfo: authInfo, ticket: senderTicket)
             }
 
             let admittedTicket = joiningSessions[sessionID]?.ticket
@@ -2389,6 +2416,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                     playerID: playerID,
                     authInfo: authInfo,
                     acceptedConnectionGeneration: connectionGeneration,
+                    senderTicket: senderTicket,
                     ticket: admittedTicket
                 )
             }
@@ -2589,7 +2617,16 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             // routing table's call leaves the adapter's executor, so a leave and a join under
             // the same session ID can run before the handler reads the session again (#1039).
             let admitted = membershipCoordinator.currentMembershipStamp(for: sessionID).flatMap { stamp in
-                membershipCoordinator.clientID(for: sessionID).map { InboundSender(stamp: stamp, clientID: $0) }
+                membershipCoordinator.clientID(for: sessionID).flatMap { clientID -> InboundSender? in
+                    // Every bind writes a sender ticket and every removal of the stamp removes it
+                    // (#1055): a stamp without one is a bug, and its frame is dropped as an
+                    // unbound session's.
+                    guard let ticket = membershipCoordinator.admittedTicket(for: sessionID) else {
+                        assertionFailure("a bound session has a sender ticket (#1055)")
+                        return nil
+                    }
+                    return InboundSender(stamp: stamp, clientID: clientID, ticket: ticket)
+                }
             }
             await holds.at(.inboundRouteCall)
             await routingTable.route(transportMsg, from: sessionID, admittedAs: admitted, to: self)
@@ -2726,7 +2763,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                     envelope: payload.action,
                     playerID: playerID,
                     clientID: clientID,
-                    sessionID: sessionID
+                    sessionID: sessionID,
+                    senderTicket: admitted.ticket
                 )
             }
 
@@ -2776,13 +2814,19 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                             anyClientEvent,
                             playerID: playerID,
                             clientID: clientID,
-                            sessionID: sessionID
+                            sessionID: sessionID,
+                            ticket: admitted.ticket
                         )
                     } catch let rejection as LandInputRejection {
                         // Expected, not a handler error: the land is closing (an event still
-                        // queued at teardown, or one sent while it drains) or a newer join
-                        // replaced this session. Either way the session is going away, and an
-                        // event has no reply to fail, so no error frame is sent.
+                        // queued at teardown, or one sent while it drains), a newer join
+                        // replaced this session, or the membership the session was admitted
+                        // under ended before the keeper's intake (#1055). After a keeper-only
+                        // leave (a host's direct keeper call) the session stays bound here, and
+                        // each later event is refused the same way until the host unbinds it,
+                        // or re-registers it after a keeper join inserted a new entry (a
+                        // re-registration with no entry keeps the ended ticket, #1069). An event
+                        // has no reply to fail, so no error frame is sent.
                         logger.debug("Client event rejected", metadata: [
                             "eventType": .string(anyClientEvent.type),
                             "playerID": .string(playerID.rawValue),
@@ -5549,7 +5593,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         envelope: ActionEnvelope,
         playerID: PlayerID,
         clientID: ClientID,
-        sessionID: SessionID
+        sessionID: SessionID,
+        senderTicket: SenderTicket
     ) async {
         // Every answer to this request, an ACK, a response or an error, is sent only while this
         // ticket is current: a disconnect ends it, so a reconnect that reuses the SessionID never
@@ -5562,11 +5607,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             // Submitted on the inbound chain; an action with resolvers on a tick land comes back
             // pending, and is answered from a tracked task, so the chain moves on.
             let response: InputOutcome
+            // The membership the frame was admitted under (#1055): the keeper's intake refuses it
+            // if that membership ended before the intake ran.
             switch try await keeper.submitAction(
                 envelope,
                 playerID: playerID,
                 clientID: clientID,
-                sessionID: sessionID
+                sessionID: sessionID,
+                ticket: senderTicket
             ) {
             case .completed(let completed):
                 response = completed
@@ -5858,13 +5906,28 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         sessionID: SessionID,
         ticket: Ticket<SessionID>
     ) -> LandFailure? {
-        profilerCounters?.incrementErrors()
-        logger.error("❌ Failed to handle action", metadata: [
-            "requestID": .string(requestID),
-            "actionType": .string(envelope.typeIdentifier),
-            "playerID": .string(playerID.rawValue),
-            "error": .string("\(error)")
-        ])
+        if let rejection = error as? LandInputRejection {
+            // Expected, not a handler error, as in the client-event branch: the land is
+            // closing, a newer join replaced this session, or the membership the session was
+            // admitted under ended before the keeper's intake (#1055). A session still bound
+            // after a keeper-only leave (#1069) is refused on every frame, so this neither logs
+            // an error nor counts one. The caller still gets its error reply below.
+            logger.debug("Action rejected", metadata: [
+                "requestID": .string(requestID),
+                "actionType": .string(envelope.typeIdentifier),
+                "playerID": .string(playerID.rawValue),
+                "sessionID": .string(sessionID.rawValue),
+                "rejection": .string("\(rejection)")
+            ])
+        } else {
+            profilerCounters?.incrementErrors()
+            logger.error("❌ Failed to handle action", metadata: [
+                "requestID": .string(requestID),
+                "actionType": .string(envelope.typeIdentifier),
+                "playerID": .string(playerID.rawValue),
+                "error": .string("\(error)")
+            ])
+        }
 
         do {
             let (errorCode, errorMessage) = AdapterErrorMapping.mapActionError(error, actionType: envelope.typeIdentifier)

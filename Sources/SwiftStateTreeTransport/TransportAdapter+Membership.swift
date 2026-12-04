@@ -26,6 +26,13 @@ extension TransportAdapter {
     /// player names another session or client (a newer keeper join), the registration is
     /// refused and the session closed.
     ///
+    /// The session's input is bound to the keeper entry it finds (#1055): the keeper refuses
+    /// the session's input once that entry ends. With no entry for the player, the input is
+    /// unfenced, except that a session already bound to the same player keeps its earlier
+    /// binding. So after a keeper-only leave and rejoin of a bound session's player (keeper
+    /// calls the adapter doesn't see), call this again after the keeper's join has inserted the
+    /// new entry: until then the session's input is refused.
+    ///
     /// - Parameter connectionGeneration: The transport connection generation read when the
     ///   session's connection was accepted; `nil` reads the current one.
     public func registerSession(

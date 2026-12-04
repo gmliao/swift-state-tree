@@ -403,8 +403,8 @@ struct MembershipKeptStampTests {
     func reRegistrationKeepsTheStamp() {
         let membership = MembershipCoordinator()
         let s = SessionID("s"), p = PlayerID("p")
-        let first = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil)
-        let again = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil)
+        let first = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
+        let again = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
         #expect(again == first)
         #expect(membership.isSessionCurrent(s, expected: first.version))
     }
@@ -413,13 +413,13 @@ struct MembershipKeptStampTests {
     func rejoinAfterLeaveBumps(end: String) {
         let membership = MembershipCoordinator()
         let s = SessionID("s"), p = PlayerID("p")
-        let first = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil)
+        let first = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
         switch end {
         case "unregister": membership.unregisterSession(sessionID: s)
         case "remove": membership.removeJoinedPlayer(sessionID: s)
         default: membership.invalidateMembership(sessionID: s, playerID: p)
         }
-        let rejoined = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil)
+        let rejoined = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
         #expect(rejoined.version > first.version)
         #expect(!membership.isSessionCurrent(s, expected: first.version), "an event stamped before the leave is rejected")
         #expect(!membership.isPlayerCurrent(p, expected: first.version))

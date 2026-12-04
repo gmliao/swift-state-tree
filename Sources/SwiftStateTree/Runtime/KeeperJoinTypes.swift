@@ -42,5 +42,27 @@ package struct KeeperJoinOutcome: Sendable {
     /// The transport refused the join for the player CanJoin resolved, before anything
     /// acted on it (`LandKeeperTransport.refusesResolvedJoin`, #234): nothing changed.
     /// Never set by `decision`, the land's own answer.
-    package var refusedStale = false
+    package private(set) var refusedStale = false
+    /// The generation of the entry the join inserted (`KeeperPlayerEntry.generation`), the
+    /// ticket the transport binds the session's input to (#1055). Set exactly when the join
+    /// inserted: the two constructors pair them, so an inserted outcome can't be built without
+    /// it. Nil for a denied join and for a stale refusal.
+    package let entryGeneration: Epoch?
+
+    private init(decision: JoinDecision, admitted: Bool, refusedStale: Bool, entryGeneration: Epoch?) {
+        self.decision = decision
+        self.admitted = admitted
+        self.refusedStale = refusedStale
+        self.entryGeneration = entryGeneration
+    }
+
+    /// A join that inserted the entry with `entryGeneration`.
+    package static func inserted(_ decision: JoinDecision, entryGeneration: Epoch, admitted: Bool) -> KeeperJoinOutcome {
+        KeeperJoinOutcome(decision: decision, admitted: admitted, refusedStale: false, entryGeneration: entryGeneration)
+    }
+
+    /// A join that inserted nothing: the land denied it, or the transport refused it as stale.
+    package static func notInserted(_ decision: JoinDecision, refusedStale: Bool = false) -> KeeperJoinOutcome {
+        KeeperJoinOutcome(decision: decision, admitted: false, refusedStale: refusedStale, entryGeneration: nil)
+    }
 }
