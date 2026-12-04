@@ -888,6 +888,7 @@ extension KeeperModel: TurnMachine {
                 turn.reply(to: caller, .success(.done))
             } else {
                 coreBarrierWaits.drainEnded.append(caller)
+                store.testHooks.awaitDrainedParked?()
             }
         case let .syncStreamDraft(drafts, outsideTurn):
             // The keeper's `submitSyncStream` body: the drafts' factories run in the step, and one

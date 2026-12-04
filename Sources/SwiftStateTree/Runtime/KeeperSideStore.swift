@@ -57,6 +57,9 @@ final class KeeperSideStore: @unchecked Sendable {
     /// `isDebugFrozen` and `debugLastCommittedTickId` answer while a step runs, when the core
     /// can't be read (Review r4 on #1004). Owner's executor only.
     let debugMirror = KeeperDebugMirror()
+    /// Tests only: hooks a core step calls, readable with no borrow (a machine stepped without
+    /// an owner, as the differential's, calls them too). Owner's executor only.
+    let testHooks = KeeperStoreTestHooks()
 
     /// Binds the box to the actor whose executor runs the core's steps. Once.
     func bind(to owner: any Actor) {
@@ -154,6 +157,13 @@ extension KeeperSideStore {
     var debugDrainLandEnd: DebugDrainLandEnd {
         withSide { side in DebugDrainLandEnd(failure: side.failure, draining: side.isDraining) }
     }
+}
+
+/// Tests only (`KeeperSideStore.testHooks`). Written and read on the owner's executor only.
+final class KeeperStoreTestHooks: @unchecked Sendable {
+    /// Called in the step that parks a `waitUntilDrained` caller on the drain's end, so a case
+    /// can tell a waiter the core holds from one that returned without reaching it.
+    var awaitDrainedParked: (@Sendable () -> Void)?
 }
 
 /// The model's public debug reads, copied at each core step's end (`KeeperSideStore.debugMirror`).

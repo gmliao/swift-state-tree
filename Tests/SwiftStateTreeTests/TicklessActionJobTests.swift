@@ -238,6 +238,19 @@ private func saveRecord(_ keeper: LandKeeper<TicklessJobState>, name: String) as
 
 @Suite("Tickless action jobs: resolvers off the session's line", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct TicklessActionJobTests {
+    @Test("Under .core, awaitActionResult forwards: the core's slot answers the job; the keeper's own model has no slot and would throw (P-B3)")
+    func awaitActionResultForwardsOnCore() async throws {
+        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        #expect(keeper.liveTurns != nil)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let key = TicklessJobGates.freshKey()
+        TicklessJobGates.gate(key).release()
+        let sequence = try await submitPending(keeper, key: key, tag: "A")
+        let result = try await readResult(keeper, sequence)
+        #expect(ack(try #require(try result?.get()))?.entry == "A")
+        await keeper.forceShutdown()
+    }
+
     @Test("A held action doesn't block the session's later inputs; it applies on completion, and replay matches", arguments: [true, false])
     func chainNotBlockedAndReplays(withPort: Bool) async throws {
         let keeper = try await makeKeeper(withPort: withPort)

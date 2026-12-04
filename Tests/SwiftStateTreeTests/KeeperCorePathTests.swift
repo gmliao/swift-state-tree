@@ -35,6 +35,42 @@ private final class CycleTransport: LandKeeperTransport, @unchecked Sendable {
     func waitForWriterDrainForInTurnSync() async {}
 }
 
+/// An in-turn port that always reports joins waiting for a committed sync phase.
+private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Sendable {
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func syncNowFromTransport() async {}
+    func syncBroadcastOnlyFromTransport() async {}
+    func onLandDestroyed() async {}
+    var hasJoinsAwaitingSync: Bool { true }
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
+/// A settle port, as `SettleFenceBindingTests`' fake.
+private final class CoreSettlePort: LandKeeperSettlePort, @unchecked Sendable {
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func syncNowFromTransport() async {}
+    func syncBroadcastOnlyFromTransport() async {}
+    func onLandDestroyed() async {}
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func runSettlePhaseInTurn<S: StateNodeProtocol>(
+        state: S, settle: InTurnSettle, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        InTurnSyncOutput(.notRequested, syncStream: [], settle: .empty(membershipEpoch: 0))
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
 /// A transport whose in-turn witness re-enters its keeper (`syncTurnTicket(via:)`), as a port
 /// that binds itself while it is asked would. The keeper's refusal answers nil; it records what
 /// the re-entry got.
@@ -81,6 +117,10 @@ extension LiveLandTurns {
     /// Whether the core's side holds an empty keeper reference (tests): the core reaches its
     /// keeper only through the owner box, never through the side's actor-path stagings.
     func keeperReferenceIsEmptyForTesting() -> Bool { store.withSide { $0.keeperReference.keeper == nil } }
+    /// Calls `hook` in each step that parks a `waitUntilDrained` caller on the drain's end.
+    func onAwaitDrainedParkForTesting(_ hook: @escaping @Sendable () -> Void) {
+        store.testHooks.awaitDrainedParked = hook
+    }
     /// Ends the core (`.endCoreForTesting`), as the differential's harness does.
     func endCoreForTesting() async {
         _ = try? await callNoted(.endCoreForTesting, cancellation: .ignoresCancel)
@@ -98,6 +138,7 @@ extension LiveLandTurns where State == RoutingPinState {
     /// The core's state log (tests).
     func logForTesting() -> [String] { core.read { $0.state.log } }
     func lastCommittedTickIdForTesting() -> Int64 { core.read { $0.lastCommittedTickId } }
+    func joinSyncRequestTurnsForTesting() -> Int { core.read { $0.joinSyncRequestTurnsForTesting } }
 }
 
 /// A land whose OnInitialize resolver throws: its initialization fails and it tears itself down.
@@ -318,6 +359,71 @@ struct KeeperCorePathTests {
         let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
         #expect(result == .committed(clearDirtyFlags: true), "the core ran the sync turn for its attached port")
         await keeper.forceShutdown()
+    }
+
+    @Test("Under .core, settleTurn forwards: a freeze the core holds settles through a settle port; the keeper's own model, never frozen, would refuse it (P-B3)")
+    func settleTurnForwards() async throws {
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+        }
+        await keeper.awaitInitialization()
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
+        let port = CoreSettlePort()
+        let outcome = await keeper.settleTurn(via: port, fence: .init(generation: 1, deadline: ContinuousClock.now + .seconds(3600)))
+        guard case .settled = outcome else {
+            Issue.record("the core's freeze didn't settle: \(outcome)"); return
+        }
+        await keeper.debugResume(generation: 1)
+        await keeper.forceShutdown()
+    }
+
+    @Test("Under .core, requestJoinSyncTurn forwards: the core's attached port has joins waiting, so the core runs one join sync turn; the keeper's own model, with no port, runs none (P-B3)")
+    func requestJoinSyncTurnForwards() async throws {
+        let transport = JoinsAwaitingTransport()
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
+        }
+        let core = try #require(keeper.liveTurns)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        #expect(await core.joinSyncRequestTurnsForTesting() == 0)
+        await keeper.requestJoinSyncTurn()
+        #expect(await core.joinSyncRequestTurnsForTesting() == 1, "the core ran no join sync turn")
+        await keeper.forceShutdown()
+    }
+
+    @Test("Under .core, waitUntilDrained forwards: it parks on the core's drain and returns after the transport's held notice; the keeper, with no drain task, would return at once (P-B3)")
+    func waitUntilDrainedForwards() async throws {
+        let order = OrderLog()
+        // The park and an early return both arrive here, so the first one is read at once.
+        let gate = TestGate(), first = TestGate(), firsts = OrderLog()
+        first.open()
+        defer { gate.open() }
+        let transport = GatedDestroyTransport(gate: gate, order: order)
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
+        }
+        let core = try #require(keeper.liveTurns)
+        await core.onAwaitDrainedParkForTesting { firsts.append("parked"); Task { await first.arrive() } }
+        let stopping = Task { await keeper.forceShutdown() }
+        guard await gate.waitForArrivals(1) else {
+            Issue.record("the drain never reached the transport's notice"); return
+        }
+        let waiting = Task {
+            await keeper.waitUntilDrained()
+            order.append("drained")
+            firsts.append("returned")
+            await first.arrive()
+        }
+        // The waiter is held on the core's drain, not returned: the park's own step says so.
+        guard await first.waitForArrivals(1), firsts.entries.first == "parked" else {
+            Issue.record("waitUntilDrained didn't park on the core's drain: \(firsts.entries)"); gate.open(); return
+        }
+        #expect(order.entries.isEmpty)
+        gate.open()
+        if case .timedOut = await raceDeadline(.seconds(10), { await waiting.value; await stopping.value }) {
+            Issue.record("the drain never ended"); return
+        }
+        #expect(order.entries == ["notified", "drained"])
     }
 
     @Test("Under .core, awaitInitialization() initializes the core, not the keeper's own model")
