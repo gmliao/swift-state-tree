@@ -2,14 +2,27 @@
 //
 // #1055: a frame the adapter checked against its sender's membership (#1039) reaches the
 // keeper's intake later. A leave in between removes the entry, and the intake's sender check
-// passes a player with no entry (the direct-caller rule), so the frame is applied. A leave and a
-// join under the same IDs pass the client and session compare, so the frame is applied as the
-// new membership. The window here is the tickless freeze: the actor path's intake wait (the
-// plan's P1) and the core's freeze barrier (P5), which holds the input and steps its intake at
-// the resume. The interleaving is forced with the freeze and its "input-held-frozen" probe,
-// never timing.
+// passed a player with no entry (the direct-caller rule), so the frame was applied. A leave and
+// a join under the same IDs passed the client and session compare, so the frame was applied as
+// the new membership. The fix carries the keeper entry generation the session was admitted under
+// (`SenderTicket`) with the input, and the intake checks it.
+//
+// The windows are forced with real suspensions, never timing:
+// - the tickless freeze: the actor path's intake wait and the core's freeze barrier, which holds
+//   the input and steps its intake at the resume;
+// - the adapter's `.inboundRouteCall` hold, at the routing table's nonisolated async call;
+// - a kick's leave whose OnLeave resolvers run, after the kicked entry is removed.
+// During the window only the keeper changes: an adapter leave invalidates the stamp first, and
+// #1053's check then drops the frame before the intake.
+//
+// Each test is one of three classes (the PR body lists them):
+// - fails first on main, through today's API: T1, T2, T2k, T4c, Tk, T6, T6r;
+// - lands with the fix (it needs `SenderTicket` or the intake's probe labels): T4a, T4b, T5, T6t,
+//   T8, and the membership coordinator's ticket cases;
+// - guards, green before and after: T7, T9, and the unfenced pin.
 
 import Foundation
+import Synchronization
 import Testing
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
@@ -37,6 +50,19 @@ struct IntakeFenceBump: ClientEventPayload {
     let amount: Int
 }
 
+@PlainData
+struct IntakeFenceGateOutput: ResolverOutput {}
+
+/// A join or leave resolver that waits at its land's gate when one is set.
+struct IntakeFenceGateResolver: ContextResolver {
+    typealias Output = IntakeFenceGateOutput
+    static let gates = Mutex<[String: TestGate]>([:])
+    static func resolve(ctx: ResolverContext) async throws -> IntakeFenceGateOutput {
+        if let gate = gates.withLock({ $0[ctx.landID] }) { await gate.arrive() }
+        return IntakeFenceGateOutput()
+    }
+}
+
 /// The client input a case sends.
 enum IntakeFenceInput: String, Sendable, CaseIterable, CustomTestStringConvertible {
     case action
@@ -45,21 +71,70 @@ enum IntakeFenceInput: String, Sendable, CaseIterable, CustomTestStringConvertib
     var testDescription: String { rawValue }
 }
 
-private func makeIntakeFenceLand() -> LandDefinition<IntakeFenceState> {
-    // No Tick: a tickless land, whose intake waits while the keeper is frozen.
-    Land("intake-fence", using: IntakeFenceState.self) {
-        ClientEvents { Register(IntakeFenceBump.self) }
-        Rules {
-            OnJoin { state, _ in state.log.append("join") }
-            OnLeave { state, _ in state.log.append("leave") }
-            HandleAction(IntakeFenceAdd.self) { state, action, _ in
-                state.total += action.amount
-                state.log.append("action")
-                return IntakeFenceAddResponse(total: state.total)
+/// The land a fixture runs.
+enum IntakeFenceLand: String, Sendable, CustomTestStringConvertible {
+    /// No Tick: an intake waits while the keeper is frozen.
+    case tickless
+    /// An hour's tick, stepped by nobody: an intake answers at once and its input waits.
+    case tick
+    /// Tickless, with OnJoin and OnLeave resolvers that wait at the land's gate when one is set.
+    case resolvers
+
+    var testDescription: String { rawValue }
+}
+
+private func makeIntakeFenceLand(_ kind: IntakeFenceLand, id: String) -> LandDefinition<IntakeFenceState> {
+    switch kind {
+    case .tickless:
+        return Land(id, using: IntakeFenceState.self) {
+            ClientEvents { Register(IntakeFenceBump.self) }
+            Rules {
+                OnJoin { state, _ in state.log.append("join") }
+                OnLeave { state, _ in state.log.append("leave") }
+                HandleAction(IntakeFenceAdd.self) { state, action, _ in
+                    state.total += action.amount
+                    state.log.append("action")
+                    return IntakeFenceAddResponse(total: state.total)
+                }
+                HandleEvent(IntakeFenceBump.self) { state, event, _ in
+                    state.total += event.amount
+                    state.log.append("event")
+                }
             }
-            HandleEvent(IntakeFenceBump.self) { state, event, _ in
-                state.total += event.amount
-                state.log.append("event")
+        }
+    case .tick:
+        return Land(id, using: IntakeFenceState.self) {
+            ClientEvents { Register(IntakeFenceBump.self) }
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+            Rules {
+                OnJoin { state, _ in state.log.append("join") }
+                OnLeave { state, _ in state.log.append("leave") }
+                HandleAction(IntakeFenceAdd.self) { state, action, _ in
+                    state.total += action.amount
+                    state.log.append("action")
+                    return IntakeFenceAddResponse(total: state.total)
+                }
+                HandleEvent(IntakeFenceBump.self) { state, event, _ in
+                    state.total += event.amount
+                    state.log.append("event")
+                }
+            }
+        }
+    case .resolvers:
+        return Land(id, using: IntakeFenceState.self) {
+            ClientEvents { Register(IntakeFenceBump.self) }
+            Rules {
+                OnJoin(resolvers: IntakeFenceGateResolver.self) { state, _, _ in state.log.append("join") }
+                OnLeave(resolvers: IntakeFenceGateResolver.self) { state, _, _ in state.log.append("leave") }
+                HandleAction(IntakeFenceAdd.self) { state, action, _ in
+                    state.total += action.amount
+                    state.log.append("action")
+                    return IntakeFenceAddResponse(total: state.total)
+                }
+                HandleEvent(IntakeFenceBump.self) { state, event, _ in
+                    state.total += event.amount
+                    state.log.append("event")
+                }
             }
         }
     }
@@ -85,7 +160,7 @@ extension LiveLandTurns {
 
 extension LiveLandTurns where State == IntakeFenceState {
     func stateForIntakeFence() -> IntakeFenceState { core.read { $0.state } }
-    func hasEntryForIntakeFence(_ playerID: PlayerID) -> Bool { core.read { $0.players[playerID] != nil } }
+    func generationForIntakeFence(_ playerID: PlayerID) -> Epoch? { core.read { $0.players[playerID]?.generation } }
 }
 
 /// The keeper paths a row runs on: the actor path and the turn core behind the facade.
@@ -93,29 +168,30 @@ let intakeFencePaths: [LandKeeperPath] = [.actor, .core]
 
 private struct IntakeFenceFixture {
     let path: LandKeeperPath
+    let landID: String
     let keeper: LandKeeper<IntakeFenceState>
     let adapter: TransportAdapter<IntakeFenceState>
-    let transport: IntakeFenceTransport
-    /// One element per "input-held-frozen": an intake suspended in the freeze's wait.
-    let held: AsyncStream<Void>
+    private let transport: IntakeFenceTransport
+    /// Every probe label the keeper emits, in order.
+    let probes = EventLog()
     let player = PlayerID("p1")
     let client = ClientID("c1")
     let session = SessionID("s1")
 
-    init(_ path: LandKeeperPath = .actor) async {
+    init(_ path: LandKeeperPath = .actor, land: IntakeFenceLand = .tickless) async {
         self.path = path
+        let landID = "intake-fence-\(UUID().uuidString)"
+        self.landID = landID
         transport = IntakeFenceTransport()
+        let definition = makeIntakeFenceLand(land, id: landID)
         keeper = LandKeeperTesting.$path.withValue(path) {
-            LandKeeper(definition: makeIntakeFenceLand(), initialState: IntakeFenceState(), autoStartLoops: false)
+            LandKeeper(definition: definition, initialState: IntakeFenceState(), autoStartLoops: false, landID: landID)
         }
-        adapter = TransportAdapter<IntakeFenceState>(keeper: keeper, transport: transport, landID: "intake-fence")
+        adapter = TransportAdapter<IntakeFenceState>(keeper: keeper, transport: transport, landID: landID)
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
-        let (stream, continuation) = AsyncStream<Void>.makeStream()
-        held = stream
-        let probe: @Sendable (String) -> Void = { label in
-            if label == "input-held-frozen" { continuation.yield() }
-        }
+        let probes = probes
+        let probe: @Sendable (String) -> Void = { probes.append($0) }
         if let core = keeper.liveTurns {
             await core.setProbeForIntakeFence(probe)
         } else {
@@ -124,8 +200,9 @@ private struct IntakeFenceFixture {
         #expect((keeper.liveTurns != nil) == (path == .core), "control: the keeper is on the path the row names")
     }
 
-    /// The library's join: the keeper's join and the admission, in the membership queue.
-    func libraryJoin() async throws {
+    /// The library's join: the keeper's join and the in-turn admission, in the membership queue.
+    func libraryJoin(_ session: SessionID? = nil, _ client: ClientID? = nil) async throws {
+        let session = session ?? self.session, client = client ?? self.client
         await adapter.onConnect(sessionID: session, clientID: client)
         let result = try await adapter.performJoin(
             playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
@@ -141,7 +218,7 @@ private struct IntakeFenceFixture {
         await adapter.registerSession(sessionID: session, clientID: client, playerID: player, authInfo: nil)
     }
 
-    /// The keeper's join alone, under the fixture's IDs.
+    /// The keeper's join alone, under the fixture's IDs: a change the adapter doesn't see.
     func keeperJoin() async throws {
         let decision = try await keeper.join(
             session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
@@ -151,6 +228,12 @@ private struct IntakeFenceFixture {
             Issue.record("the keeper's join was denied")
             return
         }
+    }
+
+    /// The keeper's leave alone: a change the adapter doesn't see.
+    func keeperLeave() async throws {
+        try await keeper.leave(playerID: player, clientID: client, sessionID: session)
+        #expect(await generation == nil, "control: the leave removed the entry")
     }
 
     func frame(_ input: IntakeFenceInput, amount: Int) throws -> Data {
@@ -168,16 +251,19 @@ private struct IntakeFenceFixture {
         }
     }
 
+    /// Sends a frame through the adapter, from the fixture's session unless told otherwise.
+    func send(_ input: IntakeFenceInput, amount: Int, from session: SessionID? = nil) throws -> Task<Void, Never> {
+        let adapter = adapter, session = session ?? self.session
+        let data = try frame(input, amount: amount)
+        return Task { await adapter.onMessage(data, from: session) }
+    }
+
     /// Freezes the keeper and sends a frame through the adapter. Returns once the frame passed
     /// the adapter's membership check and its intake waits in the freeze: the window.
-    func sendHeld(_ input: IntakeFenceInput, amount: Int) async throws -> Task<Void, Never> {
+    func sendHeldInFreeze(_ input: IntakeFenceInput, amount: Int) async throws -> Task<Void, Never> {
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(600)), "control: the keeper froze")
-        let data = try frame(input, amount: amount)
-        let adapter = adapter
-        let session = session
-        let sender = Task { await adapter.onMessage(data, from: session) }
-        var iterator = held.makeAsyncIterator()
-        _ = await iterator.next()
+        let sender = try send(input, amount: amount)
+        #expect(await probes.waitFor { $0.contains("input-held-frozen") }, "control: the intake waits in the freeze")
         return sender
     }
 
@@ -187,16 +273,16 @@ private struct IntakeFenceFixture {
         await sender.value
     }
 
-    func leave() async throws {
-        try await keeper.leave(playerID: player, clientID: client, sessionID: session)
-        #expect(await !hasEntry, "control: the leave removed the entry")
+    /// Waits until an intake took a frame in.
+    func waitForIntake() async -> Bool {
+        await probes.waitFor { $0.contains { $0.hasPrefix("intake-ticket ") } }
     }
 
-    /// Whether the keeper holds an entry for the player (the core's, on the core path).
-    var hasEntry: Bool {
+    /// The player's entry generation, nil without an entry (the core's, on the core path).
+    var generation: Epoch? {
         get async {
-            if let core = keeper.liveTurns { return await core.hasEntryForIntakeFence(player) }
-            return await keeper.entrySession(for: player) != nil
+            if let core = keeper.liveTurns { return await core.generationForIntakeFence(player) }
+            return await keeper.entrySession(for: player)?.generation
         }
     }
 
@@ -206,6 +292,15 @@ private struct IntakeFenceFixture {
             return await keeper.currentState()
         }
     }
+
+    /// The tickets the intakes saw, in order (`"intake-ticket <ticket>"`).
+    var intakeTickets: [String] { labels("intake-ticket ") }
+    /// The intake's refusals, by reason (`"sender-refused <reason>"`).
+    var refusals: [String] { labels("sender-refused ") }
+
+    private func labels(_ prefix: String) -> [String] {
+        probes.events.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+    }
 }
 
 @Suite(
@@ -213,76 +308,306 @@ private struct IntakeFenceFixture {
     .timeLimit(.minutes(1))
 )
 struct IntakeAdmittedMembershipTests {
+    // MARK: Fails first on main
+
     @Test(
-        "T1: a frame whose sender leaves while its intake waits in the freeze isn't applied",
+        "T1: a frame whose sender leaves (keeper only) while its intake waits in the freeze isn't applied",
         arguments: IntakeFenceInput.allCases, intakeFencePaths
     )
-    func leaveInWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
+    func leaveInFreezeWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
         let f = await IntakeFenceFixture(path)
         try await f.libraryJoin()
-        let sender = try await f.sendHeld(input, amount: 7)
-        try await f.leave()
+        let sender = try await f.sendHeldInFreeze(input, amount: 7)
+        try await f.keeperLeave()
         await f.release(sender)
 
         let state = await f.state
         #expect(state.total == 0, "the frame of a membership that ended isn't applied")
         #expect(state.log == ["join", "leave"])
+        #expect(f.refusals == ["left"])
     }
 
     @Test(
-        "T2: a frame whose sender leaves and joins again under the same IDs in the window isn't applied as the new membership",
+        "T2: a frame whose sender leaves and joins again under the same IDs in the freeze window isn't applied as the new membership",
         arguments: IntakeFenceInput.allCases, intakeFencePaths
     )
-    func rejoinInWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
+    func rejoinInFreezeWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
         let f = await IntakeFenceFixture(path)
         try await f.libraryJoin()
-        let sender = try await f.sendHeld(input, amount: 7)
-        try await f.leave()
+        let sender = try await f.sendHeldInFreeze(input, amount: 7)
+        try await f.keeperLeave()
         try await f.keeperJoin()
-        #expect(await f.hasEntry, "control: the rejoin inserted an entry")
+        #expect(await f.generation != nil, "control: the rejoin inserted an entry")
         await f.release(sender)
 
         let state = await f.state
         #expect(state.total == 0, "the old membership's frame isn't applied as the new one's")
         #expect(state.log == ["join", "leave", "join"])
+        #expect(f.refusals == ["replaced"])
     }
 
     @Test(
-        "T2k: a frame whose sender is kicked by a join under the same IDs in the window isn't applied",
+        "T2k: a frame whose sender is kicked by a keeper join under the same IDs in the freeze window isn't applied",
         arguments: IntakeFenceInput.allCases, intakeFencePaths
     )
-    func kickInWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
+    func kickInFreezeWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
         let f = await IntakeFenceFixture(path)
         try await f.libraryJoin()
-        let sender = try await f.sendHeld(input, amount: 7)
+        let sender = try await f.sendHeldInFreeze(input, amount: 7)
         // The entry exists: this join kicks it (a leave) and inserts a new one.
         try await f.keeperJoin()
-        #expect(await f.hasEntry, "control: the kicking join inserted an entry")
+        #expect(await f.generation != nil, "control: the kicking join inserted an entry")
         await f.release(sender)
 
         let state = await f.state
         #expect(state.total == 0, "the kicked membership's frame isn't applied as the new one's")
         #expect(state.log == ["join", "leave", "join"])
+        #expect(f.refusals == ["replaced"])
     }
 
     @Test(
-        // Actor path only until PR C: the public registerSession reads `entrySession`, which the
-        // facade forwards to the core from PR C on.
-        "T6: a frame of a session registered through the public registerSession, whose sender leaves in the window, isn't applied",
+        "T4c: a frame held at the routing call (a real suspension) whose sender's keeper entry ends there isn't applied",
+        arguments: IntakeFenceInput.allCases, intakeFencePaths, [false, true]
+    )
+    func keeperChangeAtRouteCall(_ input: IntakeFenceInput, _ path: LandKeeperPath, rejoins: Bool) async throws {
+        let f = await IntakeFenceFixture(path)
+        try await f.libraryJoin()
+        let gate = TestGate()
+        let holds = HoldRegistry<TransportAdapterHoldPoint>().on(.inboundRouteCall, arrival: 1) { await gate.arrive() }
+        await f.adapter.installHolds(holds.hook)
+        let sender = try f.send(input, amount: 7)
+        #expect(await gate.waitForArrivals(1), "control: the frame passed the stamp's capture and waits at the route call")
+        // Only the keeper changes: the adapter keeps the session's stamp, so #1053's check after
+        // the route passes and the intake decides.
+        try await f.keeperLeave()
+        if rejoins { try await f.keeperJoin() }
+        gate.open()
+        await sender.value
+
+        #expect(await f.state.total == 0, "the frame of a membership that ended isn't applied")
+        #expect(f.refusals == [rejoins ? "replaced" : "left"])
+    }
+
+    @Test(
+        "Tk: a frame of a session whose entry a second session's join kicked, sent while the kick's OnLeave resolvers run, isn't applied",
+        arguments: IntakeFenceInput.allCases
+    )
+    func kickWindowOfSecondSessionJoin(_ input: IntakeFenceInput) async throws {
+        let f = await IntakeFenceFixture(.actor, land: .resolvers)
+        try await f.libraryJoin()
+        let gate = TestGate()
+        IntakeFenceGateResolver.gates.withLock { $0[f.landID] = gate }
+        defer { _ = IntakeFenceGateResolver.gates.withLock { $0.removeValue(forKey: f.landID) } }
+
+        // The player's second session joins: the keeper kicks the first session's entry, and the
+        // kick's leave waits in its OnLeave resolvers, after the removal. The adapter supersedes
+        // the first session only at the admission, after the insert.
+        let s2 = SessionID("s2"), c2 = ClientID("c2")
+        let second = Task { try await f.libraryJoin(s2, c2) }
+        #expect(await gate.waitForArrivals(1), "control: the kick's leave waits in OnLeave's resolvers")
+        #expect(await f.generation == nil, "control: the kicked entry is removed")
+        // The first session is still bound in the adapter, so #1053's check passes.
+        let sender = try f.send(input, amount: 7)
+        #expect(await f.waitForIntake(), "control: the frame reached the intake")
+        gate.open()
+        try await second.value
+        await sender.value
+
+        #expect(await f.state.total == 0, "the kicked session's frame isn't applied as a non-member")
+        #expect(f.refusals == ["left"])
+    }
+
+    @Test(
+        "T6: a frame of a session registered through the public registerSession, whose keeper entry ends in the freeze window, isn't applied",
         arguments: IntakeFenceInput.allCases
     )
     func registeredSessionLeaveInWindow(_ input: IntakeFenceInput) async throws {
+        // Actor path only until #700 4d-5 PR C: the public `registerSession` reads
+        // `entrySession`, which the facade forwards to the core from PR C on.
         let f = await IntakeFenceFixture()
         try await f.hostJoin()
-        let sender = try await f.sendHeld(input, amount: 7)
-        try await f.leave()
+        let sender = try await f.sendHeldInFreeze(input, amount: 7)
+        try await f.keeperLeave()
         await f.release(sender)
 
         let state = await f.state
         #expect(state.total == 0, "the frame of a membership that ended isn't applied")
         #expect(state.log == ["join", "leave"])
+        #expect(f.refusals == ["left"])
     }
 
+    // MARK: Lands with the fix
+
+    @Test("T4a: the library's in-turn admission binds the session to the inserted entry's generation", arguments: intakeFencePaths)
+    func inTurnAdmissionPublishesTheGeneration(_ path: LandKeeperPath) async throws {
+        let f = await IntakeFenceFixture(path)
+        try await f.libraryJoin()
+        let generation = try #require(await f.generation)
+        await f.send(.action, amount: 7).value
+
+        #expect(f.intakeTickets == ["\(SenderTicket.entry(generation))"])
+        #expect(await f.state.total == 7)
+    }
+
+    @Test("T4b: a frame sent while a non-deferring join waits for its OnJoin input turn carries the inserted entry's generation")
+    func nonDeferringJoinGapFrameCarriesTheGeneration() async throws {
+        let f = await IntakeFenceFixture()
+        // The join's OnJoin input turn waits at the input drain's start: the admission has bound
+        // the session, and the join hasn't returned.
+        let drain = TestGate()
+        let holds = HoldRegistry<LandKeeperHoldPoint>().on(.inputDrain) { await drain.arrive() }
+        await f.keeper.installHolds(holds.hook)
+        let join = Task { try await f.libraryJoin() }
+        #expect(await drain.waitForArrivals(1), "control: the join waits for its OnJoin input turn")
+        let generation = try #require(await f.generation)
+        let sender = try f.send(.action, amount: 7)
+        #expect(await f.waitForIntake(), "control: the frame reached the intake")
+
+        #expect(f.intakeTickets == ["\(SenderTicket.entry(generation))"], "the admission published the generation, not the join's return")
+        drain.open()
+        try await join.value
+        await sender.value
+    }
+
+    /// One row of the differential: a ticket against the keeper's state when it is sent.
+    enum TicketRow: String, Sendable, CaseIterable, CustomTestStringConvertible {
+        /// The current entry's generation.
+        case matching
+        /// The generation of an entry the player left.
+        case staleAfterLeave
+        /// The generation of an entry a same-ID rejoin replaced.
+        case staleAfterRejoin
+        /// `.unfenced` after the player left: a direct caller, today's rule.
+        case unfencedAfterLeave
+
+        var testDescription: String { rawValue }
+    }
+
+    /// The facade's ticketed entries (the adapter's two) and its unfenced public one.
+    enum FacadeEntry: String, Sendable, CaseIterable {
+        case submitAction
+        case handleClientEvent
+        case handleActionEnvelope
+    }
+
+    @Test(
+        "T5: each intake site answers a ticket the same way on both paths, on tickless and tick lands",
+        arguments: intakeFencePaths, [IntakeFenceLand.tickless, .tick], TicketRow.allCases
+    )
+    func ticketDifferential(_ path: LandKeeperPath, _ land: IntakeFenceLand, _ row: TicketRow) async throws {
+        for entry in FacadeEntry.allCases {
+            // `handleActionEnvelope` is public and unfenced: only its unfenced row applies.
+            if entry == .handleActionEnvelope, row != .unfencedAfterLeave { continue }
+            let f = await IntakeFenceFixture(path, land: land)
+            try await f.keeperJoin()
+            let first = try #require(await f.generation)
+            let ticket: SenderTicket
+            switch row {
+            case .matching:
+                ticket = .entry(first)
+            case .staleAfterLeave:
+                try await f.keeperLeave()
+                ticket = .entry(first)
+            case .staleAfterRejoin:
+                try await f.keeperLeave()
+                try await f.keeperJoin()
+                ticket = .entry(first)
+            case .unfencedAfterLeave:
+                try await f.keeperLeave()
+                ticket = .unfenced
+            }
+            let envelope = ActionEnvelope(typeIdentifier: String(describing: IntakeFenceAdd.self), payload: AnyCodable(IntakeFenceAdd(amount: 7)))
+            var answer = "accepted"
+            do {
+                switch entry {
+                case .submitAction:
+                    _ = try await f.keeper.submitAction(envelope, playerID: f.player, clientID: f.client, sessionID: f.session, ticket: ticket)
+                case .handleClientEvent:
+                    try await f.keeper.handleClientEvent(AnyClientEvent(IntakeFenceBump(amount: 7)), playerID: f.player, clientID: f.client, sessionID: f.session, ticket: ticket)
+                case .handleActionEnvelope:
+                    _ = try await f.keeper.handleActionEnvelope(envelope, playerID: f.player, clientID: f.client, sessionID: f.session)
+                }
+            } catch LandInputRejection.senderSuperseded {
+                answer = "refused \(f.refusals.joined(separator: ","))"
+            } catch {
+                answer = "threw \(error)"
+            }
+            let expected: String
+            switch row {
+            case .matching, .unfencedAfterLeave: expected = "accepted"
+            case .staleAfterLeave: expected = "refused left"
+            case .staleAfterRejoin: expected = "refused replaced"
+            }
+            #expect(answer == expected, "\(entry.rawValue)")
+            let sent = entry == .handleActionEnvelope ? SenderTicket.unfenced : ticket
+            #expect(f.intakeTickets == ["\(sent)"], "\(entry.rawValue): the intake saw the ticket sent")
+        }
+    }
+
+    @Test(
+        "T8: a ticketed input from the system player or client ID with no entry is refused: the exemption is only for unfenced input",
+        arguments: intakeFencePaths, ["player", "client"]
+    )
+    func noSystemExemptionForTicketedInput(_ path: LandKeeperPath, _ which: String) async throws {
+        let f = await IntakeFenceFixture(path)
+        let playerID = which == "player" ? LandContext.systemPlayerID : f.player
+        let clientID = which == "client" ? LandContext.systemClientID : f.client
+        let event = AnyClientEvent(IntakeFenceBump(amount: 7))
+        let keeper = f.keeper, session = f.session
+        await #expect(throws: LandInputRejection.senderSuperseded) {
+            try await keeper.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: session, ticket: .entry(Epoch(rawValue: 1)))
+        }
+        #expect(f.refusals == ["left"])
+        // The unfenced control: today's rule, the exemption holds.
+        try await keeper.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: session, ticket: .unfenced)
+        #expect(await f.state.total == 7)
+    }
+
+    @Test("T6t: the public registerSession binds the entry's generation, and a rebind to a player with no entry is unfenced")
+    func registerSessionTickets() async throws {
+        let f = await IntakeFenceFixture()
+        try await f.hostJoin()
+        let generation = try #require(await f.generation)
+        await f.send(.action, amount: 7).value
+        #expect(f.intakeTickets == ["\(SenderTicket.entry(generation))"])
+
+        // The session rebound to a player the keeper has no entry for: unfenced, today's rule.
+        await f.adapter.registerSession(sessionID: f.session, clientID: f.client, playerID: PlayerID("p2"), authInfo: nil)
+        await f.send(.action, amount: 100).value
+        #expect(f.intakeTickets.last == "\(SenderTicket.unfenced)")
+        #expect(await f.state.total == 107)
+    }
+
+    // MARK: Guards
+
+    @Test("T7: a member whose join ran OnJoin resolvers (onJoinPending until its append) sends after the join: applied", arguments: intakeFencePaths)
+    func onJoinPendingMemberIsApplied(_ path: LandKeeperPath) async throws {
+        let f = await IntakeFenceFixture(path, land: .resolvers)
+        try await f.libraryJoin()
+        await f.send(.action, amount: 7).value
+
+        #expect(await f.state.total == 7)
+        #expect(f.refusals.isEmpty)
+    }
+
+    @Test(
+        "T9: a ticketed input whose generation matches but whose client or session is another is refused (otherSender)",
+        arguments: intakeFencePaths, ["client", "session"]
+    )
+    func matchingGenerationOtherSender(_ path: LandKeeperPath, _ which: String) async throws {
+        let f = await IntakeFenceFixture(path)
+        try await f.keeperJoin()
+        let generation = try #require(await f.generation)
+        let clientID = which == "client" ? ClientID("c-other") : f.client
+        let sessionID = which == "session" ? SessionID("s-other") : f.session
+        let keeper = f.keeper, player = f.player
+        await #expect(throws: LandInputRejection.senderSuperseded) {
+            try await keeper.handleClientEvent(AnyClientEvent(IntakeFenceBump(amount: 7)), playerID: player, clientID: clientID, sessionID: sessionID, ticket: .entry(generation))
+        }
+        #expect(f.refusals == ["otherSender"])
+    }
+
+    // Fails first on main too (the old frame is applied: 107); kept beside the guards it extends.
     @Test(
         "T6r: after a same-ID rejoin and a re-registration in the window, the old frame isn't applied and a new one is",
         arguments: IntakeFenceInput.allCases
@@ -290,16 +615,15 @@ struct IntakeAdmittedMembershipTests {
     func reregistrationAfterRejoin(_ input: IntakeFenceInput) async throws {
         let f = await IntakeFenceFixture()
         try await f.hostJoin()
-        let sender = try await f.sendHeld(input, amount: 7)
-        try await f.leave()
+        let sender = try await f.sendHeldInFreeze(input, amount: 7)
+        try await f.keeperLeave()
         try await f.keeperJoin()
         await f.adapter.registerSession(sessionID: f.session, clientID: f.client, playerID: f.player, authInfo: nil)
         await f.release(sender)
         // The re-registered membership's own frame, after the window.
-        await f.adapter.onMessage(try f.frame(input, amount: 100), from: f.session)
+        await f.send(input, amount: 100).value
 
-        let state = await f.state
-        #expect(state.total == 100, "only the new membership's frame is applied")
+        #expect(await f.state.total == 100, "only the new membership's frame is applied")
     }
 
     @Test(
@@ -326,11 +650,47 @@ struct IntakeAdmittedMembershipTests {
                 )
             }
         }
-        var iterator = f.held.makeAsyncIterator()
-        _ = await iterator.next()
-        try await f.leave()
+        #expect(await f.probes.waitFor { $0.contains("input-held-frozen") })
+        try await f.keeperLeave()
         await f.release(sender)
 
         #expect(await f.state.total == 7, "an unfenced caller keeps today's rule")
+    }
+}
+
+@Suite("#1055: the membership coordinator's sender tickets")
+struct MembershipSenderTicketTests {
+    let s = SessionID("s"), p = PlayerID("p")
+    let g1 = SenderTicket.entry(Epoch(rawValue: 1)), g2 = SenderTicket.entry(Epoch(rawValue: 2))
+
+    @Test("A re-registration of the same membership takes the new ticket: written before the early return that keeps the stamp")
+    func reRegistrationOverwrites() {
+        let membership = MembershipCoordinator()
+        let first = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: g1)
+        let again = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: g2)
+        #expect(again == first, "control: the early return kept the stamp")
+        #expect(membership.admittedTicket(for: s) == g2)
+    }
+
+    @Test("An unfenced registration never replaces a fenced ticket of the same player; another player's is replaced")
+    func neverDowngrades() {
+        let membership = MembershipCoordinator()
+        _ = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: g1)
+        _ = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: .unfenced)
+        #expect(membership.admittedTicket(for: s) == g1)
+        _ = membership.registerPlayer(sessionID: s, playerID: PlayerID("p2"), authInfo: nil, ticket: .unfenced)
+        #expect(membership.admittedTicket(for: s) == .unfenced)
+    }
+
+    @Test("Every end of the binding removes the ticket", arguments: ["unregister", "remove", "invalidate"])
+    func removedWithTheBinding(end: String) {
+        let membership = MembershipCoordinator()
+        _ = membership.registerPlayer(sessionID: s, playerID: p, authInfo: nil, ticket: g1)
+        switch end {
+        case "unregister": membership.unregisterSession(sessionID: s)
+        case "remove": membership.removeJoinedPlayer(sessionID: s)
+        default: membership.invalidateMembership(sessionID: s, playerID: p)
+        }
+        #expect(membership.admittedTicket(for: s) == nil)
     }
 }
