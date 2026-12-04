@@ -13,7 +13,7 @@ struct MembershipStamp: Sendable, Equatable {
 /// client, read in one segment. The stamp is the ticket a handler checks after an await; the
 /// client is the one the frame came from, used instead of a later read, since a re-registration
 /// of the same membership keeps the stamp but may replace the client.
-struct InboundSender: Sendable, Equatable {
+struct InboundSender: Sendable {
     let stamp: MembershipStamp
     let clientID: ClientID
 }

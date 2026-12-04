@@ -1,5 +1,5 @@
 ---
-title: "A nonisolated async call from an actor is a suspension point: check a ticket taken before it, never a value read after"
+title: "A nonisolated async call that leaves the actor is a suspension point: check a ticket taken before it, never a value read after"
 module: SwiftStateTreeTransport
 date: 2026-12-03
 problem_type: bug_class
@@ -24,7 +24,7 @@ related:
   - "#546"
 ---
 
-# A nonisolated async call from an actor is a suspension point: check a ticket taken before it, never a value read after
+# A nonisolated async call that leaves the actor is a suspension point: check a ticket taken before it, never a value read after
 
 ## Problem
 
@@ -34,13 +34,13 @@ The handler did have a check: `isSessionCurrent(sessionID, expected: sessionVers
 
 ## Root cause
 
-- A call from an actor into a nonisolated `async` function is a suspension point even when the callee touches nothing, and the doc comment that said "no actor hopping" was wrong.
+- A call from an actor into a nonisolated `async` function that leaves the actor (not `nonisolated(nonsending)`, and no `NonisolatedNonsendingByDefault` in the module, as here) is a suspension point even when the callee touches nothing, and the doc comment that said "no actor hopping" was wrong.
 - An "expected" value read after the suspension is not a ticket.
 - The membership version counts per player, so a version alone doesn't identify a membership: p2's first join under a reused session ID has the version p1's join had.
 
 ## Fix
 
-`dispatchInbound` reads the sender's `MembershipStamp` (player and version) in the segment that takes the frame, before the routing call. `route` passes it through, and `handlePlayerMessage(_:from:admittedAs:)` drops the frame unless the session's current stamp equals it. A ticket is preferred over `isolated TransportAdapter` on `route`: `isolated` removes the hop, but a test can't hold inside a window that no longer exists without adding an `await` that reopens it. A later `await` in `route` would also bring the bug back unnoticed. The ticket guards any suspension in between.
+`dispatchInbound` reads the sender in the segment that takes the frame, before the routing call: an `InboundSender`, its `MembershipStamp` (player and version) and its client ID. `route` passes it through. `handlePlayerMessage(_:from:admittedAs:)` drops the frame unless the session's current stamp equals the captured one, and then uses the captured player and client instead of reading them again. The client event's error reply, sent after the keeper's await, is checked against the same stamp in the segment that enqueues it. A ticket is preferred over `isolated TransportAdapter` on `route`: `isolated` removes the hop, but a test can't hold inside a window that no longer exists without adding an `await` that reopens it. A later `await` in `route` would also bring the bug back unnoticed. The ticket guards any suspension in between.
 
 ## Prevention
 
@@ -48,5 +48,5 @@ The handler did have a check: `isSessionCurrent(sessionID, expected: sessionVers
 - A staleness check needs its expected value from before the suspension. If the expected value and the current value are read in the same segment, the check is a tautology. Look for that pattern when reviewing an existing check.
 - Compare the whole identity, not a counter that is only unique within a sub-key (here: per player). Under a reused outer key (a session ID), counters from different sub-keys collide.
 - Test with a hold right after the ticket is taken, before the call that leaves the actor (here `.inboundRouteCall`). Change the keyed state while it holds, and use a different sub-key (another player), so a version-only check fails too. A capture moved later, past the hold, then sees the new state and the test fails.
-- A hold only at the callee's re-entry point (here `.playerMessageRouted`, at the handler's entry) can't tell where the ticket was taken: a ticket read at the hop's return, after the call, is read before that hold too, so the test passes with the ticket in the wrong place (a mutant moving the read into the callee survived, #1039). Keep it only as a second variant, for a lookup by key alone at the re-entry.
+- A hold only at the callee's re-entry point (here `.playerMessageRouted`, at the handler's entry) can't tell where the ticket was taken: a ticket read inside the callee, after the hop and before it calls back, is read before that hold too, so the test passes with the ticket in the wrong place (a mutant moving the read into the callee survived, #1039). Keep it only as a second variant, for a lookup by key alone at the re-entry.
 - Every reply sent by key after an await in the handler needs the same check, in the segment that sends it: #1039's client-event error reply went by session ID after the keeper's await.

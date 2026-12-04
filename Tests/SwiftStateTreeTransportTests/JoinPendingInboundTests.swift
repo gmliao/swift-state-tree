@@ -554,6 +554,9 @@ struct JoinPendingInboundTests {
 
     /// Ends the session and joins it again under the same ID as p2, fully flipped: another
     /// session's join and end first evicts this one from the ended-session set (capacity 1).
+    /// The unbounded calls (`handleDisconnection`, `handleConnection`, `setJoinFlipHeldForTesting`,
+    /// `isJoined`) are hops with synchronous bodies and can't park; the router's disconnect Task
+    /// is awaited by the bounded wait after each disconnect.
     private func leaveAndRejoinAsP2(_ h: PendingHarness) async throws {
         await h.transport.handleDisconnection(sessionID: h.session)
         try await bounded("the disconnect forwards") { [router = h.router] in await router.waitForDisconnectForwardsForTesting() }
