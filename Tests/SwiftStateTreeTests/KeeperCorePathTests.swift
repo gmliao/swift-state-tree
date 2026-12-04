@@ -153,6 +153,22 @@ extension LiveLandTurns {
     func onSyncWorkWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.syncWorkWaitParked = hook
     }
+    /// A stream that yields once a caller waits on the slot of `sequence` on the core's side
+    /// (tests), or at once if one already does: the core-path twin of the keeper's
+    /// `watchActionSlotForTesting(_:waiter: true)`, woken by `awaitActionResultBody`.
+    func watchSlotWaiterForTesting(_ sequence: Int64) -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        store.withSide { side in
+            if side.coreInputReplies.slots.waits[sequence] != nil {
+                continuation.yield()
+                continuation.finish()
+            } else {
+                side.actions.slotWatchers[KeeperSlotWatchKey(waiter: true, sequence: sequence), default: []]
+                    .append((id: UUID(), continuation: continuation))
+            }
+        }
+        return stream
+    }
     /// Calls `hook` when `waitForDrainTaskForTesting` is about to await the teardown task.
     func onTeardownWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.teardownWaitParked = hook

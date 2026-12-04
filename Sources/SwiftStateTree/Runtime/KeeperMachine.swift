@@ -969,13 +969,18 @@ extension KeeperModel: TurnMachine {
                 if behavior.reentrySentinel.reentryViolations != before { _ = m.applyReentryFailure(behavior, &side, &outputs) }
             }
         case let .awaitActionResult(sequence):
-            // `.control` (P-B8, Review r1 on #1063): after the core ended, the slot the drain filled
-            // still answers, as the keeper's read does (the drain's `landClosed`); a slot nothing
-            // will fill again, or none, throws `ActionResultUnavailable` instead of parking.
+            // `.control` (P-B8, Review r1 on #1063): after the core ended, the read answers as the
+            // keeper's does. A slot the drain filled answers (its `landClosed`); none throws
+            // `ActionResultUnavailable`. A slot still empty parks the caller only while its record
+            // is in flight: that record's handoff (`.recordTaken`) still steps after the end and
+            // fills it (Review r2 on #1063, :967, option (a)). Any other empty slot has nothing
+            // left to fill it (an early `endCore` with the job held), so it throws.
             let caller = turn.input
             let ended = !turn.isLive(.land)
             let outcome = step(behavior, store) { m, side, _ -> Result<InputOutcome, any Error>? in
-                if ended, m.actionSlots[sequence]?.result == nil { return .failure(ActionResultUnavailable(sequence: sequence)) }
+                if ended, let slot = m.actionSlots[sequence], slot.result == nil, !m.inFlightRecordSequences.contains(sequence) {
+                    return .failure(ActionResultUnavailable(sequence: sequence))
+                }
                 return m.awaitActionResultBody(behavior, &side, sequence, caller: caller)
             }
             if let outcome, let caller { turn.reply(to: caller, .success(.input(outcome))) }
