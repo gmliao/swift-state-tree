@@ -42,11 +42,11 @@ The adapter runs on the keeper's executor (`TransportAdapter.unownedExecutor` re
 | Actor | tick | none: `ensureInitialized` returns before any await once initialized, and the freeze wait is tickless-only | by read, P3 |
 | Core | tickless | the freeze barrier (`holdAtFreezeBarrier` re-sends the input with its caller at resume) | by read, P5 |
 | Core | tickless | the freeze barrier | confirmed (T1, T2, T2k core rows red at 773bd6cb) |
-| Core | tick and tickless | the facade's `ensureInitialized`: P2's run showed only batch ordering (rev 3, MF1); the hook-free probe decides | open |
+| Core | tick and tickless | the facade's `ensureInitialized`: P2's run showed only batch ordering (rev 3, MF1), and the hook-free probe showed no window (P10) | none shown |
 | Both | any | the adapter's `.inboundRouteCall`: the routing table's `route` is nonisolated async, a real suspension after the stamp's capture | by read; T4c |
 | Actor | any | a kick: a second session's join removes the first session's entry, then waits in the kick's OnLeave resolvers; the adapter supersedes the first session only at the admission | by read; Tk |
 
-The core rows are live from PR C's switch on. "Before PR C" rests on the core rows shown here and on rebase cost (Q2).
+The core rows are live from PR C's switch on. No core-only production window is shown (P10), so "before PR C" rests on rebase cost (Q2).
 
 ## Probes
 
@@ -167,6 +167,17 @@ With the fix, a ticketed input's intake ticket is its admitted generation, so th
 - In this repository, the keeper already fences its own resolver window with the entry generation (P9).
 - `Notes/solutions/2026-11-27-after-an-await-recheck-the-slot-by-identity-not-key.md` is the rule: re-check the slot by its identity, never by its key. That is why the generation is carried from the insert, not read back by key.
 - `Notes/solutions/2026-12-03-a-nonisolated-async-call-from-an-actor-is-a-suspension-point-check-a-ticket-from-before-it.md` (in #1053) is #1039's adapter-side half of the same window.
+
+**P10, the hook-free handoff (rev 3, MF1).** `IntakeHandoffProbeTests` at b418fa89 (not for merge): a tick land; a frame and an adapter disconnect as two Tasks, with no hold or hook; 300 runs per path and input. Linux x86_64, Swift 6.4.3, debug:
+
+```
+actor clientEvent: intake before leave=300
+actor action: intake before leave=300
+core clientEvent: dropped=13 intake before leave=287
+core action: dropped=12 intake before leave=288
+```
+
+No run had a window, that is, a frame that passed the stamp check and was then refused at the intake. The core's drops show that the disconnect sometimes runs before the frame reaches the intake. The probe can't tell whether it ran before the stamp check or after the route call, but either way #1053's check dropped the frame. An adapter leave doesn't reach the gap. The windows that remain are keeper-only changes: a kick (Tk), a host's direct `keeper.leave` across the route call (T4c), and the debug freeze (T1, T2, T2k, T6).
 
 ## Design
 
@@ -296,7 +307,7 @@ Each test is in one class. "Both paths" means the actor path and `LandKeeperTest
 ## Questions
 
 - **Q1, a new rejection case or a widened one.** Recommendation: widen `LandInputRejection.senderSuperseded`'s meaning, with no new case. A new public case breaks an exhaustive `switch` in adopters' code, and the adapter handles both the same way. The log's `reason` key tells a leave from a replacement.
-- **Q2, the order.** Recommendation: after #1053 and PR A, before PR C (above).
+- **Q2, the order.** Recommendation: after #1053 and PR A, before PR C. P10 shows no core-only window, so the reason is rebase cost: PR C moves the same intake, admission and `entrySession` code, and landing this first keeps one rebase on PR C instead of two.
 
 ## Public API
 
