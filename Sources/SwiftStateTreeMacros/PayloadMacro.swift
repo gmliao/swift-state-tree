@@ -284,9 +284,6 @@ public struct PayloadMacro: MemberMacro {
         ]
     }
 
-    /// `_payloadWireKeys` (#521 D15): each stored property whose `CodingKeys` case has a raw
-    /// value other than its name. Only a `CodingKeys` enum in the struct's own body is read; one
-    /// declared in an extension, and a custom `encode(to:)`, are outside the expansion.
     /// The first `CodingKeys` enum inside an `#if` clause of `members`, at any depth.
     private static func firstCodingKeysInIfConfig(_ members: MemberBlockItemListSyntax) -> EnumDeclSyntax? {
         for member in members {
@@ -321,6 +318,9 @@ public struct PayloadMacro: MemberMacro {
         return nil
     }
 
+    /// `_payloadWireKeys` (#521 D15): each stored property whose `CodingKeys` case has a raw
+    /// value other than its name. Only a `CodingKeys` enum in the struct's own body is read; one
+    /// declared in an extension, and a custom `encode(to:)`, are outside the expansion.
     private static func generateWireKeys(of structDecl: StructDeclSyntax, properties: [PropertyInfo]) -> DeclSyntax {
         var keys: [(String, String)] = []
         let stored = Set(properties.map(\.wireName))
