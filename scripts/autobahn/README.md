@@ -57,8 +57,15 @@ To list the failed cases of a run, or to write `expected-failures.txt` again aft
 
 ```bash
 python3 scripts/autobahn/summarize.py scripts/autobahn/reports/servers/index.json --failed-only
-python3 scripts/autobahn/summarize.py scripts/autobahn/reports/servers/index.json --expected-failures
+python3 scripts/autobahn/summarize.py scripts/autobahn/reports/servers/index.json --expected-failures \
+  --output scripts/autobahn/expected-failures.txt
 ```
+
+Write the list with `--output`, not with `> scripts/autobahn/expected-failures.txt`. The shell
+truncates the file before the script reads it, so the redirect would lose the `timing` lines, and
+the script refuses an empty list (exit 2). `--output` reads the current list first, keeps its
+leading comments, and replaces the file through a temporary file. Without `--output`, the lines go
+to stdout.
 
 ## What the harness is
 
@@ -108,4 +115,5 @@ fix: update the file with the second command above in the same change. `timing` 
 exception: their cases pass on most runs, so the command keeps the current file's `timing` lines
 (`--current <file>`, by default `expected-failures.txt`) whether their case failed in the run or
 not, and the gate prints a note, not a warning, when one passes (#1021). A `timing` line is
-dropped only by hand.
+dropped only by hand; the gate names a `timing` line whose case isn't in the run at all (renamed
+or removed upstream) in a note of its own.

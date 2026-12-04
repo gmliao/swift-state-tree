@@ -176,6 +176,49 @@ class GateTests(unittest.TestCase):
         result = self.regenerate(self.index(), "--current", os.path.join(self.dir, "missing.txt"))
         self.assertEqual(result.returncode, 2, result.stderr)
 
+    # #1054 round 1 (review 6181714726).
+    def test_output_regenerates_the_list_in_place_keeping_timing_lines_and_header(self):
+        # `> expected-failures.txt` would truncate the list before it is read; --output reads it
+        # first and replaces it whole.
+        path = self.expected("# header\n# more\n\n1.1.5 timing\n1.1.6 other\n")
+        result = self.regenerate(self.index({"1.1.7": ("FAILED", "OK")}),
+                                 "--current", path, "--output", path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "# header\n# more\n\n1.1.5 timing\n1.1.7 other\n")
+        self.assertEqual(sorted(os.listdir(self.dir)), ["expected-failures.txt", "index.json"],
+                         "no temporary file is left behind")
+
+    def test_an_empty_current_list_is_an_error_not_an_empty_list(self):
+        # What `summarize.py ... --expected-failures > expected-failures.txt` leaves to read.
+        result = self.regenerate(self.index(), "--current", self.expected(""))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--output", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_current_and_output_go_with_expected_failures_only(self):
+        for option in ("--current", "--output"):
+            result = subprocess.run(
+                [sys.executable, SUMMARIZE, self.index(), "--check-expected", self.expected(""),
+                 option, os.path.join(self.dir, "x.txt")],
+                capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 2, f"{option}: {result.stderr}")
+
+    def test_a_case_listed_twice_is_a_warning(self):
+        result = self.check(self.index({"1.1.5": ("FAILED", "OK")}),
+                            self.expected("1.1.5 timing\n1.1.5 other\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1.1.5 twice", result.stderr)
+
+    def test_a_timing_line_whose_case_isnt_in_the_run_gets_its_own_note(self):
+        result = self.check(self.index(), self.expected("1.1.5 timing\n9.9.9 timing\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        absent = [line for line in result.stderr.splitlines() if "isn't in this run" in line]
+        self.assertEqual(len(absent), 1, result.stderr)
+        self.assertIn("9.9.9", absent[0])
+        self.assertNotIn("1.1.5", absent[0])
+
 
 if __name__ == "__main__":
     unittest.main()
