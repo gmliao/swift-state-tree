@@ -113,16 +113,10 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
         return lock.withLock { stored }
     }
 
-    /// Whether the owner's flush sends `.drainStart` from a task after the `.drainStart` hold.
-    /// Only a test that asks for it (`holdsDrainStart`): a hook for another point leaves the
-    /// unheld order alone (Review r1 on #1063).
-    var holdsDrainStart: Bool {
-        guard installed.load(ordering: .acquiring) else { return false }
-        return lock.withLock { detoursDrainStart }
-    }
-
     /// The hold points a drain's start takes before `.drainStart`, or nil when it takes none:
     /// the flag and the hook read under one lock (Review r3 on #1063), at the flush that decides.
+    /// Only a test that asks for it (`holdsDrainStart` at install): a hook for another point
+    /// leaves the unheld order alone (Review r1 on #1063).
     var drainStartDetour: HoldPoints<LandKeeperHoldPoint>? {
         guard installed.load(ordering: .acquiring) else { return nil }
         return lock.withLock { detoursDrainStart ? stored : nil }
@@ -612,6 +606,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             await submission?.taken()
             result = .tickRecordTaken(tickId: tickId)
         case let .shutdownRecord(submission):
+            // The core's record hold, as the other record effects take it (Review r1 on #1074).
+            if let hooks { await hooks.hold(.recordHandOff) }
             // The keeper's `submitTurnRecord` takes `.turnRecord` for the shutdown turn's record
             // too: the same seam, so a test can hold a stop at its record on both paths.
             await keeperHolds.holds.at(.turnRecord)
