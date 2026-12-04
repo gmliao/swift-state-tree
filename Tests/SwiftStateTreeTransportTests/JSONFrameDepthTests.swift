@@ -15,8 +15,9 @@ import Testing
 private enum NestedJSONKey: String, CodingKey { case n }
 
 /// A leaf whose `Codable` form is `depth` objects, one inside another: `{"n": {"n": ... 1}}`
-/// (`depth` ≥ 1). The containers are opened in a loop, so encoding it doesn't recurse once per
-/// level, and a value past the limit can't overflow the stack before the check sees the frame.
+/// (`depth` ≥ 1). The containers are opened in a loop, so its own `encode(to:)` doesn't recurse
+/// once per level. (Foundation's `JSONEncoder` still writes nested containers recursively; the
+/// depths used here stay near 64.)
 /// (`NestedObjectsLeaf`'s `Codable` form is only its depth.) Its MessagePack form nests the same
 /// way.
 @PlainData
@@ -24,6 +25,8 @@ struct NestedJSONObjectsLeaf: _PayloadWireLeaf, Codable, Sendable, Equatable {
     let depth: Int
 
     init(depth: Int) {
+        // Both forms write `depth` objects; at 0 the `Codable` form would still write one.
+        precondition(depth >= 1, "NestedJSONObjectsLeaf needs depth >= 1")
         self.depth = depth
     }
 
@@ -250,6 +253,8 @@ struct JSONFrameDepthTests {
         } else {
             try #require(await land.keeper.waitForFailureForTesting(), "\(label): the land failed")
             await land.keeper.waitUntilDrained()
+            // The detail is the generic "event … did not encode": that the cause is the bound
+            // (`PayloadNesting.TooDeep`) is pinned by `messageFrameBound`.
             #expect(land.keeper.failure?.kind == .eventEncode, "\(label): \(String(describing: land.keeper.failure))")
             await land.adapter.waitForOutboundIdleForTesting()
             #expect(await land.transport.sends == before, "\(label): the failing tick sends nothing")
