@@ -26,7 +26,8 @@ struct DeadlineResolverOutput: ResolverOutput {
 
 /// Behaviour by player ID: "stuck-<n>" waits on `DeliveryGates` gate n, a key from
 /// `freshKey()` (ignoring cancellation), "sleep-<n>"
-/// sleeps until cancelled, "fail-<n>" throws; any other player passes. A client ID starting
+/// sleeps until cancelled, "gatesleep-<n>" waits on `DeliveryGates` gate n (ignoring
+/// cancellation) and then sleeps until cancelled, "fail-<n>" throws; any other player passes. A client ID starting
 /// with "sleep-" sleeps too, whatever the player; "gatefail-<n>" waits on `DeliveryGates` gate n
 /// (ignoring cancellation), then throws.
 private enum DeadlineBehaviour {
@@ -42,6 +43,9 @@ private enum DeadlineBehaviour {
         let key = Int(id.split(separator: "-").last ?? "") ?? 0
         if id.hasPrefix("stuck-") {
             await DeliveryGates.gate(key).enterAndWait()
+        } else if id.hasPrefix("gatesleep-") {
+            await DeliveryGates.gate(key).enterAndWait()
+            try await safeTaskSleep(for: .seconds(3600))
         } else if id.hasPrefix("sleep-") {
             try await safeTaskSleep(for: .seconds(3600))
         } else if id.hasPrefix("fail-") {
@@ -388,15 +392,20 @@ struct ResolverDeadlineTests {
     func callerCancellation() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
+        let key = DeliveryGates.freshKey()
+        let gate = DeliveryGates.gate(key)
+        defer { gate.release() }
         let joining = Task {
-            // Long enough for the case to see the insert, short enough to wait out.
-            try await withDeadline(.seconds(2), metrics: metrics) { try await join(keeper, "sleep-6") }
+            // Short enough to wait out; the gate, not this deadline, orders the cancel first.
+            try await withDeadline(.seconds(2), metrics: metrics) { try await join(keeper, "gatesleep-\(key)") }
         }
-        // Inserted, then in its OnJoin resolver.
-        _ = try await withinDeadline("the join is in its resolver") { () async -> Void in
-            while await keeper.playerCount() == 0 { await Task.yield() }
-        }
+        // Inserted, and its OnJoin resolver held at the gate (Review r1 on #1074): the cancel
+        // lands before the resolver's sleep, which a cancel that reached it would end at once.
+        guard await gate.waitUntilEntered() else { return }
+        #expect(await keeper.playerCount() == 1, "the join inserted before its resolver")
         joining.cancel()
+        #expect(metrics.snapshot.timeouts == 0, "the deadline fired before the cancel: the case proves nothing")
+        gate.release()
         _ = try await withinDeadline("the join returns at its resolver's deadline") { () async -> Void in
             _ = await joining.result
         }

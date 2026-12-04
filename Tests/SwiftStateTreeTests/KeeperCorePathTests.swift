@@ -2184,16 +2184,22 @@ struct KeeperCoreOwnerGoneTests {
     func droppedKeeperStopsTheChain() async throws {
         let signal = ReleaseSignal()
         do {
+            let transport = KeepsEventsTransport(signal: signal)
             let keeper = LandKeeperTesting.$path.withValue(.core) {
                 LandKeeper<RoutingPinState>(
                     definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
-                    transport: KeepsEventsTransport(signal: signal)
+                    transport: transport
                 )
             }
             #expect(keeper.liveTurns != nil)
             // The join's turn runs a phase (OnJoin requests a sync), which keeps its events: the
             // chain starts, and runs on its own.
             try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+            // The chain runs before the drop (Review r1 on #1074): the join's phase and two
+            // follow-ups. Without them the release below would prove nothing.
+            guard case .finished = await raceDeadline(.seconds(10), { await transport.waitForPhases(3) }) else {
+                Issue.record("the follow-up chain never ran"); return
+            }
         }
         // The keeper is gone (no drain: the drain would detach the transport and end the chain
         // another way). The core's side is the transport's last holder.
