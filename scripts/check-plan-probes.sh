@@ -2,6 +2,7 @@
 # Each plan revision records its probes (AGENTS.md, Documentation): a plan under Notes/plans/
 # changed since the base must add a Probes entry in that change, and a new plan must have a
 # Probes section.
+# (Throwaway probe line for #1061 post-merge checks; this PR is closed unmerged.)
 #
 # A plan is a Markdown file directly in Notes/plans/, except README.md (the index) and the
 # `.zh-TW.md` companions; specs/ and other subfolders aren't plans. The change is the working tree
