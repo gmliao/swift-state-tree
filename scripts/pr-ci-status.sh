@@ -140,32 +140,66 @@ def unquote(text):
     return text
 
 
+# The items the reader takes as written: a plain scalar that can't start a YAML indicator (no
+# leading `&`, `*`, `!`, quote, bracket or `-`) and holds no space, comment or flow indicator;
+# or the same set, plus brackets, braces, commas and spaces, inside single or double quotes with
+# no quote or backslash inside. Anything else is Unreadable.
+ITEM = re.compile(r"""'([A-Za-z0-9_./*?!\[\]{}, -]+)'|"([A-Za-z0-9_./*?!\[\]{}, -]+)"|([A-Za-z0-9_./][A-Za-z0-9_./*?!-]*)""")
+# One element of a one-line flow list and the comma after it (or the end).
+FLOW_ITEM = re.compile(r"""('[^']*'|"[^"]*"|[^,'"\s][^,]*?)\s*(?:,\s*|$)""")
+
+
 def pull_request_filters(text):
     """{'trigger': bool, 'branches': [...], 'paths': [...] or None, 'paths-ignore': [...] or None}
     from a workflow's `on:` block. A narrow reader for this repository's layout: `on:` at column
     0 (bare, or with one event name or a one-line `[ ... ]` list), the events at two spaces (keys,
     or `- event` items), pull_request's keys at four, a filter's items at six or more (or a
     one-line `[ ... ]` list). It consumes every line of `on:` and of pull_request; any line it
-    doesn't (another indent, a compact sequence, a trailing `# comment`, a flow list over several
-    lines, a filter with no items, no `on:` line at all) is Unreadable, never "not triggered".
-    The other events' own lines are skipped."""
+    doesn't (another indent, a compact or indentless sequence, a bare `on:` with no event, a
+    trailing `# comment`, a tab, a flow list over several lines, a filter with no items, no `on:`
+    line at all) is Unreadable, never "not triggered". Every item (an event in a list, a branch,
+    a path) must be in the strict subset ITEM; YAML syntax the reader would take literally (an
+    escape, an anchor, a tag) is Unreadable too. The other events' own lines are skipped."""
     result = {"trigger": False, "branches": None, "paths": None, "paths-ignore": None}
 
     def refuse(line, why):
         raise Unreadable(f"{why}: {line.strip()!r}")
 
+    def item(line, text):
+        # One item, in the strict subset the reader knows; anything else (an escape, an anchor
+        # or alias, a tag, a comment, a quote inside) is Unreadable, never a literal pattern.
+        m = ITEM.fullmatch(text)
+        if not m:
+            refuse(line, f"an item the reader doesn't know: {text!r}")
+        return next(g for g in m.groups() if g is not None)
+
     def flow_list(line, rest):
-        # A `[ ... ]` list on one line: its items.
+        # A `[ ... ]` list on one line: its items, split at the commas between them (a quoted
+        # item may hold a comma).
         if not rest.endswith("]"):
             refuse(line, "a flow list the reader doesn't close on its line")
-        return [unquote(x) for x in rest[1:-1].split(",") if x.strip()]
+        body = rest[1:-1].strip()
+        items = []
+        while body:
+            m = FLOW_ITEM.match(body)
+            if not m:
+                refuse(line, f"a flow list the reader doesn't know: {rest!r}")
+            items.append(item(line, m.group(1)))
+            body = body[m.end():]
+        return items
 
     in_on, in_pr, key, seen_on, events, inline_on = False, False, None, False, 0, False
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
+        if in_on and "\t" in line:
+            refuse(line, "a tab the reader doesn't read")
         indent = len(line) - len(line.lstrip(" "))
         if indent == 0:
+            if in_on and not inline_on and not events:
+                # A bare `on:` whose next column-0 line comes with no event read: an empty `on:`,
+                # or an indentless event list (`- pull_request` at column 0).
+                refuse(line, "a bare `on:` with no event at two spaces")
             in_on = line.startswith("on:")
             in_pr, key = False, None
             if not in_on:
@@ -201,7 +235,7 @@ def pull_request_filters(text):
             in_pr, key = False, None
             if event.startswith("- "):
                 # `on:` as a list of event names.
-                name = unquote(event[2:])
+                name = item(line, event[2:])
                 if not re.fullmatch(r"[A-Za-z_]+", name):
                     refuse(line, "an event name the reader doesn't know")
                 result["trigger"] = result["trigger"] or name == "pull_request"
@@ -236,11 +270,13 @@ def pull_request_filters(text):
         if key:
             if not line.strip().startswith("- "):
                 refuse(line, f"a {key} line that isn't a `- item`")
-            result[key].append(unquote(line.strip()[2:]))
+            result[key].append(item(line, line.strip()[2:]))
     # No file ("": deleted, or a run's workflow the base doesn't have) triggers nothing; a file
     # without an `on:` line the reader finds is one it can't read.
     if text.strip() and not seen_on:
         raise Unreadable("no `on:` line at column 0")
+    if in_on and not inline_on and not events:
+        raise Unreadable("a bare `on:` with no event at two spaces, at the end of the file")
     for name in ("branches", "paths", "paths-ignore"):
         if result[name] == []:
             raise Unreadable(f"pull_request's {name} has no items the reader read")
@@ -768,8 +804,29 @@ CASES = [
      head_case(HEAVY.replace(IGNORE, "    paths:\n"))),
     ("r1 S: events at indent 1 are unreadable", 1,
      head_case("on:\n push:\n pull_request:\njobs:\n" + HEAVY.split("jobs:\n", 1)[1])),
-    ("r1 S: an event at indent 3 is unreadable", 1,
-     head_case(HEAVY.replace("  pull_request:", "   pull_request:"))),
+    ("r1 S: events at indent 3 (valid YAML, every event there) are unreadable", 1,
+     head_case("on:\n   push:\n   pull_request:\njobs:\n" + HEAVY.split("jobs:\n", 1)[1])),
+    ("r2 nit: pull_request's keys at indent 3 (valid YAML) are unreadable, not skipped", 1,
+     head_case(HEAVY.replace("  pull_request:\n    branches: [ \"main\" ]\n" + IGNORE,
+                             "  pull_request:\n   paths:\n      - 'docs/**'\n"))),
+    # #1051 round 2 (review on 018f5a13).
+    ("r2 MF: an indentless event list under `on:` (`- pull_request` at column 0) is unreadable", 1,
+     head_case("on:\n- push\n- pull_request\njobs:\n" + HEAVY.split("jobs:\n", 1)[1])),
+    ("r2 MF: an empty bare `on:` at the end of the file is unreadable", 1,
+     head_case(HEAVY.split("on:\n", 1)[0] + "jobs:\n" + HEAVY.split("jobs:\n", 1)[1] + "on:\n")),
+    ("r2 S: a double-quoted item with an escape is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths:\n      - \"\\x53ources/**\"\n"))),
+    ("r2 S: an inline `on:` list item with an escape is unreadable", 1,
+     head_case(HEAVY.replace(HEAVY.split("jobs:\n", 1)[0], "on: [push, \"pull\\u005frequest\"]\n"))),
+    ("r2 S: an item with an anchor is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths:\n      - &source Sources/**\n"))),
+    ("r2 S: an unquoted item with a leading `!` (a tag) is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths-ignore:\n      - !Notes/**\n"))),
+    ("r2 S: an item with a tab before its comment is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths:\n      - Sources/**\t# sources\n"))),
+    ("r2 S: a quoted flow item holding a comma is one pattern (triggered, no run: waits)", 3,
+     fixture(files=("Sources/a,b.swift", (H, "modified")),
+             head={H: HEAVY.replace(IGNORE, "    paths: [ 'Sources/a,b.swift' ]\n")}, runs=[])),
     ("r1: an event key whose only value is a comment is read (triggered, no run: waits)", 3,
      head_case(HEAVY.replace("  pull_request:", "  workflow_dispatch: # manual\n  pull_request:"))),
     ("r1 nit: `full-ci: # marker` is the marker: no removal WARN", 0,
