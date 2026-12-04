@@ -1863,6 +1863,39 @@ struct KeeperCoreLoopTests {
         await keeper.forceShutdown()
     }
 
+    /// Review r1 on #1074 (the deadline fence): a loop cancelled by a restart while its tick is
+    /// parked on `ticks` (the record held) resumes after the restart; its last deadline write is
+    /// dropped, so the new loop's deadline stands.
+    @Test("4e S2: an old tick loop released after a restart doesn't overwrite the new loop's deadline")
+    func oldLoopKeepsOffTheNewDeadline() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = loopingRecorded(.core, clock, "restart-deadline")
+        await keeper.awaitInitialization()
+        let core = try #require(keeper.liveTurns)
+        let recordHold = TestGate()
+        defer { recordHold.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await recordHold.arrive()
+        }
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        guard await recordHold.waitForArrivals(1) else {
+            Issue.record("tick 0's record never reached its handoff"); return
+        }
+        // The old loop is parked on `ticks`. Move the clock, so the new loop's deadline differs
+        // from the one the old loop would write, then restart.
+        clock.advance(to: first + .seconds(1))
+        let (oldTick, _) = await core.loopTasksForTesting()
+        await core.restartLoopsForTesting(epoch: await core.differentialRead().model.loopEpoch)
+        let newDeadline = try #require(await clock.nextSleep(), "the new loop never slept")
+        #expect(await core.nextTickDeadlineForTesting() == newDeadline)
+        recordHold.open()
+        #expect(await ends(oldTick), "the old tick loop ends")
+        #expect(await core.nextTickDeadlineForTesting() == newDeadline, "the old loop overwrote the new loop's deadline")
+        await keeper.forceShutdown()
+    }
+
     /// L2 (P-C1, decided (a)): the actor's tick loop awaits `runTick`, its record's handoff
     /// included, before it computes the next deadline, so an overrun skips. The core's loop parks
     /// on the `ticks` barrier for the same rule; before, it only sent, and a second tick started

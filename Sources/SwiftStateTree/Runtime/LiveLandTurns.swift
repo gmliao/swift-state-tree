@@ -229,6 +229,10 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// The tick loop's next deadline, which the sync loop reads for the coincident-sync rule;
     /// nil from the moment a loop tick starts, as the keeper's.
     private var nextTickDeadline: ContinuousClock.Instant?
+    /// The running loops' ticket: bumped by every start and cancel, so a loop task that outlives
+    /// its start (cancelled while parked on `ticks`) writes nothing back (Review r1 on #1074). An
+    /// epoch can't tell them apart: a restart may reuse it.
+    private var loopGeneration: UInt64 = 0
     /// A sync folded into the next tick (`.fold`), handed to that tick's `.tickDue`; a freeze
     /// drops it (`.dropFold`).
     private var pendingFold: PendingFold?
@@ -250,10 +254,11 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// or a restart creates loop tasks.
     private func startLoopTasks(epoch: UInt64) {
         cancelLoops()
+        let generation = loopGeneration
         let handlers = definition.lifetimeHandlers
         let tickInterval = handlers.tickInterval
         if let interval = tickInterval, handlers.tickHandler != nil {
-            startTickLoop(interval: interval, epoch: epoch)
+            startTickLoop(interval: interval, epoch: epoch, generation: generation)
         }
         // The sync interval, else the tick interval (the keeper warns at that fallback).
         if let interval = handlers.syncInterval ?? tickInterval {
@@ -268,6 +273,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     }
 
     private func cancelLoops() {
+        loopGeneration &+= 1
         tickLoop?.cancel()
         syncLoop?.cancel()
         tickLoop = nil
@@ -283,7 +289,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
 
     /// The keeper's tick loop: fixed-rate on `tickLoopClock`, holding the core only for each
     /// iteration's work, never across its sleep (#910).
-    private func startTickLoop(interval: Duration, epoch: UInt64) {
+    private func startTickLoop(interval: Duration, epoch: UInt64, generation: UInt64) {
         let phaseOffset = loopPhaseOffset(interval: interval)
         let clock = tickLoopClock
         appliedTickPhaseOffset = phaseOffset
@@ -293,20 +299,23 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             if phaseOffset > .zero { await clock.sleepFor(phaseOffset) }
             var nextTickTime = clock.now() + interval
             // `if let`, not `guard let`: a guard's binding would hold the core for the whole loop.
-            if let core = self { await core.noteNextTickDeadline(nextTickTime) } else { return }
+            if let core = self { await core.noteNextTickDeadline(nextTickTime, generation: generation) } else { return }
             while !Task.isCancelled {
                 if clock.now() < nextTickTime { await clock.sleepUntil(nextTickTime) }
                 await holdBox.holds.at(.tickLoopWake)
                 guard let core = self else { return }
-                await core.loopTick(epoch: epoch)
+                await core.loopTick(epoch: epoch, generation: generation)
                 nextTickTime = nextTickTime + interval
                 while nextTickTime <= clock.now() { nextTickTime = nextTickTime + interval }
-                await core.noteNextTickDeadline(nextTickTime)
+                await core.noteNextTickDeadline(nextTickTime, generation: generation)
             }
         }
     }
 
-    private func noteNextTickDeadline(_ deadline: ContinuousClock.Instant) {
+    /// A stale loop's write is dropped: after a restart, the old loop's last deadline would
+    /// replace the new loop's, and a sync would fold against a tick that won't come.
+    private func noteNextTickDeadline(_ deadline: ContinuousClock.Instant, generation: UInt64) {
+        guard generation == loopGeneration else { return }
         nextTickDeadline = deadline
     }
 
@@ -317,8 +326,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// next deadlines starts no other tick, and the loop then skips to the next deadline. The
     /// wait ignores the loop's cancel, as `runTick` does: a drain or a restart cancels the loop,
     /// the tick in flight still ends (or `endCore` answers), and the loop then stops.
-    private func loopTick(epoch: UInt64) async {
-        guard !Task.isCancelled else { return }
+    private func loopTick(epoch: UInt64, generation: UInt64) async {
+        guard !Task.isCancelled, generation == loopGeneration else { return }
         nextTickDeadline = nil
         let (fold, foldStart) = takePendingFold()
         _ = try? await callNoted(.tickDue(fold: fold, foldStart: foldStart, epoch: epoch), cancellation: .ignoresCancel)
@@ -371,6 +380,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
 
     /// Tests: the tick and sync loops' tasks (4e).
     func loopTasksForTesting() -> (tick: Task<Void, Never>?, sync: Task<Void, Never>?) { (tickLoop, syncLoop) }
+
+    /// Tests: the tick deadline the sync loop folds against.
+    func nextTickDeadlineForTesting() -> ContinuousClock.Instant? { nextTickDeadline }
 
     /// Tests: configures the loops again with `epoch`, as a second `.startLoops` would (S2). Its
     /// `.initializeDone` is not sent: the initialization ended at the first start.
