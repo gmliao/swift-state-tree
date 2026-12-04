@@ -611,6 +611,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Called synchronously while one of the keeper's turn bodies runs (a callback during a port
     /// call), it is refused and changes nothing, and the land ends with
     /// `LandFailure.Kind.keeperReentry` (#700 K1b-5a), as the other adapter-facing entries are.
+    /// On a live keeper the refusal covers the whole step that runs the turn, not only its body:
+    /// a callback from any part of the step is refused the same way.
     public func setTransport(_ transport: LandKeeperTransport?) {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.setTransport(transport) } }
@@ -3427,7 +3429,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// In one synchronous segment it checks the land can take it, takes the input's sequence from
     /// the counter actions and client events use, and queues it; the keeper applies it in a turn
     /// of its own, in `(resolvedAtTick, sequence)` order with the land's other inputs, with the
-    /// system identity, and records it. It returns without waiting for that turn.
+    /// system identity, and records it. It doesn't wait for that turn, but doesn't promise to
+    /// return before it either: on a tickless land with no input drain running, the turn may
+    /// run in the submitting call, before it returns. Don't rely on either order.
     ///
     /// - Returns: `.accepted(sequence:)`, or `.refused(_)` with nothing queued: the keeper isn't
     ///   live, the land declares no `HandleServerInput` for `I`, it is draining, the input has no
