@@ -1983,7 +1983,12 @@ struct KeeperCoreLoopTests {
         await keeper.awaitInitialization()
         let recordHold = TestGate()
         defer { recordHold.open() }
+        // Review r1 on #1074 (P-C1): the loop's wakes, counted. Parked on `ticks`, the core's loop
+        // wakes once for tick 0 and not again until the record is taken; a loop that only sent
+        // would wake again during the hold. The actor's loop takes no `.tickLoopWake`.
+        let wakes = CorePathRunCounter()
         await keeper.installHolds { point in
+            if point == .tickLoopWake { wakes.increment() }
             guard point == .turnRecord else { return }
             await recordHold.arrive()
         }
@@ -2005,6 +2010,7 @@ struct KeeperCoreLoopTests {
         #expect(deadline == late + interval, "the loop didn't settle on the next deadline: \(String(describing: deadline))")
         let committed = await keeper.debugLastCommittedTickId()
         #expect(recordHold.arrivalCount == 1 && committed == 0, "a tick started while tick 0's record was held: handoffs \(recordHold.arrivalCount), last tick \(committed)")
+        #expect(wakes.value == (path == .core ? 1 : 0), "the loop woke during the held record: \(wakes.value) wakes")
         await keeper.forceShutdown()
     }
 
