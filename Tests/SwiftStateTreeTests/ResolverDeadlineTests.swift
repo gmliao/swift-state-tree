@@ -7,6 +7,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 
 @StateNodeBuilder
@@ -53,13 +54,16 @@ struct DeadlineJoinResolver: ContextResolver {
 }
 
 /// OnLeave: "leaver-<n>" waits on `DeliveryGates` gate n, a key from `freshKey()`, ignoring
-/// cancellation (its OnJoin passes).
+/// cancellation (its OnJoin passes); "leavefail-<n>" waits the same way, then throws.
 struct DeadlineLeaveResolver: ContextResolver {
     typealias Output = DeadlineResolverOutput
     static func resolve(ctx: ResolverContext) async throws -> DeadlineResolverOutput {
         let id = ctx.playerID.rawValue
         if id.hasPrefix("leaver-") {
             await DeliveryGates.gate(Int(id.split(separator: "-").last ?? "") ?? 0).enterAndWait()
+        } else if id.hasPrefix("leavefail-") {
+            await DeliveryGates.gate(Int(id.split(separator: "-").last ?? "") ?? 0).enterAndWait()
+            throw ResolverError.dataLoadFailed("leavefail")
         }
         return DeadlineResolverOutput(value: 0)
     }
@@ -91,6 +95,24 @@ private func makeDeadlineDefinition(destroyWhenEmpty: Bool) -> LandDefinition<De
         }
         Lifetime {
             DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in }
+        }
+    }
+}
+
+/// Tickless, OnJoin and OnLeave with resolvers, destroyed 600 s after it empties: long enough
+/// that no timer fires before a case reads it.
+private func makeLongTimerDeadlineDefinition() -> LandDefinition<DeadlineTestState> {
+    Land("deadline-test-long-timer", using: DeadlineTestState.self) {
+        Rules {
+            OnJoin(resolvers: DeadlineJoinResolver.self) { state, _, ctx in
+                state.log.append("join:\(ctx.playerID.rawValue)")
+            }
+            OnLeave(resolvers: DeadlineLeaveResolver.self) { state, _, ctx in
+                state.log.append("leave:\(ctx.playerID.rawValue)")
+            }
+        }
+        Lifetime {
+            DestroyWhenEmpty(after: .seconds(600)) { _, _ in }
         }
     }
 }
@@ -422,6 +444,113 @@ struct ResolverDeadlineTests {
         }) != nil else { return }
         await #expect(throws: (any Error).self) { try await joining.value }
         #expect(await keeper.playerCount() == 0)
+    }
+
+    /// P-B1 (Review r4 on #1037): an OnLeave resolver that fails after the drain started must not
+    /// arm the empty-room timer, as its success branch doesn't (`guard !side.isDraining`). The
+    /// drain is held right after `isDraining` is set; the resolver fails inside that window.
+    @Test("An OnLeave resolver that fails after the drain started arms no destroy timer", arguments: CorePathCase.allCases)
+    func leaveFailureAfterDrainArmsNoTimer(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<DeadlineTestState>(definition: makeLongTimerDeadlineDefinition(), initialState: DeadlineTestState(), autoStartLoops: false)
+        }
+        let metrics = ResolverDeadlineMetrics()
+        let key = DeliveryGates.freshKey()
+        let gate = DeliveryGates.gate(key)
+        let drainHold = TestGate()
+        defer { gate.release(); drainHold.open() }
+        await keeper.installHolds(holdsDrainStart: true) { point in
+            guard point == .drainStart else { return }
+            await drainHold.arrive()
+        }
+        let player = PlayerID("leavefail-\(key)"), client = ClientID("c-leavefail-\(key)")
+        try await withDeadline(generous, metrics: metrics) {
+            try await keeper.join(playerID: player, clientID: client, sessionID: SessionID("s-leavefail-\(key)"))
+        }
+        #expect(await keeper.destroyTimerForTesting() == nil, "no timer while the player is in")
+        let leaving = Task {
+            try await withDeadline(generous, metrics: metrics) {
+                try await keeper.leave(playerID: player, clientID: client, sessionID: SessionID("s-leavefail-\(key)"))
+            }
+        }
+        guard await gate.waitUntilEntered("the OnLeave resolver") else { return }
+        let stopping = Task { await keeper.forceShutdown() }
+        // Bounded at 10 s, inside the suite's one-minute limit: a missing hold fails by name.
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await drainHold.waitForArrivals(1) }) else {
+            Issue.record("the drain never started while the OnLeave resolver was held"); return
+        }
+        #expect(keeper.isDraining)
+        // The resolver throws now, inside the drain's window.
+        gate.release()
+        if case .timedOut = await raceDeadline(.seconds(10), { _ = await leaving.result }) {
+            Issue.record("the leave never returned"); return
+        }
+        #expect(metrics.snapshot.onLeaveDropped == 1, "the failure branch ran")
+        #expect(await keeper.destroyTimerForTesting() == nil, "a failed OnLeave after the drain armed a timer")
+        drainHold.open()
+        if case .timedOut = await raceDeadline(.seconds(10), { await stopping.value }) {
+            Issue.record("the shutdown never ended")
+        }
+    }
+
+    /// P-B1's complement (Review r1 on #1063): with no drain, a failed OnLeave still arms the
+    /// empty-room timer. A guard turned into an unconditional return fails here.
+    @Test("An OnLeave resolver that fails with no drain arms the destroy timer", arguments: CorePathCase.allCases)
+    func leaveFailureWithoutDrainArmsTheTimer(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<DeadlineTestState>(definition: makeLongTimerDeadlineDefinition(), initialState: DeadlineTestState(), autoStartLoops: false)
+        }
+        let metrics = ResolverDeadlineMetrics()
+        let key = DeliveryGates.freshKey()
+        let gate = DeliveryGates.gate(key)
+        gate.release()
+        let player = PlayerID("leavefail-\(key)"), client = ClientID("c-leavefail-\(key)"), session = SessionID("s-leavefail-\(key)")
+        try await withDeadline(generous, metrics: metrics) {
+            try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        }
+        _ = try? await withDeadline(generous, metrics: metrics) {
+            try await keeper.leave(playerID: player, clientID: client, sessionID: session)
+        }
+        #expect(metrics.snapshot.onLeaveDropped == 1, "the failure branch ran")
+        #expect(await keeper.destroyTimerForTesting() != nil, "a failed OnLeave with no drain armed no timer")
+        await keeper.forceShutdown()
+    }
+
+    /// Review r1 on #1063: a tickless leave's L3 arm, after its input turn's record, finds a drain
+    /// that started while the record was held: no timer is armed. The record's handoff is held
+    /// at `.turnRecord`; a land failure starts the drain meanwhile (`isDraining` at once).
+    @Test("A tickless leave whose record was held across the drain's start arms no destroy timer", arguments: CorePathCase.allCases)
+    func leaveRecordHeldAcrossTheDrainArmsNoTimer(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<DeadlineTestState>(definition: makeLongTimerDeadlineDefinition(), initialState: DeadlineTestState(),
+                                          enableLiveStateHashRecording: true, autoStartLoops: false,
+                                          landID: "leave-l3-\(path.rawValue)-\(UUID().uuidString)")
+        }
+        let metrics = ResolverDeadlineMetrics()
+        let key = DeliveryGates.freshKey()
+        DeliveryGates.gate(key).release()
+        let player = PlayerID("leavel3-\(key)"), client = ClientID("c-leavel3-\(key)"), session = SessionID("s-leavel3-\(key)")
+        try await withDeadline(generous, metrics: metrics) {
+            try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        }
+        let record = TestGate()
+        defer { record.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await record.arrive()
+        }
+        let leaving = Task { _ = try? await keeper.leave(playerID: player, clientID: client, sessionID: session) }
+        guard await record.waitForArrivals(1) else { Issue.record("the leave's record never reached its handoff"); return }
+        // A land failure starts the drain in its own step (`isDraining` from there); a stop would
+        // wait for its input turn, behind the held record.
+        await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "leave-l3", position: LandFailurePosition(stage: .syncPhase)))
+        #expect(keeper.isDraining)
+        record.open()
+        if case .timedOut = await raceDeadline(.seconds(10), { await leaving.value }) {
+            Issue.record("the leave never returned"); return
+        }
+        #expect(await keeper.destroyTimerForTesting() == nil, "the leave's L3 armed a timer after the drain started")
+        await keeper.waitUntilDrained()
     }
 
     @Test("A join that fails after a newer join of the player replaced its entry leaves the newer player alone")

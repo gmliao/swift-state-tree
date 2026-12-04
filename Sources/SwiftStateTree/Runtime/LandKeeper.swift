@@ -458,7 +458,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     // The model's fields that tests and diagnostics read, under their old names.
     /// Server inputs refused because the in-flight cap was reached.
-    public var serverInputCapRejections: Int { model.serverInputCapRejections }
+    public var serverInputCapRejections: Int {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.serverInputCapRejections() } }
+        return model.serverInputCapRejections
+    }
     var foldedSyncs: Int { model.foldedSyncs }
     var overdueFoldedSyncs: Int { model.overdueFoldedSyncs }
     var lateFoldedSyncs: Int { model.lateFoldedSyncs }
@@ -634,7 +637,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Transport calls made after the destruction finished, dropped (events, sync requests).
     /// The adapter counted such late frames as dropped (`droppedAfterFinish`) while it was
     /// attached; once it is released the keeper counts them here (#346).
-    package var transportCallsAfterDestruction: Int { releasedTransport?.dropped ?? 0 }
+    package var transportCallsAfterDestruction: Int {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.transportCallsAfterDestruction() } }
+        return releasedTransport?.dropped ?? 0
+    }
 
 
     /// Tests: the transport attached now (after the destruction, the released placeholder,
@@ -682,6 +688,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         set { drainHandle.task = newValue }
     }
     private let drainFlag = KeeperDrainFlag()
+
+    /// Tests: the waiters parked on the shared drain flag (the core path's failure and
+    /// drain-start waits), so a case can order its event after a waiter parked.
+    package nonisolated var drainFlagWaitersForTesting: (failure: Int, drainStarted: Int) { drainFlag.waiterCountsForTesting }
+    /// Tests: `hook` runs each time a failure or drain-start waiter parks on the shared flag.
+    package nonisolated func onDrainFlagWaiterParkedForTesting(_ hook: (@Sendable () -> Void)?) { drainFlag.onWaiterParkedForTesting(hook) }
 
     /// The land is being destroyed, or was: it became empty and its destruction started.
     ///
@@ -741,6 +753,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `waitUntilDrained()` returns at once. Also returns when its task is cancelled; a test
     /// bounds it with that (`withinHangBound`), since no destruction may ever start.
     package func waitUntilDrainStartedForTesting() async {
+        // The core path (4d-5 PR B, 3c): the waiter parks on the shared flag, which the core's
+        // drain request resumes.
+        if liveTurns != nil { return await drainFlag.waitUntilDrainRequestedForTesting() }
         guard drainTask == nil else { return }
         let id = nextDrainStartedWaiterForTesting
         nextDrainStartedWaiterForTesting += 1
@@ -773,11 +788,15 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     private var holds = HoldPoints<LandKeeperHoldPoint>()
 
     /// Installs (or, with `nil`, removes) the hold hook for every `LandKeeperHoldPoint` (tests).
-    func installHolds(_ hook: (@Sendable (LandKeeperHoldPoint) async -> Void)?) {
+    /// On the core, `.drainStart` is reached only with `holdsDrainStart`: its seam moves the
+    /// drain's start into a task, which a test holding other points must not get.
+    func installHolds(holdsDrainStart: Bool = false, _ hook: (@Sendable (LandKeeperHoldPoint) async -> Void)?) {
         holds.install(hook)
         turnSide.holdPoints.install(hook)
         // The core path: the core's side takes the side's hold points (the empty-room timer's).
         if let liveTurns { forwardSync(to: liveTurns) { core in core.store.withSide { $0.holdPoints.install(hook) } } }
+        // The core path: the core's action-job effect takes `.actionComplete` (4d-5 PR B, 3c).
+        liveTurns?.keeperHolds.install(hook, holdsDrainStart: holdsDrainStart)
     }
 
     /// Tests: `HoldPoints.installResumed` on the keeper's own hold points (not the side's).
@@ -1085,7 +1104,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Whether this keeper runs its sync phases in its turns (tests and diagnostics).
     public func isUsingInTurnSync() -> Bool {
-        syncsInTurn
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.isUsingInTurnSync() } }
+        return syncsInTurn
     }
 
     // MARK: Debug freeze state (see `debugFreeze(generation:timeout:)`)
@@ -1350,7 +1370,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // teardown, which would hold the keeper), its own drain handle and gate box. It
             // shares the boxes the keeper's nonisolated reads answer from: the drain flag, the
             // failure mailbox, the bound requester, the output counters and the abandonment
-            // counter. Server inputs from a body are a step-3b row (`.unavailable` until then).
+            // counter. A body's server inputs reach the core through a weak reference, filled
+            // once the core exists (PR B, B5).
             // The transport moves to the core's side, whose drain detaches it (M10). Kept on the
             // keeper too, the keeper would hold it after that detach: the adapter holds the
             // keeper, so the two would never be released (Review S1 on #1017).
@@ -1364,7 +1385,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 readOnlyHandlerOutputsDropped: readOnlyHandlerOutputsDropped,
                 boundRequester: boundRequester,
                 abandonmentCounter: abandonmentCounter,
-                serverInputs: .unavailable,
+                // The box is held strongly (nothing else holds it); it holds the core weakly.
+                serverInputs: ServerInputSubmitter { [coreReference] input in
+                    guard let core = coreReference.core else { return .refused(.draining) }
+                    return await core.submitServerInput(input)
+                },
                 collector: outputCollector,
                 sequenceLease: KeeperSequenceLease(),
                 drainFlag: drainFlag,
@@ -1736,13 +1761,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///
     /// This is a read-only view of the state. Mutations should be done through action/event handlers.
     public func currentState() -> State {
-        model.state
+        // The core path (4d-5 step 3b): the facade twin answers.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.currentState() } }
+        return model.state
     }
 
     /// `currentState()`, with where it was read and whether the sync stream is recorded, from
     /// the same job.
     package func currentStateLocated() -> (state: State, position: SyncReadPosition, recordsSyncStream: Bool) {
-        (model.state, model.syncReadPosition(behavior, turnSide), recordsSyncStream)
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.currentStateLocated() } }
+        return (model.state, model.syncReadPosition(behavior, turnSide), recordsSyncStream)
     }
 
     /// Whether this keeper syncs the land periodically on its own: its loops auto-start and either
@@ -1756,14 +1784,19 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// refuse a registration whose session the entry doesn't name (#531), by the rule of
     /// `rejectSenderIfSuperseded`.
     package func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?)? {
-        model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID) }
+        if let liveTurns {
+            let entry = forwardSync(to: liveTurns) { $0.entrySession(for: playerID) }
+            return entry.map { (clientID: $0.clientID, sessionID: $0.sessionID) }
+        }
+        return model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID) }
     }
 
     /// Returns the current number of players in the land.
     ///
     /// This counts unique players (not connections), as a player can have multiple connections.
     public func playerCount() -> Int {
-        model.players.count
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.playerCount() } }
+        return model.players.count
     }
 
     /// Get the ReevaluationRecorder instance (for testing/debugging).
@@ -2847,6 +2880,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Observation only: it never releases a job, and a job that never ends keeps it waiting.
     package func waitForActionJobs() async {
         await holds.at(.waitForActionJobs)
+        // The core path (4d-5 PR B, B2): the hold above is the facade's too, then the core's wait.
+        // Bound, not started: a read-only wait starts no initialization (Review r1 on #1063).
+        if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.waitForActionJobs() }
         // Captured after the hold, before the next await: the tables change while this waits.
         for (sequence, side) in turnSide.actions.jobTasks {
             let task = side.installedTask, abandonment = side.abandonment
@@ -3313,6 +3349,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests only: overrides `SERVER_INPUT_IN_FLIGHT_MAX_PER_LAND` for this keeper.
     package func setServerInputMaxInFlightForTesting(_ limit: Int) {
         turnSide.serverInputMaxInFlight = limit
+        // The core path: the core's side counts the in-flight inputs (Review r1 on #1063).
+        if let liveTurns {
+            forwardSync(to: liveTurns) { core in
+                core.bindOwned()
+                core.store.withSide { $0.serverInputMaxInFlight = limit }
+            }
+        }
     }
 
     /// Tests only: server inputs submitted and not yet applied.
@@ -3489,6 +3532,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// ready inputs as input turns; when an input drain is already scheduled but has not run
     /// yet, it can return before those inputs are applied (the drain applies them).
     public func stepTickOnce() async {
+        // The core path (4d-5 PR B, B2): the core steps a `.tickDue` (until 4e's loop driver
+        // owns ticks).
+        if let liveTurns { await liveTurns.startOwned(); return await liveTurns.stepTickOnce() }
         guard (try? await ensureInitialized()) != nil else { return }
         await runTick(allowWhenNoTickTask: true)
     }
@@ -4291,7 +4337,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Ticks (and initialize) whose live state hash could not be computed and were recorded as
     /// `ReevaluationEngine.unavailableHash`.
-    public var stateHashUnavailableCount: Int { model.stateHashUnavailableTotal }
+    public var stateHashUnavailableCount: Int {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.stateHashUnavailableCount() } }
+        return model.stateHashUnavailableTotal
+    }
 
 
 
@@ -4300,7 +4349,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Whether this keeper records its sync stream: live, with a recorder, and in-turn sync on.
     /// The adapter asks it (through `assumeIsolated`, on the shared executor) before planning.
     package var recordsSyncStream: Bool {
-        behavior.config.mode == .live && reevaluationRecorder != nil && syncsInTurn
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.recordsSyncStream() } }
+        return behavior.config.mode == .live && reevaluationRecorder != nil && syncsInTurn
     }
 
 
@@ -4486,6 +4536,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// keeper's port calls) is refused and ends the land (`noteReentry`); the bodies record
     /// through `recordSyncStream`.
     package func submitSyncStream(_ drafts: [SyncStreamDraft], outsideTurn: Bool = false) {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.submitSyncStream(drafts, outsideTurn: outsideTurn) } }
         guard sentinel.bodyDepth == 0 else {
             noteReentry(through: "submitSyncStream")
             return
@@ -4742,6 +4793,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// for example, while another retires), or when its task is cancelled. Interim: the core's
     /// quiescence wait (#702) replaces this.
     package func waitForRequestedSyncTurnsForTesting(atMost count: Int) async {
+        // The core path (Review r1 on #1063): the core's count, not this keeper's idle model.
+        if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.waitForRequestedSyncWorkForTesting(atMost: count) }
         guard model.requestedSyncWork > count else { return }
         let id = nextRequestedSyncWorkWaiterForTesting
         nextRequestedSyncWorkWaiterForTesting += 1
@@ -4763,7 +4816,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests: whether requested sync work is pending, without waiting.
-    package var hasRequestedSyncWorkForTesting: Bool { model.requestedSyncWork > 0 }
+    package var hasRequestedSyncWorkForTesting: Bool {
+        // The core path (Review r1 on #1063): the core's count.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.hasRequestedSyncWorkForTesting() } }
+        return model.requestedSyncWork > 0
+    }
 
     // MARK: - In-turn sync: tickless input turns
 
@@ -4809,6 +4866,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The plan's lifecycle ticket isn't needed: a transport serves one keeper instance, and a
     /// further failure of the same instance is a no-op (the first failure wins).
     package func submitLandFailure(_ failure: LandFailure) {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.submitLandFailure(failure) } }
         guard behavior.config.mode == .live else { return }
         guard !isDraining else {
             behavior.logger.debug("A land failure after the land started ending; the first cause stays", metadata: [
@@ -4833,6 +4891,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// after the submitter returns; the bound is only a hang guard.
     @discardableResult
     package func waitForFailureForTesting(hangBound: Duration = .seconds(30)) async -> Bool {
+        // The core path (4d-5 PR B, 3c): the waiter parks on the shared flag the core sets.
+        if liveTurns != nil { return await drainFlag.waitForFailureForTesting(hangBound: hangBound) }
         guard failure == nil else { return true }
         nextFailureWaiterForTesting += 1
         let id = nextFailureWaiterForTesting
@@ -4851,6 +4911,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Test hook: reports `failure` as a further producer would (part A has one producer, the
     /// in-turn plan throw), so a test can drive a second failure or one after a stop began.
     package func failLandForTesting(_ failure: LandFailure) {
+        // The core path (4d-5 PR B, Review r1 MF2): the test-only `.failLandForTesting`, whose step
+        // calls `failLand`, stepped before the send returns, as this hook applies the failure
+        // before it returns. Bound, not started: the hook starts no initialization.
+        if let liveTurns {
+            forwardSync(to: liveTurns) { core in
+                core.bindOwned()
+                core.sendNoted(.failLandForTesting(failure))
+            }
+            return
+        }
         // In a turn, as every failure is applied: a callback from the gate close is refused.
         withTurn { m, side, outputs in m.failLand(behavior, &side, &outputs, failure) }
     }
@@ -5198,8 +5268,28 @@ final class KeeperDrainFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var setCause: LandDestructionCause?
     private var setFailure: LandFailure?
+    // Tests only (the core path's twins of the keeper's failure and drain-start waits, 4d-5
+    // PR B, 3c). Each waiter is registered after a check of the flag in the same lock section,
+    // and each continuation leaves its table under the lock before it is resumed, outside it:
+    // no lost wakeup, no double resume.
+    private var drainWasRequested = false
+    private var failureWaiters: [UInt64: CheckedContinuation<Bool, Never>] = [:]
+    private var drainStartedWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
+    /// Waiters whose bound or cancel came before they parked: they return at once.
+    private var endedBeforeParking: Set<UInt64> = []
+    private var nextWaiter: UInt64 = 0
 
     var isSet: Bool { cause != nil }
+
+    /// Tests: called after a failure or drain-start waiter parked, outside the lock: the park's
+    /// event, so a test needs no spin (Review r1 on #1063).
+    private var onWaiterParked: (@Sendable () -> Void)?
+    func onWaiterParkedForTesting(_ hook: (@Sendable () -> Void)?) { lock.withLock { onWaiterParked = hook } }
+
+    /// Tests: the parked failure and drain-start waiters.
+    var waiterCountsForTesting: (failure: Int, drainStarted: Int) {
+        lock.withLock { (failureWaiters.count, drainStartedWaiters.count) }
+    }
 
     var cause: LandDestructionCause? {
         lock.lock()
@@ -5223,12 +5313,90 @@ final class KeeperDrainFlag: @unchecked Sendable {
     /// Sets the flag with cause `.failed` and stores `failure`, if no cause was set yet.
     /// Returns whether this call set it.
     func setFailed(_ failure: LandFailure) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard setCause == nil else { return false }
-        setCause = .failed
-        setFailure = failure
+        let waiters: [CheckedContinuation<Bool, Never>]? = lock.withLock {
+            guard setCause == nil else { return nil }
+            setCause = .failed
+            setFailure = failure
+            defer { failureWaiters.removeAll() }
+            return Array(failureWaiters.values)
+        }
+        guard let waiters else { return false }
+        for waiter in waiters { waiter.resume(returning: true) }
         return true
+    }
+
+    /// The core's drain was requested (its `drainRequested`, set where the keeper installs its
+    /// `drainTask`): resumes the drain-start waiters once.
+    func noteDrainRequested() {
+        let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+            guard !drainWasRequested else { return [] }
+            drainWasRequested = true
+            defer { drainStartedWaiters.removeAll() }
+            return Array(drainStartedWaiters.values)
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func newWaiterID() -> UInt64 {
+        lock.withLock {
+            nextWaiter &+= 1
+            return nextWaiter
+        }
+    }
+
+    /// Tests (the core path's `waitForFailureForTesting`): true once a failure is set, false at
+    /// `hangBound`. A cancelled caller still waits for one of the two, as the keeper's does.
+    func waitForFailureForTesting(hangBound: Duration) async -> Bool {
+        let id = newWaiterID()
+        let expiry = Task {
+            try? await safeTaskSleep(for: hangBound)
+            guard !Task.isCancelled else { return }
+            self.endFailureWaiter(id)
+        }
+        defer { expiry.cancel() }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let (answer, parked): (Bool?, (@Sendable () -> Void)?) = lock.withLock {
+                if setFailure != nil { return (true, nil) }
+                if endedBeforeParking.remove(id) != nil { return (false, nil) }
+                failureWaiters[id] = continuation
+                return (nil, onWaiterParked)
+            }
+            if let answer { continuation.resume(returning: answer) }
+            parked?()
+        }
+    }
+
+    private func endFailureWaiter(_ id: UInt64) {
+        let waiter: CheckedContinuation<Bool, Never>? = lock.withLock {
+            if let waiter = failureWaiters.removeValue(forKey: id) { return waiter }
+            if setFailure == nil { endedBeforeParking.insert(id) }
+            return nil
+        }
+        waiter?.resume(returning: false)
+    }
+
+    /// Tests (the core path's `waitUntilDrainStartedForTesting`): returns once the core's drain
+    /// was requested, or when the caller is cancelled, as the keeper's.
+    func waitUntilDrainRequestedForTesting() async {
+        let id = newWaiterID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let (ready, parked): (Bool, (@Sendable () -> Void)?) = lock.withLock {
+                    if drainWasRequested || endedBeforeParking.remove(id) != nil { return (true, nil) }
+                    drainStartedWaiters[id] = continuation
+                    return (false, onWaiterParked)
+                }
+                if ready { continuation.resume() }
+                parked?()
+            }
+        } onCancel: {
+            let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
+                if let waiter = drainStartedWaiters.removeValue(forKey: id) { return waiter }
+                if !drainWasRequested { endedBeforeParking.insert(id) }
+                return nil
+            }
+            waiter?.resume()
+        }
     }
 }
 
@@ -6519,6 +6687,11 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) {
+        // A draining land is destroyed by its drain: no empty-room timer is armed after the drain
+        // started, from any site (a failed OnLeave, a tickless leave's L3 after its record, a
+        // leave or a failed OnJoin; Review r1 on #1063, extending P-B1). The drain's start
+        // cancelled any armed ticket (`drainBegin`).
+        guard !side.isDraining else { return }
         guard players.isEmpty, let delay = behavior.definition.config.destroyWhenEmptyAfter else { return }
         let ticket = side.replaceDestroyTicket()
         // A copy, so the timer doesn't hop to the keeper for it.
@@ -6663,6 +6836,8 @@ extension KeeperModel {
             "playerID": .string(capture.playerID.rawValue),
             "error": .string("\(error)"),
         ])
+        // A drain that started during the resolvers destroys the land: `scheduleDestroyIfNeeded`
+        // arms no timer then (Review r4 on #1037; P-B1).
         scheduleDestroyIfNeeded(behavior, &side, &outputs)
     }
 
@@ -7299,7 +7474,7 @@ extension KeeperModel {
     }
 
     /// Where a plan reading the state now reads it, on the model a turn body holds.
-    fileprivate func syncReadPosition(_ behavior: KeeperBehavior<State>, _ side: KeeperTurnSide) -> SyncReadPosition {
+    func syncReadPosition(_ behavior: KeeperBehavior<State>, _ side: KeeperTurnSide) -> SyncReadPosition {
         SyncReadPosition(
             observedTickId: lastCommittedTickId,
             sequence: sequence.next,
