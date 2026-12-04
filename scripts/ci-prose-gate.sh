@@ -13,14 +13,16 @@
 #                 - no path touched, either side of a rename included, is guarded (the list, this
 #                   script, the reader lint, a workflow, pr-ci-status.sh), and every one is prose;
 #                 - this workflow has a pull_request run on `before` that is a full run (full-ci
-#                   succeeded or not finished) or itself a prose reuse (prose-gate succeeded,
-#                   full-ci skipped).
+#                   succeeded or not finished) or itself a prose reuse (its `prose-reuse` marker
+#                   job succeeded). A draft's run, whose heavy jobs skipped for the draft, is
+#                   neither.
 #               Anything else, an API error included, is false.
 #   cancel      when prose_only is false and the pull request is from this repository, the
 #               workflow's runs on the branch that are not completed, have another head, were
 #               created before this run, and whose head isn't a descendant of this head are
 #               cancelled. Each head has its own concurrency group, so nothing else cancels them.
-#               A re-run (run_attempt > 1) cancels nothing.
+#               A re-run (run_attempt > 1) cancels nothing. A cancel that fails prints a WARN line
+#               and doesn't fail the gate: the older run then finishes, which costs time only.
 #
 # The gate is the pull request's own code, so it is not the guard: pr-ci-status.sh, run from main's
 # copy, decides what a reuse covers. A failed gate leaves prose_only unset, and the heavy jobs run.
@@ -37,6 +39,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 
 LIST = "scripts/ci-prose-paths.txt"
 # Never prose, whatever any version of the list says. pr-ci-status.sh holds the same set; its
@@ -138,7 +141,7 @@ def reusable_run_on(api, repo, workflow, sha):
         jobs = jobs_of(api, repo, r["id"])
         if "full-ci" in jobs and jobs["full-ci"] in ("success", None):
             return True
-        if jobs.get("prose-gate") == "success" and jobs.get("full-ci") == "skipped":
+        if jobs.get("prose-reuse") == "success":
             return True
     return False
 
@@ -174,7 +177,8 @@ def cancel_older(env, workflow, api):
     if env.get("HEAD_REPO") != repo or int(env.get("RUN_ATTEMPT") or "1") > 1:
         return []
     mine = api(f"repos/{repo}/actions/runs/{env['RUN_ID']}")["created_at"]
-    runs = api(f"repos/{repo}/actions/runs?branch={env['BRANCH']}&event=pull_request&per_page=100")["workflow_runs"]
+    branch = urllib.parse.quote(env["BRANCH"], safe="")
+    runs = api(f"repos/{repo}/actions/runs?branch={branch}&event=pull_request&per_page=100")["workflow_runs"]
     out = []
     for r in runs:
         if (r["path"] != workflow or r["status"] == "completed" or r["head_sha"] == head
@@ -183,7 +187,12 @@ def cancel_older(env, workflow, api):
         # A descendant of this head is a newer push whose run was created first: keep it.
         if api(f"repos/{repo}/compare/{head}...{r['head_sha']}").get("status") in ("ahead", "identical"):
             continue
-        api(f"repos/{repo}/actions/runs/{r['id']}/cancel", "POST")
+        try:
+            api(f"repos/{repo}/actions/runs/{r['id']}/cancel", "POST")
+        except ApiError as error:
+            # It may have completed meanwhile (409); either way the run only finishes.
+            print(f"prose-gate: WARN can't cancel run {r['id']} (head {r['head_sha'][:8]}): {error}")
+            continue
         out.append((r["id"], r["head_sha"]))
     return out
 
@@ -197,8 +206,11 @@ def run(workflow, env, api, output):
         with open(output, "a", encoding="utf-8") as f:
             f.write(f"prose_only={'true' if prose else 'false'}\n")
     if not prose:
-        for run_id, sha in cancel_older(env, workflow, api):
-            print(f"prose-gate: cancelled run {run_id} (head {sha[:8]})")
+        try:
+            for run_id, sha in cancel_older(env, workflow, api):
+                print(f"prose-gate: cancelled run {run_id} (head {sha[:8]})")
+        except (ApiError, KeyError, ValueError) as error:
+            print(f"prose-gate: WARN can't list the older runs to cancel: {error}")
     return 0
 
 
@@ -303,7 +315,10 @@ def self_test():
     prose("a run on before whose full CI skipped (draft)", False, compare={(A, B): cmp(["Notes/p.md"])},
           runs_on=FULL_ON_A, jobs={1: {"prose-gate": "skipped", "full-ci": "skipped"}})
     prose("a reused run on before (a chain of prose pushes)", True, compare={(A, B): cmp(["Notes/p.md"])},
-          runs_on=FULL_ON_A, jobs={1: {"prose-gate": "success", "full-ci": "skipped"}})
+          runs_on=FULL_ON_A, jobs={1: {"prose-gate": "success", "full-ci": "skipped", "prose-reuse": "success"}})
+    prose("a draft's run on before (gate success, heavy jobs and the marker skipped) isn't a reuse", False,
+          compare={(A, B): cmp(["Notes/p.md"])},
+          runs_on=FULL_ON_A, jobs={1: {"prose-gate": "success", "full-ci": "skipped", "prose-reuse": "skipped"}})
     prose("a full run on before still running", True, compare={(A, B): cmp(["Notes/p.md"])},
           runs_on=FULL_ON_A, jobs={1: {"prose-gate": "success", "full-ci": None}})
     prose("another workflow's run on before doesn't count", False, compare={(A, B): cmp(["Notes/p.md"])},
@@ -328,11 +343,37 @@ def self_test():
     cancelled("a re-run cancels nothing", [], env(RUN_ATTEMPT="2"), branch_runs=[brun(1, A, "T1")], compare={(B, A): {"status": "behind"}})
     cancelled("a fork cancels nothing", [], env(HEAD_REPO="fork/r"), branch_runs=[brun(1, A, "T1")], compare={(B, A): {"status": "behind"}})
     cancelled("a force-pushed older head is cancelled", [1], branch_runs=[brun(1, A, "T1")], compare={(B, A): {"status": "diverged"}})
+    api = fake(branch_runs=[brun(1, A, "T1"), brun(2, C, "T2")], compare={(B, A): {"status": "behind"}, (B, C): {"status": "behind"}},
+               fail=("runs/1/cancel",))
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        got = [i for i, _ in cancel_older(env(), W, api)]
+    check("a failed cancel goes on to the next run", got, [2])
 
     # run(): a prose-only push writes the output and cancels nothing.
     api = fake(compare={(A, B): cmp(["Notes/p.md"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS, branch_runs=[brun(1, A, "T1")])
     run(W, env(), api, None)
     check("a prose-only push cancels nothing", [p for m, p in api.calls if m == "POST"], [])
+
+    # A cancel that fails is a WARN: the gate still succeeds and writes its output.
+    import contextlib
+    import io
+    import tempfile
+    for name, fail in (("a failed cancel", ("/cancel",)), ("a failed run listing", ("runs?branch=",))):
+        api = fake(compare={(B, A): {"status": "behind"}}, branch_runs=[brun(1, A, "T1")], fail=fail)
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as shown:
+            output = os.path.join(tmp, "out")
+            code = run(W, env(EVENT_ACTION="opened", BEFORE=""), api, output)
+            written = open(output, encoding="utf-8").read()
+        check(f"{name} is a WARN, not a red gate", (code, written, "prose-gate: WARN can't" in shown.getvalue()),
+              (0, "prose_only=false\n", True))
+
+    # The branch goes into the query URL-encoded.
+    api = fake(branch_runs=[])
+    cancel_older(env(BRANCH="feat/a+b#1"), W, api)
+    check("the branch is URL-encoded", [p for _, p in api.calls if "branch=" in p],
+          [f"repos/{R}/actions/runs?branch=feat%2Fa%2Bb%231&event=pull_request&per_page=100"])
     return ok
 
 

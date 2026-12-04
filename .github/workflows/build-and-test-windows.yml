@@ -140,6 +140,17 @@ jobs:
     steps:
     - run: echo "Full CI runs on this head; scripts/pr-ci-status.sh reads this job."
 
+  # The positive marker of a prose reuse: runs only when the gate said this push is prose only.
+  # A draft's run (heavy jobs skipped, gate success) has it skipped, so neither the next push's gate
+  # nor scripts/pr-ci-status.sh can take a draft run for a reuse.
+  prose-reuse:
+    needs: prose-gate
+    if: ${{ needs.prose-gate.outputs.prose_only == 'true' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+    - run: echo "Prose-only push; scripts/pr-ci-status.sh reuses an earlier head's full run."
+
   windows:
     name: build and test (Windows)
     needs: prose-gate

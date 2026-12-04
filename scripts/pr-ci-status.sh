@@ -61,8 +61,10 @@
 # can't be told apart from one that shouldn't run: 1, never a wait that doesn't end.
 #
 # A prose-only push (#1061): a heavy workflow's prose-gate job skips the heavy jobs and full-ci on a
-# push whose delta since the previous head is prose only. For such a head the verdict reuses the
-# full run of the newest earlier head E on the branch for which:
+# push whose delta since the previous head is prose only, and its `prose-reuse` marker job runs (a
+# draft's run, whose heavy jobs skipped for the draft, has the marker skipped: never a reuse). For
+# a head whose newest run has the marker, the verdict reuses the full run of the newest earlier
+# head E on the branch for which:
 #   - compare `E...head` is a plain descent (ahead, fewer than 300 files, every commit listed, no
 #     merge commit);
 #   - no path, either side of a rename, is guarded (the prose list, the gate, the reader lint, a
@@ -70,7 +72,9 @@
 #   - every path is prose by scripts/ci-prose-paths.txt read at the pull request's base, never at
 #     the head or from this checkout.
 # E's run is judged as a full run, and the head's own run must pass its cheap jobs. A fork's pull
-# request reuses nothing. The summary line names each reused head.
+# request reuses nothing. The summary line names each reused head. The window: one page of the
+# branch's newest 100 pull_request runs, and of those the newest 20 heads with a run of the
+# workflow; an E older than that isn't found, and the verdict fails with the `ci:full` hint.
 #
 # This script is the guard against a pull request that rewrites its own verdict, so the verdict is
 # main's copy: `git fetch origin && git show origin/main:scripts/pr-ci-status.sh | bash -s <n>`.
@@ -101,6 +105,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import urllib.parse
 
 ROOT = pathlib.Path(sys.argv[1])
 # The file this script runs from; empty when it is piped in (`git show origin/main:… | bash -s`).
@@ -372,7 +377,7 @@ def evidence(path, jobs):
     advisory succeeded; or, in the Windows workflow, whose only job besides the marker is the
     advisory Windows job, that job (by name) ran: success or failure (a WARN). No jobs, only
     skips, or a cancelled or timed-out job is no evidence."""
-    real = [j for j in jobs if j["name"] not in ("full-ci", "prose-gate")]
+    real = [j for j in jobs if j["name"] not in ("full-ci", "prose-gate", "prose-reuse")]
     if any(j["conclusion"] == "success" and not advisory(path, j["name"]) for j in real):
         return True
     return path == WINDOWS and any(j["name"] == WINDOWS_JOB and j["conclusion"] in ("success", "failure") for j in real)
@@ -444,9 +449,10 @@ REUSE_HEADS = 20
 
 
 def prose_gated(jobs):
-    """Whether a run's prose gate said its push was prose only: the gate succeeded, full-ci skipped."""
+    """Whether a run is a prose reuse: its `prose-reuse` marker succeeded and full-ci skipped. A
+    draft's run has the gate succeed and the heavy jobs skip too, but its marker skipped."""
     by_name = {j["name"]: j["conclusion"] for j in jobs}
-    return by_name.get("prose-gate") == "success" and by_name.get("full-ci") == "skipped"
+    return by_name.get("prose-reuse") == "success" and by_name.get("full-ci") == "skipped"
 
 
 def compare_delta(api, base, head):
@@ -507,7 +513,7 @@ def reuse(api, pr, path, own, own_jobs):
         return 1, lines + [f"FAIL {path}: its run on {head[:8]} skipped the full CI, and there is no "
                            f"{PROSE_LIST} at the base {base_sha[:8]} to reuse a run by ({error}); "
                            f"label `ci:full` to run it on this head"], None
-    branch = pr["head"]["ref"]
+    branch = urllib.parse.quote(pr["head"]["ref"], safe="")
     runs = api(f"repos/{{owner}}/{{repo}}/actions/runs?branch={branch}&event=pull_request&per_page=100")["workflow_runs"]
     runs = sorted((r for r in runs if r["path"] == path and r["head_sha"] != head
                    and (r.get("head_repository") or {}).get("id") == head_repo),
@@ -547,8 +553,9 @@ def judge(path, chosen, chosen_jobs, full_ci, heavy, note=""):
     # workflow, or an advisory job). Any other conclusion fails at once, even while the run
     # goes on; an advisory job prints WARN.
     skip_ok = not heavy
+    # The prose-reuse marker skips on every run that isn't a prose reuse, a full run included.
     bad = [j for j in chosen_jobs if j["conclusion"] is not None and j["conclusion"] != "success"
-           and not (j["conclusion"] == "skipped" and skip_ok)]
+           and not (j["conclusion"] == "skipped" and (skip_ok or j["name"] == "prose-reuse"))]
     hard = [j for j in bad if not advisory(path, j["name"])]
     for j in bad:
         if j in hard:
@@ -679,6 +686,11 @@ def verdict(number, api):
             if not marker or marker[0]["conclusion"] != "skipped":
                 chosen, full_ci, chosen_jobs = r, (marker[0] if marker else None), jobs
                 break
+        if chosen is None and heavy and mine and readied_since(max(r["created_at"] for r in mine)):
+            # Only the draft's runs so far: the one `gh pr ready` starts isn't listed yet.
+            lines.append(f"WAIT {path}: marked ready after its newest run on {head[:8]}; the full run isn't listed yet")
+            worse(3)
+            continue
         if chosen is None and heavy and mine and prose_gated(jobs_of_run[mine[0]["id"]]):
             code, reused_lines, used = reuse(api, pr, path, mine[0], jobs_of_run[mine[0]["id"]])
             lines.extend(reused_lines)
@@ -701,10 +713,6 @@ def verdict(number, api):
                     # Its runs may not exist yet (right after a push or `gh pr ready`).
                     lines.append(f"WAIT {path}: no run on {head[:8]} yet, and these files trigger it: {shown}")
                     worse(3)
-            elif heavy and readied_since(max(r["created_at"] for r in mine)):
-                # Only the draft's runs so far: the one `gh pr ready` starts isn't listed yet.
-                lines.append(f"WAIT {path}: marked ready after its newest run on {head[:8]}; the full run isn't listed yet")
-                worse(3)
             elif heavy or trig is not False:
                 what = "skipped the full CI" if heavy else "skipped every job"
                 lines.append(f"FAIL {path}: its runs on {head[:8]} all {what}, and these files trigger it: {shown}")
@@ -1138,8 +1146,10 @@ CASES = [
 E1 = "e1" * 20
 E2 = "e2" * 20
 PROSE_TEXT = "# c\nNotes/**\ndocs/**\n**/*.md\n!**/*.docc/**\n!docs/turns/README*.md\n"
-GATED = (("prose-gate", "success"), ("full-ci", "skipped"), ("build", "skipped"))
-FULL = (("prose-gate", "success"), ("full-ci", "success"), ("build", "success"))
+GATED = (("prose-gate", "success"), ("full-ci", "skipped"), ("prose-reuse", "success"), ("build", "skipped"))
+FULL = (("prose-gate", "success"), ("full-ci", "success"), ("prose-reuse", "skipped"), ("build", "success"))
+# A draft's run: the gate succeeded, the heavy jobs skipped for the draft, the marker skipped.
+DRAFT = (("prose-gate", "success"), ("full-ci", "skipped"), ("prose-reuse", "skipped"), ("build", "skipped"))
 
 
 def compare(files, commits=1, total=None, status="ahead", merge=False):
@@ -1149,9 +1159,11 @@ def compare(files, commits=1, total=None, status="ahead", merge=False):
 
 
 def reuse_case(delta=("Notes/p.md",), own=GATED, own_status="completed", earlier=FULL, earlier_status="completed",
-               base_list=PROSE_TEXT, head_list=None, fork=False, branch=None, compares=None, cmp=None):
+               base_list=PROSE_TEXT, head_list=None, fork=False, branch=None, compares=None, cmp=None,
+               events=(), ref="topic"):
     """The head's newest run of the heavy workflow is prose-gated; E1's run on the branch is full."""
-    api = fixture(runs=[run(3, H, "T3", status=own_status)], job_map={3: jobs_of(*own)})
+    api = fixture(runs=[run(3, H, "T3", status=own_status)], job_map={3: jobs_of(*own)}, events=events)
+    api["repos/{owner}/{repo}/pulls/7"]["head"]["ref"] = ref
     if fork:
         api["repos/{owner}/{repo}/pulls/7"]["base"]["repo"] = {"id": 999}
     if base_list is not None:
@@ -1161,7 +1173,7 @@ def reuse_case(delta=("Notes/p.md",), own=GATED, own_status="completed", earlier
         api[f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={HEAD}"] = {
             "type": "file", "encoding": "base64", "content": base64.b64encode(head_list.encode()).decode()}
     branch_runs = branch if branch is not None else [run(2, H, "T2", head=E1, status=earlier_status)]
-    api["repos/{owner}/{repo}/actions/runs?branch=topic&event=pull_request&per_page=100"] = {
+    api[f"repos/{{owner}}/{{repo}}/actions/runs?branch={urllib.parse.quote(ref, safe='')}&event=pull_request&per_page=100"] = {
         "total_count": len(branch_runs), "workflow_runs": branch_runs}
     api["repos/{owner}/{repo}/actions/runs/2/jobs?per_page=100"] = jobs_of(*earlier)
     api["repos/{owner}/{repo}/actions/runs/1/jobs?per_page=100"] = jobs_of(*FULL)
@@ -1182,9 +1194,14 @@ CASES += [
     ("the reused run is judged as a full run: a skipped heavy job fails", 1,
      reuse_case(earlier=(("prose-gate", "success"), ("full-ci", "success"), ("build", "skipped"), ("examples", "success")))),
     ("the head's own prose-gated run still running waits", 3,
-     reuse_case(own=(("prose-gate", "success"), ("full-ci", "skipped"), ("lints", None)), own_status="in_progress")),
+     reuse_case(own=(("prose-gate", "success"), ("full-ci", "skipped"), ("prose-reuse", "success"), ("lints", None)),
+                own_status="in_progress")),
+    ("a full run with the prose-reuse marker skipped passes", 0,
+     fixture(runs=[run(3, H, "T3")], job_map={3: jobs_of(*FULL)}), "ok   .github/workflows/heavy.yml run 3: success"),
+    ("a full run with another heavy job skipped still fails", 1,
+     fixture(runs=[run(3, H, "T3")], job_map={3: jobs_of(*FULL, ("examples", "skipped"))})),
     ("the head's own run with a failed cheap job fails", 1,
-     reuse_case(own=(("prose-gate", "success"), ("full-ci", "skipped"), ("lints", "failure")))),
+     reuse_case(own=(("prose-gate", "success"), ("full-ci", "skipped"), ("prose-reuse", "success"), ("lints", "failure")))),
     ("code in E...H isn't reused", 1, reuse_case(delta=("Notes/p.md", "Sources/A.swift")), "FAIL .github/workflows/heavy.yml: its run"),
     ("a rename from code into prose isn't reused", 1,
      reuse_case(delta=({"filename": "Notes/Code.md", "previous_filename": "Sources/A/Code.swift", "status": "renamed"},))),
@@ -1214,6 +1231,18 @@ CASES += [
      "ok   .github/workflows/heavy.yml run 1 (reused from e1e1e1e1"),
     ("another workflow's earlier run isn't reused", 1,
      reuse_case(branch=[run(2, C, "T2", head=E1)])),
+    ("just after `gh pr ready`, only the draft's runs: wait, not fail", 3,
+     reuse_case(own=DRAFT, events=(("ready_for_review", "T4"),)),
+     "WAIT .github/workflows/heavy.yml: marked ready after its newest run"),
+    ("just after `gh pr ready`, a draft's prose-reuse run: wait for the ready run", 3,
+     reuse_case(events=(("ready_for_review", "T4"),)),
+     "WAIT .github/workflows/heavy.yml: marked ready after its newest run"),
+    ("a draft's run (gate success, marker skipped) isn't a reuse", 1, reuse_case(own=DRAFT),
+     "FAIL .github/workflows/heavy.yml: its runs on 5e9228c1 all skipped the full CI"),
+    ("a gate success with full-ci skipped but no marker isn't a reuse", 1,
+     reuse_case(own=(("prose-gate", "success"), ("full-ci", "skipped"), ("build", "skipped"))),
+     "FAIL .github/workflows/heavy.yml: its runs on 5e9228c1 all skipped the full CI"),
+    ("the branch is URL-encoded in the runs query", 0, reuse_case(ref="feat/a+b#1"), REUSED),
     ("a run whose full CI skipped without a prose gate isn't a reuse (today's rule)", 1,
      fixture(runs=[run(3, H, "T3")], job_map={3: jobs_of(("full-ci", "skipped"), ("build", "skipped"))}),
      "FAIL .github/workflows/heavy.yml: its runs on 5e9228c1 all skipped the full CI"),
