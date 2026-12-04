@@ -65,8 +65,12 @@ on:
 # rerun keeps its push context, so it joins `main-push`, cancels main's run in flight, and is
 # itself cancelled by the next push to main). A merge_group or workflow_dispatch run keeps a group
 # of its own run, so a gate run in a merge queue is never cancelled by another.
+# Since #1061 a same-repository pull request's group is per head (`pr-<n>-<head sha>`), so a new
+# push doesn't cancel the older head's run by itself: the prose-gate job cancels it, unless the
+# push is prose only, and then scripts/pr-ci-status.sh reuses that run. A fork's pull request
+# keeps one group per pull request (`pr-<n>`), as before.
 concurrency:
-  group: differential-harness-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-push' || format('run-{0}', github.run_id) }}
+  group: differential-harness-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.pull_request.head.repo.full_name == github.repository && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || format('pr-{0}', github.event.pull_request.number)) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-push' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 permissions:
@@ -81,8 +85,44 @@ permissions:
 # name, so a label other than ci:full starts a run that skips every job, in a group of its own
 # run: it never cancels the pull request's run.
 jobs:
+  # The prose gate (#1061; Notes/plans/2026-12-04-prose-push-reuses-full-run.md). On a pull request
+  # push whose delta since the previous head is prose only, the heavy jobs and full-ci skip, and
+  # scripts/pr-ci-status.sh reuses the previous head's full run. On any other push it cancels this
+  # workflow's runs of older heads: each head has its own concurrency group, so nothing else does.
+  # Cheap: Linux, no history, the compare API. A label other than ci:full skips it, as the cheap
+  # jobs; a failed gate leaves prose_only unset and the heavy jobs run.
+  prose-gate:
+    if: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      prose_only: ${{ steps.gate.outputs.prose_only }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        sparse-checkout: scripts/ci-prose-gate.sh
+        sparse-checkout-cone-mode: false
+    - name: Prose gate
+      id: gate
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        EVENT_ACTION: ${{ github.event.action }}
+        BEFORE: ${{ github.event.before }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        BRANCH: ${{ github.head_ref }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: scripts/ci-prose-gate.sh --workflow .github/workflows/differential-harness.yml
+
   full-ci:
-    if: ${{ github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    needs: prose-gate
+    if: ${{ !cancelled() && needs.prose-gate.outputs.prose_only != 'true' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full'))) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 2
     steps:
@@ -90,7 +130,8 @@ jobs:
 
   harness:
     name: differential harness (goldens)
-    if: ${{ github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    needs: prose-gate
+    if: ${{ !cancelled() && needs.prose-gate.outputs.prose_only != 'true' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full'))) }}
     runs-on: ubuntu-22.04
     container:
       image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
