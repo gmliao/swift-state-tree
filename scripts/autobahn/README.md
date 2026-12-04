@@ -44,7 +44,8 @@ listening, `5` when the suite didn't run to the end, `6` when it wrote no `index
 the harness exited before the suite finished, `8` and `9` when the index is partial or has the
 wrong agent (`summarize.py` validates it), `10` when a FAILED case isn't listed. NON-STRICT and
 INFORMATIONAL cases never fail the run. A listed case that passes is a warning, not a failure, so
-a fix doesn't need the list edited in the same run; drop the line in the same change.
+a fix doesn't need the list edited in the same run; drop the line in the same change. A listed
+`timing` case that passes is only a note: its line stays (Baseline, below).
 
 The gate's own test:
 
@@ -100,9 +101,11 @@ The NON-STRICT cases, for reference:
 |-------|--------------------|
 | 3.2, 3.3, 4.1.3, 4.1.4, 4.2.3, 4.2.4, 5.15 | The connection is failed with 1002 as expected, but a message sent before the bad frame in the same chop isn't echoed first: the failure closes the connection before the message's echo goes out. |
 | 6.4.1, 6.4.2 | Invalid UTF-8 across fragments: the check runs on the complete message, so the connection fails at the message's end, not at the first bad fragment. |
-| 6.4.3, 6.4.4 | One invalid text frame sent in three chops, 1 s apart. NIO's frame decoder hands over a frame only once all of it has arrived, so the check can't fail fast inside one frame, and the connection fails with 1007 at the frame's end (NON-STRICT). They are listed as `timing` because of the keepalive ping (#1014): a session's first ping comes at a hash-derived offset in (0, 30 s) (`WebSocketSessionHandler.initialPingDelay`), then every 30 s. When one lands between the chops, the suite's client sends its Pong inside its own unfinished frame (in 6.4.3 on run 47027468164: `RO 89 00`, then a 6-byte Pong with 10 bytes of the text frame still unsent). The rest of the stream is misframed and the server closes with 1002 instead of 1007. In the scan of 25 runs, a ping inside 6.4.3 gave 1 FAILED and 3 NON-STRICT, all closed with 1002, and a ping inside 6.4.4 gave 1 FAILED. Across those runs every FAILED 6.4.3 or 6.4.4 had a ping inside the case and none without one; in the separate-frame cases (6.4.1, 6.4.2, 5.19, 5.20) a ping is harmless, because a Pong between frames is legal. On most runs no ping lands between the chops, so the run warns that a listed case isn't FAILED; for these `timing` lines that is expected, and the lines stay. |
+| 6.4.3, 6.4.4 | One invalid text frame sent in three chops, 1 s apart. NIO's frame decoder hands over a frame only once all of it has arrived, so the check can't fail fast inside one frame, and the connection fails with 1007 at the frame's end (NON-STRICT). They are listed as `timing` because of the keepalive ping (#1014): a session's first ping comes at a hash-derived offset in (0, 30 s) (`WebSocketSessionHandler.initialPingDelay`), then every 30 s. When one lands between the chops, the suite's client sends its Pong inside its own unfinished frame (in 6.4.3 on run 47027468164: `RO 89 00`, then a 6-byte Pong with 10 bytes of the text frame still unsent). The rest of the stream is misframed and the server closes with 1002 instead of 1007. In the scan of 25 runs, a ping inside 6.4.3 gave 1 FAILED and 3 NON-STRICT, all closed with 1002, and a ping inside 6.4.4 gave 1 FAILED. Across those runs every FAILED 6.4.3 or 6.4.4 had a ping inside the case and none without one; in the separate-frame cases (6.4.1, 6.4.2, 5.19, 5.20) a ping is harmless, because a Pong between frames is legal. On most runs no ping lands between the chops, so the case passes; for a `timing` line the gate prints a note, not the "drop it" warning, and the line stays. |
 
 A case that fails and isn't listed is a regression: the run fails. A listed case that passes is a
 fix: update the file with the second command above in the same change. `timing` lines are the
-exception: their cases pass on most runs, and the command, run on such a run, drops them, so keep
-them by hand.
+exception: their cases pass on most runs, so the command keeps the current file's `timing` lines
+(`--current <file>`, by default `expected-failures.txt`) whether their case failed in the run or
+not, and the gate prints a note, not a warning, when one passes (#1021). A `timing` line is
+dropped only by hand.

@@ -126,6 +126,56 @@ class GateTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotEqual(result.returncode, GATE_EXIT)
 
+    # #1021: `timing` lines list cases that pass on most runs; they stay in the list.
+    def test_a_timing_case_that_passes_is_a_note_not_a_drop_warning(self):
+        result = self.check(self.index(), self.expected("1.1.5 timing\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("warning", result.stderr)
+        self.assertNotIn("drop", result.stderr)
+        self.assertIn("note", result.stderr)
+        self.assertIn("1.1.5", result.stderr)
+        self.assertIn("timing", result.stderr)
+
+    def test_a_timing_case_that_fails_is_accepted_silently(self):
+        result = self.check(self.index({"1.1.5": ("FAILED", "OK")}), self.expected("1.1.5 timing\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    def test_the_drop_warning_names_only_the_non_timing_lines(self):
+        result = self.check(self.index(), self.expected("1.1.5 timing\n1.1.6 other\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        warning = [line for line in result.stderr.splitlines() if "warning" in line]
+        self.assertEqual(len(warning), 1, result.stderr)
+        self.assertIn("1.1.6", warning[0])
+        self.assertNotIn("1.1.5", warning[0])
+
+    def regenerate(self, index, *extra):
+        return subprocess.run(
+            [sys.executable, SUMMARIZE, index, "--expected-failures", *extra],
+            capture_output=True, text=True, encoding="utf-8")
+
+    def test_regeneration_keeps_a_timing_line_whose_case_passed(self):
+        current = self.expected("# header\n1.1.5 timing\n1.1.6 other\n")
+        result = self.regenerate(self.index({"1.1.7": ("FAILED", "OK")}), "--current", current)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The timing line stays; 1.1.6, a fixed non-timing case, is dropped.
+        self.assertEqual(result.stdout, "1.1.5 timing\n1.1.7 other\n")
+
+    def test_regeneration_keeps_the_timing_cause_of_a_timing_case_that_failed(self):
+        current = self.expected("1.1.5 timing\n")
+        result = self.regenerate(self.index({"1.1.5": ("FAILED", "OK")}), "--current", current)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "1.1.5 timing\n")
+
+    def test_regeneration_reads_the_committed_list_by_default(self):
+        result = self.regenerate(self.index())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("6.4.3 timing", result.stdout.splitlines())
+
+    def test_regeneration_with_a_missing_current_file_is_an_error(self):
+        result = self.regenerate(self.index(), "--current", os.path.join(self.dir, "missing.txt"))
+        self.assertEqual(result.returncode, 2, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
