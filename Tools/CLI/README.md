@@ -226,3 +226,5 @@ npm run measure
 ## AI Agent Integration
 
 This tool is designed to be used by AI agents for automated regression testing. Agents should follow the SOP defined in the root `AGENTS.md` file.
+
+<!-- Throwaway probe line for #1061 (PR #1070, closed unmerged). -->
