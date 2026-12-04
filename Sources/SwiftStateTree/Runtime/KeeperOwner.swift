@@ -186,6 +186,9 @@ extension LiveLandTurns {
     /// doesn't withdraw it (`.ignoresCancel`): the keeper's leave runs to its end once begun.
     func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID? = nil) async throws {
         try await ensureInitialized()
+        // The keeper's `.leave`, at the seam the actor path takes it: after the initialization
+        // wait, before any check (Review r1 on #1074).
+        await keeperHolds.holds.at(.leave)
         let reply: KeeperReply<State>
         do {
             reply = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID)), cancellation: .ignoresCancel)

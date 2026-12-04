@@ -563,6 +563,28 @@ struct KeeperCorePathTests {
         await failing.waitUntilDrained()
     }
 
+    /// Review r1 on #1074: the `.leave` hold comes after the initialization wait on both paths,
+    /// so a leave on a land whose initialization failed throws without reaching it.
+    @Test("A leave on a land whose initialization failed throws before the .leave hold", arguments: CorePathCase.allCases)
+    func leaveHoldAfterInitialization(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<DeadlineTestState>(
+                    definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                    landID: "init-failure:throw:leave-hold-\(path.rawValue)"
+                )
+            }
+        }
+        let arrivals = CorePathRunCounter()
+        await keeper.installHolds { point in
+            if point == .leave { arrivals.increment() }
+        }
+        // The leave starts the initialization, which fails.
+        await #expect(throws: (any Error).self) { try await keeper.leave(playerID: p1, clientID: c1) }
+        #expect(arrivals.value == 0, "the leave reached .leave on a land whose initialization failed")
+        await keeper.waitUntilDrained()
+    }
+
     /// Review r1/r2 on #1037, MF1's second half: with no init transport, a first entry that
     /// attaches one must not let a synchronous initialization failure drain first (before
     /// d043fec9 the forward sent `.initialize` ahead of `.setTransport`, so the drain read no
