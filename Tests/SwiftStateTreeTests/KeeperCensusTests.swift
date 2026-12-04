@@ -536,6 +536,46 @@ struct KeeperCensusTests {
         #expect(missing.isEmpty, "exit tests in an .actorPath scope whose child doesn't set the path: \(missing)")
     }
 
+    /// The reverse (Review r2 on #1074): an exit test whose child sets the actor path, outside an
+    /// `.actorPath` scope, runs on the actor alone with no reason line or table entry. It must
+    /// carry `.actorPath`, or run a child on the core in the same test as well.
+    @Test("An exit test whose child sets the actor path is in an .actorPath scope or also runs a core child (4d-5 PR C)")
+    func actorExitTestsAreDeclared() throws {
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        // Spelled in parts, so this file's own lines don't match.
+        let actorPath = ".actor" + "Path", actorSetter = "$path.withValue(.actor" + ")", coreSetter = "$path.withValue(.core" + ")"
+        var undeclared: [String] = []
+        let files = FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil)
+        while let file = files?.nextObject() as? URL {
+            guard file.pathExtension == "swift" else { continue }
+            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            var suiteIsActor = false, testIsActor = false, readingSuite = false, readingTest = false
+            var testLine = 0, inExitChild = false, actorChild = false, coreChild = false
+            func close() {
+                if testLine > 0, actorChild, !coreChild, !(suiteIsActor || testIsActor) {
+                    undeclared.append("\(file.lastPathComponent):\(testLine)")
+                }
+                actorChild = false; coreChild = false; inExitChild = false
+            }
+            for (index, line) in lines.enumerated() {
+                let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
+                let trimmed = code.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("@Suite") { close(); testLine = 0; readingSuite = true; suiteIsActor = false }
+                if trimmed.hasPrefix("@Test") { close(); testLine = index + 1; readingTest = true; testIsActor = false }
+                if readingSuite, code.contains(actorPath) { suiteIsActor = true }
+                if readingTest, code.contains(actorPath) { testIsActor = true }
+                if readingSuite, ["struct ", "final class ", "class ", "enum ", "extension "].contains(where: { trimmed.hasPrefix($0) }) { readingSuite = false }
+                if readingTest, trimmed.contains("func ") { readingTest = false }
+                if code.contains("processExits" + "With") { inExitChild = true }
+                guard inExitChild else { continue }
+                if code.contains(actorSetter) { actorChild = true }
+                if code.contains(coreSetter) { coreChild = true }
+            }
+            close()
+        }
+        #expect(undeclared.isEmpty, "exit tests that run on the actor alone without .actorPath: \(undeclared)")
+    }
+
     @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`; 4d-5: `.destroyTimerFired`, `.landFailure`, `.awaitActionJobs`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")
     func inputRoutesSplitTheCases() {
         let routed = KeeperInputRoutes.routed, deferred = Set(KeeperInputRoutes.deferred.keys)

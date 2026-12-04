@@ -447,7 +447,7 @@ struct TransportAdapterInTurnSyncTests {
     @Test("setTransport with another keeper's adapter stops the process (#546 L2d)")
     func otherKeepersAdapterIsRefused() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            // The child process has no task-local from the suite's trait: set the path here.
+            // An exit test's child inherits no task-local: each child sets its path, the actor's here.
             await LandKeeperTesting.$path.withValue(.actor) {
                 let keeper = LandKeeper<InTurnSyncTestState>(
                     definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
@@ -465,6 +465,25 @@ struct TransportAdapterInTurnSyncTests {
         let text = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
         #expect(text.contains("a live keeper's transport must run its sync phase in turn"))
         #expect(text.contains("TransportAdapter"))
+        let coreResult = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            // The core's child (the default path, set explicitly).
+            await LandKeeperTesting.$path.withValue(.core) {
+                let keeper = LandKeeper<InTurnSyncTestState>(
+                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+                )
+                let adapter = TransportAdapter<InTurnSyncTestState>(
+                    keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
+                )
+                await keeper.setTransport(adapter)
+                let other = LandKeeper<InTurnSyncTestState>(
+                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+                )
+                await other.setTransport(adapter)
+            }
+        }
+        let coreText = coreResult.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
+        #expect(coreText.contains("a live keeper's transport must run its sync phase in turn"))
+        #expect(coreText.contains("TransportAdapter"))
     }
 
     // `.actorPath`: measures exclusion on the keeper actor's executor (`runIsolatedForTesting`); on the core the turn runs on the core's executor, so the actor is idle
