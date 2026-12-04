@@ -2823,9 +2823,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                         // replaced this session, or the membership the session was admitted
                         // under ended before the keeper's intake (#1055). After a keeper-only
                         // leave (a host's direct keeper call) the session stays bound here, and
-                        // each later event is refused the same way until the host unbinds or
-                        // re-registers it. An event has no reply to fail, so no error frame is
-                        // sent.
+                        // each later event is refused the same way until the host unbinds it,
+                        // or re-registers it after a keeper join inserted a new entry (a
+                        // re-registration with no entry keeps the ended ticket, #1069). An event
+                        // has no reply to fail, so no error frame is sent.
                         logger.debug("Client event rejected", metadata: [
                             "eventType": .string(anyClientEvent.type),
                             "playerID": .string(playerID.rawValue),
@@ -5905,13 +5906,28 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         sessionID: SessionID,
         ticket: Ticket<SessionID>
     ) -> LandFailure? {
-        profilerCounters?.incrementErrors()
-        logger.error("❌ Failed to handle action", metadata: [
-            "requestID": .string(requestID),
-            "actionType": .string(envelope.typeIdentifier),
-            "playerID": .string(playerID.rawValue),
-            "error": .string("\(error)")
-        ])
+        if let rejection = error as? LandInputRejection {
+            // Expected, not a handler error, as in the client-event branch: the land is
+            // closing, a newer join replaced this session, or the membership the session was
+            // admitted under ended before the keeper's intake (#1055). A session still bound
+            // after a keeper-only leave (#1069) is refused on every frame, so this neither logs
+            // an error nor counts one. The caller still gets its error reply below.
+            logger.debug("Action rejected", metadata: [
+                "requestID": .string(requestID),
+                "actionType": .string(envelope.typeIdentifier),
+                "playerID": .string(playerID.rawValue),
+                "sessionID": .string(sessionID.rawValue),
+                "rejection": .string("\(rejection)")
+            ])
+        } else {
+            profilerCounters?.incrementErrors()
+            logger.error("❌ Failed to handle action", metadata: [
+                "requestID": .string(requestID),
+                "actionType": .string(envelope.typeIdentifier),
+                "playerID": .string(playerID.rawValue),
+                "error": .string("\(error)")
+            ])
+        }
 
         do {
             let (errorCode, errorMessage) = AdapterErrorMapping.mapActionError(error, actionType: envelope.typeIdentifier)
