@@ -752,7 +752,7 @@ def read_repo_script(path):
 def package_from(args):
     if "--package-json" in args:
         return json.loads(pathlib.Path(args[args.index("--package-json") + 1]).read_text(encoding="utf-8"))
-    return json.loads(subprocess.run(["swift", "package", "dump-package"], check=True, stdout=subprocess.PIPE, text=True).stdout)
+    return json.loads(subprocess.run(["swift", "package", "dump-package"], check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8").stdout)
 
 
 PINNED = """func config() -> TransportEnvConfig {

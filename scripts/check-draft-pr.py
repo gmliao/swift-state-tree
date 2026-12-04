@@ -42,8 +42,10 @@ Usage: scripts/check-draft-pr.py < hook-input.json
        scripts/check-draft-pr.py --self-test
 """
 import json
+import os
 import re
 import shlex
+import subprocess
 import sys
 
 BLOCK = ("Open pull requests as drafts: add --draft to `gh pr create` (Review reads the draft; "
@@ -458,7 +460,27 @@ def self_test():
     if BLOCK.find("ALLOW_READY_PR") >= 0:
         print("FAIL the refusal message names the override")
         failed += 1
-    print(f"check-draft-pr: {len(CASES) - failed} of {len(CASES)} cases ok")
+    # The hook input arrives as UTF-8 JSON whatever the locale. Under a locale that isn't UTF-8
+    # (cp950 on a Traditional Chinese Windows) a text-mode read decoded U+2026 (E2 80 A6) as a
+    # cp950 pair that took the quote after it, and every such command was refused as unreadable.
+    # Replay it through the stdin path in a child forced to cp950 (no -I: -I ignores the variable).
+    body = 'gh pr create --draft --title t --body "see …" --base main'
+    stdin_cases = [
+        ("UTF-8, U+2026 before a quote, --draft", body, "utf-8", 0),
+        ("UTF-8, U+2026 before a quote, no --draft", body.replace("--draft ", ""), "utf-8", 2),
+        ("UTF-16, --draft", body, "utf-16", 0),
+    ]
+    for name, command, encoding, want in stdin_cases:
+        data = json.dumps({"tool_input": {"command": command}}, ensure_ascii=False).encode(encoding)
+        env = dict(os.environ, PYTHONIOENCODING="cp950", PYTHONUTF8="0")
+        child = subprocess.run([sys.executable, os.path.abspath(__file__)], input=data, capture_output=True, env=env)
+        err = child.stderr.decode("utf-8", "replace")
+        ok = child.returncode == want and "couldn't read" not in err
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} stdin under cp950: {name}: rc {child.returncode}"
+              + ("" if ok else f" (want {want}): {err[:160]}"))
+    total = len(CASES) + len(stdin_cases)
+    print(f"check-draft-pr: {total - failed} of {total} cases ok")
     return failed
 
 
@@ -469,7 +491,9 @@ def main(argv):
         command = argv[1]
     elif not argv:
         try:
-            data = json.load(sys.stdin)
+            # As bytes: json.load detects UTF-8, 16 and 32, whatever the locale (a text-mode
+            # read under cp950 misread UTF-8 and refused the command as unreadable).
+            data = json.load(sys.stdin.buffer)
             command = data["tool_input"]["command"]
             if not isinstance(command, str):
                 raise TypeError("command isn't a string")

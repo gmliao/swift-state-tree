@@ -8,7 +8,9 @@ files of deep-research/ and scripts/:
   - `open(...)`, `x.open(...)`, `io.open(...)` in text mode (no mode, or a mode without "b")
     without `encoding=`; `gzip.open`, `bz2.open` and `lzma.open` alike ("rt"/"wt" are text);
   - `subprocess.run/check_output/Popen(..., text=True)` (or `universal_newlines=True`) without
-    `encoding=`.
+    `encoding=`;
+  - `sys.stdin` read in text mode (anything but `sys.stdin.buffer` or `.reconfigure(...)`).
+Python embedded in shell scripts (a heredoc or `python3 -c`) isn't linted.
 A mode the lint can't read (a variable) is flagged too: pass `encoding=` or mark the line with
 `# text-encoding: ok` and say why.
 
@@ -56,6 +58,18 @@ def findings(source):
     tree = ast.parse(source)
     lines = source.splitlines()
     out = []
+    # `sys.stdin` read in text mode: anything but its bytes (`.buffer`) or a `.reconfigure(...)`.
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "stdin" and isinstance(node.value, ast.Name) \
+                and node.value.id == "sys":
+            parent = parents.get(node)
+            if isinstance(parent, ast.Attribute) and parent.attr in ("buffer", "reconfigure", "fileno", "isatty"):
+                continue
+            if WAIVER in lines[node.lineno - 1]:
+                continue
+            out.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset,
+                        "sys.stdin in text mode (the locale's encoding): read sys.stdin.buffer", False))
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or "encoding" in _keywords(node):
             continue
@@ -154,6 +168,14 @@ def self_test():
         ('gzip.open(p, "rt")\n', 1, 'gzip.open(p, "rt", encoding="utf-8")\n'),
         ('gzip.open(p)\n', 0, None),
         ('print("é"); p.read_text()\n', 1, 'print("é"); p.read_text(encoding="utf-8")\n'),
+        # Standard input in text mode decodes with the locale's encoding (check-draft-pr.py read a
+        # hook's UTF-8 JSON as cp950); read its bytes, or reconfigure it.
+        ('json.load(sys.stdin)\n', 1, None),
+        ('data = sys.stdin.read()\n', 1, None),
+        ('for line in sys.stdin:\n    pass\n', 1, None),
+        ('json.load(sys.stdin.buffer)\n', 0, None),
+        ('sys.stdin.reconfigure(encoding="utf-8")\n', 0, None),
+        ('json.load(sys.stdin)  # text-encoding: ok (ASCII by contract)\n', 0, None),
     ]
     failed = 0
     for source, want, fixed in cases:
