@@ -530,7 +530,9 @@ extension LiveLandTurns {
     /// `LandKeeper.currentState()`. Refused during a step (4d-5 plan, P-state): the core can't be
     /// read while a step holds it, where the keeper's own read traps. The refusal fails the land
     /// (`keeperReentry`) and answers an empty `State()`, which no caller can mistake for the
-    /// land's: the land has failed by the time the call returns.
+    /// land's. When the call returns, the land's gate is closed, so no later input is admitted;
+    /// the failure itself is applied once the step that made the call returns (Review r1 on
+    /// #1074).
     func currentState() -> State {
         guard !refusesDuringStep("currentState") else { return State() }
         return core.read { $0.state }
