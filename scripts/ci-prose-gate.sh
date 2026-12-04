@@ -26,8 +26,11 @@
 #
 # The list: a path is prose only when the list at the tip of the base branch (GITHUB_BASE_REF, the
 # branch a pull_request run merges with and tests) says so, and the head's own list, where the head
-# has one, says so too. The pull request can't change the base branch's list; its own list can only
-# narrow it: a reader it adds with its own exclude keeps that file out of the prose set. Reading the
+# has one, says so too. The pull request's own commits don't change the base branch's list: only a
+# push to that branch does, and main and exp/** aren't protected branches, so the list is as trusted
+# as whoever can push there (as every check run from the base branch is). The pull request's own
+# list can only narrow it: a reader it adds with its own exclude keeps that file out of the prose
+# set. Reading the
 # base branch's tip rather than the pull request's base commit lets a pull request opened before the
 # list existed reuse runs once the list is on the base branch. A head without the list (HTTP 404)
 # narrows nothing; any other error reading either list is false.
@@ -114,9 +117,11 @@ def gh_api(path, method="GET"):
 
 
 def api_error(what, error):
-    """NotFound when gh reports HTTP 404 (`gh: Not Found (HTTP 404)` on stderr), else ApiError."""
+    """NotFound when gh reports `gh: Not Found (HTTP 404)` on stderr, else ApiError."""
     stderr = (getattr(error, "stderr", None) or "").strip()
-    kind = NotFound if "(HTTP 404)" in stderr else ApiError
+    # Only "Not Found": gh says "No commit found for the ref … (HTTP 404)" for a ref that doesn't
+    # exist, and a head that can't be read must not count as a head without the list.
+    kind = NotFound if "Not Found (HTTP 404)" in stderr else ApiError
     return kind(f"{what}: {stderr or error}")
 
 
@@ -421,9 +426,11 @@ def self_test():
     # gh's HTTP 404 is NotFound; any other failure is a plain ApiError.
     e404 = api_error("x", subprocess.CalledProcessError(1, ["gh"], stderr="gh: Not Found (HTTP 404)\n"))
     e500 = api_error("x", subprocess.CalledProcessError(1, ["gh"], stderr="gh: Server Error (HTTP 502)\n"))
-    check("gh's 404 is NotFound, a 502 or an OSError isn't",
-          (type(e404).__name__, type(e500).__name__, type(api_error("x", OSError("no gh"))).__name__),
-          ("NotFound", "ApiError", "ApiError"))
+    e403 = api_error("x", subprocess.CalledProcessError(1, ["gh"], stderr="gh: Forbidden (HTTP 403)\n"))
+    eref = api_error("x", subprocess.CalledProcessError(1, ["gh"], stderr="gh: No commit found for the ref x (HTTP 404)\n"))
+    check("gh's Not Found 404 is NotFound; a 502, a 403, a missing ref's 404 or an OSError isn't",
+          tuple(type(e).__name__ for e in (e404, e500, e403, eref, api_error("x", OSError("no gh")))),
+          ("NotFound", "ApiError", "ApiError", "ApiError", "ApiError"))
 
     # The branch goes into the query URL-encoded.
     api = fake(branch_runs=[])

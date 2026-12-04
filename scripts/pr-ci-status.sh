@@ -70,7 +70,9 @@
 #   - no path, either side of a rename, is guarded (the prose list, the gate, the reader lint, a
 #     workflow, this script);
 #   - every path is prose by scripts/ci-prose-paths.txt at the tip of the base branch (what a
-#     pull_request run merges with and tests; the pull request can't change it), and by the head's
+#     pull_request run merges with and tests; the pull request's own commits don't change it, only a
+#     push to that branch does, and main and exp/** aren't protected, so it is as trusted as whoever
+#     can push there), and by the head's
 #     own list where the head has one: the pull request's list can only narrow the set (a reader
 #     it adds with its own exclude). Never this checkout's list. A pull request opened before the
 #     list existed reuses runs once its base branch has the list; a head without it (HTTP 404)
@@ -152,9 +154,11 @@ def gh_api(path):
 
 
 def api_error(what, error):
-    """NotFound when gh reports HTTP 404 (`gh: Not Found (HTTP 404)` on stderr), else ApiError."""
+    """NotFound when gh reports `gh: Not Found (HTTP 404)` on stderr, else ApiError."""
     stderr = (getattr(error, "stderr", None) or "").strip()
-    kind = NotFound if "(HTTP 404)" in stderr else ApiError
+    # Only "Not Found": gh says "No commit found for the ref … (HTTP 404)" for a ref that doesn't
+    # exist, and a head that can't be read must not count as a head without the list.
+    kind = NotFound if "Not Found (HTTP 404)" in stderr else ApiError
     return kind(f"{what}: {stderr or error}")
 
 
@@ -1258,7 +1262,10 @@ CASES += [
     ("the head's own exclude narrows the base branch's list", 1,
      reuse_case(delta=("Notes/read-by-a-test.md",), head_list=PROSE_TEXT + "!Notes/read-by-a-test.md\n")),
     ("a head with the same list reuses", 0, reuse_case(head_list=PROSE_TEXT), REUSED),
-    ("an error reading the head's list (not a 404) reuses nothing", 1,
+    ("an API error reading the head's list (HTTP 502) reuses nothing", 1,
+     reuse_case(extra={f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={HEAD}":
+                       ApiError(f"gh api contents: gh: Server Error (HTTP 502)")})),
+    ("an unreadable head list (not a 404) reuses nothing", 1,
      reuse_case(extra={f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={HEAD}": {"encoding": "gzip"}})),
     ("no earlier full run: not passed, with the ci:full hint", 1,
      reuse_case(earlier=(("prose-gate", "success"), ("full-ci", "skipped"), ("build", "skipped"))),
@@ -1302,6 +1309,8 @@ def fetch(answers, p):
     """A recorded answer; a path that isn't recorded is a 404, as the contents API answers it."""
     if p not in answers or answers[p] is NOT_FOUND:
         raise NotFound(f"gh api {p}: gh: Not Found (HTTP 404)")
+    if isinstance(answers[p], Exception):
+        raise answers[p]
     return answers[p]
 
 
@@ -1346,10 +1355,14 @@ def self_test():
     # gh's HTTP 404 is NotFound; any other failure is a plain ApiError.
     kinds = tuple(type(api_error("x", e)).__name__ for e in (
         subprocess.CalledProcessError(1, ["gh"], stderr="gh: Not Found (HTTP 404)\n"),
-        subprocess.CalledProcessError(1, ["gh"], stderr="gh: Server Error (HTTP 502)\n"), OSError("no gh")))
-    ok = kinds == ("NotFound", "ApiError", "ApiError")
+        subprocess.CalledProcessError(1, ["gh"], stderr="gh: Server Error (HTTP 502)\n"),
+        subprocess.CalledProcessError(1, ["gh"], stderr="gh: Forbidden (HTTP 403)\n"),
+        subprocess.CalledProcessError(1, ["gh"], stderr="gh: No commit found for the ref x (HTTP 404)\n"),
+        OSError("no gh")))
+    ok = kinds == ("NotFound", "ApiError", "ApiError", "ApiError", "ApiError")
     failed += not ok
-    print(f"{'ok  ' if ok else 'FAIL'} gh's 404 is NotFound, a 502 or an OSError isn't" + ("" if ok else f": {kinds}"))
+    print(f"{'ok  ' if ok else 'FAIL'} gh's Not Found 404 is NotFound; a 502, a 403, a missing ref's 404 or an OSError isn't"
+          + ("" if ok else f": {kinds}"))
     # The gate's guarded set is this one (#1061).
     gate = (ROOT / "scripts/ci-prose-gate.sh").read_text(encoding="utf-8")
     m = re.search(r"^GUARDED = (\[.*?\])$", gate, re.M | re.S)
