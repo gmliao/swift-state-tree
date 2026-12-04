@@ -8,8 +8,9 @@ import SwiftStateTree
 ///
 /// **Isolation**: `route` is a nonisolated `async` function, so a call from the adapter leaves the
 /// adapter's executor (SE-0338) and each handler call hops back. Other adapter work can run in
-/// between: a handler that reads the sender's session must check it against `admitted`, which
-/// the adapter read before the call (#1039).
+/// between. The player-message branch (actions and client events) checks the sender against
+/// `admitted`, which the adapter read before the call (#1039). The other branches don't: the
+/// legacy `.join` reads the client and its auth by session ID after the hop, which #1040 lists.
 struct MessageRoutingTable: Sendable {
     
     /// Route a decoded message to the appropriate handler.
@@ -20,12 +21,12 @@ struct MessageRoutingTable: Sendable {
     /// - Parameters:
     ///   - message: Decoded transport message
     ///   - sessionID: Session ID of the sender
-    ///   - admitted: The sender's membership when the adapter took the frame
+    ///   - admitted: The sender (its membership stamp and client) when the adapter took the frame
     ///   - adapter: TransportAdapter instance to handle the message
     func route<State: StateNodeProtocol>(
         _ message: TransportMessage,
         from sessionID: SessionID,
-        admittedAs admitted: MembershipStamp?,
+        admittedAs admitted: InboundSender?,
         to adapter: TransportAdapter<State>
     ) async {
         switch message.kind {

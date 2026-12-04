@@ -564,8 +564,10 @@ struct JoinPendingInboundTests {
             requestID: "join-o", landType: "pending-inbound", landInstanceId: "one",
             playerID: "p3", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
         ))
-        await h.transport.handleIncomingMessage(sessionID: other, data: otherJoin)
-        await h.adapter.syncNow()
+        try await bounded("the other session's join") { [transport = h.transport] in
+            await transport.handleIncomingMessage(sessionID: other, data: otherJoin)
+        }
+        try await bounded("the other session's flip") { [adapter = h.adapter] in await adapter.syncNow() }
         #expect(await h.adapter.isJoined(sessionID: other))
         await h.transport.handleDisconnection(sessionID: other)
         try await bounded("the disconnect forwards") { [router = h.router] in await router.waitForDisconnectForwardsForTesting() }
@@ -575,9 +577,14 @@ struct JoinPendingInboundTests {
             requestID: "join-2", landType: "pending-inbound", landInstanceId: "one",
             playerID: "p2", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
         ))
-        await h.transport.handleIncomingMessage(sessionID: h.session, data: join)
+        try await bounded("p2's join") { [transport = h.transport, session = h.session] in
+            await transport.handleIncomingMessage(sessionID: session, data: join)
+        }
         #expect(await h.router.isJoinPending(h.session), "the router returned after the admission")
-        await h.flip()
+        try await bounded("p2's flip") { [adapter = h.adapter] in
+            await adapter.setJoinFlipHeldForTesting(false)
+            await adapter.syncNow()
+        }
         #expect(await h.adapter.isJoined(sessionID: h.session), "p2 joined under the reused session ID")
     }
 
@@ -590,12 +597,21 @@ struct JoinPendingInboundTests {
             await keeper.waitForActionJobsForTesting()
         }
         #expect(await !h.log.contains("x"), "the stale frame was applied as the new player")
-        try await h.send("y")
+        try await sendProbe(h)
+        #expect(await !h.connection.hasAnswer(to: "a-x"), "the new connection got an answer for the stale frame")
+        #expect(await h.log.contains("y"))
+    }
+
+    /// Sends the probe action "y" on the session and waits for its answer: the session's send
+    /// queue is FIFO, so a frame enqueued to the session before it is sent by then.
+    private func sendProbe(_ h: PendingHarness) async throws {
+        let probe = try h.actionFrame("y")
+        try await bounded("the probe's send") { [transport = h.transport, session = h.session] in
+            await transport.handleIncomingMessage(sessionID: session, data: probe)
+        }
         try await bounded("the probe's answer") { [connection = h.connection] in
             await connection.waitForAnswer(to: "a-y")
         }
-        #expect(await !h.connection.hasAnswer(to: "a-x"), "the new connection got an answer for the stale frame")
-        #expect(await h.log.contains("y"))
     }
 
     /// The two ends of the window between the stamp's read and the sender's lookup: before the
@@ -615,13 +631,14 @@ struct JoinPendingInboundTests {
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(point, arrival: 1) { await routed.arrive() }
             .hook)
+        defer { routed.open() }
         // "x" comes in on the direct ingress path (joined and flipped, nothing queued), and
         // holds at `point`, after its sender's stamp was read and before the sender's lookup.
         let frame = try h.actionFrame("x")
         let ingress = Task { [transport = h.transport, session = h.session] in
             await transport.handleIncomingMessage(sessionID: session, data: frame)
         }
-        #expect(await routed.waitForArrivals(1))
+        try #require(await routed.waitForArrivals(1), "the frame reached the hold")
 
         try await leaveAndRejoinAsP2(h)
         routed.open()
@@ -640,10 +657,14 @@ struct JoinPendingInboundTests {
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(point, arrival: 1) { await routed.arrive() }
             .hook)
+        defer { routed.open() }
         // The flip's drain dispatches "x" (its session still current), which holds at `point`,
         // after its sender's stamp was read and before the sender's lookup.
-        await h.flip()
-        #expect(await routed.waitForArrivals(1))
+        try await bounded("the flip") { [adapter = h.adapter] in
+            await adapter.setJoinFlipHeldForTesting(false)
+            await adapter.syncNow()
+        }
+        try #require(await routed.waitForArrivals(1), "the drained frame reached the hold")
 
         // p2's join defers nothing, so it starts no drain: the session's record stays the old
         // drain's.
@@ -653,6 +674,49 @@ struct JoinPendingInboundTests {
             await adapter.waitForInboundDrainForTesting(session)
         }
         try await expectStaleFrameDropped(h)
+    }
+
+    /// A client event frame of a type the land doesn't register: the keeper refuses it at intake,
+    /// so the adapter answers it with an `EVENT_HANDLER_ERROR` frame.
+    private func unregisteredEventFrame(_ h: PendingHarness) throws -> Data {
+        let event = AnyClientEvent(type: "PendingUnregisteredEvent", payload: AnyCodable(["n": 1]))
+        return try h.encoding.makeCodec().encode(TransportMessage.event(event: .fromClient(event: event)))
+    }
+
+    @Test("A client event's error reply goes only to the membership the event came in under: after a leave and a join under the same session ID it is dropped (#1039)",
+          arguments: [false, true])
+    func clientEventErrorReplyAcrossRejoin(rejoins: Bool) async throws {
+        let h = try await PendingHarness.make()
+        await h.adapter.setEndedSessionCapacityForTesting(1)
+        try await h.joinPending()
+        try await bounded("the flip") { [adapter = h.adapter] in
+            await adapter.setJoinFlipHeldForTesting(false)
+            await adapter.syncNow()
+        }
+        let replying = TestGate()
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.clientEventErrorReply, arrival: 1) { await replying.arrive() }
+            .hook)
+        defer { replying.open() }
+        // The keeper refused the event; its error reply holds after that await, before it is
+        // checked and enqueued.
+        let frame = try unregisteredEventFrame(h)
+        let ingress = Task { [transport = h.transport, session = h.session] in
+            await transport.handleIncomingMessage(sessionID: session, data: frame)
+        }
+        try #require(await replying.waitForArrivals(1), "the event's error reply reached the hold")
+        #expect(await !h.connection.errorCodes.contains(ErrorCode.eventHandlerError.rawValue), "nothing was sent before the hold")
+
+        if rejoins { try await leaveAndRejoinAsP2(h) }
+        replying.open()
+        try await bounded("the held event's ingress") { await ingress.value }
+        try await sendProbe(h)
+        let replied = await h.connection.errorCodes.contains(ErrorCode.eventHandlerError.rawValue)
+        if rejoins {
+            #expect(!replied, "the new connection got the old event's error reply")
+        } else {
+            #expect(replied, "the session that sent the event gets its error reply")
+        }
     }
 
     @Test("A drain whose session ended during a dispatch doesn't take the next join's frames under the same session ID (#1033)")
