@@ -35,12 +35,18 @@ Environment for the reads below: main 724eb57b, macOS, no build (read-only). The
 ```
 **Verified:** the action ran after OnLeave as a non-member, through the no-entry carve-out.
 
-**P2, the tick-land row (to run; slot, Mac).** On a tick land, the actor path's `submit` reaches the intake segment with only `ensureInitialized()` before it (read at 724eb57b, `LandKeeper.swift` `submit`: the freeze wait `debugWaitWhileFrozen()` is inside `if isTickless`). Once the land is initialized that call doesn't suspend (**assumption**, which P2's run settles: if it suspended, a keeper-side hold would work too). So a hold inside the keeper can't open the window; the window is the hop itself. The probe holds in the adapter instead, at the last point before the submit:
-- A throwaway hold point `.actionSubmitting` on a probe branch, in `handleActionRequest` right before `keeper.submitAction`, after #1053's sender check. That is right after the point under test: the adapter's check has passed, and the keeper's intake hasn't run.
-- A tick land with an action that adds to a counter, joined through the adapter (`PendingHarness`'s shape, with a `Tick`).
-- Send the action, wait for the hold, disconnect the session through the transport so the adapter's leave reaches the keeper and removes the entry, release, then step one tick (`stepTickOnce`).
-- Expected on main + #1053: the counter changed. That is the gap on a tick land. On the fix: the counter didn't change.
-- A second case is the same with a rejoin under the same player, client and session before the release. Expected on main: the counter changed, as the new membership.
+**P2, the tick-land row (to run on the cloud worker, Linux, debug).** On a tick land, the actor path's `submit` reaches the intake segment with only `ensureInitialized()` before it (read at 724eb57b, `LandKeeper.swift` `submit`: the freeze wait `debugWaitWhileFrozen()` is inside `if isTickless`). Once the land is initialized that call doesn't suspend (**assumption**, which P2's run settles: if it suspended, a keeper-side hold would work too). So a hold inside the keeper can't open the window; the window is the hop itself. The probe holds in the adapter instead, at the last point before the submit:
+- **The branch.** `probe/1055-tick` @ f545638b, one commit on #1053's head bb4bf4bd, not for merge. File: `Tests/SwiftStateTreeTransportTests/IntakeAfterLeaveTickProbeTests.swift`.
+- **The hold.** A throwaway hold point `.actionSubmitting` in `handleActionRequest`, right before `keeper.submitAction`, after #1053's sender check. That is right after the point under test: the adapter's check has passed, and the keeper's intake hasn't run.
+- **The land.** A tick land (an hour's interval, so ticks come from `stepTickOnce`) with an action that adds to a counter, joined through the router and the adapter. The transport gives every connection the client ID "c1", so a rejoin repeats the client ID too.
+- **The run.** Send the action and wait for the hold. Disconnect the session, so the adapter's leave reaches the keeper and removes the entry. Release the hold and step one tick.
+- **Case `leave`.** Expected on main + #1053: the counter changed. That is the gap on a tick land. On the fix: the counter didn't change.
+- **Case `rejoinSameIDs`.** The same, with a rejoin under the same player, client and session before the release. Expected on main: the counter changed, as the new membership.
+- **Controls, in both cases.** The entry is gone after the leave. In the rejoin case, the rejoin's client and session match the first join's.
+- **Command:** `swift test --filter IntakeAfterLeaveTickProbeTests`. Each expectation states the fixed behavior, so on main + #1053 the expected result is:
+  - in both cases, ✘ on `state.total == 0` and on `!state.log.contains("action")`;
+  - ✔ on the controls;
+  - one `#1055 tick probe <case>:` line per case.
 
 Its output gets quoted here before the fix's code. If P2 passes on main (the counter unchanged), the plan says why the tick path doesn't reach the carve-out, and the tick-land test stays as a pin.
 
