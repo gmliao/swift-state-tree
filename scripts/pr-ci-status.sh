@@ -185,6 +185,8 @@ def unquote(text):
     return text
 
 
+# --- the workflow filter reader: scripts/check-prose-readers.py loads the lines from here to its end
+# marker (with `re` and an `Unreadable` exception), so a heavy workflow's filters are read by one reader.
 # The items the reader takes as written: a plain scalar that can't start a YAML indicator (no
 # leading `&`, `*`, `!`, quote, bracket or `-`) and holds no space, comment or flow indicator;
 # or the same set, plus braces, commas and spaces, inside single or double quotes with no quote
@@ -197,9 +199,10 @@ ITEM = re.compile(r"""'([A-Za-z0-9_./*!{}, -]+)'|"([A-Za-z0-9_./*!{}, -]+)"|([A-
 FLOW_ITEM = re.compile(r"""('[^']*'|"[^"]*"|[^,'" ][^,]*?) *(?:, *|$)""")
 
 
-def pull_request_filters(text):
+def pull_request_filters(text, which="pull_request"):
     """{'trigger': bool, 'branches': [...], 'paths': [...] or None, 'paths-ignore': [...] or None}
-    from a workflow's `on:` block. A narrow reader for this repository's layout: `on:` at column
+    for the event `which` (pull_request unless named; check-prose-readers.py reads push too) from a
+    workflow's `on:` block. A narrow reader for this repository's layout: `on:` at column
     0 (bare, or with one event name or a one-line `[ ... ]` list), the events at two spaces (keys,
     or `- event` items), pull_request's keys at four, a filter's items at six or more (or a
     one-line `[ ... ]` list). It consumes every line of `on:` and of pull_request; any line it
@@ -266,7 +269,7 @@ def pull_request_filters(text):
                 names = [inline] if inline else []
             else:
                 refuse(line, "an `on:` value the reader doesn't know")
-            result["trigger"] = "pull_request" in names
+            result["trigger"] = which in names
             continue
         if not in_on:
             continue
@@ -287,12 +290,12 @@ def pull_request_filters(text):
                 name = item(line, event[2:])
                 if not re.fullmatch(r"[A-Za-z_]+", name):
                     refuse(line, "an event name the reader doesn't know")
-                result["trigger"] = result["trigger"] or name == "pull_request"
+                result["trigger"] = result["trigger"] or name == which
                 continue
             m = re.fullmatch(r"([A-Za-z_]+): *(.*)", event)
             if not m:
                 refuse(line, "an `on:` entry the reader doesn't know")
-            in_pr = m.group(1) == "pull_request"
+            in_pr = m.group(1) == which
             if in_pr and m.group(2):
                 refuse(line, "a pull_request value on its own line the reader doesn't know")
             result["trigger"] = result["trigger"] or in_pr
@@ -328,8 +331,9 @@ def pull_request_filters(text):
         raise Unreadable("a bare `on:` with no event at two spaces, at the end of the file")
     for name in ("branches", "paths", "paths-ignore"):
         if result[name] == []:
-            raise Unreadable(f"pull_request's {name} has no items the reader read")
+            raise Unreadable(f"{which}'s {name} has no items the reader read")
     return result
+# --- end of the workflow filter reader
 
 
 def has_full_ci(text):
@@ -877,14 +881,14 @@ W, N = ".github/workflows/build-and-test-windows.yml", ".github/workflows/new.ym
 # The Windows workflow's base: it and the cheap one.
 WB = {W: HEAVY, C: CHEAP}
 # The heavy workflow, its pull_request paths narrowed to Sources/.
-NARROW = HEAVY.replace("    paths-ignore:\n      - '*.md'\n      - 'docs/**'\n      - 'Notes/**'\n",
+NARROW = HEAVY.replace("    paths-ignore:\n      - '*.md'\n      - 'docs/**'\n      - 'Notes/**'\n",  # ci-prose: not read
                        "    paths:\n      - 'Sources/**'\n")
 assert NARROW != HEAVY
 # The heavy workflow without its full-ci job (a pull request that un-gates it).
 UNGATED = HEAVY.replace("  full-ci:\n    runs-on: ubuntu-22.04\n", "")
 assert UNGATED != HEAVY
 # The heavy workflow's paths-ignore filter, as written.
-IGNORE = "    paths-ignore:\n      - '*.md'\n      - 'docs/**'\n      - 'Notes/**'\n"
+IGNORE = "    paths-ignore:\n      - '*.md'\n      - 'docs/**'\n      - 'Notes/**'\n"  # ci-prose: not read
 assert IGNORE in HEAVY
 
 
@@ -936,13 +940,13 @@ CASES = [
      reading(PRE_GATE, fixture(runs=[run(3, H, "T3")],
                                job_map={3: jobs_of(("full-ci", "skipped"), ("build", "skipped"))}))),
     ("MF2: a triggered cheap workflow with no run yet waits", 3,
-     fixture(files=("Notes/plans/x.md",), runs=[])),
+     fixture(files=("Notes/plans/x.md",), runs=[])),  # ci-prose: not read
     ("a triggered heavy workflow with no run at all waits (the runs may not exist yet)", 3,
      fixture(runs=[])),
     ("a completed run with no conclusion doesn't pass", 1,
      fixture(runs=[run(2, H, "T2", conclusion=None)], job_map={2: jobs("success")})),
     ("an unknown job conclusion in a cheap workflow doesn't pass", 1,
-     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "neutral"))})),
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "neutral"))})),  # ci-prose: not read
     ("a failed job named report outside the nightly isn't advisory", 1,
      fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build", "success"), ("report", "failure"))})),
     # #1042 follow-up (review 6170857823): positive evidence, the base's workflow files, and the
@@ -950,7 +954,7 @@ CASES = [
     ("S1: a completed run with a job that has no conclusion fails", 1,
      fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build", None))})),
     ("S1: a completed cheap run that lists no jobs fails", 1,
-     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")])),
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")])),  # ci-prose: not read
     ("S1: the Windows workflow's run (the marker and its advisory job that ran) passes", 0,
      fixture(base=WB, runs=[run(2, W, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build and test (Windows)", "success"))})),
     ("S1: the Windows workflow's run whose advisory job skipped fails", 1,
@@ -964,7 +968,7 @@ CASES = [
      fixture(files=("Sources/A.swift", (N, "added")), head={N: HEAVY},
              runs=[run(2, H, "T2")], job_map={2: jobs("success")})),
     ("MF: a workflow the pull request deletes isn't waited for (a WARN line says it deletes a heavy one)", 0,
-     fixture(files=((H, "removed"), "Notes/plans/p.md"), head={H: None},
+     fixture(files=((H, "removed"), "Notes/plans/p.md"), head={H: None},  # ci-prose: not read
              runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))}),
      f"WARN {H}: this pull request deletes a heavy workflow"),
     # #1048 (leftovers from #1047's review 6172174013).
@@ -1060,14 +1064,14 @@ CASES = [
      fixture(base=WB, runs=[run(2, W, "T2")], job_map={2: jobs_of(
          ("full-ci", "success"), ("build and test (Windows)", "skipped"), ("e2e-matchmaking-tests", "failure"))})),
     ("nit: over 3000 changed files the files list is incomplete: unreadable", 1,
-     fixture(files=tuple(f"docs/{i}.md" for i in range(3000)), changed=3001,
+     fixture(files=tuple(f"docs/{i}.md" for i in range(3000)), changed=3001,  # ci-prose: not read
              runs=[run(2, H, "T2"), run(5, C, "T5")],
              job_map={2: jobs("success"), 5: jobs_of(("check", "success"))})),
     ("MF: a workflow whose paths the pull request narrows is triggered by its head version", 0,
-     fixture(files=((H, "modified"), "Notes/plans/p.md"), head={H: NARROW},
+     fixture(files=((H, "modified"), "Notes/plans/p.md"), head={H: NARROW},  # ci-prose: not read
              runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))})),
     ("MF: a renamed workflow: the old path is gone, the new one's head version decides", 0,
-     fixture(files=((".github/workflows/heavy2.yml", "renamed", H), "Notes/plans/p.md"),
+     fixture(files=((".github/workflows/heavy2.yml", "renamed", H), "Notes/plans/p.md"),  # ci-prose: not read
              head={".github/workflows/heavy2.yml": NARROW},
              runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))})),
     ("nit: a workflow file over 1 MB (contents encoding none) is read from its blob", 3,
@@ -1075,12 +1079,12 @@ CASES = [
     ("S1: a heavy run listing only its marker fails", 1,
      fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("full-ci", "success"))})),
     ("S1: a completed cheap run whose only job is an advisory skip fails", 1,
-     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")],
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")],  # ci-prose: not read
              job_map={5: jobs_of(("e2e-matchmaking-tests", "skipped"))})),
     ("S1: a cheap workflow whose only run on the head skipped every job fails", 1,
-     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "skipped"))})),
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "skipped"))})),  # ci-prose: not read
     ("S1: a cheap workflow's all-skipped label run passes to the older run that checked", 0,
-     fixture(files=("Notes/plans/p.md",), runs=[run(6, C, "T6"), run(5, C, "T5")],
+     fixture(files=("Notes/plans/p.md",), runs=[run(6, C, "T6"), run(5, C, "T5")],  # ci-prose: not read
              job_map={6: jobs_of(("check", "skipped")), 5: jobs_of(("check", "success"))})),
     ("S2: the workflows are the base's: one the checkout lacks, triggered with no run yet, waits", 3,
      dict(fixture(runs=[]), __workflows__={C: CHEAP})),
@@ -1116,13 +1120,13 @@ CASES = [
      fixture(runs=[run(2, H, "T2", conclusion="cancelled")], job_map={2: jobs("success", "cancelled")})),
     ("a conflicting pull request (no runs start) doesn't pass, even with a passed full run", 1,
      fixture(mergeable=False, runs=[run(2, H, "T2")], job_map={2: jobs("success")})),
-    ("a docs-only change needs no heavy run", 0, fixture(files=("docs/a.md", "README.md"))),
+    ("a docs-only change needs no heavy run", 0, fixture(files=("docs/a.md", "README.md"))),  # ci-prose: not read
     ("over 300 changed files, a path-filtered workflow with no run can't be judged: 1, not a wait", 1,
-     fixture(files=tuple(f"docs/{i}.md" for i in range(301)))),
+     fixture(files=tuple(f"docs/{i}.md" for i in range(301)))),  # ci-prose: not read
     ("a cheap workflow's failure on the head fails", 1,
-     fixture(files=("Notes/plans/p.md",), runs=[run(4, C, "T4", conclusion="failure")])),
+     fixture(files=("Notes/plans/p.md",), runs=[run(4, C, "T4", conclusion="failure")])),  # ci-prose: not read
     ("a cheap workflow's newest run decides", 0,
-     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5"), run(4, C, "T4", conclusion="failure")],
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5"), run(4, C, "T4", conclusion="failure")],  # ci-prose: not read
              job_map={5: jobs_of(("check", "success")), 4: jobs_of(("check", "failure"))})),
     ("a run with no pull_requests on the pull request's branch counts", 0,
      fixture(runs=[run(2, H, "T2", prs=())], job_map={2: jobs("success")})),
@@ -1142,7 +1146,7 @@ CASES = [
          {"name": "build and test (Windows)", "status": "completed", "conclusion": "failure"},
          {"name": "e2e-matchmaking-tests", "status": "completed", "conclusion": "skipped"}]}}), "WARN"),
     ("a nightly-shaped full run (report, macos, matchmaking skipped by design) passes", 0,
-     fixture(files=("docs/x.md",), runs=[run(2, ".github/workflows/nightly.yml", "T2")], job_map={2: {"total_count": 6, "jobs": [
+     fixture(files=("docs/x.md",), runs=[run(2, ".github/workflows/nightly.yml", "T2")], job_map={2: {"total_count": 6, "jobs": [  # ci-prose: not read
          {"name": "full-ci", "status": "completed", "conclusion": "success"},
          {"name": "gate", "status": "completed", "conclusion": "success"},
          {"name": "build-and-test / build (variants)", "status": "completed", "conclusion": "success"},
@@ -1189,7 +1193,7 @@ def compare(files, commits=1, total=None, status="ahead", merge=False):
             "files": [f if isinstance(f, dict) else {"filename": f, "status": "modified"} for f in files]}
 
 
-def reuse_case(delta=("Notes/p.md",), own=GATED, own_status="completed", earlier=FULL, earlier_status="completed",
+def reuse_case(delta=("Notes/p.md",), own=GATED, own_status="completed", earlier=FULL, earlier_status="completed",  # ci-prose: not read
                base_list=PROSE_TEXT, head_list=None, fork=False, branch=None, compares=None, cmp=None,
                events=(), ref="topic", extra=None):
     """The head's newest run of the heavy workflow is prose-gated; E1's run on the branch is full."""
@@ -1236,11 +1240,11 @@ CASES += [
      fixture(runs=[run(3, H, "T3")], job_map={3: jobs_of(*FULL, ("prose-reuse-check", "skipped"))})),
     ("the head's own run with a failed cheap job fails", 1,
      reuse_case(own=(("prose-gate", "success"), ("full-ci", "skipped"), ("prose-reuse", "success"), ("lints", "failure")))),
-    ("code in E...H isn't reused", 1, reuse_case(delta=("Notes/p.md", "Sources/A.swift")), "FAIL .github/workflows/heavy.yml: its run"),
+    ("code in E...H isn't reused", 1, reuse_case(delta=("Notes/p.md", "Sources/A.swift")), "FAIL .github/workflows/heavy.yml: its run"),  # ci-prose: not read
     ("a rename from code into prose isn't reused", 1,
-     reuse_case(delta=({"filename": "Notes/Code.md", "previous_filename": "Sources/A/Code.swift", "status": "renamed"},))),
-    ("a merge in E...H isn't reused", 1, reuse_case(cmp=compare(["Notes/p.md"], commits=2, merge=True))),
-    ("E not an ancestor of H (force push) isn't reused", 1, reuse_case(cmp=compare(["Notes/p.md"], status="diverged"))),
+     reuse_case(delta=({"filename": "Notes/Code.md", "previous_filename": "Sources/A/Code.swift", "status": "renamed"},))),  # ci-prose: not read
+    ("a merge in E...H isn't reused", 1, reuse_case(cmp=compare(["Notes/p.md"], commits=2, merge=True))),  # ci-prose: not read
+    ("E not an ancestor of H (force push) isn't reused", 1, reuse_case(cmp=compare(["Notes/p.md"], status="diverged"))),  # ci-prose: not read
     ("the PR widens the prose list: never reused", 1,
      reuse_case(delta=("scripts/ci-prose-paths.txt", "Sources/A.swift"), head_list="**\n")),
     ("a list widened at the head (before E) isn't read: the base's list judges", 1,
@@ -1249,18 +1253,18 @@ CASES += [
      reuse_case(delta=("scripts/pr-ci-status.sh",), base_list="**\n")),
     ("a workflow change in E...H isn't reused", 1, reuse_case(delta=(".github/workflows/heavy.yml",), base_list="**\n")),
     ("a guarded rename (a workflow moved to Notes/x.md) isn't reused", 1,
-     reuse_case(delta=({"filename": "Notes/x.md", "previous_filename": ".github/workflows/heavy.yml", "status": "renamed"},))),
-    ("exactly 300 files is the compare limit: not reused", 1, reuse_case(delta=tuple(f"Notes/{i}.md" for i in range(300)))),
-    ("299 files is under the limit: reused", 0, reuse_case(delta=tuple(f"Notes/{i}.md" for i in range(299))), REUSED),
-    ("250 commits of 251: not reused", 1, reuse_case(cmp=compare(["Notes/p.md"], commits=250, total=251))),
-    ("250 commits of 250: reused", 0, reuse_case(cmp=compare(["Notes/p.md"], commits=250)), REUSED),
+     reuse_case(delta=({"filename": "Notes/x.md", "previous_filename": ".github/workflows/heavy.yml", "status": "renamed"},))),  # ci-prose: not read
+    ("exactly 300 files is the compare limit: not reused", 1, reuse_case(delta=tuple(f"Notes/{i}.md" for i in range(300)))),  # ci-prose: not read
+    ("299 files is under the limit: reused", 0, reuse_case(delta=tuple(f"Notes/{i}.md" for i in range(299))), REUSED),  # ci-prose: not read
+    ("250 commits of 251: not reused", 1, reuse_case(cmp=compare(["Notes/p.md"], commits=250, total=251))),  # ci-prose: not read
+    ("250 commits of 250: reused", 0, reuse_case(cmp=compare(["Notes/p.md"], commits=250)), REUSED),  # ci-prose: not read
     ("a fork's pull request reuses nothing", 1, reuse_case(fork=True), "FAIL .github/workflows/heavy.yml: its run on 5e9228c1 skipped the full CI, and a fork"),
     ("no list on the base branch reuses nothing", 1, reuse_case(base_list=None)),
     ("a list at the base commit only isn't read: the base branch's tip is", 1, reuse_case(base_list=None, extra={
         f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={BASE}": {
             "type": "file", "encoding": "base64", "content": base64.b64encode(PROSE_TEXT.encode()).decode()}})),
     ("the head's own exclude narrows the base branch's list", 1,
-     reuse_case(delta=("Notes/read-by-a-test.md",), head_list=PROSE_TEXT + "!Notes/read-by-a-test.md\n")),
+     reuse_case(delta=("Notes/read-by-a-test.md",), head_list=PROSE_TEXT + "!Notes/read-by-a-test.md\n")),  # ci-prose: not read
     ("a head with the same list reuses", 0, reuse_case(head_list=PROSE_TEXT), REUSED),
     ("an API error reading the head's list (HTTP 502) reuses nothing", 1,
      reuse_case(extra={f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={HEAD}":
@@ -1272,7 +1276,7 @@ CASES += [
      "FAIL .github/workflows/heavy.yml: its run on 5e9228c1 skipped the full CI as prose only, but no earlier head"),
     ("a chain of prose pushes reuses the last full head", 0,
      reuse_case(branch=[run(4, H, "T2b", head=E2), run(1, H, "T1", head=E1)],
-                compares={(E2, HEAD): compare(["Notes/q.md"])}),
+                compares={(E2, HEAD): compare(["Notes/q.md"])}),  # ci-prose: not read
      "ok   .github/workflows/heavy.yml run 1 (reused from e1e1e1e1"),
     ("another workflow's earlier run isn't reused", 1,
      reuse_case(branch=[run(2, C, "T2", head=E1)])),
@@ -1294,9 +1298,9 @@ CASES += [
 ]
 
 GLOBS = [  # (patterns, path, matched)
-    (["*.md"], "README.md", True), (["*.md"], "docs/a.md", False), (["docs/**"], "docs/x/y.md", True),
+    (["*.md"], "README.md", True), (["*.md"], "docs/a.md", False), (["docs/**"], "docs/x/y.md", True),  # ci-prose: not read
     (["scripts/nightly-*.sh"], "scripts/nightly-a.sh", True), (["scripts/nightly-*.sh"], "scripts/x/nightly-a.sh", False),
-    (["Notes/plans/**", "!Notes/plans/README.md"], "Notes/plans/README.md", False),
+    (["Notes/plans/**", "!Notes/plans/README.md"], "Notes/plans/README.md", False),  # ci-prose: not read
     (["**/Package.resolved"], "Package.resolved", True), (["**/Package.resolved"], "Examples/D/Package.resolved", True),
     (["exp/**"], "exp/a/b", True), (["main"], "mainline", False),
 ]
@@ -1329,7 +1333,9 @@ def self_test():
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} glob {patterns} {'matches' if want else 'skips'} {path}")
     filters = pull_request_filters(HEAVY)
+    # ci-prose: fixtures begin
     ok = filters == {"trigger": True, "branches": ["main"], "paths": None, "paths-ignore": ["*.md", "docs/**", "Notes/**"]}
+    # ci-prose: fixtures end
     failed += not ok
     print(f"{'ok  ' if ok else 'FAIL'} the filter reader reads a workflow's pull_request block" + ("" if ok else f": {filters}"))
     for path, text in repo_workflows().items():

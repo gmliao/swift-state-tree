@@ -17,7 +17,7 @@ import sys
 
 TOPIC = pathlib.Path(__file__).resolve().parent
 RESULTS = TOPIC / "results"
-README = TOPIC / "README.md"
+README = TOPIC / "README.md"  # ci-prose: deep-research/**/README*.md
 BEGIN, END = "<!-- BEGIN generated tables -->", "<!-- END generated tables -->"
 TIGHT = 0.0005
 
@@ -96,7 +96,7 @@ def markdown():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true", help="fail if README.md's tables differ")
+    parser.add_argument("--check", action="store_true", help="fail if README.md's tables differ")  # ci-prose: not read
     parser.add_argument("--markdown", action="store_true", help="print the tables")
     args = parser.parse_args()
     tables = markdown()
@@ -107,7 +107,7 @@ def main():
     current = text[start + len(BEGIN):end].strip("\n")
     if args.check:
         if current != tables:
-            sys.exit("regenerate: README.md's tables differ from results/; run regenerate.py")
+            sys.exit("regenerate: README.md's tables differ from results/; run regenerate.py")  # ci-prose: not read
         print("regenerate: README.md matches results/")
         return
     if args.markdown:

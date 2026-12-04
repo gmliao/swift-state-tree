@@ -12,9 +12,20 @@
 # An exclude names a prose-looking file that a test or a build reads. scripts/check-prose-readers.py
 # requires each reader in Tests/, Sources/, Examples/, the TypeScript trees and every Package.swift
 # to name its exclude in a `// ci-prose: <exclude>` annotation.
+#
+# The heavy workflows' push and pull_request `paths` filters start with `**` and then this list,
+# each pattern negated (#1072), so a workflow skips a prose-only change and still runs for a file
+# an exclude names. Change this list and those filters together: check-prose-readers.py checks them.
+#
+# Widening this list (a new pattern, or a dropped exclude) is the risky direction: a path it adds
+# stops triggering the heavy workflows and lets a push touching it reuse an earlier run. Before
+# widening, make sure no test, build or CI check reads those paths; check-prose-readers.py finds
+# the readers it scans (Tests/, Sources/, Examples/, the TypeScript trees, Package.swift,
+# deep-research/ Python and scripts/), not every reader there is.
 Notes/**
 docs/**
 **/*.md
 !**/*.docc/**
 !docs/core/resolver*.md
 !docs/turns/README*.md
+!deep-research/**/README*.md

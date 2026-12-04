@@ -1037,7 +1037,7 @@ def render(readme_path: pathlib.Path, runs: list, check_only: bool) -> bool:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--check", action="store_true", help="Fail if README.md's Results differ from results/.")
+    ap.add_argument("--check", action="store_true", help="Fail if README.md's Results differ from results/.")  # ci-prose: not read
     ap.add_argument("--markdown", action="store_true", help="Print the Results section.")
     ap.add_argument("--self-test", action="store_true", help="Run the encoder and reader tests only.")
     ap.add_argument("--record-check", metavar="RUN_DIR", type=pathlib.Path,
@@ -1059,7 +1059,7 @@ def main():
         print(results_markdown(runs, sync_outputs(runs) if runs else None, sync_marks(runs) if runs else None,
                             stream_fields(runs) if runs else None))
         return
-    readme = HERE / "README.md"
+    readme = HERE / "README.md"  # ci-prose: deep-research/**/README*.md
     if args.check:
         if not render(readme, runs, check_only=True):
             sys.exit("MISMATCH: README.md Results are stale; run regenerate.py")
