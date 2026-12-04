@@ -257,7 +257,7 @@ struct LandManagerSingleFlightTests {
             metadata: [:]
         )
         // Hold the destruction after it started (isDraining) and before any finalize handler.
-        await old.keeper.installHolds(HoldRegistry.at(.drainStart) { await drainGate.arrive() })
+        await old.keeper.installHolds(holdsDrainStart: true, HoldRegistry.at(.drainStart) { await drainGate.arrive() })
 
         let destruction = Task { await old.keeper.forceShutdown() }
         #expect(await drainGate.waitForArrivals(1))
@@ -397,7 +397,7 @@ struct LandManagerSingleFlightTests {
             initialState: SingleFlightTestState(),
             metadata: [:]
         )
-        await old.keeper.installHolds(HoldRegistry.at(.drainStart) { await drainGate.arrive() })
+        await old.keeper.installHolds(holdsDrainStart: true, HoldRegistry.at(.drainStart) { await drainGate.arrive() })
         let destruction = Task { await old.keeper.forceShutdown() }
         #expect(await drainGate.waitForArrivals(1))
 
@@ -432,7 +432,7 @@ struct LandManagerSingleFlightTests {
         let manager = makeManager()
         await manager.setDrainWaitTimeout(.milliseconds(200))
         let old = try await concurrentCreations(1, manager: manager, landID: landID)[0].value
-        await old.keeper.installHolds(HoldRegistry.at(.drainStart) { await drainGate.arrive() })
+        await old.keeper.installHolds(holdsDrainStart: true, HoldRegistry.at(.drainStart) { await drainGate.arrive() })
         let destruction = Task { await old.keeper.forceShutdown() }
         #expect(await drainGate.waitForArrivals(1))
 
@@ -527,7 +527,7 @@ struct LandManagerSingleFlightTests {
             initialState: SingleFlightTestState(),
             metadata: [:]
         )
-        await old.keeper.installHolds(HoldRegistry.at(.drainStart) { await drainGate.arrive() })
+        await old.keeper.installHolds(holdsDrainStart: true, HoldRegistry.at(.drainStart) { await drainGate.arrive() })
         let first = Task { await old.keeper.forceShutdown() }
         #expect(await drainGate.waitForArrivals(1))
         let second = Task {

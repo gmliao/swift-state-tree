@@ -69,8 +69,14 @@
 #     merge commit);
 #   - no path, either side of a rename, is guarded (the prose list, the gate, the reader lint, a
 #     workflow, this script);
-#   - every path is prose by scripts/ci-prose-paths.txt read at the pull request's base, never at
-#     the head or from this checkout.
+#   - every path is prose by scripts/ci-prose-paths.txt at the tip of the base branch (what a
+#     pull_request run merges with and tests; the pull request's own commits don't change it, only a
+#     push to that branch does, and main and exp/** aren't protected, so it is as trusted as whoever
+#     can push there), and by the head's
+#     own list where the head has one: the pull request's list can only narrow the set (a reader
+#     it adds with its own exclude). Never this checkout's list. A pull request opened before the
+#     list existed reuses runs once its base branch has the list; a head without it (HTTP 404)
+#     narrows nothing.
 # E's run is judged as a full run, and the head's own run must pass its cheap jobs. A fork's pull
 # request reuses nothing. The summary line names each reused head. The window: one page of the
 # branch's newest 100 pull_request runs, and of those the newest 20 heads with a run of the
@@ -129,6 +135,10 @@ class ApiError(Exception):
     pass
 
 
+class NotFound(ApiError):
+    """The API answered HTTP 404."""
+
+
 class Unreadable(Exception):
     """The script can't judge the pull request: never a pass."""
 
@@ -139,8 +149,17 @@ def gh_api(path):
         out = subprocess.run(["gh", "api", "--paginate", "--slurp", path], check=True, cwd=ROOT,
                              capture_output=True, text=True, encoding="utf-8").stdout
     except (OSError, subprocess.CalledProcessError) as error:
-        raise ApiError(f"gh api {path}: {error}")
+        raise api_error(f"gh api {path}", error)
     return merge_pages(json.loads(out), path)
+
+
+def api_error(what, error):
+    """NotFound when gh reports `gh: Not Found (HTTP 404)` on stderr, else ApiError."""
+    stderr = (getattr(error, "stderr", None) or "").strip()
+    # Only "Not Found": gh says "No commit found for the ref … (HTTP 404)" for a ref that doesn't
+    # exist, and a head that can't be read must not count as a head without the list.
+    kind = NotFound if "Not Found (HTTP 404)" in stderr else ApiError
+    return kind(f"{what}: {stderr or error}")
 
 
 def merge_pages(pages, path=""):
@@ -481,22 +500,36 @@ def compare_delta(api, base, head):
     return paths, None
 
 
-def prose_reason(paths, patterns):
-    """None when every path is prose and none is guarded; else why not."""
+def prose_reason(paths, lists):
+    """None when every path is prose by every list and none is guarded; else why not."""
     guarded = [p for p in paths if matches_any_in_order(GUARDED, p)]
     if guarded:
         return f"a guarded path changed: {', '.join(guarded[:5])}"
-    code = [p for p in paths if not matches_any_in_order(patterns, p)]
+    code = [p for p in paths if not all(matches_any_in_order(patterns, p) for patterns in lists)]
     if code or not paths:
         return f"not prose: {', '.join(code[:5]) or '(no files)'}"
     return None
+
+
+def list_patterns(text):
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+def prose_lists(api, base_ref, head):
+    """The lists a path must be prose by: the base branch tip's, and the head's where it has one."""
+    lists = [list_patterns(read_file(api, PROSE_LIST, urllib.parse.quote(base_ref, safe="")))]
+    try:
+        lists.append(list_patterns(read_file(api, PROSE_LIST, head)))
+    except NotFound:
+        pass
+    return lists
 
 
 def reuse(api, pr, path, own, own_jobs):
     """(status, [lines], the reused head or None) for a heavy workflow whose newest run on the head
     is prose-gated. The head's own run must pass its cheap jobs; the reused run is judged as a full
     run."""
-    head, base_sha = pr["head"]["sha"], pr["base"]["sha"]
+    head, base_ref = pr["head"]["sha"], pr["base"]["ref"]
     status, lines = 0, []
     bad = [j for j in own_jobs if j["conclusion"] not in (None, "success", "skipped")]
     for j in bad:
@@ -511,12 +544,10 @@ def reuse(api, pr, path, own, own_jobs):
         return 1, lines + [f"FAIL {path}: its run on {head[:8]} skipped the full CI, and a fork's pull request "
                            f"reuses no earlier run; label `ci:full` to run it on this head"], None
     try:
-        patterns = [line.strip() for line in read_file(api, PROSE_LIST, base_sha).splitlines()
-                    if line.strip() and not line.strip().startswith("#")]
+        lists = prose_lists(api, base_ref, head)
     except (ApiError, Unreadable, KeyError) as error:
-        return 1, lines + [f"FAIL {path}: its run on {head[:8]} skipped the full CI, and there is no "
-                           f"{PROSE_LIST} at the base {base_sha[:8]} to reuse a run by ({error}); "
-                           f"label `ci:full` to run it on this head"], None
+        return 1, lines + [f"FAIL {path}: its run on {head[:8]} skipped the full CI, and {PROSE_LIST} can't be "
+                           f"read on {base_ref} or at the head ({error}); label `ci:full` to run it on this head"], None
     branch = urllib.parse.quote(pr["head"]["ref"], safe="")
     runs = api(f"repos/{{owner}}/{{repo}}/actions/runs?branch={branch}&event=pull_request&per_page=100")["workflow_runs"]
     runs = sorted((r for r in runs if r["path"] == path and r["head_sha"] != head
@@ -535,7 +566,7 @@ def reuse(api, pr, path, own, own_jobs):
         if full is None:
             continue
         paths, reason = compare_delta(api, earlier, head)
-        reason = reason or prose_reason(paths, patterns)
+        reason = reason or prose_reason(paths, lists)
         if reason:
             why.append(f"{earlier[:8]}: {reason}")
             continue
@@ -1164,14 +1195,14 @@ def compare(files, commits=1, total=None, status="ahead", merge=False):
 
 def reuse_case(delta=("Notes/p.md",), own=GATED, own_status="completed", earlier=FULL, earlier_status="completed",  # ci-prose: not read
                base_list=PROSE_TEXT, head_list=None, fork=False, branch=None, compares=None, cmp=None,
-               events=(), ref="topic"):
+               events=(), ref="topic", extra=None):
     """The head's newest run of the heavy workflow is prose-gated; E1's run on the branch is full."""
     api = fixture(runs=[run(3, H, "T3", status=own_status)], job_map={3: jobs_of(*own)}, events=events)
     api["repos/{owner}/{repo}/pulls/7"]["head"]["ref"] = ref
     if fork:
         api["repos/{owner}/{repo}/pulls/7"]["base"]["repo"] = {"id": 999}
     if base_list is not None:
-        api[f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={BASE}"] = {
+        api[f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref=main"] = {
             "type": "file", "encoding": "base64", "content": base64.b64encode(base_list.encode()).decode()}
     if head_list is not None:
         api[f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={HEAD}"] = {
@@ -1185,6 +1216,7 @@ def reuse_case(delta=("Notes/p.md",), own=GATED, own_status="completed", earlier
     api[f"repos/{{owner}}/{{repo}}/compare/{E1}...{HEAD}"] = cmp or compare(delta)
     for (a, b), answer in (compares or {}).items():
         api[f"repos/{{owner}}/{{repo}}/compare/{a}...{b}"] = answer
+    api.update(extra or {})
     return api
 
 
@@ -1227,7 +1259,18 @@ CASES += [
     ("250 commits of 251: not reused", 1, reuse_case(cmp=compare(["Notes/p.md"], commits=250, total=251))),  # ci-prose: not read
     ("250 commits of 250: reused", 0, reuse_case(cmp=compare(["Notes/p.md"], commits=250)), REUSED),  # ci-prose: not read
     ("a fork's pull request reuses nothing", 1, reuse_case(fork=True), "FAIL .github/workflows/heavy.yml: its run on 5e9228c1 skipped the full CI, and a fork"),
-    ("no list at the base (the PR that adds it) reuses nothing", 1, reuse_case(base_list=None)),
+    ("no list on the base branch reuses nothing", 1, reuse_case(base_list=None)),
+    ("a list at the base commit only isn't read: the base branch's tip is", 1, reuse_case(base_list=None, extra={
+        f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={BASE}": {
+            "type": "file", "encoding": "base64", "content": base64.b64encode(PROSE_TEXT.encode()).decode()}})),
+    ("the head's own exclude narrows the base branch's list", 1,
+     reuse_case(delta=("Notes/read-by-a-test.md",), head_list=PROSE_TEXT + "!Notes/read-by-a-test.md\n")),
+    ("a head with the same list reuses", 0, reuse_case(head_list=PROSE_TEXT), REUSED),
+    ("an API error reading the head's list (HTTP 502) reuses nothing", 1,
+     reuse_case(extra={f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={HEAD}":
+                       ApiError(f"gh api contents: gh: Server Error (HTTP 502)")})),
+    ("an unreadable head list (not a 404) reuses nothing", 1,
+     reuse_case(extra={f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={HEAD}": {"encoding": "gzip"}})),
     ("no earlier full run: not passed, with the ci:full hint", 1,
      reuse_case(earlier=(("prose-gate", "success"), ("full-ci", "skipped"), ("build", "skipped"))),
      "FAIL .github/workflows/heavy.yml: its run on 5e9228c1 skipped the full CI as prose only, but no earlier head"),
@@ -1263,10 +1306,22 @@ GLOBS = [  # (patterns, path, matched)
 ]
 
 
+NOT_FOUND = object()
+
+
+def fetch(answers, p):
+    """A recorded answer; a path that isn't recorded is a 404, as the contents API answers it."""
+    if p not in answers or answers[p] is NOT_FOUND:
+        raise NotFound(f"gh api {p}: gh: Not Found (HTTP 404)")
+    if isinstance(answers[p], Exception):
+        raise answers[p]
+    return answers[p]
+
+
 def self_test():
     failed = 0
     for name, want, api, *shown in CASES:
-        got, lines = decide(7, lambda p, a=api: a[p])
+        got, lines = decide(7, lambda p, a=api: fetch(a, p))
         # A shown prefix must start some line; "!prefix" must start none.
         ok = got == want and all(
             (not any(line.startswith(x[1:]) for line in lines)) if x.startswith("!")
@@ -1303,6 +1358,17 @@ def self_test():
         pass
     failed += not ok
     print(f"{'ok  ' if ok else 'FAIL'} pages merge, and a short read against total_count is an error")
+    # gh's HTTP 404 is NotFound; any other failure is a plain ApiError.
+    kinds = tuple(type(api_error("x", e)).__name__ for e in (
+        subprocess.CalledProcessError(1, ["gh"], stderr="gh: Not Found (HTTP 404)\n"),
+        subprocess.CalledProcessError(1, ["gh"], stderr="gh: Server Error (HTTP 502)\n"),
+        subprocess.CalledProcessError(1, ["gh"], stderr="gh: Forbidden (HTTP 403)\n"),
+        subprocess.CalledProcessError(1, ["gh"], stderr="gh: No commit found for the ref x (HTTP 404)\n"),
+        OSError("no gh")))
+    ok = kinds == ("NotFound", "ApiError", "ApiError", "ApiError", "ApiError")
+    failed += not ok
+    print(f"{'ok  ' if ok else 'FAIL'} gh's Not Found 404 is NotFound; a 502, a 403, a missing ref's 404 or an OSError isn't"
+          + ("" if ok else f": {kinds}"))
     # The gate's guarded set is this one (#1061).
     gate = (ROOT / "scripts/ci-prose-gate.sh").read_text(encoding="utf-8")
     m = re.search(r"^GUARDED = (\[.*?\])$", gate, re.M | re.S)
@@ -1320,7 +1386,7 @@ def self_test():
           and gone is not None and gone.startswith("WARN"))
     failed += not ok
     print(f"{'ok  ' if ok else 'FAIL'} the copy WARN: none piped or for main's blob, one for another blob or no origin/main")
-    total = len(CASES) + len(GLOBS) + 4
+    total = len(CASES) + len(GLOBS) + 5
     print(f"pr-ci-status: {total - failed} of {total} cases ok")
     return failed
 

@@ -53,10 +53,17 @@ final class KeeperSideStore: @unchecked Sendable {
     let attachedGate: KeeperAttachedGate
     let boundRequester: KeeperBoundRequester
     let drainFlag: KeeperDrainFlag
-    /// The model's two public debug reads as of the last core step's end: what
+    /// The model's public debug reads (and the sync binding) as of the last core step's end: what
     /// `isDebugFrozen` and `debugLastCommittedTickId` answer while a step runs, when the core
     /// can't be read (Review r4 on #1004). Owner's executor only.
     let debugMirror = KeeperDebugMirror()
+    /// The released stand-in once the drain finished, readable with no borrow: the late-call
+    /// count is read even from a port's callback during a step, as the keeper's read touches no
+    /// model (Review r1 on #1063, nit). Owner's executor only.
+    let releasedStandIn = KeeperReleasedStandInBox()
+    /// Tests only: hooks a core step calls, readable with no borrow (a machine stepped without
+    /// an owner, as the differential's, calls them too). Owner's executor only.
+    let testHooks = KeeperStoreTestHooks()
 
     /// Binds the box to the actor whose executor runs the core's steps. Once.
     func bind(to owner: any Actor) {
@@ -135,6 +142,7 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
             + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count } + model.coreBarrierWaits.initialized.count
             + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.drainEnded.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
+            + model.coreBarrierWaits.actionJobs.count + model.coreBarrierWaits.ticks.count
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
         holdsDestroyTicket = side.destroyTicket != nil
         lastDestroyTicket = side.lastDestroyTicketForTesting
@@ -156,9 +164,33 @@ extension KeeperSideStore {
     }
 }
 
+/// Tests only (`KeeperSideStore.testHooks`). Written and read on the owner's executor only.
+/// `KeeperSideStore.releasedStandIn`: set once, by the step that finishes the drain.
+final class KeeperReleasedStandInBox: @unchecked Sendable {
+    var transport: ReleasedLandTransport?
+}
+
+final class KeeperStoreTestHooks: @unchecked Sendable {
+    /// Called in the step that parks a `waitUntilDrained` caller on the drain's end, so a case
+    /// can tell a waiter the core holds from one that returned without reaching it.
+    var awaitDrainedParked: (@Sendable () -> Void)?
+    /// A `stepTickOnce` caller parked in the core barrier `ticks` (Review r1 on #1063, MF1).
+    var tickWaitParked: (@Sendable () -> Void)?
+    /// A `waitForActionJobs` caller parked in the core barrier `actionJobs` (Review r1 on #1063).
+    var actionJobsWaitParked: (@Sendable () -> Void)?
+    /// A requested-sync-work caller parked in the core's barrier (Review r1 on #1063).
+    var syncWorkWaitParked: (@Sendable () -> Void)?
+    /// `waitForDrainTaskForTesting` about to await the core's failure teardown task (Review r2 on
+    /// #1063): a wait that returns without awaiting it never calls this.
+    var teardownWaitParked: (@Sendable () -> Void)?
+}
+
 /// The model's public debug reads, copied at each core step's end (`KeeperSideStore.debugMirror`).
 /// Written and read on the owner's executor only.
 final class KeeperDebugMirror: @unchecked Sendable {
     var debugFrozen = false
     var lastCommittedTickId: Int64 = -1
+    /// Whether the attached transport syncs in turn (the stored binding), for the adapter's
+    /// `recordsSyncStream` read during a step (4d-5 step 3b).
+    var syncsInTurn = false
 }
