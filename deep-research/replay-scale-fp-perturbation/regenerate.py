@@ -408,12 +408,12 @@ def main():
     a = ap.parse_args()
     t = tables(load_runs())
     if a.check:
-        current = results_section((HERE / "README.md").read_text(encoding="utf-8"))
+        current = results_section((HERE / "README.md").read_text(encoding="utf-8"))  # ci-prose: deep-research/**/README*.md
         if current.strip() != t.strip():
             print("MISMATCH")
             print("README.md ## Results does not match regenerated tables", file=sys.stderr)
             sys.exit(1)
-        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        readme = (HERE / "README.md").read_text(encoding="utf-8")  # ci-prose: deep-research/**/README*.md
         for fmt, batches in load_batches().items():
             heading = batch_heading(fmt)
             if heading not in readme:

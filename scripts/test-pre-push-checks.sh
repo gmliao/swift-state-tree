@@ -68,7 +68,7 @@ case_ inherited-git-dir 0 '^pre-push-checks: passed' ':' '' "$tmp/inherited.git"
 case_ new-script-sc2164 1 '^FAIL  shellcheck' 'printf "#!/usr/bin/env bash\ncd /nonexistent\necho hi\n" > scripts/bad.sh'
 case_ held-script-now-clean 1 'has no findings now' 'printf "#!/usr/bin/env bash\necho clean\n" > deep-research/visibility/run.sh'
 case_ new-wall-clock-poll 1 '^FAIL  wall-clock' 'mkdir -p Tests/SwiftStateTreeTests && printf "import Testing\n@Test func poll() async {\n    let deadline = ContinuousClock.now + .seconds(1)\n    while ContinuousClock.now < deadline { await Task.yield() }\n}\n" > Tests/SwiftStateTreeTests/PrePushPollProbe.swift'
-case_ markdown-only-without-shellcheck 0 '^skip  shellcheck \(no shell file changed\)' 'echo "probe" >> Notes/plans/README.md' "$noshellcheck"
+case_ markdown-only-without-shellcheck 0 '^skip  shellcheck \(no shell file changed\)' 'echo "probe" >> Notes/plans/README.md' "$noshellcheck"  # ci-prose: not read
 case_ script-change-without-shellcheck 1 'CI pins 0.11.0' 'echo "# probe" >> scripts/pre-push-checks.sh' "$noshellcheck"
 case_ new-unencoded-text-read 1 '^FAIL  text-encoding' 'printf "from pathlib import Path\nprint(Path(\"x\").read_text())\n" > deep-research/encoding_probe.py'
 case_ sources-change-runs-serverenv 0 '^ok    serverenv' 'echo "// probe" >> Sources/SwiftStateTree/Support/EnvHelpers.swift'
@@ -78,13 +78,13 @@ case_ sources-change-runs-serverenv 0 '^ok    serverenv' 'echo "// probe" >> Sou
 case_ script-pipefail-reader 1 '^FAIL  pipefail-readers' 'printf "#!/usr/bin/env bash\nset -o pipefail\nyes | head -1\n" > scripts/pipefail-probe.sh && git add scripts/pipefail-probe.sh'
 case_ sync-lag-default-change 1 '^FAIL  sync-lag-defaults' 'sed -i.bak "s/resyncAfter: Duration = .seconds(3)/resyncAfter: Duration = .seconds(4)/" Sources/SwiftStateTreeTransport/SyncLag.swift && rm Sources/SwiftStateTreeTransport/SyncLag.swift.bak'
 # A union merge of the plan index keeps both versions of a row one side changed.
-case_ plan-index-duplicate-row 1 '^FAIL  plan-index' 'grep -m1 "^| .*\\](2026-" Notes/plans/README.md >> Notes/plans/README.md'
+case_ plan-index-duplicate-row 1 '^FAIL  plan-index' 'grep -m1 "^| .*\\](2026-" Notes/plans/README.md >> Notes/plans/README.md'  # ci-prose: not read
 # The solutions index runs on every push, and an entry whose row is missing from the generated
 # index fails it.
 case_ solutions-index-runs 0 '^ok    solutions-index' ':'
-case_ solutions-index-stale 1 '^FAIL  solutions-index' 'printf -- "---\ntitle: \"Probe\"\ndate: 2026-11-25\ntags:\n  - probe\n---\n# Probe\n" > Notes/solutions/2026-11-25-probe.md'
+case_ solutions-index-stale 1 '^FAIL  solutions-index' 'printf -- "---\ntitle: \"Probe\"\ndate: 2026-11-25\ntags:\n  - probe\n---\n# Probe\n" > Notes/solutions/2026-11-25-probe.md'  # ci-prose: not read
 # A Swift block added to the Turns docs that no tested file contains (f515e11f turned main red so).
-case_ turns-doc-block-untested 1 'README.md: a Swift block in no tested file, starting: let prePushProbe = 1' 'printf "\n\x60\x60\x60swift\nlet prePushProbe = 1\n\x60\x60\x60\n" >> docs/turns/README.md'
+case_ turns-doc-block-untested 1 'README.md: a Swift block in no tested file, starting: let prePushProbe = 1' 'printf "\n\x60\x60\x60swift\nlet prePushProbe = 1\n\x60\x60\x60\n" >> docs/turns/README.md'  # ci-prose: not read
 # The image pin runs on every push, and a .devcontainer-only digest drift fails it (Swift Build &
 # Test ignores .devcontainer/**, so the Image pin workflow and this check are what see it).
 case_ image-pin-runs 0 '^ok    image-pin' ':'

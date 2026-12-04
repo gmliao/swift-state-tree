@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 CATALOG = Path("Sources/SwiftStateTurns/SwiftStateTurns.docc")
-PAGES = [Path("docs/turns/README.md"), Path("docs/turns/README.zh-TW.md")]
+PAGES = [Path("docs/turns/README.md"), Path("docs/turns/README.zh-TW.md")]  # ci-prose: docs/turns/README*.md
 TESTS = Path("Tests/SwiftStateTurnsTests")
 SOURCES = ["WorkedExampleTests.swift", "ComparisonTests.swift", "ConceptsTests.swift"]
 FENCE = "`" * 3
@@ -37,7 +37,7 @@ def flat(text: str) -> str:
 
 def check(root: Path, min_blocks: int = MIN_BLOCKS) -> list[str]:
     """The findings: one per block that no tested file contains, and one for too few blocks."""
-    articles = sorted((root / CATALOG).glob("*.md"))
+    articles = sorted((root / CATALOG).glob("*.md"))  # ci-prose: **/*.docc/**
     # Stricter than the test, on purpose: the test lists the catalog and adds the two READMEs
     # whatever it finds, so a moved or emptied catalog would pass there on the READMEs alone.
     if not articles:
@@ -66,6 +66,7 @@ def self_test() -> bool:
         (root / PAGES[0].parent).mkdir(parents=True)
         (root / TESTS).mkdir(parents=True)
         block = FENCE + "swift\nstruct Room {\n    var seats: Int\n}\n" + FENCE + "\n"
+        # ci-prose: fixtures begin
         (root / CATALOG / "Article.md").write_text("Text.\n\n" + block, encoding="utf-8", newline="")
         for page in PAGES:
             (root / page).write_text(block, encoding="utf-8", newline="")
@@ -93,6 +94,7 @@ def self_test() -> bool:
             print(f"self-test: a CRLF block the test doesn't see was reported: {findings}")
             return False
         (root / CATALOG / "Article.md").unlink()
+        # ci-prose: fixtures end
         if not any("no .md file" in f for f in check(root, min_blocks=0)):
             print("self-test: an empty catalog was not reported")
             return False

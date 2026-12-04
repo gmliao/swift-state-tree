@@ -111,11 +111,14 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     }
 }
 
-/// Who an entry speaks for: the three identities every player entry takes.
+/// Who an entry speaks for: the three identities every player entry takes, and the membership
+/// the transport admitted the sender under (#1055), which the intake checks. It rides the
+/// input, so a held intake (the freeze's barrier) keeps it until its step runs.
 struct KeeperCaller: Sendable {
     let playerID: PlayerID
     let clientID: ClientID
     let sessionID: SessionID?
+    let ticket: SenderTicket
 }
 
 /// The entries that `send` or `sendAndWait`, and the results that come back from `run`
@@ -1573,7 +1576,7 @@ extension KeeperModel: TurnMachine {
             let result = step(behavior, store) { m, side, outputs in
                 Result {
                     try m.actionIntakeBody(behavior, &side, &outputs, envelope, playerID: caller.playerID, clientID: caller.clientID,
-                                           sessionID: caller.sessionID ?? behavior.config.systemSessionID, enforcingLimits: enforcingLimits, isTickless: false,
+                                           sessionID: caller.sessionID ?? behavior.config.systemSessionID, ticket: caller.ticket, enforcingLimits: enforcingLimits, isTickless: false,
                                            callerCancelled: cancelled)
                 }
             }
@@ -1595,7 +1598,7 @@ extension KeeperModel: TurnMachine {
             let result = step(behavior, store) { m, side, _ in
                 Result {
                     let awaited = try m.clientEventIntake(behavior, &side, event, playerID: caller.playerID, clientID: caller.clientID,
-                                                          sessionID: caller.sessionID ?? behavior.config.systemSessionID)
+                                                          sessionID: caller.sessionID ?? behavior.config.systemSessionID, ticket: caller.ticket)
                     precondition(awaited == nil, "a tick land's event doesn't wait")
                 }
             }
@@ -1782,14 +1785,14 @@ extension KeeperModel {
     /// The join's admission in a step frame (K2-2 commit 3b): `.notAdmitted` unless the stored
     /// binding says the attached port syncs in the turn; nil when the port's call was refused
     /// (a re-entry ended the land in it).
-    mutating func admitJoiningBody(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ made: KeeperJoinDecided, joinSequence: Int64?) -> JoinAdmission? {
+    mutating func admitJoiningBody(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ made: KeeperJoinDecided, joinSequence: Int64?, entryGeneration: Epoch) -> JoinAdmission? {
         guard side.storedSyncsInTurn, let port = side.attachedTransport else { return .notAdmitted }
         let mark = recorderSubmissionCount
         // The keeper's `recordsSyncStream`, read from the stored binding: the port can't ask the
         // keeper during the step (`admitJoiningSessionInStep`).
         let recordsSyncStream = behavior.config.mode == .live && behavior.reevaluationRecorder != nil
         switch callOut(behavior, &side, &outputs, { _, _ in
-            port.admitJoiningSessionInStep(playerID: made.playerID, clientID: made.call.clientID, sessionID: made.call.sessionID, joinSequence: joinSequence, recordsSyncStream: recordsSyncStream)
+            port.admitJoiningSessionInStep(playerID: made.playerID, clientID: made.call.clientID, sessionID: made.call.sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration, recordsSyncStream: recordsSyncStream)
         }) {
         case let .answered(answer):
             guard !answer.syncStreamDrafts.isEmpty else { return answer.admission }
@@ -2570,7 +2573,7 @@ extension KeeperModel {
                 }
                 leaveDrive(behavior, store, &turn, leave, .joinAfterKick(made, kickedGeneration: kickedGeneration, caller: caller))
                 return
-            case let .admit(made, joinSequence):
+            case let .admit(made, joinSequence, entryGeneration):
                 // The transport's admission (K2-2 commit 3b), in its own step frame: the stored
                 // binding says whether the port syncs in the turn, and the port is called through
                 // `callOut`. The keeper admits at depth zero and allows a callback; on the core a
@@ -2578,7 +2581,7 @@ extension KeeperModel {
                 // change, plan §3.6), and the join ends `landShuttingDown`, its reservation and
                 // arrival token with it (`finishJoin`).
                 let admitted: JoinAdmission? = step(behavior, store) { m, side, outputs in
-                    m.admitJoiningBody(behavior, &side, &outputs, made, joinSequence: joinSequence)
+                    m.admitJoiningBody(behavior, &side, &outputs, made, joinSequence: joinSequence, entryGeneration: entryGeneration)
                 }
                 guard let admission = admitted else {
                     finishJoin(behavior, store, &turn, .failure(JoinError.landShuttingDown), decided: made, caller: caller)
@@ -2586,14 +2589,14 @@ extension KeeperModel {
                 }
                 guard let joinSequence else {
                     // J3b: no OnJoin input.
-                    finishJoin(behavior, store, &turn, .success(KeeperJoinOutcome(decision: made.decision, admitted: admission.isAdmitted)), decided: decided, caller: caller)
+                    finishJoin(behavior, store, &turn, .success(.inserted(made.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)), decided: decided, caller: caller)
                     return
                 }
                 // An admission that completes in the turn schedules the input drain in the step
                 // (`joinAfterAdmission`); on a core the flag's setter queues `.inputDrainDue`.
                 let drainWasScheduled = inputDrainScheduled
                 next = .success(step(behavior, store) { m, side, outputs in
-                    m.joinAfterAdmission(behavior, &side, &outputs, made, sequence: joinSequence, admission: admission)
+                    m.joinAfterAdmission(behavior, &side, &outputs, made, sequence: joinSequence, entryGeneration: entryGeneration, admission: admission)
                 })
                 if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }
             case let .runOnJoinResolvers(made, capture, _, _):
@@ -2676,7 +2679,7 @@ extension KeeperModel {
         let intake = step(behavior, store) { m, side, outputs in
             Result {
                 try m.actionIntakeBody(behavior, &side, &outputs, envelope, playerID: who.playerID, clientID: who.clientID,
-                                       sessionID: who.sessionID ?? behavior.config.systemSessionID, enforcingLimits: enforcingLimits, isTickless: true,
+                                       sessionID: who.sessionID ?? behavior.config.systemSessionID, ticket: who.ticket, enforcingLimits: enforcingLimits, isTickless: true,
                                        callerCancelled: callerCancelled)
             }
         }
@@ -2726,7 +2729,7 @@ extension KeeperModel {
         let intake = step(behavior, store) { m, side, _ in
             Result {
                 try m.clientEventIntake(behavior, &side, event, playerID: who.playerID, clientID: who.clientID,
-                                        sessionID: who.sessionID ?? behavior.config.systemSessionID)
+                                        sessionID: who.sessionID ?? behavior.config.systemSessionID, ticket: who.ticket)
             }
         }
         switch intake {

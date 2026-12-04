@@ -32,18 +32,18 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
 
     /// Called by the keeper inside its join, on the shared executor. `assumeIsolated` traps off
     /// that executor.
-    public nonisolated func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?) -> JoinAdmission {
+    public nonisolated func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch) -> JoinAdmission {
         assumeIsolated { adapter in
-            adapter.admitJoiningSessionIsolated(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence)
+            adapter.admitJoiningSessionIsolated(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration)
         }
     }
 
     /// Called by a turn core in its join's step, on the shared executor: the admission, with the
     /// superseded sessions' clears returned instead of submitted (the keeper isn't called).
-    public nonisolated func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, recordsSyncStream: Bool) -> InStepJoinAdmission {
+    public nonisolated func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
         assumeIsolated { adapter in
             let clears = SyncStreamClearSink(recordsSyncStream: recordsSyncStream)
-            let admission = adapter.admitJoiningSessionIsolated(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, clears: clears)
+            let admission = adapter.admitJoiningSessionIsolated(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration, clears: clears)
             return InStepJoinAdmission(admission, syncStreamDrafts: clears.drafts)
         }
     }

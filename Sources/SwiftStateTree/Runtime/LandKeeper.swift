@@ -1824,13 +1824,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The player's entry as the keeper's joins left it: its client and its last session, or
     /// nil when the player has no entry. The realtime adapter's `registerSession` reads it to
     /// refuse a registration whose session the entry doesn't name (#531), by the rule of
-    /// `rejectSenderIfSuperseded`.
-    package func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?)? {
+    /// `rejectSenderIfSuperseded`, and binds the session's input to the entry's `generation`
+    /// (#1055). A synchronous read: the adapter shares this executor, so the read and its bind
+    /// are one segment. The core forward (`forwardSync`, `assumeIsolated`) keeps it synchronous;
+    /// it must stay so.
+    package func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)? {
         if let liveTurns {
             let entry = forwardSync(to: liveTurns) { $0.entrySession(for: playerID) }
-            return entry.map { (clientID: $0.clientID, sessionID: $0.sessionID) }
+            return entry.map { (clientID: $0.clientID, sessionID: $0.sessionID, generation: $0.generation) }
         }
-        return model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID) }
+        return model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) }
     }
 
     /// Returns the current number of players in the land.
@@ -2231,16 +2234,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 request = try withTurn { m, side, outputs in
                     try m.joinAfterKick(behavior, &side, &outputs, decided, kickedGeneration: kickedGeneration)
                 }
-            case let .admit(decided, joinSequence):
+            case let .admit(decided, joinSequence, entryGeneration):
                 // Between two segments, at depth zero, with no suspension since the insert or
                 // the append (§3.5): the admission may call back into the keeper.
-                let admission = admitJoiningInTurn(playerID: decided.playerID, clientID: decided.call.clientID, sessionID: decided.call.sessionID, joinSequence: joinSequence)
+                let admission = admitJoiningInTurn(playerID: decided.playerID, clientID: decided.call.clientID, sessionID: decided.call.sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration)
                 guard let joinSequence else {
                     // J3b: no OnJoin input.
-                    return JoinOutcome(decision: decided.decision, admitted: admission.isAdmitted)
+                    return JoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
                 }
                 request = withTurn { m, side, outputs in
-                    m.joinAfterAdmission(behavior, &side, &outputs, decided, sequence: joinSequence, admission: admission)
+                    m.joinAfterAdmission(behavior, &side, &outputs, decided, sequence: joinSequence, entryGeneration: entryGeneration, admission: admission)
                 }
             case let .runOnJoinResolvers(decided, capture, resolverContext, landContext):
                 let resolverOutputs = try await runOnJoinResolvers(capture, resolverContext, landContext)
@@ -2347,8 +2350,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         /// join waits for its window to end, then runs J2c, as after its own kick.
         case awaitLeave(JoinDecided, leavingGeneration: Epoch)
         /// The transport's admission, between two segments; `joinSequence` is nil without an
-        /// OnJoin input (J3a), else the appended input's (J4).
-        case admit(JoinDecided, joinSequence: Int64?)
+        /// OnJoin input (J3a), else the appended input's (J4). `entryGeneration` is the inserted
+        /// entry's, which the admission publishes with the session's binding (#1055).
+        case admit(JoinDecided, joinSequence: Int64?, entryGeneration: Epoch)
         case runOnJoinResolvers(JoinDecided, OnJoinCapture, ResolverContext, LandContext)
         case awaitInputTurn(JoinOutcome, sequence: Int64)
         case done(JoinOutcome)
@@ -2369,9 +2373,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The transport's admission of a joining session, only on the in-turn path (the transport
     /// shares this keeper's executor, so its synchronous call can't trap). Synchronous: called in
     /// the segment of the state change it belongs to.
-    private func admitJoiningInTurn(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?) -> JoinAdmission {
+    private func admitJoiningInTurn(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch) -> JoinAdmission {
         guard syncsInTurn, let transport else { return .notAdmitted }
-        return transport.admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence)
+        return transport.admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration)
     }
 
 
@@ -3202,8 +3206,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.handleActionEnvelope(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID) }
         // An awaiting caller holds its own wait: the action-job caps aren't applied, so direct
-        // callers that send concurrently (tests, benchmarks) behave as before.
-        switch try await submit(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID, enforcingLimits: false) {
+        // callers that send concurrently (tests, benchmarks) behave as before. A direct caller
+        // is unfenced (#1055): today's sender rule.
+        switch try await submit(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced, enforcingLimits: false) {
         case .completed(let outcome):
             return outcome.boundaryValue
         case .pending(let sequence):
@@ -3226,17 +3231,22 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// A job is subject to the caps (`ActionJobLimits`): over one, the action is rejected at
     /// intake with `ActionLimitRejection`. A caller cancelled before it submits starts no job;
     /// an action delivered here is delivered whatever the caller's cancellation, as before.
+    ///
+    /// `ticket` is the membership the transport admitted the sender under (#1055): with
+    /// `.entry`, the intake refuses the action when the player's entry is gone or is another
+    /// generation. Direct callers use the overload without it, which is `.unfenced`.
     package func submitAction(
         _ envelope: ActionEnvelope,
         playerID: PlayerID,
         clientID: ClientID,
-        sessionID: SessionID
+        sessionID: SessionID,
+        ticket: SenderTicket
     ) async throws -> ActionSubmission {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.submitAction(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.submitAction(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket) }
         let submission: ActionSubmission
         do {
-            submission = try await submit(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID, enforcingLimits: true)
+            submission = try await submit(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket, enforcingLimits: true)
         } catch {
             await holds.at(.actionSubmitted)
             throw error
@@ -3245,11 +3255,23 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         return submission
     }
 
+    /// `submitAction(_:playerID:clientID:sessionID:ticket:)` for a direct caller (tests,
+    /// benchmarks, the determinism check): `.unfenced`, today's sender rule.
+    package func submitAction(
+        _ envelope: ActionEnvelope,
+        playerID: PlayerID,
+        clientID: ClientID,
+        sessionID: SessionID
+    ) async throws -> ActionSubmission {
+        try await submitAction(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced)
+    }
+
     private func submit(
         _ envelope: ActionEnvelope,
         playerID: PlayerID,
         clientID: ClientID,
         sessionID: SessionID,
+        ticket: SenderTicket,
         enforcingLimits: Bool
     ) async throws -> ActionSubmission {
         try await ensureInitialized()
@@ -3273,7 +3295,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let callerCancelled = Task.isCancelled
         let request = try withTurn { m, side, outputs in
             try m.actionIntakeBody(behavior, &side, &outputs, envelope, playerID: playerID, clientID: clientID, sessionID: sessionID,
-                                 enforcingLimits: enforcingLimits, isTickless: isTickless, callerCancelled: callerCancelled)
+                                 ticket: ticket, enforcingLimits: enforcingLimits, isTickless: isTickless, callerCancelled: callerCancelled)
         }
         switch request {
         case .done(let submission):
@@ -3328,8 +3350,22 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         clientID: ClientID,
         sessionID: SessionID
     ) async throws {
+        // A direct caller: unfenced (#1055), today's sender rule.
+        try await handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced)
+    }
+
+    /// `handleClientEvent(_:playerID:clientID:sessionID:)` with the membership the transport
+    /// admitted the sender under (#1055): with `.entry`, the intake refuses the event when the
+    /// player's entry is gone or is another generation.
+    package func handleClientEvent(
+        _ event: AnyClientEvent,
+        playerID: PlayerID,
+        clientID: ClientID,
+        sessionID: SessionID,
+        ticket: SenderTicket
+    ) async throws {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket) }
         try await ensureInitialized()
         // In re-evaluation mode, events come from ReevaluationSource, not from transport.
         guard behavior.config.mode == .live else {
@@ -3344,7 +3380,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
         // The intake's segment (C1), in the same actor segment as the wait above.
         let awaited = try withTurn { m, side, _ in
-            try m.clientEventIntake(behavior, &side, event, playerID: playerID, clientID: clientID, sessionID: sessionID)
+            try m.clientEventIntake(behavior, &side, event, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket)
         }
         // A tickless land applies the event now, in an input turn the caller waits for, as an
         // action's caller does (#55): it returns once the event is applied, or throws the
@@ -5721,7 +5757,8 @@ extension KeeperModel {
         _ event: AnyClientEvent,
         playerID: PlayerID,
         clientID: ClientID,
-        sessionID: SessionID
+        sessionID: SessionID,
+        ticket: SenderTicket
     ) throws -> Int64? {
         let definition = behavior.definition
         // Check if event is registered in the client event registry
@@ -5781,7 +5818,9 @@ extension KeeperModel {
         }
 
         try side.rejectIfLandClosed()
-        try rejectSenderIfSuperseded(behavior, playerID: playerID, clientID: clientID, sessionID: sessionID, input: event.type)
+        // Tests read the ticket each intake saw (#1055); the argument isn't built without a probe.
+        side.probe?("intake-ticket \(ticket)")
+        try rejectSenderIfSuperseded(behavior, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket, input: event.type, probe: side.probe)
 
         // Allocate sequence number (shared across Action + ClientEvent + ServerEvent)
         let sequence = sequence.take()
@@ -5815,32 +5854,63 @@ extension KeeperModel {
         return sequence
     }
 
-    /// Intake check for actions and client events (#92, newest wins): rejects a sender only when
-    /// the player has an entry and that entry is another client or session, i.e. a newer join
-    /// of the player replaced the sender's session. Called on `.live` keepers only (the intake
+    /// Intake check for actions and client events. Called on `.live` keepers only (the intake
     /// returns earlier otherwise), at intake. An action's resolvers lie between its intake and
     /// its append; its delivery checks the entry's generation instead (`deliverResolvedAction`).
     ///
-    /// Unchanged: a player with no entry (direct callers that send before or without a join),
-    /// the system player and client, and a sender matching the entry (a join, then sends with the
-    /// same client and session).
+    /// - `.entry(g)`, a sender the transport admitted (#1055): refused when the player has no
+    ///   entry (`left`) or its entry is another generation (`replaced`): the membership the
+    ///   transport checked ended between that check and this intake. No exemption for the
+    ///   system IDs: a member that joined under them is fenced like any other (#1062).
+    /// - `.unfenced`, a direct caller (#92, unchanged): a player with no entry passes (callers
+    ///   that send before or without a join), as do the system player and client.
+    ///
+    /// Both then refuse a sender whose client or session differs from the entry's
+    /// (`otherSender`, newest wins): a newer join of the player replaced the sender's session,
+    /// or a re-registration changed the session's client without a new entry.
+    ///
+    /// `probe` (tests): told `"sender-refused <reason>"` for each refusal.
     mutating func rejectSenderIfSuperseded(
         _ behavior: KeeperBehavior<State>,
         playerID: PlayerID,
         clientID: ClientID,
         sessionID: SessionID,
-        input: String
+        ticket: SenderTicket,
+        input: String,
+        probe: (@Sendable (String) -> Void)?
     ) throws {
-        guard playerID != behavior.config.systemPlayerID, clientID != behavior.config.systemClientID,
-              let entry = players[playerID] else { return }
-        let otherClient = entry.clientID.map { $0 != clientID } ?? false
-        let otherSession = entry.lastSessionID.map { $0 != sessionID } ?? false
-        guard otherClient || otherSession else { return }
+        let reason: String
+        let message: String
+        switch (ticket, players[playerID]) {
+        case (.unfenced, nil):
+            return
+        case (.unfenced, _) where playerID == behavior.config.systemPlayerID || clientID == behavior.config.systemClientID:
+            return
+        case (.entry, nil):
+            reason = "left"
+            message = "Input rejected: the sender's membership ended (the player left) before its intake"
+        case let (.entry(generation), entry?) where entry.generation != generation:
+            reason = "replaced"
+            message = "Input rejected: the sender's membership ended (a later join of the player replaced it) before its intake"
+        case let (_, entry?):
+            let otherClient = entry.clientID.map { $0 != clientID } ?? false
+            let otherSession = entry.lastSessionID.map { $0 != sessionID } ?? false
+            guard otherClient || otherSession else { return }
+            reason = "otherSender"
+            message = "Input rejected: a newer session of the player replaced the sender's"
+        }
         supersededSenderRejections += 1
-        behavior.logger.warning("Input rejected: a newer session of the player replaced the sender's", metadata: [
+        probe?("sender-refused \(reason)")
+        // A refusal of a ticketed input (`left`, `replaced`) is a transport race the counter
+        // records, and it repeats for every frame of a session the transport keeps bound after
+        // a keeper-only leave: debug, so such a session can't flood the log. A newer session's
+        // replacement (`otherSender`) stays a warning, as before #1055.
+        behavior.logger.log(level: reason == "otherSender" ? .warning : .debug, "\(message)", metadata: [
             "playerID": .string(playerID.rawValue),
             "clientID": .string(clientID.rawValue),
             "sessionID": .string(sessionID.rawValue),
+            "ticket": .string(ticket.description),
+            "reason": .string(reason),
             "input": .string(input),
             "rejectedTotal": .stringConvertible(supersededSenderRejections),
         ])
@@ -5952,8 +6022,13 @@ extension KeeperModel {
         }
     }
 
-    /// The ticket an action carries: its sender's entry generation (none for the system sender).
-    func actionTicket(_ behavior: KeeperBehavior<State>, for playerID: PlayerID, clientID: ClientID) -> KeeperActionTicket {
+    /// The ticket an action carries: its sender's entry generation, which its delivery checks
+    /// after the resolvers. A ticketed sender's is the generation it was admitted under, which
+    /// the intake's check just matched, with no exemption: a member that joined under the system
+    /// IDs is fenced in the resolver window too (#1055). An unfenced sender's is the entry's,
+    /// none for the system sender (today's rule).
+    func actionTicket(_ behavior: KeeperBehavior<State>, for playerID: PlayerID, clientID: ClientID, sender: SenderTicket) -> KeeperActionTicket {
+        if case .entry(let generation) = sender { return KeeperActionTicket(entryGeneration: generation) }
         guard playerID != behavior.config.systemPlayerID, clientID != behavior.config.systemClientID else {
             return KeeperActionTicket(entryGeneration: nil)
         }
@@ -6116,6 +6191,7 @@ extension KeeperModel {
         try side.rejectIfLandClosed()
         if let generation = ticket.entryGeneration, players[item.playerID]?.generation != generation {
             supersededSenderRejections += 1
+            side.probe?("delivery refused")
             behavior.logger.warning("Action rejected at delivery: the sender's entry ended during its resolvers", metadata: [
                 "playerID": .string(item.playerID.rawValue),
                 "clientID": .string(item.clientID.rawValue),
@@ -6125,6 +6201,8 @@ extension KeeperModel {
             ])
             throw LandInputRejection.senderSuperseded
         }
+        // Tests (#1055): the delivery's outcome; the argument isn't built without a probe.
+        side.probe?("delivery accepted")
     }
 
     mutating func actionIntakeBody(
@@ -6135,18 +6213,19 @@ extension KeeperModel {
         playerID: PlayerID,
         clientID: ClientID,
         sessionID: SessionID,
+        ticket: SenderTicket,
         enforcingLimits: Bool,
         isTickless: Bool,
         callerCancelled: Bool
     ) throws -> ActionIntakeRequest {
         guard isTickless else {
             return try actionIntake(behavior, &side, &outputs, envelope, playerID: playerID, clientID: clientID, sessionID: sessionID,
-                                    enforcingLimits: enforcingLimits, isTickless: false, callerCancelled: callerCancelled)
+                                    ticket: ticket, enforcingLimits: enforcingLimits, isTickless: false, callerCancelled: callerCancelled)
         }
         debugBeginWork()
         do {
             let request = try actionIntake(behavior, &side, &outputs, envelope, playerID: playerID, clientID: clientID,
-                                           sessionID: sessionID, enforcingLimits: enforcingLimits, isTickless: true, callerCancelled: callerCancelled)
+                                           sessionID: sessionID, ticket: ticket, enforcingLimits: enforcingLimits, isTickless: true, callerCancelled: callerCancelled)
             // Kept on return: a job's work ends when its response exists (`fillActionSlot`), a
             // delivered action's after its input turn (the driver).
             return request
@@ -6164,6 +6243,7 @@ extension KeeperModel {
         playerID: PlayerID,
         clientID: ClientID,
         sessionID: SessionID,
+        ticket sender: SenderTicket,
         enforcingLimits: Bool,
         isTickless: Bool,
         callerCancelled: Bool
@@ -6221,7 +6301,9 @@ extension KeeperModel {
         // generation). After the resolvers' await, only `deliverResolvedAction` runs, which
         // validates the ticket against the current state and appends the input.
         try side.rejectIfLandClosed()
-        try rejectSenderIfSuperseded(behavior, playerID: playerID, clientID: clientID, sessionID: sessionID, input: typeIdentifier)
+        // Tests read the ticket each intake saw (#1055); the argument isn't built without a probe.
+        side.probe?("intake-ticket \(sender)")
+        try rejectSenderIfSuperseded(behavior, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: sender, input: typeIdentifier, probe: side.probe)
         // The resolver values are built first, here in the intake segment, from the State the
         // action is admitted against (#769 §3.2). The closure reads the State and must not mutate
         // it (a reference-backed State is not stopped from it). It runs for every admitted action
@@ -6246,7 +6328,7 @@ extension KeeperModel {
 
         // Allocate sequence number (shared across Action + ClientEvent + ServerEvent)
         let sequence = sequence.take()
-        let ticket = actionTicket(behavior, for: playerID, clientID: clientID)
+        let ticket = actionTicket(behavior, for: playerID, clientID: clientID, sender: sender)
 
         // An action with built resolver values runs them in a job (`startActionJob`), off the
         // caller's wait; one without is delivered here.
@@ -7131,9 +7213,9 @@ extension KeeperModel {
         guard isFirst, behavior.definition.lifetimeHandlers.onJoin != nil, behavior.config.mode != .reevaluation else {
             // No OnJoin input: admitted in the same segment as the insert.
             guard decided.call.admitThroughTransport else {
-                return .done(JoinOutcome(decision: decided.decision, admitted: false))
+                return .done(.inserted(decided.decision, entryGeneration: entryGeneration, admitted: false))
             }
-            return .admit(decided, joinSequence: nil)
+            return .admit(decided, joinSequence: nil, entryGeneration: entryGeneration)
         }
 
         let capture = OnJoinCapture(
@@ -7175,9 +7257,9 @@ extension KeeperModel {
         try appendOnJoin(behavior, &side, &outputs, capture, resolverOutputs: resolverOutputs, resolvedAtTick: resolvedAtTick)
         // Admitted in the same segment as the append, before the OnJoin turn can run.
         guard decided.call.admitThroughTransport else {
-            return joinAfterAdmission(behavior, &side, &outputs, decided, sequence: capture.sequence, admission: .notAdmitted)
+            return joinAfterAdmission(behavior, &side, &outputs, decided, sequence: capture.sequence, entryGeneration: capture.entryGeneration, admission: .notAdmitted)
         }
-        return .admit(decided, joinSequence: capture.sequence)
+        return .admit(decided, joinSequence: capture.sequence, entryGeneration: capture.entryGeneration)
     }
 
     /// J4b: after the admission of a join with an OnJoin input.
@@ -7187,9 +7269,10 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ decided: JoinDecided,
         sequence: Int64,
+        entryGeneration: Epoch,
         admission: JoinAdmission
     ) -> JoinRequest {
-        let outcome = JoinOutcome(decision: decided.decision, admitted: admission.isAdmitted)
+        let outcome = JoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
         // If there's no tick handler, process lifecycle immediately (backward-compatible mode)
         guard behavior.definition.lifetimeHandlers.tickHandler == nil else { return .done(outcome) }
         if admission == .admittedCompletesInTurn {
@@ -9432,7 +9515,7 @@ extension KeeperModel {
 
         // If denied, return early
         guard case let .allow(playerID) = decision else {
-            return .done(JoinOutcome(decision: decision, admitted: false))
+            return .done(.notInserted(decision))
         }
 
         // A stale join attempt is refused by the player CanJoin resolved, in this segment,
@@ -9445,7 +9528,7 @@ extension KeeperModel {
                 side.refusesResolvedJoinInTurn(behavior, playerID: playerID, sessionID: call.sessionID)
             }) {
             case .answered(true):
-                return .done(JoinOutcome(decision: decision, admitted: false, refusedStale: true))
+                return .done(.notInserted(decision, refusedStale: true))
             case .answered(false):
                 break
             case .refused:

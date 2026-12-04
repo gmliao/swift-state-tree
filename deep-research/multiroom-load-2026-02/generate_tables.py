@@ -290,7 +290,7 @@ def main() -> int:
                 maxPlayersParallel=max_players_p,
             )
         )
-    write_text(out_dir / "rq2_capacity_model.md", md_table(rq2_rows))
+    write_text(out_dir / "rq2_capacity_model.md", md_table(rq2_rows))  # ci-prose: not read
     write_csv(
         out_dir / "rq2_capacity_model.csv",
         rq2_csv,

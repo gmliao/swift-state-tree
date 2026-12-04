@@ -56,7 +56,7 @@ import clientload  # noqa: E402
 import profiler_overhead  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-README = HERE / "README.md"
+README = HERE / "README.md"  # ci-prose: deep-research/**/README*.md
 START = "<!-- results start -->"
 END = "<!-- results end -->"
 FEB = HERE.parent / "multiroom-load-2026-02" / "evidence-2026-02-06-nio-stage3-100-300-500" / "scalability-2026-02-06T14-24-28"

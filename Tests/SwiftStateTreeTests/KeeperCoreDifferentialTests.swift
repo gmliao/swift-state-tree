@@ -858,8 +858,8 @@ final class CoreDiffDefaultAdmissionPort: LandKeeperTransport, @unchecked Sendab
     func landDidFail(_ failure: LandFailure) async { await inner.landDidFail(failure) }
     func closeOutputs(for failure: LandFailure) { inner.closeOutputs(for: failure) }
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { inner.runsSyncPhaseInTurn(of: keeper) }
-    func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?) -> JoinAdmission {
-        inner.admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence)
+    func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch) -> JoinAdmission {
+        inner.admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration)
     }
     func noteJoinInputsConsumed(_ results: [JoinInputResult]) { inner.noteJoinInputsConsumed(results) }
     var hasJoinsAwaitingSync: Bool { inner.hasJoinsAwaitingSync }
@@ -944,7 +944,7 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     private weak var admissionReentryKeeper: LandKeeper<CoreDiffState>?
     /// The next admission re-enters `keeper` (K2-2 commit 3b).
     func armAdmissionReentry(_ keeper: LandKeeper<CoreDiffState>) { lock.withLock { admissionReentryKeeper = keeper } }
-    func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?) -> JoinAdmission {
+    func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch) -> JoinAdmission {
         trace.append("admitJoiningSession \(playerID) \(clientID) \(sessionID) \(joinSequence.map(String.init) ?? "-")")
         if let keeper = lock.withLock({ () -> LandKeeper<CoreDiffState>? in defer { admissionReentryKeeper = nil }; return admissionReentryKeeper }) {
             trace.append("re-enter submitSyncStream from the admission")
@@ -981,9 +981,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
             return ReevaluationRecordedSyncMarker(kind: .clear, playerID: player.rawValue, streamIndex: streamIndex, sequence: position.sequence, afterPass: position.afterPass)
         })
     }
-    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, recordsSyncStream: Bool) -> InStepJoinAdmission {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
         inStepRecords.append("\(recordsSyncStream)")
-        let admission = admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence)
+        let admission = admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration)
         guard recordsSyncStream, let player = lock.withLock({ clearOnAdmission }) else { return InStepJoinAdmission(admission) }
         let reentry = lock.withLock { () -> LandKeeper<CoreDiffState>? in defer { clearFactoryReentryKeeper = nil }; return clearFactoryReentryKeeper }
         return InStepJoinAdmission(admission, syncStreamDrafts: [clearDraft(player, reentering: reentry)])
@@ -1387,7 +1387,7 @@ private func boundedEnd(_ task: Task<Void, Never>, seconds: Int) async -> Bool {
     }
 }
 private func caller(_ player: String, _ client: String) -> KeeperCaller {
-    KeeperCaller(playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client))
+    KeeperCaller(playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client), ticket: .unfenced)
 }
 
 /// A join's result on either path, as a comparable value: the decision and admission, or the
@@ -1533,7 +1533,7 @@ private func keeperAction(_ pair: CoreDiffPair, _ action: CoreDiffAction, _ play
 /// The core's action, through the facade's entry (K2-2 commit 4d-3): a tickless land's call,
 /// or a tick land's query, as the facade routes it.
 private func coreAction(_ pair: CoreDiffPair, _ action: CoreDiffAction, _ player: String, _ client: String) async -> CoreDiffActionResult {
-    let result = await Result { try await pair.harness.submitAction(envelope(action), playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client)) }
+    let result = await Result { try await pair.harness.submitAction(envelope(action), playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client), ticket: .unfenced) }
     return CoreDiffActionResult(result)
 }
 
@@ -1580,7 +1580,7 @@ private func keeperJobIntake(_ pair: CoreDiffPair, _ action: CoreDiffJobAction) 
 
 /// Through the facade's entry (4d-3), which routes a tick land's intake to the query.
 private func coreJobIntake(_ pair: CoreDiffPair, _ action: CoreDiffJobAction, tick: Bool) async -> Int64? {
-    let submission = await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }
+    let submission = await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), ticket: .unfenced) }
     guard case let .pending(sequence)? = try? submission.get() else { Issue.record("core: not pending: \(submission)"); return nil }
     return sequence
 }
@@ -1604,7 +1604,7 @@ private func keeperEvent(_ pair: CoreDiffPair, _ event: CoreDiffEvent, _ player:
 
 private func coreEvent(_ pair: CoreDiffPair, _ event: CoreDiffEvent, _ player: String, _ client: String) async -> String {
     do {
-        try await pair.harness.handleClientEvent(AnyClientEvent(event), playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client))
+        try await pair.harness.handleClientEvent(AnyClientEvent(event), playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client), ticket: .unfenced)
         return "done"
     } catch let error as CoreDiffError {
         return "error \(error.token)"
@@ -4692,7 +4692,7 @@ extension KeeperCoreDifferentialTests {
         // Through the facade, which reads the caller's cancel at intake (Review r1 on #1004).
         let coreResult = await Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return describeJob(await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }.map { _ in InputOutcome.none })
+            return describeJob(await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), ticket: .unfenced) }.map { _ in InputOutcome.none })
         }.value
         #expect(keeperResult == "cancelled" && coreResult == "cancelled", "keeper \(keeperResult), core \(coreResult)")
         let seen = await pair.harness.inputsSeen
@@ -4730,7 +4730,7 @@ extension KeeperCoreDifferentialTests {
         let (coreHeld, coreProbe) = probeEvents("input-held-frozen")
         await pair.harness.setProbe(coreProbe)
         let coreAct = Task {
-            describeJob(await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }.map { _ in InputOutcome.none })
+            describeJob(await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), ticket: .unfenced) }.map { _ in InputOutcome.none })
         }
         var coreHolds = coreHeld.makeAsyncIterator()
         _ = await coreHolds.next()
@@ -4783,7 +4783,7 @@ extension KeeperCoreDifferentialTests {
         let (coreHeld, coreProbe) = probeEvents("input-held-frozen")
         await pair.harness.setProbe(coreProbe)
         let coreAct = Task {
-            describeSubmission(await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1")) })
+            describeSubmission(await Result { try await pair.harness.submitAction(jobEnvelope(action), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), ticket: .unfenced) })
         }
         guard await firstWithinHangBound(coreHeld) else { Issue.record("the core never held the intake"); return }
         await pair.harness.setProbe(nil)
@@ -7016,8 +7016,8 @@ struct KeeperFacadeInputsTests {
         let core = [
             await describe { _ = try await pair.harness.joinReportingAdmission(session: session("p2"), clientID: ClientID("c2"), sessionID: SessionID("c2"), services: LandServices(), admitThroughTransport: false) },
             await describe { try await pair.harness.leave(playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
-            await describe { _ = try await pair.harness.submitAction(envelope(CoreDiffAction(n: 1, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
-            await describe { try await pair.harness.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 2, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
+            await describe { _ = try await pair.harness.submitAction(envelope(CoreDiffAction(n: 1, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2, ticket: .unfenced) },
+            await describe { try await pair.harness.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 2, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2, ticket: .unfenced) },
             "\(await pair.harness.submitServerInput(CoreDiffServerInput(n: 3)))",
             "\(await pair.harness.submitServerInput(CoreDiffUndeclaredServerInput(n: 4)))",
         ]
@@ -7055,8 +7055,8 @@ struct KeeperFacadeInputsTests {
         let core = [
             await describe { _ = try await pair.harness.joinReportingAdmission(session: session("p1"), clientID: ids.1, sessionID: ids.2, services: LandServices(), admitThroughTransport: false) },
             await describe { try await pair.harness.leave(playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
-            await describe { _ = try await pair.harness.submitAction(envelope(CoreDiffAction(n: 1, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
-            await describe { try await pair.harness.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 2, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2) },
+            await describe { _ = try await pair.harness.submitAction(envelope(CoreDiffAction(n: 1, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2, ticket: .unfenced) },
+            await describe { try await pair.harness.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 2, fails: false)), playerID: ids.0, clientID: ids.1, sessionID: ids.2, ticket: .unfenced) },
             "\(await pair.harness.submitServerInput(CoreDiffServerInput(n: 3)))",
         ]
         #expect(keeper == core, "keeper \(keeper)\n core   \(core)")
@@ -7086,12 +7086,12 @@ struct KeeperFacadeInputsTests {
 
         // Each path: one job held in its resolver fills the session's cap of one.
         let keeperFirst = try await pair.keeper.submitAction(job(1), playerID: ids.0, clientID: ids.1, sessionID: ids.2)
-        let coreFirst = try await pair.harness.submitAction(job(1), playerID: ids.0, clientID: ids.1, sessionID: ids.2)
+        let coreFirst = try await pair.harness.submitAction(job(1), playerID: ids.0, clientID: ids.1, sessionID: ids.2, ticket: .unfenced)
         guard case .pending = keeperFirst, case .pending = coreFirst else { Issue.record("keeper \(keeperFirst), core \(coreFirst)"); return }
 
         // submitAction enforces the cap on both paths.
         let keeperOver = await Result { try await pair.keeper.submitAction(job(2), playerID: ids.0, clientID: ids.1, sessionID: ids.2) }
-        let coreOver = await Result { try await pair.harness.submitAction(job(2), playerID: ids.0, clientID: ids.1, sessionID: ids.2) }
+        let coreOver = await Result { try await pair.harness.submitAction(job(2), playerID: ids.0, clientID: ids.1, sessionID: ids.2, ticket: .unfenced) }
         for (label, result) in [("keeper", keeperOver), ("core", coreOver)] {
             guard case let .failure(error) = result else { Issue.record("\(label): submitAction over the cap wasn't rejected: \(result)"); continue }
             #expect(error as? ActionLimitRejection == .inFlightLimit(limit: 1), "\(label): \(error)")
@@ -7140,7 +7140,7 @@ struct KeeperFacadeFreezeStopTests {
             turns.assumeIsolated { read.set("\($0.isDebugFrozen()) \($0.debugLastCommittedTickId())") } // lint-allow: turns-isolated: a probe's callback reading the facade's debug state inside a step
         }
         let event = Task {
-            try await pair.harness.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 1, fails: false)), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"))
+            try await pair.harness.handleClientEvent(AnyClientEvent(CoreDiffEvent(n: 1, fails: false)), playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), ticket: .unfenced)
         }
         guard await pair.harness.waitForInputs(named: "clientEvent", count: 1) else { return }
         await pair.harness.setProbe(nil)

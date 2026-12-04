@@ -26,7 +26,7 @@ import posixpath
 import re
 import sys
 
-INDEX = "Notes/plans/README.md"
+INDEX = "Notes/plans/README.md"  # ci-prose: workflow plan-index.yml
 TITLE = r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?"
 # A bare destination may hold one level of balanced parentheses (`a(b).md`).
 DESTINATION = r"(?:<([^>]*)>|((?:[^\s()<>\\]|\\.|\([^\s()<>]*\))+))"
@@ -159,6 +159,7 @@ def self_test():
     marker = lambda *ns: [f"t.md:{n}: a conflict marker" for n in ns]
     none = ["t.md: no table row with a Plan column: the index's tables weren't found"]
     cells_ = [
+        # ci-prose: fixtures begin
         ("one row per plan", head + row("a.md") + row("b.md", "done"), []),
         ("a status change merged by union beside a new row", head + row("a.md", "done") + row("a.md", "proposed") + row("b.md"), dup("a.md", "3, 4")),
         ("the same plan in two tables", head + row("a.md") + "\n## Done\n\n" + head + row("a.md", "done"), dup("a.md", "3, 9")),
@@ -208,6 +209,7 @@ def self_test():
     failed = 0
     for name, text, want in cells_:
         errors, _ = errors_in(text, "t.md")
+        # ci-prose: fixtures end
         ok = errors == want
         print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {errors}, wanted {want}"))
         failed += not ok

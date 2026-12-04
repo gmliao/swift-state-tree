@@ -71,7 +71,7 @@ def probes_entry(line):
 
 def is_plan(path):
     name = path[len(PLANS):] if path.startswith(PLANS) else None
-    return bool(name) and "/" not in name and name.endswith(".md") and name != "README.md" and not name.endswith(".zh-TW.md")
+    return bool(name) and "/" not in name and name.endswith(".md") and name != "README.md" and not name.endswith(".zh-TW.md")  # ci-prose: workflow plan-index.yml
 
 
 def probes_lines(text):
@@ -212,7 +212,9 @@ def resolve_base(root, base, fallback=""):
 def fallback_self_test():
     """The base on a small history: main, a branch pushed as r1 (with a Probes line) then r2
     (prose only), a rewritten r2', and a sha the clone doesn't have."""
+    # ci-prose: fixtures begin
     plan = "Notes/plans/2026-12-03-p.md"
+    # ci-prose: fixtures end
     body = "# P\n\n## Design\n\nProse.\n{}\n## Probes\n\nP1: ok.\n"
     failed = 0
 
@@ -261,7 +263,9 @@ def fallback_self_test():
 def merge_self_test():
     """Per push, a merge of the target branch: a plan revision it brings in isn't the push's,
     and a plan its conflict resolution edits is."""
+    # ci-prose: fixtures begin
     p, q = "Notes/plans/2026-12-03-p.md", "Notes/plans/2026-12-03-q.md"
+    # ci-prose: fixtures end
     failed = 0
 
     def report(name, ok, got):
@@ -339,6 +343,7 @@ def merge_self_test():
 
 
 def self_test():
+    # ci-prose: fixtures begin
     plan = "Notes/plans/2026-12-03-p.md"
     base_plan = ("# P\n\n## 1. Design\n\nProse.\n\n## Probes\n\n```\n# a shell comment in quoted output\n$ run\nok\n```\n\n"
                  "Output above.\n\n## 3. Later\n\nMore prose.\n")
@@ -382,6 +387,7 @@ def self_test():
         ("README.md is skipped", {"Notes/plans/README.md": "x\n"}, {"Notes/plans/README.md": "x\ny\n"}, []),
         (".zh-TW.md is skipped", {"Notes/plans/p.zh-TW.md": "x\n"}, {"Notes/plans/p.zh-TW.md": "x\ny\n"}, []),
         ("specs/ is skipped", {}, {"Notes/plans/specs/s.md": "x\n"}, []),
+    # ci-prose: fixtures end
         ("a deleted plan is skipped", {plan: base_plan}, {plan: None}, []),
         ("no plan changed passes", {"a.txt": "x\n"}, {"a.txt": "y\n"}, []),
     ]
