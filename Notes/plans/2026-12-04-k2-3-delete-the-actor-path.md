@@ -103,6 +103,20 @@ All of this is one PR. A trap round needs the tests gone on the same head, so it
 8. Move the replay-only bodies into `LandKeeper+ReplayLegacy.swift`.
 9. Update the K2 plan's row and this plan's row. Add a solutions entry if the trap round finds a path the reading missed.
 
+## Carried from PR C's review (Review r4 on #1074, non-blocking)
+
+These go into this change, which touches the same files anyway:
+1. **The reverse exit-test lint** (`KeeperCensusTests`, `actorOnlyExitTests`). Its 3-line window can credit a parent's `.core` setter when a compact child closes inside the window. It should scan the child's closure by brace depth, with a fixture for a compact one-line child. Once the actor path is gone the lint only needs to refuse any `.actor` setter, so this may reduce to deleting it (§ Tests).
+2. **Bounds:**
+   - W7 (`RejoinHoldsPlaceTests`): the join, `leaving.value` and `rejoin.value`;
+   - `inFlightWorkWaitFollowsTheCore`: the join and the submission.
+3. **Nit:** `setTransport`'s doc says "On the core path (every live keeper)"; it should say "the default for live keepers". After this change it becomes simply "a live keeper".
+4. **The 4d-5 plan's mutant table**, from the run at PR C's 00cd34ff:
+   - C-M3 is now killed only by `droppedKeeperReleasesTheCore` (`KeeperCorePathTests`), no longer by `RecorderReleaseTests`;
+   - C-M9 busy-loops the full `JoinPendingInboundTests` suite, and only `heldFlipAwaitsNoSyncTurn` run alone kills it.
+
+   This is recorded in this plan rather than by editing the merged 4d-5 plan.
+
 ## Questions
 
 **Q1. The differential suites lose their reference.** `KeeperCoreDifferentialTests` (166), `DiffSelfCheckTests` and `DifferentialHarnessTests` compare the core against the actor keeper. Options:
@@ -157,6 +171,7 @@ Recommend (a). The differential was the cutover's proof, and PR C's merge closes
   The Examples' `payloadDecoders:` is an argument to `ReevaluationEngine.run` (`Examples/Demo/Sources/ReevaluationRunner/main.swift:161-168`), not to the keeper's init. The runner's `.reevaluation` keepers are built in `SwiftStateTreeReevaluationMonitor` (`ReevaluationRunnerImpl.swift:239`, `:317`), another module, hence the `package` init. The other two Sources hits are doc comments: `TransportAdapter+LandKeeperTransport.swift:17` and `LandKeeperTransport.swift:53`. Both say a transport method stays, as the witness a `.transportAndSink` keeper calls from its sync loop, "until #612". With the case gone that method has no caller, so it joins step 5's bulk delete, and both comments go with it.
 - **`package` access already used in the file:** `LandKeeper.swift:262` and `:311` (`package init(` on the nested items). So a `package` init on `LandKeeper` needs no new language mode.
 - **The actor-path inventory:** the 4d-5 plan's "PR C round 3" table (104 per-test, 57 traps; three reference suites), generated from the reason comments.
+- **The carried items:** Probes: none new. Each is a review finding on #1074 r4, checked by Review in code; item 1 gets its fixture when it is fixed.
 - **Still to run (step 1, at the merge head):** `incomingCalls` on `M.requestSyncTurnAfterThisTurn`, `retrySyncOnlyTurnAfterWriterDrain` and `scheduleJoinSyncTurn` (Appendix A, e4); `awaitLeaveEnd`'s reach; the trap list's counts again.
 
 ---
