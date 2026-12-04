@@ -15,10 +15,11 @@
 // During the window only the keeper changes: an adapter leave invalidates the stamp first, and
 // #1053's check then drops the frame before the intake.
 //
-// Each test is one of three classes (the PR body lists them):
+// Each test is in one of four classes (the PR body lists them):
 // - fails first on main, through today's API: T1, T2, T2k, T6, T6r;
-// - red under m1 (the intake treats `.entry` as `.unfenced`, main's check): T4c and Tk, whose
-//   controls wait for the intake's probe label, which main doesn't have;
+// - red under m1 (the intake treats `.entry` as `.unfenced`, main's check), shown on this
+//   branch instead of on main: T4c, written after the fix (its control is the route-call
+//   gate), and Tk, whose control waits for the intake's probe label, which main doesn't have;
 // - lands with the fix (it needs `SenderTicket` or the probe labels): T4a, T4b, T5, T6t, T6d,
 //   T8, T8d, and the membership coordinator's ticket cases;
 // - guards, green before and after: T7, T9, and the unfenced pin.
@@ -650,16 +651,20 @@ struct IntakeAdmittedMembershipTests {
             typeIdentifier: String(describing: IntakeFenceResolved.self),
             payload: AnyCodable(IntakeFenceResolved(amount: 7, key: key))
         )
-        let submit = Task {
-            try await keeper.submitAction(envelope, playerID: system, clientID: client, sessionID: session, ticket: .entry(generation))
+        let submission = try await keeper.submitAction(envelope, playerID: system, clientID: client, sessionID: session, ticket: .entry(generation))
+        guard case .pending(let sequence) = submission else {
+            Issue.record("control: an action with resolvers runs as a job (\(submission))")
+            return
         }
         #expect(await gate.waitForArrivals(1), "control: the action's resolver holds")
+        // The leave cancels the job by its ticket and checks its delivery then
+        // (`cancelActionJobs`): refused before the resolver returns.
         try await f.keeperLeave(system)
-        gate.open()
-        #expect(await f.probes.waitFor { $0.contains { $0.hasPrefix("delivery ") } }, "control: the delivery ran")
-        _ = try? await submit.value
-
         #expect(f.probes.events.filter { $0.hasPrefix("delivery ") } == ["delivery refused"])
+        gate.open()
+        await #expect(throws: LandInputRejection.senderSuperseded) {
+            _ = try await keeper.awaitActionResult(sequence: sequence)
+        }
         #expect(await f.state.total == 0)
     }
 
