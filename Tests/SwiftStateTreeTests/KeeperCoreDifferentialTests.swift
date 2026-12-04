@@ -6781,6 +6781,25 @@ struct KeeperFacadeSyncEntryTests {
                 "the failure's record, then one turn end: \(trace)")
     }
 
+    /// Review on #1074: `entrySession` answers nil during a step only because the refusal fails
+    /// the land (`keeperReentry`). A soft nil would let the public `registerSession`, which reads
+    /// it, bind the session `.unfenced`. Pinned: a read inside a step answers nil and fails the land.
+    @Test("entrySession during a step is a refusal that fails the land, never a soft nil")
+    func entrySessionDuringAStepFailsTheLand() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-entry-session-in-step", records: true)
+        let turns = pair.harness
+        let calledBack = CoreDiffLatest<String>()
+        await pair.harness.setProbe { name in
+            guard name == "input-drain-end", calledBack.value == nil else { return }
+            turns.assumeIsolated { calledBack.set($0.entrySession(for: PlayerID("p1")) == nil ? "nil" : "entry") } // lint-allow: turns-isolated: a probe's callback reading the facade's entrySession inside a step, which the facade refuses
+        }
+        let failure = await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        }, read: { await pair.harness.differentialRead().failure })
+        #expect(calledBack.value == "nil", "the read inside the step: \(String(describing: calledBack.value))")
+        #expect(failure?.kind == .keeperReentry && failure?.detail == "entrySession was called while a turn body ran", "\(String(describing: failure))")
+    }
+
     @Test("A sync query's refused witness on a recording tickless land with nothing bound: the query binds no requester, and the turn record ends after the failure's (Review r2 on #997, should 3)", arguments: SyncQuery.allCases)
     func refusedWitnessEndsTheTicklessRecord(_ query: SyncQuery) async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-witness-record-\(query.rawValue)", records: true)
