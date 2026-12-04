@@ -5615,7 +5615,11 @@ extension KeeperModel {
         }
         supersededSenderRejections += 1
         probe?("sender-refused \(reason)")
-        behavior.logger.warning("\(message)", metadata: [
+        // A refusal of a ticketed input (`left`, `replaced`) is a transport race the counter
+        // records, and it repeats for every frame of a session the transport keeps bound after
+        // a keeper-only leave: debug, so such a session can't flood the log. A newer session's
+        // replacement (`otherSender`) stays a warning, as before #1055.
+        behavior.logger.log(level: reason == "otherSender" ? .warning : .debug, "\(message)", metadata: [
             "playerID": .string(playerID.rawValue),
             "clientID": .string(clientID.rawValue),
             "sessionID": .string(sessionID.rawValue),
@@ -5901,6 +5905,7 @@ extension KeeperModel {
         try side.rejectIfLandClosed()
         if let generation = ticket.entryGeneration, players[item.playerID]?.generation != generation {
             supersededSenderRejections += 1
+            side.probe?("delivery refused")
             behavior.logger.warning("Action rejected at delivery: the sender's entry ended during its resolvers", metadata: [
                 "playerID": .string(item.playerID.rawValue),
                 "clientID": .string(item.clientID.rawValue),
@@ -5910,6 +5915,8 @@ extension KeeperModel {
             ])
             throw LandInputRejection.senderSuperseded
         }
+        // Tests (#1055): the delivery's outcome; the argument isn't built without a probe.
+        side.probe?("delivery accepted")
     }
 
     mutating func actionIntakeBody(

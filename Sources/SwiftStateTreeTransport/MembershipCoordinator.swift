@@ -75,7 +75,10 @@ final class MembershipCoordinator: Sendable {
     /// after a same-ID rejoin carries the new entry's generation. An `.unfenced` registration
     /// never replaces a fenced ticket of the same player: a registration that found no keeper
     /// entry (the player left before its read) keeps the session fenced to the membership that
-    /// ended, so its input is refused instead of applied as a non-member.
+    /// ended, so its input is refused instead of applied as a non-member. The kept generation
+    /// can be dead: if the keeper then inserts a new entry for the player (a keeper-only
+    /// rejoin), the session's input is refused as `replaced` until a registration after the
+    /// insert binds the new generation (`TransportAdapter.registerSession`'s contract).
     func registerPlayer(
         sessionID: SessionID,
         playerID: PlayerID,

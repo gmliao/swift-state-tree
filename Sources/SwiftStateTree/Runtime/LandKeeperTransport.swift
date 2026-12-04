@@ -116,11 +116,12 @@ public protocol LandKeeperTransport: Sendable {
     /// (its insert is the whole join). The keeper reports it again when a turn consumes it
     /// (`noteJoinInputsConsumed`).
     ///
-    /// `entryGeneration` is the generation of the entry the join inserted. A transport that
-    /// admits binds the session's input to it, in this call, and passes it with every input it
-    /// submits for the session (#1055): the keeper's intake then refuses an input whose
+    /// `entryGeneration` is the generation of the entry the join inserted. The package's
+    /// `TransportAdapter` binds the session's input to it in this call and passes it with every
+    /// input it submits for the session (#1055): the keeper's intake then refuses an input whose
     /// membership ended before the intake ran. It is published here, not after the join
-    /// returns, so that frames the session sends while the join is still running carry it.
+    /// returns, so that frames the session sends while the join is still running carry it. The
+    /// ticket type is package-level, so another conformer's inputs reach the keeper unfenced.
     ///
     /// A transport that returns `.admittedCompletesInTurn` must also implement
     /// `noteJoinInputsConsumed` and `hasJoinsAwaitingSync`: with their defaults the join is never

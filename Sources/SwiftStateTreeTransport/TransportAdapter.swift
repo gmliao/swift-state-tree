@@ -1429,9 +1429,18 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// - Otherwise (the entry names this session or client, or the player has no entry): the
     ///   session is registered and the policy applies (`sessionPerPlayerPolicy`).
     ///
-    /// The read is an await, and a keeper join outside this queue can move the entry after it.
-    /// Then this registration commits a session the keeper no longer names, until that newer
-    /// session is registered: its own check passes, and it supersedes this one.
+    /// The read is an `await`, but the keeper shares this executor and `entrySession` is a
+    /// synchronous read, so the read and the bind are one segment (#700's forward of
+    /// `entrySession` to the turn core must keep it so). A keeper join outside this queue that
+    /// runs after the bind moves the entry: this registration then names a session the keeper
+    /// no longer has, until that newer session is registered. Its own check passes, and it
+    /// supersedes this one.
+    ///
+    /// The session's input is bound to the entry's generation (#1055). With no entry it is
+    /// unfenced, except that a session already bound to the same player keeps its fenced
+    /// ticket (`registerPlayer` never downgrades it). So a host that rejoins a bound session's
+    /// player through the keeper alone must call this again after the keeper's join has
+    /// inserted the entry: until then the session's input is refused as `replaced`.
     func _registerSessionQueued(
         sessionID: SessionID,
         clientID: ClientID,
@@ -2810,9 +2819,13 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                         )
                     } catch let rejection as LandInputRejection {
                         // Expected, not a handler error: the land is closing (an event still
-                        // queued at teardown, or one sent while it drains) or a newer join
-                        // replaced this session. Either way the session is going away, and an
-                        // event has no reply to fail, so no error frame is sent.
+                        // queued at teardown, or one sent while it drains), a newer join
+                        // replaced this session, or the membership the session was admitted
+                        // under ended before the keeper's intake (#1055). After a keeper-only
+                        // leave (a host's direct keeper call) the session stays bound here, and
+                        // each later event is refused the same way until the host unbinds or
+                        // re-registers it. An event has no reply to fail, so no error frame is
+                        // sent.
                         logger.debug("Client event rejected", metadata: [
                             "eventType": .string(anyClientEvent.type),
                             "playerID": .string(playerID.rawValue),
