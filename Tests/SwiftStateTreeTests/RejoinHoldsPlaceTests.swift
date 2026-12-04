@@ -189,7 +189,7 @@ struct RejoinHoldsPlaceTests {
         #expect(await keeper.playerCount() == 2)
     }
 
-    // `.actorPath`: holds at `.join` while a rejoin waits; the core takes `.join` at another point (§15 (b))
+    // `.actorPath`: holds at `.join` while a rejoin waits; the core never takes `.join` (its join's checks and insert are one step)
     @Test("control: a second duplicate login of the same player keeps its own hold when the first one's join ends", .actorPath)
     func secondLoginKeepsItsHold() async throws {
         let (keeper, box) = try await makeFullKeeper()

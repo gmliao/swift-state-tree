@@ -477,7 +477,7 @@ struct TicklessPassOrdinalTests {
         #expect(reason.contains("has no ordinal"), "\(reason)")
     }
 
-    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core has no drain to take.
+    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps.
     @Test("A failure applied as an input in a tickless pass ends that pass: its events are dropped, live and in replay", .actorPath)
     func ticklessFailureInsideAPass() async throws {
         let f = await OrdinalFixture.make(encoding: .messagepack)

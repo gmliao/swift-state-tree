@@ -409,7 +409,7 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core has no drain to take.
+    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps.
     @Test("a batch [A, a failure item, B]: A applied but gets landClosed, B is dropped with landClosed (#704)", .actorPath)
     func failureItemInTheBatchClosesEveryCaller() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)

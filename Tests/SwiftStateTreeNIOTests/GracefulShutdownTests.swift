@@ -1893,7 +1893,7 @@ struct FailedLandStopTests {
     /// The land has no tick, so the keeper's join admits the session, schedules the input drain and
     /// returns; OnJoin runs in that drain's turn. The router's `.afterAdmit` comes after the
     /// keeper's join returned, but the drain is its own task: it may not have run yet.
-    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core has no drain to take.
+    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps.
     @Test("at .afterAdmit OnJoin may not have run yet; the join's input drain applies it (#833)", .actorPath)
     func onJoinRunsInTheInputDrainAfterAfterAdmit() async throws {
         let events = Events()
