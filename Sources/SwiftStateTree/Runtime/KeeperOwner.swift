@@ -348,6 +348,27 @@ extension LiveLandTurns {
     func waitUntilDrained() async {
         _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel)
     }
+
+    /// `LandKeeper.stepTickOnce()`: one tick, after the initialization, as the keeper's manual
+    /// step (a failed initialization steps nothing, a cancelled caller steps none, as `runTick`'s
+    /// first check). The `.tickDue` carries no epoch, so no loop restart drops it. A call: it
+    /// returns once the tick ended, as `runTick` does: on a tick land after its record was taken,
+    /// on a tickless land after the input drain it started (the core barrier `ticks`, Review r1
+    /// on #1063, MF1).
+    func stepTickOnce() async {
+        guard (try? await ensureInitialized()) != nil else { return }
+        guard !Task.isCancelled else { return }
+        _ = try? await callNoted(.tickDue(fold: nil, foldStart: nil), cancellation: .ignoresCancel)
+    }
+
+    /// `LandKeeper.waitForActionJobs()`: returns once every action job registered when it
+    /// arrived has left the core's job table (`.awaitActionJobs`). Non-throwing, as the keeper's:
+    /// an ended core has no job left to wait for. The keeper's hold
+    /// (`LandKeeperHoldPoint.waitForActionJobs`) is taken in the keeper's entry, before it
+    /// forwards, so a test's hold reaches the same point on both paths.
+    func waitForActionJobs() async {
+        _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
+    }
 }
 
 /// The facade's freeze, debug and stop entries on the live owner (plan §15, 4d-4).
@@ -402,6 +423,123 @@ extension LiveLandTurns {
     func forceShutdown() async {
         _ = try? await callNoted(.shutdown, cancellation: .ignoresCancel)
         if let hooks { await hooks.hold(.forceShutdownReturn) }
+    }
+}
+
+/// The facade's reads of the state and the players (#700 K2-2 4d-5 step 3b, B1).
+extension LiveLandTurns {
+    /// An entry session's fields (`entrySession(for:)`), Sendable: its client, its last session and its generation.
+    struct EntrySession: Sendable {
+        let clientID: ClientID?
+        let sessionID: SessionID?
+        /// The entry's generation, which `registerSession` binds the session's input to (#1055).
+        let generation: Epoch
+    }
+
+    /// `LandKeeper.currentState()`. Refused during a step (4d-5 plan, P-state): the core can't be
+    /// read while a step holds it, where the keeper's own read traps. The refusal fails the land
+    /// (`keeperReentry`) and answers an empty `State()`, which no caller can mistake for the
+    /// land's: the land has failed by the time the call returns.
+    func currentState() -> State {
+        guard !refusesDuringStep("currentState") else { return State() }
+        return core.read { $0.state }
+    }
+
+    /// `LandKeeper.currentStateLocated()`: the state, its read position and whether the sync
+    /// stream is recorded, from one read. Refused during a step, as `currentState()`: an empty
+    /// state at the position of the last step's end, unrecorded.
+    func currentStateLocated() -> (state: State, position: SyncReadPosition, recordsSyncStream: Bool) {
+        guard !refusesDuringStep("currentStateLocated") else {
+            return (State(), SyncReadPosition(observedTickId: store.debugMirror.lastCommittedTickId, sequence: 0, afterPass: nil), false)
+        }
+        let records = recordsSyncStream()
+        let position = store.withSide { side in core.read { $0.syncReadPosition(keeperBehavior, side) } }
+        return (core.read { $0.state }, position, records)
+    }
+
+    /// `LandKeeper.recordsSyncStream`: a live land with a recorder whose attached transport syncs
+    /// in turn (the core's stored binding).
+    func recordsSyncStream() -> Bool {
+        keeperBehavior.config.mode == .live && keeperBehavior.reevaluationRecorder != nil && isUsingInTurnSync()
+    }
+
+    /// `LandKeeper.isUsingInTurnSync()`: the core's stored binding for its attached transport.
+    /// A read: during a step (the adapter asks while recording a clear) it answers the binding as
+    /// of the last step's end, as the debug reads do, since the step holds the side.
+    func isUsingInTurnSync() -> Bool {
+        core.isStepping ? store.debugMirror.syncsInTurn : store.withSide { $0.syncsInTurn(keeperBehavior) }
+    }
+
+    /// `LandKeeper.submitLandFailure(_:)`: the `.landFailure` input (core gap: the core had no
+    /// input for it). Not refused during a step: the transport posts the failure that must be
+    /// seen first to the land's mailbox (`notePendingFailure`, read at the step boundaries), and
+    /// this send, queued behind a running step, only applies it, as the keeper's kick does.
+    ///
+    /// The tickless wake's order (Review r1 on #1063, nit): the step appends the pending failure
+    /// and queues `.inputDrainDue` behind `.land`, which an idle core steps before this send
+    /// returns. The keeper stages a kick task instead, so a server input submitted right after
+    /// this call can still be admitted there (its sequence after the failure's) and is then
+    /// dropped by the failure's drain (`landClosed`), where the core already refuses it at
+    /// admission (`.draining`). Both refuse an input that comes after the failure; only the
+    /// point and the answer differ. Kept: the core's order is the one the K2 plan targets (no
+    /// keeper task between a failure and its drain).
+    func submitLandFailure(_ failure: LandFailure) {
+        sendNoted(.landFailure(failure))
+    }
+
+    /// `LandKeeper.submitSyncStream(_:outsideTurn:)`: the `.syncStreamDraft` input, which steps
+    /// now when no step or batch runs. The adapter submits only outside a turn (a standalone
+    /// initial sync's entries, a disconnect's clear); an in-turn phase returns its drafts with
+    /// its output. Refused during a step, as the keeper's (`bodyDepth`, `noteReentry`).
+    func submitSyncStream(_ drafts: [SyncStreamDraft], outsideTurn: Bool) {
+        guard !refusesDuringStep("submitSyncStream") else { return }
+        sendNoted(.syncStreamDraft(drafts, outsideTurn: outsideTurn))
+    }
+
+    /// `LandKeeper.playerCount()`. During a step, the count at the last step's end is not kept,
+    /// so the read is refused as `currentState()` and answers 0.
+    func playerCount() -> Int {
+        guard !refusesDuringStep("playerCount") else { return 0 }
+        return core.read { $0.players.count }
+    }
+
+    /// `LandKeeper.entrySession(for:)`. Refused during a step, as `playerCount()`: nil.
+    func entrySession(for playerID: PlayerID) -> EntrySession? {
+        guard !refusesDuringStep("entrySession") else { return nil }
+        return core.read { $0.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) } }
+    }
+
+    /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitRequestedSyncWork`
+    /// call. A cancelled caller returns, as the keeper's waiter does. One already cancelled sends
+    /// nothing: its input would park a wait nobody reads (Review r2 on #1063); one cancelled
+    /// while parked leaves its wait until the work ends or the core does.
+    func waitForRequestedSyncWorkForTesting(atMost count: Int) async {
+        guard !Task.isCancelled else { return }
+        _ = try? await callNoted(.awaitRequestedSyncWork(atMost: count), cancellation: .cancelsCall)
+    }
+
+    /// `LandKeeper.hasRequestedSyncWorkForTesting`: the core's count, read between steps.
+    func hasRequestedSyncWorkForTesting() -> Bool {
+        core.read { $0.requestedSyncWork > 0 }
+    }
+
+    /// `LandKeeper.serverInputCapRejections` and `stateHashUnavailableCount`: the model's
+    /// counters. Refused during a step, they answer 0.
+    func serverInputCapRejections() -> Int {
+        guard !refusesDuringStep("serverInputCapRejections") else { return 0 }
+        return core.read { $0.serverInputCapRejections }
+    }
+
+    /// `LandKeeper.transportCallsAfterDestruction`: the calls the core's released stand-in
+    /// dropped (#346). Read from the store's box, with no borrow, so a read during a step (a
+    /// port's callback) answers and fails nothing, as the keeper's read (Review r1 on #1063).
+    func transportCallsAfterDestruction() -> Int {
+        store.releasedStandIn.transport?.dropped ?? 0
+    }
+
+    func stateHashUnavailableCount() -> Int {
+        guard !refusesDuringStep("stateHashUnavailableCount") else { return 0 }
+        return core.read { $0.stateHashUnavailableTotal }
     }
 }
 

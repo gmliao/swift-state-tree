@@ -16,9 +16,15 @@
 #               SwiftStateTurnsTests makes after a build (CI: build › swift test)
 #   plan-index  scripts/check-plan-index.sh --self-test, then Notes/plans/README.md: one row per plan
 #               and no conflict marker, after a union merge (CI: the Plan index workflow)
-#   plan-probes scripts/check-plan-probes.sh --self-test, then the plans changed since the base's
-#               merge base: each adds a Probes entry, and a new plan has a Probes section (CI: the
-#               Plan index workflow, which checks each push on its own)
+#   plan-probes scripts/check-plan-probes.sh --self-test, then the plans this push changes: as a
+#               hook, since the remote head the push replaces (`--since <remote sha>`, as CI's Plan
+#               index workflow checks each push on its own), so a later revision that adds no Probes
+#               entry fails here (#1037, #1065); a new branch, or command-line use, checks since the
+#               base's merge base. Each changed plan adds a Probes entry, and a new plan has a
+#               Probes section
+#   prose-readers  scripts/check-prose-readers.py --self-test, then the repository: every reader of
+#               a prose-looking file names the exclude of scripts/ci-prose-paths.txt that covers it
+#               (CI: build › Prose readers)
 #   image-pin   scripts/check-ci-image-pin.sh --self-test, then the repository: one Swift image
 #               digest in the workflows and the Dockerfiles, named by every SwiftPM cache key
 #               (CI: the Image pin workflow)
@@ -88,16 +94,20 @@ failed=()
 if [ -z "${PRE_PUSH_CHECKS_ROOT:-}" ] && [ ! -t 0 ]; then
   head_sha="$(git rev-parse HEAD)"
   pushed=()
+  # "<local sha> <remote sha>" per pushed commit: the remote head each push replaces, for
+  # plan-probes (all zeros for a new branch). No associative array: macOS ships bash 3.2.
+  since_pairs=()
   check_head=0
   saw_line=0
   # Only the first read is bounded: git has written every line before it starts the hook.
   first_read=(-t 5)
-  while read -r ${first_read[@]+"${first_read[@]}"} pushed_ref lsha _; do
+  while read -r ${first_read[@]+"${first_read[@]}"} pushed_ref lsha _ rsha _; do
     first_read=()
     [ -n "${lsha:-}" ] || continue
     saw_line=1
     case "$lsha" in *[!0]*) ;; *) echo "pre-push-checks: $pushed_ref is a deletion, nothing to check"; continue ;; esac
     sha="$(git rev-parse --verify -q "$lsha^{commit}")" || { echo "pre-push-checks: pushed $pushed_ref $lsha is not a commit here" >&2; exit 2; }
+    since_pairs+=("$sha ${rsha:-}")
     if [ "$sha" = "$head_sha" ]; then
       check_head=1
     else
@@ -105,6 +115,12 @@ if [ -z "${PRE_PUSH_CHECKS_ROOT:-}" ] && [ ! -t 0 ]; then
     fi
   done
   if [ "$saw_line" -eq 1 ]; then
+    since_of() {  # the remote head a pushed commit replaces, or nothing
+      local pair
+      for pair in ${since_pairs[@]+"${since_pairs[@]}"}; do
+        case "$pair" in "$1 "*) echo "${pair#* }"; return ;; esac
+      done
+    }
     if [ "$check_head" -eq 1 ] && [ -n "$(git status --porcelain)" ]; then
       echo "pre-push-checks: HEAD (${head_sha:0:12}) is pushed but the checkout has uncommitted changes: checking the commit in a temporary worktree"
       pushed+=("$head_sha")
@@ -125,12 +141,14 @@ if [ -z "${PRE_PUSH_CHECKS_ROOT:-}" ] && [ ! -t 0 ]; then
       wt="$(mktemp -d)"
       worktrees+=("$wt")
       echo "pre-push-checks: pushed ${sha:0:12} is checked in a temporary worktree"
-      if git worktree add -q --detach "$wt/tree" "$sha" && (cd "$wt/tree" && PRE_PUSH_CHECKS_ROOT="$wt/tree" bash "$self" "${1:-origin/main}" < /dev/null); then
+      if git worktree add -q --detach "$wt/tree" "$sha" && (cd "$wt/tree" && PRE_PUSH_CHECKS_ROOT="$wt/tree" PRE_PUSH_SINCE="$(since_of "$sha")" bash "$self" "${1:-origin/main}" < /dev/null); then
         :
       else
         failed+=("pushed-${sha:0:12}")
       fi
     done
+    # HEAD, checked in place below: since the remote head its push replaces.
+    PRE_PUSH_SINCE="$(since_of "$head_sha")"
     if [ "$check_head" -eq 0 ]; then
       if [ ${#failed[@]} -ne 0 ]; then
         echo "pre-push-checks: FAILED: ${failed[*]}"
@@ -177,9 +195,18 @@ wall_clock() {
 # The check reads the package manifest with `swift package dump-package`: without Swift it can't
 # tell which test targets reach the transport, so the topic fails with that, as the ShellCheck
 # topic does without its pinned version, instead of passing on nothing.
-# Against the base's merge base, not per push: CI's Plan index workflow checks each push alone.
+# Per push, as CI's Plan index workflow checks it: since the remote head the push replaces
+# (PRE_PUSH_SINCE, from the hook's ref lines). A new branch (all zeros) or command-line use (none)
+# checks since the base's merge base. A remote head this clone doesn't have, or that isn't an
+# ancestor (a force push), is the script's to handle: it compares with the base's merge base then.
 plan_probes() {
-  scripts/check-plan-probes.sh --self-test && scripts/check-plan-probes.sh "$base"
+  local since="${PRE_PUSH_SINCE:-}"
+  scripts/check-plan-probes.sh --self-test || return 1
+  if [ -n "$since" ] && [ -n "${since//0/}" ]; then
+    scripts/check-plan-probes.sh --since "$since" "$base"
+  else
+    scripts/check-plan-probes.sh "$base"
+  fi
 }
 
 variant_selection() {
@@ -224,6 +251,7 @@ run gate-close bash -c 'scripts/gate-close-census.sh --self-test && scripts/gate
 run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-test && python3 scripts/check-turns-doc-blocks.py'
 run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh'
 run plan-probes plan_probes
+run prose-readers bash -c 'python3 -I scripts/check-prose-readers.py --self-test && python3 -I scripts/check-prose-readers.py'
 run image-pin bash -c 'scripts/check-ci-image-pin.sh --self-test && scripts/check-ci-image-pin.sh'
 run variant-selection variant_selection
 run text-encoding bash -c 'python3 scripts/lint-text-encoding.py --self-test && python3 scripts/lint-text-encoding.py'

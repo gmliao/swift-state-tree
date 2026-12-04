@@ -111,10 +111,10 @@ let package = Package(
             ],
             path: "Sources/SwiftStateTree",
             exclude: [
-                "Land/README.md",
-                "Runtime/README.md",
-                "SchemaGen/README.md",
-                "Resolver/README.md",
+                "Land/README.md", // ci-prose: not read
+                "Runtime/README.md", // ci-prose: not read
+                "SchemaGen/README.md", // ci-prose: not read
+                "Resolver/README.md", // ci-prose: not read
             ]
         ),
 
@@ -393,7 +393,7 @@ let package = Package(
             ],
             path: "Sources/SwiftStateTreeBenchmarks",
             exclude: [
-                "README.md",
+                "README.md", // ci-prose: not read
             ]
         ),
     ]

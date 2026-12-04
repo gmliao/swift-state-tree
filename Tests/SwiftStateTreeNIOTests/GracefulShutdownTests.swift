@@ -472,7 +472,7 @@ struct GracefulShutdownTests {
         let (session, _) = try await f.join("p1")
         let keeper = try await f.keeper()
         let drainGate = Gate()
-        await keeper.installHolds { point in
+        await keeper.installHolds(holdsDrainStart: true) { point in
             if point == .drainStart { await drainGate.arrive() }
         }
         // The player leaves: the land empties and its empty-room timer starts the destruction.

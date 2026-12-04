@@ -6,6 +6,7 @@
 // (4d-5): only tests construct it, through the differential's harness.
 
 import Foundation
+import Synchronization
 import SwiftStateTurns
 
 /// Where `LiveLandTurns` lets a test hold its work or watch it (plan §15, rev 11): one optional
@@ -88,8 +89,46 @@ final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable
     }
 }
 
+/// The keeper's test holds, as the core's action-job effect reads them (4d-5 PR B, 3c): set by
+/// `LandKeeper.installHolds` on a keeper built on the core path, read without the side store (a
+/// hold may be installed before the store is bound).
+final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
+    private let lock = NSLock()
+    /// Whether a hook is installed: read without the lock, so a production core (no hook) pays
+    /// one atomic load per seam, not a lock and a copy (Review r1 on #1063).
+    private let installed = Atomic<Bool>(false)
+    private var stored = HoldPoints<LandKeeperHoldPoint>()
+    private var detoursDrainStart = false
+
+    /// The installed hold points, or empty ones when no hook is installed.
+    var holds: HoldPoints<LandKeeperHoldPoint> {
+        guard installed.load(ordering: .acquiring) else { return HoldPoints() }
+        return lock.withLock { stored }
+    }
+
+    /// Whether the owner's flush sends `.drainStart` from a task after the `.drainStart` hold.
+    /// Only a test that asks for it (`holdsDrainStart`): a hook for another point leaves the
+    /// unheld order alone (Review r1 on #1063).
+    var holdsDrainStart: Bool {
+        guard installed.load(ordering: .acquiring) else { return false }
+        return lock.withLock { detoursDrainStart }
+    }
+
+    /// Installs (or, with nil, removes) the hook.
+    func install(_ hook: (@Sendable (LandKeeperHoldPoint) async -> Void)?, holdsDrainStart: Bool) {
+        // The flag is stored under the lock, with the hook (Review r2 on #1063): two installs
+        // can't leave the flag of one with the hook of the other.
+        lock.withLock {
+            stored.install(hook)
+            detoursDrainStart = hook != nil && holdsDrainStart
+            installed.store(hook != nil, ordering: .releasing)
+        }
+    }
+}
+
 /// A weak reference to a core, filled once it exists (4d-5): the core's side is built before
-/// the core, and the empty-room timer reaches the core through it.
+/// the core, and the empty-room timer and a body's server-input submitter reach the core
+/// through it.
 final class LiveLandTurnsReference<State: StateNodeProtocol>: @unchecked Sendable {
     private let lock = NSLock()
     private weak var stored: LiveLandTurns<State>?
@@ -104,6 +143,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     let core: TurnCore<KeeperModel<State>>
     let store: KeeperSideStore
     nonisolated let definition: LandDefinition<State>
+    /// The core's behavior (the machine's, fixed at init), for the facade's reads that need it.
+    nonisolated let keeperBehavior: KeeperBehavior<State>
     /// The keeper this core is the owner for, held weak (plan rev 4): nil once it is released.
     nonisolated let ownerBox: LiveLandTurnsOwnerBox<State>
     nonisolated var ownerKeeper: LandKeeper<State>? { ownerBox.keeper }
@@ -111,6 +152,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`. Taken from
     /// one seam (`LandExecutorSource`), so the 4d-5 plan's executor choice is made there.
     nonisolated let executorSource: LandExecutorSource
+    /// The keeper's test holds the core's effects reach (`.actionComplete`), tests only.
+    nonisolated let keeperHolds = LiveLandTurnsKeeperHolds()
     nonisolated var unownedExecutor: UnownedSerialExecutor { executorSource.unownedExecutor }
     /// The land's abandoned-resolver counter (the side's), for the resolver runs.
     nonisolated let abandonmentCounter: LandAbandonmentCounter
@@ -140,6 +183,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         self.executorSource = .host(host)
         self.store = store
         self.definition = behavior.definition
+        self.keeperBehavior = behavior
         self.abandonmentCounter = store.abandonmentCounter
         self.startLoops = startLoops
         self.hooks = hooks
@@ -169,7 +213,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// worker that published `.drainFinished` has left its segment, and this call, a job on the
     /// same executor, can't overlap it.
     func waitForTeardownTasksForTesting() async {
-        await failureTeardown.task?.value
+        guard let task = failureTeardown.task else { return }
+        store.testHooks.teardownWaitParked?()
+        await task.value
     }
 
     deinit {
@@ -204,8 +250,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         }
     }
 
-    /// The empty-room timer fired (4d-5): an awaited `.control` call, so a full queue never
-    /// refuses it. The timer's task ends once the core answered: after the drain this firing
+    /// The empty-room timer fired (4d-5): an awaited `.control` call, so a closed intake still
+    /// admits it. The timer's task ends once the core answered: after the drain this firing
     /// started or found running, at once for a stale ticket or a room that isn't empty.
     func destroyTimerFired(_ ticket: DestroyTicket) async {
         _ = try? await callNoted(.destroyTimerFired(ticket), cancellation: .ignoresCancel)
@@ -271,6 +317,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             result = .syncFollowUpDue(id: id)
         case let .awaitRecordTaken(submission, applied, results, endsTickWork):
             if let hooks { await hooks.hold(.recordHandOff) }
+            // A live keeper's `.turnRecord` (4d-5 PR B, from PR C's 0da11d62): the seam the
+            // keeper's input drain takes it at, the record enqueued and not yet taken.
+            await keeperHolds.holds.at(.turnRecord)
             await submission?.taken()
             result = .recordTaken(applied: applied, results: results, endsTickWork: endsTickWork)
         case let .actionJob(start):
@@ -290,6 +339,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             }
             start.box.install(task)
             await task.value
+            // The keeper's `.actionComplete` hold, at the same point: the resolvers ended, the
+            // result not yet delivered (4d-5 PR B, 3c; #1006's `jobCompletesInsideTheWait`).
+            await keeperHolds.holds.at(.actionComplete)
             result = .actionResolved(sequence: start.sequence, resolved.value)
         case let .actionJobRelease(sequence, abandonment):
             await abandonment.waitUntilEnded()
@@ -347,6 +399,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             result = .drainFinished
         case let .awaitTickRecord(submission, tickId):
             if let hooks { await hooks.hold(.recordHandOff) }
+            // A live keeper's `.turnRecord` (4d-5 PR B, from PR C's 0da11d62): the seam
+            // `submitTurnRecord` takes it at, the record enqueued and not yet taken.
+            await keeperHolds.holds.at(.turnRecord)
             await submission?.taken()
             result = .tickRecordTaken(tickId: tickId)
         case let .shutdownRecord(submission):
@@ -367,19 +422,37 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             // The keeper's `runFailureTeardown`: the port hears of the failure, then the drain.
             // Kept, so a test can await it: it holds the port until it returns.
             let wait = hooks?.takeFlushHold(.failureTeardown)
+            let holds = keeperHolds.holds
+            let detour = keeperHolds
             failureTeardown.task = Task {
                 if let wait { await wait() }
+                // The keeper's `.landFailedTeardown` hold (4d-5 PR B, from PR C's e5996072): the
+                // failing step already cleared the players; the transport hasn't heard yet.
+                await holds.at(.landFailedTeardown)
                 await port?.landDidFail(failure)
+                // The keeper's `runFailureTeardown` drains through `drainAfterIdleCheck`, which
+                // takes `.drainStart` too (Review r2 on #1063): the same seam when a test asks.
+                if detour.holdsDrainStart { await detour.holds.at(.drainStart) }
                 await self.sendNoted(.drainStart)
             }
         }
         if outputs.contains(where: { if case .drainStarting = $0 { true } else { false } }) {
             // The owner's drain start (M7). Unheld, `.drainStart` is queued behind this flush;
             // held, it is sent from a task once the hold returns, as the keeper's
-            // `drainAfterIdleCheck` awaits its hold before `drainBegin`.
+            // `drainAfterIdleCheck` awaits its hold before `drainBegin`. A failing land's drain
+            // takes the same hold in its teardown task (above).
             if let wait = hooks?.takeFlushHold(.drainStart) {
                 Task {
                     await wait()
+                    await self.sendNoted(.drainStart)
+                }
+            } else if keeperHolds.holdsDrainStart {
+                // A live keeper's test hold at `.drainStart` (4d-5 PR B, from PR C's 0da11d62):
+                // the same seam, the drain's start held before `drainBegin`, as the keeper's
+                // `drainAfterIdleCheck`.
+                let holds = keeperHolds.holds
+                Task {
+                    await holds.at(.drainStart)
                     await self.sendNoted(.drainStart)
                 }
             } else {

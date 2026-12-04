@@ -1194,7 +1194,7 @@ private func leaveAndCaptureDestroyTimer<State: StateNodeProtocol>(
     clientID: ClientID
 ) async throws -> Task<Void, Never> {
     let drain = WatermarkGate()
-    await keeper.installHolds(HoldRegistry.at(.drainStart) { await drain.enterAndWait() })
+    await keeper.installHolds(holdsDrainStart: true, HoldRegistry.at(.drainStart) { await drain.enterAndWait() })
     defer { drain.release() }
     try await keeper.leave(playerID: playerID, clientID: clientID)
     return try #require(await keeper.destroyTimerForTesting(), "leaving the last player arms the timer")
