@@ -23,7 +23,8 @@ TypeScript only. Comment lines (`//`, `/*`, `*`; `#` in Python and shell) and a 
                          neither heavy nor filtered by the list, so the prose set gates nothing
                          there; e.g. plan-index.yml's checks of Notes/plans and Notes/solutions)
 Self-test fixtures are skipped between a `ci-prose: fixtures begin` and a `ci-prose: fixtures end`
-comment line. A block must open and close inside one function whose name holds `test`; a block
+comment line. A block must open and close inside one self-test function (named `self_test`,
+`test_*` or `*_test`, as a whole name: `load_latest` isn't one); a block
 that isn't closed, is nested, ends without a begin, or opens outside such a function is a problem,
 and its lines are read as code, so a marker can't hide a real reader.
 
@@ -63,6 +64,7 @@ TRAILING_HASH = re.compile(r"\s#.*$")
 BEGIN, END = "ci-prose: fixtures begin", "ci-prose: fixtures end"
 HEAVY = re.compile(r"(?m)^  full-ci:\s*(?:#.*)?$")
 DEF = re.compile(r"(?:async\s+)?def\s+(\w+)")
+TEST_NAME = re.compile(r"(?:self_test|test_\w+|\w+_test)$")  # whole names, not a substring
 
 
 class Unreadable(Exception):
@@ -117,7 +119,11 @@ def list_prefix(root: Path) -> list:
 
 def workflow_problems(root: Path, rel: str, reader) -> list:
     """Why .github/workflows/<file> can't host a `ci-prose: workflow <file>` reader: it must exist,
-    be readable, have no full-ci job, and filter by no `'**'` (list-derived) paths filter."""
+    be readable, have no full-ci job, and filter by no `'**'` (list-derived) paths filter.
+
+    Not checked: that the workflow's paths cover the file the reader reads (a change to it must
+    trigger the workflow), and that no heavy workflow also runs the script (a heavy job that runs
+    it would read a file the prose set hides). Both are on the annotation's author."""
     path = root / ".github/workflows" / rel
     if "/" in rel or not path.is_file():
         return [f"no workflow .github/workflows/{rel}"]
@@ -233,7 +239,7 @@ def fixture_blocks(rel: str, lines: list):
             while scopes and marker_indent <= scopes[-1][0]:
                 scopes.pop()
             enclosing = scopes[-1] if scopes else None
-            if enclosing is None or "test" not in enclosing[1]:
+            if enclosing is None or not TEST_NAME.match(enclosing[1]):
                 where = f"`{enclosing[1]}`" if enclosing else "module level"
                 problems.append(f"{rel}:{number}: a fixtures block outside a self-test function ({where})")
                 continue
@@ -346,6 +352,12 @@ def self_test() -> bool:
          {"scripts/x.py": f"def self_test():\n    # {BEGIN}\n    cases = ['a.md']\n"}, {}, 2),
         ("a fixtures block in a function without `test` fails",
          {"scripts/x.py": f"def load():\n    # {BEGIN}\n    p = 'README.md'\n    # {END}\n"}, {}, 3),
+        ("`test` inside a name isn't a self-test function (load_latest) (#1073 review)",
+         {"scripts/x.py": f"def load_latest():\n    # {BEGIN}\n    p = 'README.md'\n    # {END}\n"}, {}, 3),
+        ("`_test` must end the name (load_tests_from)",
+         {"scripts/x.py": f"def load_tests_from():\n    # {BEGIN}\n    p = 'README.md'\n    # {END}\n"}, {}, 3),
+        ("`test_*` and `*_test` names host a block",
+         {"scripts/x.py": f"def test_x():\n    # {BEGIN}\n    a = 'a.md'\n    # {END}\ndef merge_test():\n    # {BEGIN}\n    b = 'b.md'\n    # {END}\n"}, {}, 0),
         ("an empty fixtures block at module level fails", {"scripts/x.py": f"# {BEGIN}\n# {END}\n"}, {}, 2),
         ("a fixtures block at module level fails",{"scripts/x.py": f"# {BEGIN}\nP = 'README.md'\n# {END}\n"}, {}, 3),
         ("a fixtures block that leaves its function fails",
