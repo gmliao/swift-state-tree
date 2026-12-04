@@ -351,15 +351,22 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// One loop sync, with the driver's reads made here, as `runSync` makes them.
     private func loopSync(epoch: UInt64) {
         guard !Task.isCancelled else { return }
-        sendNoted(.syncDue(now: ContinuousClock.now, tickDeadline: tickLoop != nil ? nextTickDeadline : nil, foldPending: pendingFold != nil, epoch: epoch))
+        // `now` is read in the step, after the sync handler (L4).
+        sendNoted(.syncDue(now: nil, tickDeadline: tickLoop != nil ? nextTickDeadline : nil, foldPending: pendingFold != nil, epoch: epoch))
     }
 
     /// Tests: one `.syncDue` with fixed readings, as `loopSync` sends it, then a barrier call
     /// behind it in the core's FIFO (`.awaitActionJobs`, answered at once with no job), so the
     /// sync's step has run when this returns.
-    func driveSyncDueForTesting(now: ContinuousClock.Instant, tickDeadline: ContinuousClock.Instant?) async {
+    func driveSyncDueForTesting(now: ContinuousClock.Instant?, tickDeadline: ContinuousClock.Instant?) async {
         sendNoted(.syncDue(now: now, tickDeadline: tickDeadline, foldPending: pendingFold != nil, epoch: nil))
         _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
+    }
+
+    /// Tests: the clock the sync step reads after its handler (`syncNowForTesting`).
+    func setSyncNowForTesting(_ now: (@Sendable () -> ContinuousClock.Instant)?) {
+        bindOwned()
+        store.testHooks.syncNowForTesting = now
     }
 
     /// Tests: the tick and sync loops' tasks (4e).

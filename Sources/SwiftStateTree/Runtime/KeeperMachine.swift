@@ -144,9 +144,11 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// current is a no-op. Nil: a driver without loops (the tests' `drive`), never stale.
     case tickDue(fold: PendingFold?, foldStart: ContinuousClock.Instant?, epoch: UInt64? = nil)
     /// The sync loop is due, with the driver's reads made outside the step, as `runSync` makes
-    /// them: `now`, the tick loop's next deadline (nil without a tick loop), whether a fold is
-    /// already pending (the driver holds `pendingFold`). The binding is the stored one (see `.tickDue`).
-    case syncDue(now: ContinuousClock.Instant, tickDeadline: ContinuousClock.Instant?, foldPending: Bool, epoch: UInt64? = nil)
+    /// them: the tick loop's next deadline (nil without a tick loop) and whether a fold is already
+    /// pending (the driver holds `pendingFold`); neither changes during the step's sync handler.
+    /// `now` nil: the step reads the clock after the sync handler, as `runSync` does (Review r1
+    /// on #1074, L4); a test passes a fixed reading. The binding is the stored one (see `.tickDue`).
+    case syncDue(now: ContinuousClock.Instant?, tickDeadline: ContinuousClock.Instant?, foldPending: Bool, epoch: UInt64? = nil)
     case freeze(generation: UInt64, timeout: Duration)
     case resume(generation: UInt64)
     case shutdown
@@ -2368,7 +2370,7 @@ extension KeeperModel {
     mutating func syncDueStep(
         _ behavior: KeeperBehavior<State>,
         _ store: KeeperSideStore,
-        now: ContinuousClock.Instant,
+        now fixedNow: ContinuousClock.Instant?,
         tickDeadline: ContinuousClock.Instant?,
         foldPending: Bool
     ) -> PendingFold? {
@@ -2384,6 +2386,9 @@ extension KeeperModel {
             if applyLateReentryOutsideFrame(behavior, store, since: violationsBefore, endsTicklessTurn: true) { return nil }
         }
         guard let transport = store.withSide({ side in side.storedSyncsInTurn ? side.attachedTransport : nil }) else { return nil }
+        // Read after the sync handler, as `runSync` reads it: a slow handler moves time toward
+        // the tick (Review r1 on #1074, L4).
+        let now = fixedNow ?? store.testHooks.syncNowForTesting?() ?? ContinuousClock.now
         // The coincident-sync rule, as in `runSync`: a tick due within the window takes the sync.
         if let deadline = tickDeadline, deadline - now <= behavior.coincidentSyncWindow {
             return foldSyncIntoTick(now: now, deadline: deadline, foldPending: foldPending)

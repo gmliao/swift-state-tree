@@ -18,6 +18,14 @@ struct FoldReportState: StateNodeProtocol {
 }
 
 /// Ticks and syncs hourly: the loops exist (the fold needs a tick task) but never fire.
+/// Set once by a sync handler, read by the step's clock (L4's case).
+private final class L4HandlerFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
+}
+
 private func foldReportLand() -> LandDefinition<FoldReportState> {
     Land("fold-report-test", using: FoldReportState.self) {
         Lifetime {
@@ -583,6 +591,30 @@ struct InTurnSyncFoldReportTests {
             .appliesJoin: [true, true, false, false, false],
         ]
         #expect(endedInputs == ended[kind]!, "\(calls)")
+    }
+
+    /// Review r1 on #1074, L4: a loop's sync step reads `now` after its sync handler, as the
+    /// actor's `runSync` does. The step's clock (`setSyncNowForTesting`) answers far from the
+    /// tick until the handler has run, and inside the coincident window after it: the sync folds
+    /// only when the read comes after the handler.
+    @Test("On the core, a loop sync reads its clock after the sync handler: a handler that moves time into the window folds")
+    func loopSyncReadsNowAfterTheHandler() async throws {
+        let handlerRan = L4HandlerFlag()
+        let definition = Land("fold-report-test", using: FoldReportState.self) {
+            Lifetime {
+                Tick(every: .seconds(3600)) { state, _ in state.ticks += 1 }
+                StateSync(every: .seconds(3600)) { _, _ in handlerRan.set() }
+            }
+        }
+        let transport = FoldRecordingTransport(records: true)
+        let keeper = try await makeKeeper(transport, definition: definition)
+        let core = try #require(keeper.liveTurns, "the default path is the core")
+        let deadline = ContinuousClock.now + .seconds(60)
+        await core.setSyncNowForTesting { handlerRan.isSet ? deadline - .milliseconds(1) : deadline - .seconds(30) }
+        await core.driveSyncDueForTesting(now: nil, tickDeadline: deadline)
+        #expect(handlerRan.isSet, "the sync handler ran in the step")
+        #expect(await keeper.foldedSyncs == 1, "the sync read its clock after the handler and folded")
+        await keeper.forceShutdown()
     }
 
     /// Review r1 on #1074 (C-M10): the fold counters a live keeper reports come from the core's
