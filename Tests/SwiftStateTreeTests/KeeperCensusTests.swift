@@ -29,6 +29,9 @@ enum KeeperFieldHome: Hashable, CustomStringConvertible {
 
     enum OutsideGroup: String {
         case bindingToken, recorder, drainFlag, loopDriver, resolverAbandonment, serverInputCap, playerServices, failureTable, reentrySentinel, stepScope
+        /// The land's serial executor host, shared by the keeper and its core (4d-5, plan rev 4),
+        /// and the core the keeper builds on the core path (4d-5 step 3a).
+        case executor
     }
 
     var description: String {
@@ -63,6 +66,9 @@ enum KeeperCensus {
         var homes: [String: KeeperFieldHome] = [
             "actor.abandonmentCounter": .outside(.resolverAbandonment),
             "actor.appliedSyncPhaseOffset": .outside(.loopDriver),
+            "actor.executorHost": .outside(.executor),
+            "actor.failedInitializationTeardown": .replaced(by: "K7"),
+            "actor.liveTurns": .outside(.executor),
             "actor.appliedTickPhaseOffset": .outside(.loopDriver),
             "actor.behavior": .container,
             "actor.boundRequester": .outside(.bindingToken),
@@ -156,6 +162,7 @@ enum KeeperCensus {
             "turnSide.sharedAttachedGate": .outside(.bindingToken),
             "turnSide.keeperReference": .replaced(by: "K2"),
             "turnSide.destroyTicket": .replaced(by: "K7"),
+            "turnSide.destroyTimerTarget": .replaced(by: "K7"),
             "turnSide.lastDestroyTicketForTesting": .testHook,
             "turnSide.replay": .container,
             "turnSide.lateStepOutputAssertsForTesting": .testHook,
@@ -327,6 +334,7 @@ extension KeeperCensus {
         "turnSide.shutdownTurnWaiters": ".shutdown's sendAndWait reply",
         "turnSide.pendingSyncTurnAfterTurn": "staged until K3's follow-up slot",
         "turnSide.destroyTicket": "a keyed core timer (.land)",
+        "turnSide.destroyTimerTarget": "goes with the slot: the core timer's firing is then the core's own timer input, not a target on the side",
         "turnSide.lastDestroyTicketForTesting": "goes with the slot: the core timer's own test read",
         "turnSide.playerServices": "in-step side writes (K2-2 plan §9): the join's insert, the leave's remove and the two removeAll sites move with the slot in commit 4; the teardown's and the no-turn shutdown's go in commit 1",
         "turnSide.attachedTransport": "the binding token on the inputs that need the port",
@@ -470,12 +478,31 @@ struct KeeperCensusTests {
         #expect(uses.contains { $0.contains("if LandKeeperTesting.defersInitialization { return }") }, "\(uses)")
     }
 
-    @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")
+    @Test("LandKeeperTesting.path is test-only: no source in the package sets it (#700 K2-2 4d-5, the lint against `$path` outside Tests/)")
+    func keeperPathIsTestOnly() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        var setters: [String] = []
+        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
+        while let file = files?.nextObject() as? URL {
+            guard file.pathExtension == "swift" else { continue }
+            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
+            for (index, line) in lines.enumerated() {
+                let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? String(line)
+                // A `withValue` on the task-local, in any spelling of its projection.
+                guard code.contains("$path") else { continue }
+                setters.append("\(file.lastPathComponent):\(index + 1): \(code.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        #expect(setters.isEmpty, "a production path could pick the keeper's path: \(setters)")
+    }
+
+    @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`; 4d-5: `.destroyTimerFired`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")
     func inputRoutesSplitTheCases() {
         let routed = KeeperInputRoutes.routed, deferred = Set(KeeperInputRoutes.deferred.keys)
         #expect(routed.isDisjoint(with: deferred), "both: \(routed.intersection(deferred).map(\.rawValue).sorted())")
         #expect(routed.union(deferred) == Set(KeeperInputRoute.allCases), "neither: \(Set(KeeperInputRoute.allCases).subtracting(routed.union(deferred)).map(\.rawValue).sorted())")
-        #expect(routed.count == 37 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        #expect(routed.count == 38 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

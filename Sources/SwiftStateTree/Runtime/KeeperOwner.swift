@@ -52,6 +52,7 @@ extension LiveLandTurns {
     /// or batch runs.
     func setTransport(_ transport: (any LandKeeperTransport)?) {
         guard !refusesDuringStep("setTransport") else { return }
+        guard let owner = ownerKeeper else { return }
         sendNoted(.setTransport(transport, owner: owner))
     }
 
@@ -59,6 +60,8 @@ extension LiveLandTurns {
     /// step, it answers `.skipped`, as the keeper's nested call does.
     func syncTurnNow(via port: any LandKeeperTransport, reason: SyncTurnReason, ticket: SyncTurnTicket? = nil) -> InTurnSyncResult {
         guard !refusesDuringStep("syncTurnNow") else { return .skipped }
+        // A released keeper (plan rev 4): the closed answer, as after the drain.
+        guard let owner = ownerKeeper else { return .skipped }
         guard case let .syncTurn(result) = query(.syncTurnNow(port: port, owner: owner, reason: reason, ticket: ticket)) else {
             preconditionFailure("LiveLandTurns: .syncTurnNow answers .syncTurn")
         }
@@ -70,6 +73,7 @@ extension LiveLandTurns {
     /// step.
     func syncTurnTicket(via port: any LandKeeperTransport) -> SyncTurnTicket? {
         guard !refusesDuringStep("syncTurnTicket") else { return nil }
+        guard let owner = ownerKeeper else { return nil }
         guard case let .syncTurnTicket(ticket) = query(.syncTurnTicket(port: port, owner: owner)) else {
             preconditionFailure("LiveLandTurns: .syncTurnTicket answers .syncTurnTicket")
         }
@@ -81,6 +85,7 @@ extension LiveLandTurns {
     /// step applies the refusal's failure after the call returns).
     func settleTurn(via port: any LandKeeperTransport, fence: LandKeeper<State>.SettleFence) -> LandKeeper<State>.SettleTurnOutcome {
         guard !refusesDuringStep("settleTurn") else { return .closed(store.drainFlag.failure) }
+        guard let owner = ownerKeeper else { return .closed(store.drainFlag.failure) }
         guard case let .settle(outcome) = query(.settle(port: port, owner: owner, generation: fence.generation, deadline: fence.deadline)) else {
             preconditionFailure("LiveLandTurns: .settle answers .settle")
         }
@@ -398,3 +403,16 @@ extension LiveLandTurns {
     }
 }
 
+/// The core path's synchronous forward (#700 K2-2 4d-5 step 3a): a keeper entry with a facade
+/// twin runs it on its core, started, on the executor the keeper and the core share (the
+/// keeper's `LandExecutorHost`), so no hop is needed. The async entries forward with `await`.
+extension LandKeeper {
+    nonisolated func forwardSync<R: Sendable>(to live: LiveLandTurns<State>, _ body: @Sendable (isolated LiveLandTurns<State>) -> R) -> R {
+        live.assumeIsolated { live in
+            // The synchronous forwards (setTransport, the reads, the sync queries) don't
+            // initialize on the actor path, so they bind only (Review MF1 on #1037).
+            live.bindOwned()
+            return body(live)
+        }
+    }
+}

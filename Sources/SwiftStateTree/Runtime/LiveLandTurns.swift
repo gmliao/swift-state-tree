@@ -55,15 +55,63 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     case forceShutdownReturn
 }
 
+/// The land's serial executor (#700 K2-2 4d-5; plan `Notes/plans/2026-12-03-k2-2-4d-5-cutover.md`,
+/// rev 4): an empty default actor whose executor the land's actors borrow, the keeper and its
+/// core alike, so both run on one default actor's executor with no custom `SerialExecutor`. An
+/// actor that declares `unownedExecutor` can't fall back to its own default one, so neither the
+/// keeper nor the core is the host. It holds nothing, so it closes no cycle: the keeper and the
+/// core hold it, and it goes after the last of them.
+package actor LandExecutorHost {}
+
+/// Where a land's actors take their serial executor: the one seam for the 4d-5 plan's
+/// executor choice (rev 4: a borrowed default actor executor, `LandExecutorHost`).
+enum LandExecutorSource: Sendable {
+    case host(LandExecutorHost)
+
+    nonisolated var unownedExecutor: UnownedSerialExecutor {
+        switch self {
+        case let .host(host): host.unownedExecutor
+        }
+    }
+}
+
+/// The core's weak reference to its keeper (plan rev 4): filled once, at the core's creation.
+/// The core asks it only for the owner identity the port's witness is asked about.
+final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var stored: LandKeeper<State>?
+    init(_ keeper: LandKeeper<State>?) { stored = keeper }
+    /// Set once, at the end of the keeper's init, for a core the keeper builds.
+    var keeper: LandKeeper<State>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+/// A weak reference to a core, filled once it exists (4d-5): the core's side is built before
+/// the core, and the empty-room timer reaches the core through it.
+final class LiveLandTurnsReference<State: StateNodeProtocol>: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var stored: LiveLandTurns<State>?
+    var core: LiveLandTurns<State>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     typealias M = KeeperModel<State>
     let core: TurnCore<KeeperModel<State>>
     let store: KeeperSideStore
     nonisolated let definition: LandDefinition<State>
-    /// The keeper whose executor this actor shares; the adapter shares it too
-    /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`.
-    nonisolated let owner: LandKeeper<State>
-    nonisolated var unownedExecutor: UnownedSerialExecutor { owner.unownedExecutor }
+    /// The keeper this core is the owner for, held weak (plan rev 4): nil once it is released.
+    nonisolated let ownerBox: LiveLandTurnsOwnerBox<State>
+    nonisolated var ownerKeeper: LandKeeper<State>? { ownerBox.keeper }
+    /// The land's serial executor, shared with the keeper and the adapter
+    /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`. Taken from
+    /// one seam (`LandExecutorSource`), so the 4d-5 plan's executor choice is made there.
+    nonisolated let executorSource: LandExecutorSource
+    nonisolated var unownedExecutor: UnownedSerialExecutor { executorSource.unownedExecutor }
     /// The land's abandoned-resolver counter (the side's), for the resolver runs.
     nonisolated let abandonmentCounter: LandAbandonmentCounter
     /// The owner's `.startLoops` (K2-2 commit 1a): it configures the loops and sends
@@ -79,12 +127,17 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         model: KeeperModel<State>,
         behavior: KeeperBehavior<State>,
         store: KeeperSideStore,
-        owner: LandKeeper<State>,
+        owner: LandKeeper<State>?,
+        executorHost: LandExecutorHost? = nil,
         clock: any TurnClock = SystemTurnClock(),
         startLoops: @escaping (isolated LiveLandTurns<State>, _ epoch: UInt64) -> Void,
         hooks: (any LiveLandTurnsTestHooks<State>)? = nil
     ) {
-        self.owner = owner
+        self.ownerBox = LiveLandTurnsOwnerBox(owner)
+        // The keeper's host: given by a keeper that builds this core in its init (it isn't
+        // initialized yet), else the owner's.
+        guard let host = executorHost ?? owner?.executorHost else { preconditionFailure("LiveLandTurns: an executor host or an owner") }
+        self.executorSource = .host(host)
         self.store = store
         self.definition = behavior.definition
         self.abandonmentCounter = store.abandonmentCounter
@@ -92,6 +145,82 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         self.hooks = hooks
         self.sentinel = behavior.reentrySentinel
         self.core = TurnCore(machine: model, behavior: behavior, queueLimit: 1024, maxReleasesPerBatch: 64, clock: clock)
+    }
+
+    /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills
+    /// the weak box once it exists) and the keeper's executor host. Until 4e's loop drivers, it
+    /// configures no loops: `.startLoops` is answered `.initializeDone` with both flags false.
+    init(owned model: KeeperModel<State>, behavior: KeeperBehavior<State>, store: KeeperSideStore, executorHost: LandExecutorHost) {
+        self.init(
+            model: model, behavior: behavior, store: store, owner: nil, executorHost: executorHost,
+            startLoops: { turns, _ in
+                turns.sendNoted(.initializeDone(tickLoopConfigured: false, syncLoopConfigured: false))
+            }
+        )
+    }
+
+    /// The failure teardown's task (`.failureTeardown`), set at most once by the flush that
+    /// stages it: kept so a test can await its end (`waitForTeardownTasksForTesting`).
+    nonisolated let failureTeardown = KeeperDrainHandle()
+
+    /// Tests: waits until the failure teardown's task, if one was started, has returned. That
+    /// task holds the port (so the transport) until it has sent `.drainStart`. The effect
+    /// workers are covered by the caller's order: it awaited `waitUntilDrained` first, so the
+    /// worker that published `.drainFinished` has left its segment, and this call, a job on the
+    /// same executor, can't overlap it.
+    func waitForTeardownTasksForTesting() async {
+        await failureTeardown.task?.value
+    }
+
+    deinit {
+        // The core's side holds the armed empty-room timer's ticket: a released core cancels
+        // it, as the keeper's deinit cancels its own (Review r2 on #1037), or a long
+        // `DestroyWhenEmpty` delay keeps the task asleep until its deadline.
+        store.cancelDestroyTimerAtRelease()
+    }
+
+    /// Whether `bindOwned` ran: a core a live keeper builds is bound once (#700 4d-5).
+    private var ownedBind = false
+    /// Whether `startOwned` sent `.initialize`: once.
+    private var ownedInitialize = false
+
+    /// The binding of a core a live keeper built (#700 K2-2 4d-5), once: binds the side store,
+    /// attaches the transport given at the keeper's init and starts `.land`. It sends no
+    /// `.initialize`: the keeper calls it before each forwarded entry that doesn't initialize on
+    /// the actor path either (`setTransport`, the debug reads, the sync queries, the waits), so
+    /// none of them orders the initialization ahead of a later `setTransport`.
+    ///
+    /// The init's transport goes through `.setTransport`'s step, as a later attach does: its
+    /// witness and fold flag are read by the step's `callOut`, whose guard refuses a witness
+    /// that re-enters the keeper (Review MF1 on #1037), and never inside a side borrow.
+    func bindOwned() {
+        guard !ownedBind else { return }
+        ownedBind = true
+        store.bind(to: self)
+        sendNoted(.startLand)
+        // After `.startLand`, as a facade `setTransport` lands after it.
+        if let owner = ownerKeeper, let transport = store.withSide({ $0.attachedTransport }) {
+            sendNoted(.setTransport(transport, owner: owner))
+        }
+    }
+
+    /// The empty-room timer fired (4d-5): an awaited `.control` call, so a full queue never
+    /// refuses it. The timer's task ends once the core answered: after the drain this firing
+    /// started or found running, at once for a stale ticket or a room that isn't empty.
+    func destroyTimerFired(_ ticket: DestroyTicket) async {
+        _ = try? await callNoted(.destroyTimerFired(ticket), cancellation: .ignoresCancel)
+    }
+
+    /// The start of a core a live keeper built: `bindOwned`, then `.initialize`, once. The keeper
+    /// calls it before each forwarded entry that initializes on the actor path (the joins, the
+    /// leave, the actions, the events, the server inputs, the shutdown, the initialization
+    /// waits) and from its eager start task. Until 4e's loops, `.startLoops` is answered with no
+    /// loop configured.
+    func startOwned() {
+        bindOwned()
+        guard !ownedInitialize else { return }
+        ownedInitialize = true
+        sendNoted(.initialize)
     }
 
     /// Sends `input` (no reply), noted for the hooks first.
@@ -236,8 +365,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         }
         for case let .failureTeardown(failure, port) in outputs {
             // The keeper's `runFailureTeardown`: the port hears of the failure, then the drain.
+            // Kept, so a test can await it: it holds the port until it returns.
             let wait = hooks?.takeFlushHold(.failureTeardown)
-            Task {
+            failureTeardown.task = Task {
                 if let wait { await wait() }
                 await port?.landDidFail(failure)
                 await self.sendNoted(.drainStart)

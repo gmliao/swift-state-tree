@@ -114,6 +114,10 @@ package struct KeeperTurnSide {
     var shutdownTurnWaiters: [CheckedContinuation<Void, Never>] = []
     /// The empty-land destroy timer's ticket (D15.1, D16), beside the job handles.
     var destroyTicket: DestroyTicket?
+    /// Where a staged destroy timer reports its firing, when not to the keeper reference: a core
+    /// side's reference is empty by design, so the core's side sets this to send the core its
+    /// `.destroyTimerFired` input (4d-5). Nil: the keeper's `destroyTimerFired`.
+    var destroyTimerTarget: (@Sendable (DestroyTicket) async -> Void)?
     /// Tests (#700 K2-1's differential): the last ticket `replaceDestroyTicket` issued, kept
     /// after a cancel clears the slot, so a test can see whether its staged start installed a
     /// task and whether that task was cancelled. Kept only when `keepsLastDestroyTicketForTesting`
