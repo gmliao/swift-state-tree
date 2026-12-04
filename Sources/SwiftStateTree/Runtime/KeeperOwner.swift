@@ -348,11 +348,15 @@ extension LiveLandTurns {
     }
 
     /// `LandKeeper.stepTickOnce()`: one tick, after the initialization, as the keeper's manual
-    /// step (a failed initialization steps nothing). The `.tickDue` carries no epoch, so no loop
-    /// restart drops it, and its step and flush run before the send returns.
+    /// step (a failed initialization steps nothing, a cancelled caller steps none, as `runTick`'s
+    /// first check). The `.tickDue` carries no epoch, so no loop restart drops it. A call: it
+    /// returns once the tick ended, as `runTick` does: on a tick land after its record was taken,
+    /// on a tickless land after the input drain it started (the core barrier `ticks`, Review r1
+    /// on #1063, MF1).
     func stepTickOnce() async {
         guard (try? await ensureInitialized()) != nil else { return }
-        sendNoted(.tickDue(fold: nil, foldStart: nil))
+        guard !Task.isCancelled else { return }
+        _ = try? await callNoted(.tickDue(fold: nil, foldStart: nil), cancellation: .ignoresCancel)
     }
 
     /// `LandKeeper.waitForActionJobs()`: returns once every action job registered when it
@@ -466,6 +470,15 @@ extension LiveLandTurns {
     /// input for it). Not refused during a step: the transport posts the failure that must be
     /// seen first to the land's mailbox (`notePendingFailure`, read at the step boundaries), and
     /// this send, queued behind a running step, only applies it, as the keeper's kick does.
+    ///
+    /// The tickless wake's order (Review r1 on #1063, nit): the step appends the pending failure
+    /// and queues `.inputDrainDue` behind `.land`, which an idle core steps before this send
+    /// returns. The keeper stages a kick task instead, so a server input submitted right after
+    /// this call can still be admitted there (its sequence after the failure's) and is then
+    /// dropped by the failure's drain (`landClosed`), where the core already refuses it at
+    /// admission (`.draining`). Both refuse an input that comes after the failure; only the
+    /// point and the answer differ. Kept: the core's order is the one the K2 plan targets (no
+    /// keeper task between a failure and its drain).
     func submitLandFailure(_ failure: LandFailure) {
         sendNoted(.landFailure(failure))
     }
@@ -494,16 +507,27 @@ extension LiveLandTurns {
 
     /// `LandKeeper.serverInputCapRejections` and `stateHashUnavailableCount`: the model's
     /// counters. Refused during a step, they answer 0.
+    /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitRequestedSyncWork`
+    /// call. A cancelled caller returns, as the keeper's waiter does.
+    func waitForRequestedSyncWorkForTesting(atMost count: Int) async {
+        _ = try? await callNoted(.awaitRequestedSyncWork(atMost: count), cancellation: .cancelsCall)
+    }
+
+    /// `LandKeeper.hasRequestedSyncWorkForTesting`: the core's count, read between steps.
+    func hasRequestedSyncWorkForTesting() -> Bool {
+        core.read { $0.requestedSyncWork > 0 }
+    }
+
     func serverInputCapRejections() -> Int {
         guard !refusesDuringStep("serverInputCapRejections") else { return 0 }
         return core.read { $0.serverInputCapRejections }
     }
 
     /// `LandKeeper.transportCallsAfterDestruction`: the calls the core's released stand-in
-    /// dropped (#346). Refused during a step, it answers 0.
+    /// dropped (#346). Read from the store's box, with no borrow, so a read during a step (a
+    /// port's callback) answers and fails nothing, as the keeper's read (Review r1 on #1063).
     func transportCallsAfterDestruction() -> Int {
-        guard !refusesDuringStep("transportCallsAfterDestruction") else { return 0 }
-        return store.withSide { $0.releasedStandIn?.dropped ?? 0 }
+        store.releasedStandIn.transport?.dropped ?? 0
     }
 
     func stateHashUnavailableCount() -> Int {

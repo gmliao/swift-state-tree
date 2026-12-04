@@ -5268,8 +5268,9 @@ extension KeeperCoreDifferentialTests {
         guard await harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished during the initialization"); return }
         let during = await harness.differentialRead().model
         #expect(!during.didInitialize && during.endsCoreAfterInitialization, "phase \(during.initializationPhase), deferred \(during.endsCoreAfterInitialization)")
-        // The intake is still open: an ordinary input steps (an unknown sequence's answer).
-        let open = await resultWithinHangBound(Task { try await harness.call(.awaitActionResult(sequence: 999)) })
+        // The intake is still open: an ordinary input steps (a manual tick, `.tickDue`, `.normal`;
+        // `.awaitActionResult` is `.control` since Review r1 on #1063, P-B8).
+        let open = await resultWithinHangBound(Task { try await harness.call(.tickDue(fold: nil, foldStart: nil)) })
         if case let .failure(error)? = open, error as? TurnError == .closed { Issue.record("the intake closed before the initialization ended") }
         guard open != nil else { Issue.record("the ordinary input never answered"); return }
 
@@ -5278,7 +5279,7 @@ extension KeeperCoreDifferentialTests {
         guard ended != nil else { Issue.record("the initialization never ended"); return }
         let after = await harness.differentialRead().model
         #expect(after.didInitialize && !after.endsCoreAfterInitialization, "phase \(after.initializationPhase), deferred \(after.endsCoreAfterInitialization)")
-        let refused = await resultWithinHangBound(Task { try await harness.call(.awaitActionResult(sequence: 999)) })
+        let refused = await resultWithinHangBound(Task { try await harness.call(.tickDue(fold: nil, foldStart: nil)) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused .closed once the initialization ended: \(String(describing: refused))"); return
         }
@@ -5300,14 +5301,14 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished in .startingLoops"); return }
         let during = await pair.harness.differentialRead().model
         #expect(!during.didInitialize && during.endsCoreAfterInitialization, "phase \(during.initializationPhase), deferred \(during.endsCoreAfterInitialization)")
-        let open = await resultWithinHangBound(Task { try await pair.harness.call(.awaitActionResult(sequence: 999)) })
+        let open = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
         if case let .failure(error)? = open, error as? TurnError == .closed { Issue.record("the intake closed before .initializeDone") }
         guard open != nil else { Issue.record("the ordinary input never answered"); return }
         loopsHold.release()
         guard await pair.harness.waitForInputs(named: "initializeDone", count: 1) else { return }
         let after = await pair.harness.differentialRead().model
         #expect(after.didInitialize && !after.endsCoreAfterInitialization, "phase \(after.initializationPhase), deferred \(after.endsCoreAfterInitialization)")
-        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.awaitActionResult(sequence: 999)) })
+        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused .closed after .initializeDone: \(String(describing: refused))"); return
         }
@@ -6021,6 +6022,41 @@ extension KeeperCoreDifferentialTests {
         #expect(await !pair.keeper.hasRequestedSyncWorkForTesting)
     }
 
+    /// Review r1 on #1063: on a live core keeper, `hasRequestedSyncWorkForTesting` and
+    /// `waitForRequestedSyncTurnsForTesting` read the core's count, not the keeper's idle model.
+    /// A writer-drain retry held at the drain keeps one unit of work open; the wait parks on the
+    /// core until the drain is released and the retry ran.
+    @Test("A live core keeper's requested-sync-work reads and wait follow the core's retry")
+    func requestedSyncWorkFollowsTheCore() async throws {
+        let port = CoreDiffTraceTransport(CoreDiffTrace())
+        port.followUp = .deferred
+        port.followUpPhasesLeft = 1
+        port.drainBlocks = true
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<CoreDiffState>(definition: coreDiffDefinition(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)),
+                                      initialState: CoreDiffState(), autoStartLoops: false, landID: "sync-work-core-\(UUID().uuidString)", transport: port)
+        }
+        await keeper.awaitInitialization()
+        let core = try #require(keeper.liveTurns)
+        let parked = TestGate()
+        parked.open()
+        await core.onSyncWorkWaitParkForTesting { Task { await parked.arrive() } }
+        _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        guard await port.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
+        #expect(await keeper.hasRequestedSyncWorkForTesting, "the read missed the core's open retry")
+        let waiter = Task { await keeper.waitForRequestedSyncTurnsForTesting() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("the wait didn't park on the core's sync work"); port.releaseDrain(); return
+        }
+        port.releaseDrain()
+        if case .timedOut = await raceDeadline(.seconds(10), { await waiter.value }) {
+            Issue.record("the wait never returned"); return
+        }
+        #expect(await !keeper.hasRequestedSyncWorkForTesting)
+        #expect(await core.differentialRead().model.requestedSyncWork == 0)
+        await keeper.forceShutdown()
+    }
+
     @Test("A real detach (after an attach) keeps the retry's request, and the retry's wake refuses the detached port: no turn on either path, and its work ends (Review r1 on #990, MF2)")
     func detachRefusesTheOldPortAtTheWake() async throws {
         let pair = try await TracePair.make("detach-retry")
@@ -6103,8 +6139,9 @@ extension KeeperCoreDifferentialTests {
     func controlInputsStepOnAClosedIntake() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "closed-intake")
         guard await pair.harness.closeIntake() else { return }
-        // An ordinary input (`.awaitInitialized` was the example until 4d-4 made it `.control`).
-        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.awaitActionResult(sequence: 999)) })
+        // An ordinary input (`.awaitInitialized`, then `.awaitActionResult`, were the example until
+        // 4d-4 and Review r1 on #1063 made them `.control`).
+        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused TurnError.closed on a closed intake: \(String(describing: refused))"); return
         }
@@ -6901,7 +6938,7 @@ struct KeeperFacadeInputsTests {
         // The core: the stop drains, and the drain's end ends the core (`endCore`), which closes
         // the intake: an ordinary input is refused there.
         await pair.harness.forceShutdown()
-        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.awaitActionResult(sequence: 999)) })
+        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused TurnError.closed: \(String(describing: refused))"); return
         }
@@ -6940,7 +6977,7 @@ struct KeeperFacadeInputsTests {
         // `.control` to get the failure (Review r2 on #1004, MF1, on the real close).
         await pair.harness.drive(.initialize)
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the failed initialization's drain never finished"); return }
-        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.awaitActionResult(sequence: 999)) })
+        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused TurnError.closed on the closed intake: \(String(describing: refused))"); return
         }

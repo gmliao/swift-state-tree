@@ -39,10 +39,6 @@ package struct HoldPoints<Point: Hashable & Sendable>: Sendable {
         resumedHook = hook
     }
 
-    /// Whether a hook is installed: a caller that must keep its unheld order (a send queued in
-    /// the same flush) takes a detour only when a test holds it.
-    package var isInstalled: Bool { hook != nil }
-
     /// Awaits the hook at `point`, if one is installed.
     ///
     /// Runs on the caller's executor (`isolation`), and with nothing installed it returns without

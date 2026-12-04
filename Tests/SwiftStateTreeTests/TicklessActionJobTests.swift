@@ -251,6 +251,67 @@ struct TicklessActionJobTests {
         await keeper.forceShutdown()
     }
 
+    /// P-B8 (Review r1 on #1063): after the land ended, the keeper's read answers from the slot
+    /// the drain filled (`landClosed`) and throws `ActionResultUnavailable` for a sequence with
+    /// none. The core's ended intake must give the same, not `TurnError.closed`.
+    @Test("P-B8: awaitActionResult after the land ended answers the drain's slot, on both paths", arguments: CorePathCase.allCases)
+    func awaitActionResultAfterTheEnd(_ path: CorePathCase) async throws {
+        let keeper = try await LandKeeperTesting.$path.withValue(path.path) { try await makeKeeper(withPort: true) }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let key = TicklessJobGates.freshKey()
+        let sequence = try await submitPending(keeper, key: key, tag: "held")
+        guard await TicklessJobGates.gate(key).waitUntilEntered() else { return }
+        let stop = Task { await keeper.forceShutdown() }
+        TicklessJobGates.gate(key).release()
+        await stop.value
+        await keeper.waitUntilDrained()
+        let result = try await readResult(keeper, sequence)
+        print("P-B8 \(path.rawValue) filled: \(String(describing: result))")
+        if case .failure(let error) = result {
+            #expect(!(error is TurnError), "the ended core refused the read: \(error)")
+        }
+        let unknown = try await readResult(keeper, sequence + 1000)
+        print("P-B8 \(path.rawValue) unknown: \(String(describing: unknown))")
+        guard case .failure(let error) = unknown else { Issue.record("an unknown sequence answered"); return }
+        #expect(error is ActionResultUnavailable, "unknown sequence: \(error)")
+    }
+
+    /// Review r1 on #1063: one rule for `waitForActionJobs` on an ended core: a caller arriving
+    /// after the end is answered at once, as `endCore` answers a parked one, with the job held.
+    @Test("An ended core answers waitForActionJobs at once while a job is held")
+    func endedCoreAnswersTheJobWait() async throws {
+        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let key = TicklessJobGates.freshKey()
+        defer { TicklessJobGates.gate(key).release() }
+        _ = try await submitPending(keeper, key: key, tag: "held")
+        guard await TicklessJobGates.gate(key).waitUntilEntered() else { return }
+        let core = try #require(keeper.liveTurns)
+        await core.endCoreForTesting()
+        if case .timedOut = await raceDeadline(.seconds(10), { await core.waitForActionJobs() }) {
+            Issue.record("waitForActionJobs parked on an ended core")
+        }
+    }
+
+    /// P-B8: a slot filled before an early end (`endCoreForTesting`) still answers its ACK.
+    @Test("P-B8: an ended core answers a slot filled before its end")
+    func filledSlotAnswersAfterEndCore() async throws {
+        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let key = TicklessJobGates.freshKey()
+        TicklessJobGates.gate(key).release()
+        let sequence = try await submitPending(keeper, key: key, tag: "A")
+        // The slot fills at the record's handoff, after the job left the table: a freeze returns
+        // once the core's in-flight work is 0 (`waitForInFlightWorkForTesting` reads only the
+        // keeper's own model).
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(30)))
+        await keeper.debugResume(generation: 1)
+        let core = try #require(keeper.liveTurns)
+        await core.endCoreForTesting()
+        let result = try await readResult(keeper, sequence)
+        #expect(ack(try #require(try result?.get()))?.entry == "A")
+    }
+
     @Test("A held action doesn't block the session's later inputs; it applies on completion, and replay matches", arguments: [true, false])
     func chainNotBlockedAndReplays(withPort: Bool) async throws {
         let keeper = try await makeKeeper(withPort: withPort)

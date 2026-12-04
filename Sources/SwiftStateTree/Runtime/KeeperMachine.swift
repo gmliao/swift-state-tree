@@ -33,10 +33,6 @@ enum KeeperBarrierPayload: Sendable {
     case joinAfterLeave(KeeperJoinDecided, leavingGeneration: Epoch)
 }
 
-/// The core's barrier waits (K2-2 plan, commit 2), as plain values: each caller's input ID.
-/// "Barriers, not holds" (K2 §4.2): the core parks no intake behind a key, so a query can't
-/// overtake a parked call. The freeze's barrier holds an intake on the side instead
-/// (`heldWhileFrozen`), released by the step that opens it.
 /// One `waitForActionJobs` caller and the jobs registered when it arrived (4d-5 PR B, B2).
 @PlainData
 struct KeeperActionJobsWait: Sendable, Equatable {
@@ -44,6 +40,28 @@ struct KeeperActionJobsWait: Sendable, Equatable {
     let jobs: [Int64]
 }
 
+/// One `stepTickOnce` caller (4d-5 PR B, Review r1 MF1): answered once its tick's in-flight work
+/// ended, as the keeper's `runTick` returns. On a tick land that is the tick's `.tickRecordTaken`
+/// (`runTick` returns after `submitTurnRecord`); on a tickless land (`tickId` nil) the end of the
+/// input drain this tick started (`runTick` awaits `runInputDrain`).
+@PlainData
+struct KeeperTickWait: Sendable, Equatable {
+    let caller: InputID
+    let tickId: Int64?
+}
+
+/// One `waitForRequestedSyncTurnsForTesting` caller (Review r1 on #1063): answered once the
+/// requested sync work is at most `atMost`, as the keeper's test waiter.
+@PlainData
+struct KeeperSyncWorkWait: Sendable, Equatable {
+    let caller: InputID
+    let atMost: Int
+}
+
+/// The core's barrier waits (K2-2 plan, commit 2), as plain values: each caller's input ID.
+/// "Barriers, not holds" (K2 §4.2): the core parks no intake behind a key, so a query can't
+/// overtake a parked call. The freeze's barrier holds an intake on the side instead
+/// (`heldWhileFrozen`), released by the step that opens it.
 @PlainData
 struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// A freeze's callers, by generation: answered true once the in-flight work is 0 with that
@@ -66,10 +84,15 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// registered when it arrived: answered by the first step after which none of them is in the
     /// job table, or by the core's end (4d-5 PR B, B2).
     var actionJobs: [KeeperActionJobsWait] = []
+    /// `stepTickOnce`'s callers (a `.tickDue` with a caller), in tick order (4d-5 PR B).
+    var ticks: [KeeperTickWait] = []
+    /// `waitForRequestedSyncTurnsForTesting`'s callers, answered at the end of the step that
+    /// brought the requested sync work down to their bound, or by the core's end.
+    var syncWork: [KeeperSyncWorkWait] = []
 
     var isEmpty: Bool {
         freeze.isEmpty && initialized.isEmpty && drained.isEmpty && drainEnded.isEmpty && stopsAwaitingInitialization.isEmpty
-            && actionJobs.isEmpty
+            && actionJobs.isEmpty && ticks.isEmpty && syncWork.isEmpty
     }
 }
 
@@ -222,6 +245,15 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// next input turn (a tickless land's kick) or tick. A failure after the land started ending
     /// is dropped; the first cause stays. Answers `.done` to a caller.
     case landFailure(LandFailure)
+    /// Tests only: `failLandForTesting`'s failure, applied in this step (`failLand`), as the
+    /// keeper's hook applies it in a turn, before it returns (Review r1 on #1063, MF2). Not the
+    /// sequenced `.landFailure`: no pending item, no wait for a tick or a drain. A `.control`
+    /// input.
+    case failLandForTesting(LandFailure)
+    /// Tests (and the adapter's `waitForBackgroundSyncsForTesting`): answered once the requested
+    /// sync work is at most `atMost` (Review r1 on #1063: the keeper's test wait read its own idle
+    /// model on the core path). A `.control` input.
+    case awaitRequestedSyncWork(atMost: Int)
     /// The owner starts `.land` at initialization, which a step's outputs for it need (K2-1: the
     /// test harness's start; K2-2: the core's initialization).
     case startLand
@@ -248,6 +280,10 @@ enum KeeperInputRoutes {
         .destroyTimerFired,
         // 4d-5 PR B: the transport's land failure (core gap: the core had no input for it).
         .landFailure,
+        // 4d-5 PR B, Review r1 MF2: the test hook's failure, applied in its step.
+        .failLandForTesting,
+        // 4d-5 PR B, Review r1: the requested sync work's test wait.
+        .awaitRequestedSyncWork,
     ]
     /// Empty since K2-2 commit 1b: every input is routed.
     static let deferred: [KeeperInputRoute: String] = [:]
@@ -281,7 +317,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitRequestedSyncWork
 }
 
 extension KeeperInput {
@@ -328,6 +364,8 @@ extension KeeperInput {
         case .serverInput: .serverInput
         case .destroyTimerFired: .destroyTimerFired
         case .landFailure: .landFailure
+        case .failLandForTesting: .failLandForTesting
+        case .awaitRequestedSyncWork: .awaitRequestedSyncWork
         }
     }
 
@@ -639,7 +677,7 @@ extension KeeperModel: TurnMachine {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired: .control
+        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitRequestedSyncWork: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -665,7 +703,10 @@ extension KeeperModel: TurnMachine {
         switch input {
         case let .tickDue(fold, foldStart, epoch):
             // A tick from a loop the drain or a restart replaced: no step, no work (M5).
-            if let epoch, epoch != loopEpoch { break }
+            if let epoch, epoch != loopEpoch {
+                if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+                break
+            }
             if behavior.isTickless {
                 ticklessTickStep(behavior, store, &turn)
             } else {
@@ -863,11 +904,25 @@ extension KeeperModel: TurnMachine {
             guard let caller = turn.input else { break }
             if didInitialize {
                 turn.reply(to: caller, initializationAnswer(behavior, store))
+            } else if !turn.isLive(.land) {
+                // An ended core ends no initialization: `endCore`'s answer to its parked callers.
+                turn.reply(to: caller, .failure(TurnError.closed))
             } else {
                 coreBarrierWaits.initialized.append(caller)
             }
         case .joinCallerCancelled:
             wakeCancelledLeaveWaits(behavior, store, &turn)
+        case let .awaitRequestedSyncWork(atMost):
+            guard let caller = turn.input else { break }
+            if requestedSyncWork <= atMost || !turn.isLive(.land) {
+                turn.reply(to: caller, .success(.done))
+            } else {
+                coreBarrierWaits.syncWork.append(KeeperSyncWorkWait(caller: caller, atMost: atMost))
+                store.testHooks.syncWorkWaitParked?()
+            }
+        case let .failLandForTesting(failure):
+            step(behavior, store) { m, side, outputs in m.failLand(behavior, &side, &outputs, failure) }
+            if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case .endCoreForTesting:
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
@@ -875,16 +930,19 @@ extension KeeperModel: TurnMachine {
             // The keeper's `waitForActionJobs`: the jobs registered now, answered once all left.
             guard let caller = turn.input else { break }
             let pending = actionJobs.keys.sorted()
-            if pending.isEmpty {
+            // One rule with `endCore`: an ended core answers every caller at once, parked or late.
+            if pending.isEmpty || !turn.isLive(.land) {
                 turn.reply(to: caller, .success(.done))
             } else {
                 coreBarrierWaits.actionJobs.append(KeeperActionJobsWait(caller: caller, jobs: pending))
+                store.testHooks.actionJobsWaitParked?()
             }
         case .awaitDrained:
             // The keeper's `waitUntilDrained`: no `drainTask` returns at once, a finished one too;
             // a running one is awaited to its end.
             guard let caller = turn.input else { break }
-            if !drainRequested || drainPhase == .finished {
+            // An ended core ends no drain (`endCore` answered the parked callers): answered at once.
+            if !drainRequested || drainPhase == .finished || !turn.isLive(.land) {
                 turn.reply(to: caller, .success(.done))
             } else {
                 coreBarrierWaits.drainEnded.append(caller)
@@ -900,8 +958,15 @@ extension KeeperModel: TurnMachine {
                 if behavior.reentrySentinel.reentryViolations != before { _ = m.applyReentryFailure(behavior, &side, &outputs) }
             }
         case let .awaitActionResult(sequence):
+            // `.control` (P-B8, Review r1 on #1063): after the core ended, the slot the drain filled
+            // still answers, as the keeper's read does (the drain's `landClosed`); a slot nothing
+            // will fill again, or none, throws `ActionResultUnavailable` instead of parking.
             let caller = turn.input
-            let outcome = step(behavior, store) { m, side, _ in m.awaitActionResultBody(behavior, &side, sequence, caller: caller) }
+            let ended = !turn.isLive(.land)
+            let outcome = step(behavior, store) { m, side, _ -> Result<InputOutcome, any Error>? in
+                if ended, m.actionSlots[sequence]?.result == nil { return .failure(ActionResultUnavailable(sequence: sequence)) }
+                return m.awaitActionResultBody(behavior, &side, sequence, caller: caller)
+            }
             if let outcome, let caller { turn.reply(to: caller, .success(.input(outcome))) }
         // The destroy drain (K2-2 commit 1b, plan §13.2). Each result step switches over every
         // drain phase: only the drain's own effects send these inputs.
@@ -949,6 +1014,7 @@ extension KeeperModel: TurnMachine {
                 store.withSide { side in
                     let standIn = ReleasedLandTransport(landID: behavior.config.actualLandID ?? behavior.definition.id, logger: behavior.logger)
                     side.releasedStandIn = standIn
+                    store.releasedStandIn.transport = standIn
                     side.attachedTransport = standIn
                     side.attachedSyncsInTurn = false
                 }
@@ -973,9 +1039,15 @@ extension KeeperModel: TurnMachine {
             // The tick-record hold (plan §13.1): the tick's in-flight work ends here, once.
             precondition(ticksInFlight > 0, "the record of tick \(tickId) was taken with no tick in flight")
             endTick(behavior, store, &turn)
+            answerTickWaits(&turn, through: tickId)
         case .shutdown:
             // The keeper's `forceShutdown`: `ensureInitialized` first, so a stop before the
             // initialization ended, done or failed, waits for it, whatever drain runs meanwhile.
+            // An ended core runs no stop: answered at once, as `endCore` answers its stops.
+            guard turn.isLive(.land) else {
+                if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+                break
+            }
             guard didInitialize else {
                 if let caller = turn.input { coreBarrierWaits.stopsAwaitingInitialization.append(caller) }
                 stopAwaitsInitialization = true
@@ -1027,6 +1099,11 @@ extension KeeperModel: TurnMachine {
         // backstop applied ends the land in this step (Review r1 on #997, MF1).
         applyLateReentryOutsideFrame(behavior, store, since: stepBaseline, endsTicklessTurn: true)
         releaseCoreHeldIntakes(behavior, store, &turn)
+        if !coreBarrierWaits.syncWork.isEmpty {
+            let work = requestedSyncWork
+            for wait in coreBarrierWaits.syncWork where work <= wait.atMost { turn.reply(to: wait.caller, .success(.done)) }
+            coreBarrierWaits.syncWork.removeAll { work <= $0.atMost }
+        }
         // To a fixpoint (Review on #983): a released join's J2c runs here, after the teardown
         // and the stop's resume, so whatever it stores that they read (a land failure, a leave
         // marker's end) is seen by another pass, not by a next step that may never come. The
@@ -1245,12 +1322,23 @@ extension KeeperModel: TurnMachine {
         coreBarrierWaits.drainEnded.removeAll()
         coreBarrierWaits.stopsAwaitingInitialization.removeAll()
         stopAwaitsInitialization = false
-        // An ended core runs no job step: its jobs were released or abandoned with the land.
+        // Every job wait is answered here, jobs still running or not: a job's result can still
+        // step after `endAll` (`TurnActor`), but nothing waits on it. A caller that arrives later
+        // is answered at once (`.awaitActionJobs`), the same rule.
         done += coreBarrierWaits.actionJobs.map(\.caller)
         coreBarrierWaits.actionJobs.removeAll()
+        // An ended core takes no record and ends no drain: its ticks' callers return.
+        done += coreBarrierWaits.ticks.map(\.caller)
+        coreBarrierWaits.ticks.removeAll()
+        // `endAll` closes every follow-up: no requested sync work is left to wait for.
+        done += coreBarrierWaits.syncWork.map(\.caller)
+        coreBarrierWaits.syncWork.removeAll()
         for caller in done { turn.reply(to: caller, .success(.done)) }
         // The armed empty-room timer would fire into an ended core: cancelled here, as the
-        // keeper's deinit cancels its own (Review r4 on #1037).
+        // keeper's deinit cancels its own (Review r4 on #1037). The ticket stays in its slot,
+        // cancelled: the slot is the core's record of the last arm, which a test reads
+        // (`destroyTimerForTesting()?.isCancelled`), and no step reads it after the end. A late
+        // firing that was already in flight finds `.land` ended and returns.
         store.withSide { $0.destroyTicket?.cancel() }
         turn.endAll()
     }
@@ -1886,9 +1974,15 @@ extension KeeperModel {
         guard let handler = behavior.definition.lifetimeHandlers.tickHandler else {
             preconditionFailure("K2-1: a tickless land's tick is routed with the input drain")
         }
-        guard tickAdmit() == .admitted else { return }
+        // `stepTickOnce`'s call (a loop sends without one): answered when the tick ended.
+        let caller = turn.input
+        guard tickAdmit() == .admitted else {
+            if let caller { turn.reply(to: caller, .success(.done)) }
+            return
+        }
         guard let tickId = store.withSide({ side in tickStart(side) }) else {
             store.withSide { side in debugEndWork(&side) }
+            if let caller { turn.reply(to: caller, .success(.done)) }
             return
         }
         // `runTick` fires it right before the turn; `tickTurnBody` fires only "turn-end".
@@ -1904,10 +1998,29 @@ extension KeeperModel {
         // and the work count across `submitTurnRecord`'s await, a tick with a submission ends in
         // `.tickRecordTaken`'s step. Without one it ends here, in this step, as before.
         if let submission {
+            if let caller { coreBarrierWaits.ticks.append(KeeperTickWait(caller: caller, tickId: tickId)); store.testHooks.tickWaitParked?() }
             turn.run(.awaitTickRecord(submission: submission, tickId: tickId))
         } else {
             endTick(behavior, store, &turn)
+            if let caller { turn.reply(to: caller, .success(.done)) }
         }
+    }
+
+    /// Answers the `stepTickOnce` callers whose tick ended (4d-5 PR B): on a tick land those up to
+    /// `tickId`; on a tickless land (`tickId` nil) the one whose drain ended.
+    mutating func answerTickWaits(_ turn: inout Turn<KeeperModel<State>>, through tickId: Int64?) {
+        guard !coreBarrierWaits.ticks.isEmpty else { return }
+        var waiting: [KeeperTickWait] = []
+        for wait in coreBarrierWaits.ticks {
+            let ended: Bool
+            switch (wait.tickId, tickId) {
+            case let (waited?, taken?): ended = waited <= taken
+            case (nil, nil): ended = true
+            default: ended = false
+            }
+            if ended { turn.reply(to: wait.caller, .success(.done)) } else { waiting.append(wait) }
+        }
+        coreBarrierWaits.ticks = waiting
     }
 
     /// A tick land's tick ends: its in-flight count, then its work (`runTick`'s two `defer`s, in
@@ -2132,12 +2245,20 @@ extension KeeperModel {
     /// A tickless land's `.tickDue`: the driver's tickless branch of `runTick`. The tick counts as
     /// in-flight work until the drain it scheduled ends (`inputDrainStep`); a tick that finds a
     /// drain scheduled ends its work at once, as `runTick`'s defer does.
+    /// `stepTickOnce`'s caller returns at once when no drain started here, and at the end of the
+    /// drain it started otherwise, as `runTick` returns after `runInputDrain`.
     mutating func ticklessTickStep(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
-        guard tickAdmit() == .admitted else { return }
-        guard scheduleInputDrain() else {
-            store.withSide { side in debugEndWork(&side) }
+        let caller = turn.input
+        guard tickAdmit() == .admitted else {
+            if let caller { turn.reply(to: caller, .success(.done)) }
             return
         }
+        guard scheduleInputDrain() else {
+            store.withSide { side in debugEndWork(&side) }
+            if let caller { turn.reply(to: caller, .success(.done)) }
+            return
+        }
+        if let caller { coreBarrierWaits.ticks.append(KeeperTickWait(caller: caller, tickId: nil)); store.testHooks.tickWaitParked?() }
         inputDrainStep(behavior, store, &turn, endsTickWork: true)
     }
 
@@ -2155,7 +2276,10 @@ extension KeeperModel {
                 // probe instead. The drain's `.inputDrain` hold is the keeper's alone until K2-2.
                 endInputDrain()
                 store.withSide { side in side.probe?("input-drain-end") }
-                if endsTickWork { store.withSide { side in debugEndWork(&side) } }
+                if endsTickWork {
+                    store.withSide { side in debugEndWork(&side) }
+                    answerTickWaits(&turn, through: nil)
+                }
                 return
             }
             let mark = recorderSubmissionCount
