@@ -17,6 +17,10 @@ included) or is `"md"` (`pathExtension == "md"`). Comment lines (`//`, `/*`, `*`
   // ci-prose: <an exclude of scripts/ci-prose-paths.txt, without its `!`>
   // ci-prose: not read     (a literal that names no file the code opens, e.g. a manifest exclude)
 
+Any tracked symlink fails, wherever it points: a code path linked into the prose set (or a prose
+path linked to code) would let a prose-only delta change what builds. The repository has none, so
+the rule is all symlinks rather than resolving where each one points.
+
 Usage: scripts/check-prose-readers.py [--self-test] [repo root]
 """
 import re
@@ -51,10 +55,19 @@ def tracked(root: Path) -> list:
     return sorted(p for p in out.decode("utf-8").split("\0") if p and scanned(p))
 
 
+def symlinks(root: Path) -> list:
+    """Tracked paths whose index mode is a symlink (120000), whatever the checkout made of them."""
+    out = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=root, check=True, capture_output=True).stdout
+    entries = [e for e in out.decode("utf-8").split("\0") if e]
+    return sorted(e.split("\t", 1)[1] for e in entries if e.startswith("120000 "))
+
+
 def findings(root: Path) -> list:
     allowed = excludes(root)
-    problems = []
-    for rel in tracked(root):
+    links = symlinks(root)
+    problems = [f"{rel}: a tracked symlink; a prose-only delta could change what it points to (#1061)"
+                for rel in links]
+    for rel in (r for r in tracked(root) if r not in links):
         with open(root / rel, encoding="utf-8", errors="replace") as f:
             for number, line in enumerate(f, 1):
                 stripped = line.strip()
@@ -75,8 +88,8 @@ def check(root: Path) -> bool:
     for p in problems:
         print(p)
     if problems:
-        print(f"check-prose-readers: {len(problems)} unannotated or misannotated reader(s); "
-              f"name the exclude of {LIST} that covers the file, or `not read`")
+        print(f"check-prose-readers: {len(problems)} problem(s): name the exclude of {LIST} that covers "
+              f"each reader, or `not read`; replace a symlink with a copy")
         return False
     print("check-prose-readers: every .md reader names its exclude")
     return True
@@ -98,9 +111,17 @@ def self_test() -> bool:
         ("a trailing comment is not code", {"Sources/A/S.swift": "let x = 1 // plan `Notes/plans/x.md`\n"}, {}, 0),
         ("an untracked file isn't read", {"Tests/A/T.swift": "let x = 1\n"}, {"Examples/D/.build/checkouts/nio/Package.swift": 'exclude: ["README.md"]\n'}, 0),
         ("a file outside the trees isn't read", {"scripts/a.ts": "readFileSync('x.md')\n"}, {}, 0),
+        # Symlinks go into the index directly (mode 120000), so these cases run where the checkout
+        # can't make one (Windows without symlink rights).
+        ("a code path linked into the prose set fails", {"Tests/A/T.swift": "let x = 1\n"},
+         {"@link Sources/A/Code.swift": "../../Notes/code.md"}, 1),
+        ("a prose path linked anywhere fails", {"Tests/A/T.swift": "let x = 1\n"},
+         {"@link Notes/x.md": "../Sources/A/S.swift"}, 1),
     ]
     ok = True
     for name, files, untracked, want in cases:
+        links = {k[len("@link "):]: v for k, v in untracked.items() if k.startswith("@link ")}
+        untracked = {k: v for k, v in untracked.items() if not k.startswith("@link ")}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
@@ -110,6 +131,11 @@ def self_test() -> bool:
                 (root / rel).write_text(text, encoding="utf-8")
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             subprocess.run(["git", "add", "--", LIST, *files], cwd=root, check=True)
+            for rel, target in links.items():
+                blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=root, check=True,
+                                      capture_output=True, input=target.encode()).stdout.decode().strip()
+                subprocess.run(["git", "update-index", "--add", "--cacheinfo", f"120000,{blob},{rel}"],
+                               cwd=root, check=True)
             got = len(findings(root))
         if got == want:
             print(f"ok   self-test: {name}")
