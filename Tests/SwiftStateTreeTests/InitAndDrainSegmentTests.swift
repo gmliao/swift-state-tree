@@ -390,7 +390,7 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.lifecycleFlagsForTesting().tickLoopConfigured == false, "the drain began during the record: no loop")
     }
 
-    // `.actorPath`: waits on the actor's drain task (`waitUntilDrainStartedForTesting`)
+    // `.actorPath`: resumes at the initialization's `.turnRecord` with `installResumedHoldsForTesting`, which traps on the core (the core's record is a step effect, with no resumed segment)
     @Test("T2c: the initialization waits for the recorder to take its record: with a submission held ahead of it in the recorder's queue, the segment that resumes after the record's hold ends with the initialization still at the record, and it ends only after the queue moves (966 mutant (a), Review r3 should 1)", .actorPath)
     func initializationWaitsForTheRecorder() async throws {
         let (landID, resolverGate) = segmentLandID("init")

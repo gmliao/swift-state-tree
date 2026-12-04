@@ -702,7 +702,7 @@ struct TicklessActionJobTests {
         #expect(await keeper.debugInFlightWorkForTesting() == 0)
     }
 
-    // `.actorPath`: holds at `.inputDrain`: the core has no input drain
+    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
     @Test("A leave between a job's delivery and its apply doesn't reject it: it applies and answers once", .actorPath, arguments: [true, false])
     func leaveBetweenDeliveryAndApply(withPort: Bool) async throws {
         let keeper = try await makeKeeper(withPort: withPort)
@@ -735,7 +735,7 @@ struct TicklessActionJobTests {
     /// `failLand` drops the pending inputs while it holds the keeper's model (#700 K1b-5a), so
     /// the slot fill for a delivered job runs inside that hold: this path traps if it reaches
     /// `self.model`.
-    // `.actorPath`: holds at `.inputDrain`: the core has no input drain
+    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
     @Test("A land failure between a job's delivery and its apply answers the job with landClosed", .actorPath, arguments: [true, false])
     func landFailureBetweenDeliveryAndApply(withPort: Bool) async throws {
         let keeper = try await makeKeeper(withPort: withPort)

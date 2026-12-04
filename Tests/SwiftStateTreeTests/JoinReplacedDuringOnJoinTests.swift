@@ -571,7 +571,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await keeper.latestJoinArrivalsForTesting().isEmpty)
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    // `.actorPath`: holds `.leave` on the kick's leave; the core takes `.leave` only in the public `leave`, not in a kick
     @Test("R10: a kick's leave held before it starts, while a newer login with the kicked entry's IDs replaces it, leaves the newer entry alone", .actorPath, arguments: [false, true], [false, true])
     func kicksLeaveIsScopedByGeneration(tick: Bool, reporting: Bool) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: reporting)
@@ -659,7 +659,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await keeper.leaveEndWaiterCountForTesting(player) == 0)
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    // `.actorPath`: holds `.join`, which the core never takes (its join is one step)
     @Test("R12: a join held after its J2 while a later login joins is fenced out at its kick check, whether the later login still holds the player or has left", .actorPath, arguments: [false, true], [false, true])
     func heldBeforeItsKickCheckIsFencedOut(tick: Bool, reporting: Bool) async throws {
         for newerLeft in [false, true] {
@@ -861,7 +861,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.leavesInFlightForTesting().isEmpty)
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    // `.actorPath`: holds `.shutdownTurnApplied`, which the core never takes (its shutdown is a step)
     @Test("W5: the land drains while a rejoin waits for the player's leave, by a shutdown or by a land failure: the rejoin is told the land is shutting down before the leave's resolvers return, and the drain ends (#943)", .actorPath, arguments: [false, true], ["shutdown", "failure"])
     func drainWhileTheRejoinWaits(tick: Bool, cause: String) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: true)
@@ -1080,7 +1080,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.playerCount() == 0)
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    // `.actorPath`: holds `.leave` on the kick's leave; the core takes `.leave` only in the public `leave`, not in a kick
     @Test("W3b: a join that decided its kick before the player's own leave started waits for that leave at J2c: join A, leave A, join C (#943)", .actorPath, arguments: [false, true], [false, true])
     func kickDecidedBeforeTheOwnLeaveWaitsAtJ2c(tick: Bool, reporting: Bool) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: reporting)
@@ -1124,7 +1124,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await keeper.playerCount() == 1)
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    // `.actorPath`: ends a leave window by hand (`endLeaveInFlightForTesting`, which traps on the core: the core ends a window only in its leave's step)
     @Test("W11: a window's end names the leaving entry's generation: an end for another generation leaves the marker and its waiter in place (#943)", .actorPath, arguments: [false, true])
     func anEndOfAnotherGenerationLeavesTheWindowOpen(tick: Bool) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: true)

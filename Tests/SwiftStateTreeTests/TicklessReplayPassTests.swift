@@ -323,7 +323,7 @@ struct TicklessReplayPassTests {
         #expect(result.serverEventVerification == .passed)
     }
 
-    // `.actorPath`: holds at `.inputDrain`: the core has no input drain
+    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
     @Test("A pass that applies several inputs restores its counter; replayed sequences equal live ones", .actorPath)
     func multiInputPassReplaysExactSequences() async throws {
         let keeper = try await makePassKeeper(withPort: true)

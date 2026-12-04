@@ -342,7 +342,7 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
-    // `.actorPath`: holds a tick's `.turnRecord`, which the core's tick record handoff doesn't take through `installHolds`
+    // `.actorPath`: holds a tick's `.turnRecord` on a land that records nothing; the core takes that hold only when it hands a recorder submission off, so with no recorder it never arrives
     @Test("Tick land: no tick starts between the wait for the tick in flight and the shutdown turn", .actorPath)
     func tickStopGate() async throws {
         // In-turn tick land: a tick holds at its record, still in flight.
@@ -374,7 +374,7 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
-    // `.actorPath`: holds at `.inputDrain`: the core has no input drain
+    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
     @Test("Concurrent forceShutdown calls queue one shutdown input and all return", .actorPath)
     func concurrentCallsShareOneShutdown() async throws {
         let keeper = try await makeKeeper(.inTurn)
@@ -476,7 +476,7 @@ struct ShutdownTurnTests {
         gate.release()
     }
 
-    // `.actorPath`: holds at `.inputDrain`: the core has no input drain
+    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
     @Test("Tickless: a leave whose OnLeave input the land's failure drops before its turn throws landClosed and arms no destroy timer; applied, the same leave arms it (#897)", .actorPath, arguments: [ShutdownPath.inTurn, .portless], [true, false])
     func droppedLeaveArmsNoDestroyTimer(path: ShutdownPath, dropped: Bool) async throws {
         let keeper = try await makeKeeper(path, destroyWhenEmpty: true)
