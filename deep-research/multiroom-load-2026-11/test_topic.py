@@ -343,6 +343,12 @@ class Refreeze(unittest.TestCase):
 class Driver(unittest.TestCase):
     """run.sh itself, not dry: a fake scalability script, fake `swift` and `ss`, unpinned."""
 
+    @classmethod
+    def setUpClass(cls):
+        # run.sh needs a real node: without one, fail the class once with the prerequisite (#1075).
+        if shutil.which("node") is None:
+            raise RuntimeError("node not found: install Node 20, CI uses setup-node@v4 (run.sh needs node)")
+
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
