@@ -2005,8 +2005,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices = LandServices()
     ) async throws {
-        // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.join(playerID: playerID, clientID: clientID, sessionID: sessionID, services: services) }
+        // The core path (4d-5 step 3a) reaches the core through `join(session:)`, then
+        // `joinReportingAdmission`'s forward.
         let decision = try await join(
             session: PlayerSession(playerID: playerID.rawValue),
             clientID: clientID,

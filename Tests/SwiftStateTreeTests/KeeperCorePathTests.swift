@@ -204,6 +204,11 @@ struct KeeperCorePathTests {
             #expect(await keeper.liveTurns?.failureTeardown.task != nil, "the failure went through the teardown task")
             await keeper.waitUntilDrained()
             await keeper.waitForDrainTaskForTesting()
+            // The core's side holds an empty keeper reference: a core step's failure stages no
+            // actor-path teardown, which would drain the keeper's own model and hold the keeper
+            // (Review r3 on #1037, mutant #4).
+            let keeperModel = await keeper.differentialReadForTesting().model
+            #expect(!keeperModel.drainRequested, "the keeper's own model never drained")
             weakKeeper = keeper
             weakCore = keeper.liveTurns
             weakTransport = transport
@@ -291,6 +296,36 @@ struct KeeperCorePathTests {
         await keeper.forceShutdown()
     }
 
+    @Test("Under .core, awaitInitialization() initializes the core, not the keeper's own model")
+    func awaitInitializationForwards() async throws {
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+            }
+        }
+        await keeper.awaitInitialization()
+        #expect(await keeper.liveTurns?.logForTesting() == ["initialize"])
+        #expect(await keeper.differentialReadForTesting().model.didInitialize == false, "the keeper's model didn't initialize")
+        await keeper.forceShutdown()
+    }
+
+    @Test("Under .core, forceShutdown() stops the core: a later join is refused, and the keeper's own model neither initialized nor drained")
+    func forceShutdownForwards() async throws {
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+            }
+        }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        await keeper.forceShutdown()
+        await #expect(throws: JoinError.self) {
+            try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+        }
+        let keeperModel = await keeper.differentialReadForTesting().model
+        #expect(keeperModel.didInitialize == false, "the keeper's model didn't initialize")
+        #expect(!keeperModel.drainRequested, "the keeper's model didn't drain")
+    }
+
     @Test("Under .core, initialize() is the core's: it runs OnInitialize on the core, and a failed one throws its LandInitializationError")
     func initializeForwards() async throws {
         let keeper = LandKeeperTesting.$path.withValue(.core) {
@@ -322,6 +357,23 @@ struct KeeperCorePathTests {
         await #expect(processExitsWith: .failure) {
             _ = LandKeeperTesting.$path.withValue(.core) {
                 LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState())
+            }
+        }
+    }
+
+    /// Runs on the cloud worker (an exit test): the sync interval alone is refused too (Review
+    /// r3 on #1037, mutant #18).
+    @Test("Until 4e, a core-path keeper of a land with only a sync loop refuses autoStartLoops: true")
+    func coreRefusesAutoStartSyncLoop() async {
+        await #expect(processExitsWith: .failure) {
+            _ = LandKeeperTesting.$path.withValue(.core) {
+                LandKeeper<RoutingPinState>(
+                    definition: Land("core-path-sync-only", using: RoutingPinState.self) {
+                        Rules {}
+                        Lifetime { StateSync(every: .seconds(3600)) { _, _ in } }
+                    },
+                    initialState: RoutingPinState()
+                )
             }
         }
     }
@@ -470,6 +522,8 @@ private final class CoreDestroyTimerHolds: @unchecked Sendable {
 extension LiveLandTurns where State == DemoLandState {
     /// Whether the core's drain finished (tests).
     func drainFinishedForTesting() -> Bool { core.read { $0.drainPhase == .finished } }
+    /// The core's player count (tests); the keeper's `playerCount()` still reads its own model.
+    func playerCountForTesting() -> Int { core.read { $0.players.count } }
 }
 
 /// An ordered log a case writes from several tasks.
@@ -602,6 +656,30 @@ struct KeeperCoreDestroyTimerTests {
         if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
             Issue.record("the dropped keeper's timer kept sleeping")
         }
+    }
+
+    /// A rejoin cancels the armed timer, not only forgets it: its task ends instead of sleeping
+    /// to its deadline (Review r3 on #1037, mutant #22).
+    @Test("A rejoin cancels the armed timer: its task ends at once, and nothing drains")
+    func rejoinCancelsTheTimer() async throws {
+        let definition = Land("core-destroy-timer-rejoin", using: DemoLandState.self) {
+            Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
+        }
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        }
+        let playerID = PlayerID("p1"), clientID = ClientID("c1")
+        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
+        try await keeper.leave(playerID: playerID, clientID: clientID)
+        let timer = try #require(await keeper.destroyTimerForTesting(), "the last leave arms the timer")
+        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s2"))
+        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
+            Issue.record("the rejoin left the timer asleep")
+        }
+        #expect(!keeper.isDraining)
+        let core = try #require(await keeper.liveTurns)
+        #expect(await core.playerCountForTesting() == 1, "the rejoined player is the core's")
+        await keeper.forceShutdown()
     }
 
     /// A rejoin replaces the ticket after the timer's own check: the core's step checks the
