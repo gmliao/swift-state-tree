@@ -3,7 +3,7 @@
 # It runs as the workflow's first job on a pull_request event and decides two things:
 #
 #   prose_only  true when this push's delta, `before...head`, touches only prose
-#               (scripts/ci-prose-paths.txt, read at the pull request's base). The heavy jobs and
+#               (scripts/ci-prose-paths.txt, see "The list" below). The heavy jobs and
 #               `full-ci` then skip, and scripts/pr-ci-status.sh reuses the previous head's full
 #               run. It is true only when all of these hold:
 #                 - the event is `synchronize`, with a `before`;
@@ -24,11 +24,23 @@
 #               A re-run (run_attempt > 1) cancels nothing. A cancel that fails prints a WARN line
 #               and doesn't fail the gate: the older run then finishes, which costs time only.
 #
+# The list: a path is prose only when the list at the tip of the base branch (GITHUB_BASE_REF, the
+# branch a pull_request run merges with and tests) says so, and the head's own list, where the head
+# has one, says so too. The pull request's own commits don't change the base branch's list: only a
+# push to that branch does, and main and exp/** aren't protected branches, so the list is as trusted
+# as whoever can push there (as every check run from the base branch is). The pull request's own
+# list can only narrow it: a reader it adds with its own exclude keeps that file out of the prose
+# set. Reading the
+# base branch's tip rather than the pull request's base commit lets a pull request opened before the
+# list existed reuse runs once the list is on the base branch. A head without the list (HTTP 404)
+# narrows nothing; any other error reading either list is false.
+#
 # The gate is the pull request's own code, so it is not the guard: pr-ci-status.sh, run from main's
 # copy, decides what a reuse covers. A failed gate leaves prose_only unset, and the heavy jobs run.
 #
 # Environment (set by the workflow): GH_TOKEN, REPO, EVENT_ACTION, BEFORE, HEAD_SHA, BASE_SHA,
-# HEAD_REPO, BRANCH, RUN_ID, RUN_ATTEMPT, GITHUB_OUTPUT.
+# HEAD_REPO, BRANCH, RUN_ID, RUN_ATTEMPT, GITHUB_OUTPUT; and GITHUB_BASE_REF, which Actions sets on a
+# pull_request event.
 # Usage: scripts/ci-prose-gate.sh --workflow .github/workflows/<file>.yml
 #        scripts/ci-prose-gate.sh --self-test
 set -euo pipefail
@@ -90,13 +102,27 @@ class ApiError(Exception):
     pass
 
 
+class NotFound(ApiError):
+    """The API answered HTTP 404."""
+    pass
+
+
 def gh_api(path, method="GET"):
     args = ["gh", "api", path] + (["-X", method] if method != "GET" else [])
     try:
         out = subprocess.run(args, check=True, capture_output=True, text=True, encoding="utf-8").stdout
     except (OSError, subprocess.CalledProcessError) as error:
-        raise ApiError(f"gh api {method} {path}: {error}")
+        raise api_error(f"gh api {method} {path}", error)
     return json.loads(out) if out.strip() else {}
+
+
+def api_error(what, error):
+    """NotFound when gh reports `gh: Not Found (HTTP 404)` on stderr, else ApiError."""
+    stderr = (getattr(error, "stderr", None) or "").strip()
+    # Only "Not Found": gh says "No commit found for the ref … (HTTP 404)" for a ref that doesn't
+    # exist, and a head that can't be read must not count as a head without the list.
+    kind = NotFound if "Not Found (HTTP 404)" in stderr else ApiError
+    return kind(f"{what}: {stderr or error}")
 
 
 def delta(api, repo, base, head):
@@ -121,11 +147,23 @@ def delta(api, repo, base, head):
     return paths, None
 
 
-def prose_list(api, repo, base_sha):
-    blob = api(f"repos/{repo}/contents/{LIST}?ref={base_sha}")
+def prose_list(api, repo, ref):
+    blob = api(f"repos/{repo}/contents/{LIST}?ref={urllib.parse.quote(ref, safe='')}")
     if blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
-        raise ApiError(f"{LIST} at {base_sha[:8]}: encoding {blob.get('encoding')!r}")
+        raise ApiError(f"{LIST} at {ref[:40]}: encoding {blob.get('encoding')!r}")
     return parse_list(base64.b64decode(blob["content"]).decode("utf-8"))
+
+
+def prose_lists(api, repo, base_ref, head):
+    """The lists a path must be prose by: the base branch tip's, and the head's where it has one."""
+    if not base_ref:
+        raise ApiError("no GITHUB_BASE_REF: can't read the base branch's list")
+    lists = [prose_list(api, repo, base_ref)]
+    try:
+        lists.append(prose_list(api, repo, head))
+    except NotFound:
+        pass
+    return lists
 
 
 def jobs_of(api, repo, run_id):
@@ -160,8 +198,8 @@ def decide(env, workflow, api):
         guarded = [p for p in paths if matches_any_in_order(GUARDED, p)]
         if guarded:
             return False, [f"a guarded path changed: {', '.join(guarded[:5])}"]
-        patterns = prose_list(api, repo, env["BASE_SHA"])
-        code = [p for p in paths if not matches_any_in_order(patterns, p)]
+        lists = prose_lists(api, repo, env.get("GITHUB_BASE_REF", ""), head)
+        code = [p for p in paths if not all(matches_any_in_order(patterns, p) for patterns in lists)]
         if code or not paths:
             return False, [f"not prose: {', '.join(code[:5]) or '(no files)'}"]
         if not reusable_run_on(api, repo, workflow, before):
@@ -222,7 +260,8 @@ A, B, C, D = "a" * 40, "b" * 40, "c" * 40, "d" * 40
 LIST_TEXT = "# c\nNotes/**\ndocs/**\n**/*.md\n!**/*.docc/**\n!docs/turns/README*.md\n"
 
 
-def fake(compare=None, runs_on=None, jobs=None, branch_runs=None, created="T5", list_text=LIST_TEXT, fail=()):
+def fake(compare=None, runs_on=None, jobs=None, branch_runs=None, created="T5", list_text=LIST_TEXT, fail=(),
+         head_list=None):
     """An `api` over recorded answers. compare: {(base, head): response}."""
     calls = []
     jobs = jobs or {}
@@ -234,10 +273,12 @@ def fake(compare=None, runs_on=None, jobs=None, branch_runs=None, created="T5", 
         m = re.match(rf"repos/{R}/compare/(\w+)\.\.\.(\w+)$", path)
         if m:
             return (compare or {}).get((m.group(1), m.group(2)), {"status": "diverged"})
-        if path.startswith(f"repos/{R}/contents/{LIST}"):
-            if list_text is None:
-                raise ApiError("404")
-            return {"encoding": "base64", "content": base64.b64encode(list_text.encode()).decode()}
+        if path.startswith(f"repos/{R}/contents/{LIST}?ref="):
+            ref = path.split("?ref=", 1)[1]
+            text = {"main": list_text, B: head_list}.get(ref)
+            if text is None:
+                raise NotFound(f"404 {ref}")
+            return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
         m = re.match(rf"repos/{R}/actions/runs\?head_sha=(\w+)&", path)
         if m:
             return {"workflow_runs": (runs_on or {}).get(m.group(1), [])}
@@ -269,7 +310,7 @@ FULL_JOBS = {1: {"prose-gate": "success", "full-ci": "success", "build": "succes
 
 def env(**kw):
     e = {"REPO": R, "HEAD_REPO": R, "EVENT_ACTION": "synchronize", "BEFORE": A, "HEAD_SHA": B,
-         "BASE_SHA": D, "BRANCH": "x", "RUN_ID": "9", "RUN_ATTEMPT": "1"}
+         "BASE_SHA": D, "GITHUB_BASE_REF": "main", "BRANCH": "x", "RUN_ID": "9", "RUN_ATTEMPT": "1"}
     e.update(kw)
     return e
 
@@ -306,7 +347,20 @@ def self_test():
     prose("250 commits of 251", False, compare={(A, B): cmp(["Notes/p.md"], commits=250, total=251)}, runs_on=FULL_ON_A, jobs=FULL_JOBS)
     prose("250 commits of 250", True, compare={(A, B): cmp(["Notes/p.md"], commits=250)}, runs_on=FULL_ON_A, jobs=FULL_JOBS)
     prose("an API error", False, compare={(A, B): cmp(["Notes/p.md"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS, fail=("compare",))
-    prose("no list at the base", False, compare={(A, B): cmp(["Notes/p.md"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS, list_text=None)
+    prose("no list on the base branch", False, compare={(A, B): cmp(["Notes/p.md"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS, list_text=None)
+    prose("no GITHUB_BASE_REF", False, env(GITHUB_BASE_REF=""), compare={(A, B): cmp(["Notes/p.md"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS)
+    prose("a head without the list (based before it) narrows nothing", True, compare={(A, B): cmp(["Notes/p.md"])},
+          runs_on=FULL_ON_A, jobs=FULL_JOBS, head_list=None)
+    prose("the head's own exclude narrows the base branch's list", False, compare={(A, B): cmp(["Notes/read-by-a-test.md"])},
+          runs_on=FULL_ON_A, jobs=FULL_JOBS, head_list=LIST_TEXT + "!Notes/read-by-a-test.md\n")
+    prose("the head's list can't widen it", False, compare={(A, B): cmp(["Sources/A/x.swift"])},
+          runs_on=FULL_ON_A, jobs=FULL_JOBS, head_list="**\n")
+    prose("an error reading the head's list (not a 404) is false", False, compare={(A, B): cmp(["Notes/p.md"])},
+          runs_on=FULL_ON_A, jobs=FULL_JOBS, fail=(f"ref={B}",))
+    api = fake(compare={(A, B): cmp(["Notes/p.md"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS)
+    decide(env(BASE_SHA="f" * 40), W, api)
+    check("the list is read at the base branch's tip and the head, never the base commit",
+          sorted(p.split("?ref=")[1] for _, p in api.calls if "/contents/" in p), sorted(["main", B]))
     prose("no before (opened)", False, env(EVENT_ACTION="opened", BEFORE=""))
     prose("ready_for_review", False, env(EVENT_ACTION="ready_for_review"))
     prose("a ci:full label", False, env(EVENT_ACTION="labeled"))
@@ -368,6 +422,15 @@ def self_test():
             written = open(output, encoding="utf-8").read()
         check(f"{name} is a WARN, not a red gate", (code, written, "prose-gate: WARN can't" in shown.getvalue()),
               (0, "prose_only=false\n", True))
+
+    # gh's HTTP 404 is NotFound; any other failure is a plain ApiError.
+    e404 = api_error("x", subprocess.CalledProcessError(1, ["gh"], stderr="gh: Not Found (HTTP 404)\n"))
+    e500 = api_error("x", subprocess.CalledProcessError(1, ["gh"], stderr="gh: Server Error (HTTP 502)\n"))
+    e403 = api_error("x", subprocess.CalledProcessError(1, ["gh"], stderr="gh: Forbidden (HTTP 403)\n"))
+    eref = api_error("x", subprocess.CalledProcessError(1, ["gh"], stderr="gh: No commit found for the ref x (HTTP 404)\n"))
+    check("gh's Not Found 404 is NotFound; a 502, a 403, a missing ref's 404 or an OSError isn't",
+          tuple(type(e).__name__ for e in (e404, e500, e403, eref, api_error("x", OSError("no gh")))),
+          ("NotFound", "ApiError", "ApiError", "ApiError", "ApiError"))
 
     # The branch goes into the query URL-encoded.
     api = fake(branch_runs=[])

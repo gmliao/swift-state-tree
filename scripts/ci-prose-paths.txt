@@ -4,9 +4,10 @@
 # GitHub's `paths` reading: one pattern per line, and the last matching pattern decides. `!`
 # excludes, `*` stops at `/`, `**` doesn't. Blank lines and `#` lines are ignored.
 #
-# scripts/pr-ci-status.sh reads this file at the pull request's base, and so does
-# scripts/ci-prose-gate.sh, never at the head. A change to this file is never prose, whatever it
-# says.
+# scripts/pr-ci-status.sh and scripts/ci-prose-gate.sh read this file at the tip of the pull
+# request's base branch, and a path must also be prose by the head's copy where the head has one (a
+# pull request can narrow the set, never widen it). A change to this file is never prose, whatever
+# it says.
 #
 # An exclude names a prose-looking file that a test or a build reads. scripts/check-prose-readers.py
 # requires each reader in Tests/, Sources/, Examples/, the TypeScript trees and every Package.swift
