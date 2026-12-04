@@ -2,6 +2,10 @@
 
 /// Why a keeper rejected a player's input (an action or a client event) at intake. Separate
 /// from `LandError`, which is about the Land definition.
+///
+/// The realtime transport treats this type as an expected refusal: it logs it at debug and
+/// counts no error, whoever threw it. A land's handler or `validate` can throw it too and gets
+/// the same handling; a land's own failures that should count as errors use another type.
 public enum LandInputRejection: Error, Sendable, Equatable {
     /// The input's sender is no longer the player's membership: a newer join of the same player
     /// replaced its session (one session per player, newest wins), or the membership the

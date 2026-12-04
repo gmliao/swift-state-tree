@@ -5919,7 +5919,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             // closing, a newer join replaced this session, or the membership the session was
             // admitted under ended before the keeper's intake (#1055). A session still bound
             // after a keeper-only leave (#1069) is refused on every frame, so this neither logs
-            // an error nor counts one. The caller still gets its error reply below.
+            // an error nor counts one. The caller still gets its error reply below. The rule is
+            // by type, not origin: a land whose own `validate` throws a `LandInputRejection`
+            // gets the same handling (debug, no error count), so a land's validation failures
+            // that should count as errors throw their own error type.
             logger.debug("Action rejected", metadata: [
                 "requestID": .string(requestID),
                 "actionType": .string(envelope.typeIdentifier),
