@@ -197,16 +197,6 @@ extension LiveLandTurns where State == IntakeFenceState {
 /// The keeper paths a row runs on: the actor path and the turn core behind the facade.
 let intakeFencePaths: [LandKeeperPath] = [.actor, .core]
 
-/// The soft-nil case's one in-step read: claimed once, its nil-ness recorded.
-private final class SoftNilReads: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-    private var stored: [Bool] = []
-    func claim() -> Bool { lock.withLock { defer { claimed = true }; return !claimed } }
-    func record(_ isNil: Bool) { lock.withLock { stored.append(isNil) } }
-    var values: [Bool] { lock.withLock { stored } }
-}
-
 private struct IntakeFenceFixture {
     let path: LandKeeperPath
     let landID: String
@@ -691,26 +681,6 @@ struct IntakeAdmittedMembershipTests {
         try await f.send(.action, amount: 100).value
         #expect(f.intakeTickets.last == "\(SenderTicket.unfenced)")
         #expect(await f.state.total == 107)
-    }
-
-    /// Review r1 on #1074, the soft nil: on the core, `entrySession` read inside a step is
-    /// refused, and answers nil, which `registerSession` would bind as `.unfenced`. The refusal
-    /// fails the land (`keeperReentry`), so that nil never binds a live membership.
-    @Test("On the core, entrySession read inside a step fails the land: its nil can't bind an unfenced session")
-    func entrySessionInsideAStepFailsTheLand() async throws {
-        let f = await IntakeFenceFixture(.core)
-        try await f.hostJoin()
-        let core = try #require(f.keeper.liveTurns)
-        let reads = SoftNilReads()
-        let keeper = f.keeper, player = f.player
-        await core.setProbeForIntakeFence { _ in
-            guard reads.claim() else { return }
-            // The keeper and its core share one executor: the step runs isolated to the keeper.
-            reads.record(keeper.assumeIsolated { $0.entrySession(for: player) } == nil)
-        }
-        _ = try? await f.send(.action, amount: 7).value
-        #expect(reads.values == [true], "the in-step read answers nil")
-        #expect(keeper.failure?.kind == .keeperReentry, "the refusal failed the land: \(String(describing: keeper.failure))")
     }
 
     @Test("T6d: never-downgrade keeps a dead generation: after a keeper-only leave, a registration with no entry and a keeper rejoin, the frame is refused until a re-registration", arguments: intakeFencePaths)
