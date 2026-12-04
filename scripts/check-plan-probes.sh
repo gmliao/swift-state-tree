@@ -10,7 +10,9 @@
 #
 # - A changed plan passes when one of its added lines is a Probes entry: a non-blank line inside a
 #   Probes section, or a line starting `Probes:` with text after the colon (a list marker and bold
-#   are allowed: `- **Probes:** none, a typo`).
+#   are allowed: `- **Probes:** none, a typo`), or a bold lead-in whose span starts with the word
+#   Probes and a space, comma, parenthesis or period, with text after it (`- **Probes (run 2,
+#   macOS).**`, `**Probes.** None: a rename`; not `**Reprobes**` or `**No Probes**`).
 # - A new plan passes when it has a Probes section.
 # - A Probes section starts at a heading of level 2 to 6 whose text is `Probes`, after an optional
 #   section number (`## Probes`, `## 7. Probes`, `### 13.5 Probes`), and ends at the next heading
@@ -52,6 +54,19 @@ PROBES_HEADING = re.compile(r"(?:\d+(?:\.\d+)*\.?\s+)?Probes", re.IGNORECASE)
 PROBES_LINE = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?Probes(?::(?:\*\*|__)?|(?:\*\*|__):)\s*\S")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+# A bold lead-in without the colon: the word Probes first in the bold span, then a space, a
+# comma, a parenthesis or a period (`**Probes (run ...).**`, `**Probes, Review r8.**`,
+# `**Probes.** None: ...`), with text after the word, inside the span or after it. The span may
+# close on a later line: a wrapped lead-in (#1004's) opens on its first line only.
+PROBES_BOLD = re.compile(r"^\s*(?:[-*+]\s+)?(\*\*|__)Probes[ ,(.](?P<rest>.*)$")
+
+
+def probes_entry(line):
+    """Whether a line is a Probes entry outside a Probes section."""
+    if PROBES_LINE.match(line):
+        return True
+    m = PROBES_BOLD.match(line)
+    return m is not None and re.search(r"[^\s().,*_]", m.group("rest")) is not None
 
 
 def is_plan(path):
@@ -147,7 +162,7 @@ def errors_in(root, base, only=None):
         lines = text.splitlines()
         added = added_lines(root, base, path)
         entry = any(n in inside and lines[n - 1].strip() for n in added if n <= len(lines)) or \
-            any(PROBES_LINE.match(lines[n - 1]) for n in added if n <= len(lines))
+            any(probes_entry(lines[n - 1]) for n in added if n <= len(lines))
         if not entry:
             errors.append(f"{path}: this revision adds no Probes entry: add a line under its Probes section "
                           "(the probes run and their output, or why none is needed), or a line "
@@ -333,6 +348,26 @@ def self_test():
         ("a revision with a Probes: line passes", {plan: base_plan}, {plan: base_plan.replace("Prose.\n", "Prose.\n\nA change.\n\nProbes: none, a typo.\n", 1)}, []),
         ("a list item with a bold Probes: passes", {plan: base_plan}, {plan: base_plan.replace("Prose.\n", "Prose.\n\n- **Probes:** test X.\n", 1)}, []),
         ("an empty Probes: line fails", {plan: base_plan}, {plan: base_plan.replace("Prose.\n", "Prose.\n\nProbes:\n", 1)}, [plan]),
+        # #1041: a bold Probes lead-in without the colon, the shapes #1004's squash used.
+        ("a bold lead-in `**Probes (...).**` passes", {plan: base_plan},
+         {plan: base_plan.replace("Prose.\n", "Prose.\n\n- **Probes (run 2026-12-03, macOS, debug, at f80ea1f5).**\n", 1)}, []),
+        ("a wrapped bold lead-in, its span closing on a later line, passes", {plan: base_plan},
+         {plan: base_plan.replace("Prose.\n", "Prose.\n\n    - **Probes (run 2026-12-03, macOS, debug, at f80ea1f5 before the fix; the failing-\n"
+                                  "      first cases).** Output.\n", 1)}, []),
+        ("a bold lead-in `**Probes, ...**` passes", {plan: base_plan},
+         {plan: base_plan.replace("Prose.\n", "Prose.\n\n- **Probes, Review r8 (the join tests).**\n", 1)}, []),
+        ("a bold lead-in `**Probes.**` with text after passes", {plan: base_plan},
+         {plan: base_plan.replace("Prose.\n", "Prose.\n\n**Probes.** None for 4c: a rename.\n", 1)}, []),
+        ("a bold lead-in `**Probes.**` with nothing after fails", {plan: base_plan},
+         {plan: base_plan.replace("Prose.\n", "Prose.\n\n**Probes.**\n", 1)}, [plan]),
+        ("a bold lead-in where Probes is mid-word (`**Reprobes**`) fails", {plan: base_plan},
+         {plan: base_plan.replace("Prose.\n", "Prose.\n\n- **Reprobes** of the join test.\n", 1)}, [plan]),
+        ("a bold lead-in where Probes isn't first (`**No Probes**`) fails", {plan: base_plan},
+         {plan: base_plan.replace("Prose.\n", "Prose.\n\n- **No Probes** this time.\n", 1)}, [plan]),
+        ("a bold word starting with Probes (`**Probesets**`) fails", {plan: base_plan},
+         {plan: base_plan.replace("Prose.\n", "Prose.\n\n- **Probesets** were rebuilt.\n", 1)}, [plan]),
+        ("an unbolded `Probes (...)` lead-in fails (only the bold span widens)", {plan: base_plan},
+         {plan: base_plan.replace("Prose.\n", "Prose.\n\nProbes (later) will follow.\n", 1)}, [plan]),
         ("a line added under ## Probes passes", {plan: base_plan}, {plan: base_plan.replace("Output above.\n", "Output above.\n\nP2: the join test.\n")}, []),
         ("a line added after a # line in a fenced block is still in the section", {plan: base_plan}, {plan: base_plan.replace("ok\n```", "ok\nrev 2: ok\n```")}, []),
         ("a line added in the section after Probes fails", {plan: base_plan}, {plan: base_plan.replace("More prose.\n", "More prose.\nAnd more.\n")}, [plan]),
