@@ -22,54 +22,70 @@ on:
   push:
     # Experiment branches (exp/**) get the same CI as in the Linux workflow.
     branches: [ "main", "exp/**" ]
-    paths-ignore:
-      - '*.md'
-      - 'docs/**'
-      - 'Notes/**'
-      - '.devcontainer/**'
-      - 'README*'
+    # Every path but the prose set (#1072): `**`, then scripts/ci-prose-paths.txt in its order with
+    # each pattern negated and each exclude re-included (the last match wins), so a test-read .md
+    # file still triggers the workflow; then this workflow's own ignores, negated.
+    # scripts/check-prose-readers.py checks the prefix against the list.
+    paths:
+      - '**'
+      - '!Notes/**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '**/*.docc/**'
+      - 'docs/core/resolver*.md'
+      - 'docs/turns/README*.md'
+      - '!.devcontainer/**'
+      - '!README*'
       # Read by no job of this workflow: other workflows' files and scripts, the pre-push
       # checks, and deep-research (build-and-test runs those).
-      - 'deep-research/**'
-      - 'scripts/autobahn/**'
-      - 'scripts/nightly-*.sh'
-      - 'scripts/test-nightly-scripts.sh'
-      - 'scripts/pre-push-checks.sh'
-      - 'scripts/test-pre-push-checks.sh'
-      - 'scripts/check-plan-index.sh'
-      - 'scripts/check-plan-probes.sh'
-      - 'scripts/check-ci-image-pin.sh'
-      - '.github/workflows/autobahn.yml'
-      - '.github/workflows/nightly.yml'
-      - '.github/workflows/plan-index.yml'
-      - '.github/workflows/image-pin.yml'
-      - '.github/workflows/differential-paths.yml'
+      - '!deep-research/**'
+      - '!scripts/autobahn/**'
+      - '!scripts/nightly-*.sh'
+      - '!scripts/test-nightly-scripts.sh'
+      - '!scripts/pre-push-checks.sh'
+      - '!scripts/test-pre-push-checks.sh'
+      - '!scripts/check-plan-index.sh'
+      - '!scripts/check-plan-probes.sh'
+      - '!scripts/check-ci-image-pin.sh'
+      - '!.github/workflows/autobahn.yml'
+      - '!.github/workflows/nightly.yml'
+      - '!.github/workflows/plan-index.yml'
+      - '!.github/workflows/image-pin.yml'
+      - '!.github/workflows/differential-paths.yml'
   pull_request:
     types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled ]
     # Experiment branches (exp/**) get the same CI as in the Linux workflow.
     branches: [ "main", "exp/**" ]
-    paths-ignore:
-      - '*.md'
-      - 'docs/**'
-      - 'Notes/**'
-      - '.devcontainer/**'
-      - 'README*'
+    # Every path but the prose set (#1072): `**`, then scripts/ci-prose-paths.txt in its order with
+    # each pattern negated and each exclude re-included (the last match wins), so a test-read .md
+    # file still triggers the workflow; then this workflow's own ignores, negated.
+    # scripts/check-prose-readers.py checks the prefix against the list.
+    paths:
+      - '**'
+      - '!Notes/**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '**/*.docc/**'
+      - 'docs/core/resolver*.md'
+      - 'docs/turns/README*.md'
+      - '!.devcontainer/**'
+      - '!README*'
       # Read by no job of this workflow: other workflows' files and scripts, the pre-push
       # checks, and deep-research (build-and-test runs those).
-      - 'deep-research/**'
-      - 'scripts/autobahn/**'
-      - 'scripts/nightly-*.sh'
-      - 'scripts/test-nightly-scripts.sh'
-      - 'scripts/pre-push-checks.sh'
-      - 'scripts/test-pre-push-checks.sh'
-      - 'scripts/check-plan-index.sh'
-      - 'scripts/check-plan-probes.sh'
-      - 'scripts/check-ci-image-pin.sh'
-      - '.github/workflows/autobahn.yml'
-      - '.github/workflows/nightly.yml'
-      - '.github/workflows/plan-index.yml'
-      - '.github/workflows/image-pin.yml'
-      - '.github/workflows/differential-paths.yml'
+      - '!deep-research/**'
+      - '!scripts/autobahn/**'
+      - '!scripts/nightly-*.sh'
+      - '!scripts/test-nightly-scripts.sh'
+      - '!scripts/pre-push-checks.sh'
+      - '!scripts/test-pre-push-checks.sh'
+      - '!scripts/check-plan-index.sh'
+      - '!scripts/check-plan-probes.sh'
+      - '!scripts/check-ci-image-pin.sh'
+      - '!.github/workflows/autobahn.yml'
+      - '!.github/workflows/nightly.yml'
+      - '!.github/workflows/plan-index.yml'
+      - '!.github/workflows/image-pin.yml'
+      - '!.github/workflows/differential-paths.yml'
 
 permissions:
   contents: read
