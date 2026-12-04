@@ -261,17 +261,17 @@ struct TicklessActionJobTests {
         let key = TicklessJobGates.freshKey()
         let sequence = try await submitPending(keeper, key: key, tag: "held")
         guard await TicklessJobGates.gate(key).waitUntilEntered() else { return }
+        // The drain starts while the job is held, so the drain fills its slot (`landClosed`),
+        // then the job is let go (Review r2 on #1063: no race between the stop and the release).
         let stop = Task { await keeper.forceShutdown() }
+        await keeper.waitUntilDrainStartedForTesting()
         TicklessJobGates.gate(key).release()
         await stop.value
         await keeper.waitUntilDrained()
         let result = try await readResult(keeper, sequence)
-        print("P-B8 \(path.rawValue) filled: \(String(describing: result))")
-        if case .failure(let error) = result {
-            #expect(!(error is TurnError), "the ended core refused the read: \(error)")
-        }
+        guard case .failure(let filled)? = result else { Issue.record("the drain's slot answered \(String(describing: result))"); return }
+        #expect(filled as? LandInputRejection == .landClosed, "the drain's slot: \(filled)")
         let unknown = try await readResult(keeper, sequence + 1000)
-        print("P-B8 \(path.rawValue) unknown: \(String(describing: unknown))")
         guard case .failure(let error) = unknown else { Issue.record("an unknown sequence answered"); return }
         #expect(error is ActionResultUnavailable, "unknown sequence: \(error)")
     }

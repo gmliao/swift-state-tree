@@ -116,11 +116,13 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
 
     /// Installs (or, with nil, removes) the hook.
     func install(_ hook: (@Sendable (LandKeeperHoldPoint) async -> Void)?, holdsDrainStart: Bool) {
+        // The flag is stored under the lock, with the hook (Review r2 on #1063): two installs
+        // can't leave the flag of one with the hook of the other.
         lock.withLock {
             stored.install(hook)
             detoursDrainStart = hook != nil && holdsDrainStart
+            installed.store(hook != nil, ordering: .releasing)
         }
-        installed.store(hook != nil, ordering: .releasing)
     }
 }
 
@@ -211,7 +213,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// worker that published `.drainFinished` has left its segment, and this call, a job on the
     /// same executor, can't overlap it.
     func waitForTeardownTasksForTesting() async {
-        await failureTeardown.task?.value
+        guard let task = failureTeardown.task else { return }
+        store.testHooks.teardownWaitParked?()
+        await task.value
     }
 
     deinit {
@@ -419,19 +423,24 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             // Kept, so a test can await it: it holds the port until it returns.
             let wait = hooks?.takeFlushHold(.failureTeardown)
             let holds = keeperHolds.holds
+            let detour = keeperHolds
             failureTeardown.task = Task {
                 if let wait { await wait() }
                 // The keeper's `.landFailedTeardown` hold (4d-5 PR B, from PR C's e5996072): the
                 // failing step already cleared the players; the transport hasn't heard yet.
                 await holds.at(.landFailedTeardown)
                 await port?.landDidFail(failure)
+                // The keeper's `runFailureTeardown` drains through `drainAfterIdleCheck`, which
+                // takes `.drainStart` too (Review r2 on #1063): the same seam when a test asks.
+                if detour.holdsDrainStart { await detour.holds.at(.drainStart) }
                 await self.sendNoted(.drainStart)
             }
         }
         if outputs.contains(where: { if case .drainStarting = $0 { true } else { false } }) {
             // The owner's drain start (M7). Unheld, `.drainStart` is queued behind this flush;
             // held, it is sent from a task once the hold returns, as the keeper's
-            // `drainAfterIdleCheck` awaits its hold before `drainBegin`.
+            // `drainAfterIdleCheck` awaits its hold before `drainBegin`. A failing land's drain
+            // takes the same hold in its teardown task (above).
             if let wait = hooks?.takeFlushHold(.drainStart) {
                 Task {
                     await wait()
@@ -440,9 +449,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             } else if keeperHolds.holdsDrainStart {
                 // A live keeper's test hold at `.drainStart` (4d-5 PR B, from PR C's 0da11d62):
                 // the same seam, the drain's start held before `drainBegin`, as the keeper's
-                // `drainAfterIdleCheck`. A failing land's drain doesn't come here: its teardown
-                // task sends `.drainStart` after `.landFailedTeardown`, the hold a test of that
-                // path takes, as the keeper's `runFailureTeardown` takes no `.drainStart`.
+                // `drainAfterIdleCheck`.
                 let holds = keeperHolds.holds
                 Task {
                     await holds.at(.drainStart)

@@ -142,7 +142,7 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
             + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count } + model.coreBarrierWaits.initialized.count
             + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.drainEnded.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
-            + model.coreBarrierWaits.actionJobs.count + model.coreBarrierWaits.ticks.count + model.coreBarrierWaits.syncWork.count
+            + model.coreBarrierWaits.actionJobs.count + model.coreBarrierWaits.ticks.count
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
         holdsDestroyTicket = side.destroyTicket != nil
         lastDestroyTicket = side.lastDestroyTicketForTesting
@@ -178,8 +178,11 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     var tickWaitParked: (@Sendable () -> Void)?
     /// A `waitForActionJobs` caller parked in the core barrier `actionJobs` (Review r1 on #1063).
     var actionJobsWaitParked: (@Sendable () -> Void)?
-    /// A requested-sync-work caller parked in the core barrier `syncWork` (Review r1 on #1063).
+    /// A requested-sync-work caller parked in the core's barrier (Review r1 on #1063).
     var syncWorkWaitParked: (@Sendable () -> Void)?
+    /// `waitForDrainTaskForTesting` about to await the core's failure teardown task (Review r2 on
+    /// #1063): a wait that returns without awaiting it never calls this.
+    var teardownWaitParked: (@Sendable () -> Void)?
 }
 
 /// The model's public debug reads, copied at each core step's end (`KeeperSideStore.debugMirror`).

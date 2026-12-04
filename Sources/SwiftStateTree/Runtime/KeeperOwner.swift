@@ -505,11 +505,12 @@ extension LiveLandTurns {
         return core.read { $0.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID) } }
     }
 
-    /// `LandKeeper.serverInputCapRejections` and `stateHashUnavailableCount`: the model's
-    /// counters. Refused during a step, they answer 0.
     /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitRequestedSyncWork`
-    /// call. A cancelled caller returns, as the keeper's waiter does.
+    /// call. A cancelled caller returns, as the keeper's waiter does. One already cancelled sends
+    /// nothing: its input would park a wait nobody reads (Review r2 on #1063); one cancelled
+    /// while parked leaves its wait until the work ends or the core does.
     func waitForRequestedSyncWorkForTesting(atMost count: Int) async {
+        guard !Task.isCancelled else { return }
         _ = try? await callNoted(.awaitRequestedSyncWork(atMost: count), cancellation: .cancelsCall)
     }
 
@@ -518,6 +519,8 @@ extension LiveLandTurns {
         core.read { $0.requestedSyncWork > 0 }
     }
 
+    /// `LandKeeper.serverInputCapRejections` and `stateHashUnavailableCount`: the model's
+    /// counters. Refused during a step, they answer 0.
     func serverInputCapRejections() -> Int {
         guard !refusesDuringStep("serverInputCapRejections") else { return 0 }
         return core.read { $0.serverInputCapRejections }

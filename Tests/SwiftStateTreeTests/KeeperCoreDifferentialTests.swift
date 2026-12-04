@@ -3541,8 +3541,14 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished: \(await pair.harness.differentialRead().model.drainPhase)"); return }
         let ended = await pair.harness.differentialRead().model
         #expect(ended.coreBarrierWaits.drained.count == 1, "the core's end answered the recording stop: waits \(ended.coreBarrierWaits), stop \(ended.stopPhase)")
+        // A late stop after the end joins the kept one (Review r2 on #1063, MF3): the keeper's
+        // second `forceShutdown` joins the first's `SingleFlight` and returns with it.
+        let late = Task { try await pair.harness.call(.shutdown) }
+        guard await pair.harness.waitForInputs(named: "shutdown", count: 2) else { return }
+        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.count == 2, "the late stop was answered before the record")
         recordHold.release()
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered .done after its record"); return }
+        guard case .success(.done)? = await resultWithinHangBound(late) else { Issue.record("the late stop wasn't answered .done after the record"); return }
     }
 
     @Test("A core ended before its drain finished (.endCoreForTesting; at 4d-5 a teardown) answers a recording tick stop's callers at once: nothing would answer them later (Review r8 on #1004, should 2)")
@@ -6044,8 +6050,27 @@ extension KeeperCoreDifferentialTests {
         _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
         guard await port.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
         #expect(await keeper.hasRequestedSyncWorkForTesting, "the read missed the core's open retry")
-        let waiter = Task { await keeper.waitForRequestedSyncTurnsForTesting() }
+        // A caller cancelled before its call sends nothing: no wait parks for it (Review r2).
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await keeper.waitForRequestedSyncTurnsForTesting()
+        }
+        await cancelled.value
+        #expect(await core.barrierWaitersForTesting() == 0, "a cancelled caller parked a wait")
+        // A caller cancelled while parked is withdrawn by the core's barrier: no entry stays
+        // (Review r2 on #1063).
+        let withdrawn = Task { await keeper.waitForRequestedSyncTurnsForTesting() }
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("the wait didn't park on the core's sync work"); port.releaseDrain(); return
+        }
+        #expect(await core.barrierWaitersForTesting() == 1)
+        withdrawn.cancel()
+        guard case .finished = await raceDeadline(.seconds(10), { await withdrawn.value }) else {
+            Issue.record("a cancelled wait never returned"); port.releaseDrain(); return
+        }
+        #expect(await core.barrierWaitersForTesting() == 0, "a withdrawn caller left its wait")
+        let waiter = Task { await keeper.waitForRequestedSyncTurnsForTesting() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(2) }) else {
             Issue.record("the wait didn't park on the core's sync work"); port.releaseDrain(); return
         }
         port.releaseDrain()
@@ -6053,6 +6078,39 @@ extension KeeperCoreDifferentialTests {
             Issue.record("the wait never returned"); return
         }
         #expect(await !keeper.hasRequestedSyncWorkForTesting)
+        #expect(await core.differentialRead().model.requestedSyncWork == 0)
+        await keeper.forceShutdown()
+    }
+
+    /// Review r2 on #1063, MF2: a writer-drain retry cancelled by an attach ends its work in
+    /// `handleAbandoned`, not in a step through `handle`: the parked wait is answered there too.
+    @Test("A requested-sync-work wait parked on a retry that an attach abandons returns")
+    func abandonedRetryAnswersTheSyncWorkWait() async throws {
+        let port = CoreDiffTraceTransport(CoreDiffTrace())
+        port.followUp = .deferred
+        port.followUpPhasesLeft = 1
+        port.drainBlocks = true
+        defer { port.releaseDrain() }
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<CoreDiffState>(definition: coreDiffDefinition(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)),
+                                      initialState: CoreDiffState(), autoStartLoops: false, landID: "sync-work-abandon-\(UUID().uuidString)", transport: port)
+        }
+        await keeper.awaitInitialization()
+        let core = try #require(keeper.liveTurns)
+        let parked = TestGate()
+        parked.open()
+        await core.onSyncWorkWaitParkForTesting { Task { await parked.arrive() } }
+        _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        guard await port.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
+        let waiter = Task { await keeper.waitForRequestedSyncTurnsForTesting() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("the wait didn't park on the core's sync work"); return
+        }
+        // The attach cancels the retry left on the old port; its drain stays held.
+        await keeper.setTransport(CoreDiffTraceTransport(CoreDiffTrace()))
+        if case .timedOut = await raceDeadline(.seconds(10), { await waiter.value }) {
+            Issue.record("the wait stranded after the retry was abandoned"); return
+        }
         #expect(await core.differentialRead().model.requestedSyncWork == 0)
         await keeper.forceShutdown()
     }
