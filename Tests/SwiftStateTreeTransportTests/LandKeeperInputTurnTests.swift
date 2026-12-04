@@ -441,11 +441,20 @@ struct LandKeeperInputTurnTests {
         let runs = InputTurnEventRuns.shared
         let bad = path == .actor ? -7 : -11
         let before = await f.keeper.currentState().total
-        await #expect(throws: InputTurnHandlerError.self) { try await f.sendBump(bad) }
+        // Bounded (Review r3 on #1074): each input is awaited at most the hang bound.
+        guard case let .finished(.success(thrown)) = await raceDeadline(.seconds(10), { () async -> Bool in
+            do { try await f.sendBump(bad); return false } catch { return error is InputTurnHandlerError }
+        }) else {
+            Issue.record("the throwing event never returned"); return
+        }
+        #expect(thrown, "the event's handler error didn't reach its caller")
         #expect(runs.value(bad) == 1)
         // A later input's turn doesn't run the failed event again.
-        try await f.sendBump(2)
-        try await f.add(1)
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { () async -> Bool in
+            do { try await f.sendBump(2); try await f.add(1); return true } catch { return false }
+        }) else {
+            Issue.record("the later inputs never returned, or threw"); return
+        }
         #expect(runs.value(bad) == 1, "the failed event ran again")
         #expect(await f.keeper.currentState().total == before + 3)
         #expect(await f.keeper.pendingItemSequencesForTesting().isEmpty)

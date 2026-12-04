@@ -538,42 +538,69 @@ struct KeeperCensusTests {
 
     /// The reverse (Review r2 on #1074): an exit test whose child sets the actor path, outside an
     /// `.actorPath` scope, runs on the actor alone with no reason line or table entry. It must
-    /// carry `.actorPath`, or run a child on the core in the same test as well.
+    /// carry `.actorPath`, or run a child on the core in the same test as well. Each child's
+    /// setter is read in its own first lines (the window `exitTestsInActorPathScopesSetThePath`
+    /// uses), so a `.core` set in the parent doesn't count (Review r3 on #1074).
     @Test("An exit test whose child sets the actor path is in an .actorPath scope or also runs a core child (4d-5 PR C)")
     func actorExitTestsAreDeclared() throws {
         let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        // Spelled in parts, so this file's own lines don't match.
-        let actorPath = ".actor" + "Path", actorSetter = "$path.withValue(.actor" + ")", coreSetter = "$path.withValue(.core" + ")"
         var undeclared: [String] = []
         let files = FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil)
         while let file = files?.nextObject() as? URL {
             guard file.pathExtension == "swift" else { continue }
             let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            var suiteIsActor = false, testIsActor = false, readingSuite = false, readingTest = false
-            var testLine = 0, inExitChild = false, actorChild = false, coreChild = false
-            func close() {
-                if testLine > 0, actorChild, !coreChild, !(suiteIsActor || testIsActor) {
-                    undeclared.append("\(file.lastPathComponent):\(testLine)")
-                }
-                actorChild = false; coreChild = false; inExitChild = false
-            }
-            for (index, line) in lines.enumerated() {
-                let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
-                let trimmed = code.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("@Suite") { close(); testLine = 0; readingSuite = true; suiteIsActor = false }
-                if trimmed.hasPrefix("@Test") { close(); testLine = index + 1; readingTest = true; testIsActor = false }
-                if readingSuite, code.contains(actorPath) { suiteIsActor = true }
-                if readingTest, code.contains(actorPath) { testIsActor = true }
-                if readingSuite, ["struct ", "final class ", "class ", "enum ", "extension "].contains(where: { trimmed.hasPrefix($0) }) { readingSuite = false }
-                if readingTest, trimmed.contains("func ") { readingTest = false }
-                if code.contains("processExits" + "With") { inExitChild = true }
-                guard inExitChild else { continue }
-                if code.contains(actorSetter) { actorChild = true }
-                if code.contains(coreSetter) { coreChild = true }
-            }
-            close()
+            undeclared += Self.actorOnlyExitTests(lines).map { "\(file.lastPathComponent):\($0)" }
         }
         #expect(undeclared.isEmpty, "exit tests that run on the actor alone without .actorPath: \(undeclared)")
+
+        // Fixtures, spelled in parts so this file's own lines don't match.
+        let exitTest = "processExits" + "With", actorSetter = "$path.withValue(.actor" + ")", coreSetter = "$path.withValue(.core" + ")"
+        let onlyParentSetsCore = [
+            "    @Test(\"t\")", "    func t() async {",
+            "        await #expect(\(exitTest): .success) {",
+            "            await LandKeeperTesting.\(actorSetter) {",
+            "            }", "        }",
+            "        await LandKeeperTesting.\(coreSetter) { }",
+            "    }",
+        ]
+        #expect(Self.actorOnlyExitTests(onlyParentSetsCore) == [1], "a .core set in the parent was credited to the child")
+        let bothChildren = onlyParentSetsCore[0..<6] + [
+            "        await #expect(\(exitTest): .success) {",
+            "            await LandKeeperTesting.\(coreSetter) {",
+            "            }", "        }", "    }",
+        ]
+        #expect(Self.actorOnlyExitTests(Array(bothChildren)).isEmpty, "a test with a core child was refused")
+    }
+
+    /// The `@Test` lines (1-based) of exit tests whose children set the actor path, none sets the
+    /// core path, and no `.actorPath` covers them.
+    static func actorOnlyExitTests(_ lines: [String]) -> [Int] {
+        let actorPath = ".actor" + "Path", actorSetter = "$path.withValue(.actor" + ")", coreSetter = "$path.withValue(.core" + ")"
+        let exitTest = "processExits" + "With"
+        var found: [Int] = []
+        var suiteIsActor = false, testIsActor = false, readingSuite = false, readingTest = false
+        var testLine = 0, actorChild = false, coreChild = false
+        func close() {
+            if testLine > 0, actorChild, !coreChild, !(suiteIsActor || testIsActor) { found.append(testLine) }
+            actorChild = false; coreChild = false
+        }
+        let code = lines.map { line in line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line }
+        for (index, line) in code.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("@Suite") { close(); testLine = 0; readingSuite = true; suiteIsActor = false }
+            if trimmed.hasPrefix("@Test") { close(); testLine = index + 1; readingTest = true; testIsActor = false }
+            if readingSuite, line.contains(actorPath) { suiteIsActor = true }
+            if readingTest, line.contains(actorPath) { testIsActor = true }
+            if readingSuite, ["struct ", "final class ", "class ", "enum ", "extension "].contains(where: { trimmed.hasPrefix($0) }) { readingSuite = false }
+            if readingTest, trimmed.contains("func ") { readingTest = false }
+            guard line.contains(exitTest) else { continue }
+            // The child's own first lines, as the other exit-test lint reads them.
+            let window = code[(index + 1)..<min(code.count, index + 4)]
+            if window.contains(where: { $0.contains(actorSetter) }) { actorChild = true }
+            if window.contains(where: { $0.contains(coreSetter) }) { coreChild = true }
+        }
+        close()
+        return found
     }
 
     @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`; 4d-5: `.destroyTimerFired`, `.landFailure`, `.awaitActionJobs`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")

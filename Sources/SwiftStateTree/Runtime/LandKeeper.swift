@@ -612,8 +612,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Called synchronously while one of the keeper's turn bodies runs (a callback during a port
     /// call), it is refused and changes nothing, and the land ends with
     /// `LandFailure.Kind.keeperReentry` (#700 K1b-5a), as the other adapter-facing entries are.
-    /// On a live keeper the refusal covers the whole step that runs the turn, not only its body:
-    /// a callback from any part of the step is refused the same way.
+    /// On the core path (every live keeper) the refusal covers the whole step that runs the turn,
+    /// not only its body: a callback from any part of the step is refused the same way.
     public func setTransport(_ transport: LandKeeperTransport?) {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.setTransport(transport) } }
@@ -694,6 +694,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests: waits until the failed initialization's teardown task, if one was started, has
     /// returned (it holds the keeper until then).
     package func waitForFailedInitializationTeardownForTesting() async {
+        // Actor-only: the actor's teardown task; the core's is `waitForDrainTaskForTesting`'s
+        // (Review r3 on #1074).
+        precondition(liveTurns == nil, "waitForFailedInitializationTeardownForTesting waits on the actor path's teardown task")
         await failedInitializationTeardown.task?.value
     }
 
@@ -1014,8 +1017,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
 
-    /// Tickless intake callers held by a freeze (tests only).
-    var debugHeldInputCount: Int { turnSide.debugHeldInputs.count }
 
     /// The empty-room destroy timer, if one is armed (tests only): awaiting its value waits for
     /// the timer and the destruction it starts, or returns at once once it was cancelled.
@@ -1043,6 +1044,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Installs `inTurnYieldForTesting` (tests only).
     func setInTurnYieldForTesting(_ enabled: Bool) {
+        // Actor-only: the actor's tick turn reads it (Review r3 on #1074).
+        precondition(liveTurns == nil, "setInTurnYieldForTesting sets the actor path's tick turn flag")
         inTurnYieldForTesting = enabled
     }
 
@@ -1051,11 +1054,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         body()
     }
 
-    /// Tests only: sets the tick loop's next deadline (the coincident-sync rule's input).
     /// Whether a sync is folded into the next tick turn (tests only).
     var inTurnSyncDueForTesting: Bool { modelCounter("inTurnSyncDueForTesting", refused: false) { $0.inTurnSyncDue } }
 
+    /// Tests only: sets the tick loop's next deadline (the coincident-sync rule's input).
     func setNextTickDeadlineForTesting(_ deadline: ContinuousClock.Instant?) {
+        // Actor-only: the actor's tick loop deadline; the core's is `LiveLandTurns`' (Review r3 on
+        // #1074).
+        precondition(liveTurns == nil, "setNextTickDeadlineForTesting sets the actor path's tick deadline")
         nextTickDeadline = deadline
     }
 
@@ -1554,7 +1560,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// On the core path the count is the core's: each `.awaitInitialized` and each stop that
     /// parks behind a started initialization (Review r2 on #1074). One difference remains: under
     /// `defersInitialization`, the actor doesn't count the entry that starts the initialization,
-    /// while the core counts that entry's `.awaitInitialized` if it parks.
+    /// while the core counts that entry's `.awaitInitialized` if it parks, and a first
+    /// `forceShutdown`'s `.shutdown`, which starts the initialization and then parks counted.
     package func waitForInitializationWaitersForTesting(
         _ count: Int,
         registered: (@Sendable () -> Void)? = nil
@@ -2592,7 +2599,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests (#700 K2-1's differential): this keeper's model, its action tables' violations, and
-    /// its side's per-player service generations.
+    /// its side's per-player service generations. Always the actor's own model and side, on
+    /// either path: a core-path case calls it on purpose, to show the actor stayed idle (Review
+    /// r3 on #1074); a core's read is the test harness's `differentialRead()`.
     func differentialReadForTesting() -> KeeperDifferentialRead<State> {
         KeeperDifferentialRead(model: model, side: turnSide)
     }
@@ -4670,6 +4679,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: `submitTurnRecord` on an empty record of `tickId`.
     package func submitTurnRecordForTesting(tickId: Int64) async {
+        // Actor-only: the keeper's own record path, which the core never runs: the core stages its
+        // records in a step effect (Review r3 on #1074).
+        precondition(liveTurns == nil, "submitTurnRecordForTesting runs the actor path's record submission")
         await submitTurnRecord(ReevaluationTickRecord(tickId: tickId))
     }
 

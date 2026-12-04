@@ -372,7 +372,7 @@ struct TicklessActionJobTests {
     @Test("An early end leaves a reader whose record is in flight waiting; the record's handoff fills its slot")
     func readerWithItsRecordInFlightSurvivesTheEnd() async throws {
         let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        guard try await withinDeadline("the join", { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }) != nil else { return }
         let core = try #require(keeper.liveTurns)
         let record = TestGate()
         defer { record.open() }
@@ -382,7 +382,7 @@ struct TicklessActionJobTests {
         }
         let key = TicklessJobGates.freshKey()
         TicklessJobGates.gate(key).release()
-        let sequence = try await submitPending(keeper, key: key, tag: "in-flight")
+        guard let sequence = try await withinDeadline("the submission", { try await submitPending(keeper, key: key, tag: "in-flight") }) else { return }
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await record.waitForArrivals(1) }) else {
             Issue.record("the action's record never reached its handoff"); return
         }
@@ -393,7 +393,7 @@ struct TicklessActionJobTests {
         guard case .finished = await raceDeadline(.seconds(10), { for await _ in parked {} }) else {
             Issue.record("the reader never parked on its slot"); read.cancel(); return
         }
-        await core.endCoreForTesting()
+        guard try await withinDeadline("the core's end", { await core.endCoreForTesting() }) != nil else { return }
         record.open()
         guard case let .finished(.success(.success(outcome))) = await raceDeadline(.seconds(10), { await read.value }) else {
             Issue.record("a reader whose record was in flight was answered by the end, or stranded"); read.cancel(); return
@@ -408,7 +408,7 @@ struct TicklessActionJobTests {
     @Test("On the core path, waitForInputDrainIdleForTesting waits for the core's input drain")
     func inputDrainIdleWaitFollowsTheCore() async throws {
         let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        guard try await withinDeadline("the join", { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }) != nil else { return }
         let core = try #require(keeper.liveTurns)
         let record = TestGate()
         defer { record.open() }
@@ -421,7 +421,7 @@ struct TicklessActionJobTests {
         await core.onInputDrainIdleWaitParkForTesting { Task { await parked.arrive() } }
         let key = TicklessJobGates.freshKey()
         TicklessJobGates.gate(key).release()
-        _ = try await submitPending(keeper, key: key, tag: "drain")
+        guard try await withinDeadline("the submission", { try await submitPending(keeper, key: key, tag: "drain") }) != nil else { return }
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await record.waitForArrivals(1) }) else {
             Issue.record("the action's record never reached its handoff"); return
         }

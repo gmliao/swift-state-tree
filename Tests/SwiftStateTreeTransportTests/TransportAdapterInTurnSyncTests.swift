@@ -456,6 +456,9 @@ struct TransportAdapterInTurnSyncTests {
                     keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
                 )
                 await keeper.setTransport(adapter)
+                // Its own keeper accepted it: a child refused at the first attach lacks this
+                // (Review r3 on #1074).
+                FileHandle.standardError.write(Data("OWN-KEEPER-ACCEPTED\n".utf8))
                 let other = LandKeeper<InTurnSyncTestState>(
                     definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
                 )
@@ -465,6 +468,7 @@ struct TransportAdapterInTurnSyncTests {
         let text = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
         #expect(text.contains("a live keeper's transport must run its sync phase in turn"))
         #expect(text.contains("TransportAdapter"))
+        #expect(text.contains("OWN-KEEPER-ACCEPTED"), "refused at its own keeper's attach")
         let coreResult = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             // The core's child (the default path, set explicitly).
             await LandKeeperTesting.$path.withValue(.core) {
@@ -475,6 +479,9 @@ struct TransportAdapterInTurnSyncTests {
                     keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
                 )
                 await keeper.setTransport(adapter)
+                // Its own keeper accepted it: a child refused at the first attach lacks this
+                // (Review r3 on #1074).
+                FileHandle.standardError.write(Data("OWN-KEEPER-ACCEPTED\n".utf8))
                 let other = LandKeeper<InTurnSyncTestState>(
                     definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
                 )
@@ -484,6 +491,7 @@ struct TransportAdapterInTurnSyncTests {
         let coreText = coreResult.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
         #expect(coreText.contains("a live keeper's transport must run its sync phase in turn"))
         #expect(coreText.contains("TransportAdapter"))
+        #expect(coreText.contains("OWN-KEEPER-ACCEPTED"), "refused at its own keeper's attach")
     }
 
     // `.actorPath`: measures exclusion on the keeper actor's executor (`runIsolatedForTesting`); on the core the turn runs on the core's executor, so the actor is idle

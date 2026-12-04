@@ -384,12 +384,18 @@ extension LiveLandTurns {
     /// `LandKeeper.waitForInputDrainIdleForTesting()`: the `.awaitInputDrainIdle` call, answered
     /// once the core has no input drain scheduled (Review r2 on #1074).
     func waitForInputDrainIdleForTesting() async {
+        // Bound first: a deferred-initialization keeper's first entry has an unbound store, which
+        // the step's side borrow traps on (Review r3 on #1074), as `waitForWaitCountForTesting`.
+        bindOwned()
         _ = try? await callNoted(.awaitInputDrainIdle, cancellation: .ignoresCancel)
     }
 
     /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in
     /// the core's barrier; 0 on an ended core (Review r2 on #1074).
     func leaveEndWaiterCountForTesting(_ player: PlayerID) async -> Int {
+        // Bound first: a deferred-initialization keeper's first entry has an unbound store, which
+        // the step's side borrow traps on (Review r3 on #1074), as `waitForWaitCountForTesting`.
+        bindOwned()
         guard case let .count(n)? = try? await callNoted(.countLeaveEndWaiters(player), cancellation: .ignoresCancel) else { return 0 }
         return n
     }

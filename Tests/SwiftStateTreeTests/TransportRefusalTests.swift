@@ -185,6 +185,7 @@ struct TransportRefusalTests {
             }
         }
         #expect(standardError(result).contains(refusalMessage))
+        #expect(!standardError(result).contains("ON-INITIALIZE-RAN"))
         let coreResult = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             // An exit test's child inherits no task-local: each child sets its path, the core's here (the default path, set explicitly).
             await LandKeeperTesting.$path.withValue(.core) {
@@ -200,7 +201,7 @@ struct TransportRefusalTests {
             }
         }
         #expect(standardError(coreResult).contains(refusalMessage))
-        #expect(!standardError(result).contains("ON-INITIALIZE-RAN"))
+        #expect(!standardError(coreResult).contains("ON-INITIALIZE-RAN"))
     }
 
     // Exempt and accepted: the child exits normally. Exit tests too, so a wrong stop fails one

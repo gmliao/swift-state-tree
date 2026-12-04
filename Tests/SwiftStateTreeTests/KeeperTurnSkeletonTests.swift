@@ -1149,7 +1149,8 @@ struct KeeperTurnSkeletonTests {
         #expect(keeper.failure == first)
     }
 
-    @Test("submitTurnRecord awaits its own submission, not a later one queued during its hold")
+    // `.actorPath`: trap: runs the actor's record submission (`submitTurnRecordForTesting`); the core stages its record in a step effect, not through `submitTurnRecord`
+    @Test("submitTurnRecord awaits its own submission, not a later one queued during its hold", .actorPath)
     func turnRecordAwaitsItsOwnSubmission() async throws {
         let keeper = makeKeeper(recording: true)
         let hold = TestGate()

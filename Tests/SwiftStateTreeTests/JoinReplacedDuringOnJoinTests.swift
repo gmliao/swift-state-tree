@@ -925,7 +925,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.leaveEndWaiterCountForTesting(f.player) == 0)
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    // `.actorPath`: trap: counts the actor's leave-end waiter cancels (`leaveEndWaiterCancelsForTesting`); the core withdraws a cancelled rejoin in a step (`.joinCallerCancelled`), with no waiter watcher to count
     @Test("W6: a rejoin cancelled while it waits for the player's leave ends with CancellationError and leaves nothing behind (#943)", .actorPath, arguments: [false, true])
     func cancelledWhileWaiting(tick: Bool) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: true)
@@ -954,7 +954,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.leavesInFlightForTesting().isEmpty)
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    // `.actorPath`: trap: counts the actor's leave-end waiter cancels (`leaveEndWaiterCancelsForTesting`), and holds `.join` and `.leaveEndWaiterCancelled`, which the core never takes
     @Test("W6b: a rejoin cancelled before it reaches the wait never registers (#943)", .actorPath, arguments: [false, true])
     func cancelledBeforeTheWait(tick: Bool) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: true)
@@ -998,7 +998,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.leavesInFlightForTesting().isEmpty)
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    // `.actorPath`: trap: counts the actor's leave-end waiter cancels (`leaveEndWaiterCancelsForTesting`), and holds `.leaveEndWaiterCancel` and `.leaveEndWaiterCancelled`, which the core never takes
     @Test("W6c: a rejoin's cancel that lands after its leave's end finds the waiter gone: it was resumed once, by the leave's end, and its join ends with CancellationError before J2c (#943)", .actorPath, arguments: [false, true])
     func cancelAfterTheLeaveEnded(tick: Bool) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: true)
@@ -1039,7 +1039,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.playerCount() == 0)
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    // `.actorPath`: trap: counts the actor's leave-end waiter cancels (`leaveEndWaiterCancelsForTesting`), and holds `.leaveEndWaiterCancel` and `.leaveEndWaiterCancelled`, which the core never takes
     @Test("W6d: W6c on a draining land: a rejoin's cancel that lands after the drain released its waiter gets landShuttingDown, since J2c checks the drain before the cancel (#943)", .actorPath, arguments: [false, true])
     func cancelAfterTheDrainReleased(tick: Bool) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: true)

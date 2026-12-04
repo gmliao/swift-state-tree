@@ -383,7 +383,8 @@ struct KeeperCorePathTests {
         }
         await keeper.waitUntilDrained()
         await keeper.waitForDrainTaskForTesting()
-        await keeper.waitForFailedInitializationTeardownForTesting()
+        // The actor variant only: the hook reads the actor's teardown task (Review r3 on #1074).
+        if keeper.liveTurns == nil { await keeper.waitForFailedInitializationTeardownForTesting() }
         #expect(transport.destroyedCount == 1)
     }
 
@@ -610,12 +611,12 @@ struct KeeperCorePathTests {
             )
         }
         #expect((keeper.liveTurns != nil) == (path == .core))
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        guard try await withinDeadline("the join", { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }) != nil else { return }
         let arrivals = CorePathRunCounter()
         await keeper.installHolds { point in
             if point == .leave { arrivals.increment() }
         }
-        try await keeper.leave(playerID: p1, clientID: c1)
+        guard try await withinDeadline("the leave", { try await keeper.leave(playerID: p1, clientID: c1) }) != nil else { return }
         #expect(arrivals.value == 1, "the leave reached .leave \(arrivals.value) times")
         await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
@@ -644,7 +645,8 @@ struct KeeperCorePathTests {
         }
         await keeper.waitUntilDrained()
         // The actor path's failed initialization tears down in a task of its own (Review r4).
-        await keeper.waitForFailedInitializationTeardownForTesting()
+        // The actor variant only: the hook reads the actor's teardown task (Review r3 on #1074).
+        if keeper.liveTurns == nil { await keeper.waitForFailedInitializationTeardownForTesting() }
         #expect(transport.destroyedCount == 1)
     }
 
@@ -737,7 +739,8 @@ struct KeeperCorePathTests {
             // the actor path's failed-initialization teardown task that ran it (it holds the
             // keeper until it returns, after the drain).
             await keeper.waitForDrainTaskForTesting()
-            await keeper.waitForFailedInitializationTeardownForTesting()
+            // The actor variant only: the hook reads the actor's teardown task (Review r3 on #1074).
+            if keeper.liveTurns == nil { await keeper.waitForFailedInitializationTeardownForTesting() }
             weakKeeper = keeper
             weakTransport = transport
         }
