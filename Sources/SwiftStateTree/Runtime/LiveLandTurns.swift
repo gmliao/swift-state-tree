@@ -403,6 +403,15 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
                     await wait()
                     await self.sendNoted(.drainStart)
                 }
+            } else if keeperHolds.holds.isInstalled {
+                // A live keeper's test hold at `.drainStart` (4d-5 PR B, from PR C's 0da11d62):
+                // the same seam, the drain's start held before `drainBegin`, as the keeper's
+                // `drainAfterIdleCheck`.
+                let holds = keeperHolds.holds
+                Task {
+                    await holds.at(.drainStart)
+                    await self.sendNoted(.drainStart)
+                }
             } else {
                 sendNoted(.drainStart)
             }

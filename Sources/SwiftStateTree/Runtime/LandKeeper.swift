@@ -6805,6 +6805,9 @@ extension KeeperModel {
             "playerID": .string(capture.playerID.rawValue),
             "error": .string("\(error)"),
         ])
+        // As the append branch: a drain that started during the resolvers destroys the land, so
+        // no empty-room timer is armed after it (Review r4 on #1037; P-B1).
+        guard !side.isDraining else { return }
         scheduleDestroyIfNeeded(behavior, &side, &outputs)
     }
 
