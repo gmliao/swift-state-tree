@@ -585,6 +585,23 @@ struct InTurnSyncFoldReportTests {
         #expect(endedInputs == ended[kind]!, "\(calls)")
     }
 
+    /// Review r1 on #1074 (C-M10): the fold counters a live keeper reports come from the core's
+    /// model on the default path. One sync inside the window before a tick folds; the keeper's
+    /// counters say so, and the overdue and late ones stay 0.
+    @Test("On the default path, the keeper's fold counters read the core's model")
+    func foldCountersReadTheCore() async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let keeper = try await makeKeeper(transport)
+        let core = try #require(keeper.liveTurns, "the default path is the core")
+        let deadline = ContinuousClock.now + .seconds(60)
+        await core.driveSyncDueForTesting(now: deadline - .milliseconds(1), tickDeadline: deadline)
+        #expect(await keeper.foldedSyncs == 1)
+        #expect(await keeper.overdueFoldedSyncs == 0)
+        #expect(await keeper.lateFoldedSyncs == 0)
+        #expect(await keeper.cadenceCountersForTesting().foldedSyncs == 1)
+        await keeper.forceShutdown()
+    }
+
     // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
     @Test("a sync-only turn when the tick is far away is not a fold", .actorPath)
     func noFoldWhenTickFarAway() async throws {

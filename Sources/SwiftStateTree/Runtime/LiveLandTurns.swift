@@ -354,6 +354,14 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         sendNoted(.syncDue(now: ContinuousClock.now, tickDeadline: tickLoop != nil ? nextTickDeadline : nil, foldPending: pendingFold != nil, epoch: epoch))
     }
 
+    /// Tests: one `.syncDue` with fixed readings, as `loopSync` sends it, then a barrier call
+    /// behind it in the core's FIFO (`.awaitActionJobs`, answered at once with no job), so the
+    /// sync's step has run when this returns.
+    func driveSyncDueForTesting(now: ContinuousClock.Instant, tickDeadline: ContinuousClock.Instant?) async {
+        sendNoted(.syncDue(now: now, tickDeadline: tickDeadline, foldPending: pendingFold != nil, epoch: nil))
+        _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
+    }
+
     /// Tests: the tick and sync loops' tasks (4e).
     func loopTasksForTesting() -> (tick: Task<Void, Never>?, sync: Task<Void, Never>?) { (tickLoop, syncLoop) }
 
