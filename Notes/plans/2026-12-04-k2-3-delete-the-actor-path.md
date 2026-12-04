@@ -1,0 +1,517 @@
+# K2-3: delete the actor path (#700)
+
+Draft 1 (2026-12-04). This opens after PR C (#1074) merges, and is retaken at PR C's merge head before any code. Inputs:
+- the maintainer's method and decision A (both 2026-12-04, below);
+- the trap list, rev 2 (Appendix A, taken at a2770b69, which is PR C round 1 plus a test-hook commit);
+- PR C round 3's actor-path table (`2026-12-03-k2-2-4d-5-cutover.md`, "PR C round 3").
+
+Line numbers in Appendix A are a2770b69's. Every count is redone at the merge head (risk R7).
+
+## Goal
+
+After PR C, every live keeper runs on the turn core, and the actor-side code in `LandKeeper.swift` has two users left:
+- the `.actor` test path (`LandKeeperTesting.path == .actor`);
+- the re-evaluation keepers the replay runner builds.
+
+K2-3 removes the first user and everything that only it reaches. It moves what the second user still calls into a file of its own, which #612 deletes. When K2-3 is done:
+- `LandKeeper.swift` holds the facade, the core forwards and the shared model;
+- the public init builds live keepers only;
+- no test runs a live keeper on the actor.
+
+Out of scope:
+- the replay redesign (#612), which stays deferred until after #954 (the maintainer, 2026-12-04);
+- #953 and #954, which follow K2-3 on the main line.
+
+## The method (the maintainer, 2026-12-04)
+
+This replaces the K2 plan's §6 rule ("one commit per path proven unreachable").
+
+1. **Paths with no caller left are deleted in bulk.** The compiler is the proof: a compile error names whoever still uses one. Appendix A (a) lists 7 members (19 lines). More appear once the tests in § Tests go.
+2. **Paths that still have a caller but should be unreachable at runtime are trapped, then deleted.**
+   - Every candidate gets `preconditionFailure("K2-3: unreachable <name>")` at once: Appendix A (b1), (b2) and (b3), about 1,130 lines plus the transport branches.
+   - Then one round on Linux runs the gate set below. All green: delete them all. A trap fires: keep that path, whose stack trace names it and its caller, and delete the rest.
+   - One round, two at most. No per-path loop and no bisection.
+3. **Commits may be grouped by module** for review. The proof is the trap round, not how the commits are split.
+
+**The caveat.** A trap that doesn't fire only means no test reached it. The evidence is exactly the gate set:
+- a full debug `swift test` (all test targets);
+- E2E for all three encodings, with the reevaluation E2E at 0 mismatches;
+- the Examples' tests: Demo, GameDemo, and the ReevaluationRunner executables, which reach `ReevaluationEngine.run`.
+
+A path that only production traffic reaches, outside these gates, is not proven. The trap round therefore runs on the same head as the test removal (§ Tests), so a trap can't be masked by a test that still drives the actor.
+
+## Decision A: the public init is live-only (the maintainer, 2026-12-04)
+
+- **The public `LandKeeper` init builds live keepers only.** The `mode:`, `reevaluationSource:`, `reevaluationSink:`, `reevaluationOutputMode:` and `payloadDecoders:` parameters leave it.
+- **Only the replay runner builds a `.reevaluation` keeper**, through a non-public init. The runner sits in two modules: `ReevaluationEngine` in `SwiftStateTree`, and `ReevaluationRunnerImpl` in `SwiftStateTreeReevaluationMonitor`. So the init is `package`, not `internal`. `LandKeeper.swift` already uses `package init` for its nested items (Probes).
+- **`ReevaluationOutputMode.transportAndSink` goes.** No Source constructs it. Its only users are `LandKeeperReevaluationOutputModeTests`' two tests, which build a `.reevaluation` keeper through the public init with a transport. Those tests go with it.
+  - If `.sinkOnly` is then the only case, the type and its parameter go too. The runner always passes the default.
+- **The ~560 lines a public-init `.reevaluation` keeper could reach** (viewer join and leave, the loops, the destroy timer, the debug freeze, `setTransport`, the re-entry and sync entries) become trap candidates: Appendix A (b3).
+- **No deprecation:** there are no external users (the maintainer, 2026-11-18).
+
+**Public API (draft list for the PR body; a source break throughout):**
+- `LandKeeper.init(definition:initialState:…)`: `mode:`, `reevaluationSource:`, `reevaluationSink:`, `reevaluationOutputMode:` and `payloadDecoders:` removed. A caller that passed `.live` or nothing compiles once the label is dropped.
+- `ReevaluationOutputMode.transportAndSink` removed. This is a public enum case, so an exhaustive `switch` over the type breaks. The type is also removed if `.sinkOnly` is left alone.
+- `ReevaluationEngine.run(…)` and the runner's public API are unchanged. The Examples' ReevaluationRunners call `ReevaluationEngine.run` and are unaffected (Probes).
+- Whatever the trap round deletes that was `public` (to be listed at the merge head; Appendix A's candidates are almost all `private`).
+
+## Tests: convert or delete in the same change
+
+The trap round can't run while tests still drive live keepers on the actor: every such keeper reaches almost every trap (Appendix A, e5). So the change that adds the traps also removes or converts every actor-path live test. At PR C round 3 (00cd34ff) these are:
+
+| Group | Count | What happens |
+|---|---|---|
+| Per-test `.actorPath` | 104 tests (57 traps on the core, 47 hold points or actor-only shapes) | Delete. A test that pins a behavior with no core-path equivalent gets a core-path test first, written against the core's own seam: a core hold point (`LiveLandTurns.hooks`), a barrier park signal, or a `.control` input. The reason comments in the 4d-5 plan's table say which seam each one used. |
+| Reference suites | `KeeperCoreDifferentialTests` (166), `DiffSelfCheckTests` (16), `DifferentialHarnessTests` (2) | Their reference keeper is the actor, so they lose their oracle. See Q1. |
+| Both-path rows | 61 argument sites (`[LandKeeperPath]`, `CorePathCase`, `AllocationBudgetPath`, `intakeFencePaths`) | Collapse to the core row. Each loses its `path` argument; the path assertion goes with it. |
+| Exit tests' actor children | `TransportRefusalTests` (9), `TransportAdapterInTurnSyncTests` (1) | Drop the actor child; the core child stays. |
+| The `.actorPath` trait and its lints | `KeeperPathTrait.swift` (3 targets), the census's two exit-test lints, the `.actorPath` reason convention | Delete. `LandKeeperTesting.path` goes too, and the census then pins that nothing names it. |
+| **`.reevaluation` keepers built through the public init** | 25 test files (Probes) | Move to the `package` init. They aren't actor-path *live* tests and stay. Split out of each mixed file first, so a whole-file delete can't drop them (Appendix A, e3). Two of them (`transportAndSink…`) go with the case. |
+
+**Split before delete.** Ten suites mix actor-path live tests with `.reevaluation` keepers: TransportRefusal, ServerInput, TicklessReplayPass, ShutdownTurn, InitAndDrainSegment, ReevaluationDrain, LandRandomStep, LandKeeperReevaluationOutputMode, ServerInputDecodeAtSubmit, ReevaluationLiveInput, and ActionJob. Their reevaluation tests move first, in their own commit, onto the `package` init. Then the live tests go.
+
+**Actor-only `…ForTesting` hooks.** Appendix A (d) lists 45 hooks plus 4 child hooks, about 261 lines, with no user once the tests go. Round 3's by-body sweep added preconditions to 8 more and gave 3 a core branch. They are deleted with their tests. Mixed hooks lose their actor branch.
+
+## The ReplayLegacy file (the maintainer, 2026-12-04)
+
+After the live-only deletions, every actor-side body the replay runner's keeper still calls moves out of `LandKeeper.swift` into `Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift`, as extensions.
+- **Inventory:** Appendix A (c), from the replay-reach probe (Table A). It holds the 11 replay entries, the replay-only members they reach (about 910 lines), and two replay-only `KeeperModel` members (`initializeAfterReplayHeader`, `reportJoinsOutsideTurn`).
+- **What stays in `LandKeeper.swift`:** both inits, `refuseTransportWithoutInTurnPhase`, `deinit`, the static helpers the core calls, the nested item types, `KeeperDrainFlag`, and the whole `KeeperModel` extension that KeeperMachine calls.
+- **Mechanics:** the moved members read `private` stored properties (`model`, `turnSide`, `transport`, `holds`, `syncTask` and others). Each one is widened to `internal`, and the widening is listed in the PR. The file stays in Sources because the runner calls it.
+- **The file's header:**
+
+  ```swift
+  // LandKeeper+ReplayLegacy.swift
+  //
+  // The actor-side bodies a re-evaluation keeper still runs: the replay runner's keeper
+  // (`ReevaluationEngine`, `ReevaluationRunnerImpl`) replays a record through them, outside
+  // the turn core. Live keepers never reach this file: they run on the turn core (#700).
+  // #612 redesigns replay on typed inputs and the turn core and deletes this file. Until then
+  // the reevaluation E2E (0 mismatches) guards it; don't add live behavior here.
+  ```
+
+## Order
+
+All of this is one PR. A trap round needs the tests gone on the same head, so it can't be split into stacked PRs (their tests would overlap). Its commits:
+1. Refresh Appendix A at PR C's merge head (counts, lines, the (e4) `incomingCalls` checks).
+2. Split the `.reevaluation` tests out of the mixed suites; add the `package` init and move every `.reevaluation` construction (runner and tests) onto it.
+3. Decision A: the public init loses its reevaluation parameters; `.transportAndSink` and its two tests go.
+4. Delete or convert the actor-path live tests (§ Tests), by module; add a core-path test wherever a deleted one pinned something nothing else does.
+5. Bulk-delete Appendix A (a) and whatever the compiler now names as unused.
+6. Trap every (b) candidate. Run the trap round on Linux with the gate set.
+7. Delete the traps that didn't fire. Keep any that fired, with their callers named in the PR.
+8. Move the replay-only bodies into `LandKeeper+ReplayLegacy.swift`.
+9. Update the K2 plan's row and this plan's row. Add a solutions entry if the trap round finds a path the reading missed.
+
+## Questions
+
+**Q1. The differential suites lose their reference.** `KeeperCoreDifferentialTests` (166), `DiffSelfCheckTests` and `DifferentialHarnessTests` compare the core against the actor keeper. Options:
+- (a) Delete them. Each case's core half is kept as a core-only test only where it asserts a value of its own, not just "same as the actor".
+- (b) Keep the harness against recorded golden outputs, captured from the actor before the deletion.
+- (c) Keep the actor reference in the test target.
+
+Recommend (a). The differential was the cutover's proof, and PR C's merge closes that proof. (b) freezes today's outputs, bugs included. (c) keeps the ~1,500 lines K2-3 exists to remove. This is the maintainer's call; it gets its own issue before step 4.
+
+## Risks
+
+- **R1. A trap that didn't fire isn't proof** (§ The method). Mitigation: the gate set is named in the PR, and the trap round runs on the head with the tests removed.
+- **R2. A live-only predicate on a shared path changes replay** (`Notes/solutions/2026-11-21-a-live-only-predicate-widened-on-a-shared-path-changes-replay.md`). Trapping a branch inside a member replay also runs (Appendix A b2: `runTick`, `flushOutputs`, `processPendingActions`, `performInitialization`, `runSync`) must leave the replay branch byte-for-byte. Mitigation: the reevaluation E2E at 0 mismatches is in the gate set, and each b2 trap sits after its guard line.
+- **R3. Closures and `Task` bodies LSP can't see** (Appendix A, e4): the staged `keeperReference` closures, `ServerInputSubmitter`, and the loop and timer tasks. Each is read, not inferred. The three `KeeperModel` sync-follow-up stagings get `incomingCalls` before they are trapped.
+- **R4. Losing coverage with the 104 deletions.** A deleted actor-path test may pin a rule no core test pins. Mitigation: § Tests' rule, checked row by row against the 4d-5 table's reasons. The 47 hold-point rows are the likely gaps: their behavior is real on the core, reached through another seam.
+- **R5. Splitting the mixed suites.** A whole-file delete would drop the reevaluation tests, which are the replay path's only unit coverage. Mitigation: the split is its own commit, before any delete, and the PR body counts the `.reevaluation` tests before and after.
+- **R6. Widening `private` to `internal`** for the ReplayLegacy move lets new code in the module reach actor state. Mitigation: the header's rule, and #612 deletes the file. If the widening is large, the fallback is to keep the members in `LandKeeper.swift` under a `// MARK: ReplayLegacy` (Appendix A, c).
+- **R7. Line drift and a stale LSP index** (Appendix A, e6). Every count here is a2770b69's or 00cd34ff's. Step 1 redoes them at the merge head.
+- **R8. Source break for anyone outside the repository** (Decision A). There is none (2026-11-18), but the PR lists every break.
+- **R9. Lints and pinned counts that move:** `lint-turns.sh`'s allow-marker counts (with `TurnRulesLintTests`), the census's routed-input count, the wall-clock baseline, and the plan index. Each is updated in the commit that moves it.
+- **R10. The trap round's cost.** The round needs the Linux run, E2E and the Examples. A second round is allowed once (§ The method). A third means a reading error, which gets a solutions entry rather than another round.
+
+## Gates
+
+- Mac: a debug build and the touched suites, plus a full debug `swift test` before each push.
+- Linux: the trap round (§ The method), then the full CI after Review's GO.
+- Review checks: Decision A's Public API list, the split commit's reevaluation test count, and every kept trap's named caller.
+
+## Probes
+
+- **Who uses the public init's reevaluation parameters** (grep over Sources, Examples, Tools and Tests, at 00cd34ff):
+
+  ```
+  == mode: \.reevaluation
+    Sources: Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerImpl.swift Sources/SwiftStateTree/Runtime/ReevaluationEngine.swift
+    Examples/Tools:
+    Tests files: 25
+  == reevaluationOutputMode:
+    Sources: Sources/SwiftStateTree/Runtime/KeeperModel.swift Sources/SwiftStateTree/Runtime/LandKeeper.swift
+    Examples/Tools:
+    Tests files: 1
+  == transportAndSink
+    Sources: Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift Sources/SwiftStateTree/Runtime/LandKeeper.swift Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift
+    Examples/Tools:
+    Tests files: 1
+  == payloadDecoders:
+    Sources: Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerImpl.swift Sources/SwiftStateTree/Runtime/KeeperModel.swift Sources/SwiftStateTree/Runtime/LandKeeper.swift Sources/SwiftStateTree/Runtime/ReevaluationEngine.swift
+    Examples/Tools: Examples/Demo/Sources/ReevaluationRunner/main.swift Examples/GameDemo/Sources/ReevaluationRunner/main.swift
+    Tests files: 3
+  ```
+
+  The Examples' `payloadDecoders:` is an argument to `ReevaluationEngine.run` (`Examples/Demo/Sources/ReevaluationRunner/main.swift:161-168`), not to the keeper's init. The runner's `.reevaluation` keepers are built in `SwiftStateTreeReevaluationMonitor` (`ReevaluationRunnerImpl.swift:239`, `:317`), another module, hence the `package` init. The other two Sources hits are doc comments: `TransportAdapter+LandKeeperTransport.swift:17` and `LandKeeperTransport.swift:53`. Both say a transport method stays, as the witness a `.transportAndSink` keeper calls from its sync loop, "until #612". With the case gone that method has no caller, so it joins step 5's bulk delete, and both comments go with it.
+- **`package` access already used in the file:** `LandKeeper.swift:262` and `:311` (`package init(` on the nested items). So a `package` init on `LandKeeper` needs no new language mode.
+- **The actor-path inventory:** the 4d-5 plan's "PR C round 3" table (104 per-test, 57 traps; three reference suites), generated from the reason comments.
+- **Still to run (step 1, at the merge head):** `incomingCalls` on `M.requestSyncTurnAfterThisTurn`, `retrySyncOnlyTurnAfterWriterDrain` and `scheduleJoinSyncTurn` (Appendix A, e4); `awaitLeaveEnd`'s reach; the trap list's counts again.
+
+---
+
+## Appendix A: the trap list, rev 2 (draft input, at a2770b69)
+
+Kept as it was written, so its line numbers are a2770b69's; step 1 retakes it. Its headings are demoted to the third level, and one line naming a local scratch file is left out.
+
+### K2-3 trap list (draft input, #700)
+
+Draft input for K2-3: not indexed, not a plan yet. Base: a2770b69 (PR C #1074 at b702b0d5 plus a test-hook commit); refresh against PR C r2. Appendix: the replay-reach inventory it builds on.
+
+Revision 2 (2026-12-04): **the maintainer's decision A** on the public-init reevaluation path. Only the replay runner builds `.reevaluation` keepers, through an internal init, and the public init is live-only. The about 560 lines that were "needs a decision" in (c) move to the trap candidates as (b3). The (e1)–(e3) prunes that rested on a public-API reevaluation keeper fall with them. `.transportAndSink`'s users were rechecked (b3).
+
+### K2-3 trap list: LandKeeper.swift actor-side code
+
+Based on a2770b69, which is b702b0d5 (PR C #1074) plus the hooks commit. The checked-out tree is a987ada7, whose Sources equal a2770b69.
+Every line number refers to `Sources/SwiftStateTree/Runtime/LandKeeper.swift` in the current file.
+Evidence tags:
+- **LSP**: `findReferences`/call hierarchy. The index is stale (positions sit about 50 lines behind), so I queried at LSP's coordinates and checked each result by reading.
+- **read**: established by reading the source or by a whole-repo grep over Sources and Tests.
+
+Two premises:
+- **"Live" means a core keeper.** `liveTurns` is set only when `mode == .live && LandKeeperTesting.path != .actor` (1388). A core keeper builds its turn side with an empty `KeeperReference()` (1402). So every staged `keeperReference?.keeper as? LandKeeper` closure does nothing on the core (read).
+- **"Replay" means a `.reevaluation` keeper the runner builds** (decision A, rev 2): `ReevaluationEngine.run` and the two `ReevaluationRunnerImpl` sites, through an internal init, with `autoStartLoops: false`, no transport and the default `.sinkOnly` output. Rev 1 also counted a keeper built through the public API; see (e1) for what that covered.
+
+### (a) Delete outright: no caller left
+| Member | Lines | # | Evidence |
+|---|---|---|---|
+| `debugHeldInputCount` (internal var) | 999 | 1 | LSP: 1 ref, the declaration. read: no hit in Sources/Tests |
+| `ensureTickIdForTicklessLand()` | 3473-3479 | 7 | LSP: declaration only. read: no hit |
+| `recordsInputs` (private var) | 514 | 1 | LSP: declaration only. read: callers use `behavior.recordsInputs` |
+| `countsPasses` (private var) | 4406 | 1 | LSP: declaration only. read: callers use `behavior.countsPasses` |
+| `makeResolverContext(_:)` (actor, 1 argument) | 3397-3399 | 3 | LSP: declaration only. read: every call is `KeeperModel.makeResolverContext(behavior,_)` 5845 |
+| `detachedRandom()` (actor) | 3464-3466 | 3 | LSP: declaration only. read: every call is `KeeperModel.detachedRandom(behavior)` 6358 |
+| `debugBeginWork()` (actor) | 2022-2024 | 3 | read: `kickServerInputTurn` 3349 calls `model.debugBeginWork()` directly. Every other hit is the model's. LSP gave 1 reference at its coordinate |
+
+**Total: 7 members, 19 lines.** None is public or package API, and no member is reachable only from them.
+The `cancel…/expire…/remove…ForTesting` hooks that grep showed with no caller are each called from a `Task`/`onTermination` inside a sibling hook (785, 2723, 2806, 2868, 4863, 4954). They belong to (d), not here.
+
+### (b) Trap candidates
+Each of these has a caller, but by reading it can't run on a core keeper or on any `.reevaluation` keeper. Today only the `.actor` test path reaches them.
+The guard reason names the line that stops reevaluation. Core keepers never reach actor members, because the entries forward before.
+
+### (b1) Whole members: 26 members, 205 lines
+All are `private`/`fileprivate` except `startServerInputKick`, which is nonisolated internal. That is why grep hits in KeeperMachine and LiveLandTurns are same-name members of other types (read).
+
+| Member | Lines | # | Guard reason (read) |
+|---|---|---|---|
+| `runTickTurn`, `finishTickTurn` | 4351-4364, 4370-4372 | 17 | only caller is `runTick` past `routesThroughTurn` (4015, `mode == .live`). LSP |
+| `runInputDrain`, `scheduleInputDrain` | 5034-5054, 5021-5027 | 28 | callers: `runTick` 3974 (tickless and live), `awaitInputTurn`, the live part of `runForceShutdown`, and the staged `M.scheduleInputDrain` 6491 (`!onCore`) |
+| `awaitInputTurn` | 5007-5018 | 12 | callers are all past live guards: `submit` 3204, `handleClientEvent` 3282, join `.awaitInputTurn` (needs an OnJoin input; reevaluation skips it at 7066), `driveLeave` (`leaveBegin` returns `.done` at 6830), `startServerInputKick` |
+| `rejectIfAppendedInputDropped`, `debugWaitWhileFrozen` | 4999-5005, 2012-2019 | 15 | only `submit`/`handleClientEvent` past 3204/3282 |
+| `kickServerInputTurn`, `startServerInputKick` | 3347-3351, 3355-3362 | 13 | callers: `submitLandFailure` past 4923; `releaseServerInputsHeldWhileFrozen`, whose list stays empty because `serverInputIntake` refuses `.notLive` at 5584; `M.kickServerInputTurn` 9488 (`!onCore`) |
+| `completeAction`, `releaseCompletedActionJob` | 2604-2612, 2618-2622 | 14 | staged only by `M.startActionJob` with `!onCore` (5989, 6005). Action jobs start from live `actionIntake` only |
+| `resumeSlotWatchers` | 2880-2886 | 7 | only `awaitActionResult` past its slot guard 2646. Reevaluation fills no action slots (`submit` returns at 3204) |
+| `runSyncOnlyTurn`, `runSyncOnlyTurnIfInTurn` | 4680-4687, 4690-4693 | 12 | every caller sits behind `syncsInTurn` (911: `mode == .live`), `acceptsSyncTurn` (4748: `mode == .live`) or `transportHasJoinsAwaitingSync` (2361) |
+| `runRetriedSyncOnlyTurn`, `runJoinSyncTurn`, `runPendingSyncTurnAfterTurn` | 4696-4701, 4705-4713, 4806-4812 | 22 | staged only from M bodies 7728, 7750, 7789 when `!onCore`. Their callers run in the in-turn sync phase (live). See (e4) |
+| `runFollowUpSyncOnlyTurn`, `acceptsSyncTurn(through followUp:)`, `endRequestedSyncWork` | 4758-4761, 4754-4756, 4827-4836 | 17 | callers are all in this group, or `syncTurnNow` past `acceptsSyncTurn` (4793) |
+| `bindSyncRequester` | 4737-4739 | 3 | callers `acceptsSyncTurn` 4748 and `syncTurnTicket` 4768 both test `mode == .live` first |
+| `periodicJoinSyncAllowed` (actor var) | 2393-2395 | 3 | only `requestJoinSyncTurn` past 2372 (`transportHasJoinsAwaitingSync`, live) |
+| `runOnJoinResolvers` (actor) | 2094-2110 | 17 | join `.runOnJoinResolvers` is returned only past the reevaluation guard 7066 |
+| `endDebugFreezeForShutdown`, `applyShutdownTurnBetweenTicks` | 3109-3121, 3126-3132 | 20 | only `runForceShutdown` past 3067 (`mode == .live`) |
+| `runFailureTeardown` | 5254-5258 | 5 | staged by `M.failLand` 7412 only past the reevaluation return 7362. On the core, `keeperReference` is empty |
+
+### (b2) Live-only branches inside members that stay: 20 sites, about 365 lines
+Each trap goes at the first line inside the guard.
+
+| Member | Branch lines | # | Guard line |
+|---|---|---|---|
+| `runTick` | 3974-3981, 4015-4026, 4298-4308, 4315-4324 | 41 | 3974 (tickless, live); 4015 `routesThroughTurn`; 4298/4315: the state hash and recorder exist only when `mode == .live` (1328, read) |
+| `flushOutputs` `.live` case | 842-860 | 19 | switch on mode. **Keep** the `.transportAndSink` case at 861 (e1) |
+| `processPendingActions` | 3692-3710 | 19 | 3692 |
+| `performInitialization` `.runResolvers`, `.submitRecord`, `.finish` | 1687-1727 | 41 | requested only by the live `initializeBegin` path (8762 returns before). **Not** `.startLoops` 1728 (e2) |
+| `runSyncRequests` | 892-894 | 3 | 892 (`syncsInTurn`) |
+| `runSync` in-turn branch | 5148-5163 | 16 | 5148 `syncsInTurn`. **Keep** the reevaluation branch 5164-5166 |
+| `runForceShutdown` live part | 3078-3097 | 20 | 3067 |
+| `submit` tail | 3206-3234 | 29 | 3204 |
+| `handleClientEvent` tail | 3284-3305 | 22 | 3282 |
+| `submitLandFailure` tail | 4924-4936 | 13 | 4923 |
+| `requestJoinSyncTurn` tail | 2373-2384 | 12 | 2372 |
+| `syncTurnNow` tail | 4794-4802 | 8 | 4793 `acceptsSyncTurn` |
+| `driveLeave` `.runOnLeaveResolvers`, `.awaitInputTurn` | 2994-3017 | 24 | `leaveBegin` 6830 (reevaluation: `.done`) |
+| `joinReportingAdmission` `.admit` with a sequence, `.runOnJoinResolvers`, `.awaitInputTurn` | 2221-2232 | 12 | 7066: no OnJoin input, so `joinSequence` is nil (2217) |
+| `releaseServerInputsHeldWhileFrozen` body | 3368-3371 | 4 | 3367 (the list is empty, 5584) |
+| `awaitActionResult` past the slot guard | 2650-2672 | 19 | 2646 |
+| `M.startActionJob` actor staging | 5988-5990, 6003-6025 | 26 | `onCore` 5996. Actions are live-only |
+| `M.scheduleInputDrain` staging | 6492-6496 | 5 | 6491 |
+| `M.requestSyncTurnAfterThisTurn` / `retrySyncOnlyTurnAfterWriterDrain` / `scheduleJoinSyncTurn` staging | 7728-7734, 7750-7759, 7789-7798 | 27 | `stageCoreSyncFollowUp` (core); in-turn sync phase (live) |
+| `M.failLand` keeper teardown, `M.kickServerInputTurn` staging | 7412-7414, 9488-9489 | 5 | 7362 / 9483 |
+
+**(b1)+(b2) total: about 570 lines.** That is 205 in whole members and about 365 in branches. The two `M.*` sync-follow-up rows need the check in (e4) before trapping.
+
+### (b3) By decision A: the public-init reevaluation path, about 560 lines
+Rev 1 listed these as "needs a decision" in (c): a `.reevaluation` keeper built through the public API reached them, and the runner never did. Under decision A the public init is live-only, so a live keeper is a core keeper and forwards before every one of them. The runner's keeper doesn't reach them either (Table A). They are trap candidates on the same terms as (b1)/(b2): only the `.actor` test path reaches them today.
+- Joins: `joinReportingAdmission` head 2150-2220, `ensureInitializedForJoin` 1564-1570, `admitJoiningInTurn` 2351-2354, `resolverAbandonment` 2587-2592, `awaitLeaveEnd` 2735-2754 (probably dead, unchecked)
+- Leaves: `leave` x3 2955-2984, `driveLeave` head
+- Shutdown: `forceShutdown` 3045-3054 (the non-forwarding tail), `runForceShutdown` 3063-3076
+- Destroy: `destroyTimerFired` 5221-5224, plus the destroy-timer task
+- Loops: `configureLoops` 1746-1779, `configureTickLoop` 3520-3562, `configureSyncLoop` 5088-5124, `runSync`, `noteNextTickDeadline` 3564-3566, `loopPhaseOffset` 3511-3514, and `performInitialization`'s `.startLoops` case 1728-1735 (e2: every runner site passes `autoStartLoops: false`)
+- Debug freeze: `debugDrain` 1873-1913, `debugDrainAnswer`, `debugWakeDrainWaiter` 2034-2038, `debugResume` 1922-1935
+- Transport attach: `setTransport` 606-621, `noteTransportBound` 4727-4731
+- Re-entry and sync: `noteReentry` 4477-4481, `submitSyncStream` 4583-4595, `syncTurnTicket` 4766-4773, `transportHasJoinsAwaitingSync` 2360-2363
+- The heads of the (b2) tails, up to each guard
+
+**`.transportAndSink` users, rechecked (read, by a grep at main 8a79e7de).**
+- No Source constructs it. Its only Sources reads are the two branches that act on it: `flushOutputs`' `.transportAndSink` case (LandKeeper.swift:847 at main) and `runSync`'s reevaluation transport tail (comment at :5148 at main).
+- The three runner sites pass no `reevaluationOutputMode:`, so they get the default `.sinkOnly` (the inits' default, :1152/:1192/:1230 at main), and they pass no transport.
+- Its only users are `LandKeeperReevaluationOutputModeTests`' two tests (`transportAndSinkForwardsToBoth` :142 and `transportAndSinkSyncLoopReachesTransport` :187). Both build a `.reevaluation` keeper through the public init with a transport, which decision A removes.
+
+So under decision A, rev 1's (e1) "reachable with a transport" list joins the traps: `flushOutputs`' `.transportAndSink` case, the transport calls in `runTick`/`processPendingActions`, `runSync`'s transport tail, `noteReentry`, and `notePendingFailure` → `M.applyPendingTransportFailure` → `M.failLand` from a reevaluation keeper. The two tests go with it: delete them, or rebuild them on the runner if the behavior is kept. **Public API:** `ReevaluationOutputMode.transportAndSink` (and the type, if `.sinkOnly` becomes the only case) and the public inits' `mode:`/`reevaluationOutputMode:` parameters lose their meaning. Removing or deprecating them is a public API change that the K2-3 PR must state, including the switch break for a `public enum` case.
+
+**(b) total, rev 2: about 1,130 lines**, plus the transport branches above.
+
+### (c) Moves to LandKeeper+ReplayLegacy.swift
+**The 11 replay entries:** `replayedInitializeRefusal` 460; `setReplay…`/`replaySequenceExhausted`/`takeRecordedPassMismatch` 3871-3935; `stepTickOnce` 3579-3585; `currentState` 1784-1788; `awaitInitialization` 1468-1480.
+
+**The replay-only members they reach** (Table A's "Live? = no" rows, minus the (b2) branches):
+- Initialization: `ensureInitialized` 1485-1506, `noteInitializationWait`/`resumeInitializationWaitWatchers` 1513-1523, `throwIfInitializationFailed` 824-828, `failure(for:)` 2442-2445, `performInitialization` 1663-1742, `replayedResolverOutputs` 1590-1597, `replayInitializeBeforeTickZero`/`noteReplayedInitializeRefusal` 1602-1639, `tearDownAfterFailedInitialization` 1577-1584
+- Ticks and pass replay: `runTick` 3957-4328, `processPendingActions` 3675-3715, `replayRecordedPasses` 3749-3865, `malformedRejected` … `restoreSequenceWatermark` 3883-3955, `debugEndWork` 2028-2030, `endTickInFlight` 4882-4887, `waitForTickInFlight` 4891-4894
+- Turn plumbing: `runInputTurn` 5078-5085, `prepareFallbackRecordBytes(_:)` 535-537, `flushOutputs`/`runSyncRequests` 832-895, `withTurn`/`withTurnSubmitting`/`flushOutsideTurn`/`applyLateReentry` 4420-4502, `submitTurnRecord` 4649-4655
+- Drain, closure target, vars: `shutdownIfIdle`/`drainAfterIdleCheck` 5226-5314; `submitServerInputErased` 3330-3338; computed vars 903-953 and 510
+
+That comes to **about 910 lines**. 1,043 replay-only, minus the trap branches, minus what the shared list below keeps.
+
+**Replay-only but inside `KeeperModel`** (they can move as a `KeeperModel` extension in the same file):
+- `initializeAfterReplayHeader` 8809-8824
+- `reportJoinsOutsideTurn` 8535-8537
+
+**Shared; these stay in LandKeeper.swift:**
+- Both inits, 1172-1205 and 1249-1463
+- `refuseTransportWithoutInTurnPhase` 627-640
+- `deinit` 1834-1838
+- `decodeWithDescriptorType` 566-581, which `clientEventIntake` uses
+- `static prepareFallbackRecordBytes(_:_:)` 542-557, used by `KeeperMachine.inputDrainStep`
+- `failure` 727, `definition` 491, `shutdownLifecycleKind` 219
+- The nested item inits 262-415 and 5471-5498
+- `KeeperDrainFlag` 5335-5364
+- The whole `KeeperModel` extension 5526-9490, which the core calls through KeeperMachine. That includes `initializeBegin`/`Finish`/`Done`/`Fail`, `applyInputs`, `applyPendingItem`, `inputTurnBody`, the drain segments and `serverInputIntake`.
+
+**Mechanics (read).** The moved members read many `private` stored properties: `model`, `turnSide`, `transport`, `holds`, `syncTask` and others. A move to another file means widening each one to `internal`, or keeping the members in this file under a `// MARK: ReplayLegacy`.
+
+**Rev 2: the list below moved to (b3) by decision A, and is kept here as rev 1's text.** Rev 1's heading was "Members that need a decision before (c) (e1, e2)": a `.reevaluation` keeper built through the public API reaches these, and the in-repo replay owners never do.
+- Joins: `joinReportingAdmission` head 2150-2220, `ensureInitializedForJoin` 1564-1570, `admitJoiningInTurn` 2351-2354, `resolverAbandonment` 2587-2592, `awaitLeaveEnd` 2735-2754 (probably dead, unchecked)
+- Leaves: `leave` x3 2955-2984, `driveLeave` head
+- Shutdown: `forceShutdown` 3045-3054, `runForceShutdown` 3063-3076
+- Destroy: `destroyTimerFired` 5221-5224, plus the destroy-timer task
+- Loops: `configureLoops` 1746-1779, `configureTickLoop` 3520-3562, `configureSyncLoop` 5088-5124, `runSync` minus the 5148 branch, `noteNextTickDeadline` 3564-3566, `loopPhaseOffset` 3511-3514
+- Debug freeze: `debugDrain` 1873-1913, `debugDrainAnswer`, `debugWakeDrainWaiter` 2034-2038, `debugResume` 1922-1935
+- Transport attach: `setTransport` 606-621, `noteTransportBound` 4727-4731
+- Re-entry and sync: `noteReentry` 4477-4481, `submitSyncStream` 4583-4595, `syncTurnTicket` 4766-4773, `transportHasJoinsAwaitingSync` 2360-2363
+- The heads of the (b2) tails, up to each guard
+
+That is **about 560 lines**, counting the members above and the heads of the forward tails.
+
+### (d) ForTesting hooks whose only users are `.actorPath` tests
+- **Method (read).** A test counts as actor-path when its `@Test` or `@Suite` has `.actorPath`, or when it sets `LandKeeperTesting.$path` to `.actor`. That gives 40 suite-level files (about 540 `@Test`), 62 test-level traits in 18 files, and `$path` in 5 files.
+- **Firm or provisional.** A Transport or NIO use is per-test, so it is firm. Any SwiftStateTreeTests or Allocation suite-level use makes the row **prov(isional)**.
+- **Core branch.** "core" means the hook has an `if let liveTurns` branch. "pre" means its core branch is `precondition(liveTurns == nil)`.
+- **Non-actor users.** None for every row below.
+
+| Hook @line (#) | Core branch | Actor-path users | Status |
+|---|---|---|---|
+| actionResultHasWaiter @2845 (3) | - | ActionJob | prov |
+| actionSlotIsFilled @2775 (3) | - | JoinReplacedDuringOnJoin, TicklessActionJob | prov |
+| appendPendingItem @3627 (3) | - | KeeperCoreDifferential | prov |
+| applyPendingItem @3642 (8) | - | ActionHandlerIndex | prov |
+| cadenceCounters @1045 (5) | - | InTurnSyncFoldReport, KeeperCoreDifferential, TransportAdapterInTurnSync | prov |
+| censusLabels @2566 (13) | - | KeeperCensus | prov |
+| debugIsFrozen @2825 (3) | - | ServerInput, TicklessActionJob | prov |
+| endLeaveInFlight @2695 (3) | - | JoinReplacedDuringOnJoin | prov |
+| failureTableCount @2461 (1) | - | HeldFailureTable | prov |
+| hasRequestedSyncWork @4872 (5) | core | KeeperCoreDifferential, KeeperTurnSkeleton, RequestedSyncTurnKeeper | prov |
+| inTurnSyncDue @1037 (1) | - | InTurnSyncFoldReport, KeeperTurnSkeleton, LiveRoutingPin, TransportAdapterJoinFlip | prov |
+| initializationWaits @1553 (3) | - | InitAndDrainSegment, KeeperCoreDifferential | prov |
+| inputTurnResultCount @1128 (3) | - | TicklessReplayPass | prov |
+| installResumedHolds @817 (3) | - | InitAndDrainSegment, KeeperCoreDifferential | prov |
+| landRandom @665 (1) | - | LandRandomStep | prov |
+| lateReentriesApplied @4508 (1) | - | InTurnSyncFoldReport, InitAndDrainSegment, KeeperCoreDifferential, KeeperTurnSkeleton, TickLandFailureBeforeFirstTick | prov |
+| latestJoinArrivals @2684 (3) | - | JoinReplacedDuringOnJoin | prov |
+| leaveEndWaiterCount @2705 (3) | - | JoinReplacedDuringOnJoin, RejoinHoldsPlace | prov |
+| leavesInFlight @2689 (3) | - | JoinReplacedDuringOnJoin, RejoinHoldsPlace | prov |
+| lifecycleFlags @1109 (12) | - | InitAndDrainSegment, KeeperCoreDifferential | prov |
+| markDraining @4552 (8) | - | ActionJob, KeeperCoreDifferential, LandKeeperDebugFreeze | prov |
+| pendingItemScans @3656 (3) | - | TicklessReplayPass | prov |
+| pendingItems @1123 (3) | - | RecordedPayloadReplay (Transport) | **firm** |
+| putCoreInputWait @2551 (3) | - | HeldFailureTable | prov |
+| reentriesAppliedInCall @4510 (1) | - | InTurnSyncFoldReport, KeeperCoreDifferential, KeeperTurnSkeleton | prov |
+| rejoinReservationCount @2700 (3) | - | JoinReplacedDuringOnJoin | prov |
+| removePendingItem @3661 (3) | - | TicklessReplayPass | prov |
+| runEmptyRoomShutdown @3101 (3) | - | InitAndDrainSegment, ReevaluationDrain, ShutdownTurn | prov; **used on `.reevaluation` keepers**, so it follows the destroy decision in (c) |
+| runInputTurn @3634 (5) | - | InputTurnHold, KeeperTurnSkeleton | prov |
+| runTestBody @4522 (5) | - | KeeperTurnSkeleton, TickLandFailureBeforeFirstTick | prov |
+| serverInputsInFlight @3388 (3) | - | ServerInputDecodeAtSubmit, ServerInput | prov |
+| setFlushTrace @977 (3) | - | KeeperCoreDifferential | prov |
+| setInputTurnResult @2579 (3) | - | HeldFailureTable | prov |
+| setLateStepOutputAsserts @3458 (3) | - | StepScope | prov |
+| setNextTickDeadline @1039 (3) | - | InTurnSyncFoldReport, KeeperCoreDifferential, TickLandFailureBeforeFirstTick, TransportAdapterInTurnSync, TransportAdapterJoinFlip | prov |
+| stepTickOnce @1073 (8) | pre | InTurnSyncFoldReport, KeeperCoreDifferential, TickLandFailureBeforeFirstTick | prov |
+| submitTurnRecord @4544 (3) | - | KeeperTurnSkeleton | prov |
+| syncBinding @4816 (1) | - | TransportAdapterRequestedSyncTurn (Transport) | **firm** |
+| takeFromSequenceWhileLent @3443 (13) | - | KeeperSequenceLease | prov |
+| waitForInitializationWaiters @1530 (21) | - | InitAndDrainSegment, InitializeResolversLandFailureHosted, InitializeTwoStage, KeeperCoreDifferential | prov |
+| waitForLeaveEndWaiters @2711 (15) + cancelLeaveEndWaiterWatcher @2727 (3) | - | JoinReplacedDuringOnJoin, KeeperCoreDifferential, RejoinHoldsPlace, RoutedJoinSuperseded | prov |
+| waitForRequestedSyncTurns @4841, @4848 (21) + cancelRequestedSyncWorkWaiter @4867 (3) | core | KeeperCoreDifferential, RequestedSyncTurnKeeper, TransportAdapterRequestedSyncTurn | prov |
+| waitUntilFreezeRegistrations @2800 (13) + expireFreezeWatcher @2814 (3) | - | KeeperCoreDifferential, LandKeeperDebugFreeze, TransportAdapterDebugFreeze | prov |
+| waitUntilFreezeWaits @2789 (3) | - | KeeperCoreDifferential, LandKeeperDebugFreeze, ServerInput, TicklessActionJob | prov |
+| watchActionSlot @2855 (16) + removeSlotWatcher @2872 (6) | - | HeldFailureTable, HeldFailure, KeeperCoreDifferential, TicklessActionJob | prov |
+
+**(d) total: 45 hooks plus 4 child hooks, about 261 lines.** 2 rows are firm and 43 provisional.
+Three rows have a core branch but no core-path user today: hasRequestedSyncWork, waitForRequestedSyncTurns, and stepTickOnce (whose core branch is the `pre` precondition).
+
+**Mixed hooks.** These have both actor-path and non-actor users, so they stay. Their actor-only branches go with the tests:
+- With a core branch: `transportForTesting`, `failLandForTesting`, `waitForFailureForTesting`, `waitForInFlightWorkForTesting`, `setInTurnProbeForTesting`, `destroyTimerForTesting`, `hasSyncLoop`/`hasTickLoopForTesting`, `setServerInputMaxInFlightForTesting`, `waitUntilDrainStartedForTesting`, `waitForDrainTaskForTesting`.
+- `runSyncLoopIterationForTesting` (pre): its users include LandKeeperReevaluationOutputMode on `.reevaluation` keepers (e1).
+- 33 more without a core branch. Examples: `coreTwinForTesting` (its 2480 precondition is actor-path; its only non-A user is KeeperCoreDifferential), `differentialReadForTesting`, `pendingItemSequencesForTesting`, `waitForRecorderSubmissionsForTesting`.
+
+### (e) Risks
+
+**e1. Transport re-check** (rev 1. Under decision A, (b3) supersedes it: a runner keeper has no transport. The `failLand` reading below still holds for the `.actor` test path). The earlier claim "replay has no transport" is wrong for public-API keepers.
+- Why (read): `ReevaluationOutputMode.transportAndSink` is public (44) and every init takes `reevaluationOutputMode:` (1179/1219/1257); `refuseTransportWithoutInTurnPhase` exempts reevaluation keepers (633); no Source passes `.transportAndSink`, but LandKeeperReevaluationOutputModeTests does (169, 207). This is the case in Notes/solutions/2026-11-21-a-live-only-predicate-widened-on-a-shared-path-changes-replay.md.
+- Reachable with a transport, so out of the trap list: `setTransport` → `noteTransportBound`; `flushOutputs` `.transportAndSink` (861); `transport?.syncBroadcastOnlyFromTransport()` in `runTick`/`processPendingActions`; `runSync` 5164 (`syncNowFromTransport`); `noteReentry` (through `settleTurn`, `submitSyncStream`, `syncTurnNow`, `setTransport`); `notePendingFailure` → `M.applyPendingTransportFailure` → `M.failLand`, and `KeeperTurnFrame`'s late re-entry → `failLand`.
+- **`failLand` result.** On a reevaluation keeper `failLand` *is* reachable, but it returns at 7362 ("replay doesn't end the land") before the teardown. So `runFailureTeardown` and the 7412 staging stay traps, on that guard and on the empty core `keeperReference`.
+- The `syncsInTurn` paths stay traps, because `syncsInTurn` is `mode == .live && …` (911). Those are `runSyncOnlyTurn`, `admitJoiningInTurn`'s admission, and the requested-sync family.
+
+**e2. Loops on reevaluation keepers** (rev 1. Under decision A these are (b3) traps).
+- The public init defaults `autoStartLoops: true` (1182/1222/1260). For a reevaluation keeper that means `initializeFinish` (8990) → `.startLoops` → `configureLoops`, the tick loop (`runTick`) and the sync loop (`runSync`'s reevaluation branch).
+- Only the in-repo owners pass `false`. So `.startLoops` (1728-1735) and the `configure*Loop` family are "needs decision", not traps.
+
+**e3. Other public entries that reach actor code on reevaluation keepers** (rev 1. Under decision A these are (b3) traps, and the tests below build their `.reevaluation` keepers through the public init, so they must move to the runner's internal path or be deleted. Read):
+- join (viewer joins), `leave`, `forceShutdown` (non-live branch 3067-3075), destroy timer / empty-room shutdown, `debugDrain`/`debugResume` (no mode guard), `awaitActionResult` (throws at 2646).
+- They are listed in (c) under "needs decision". Ten actor-path suites build `.reevaluation` keepers and keep exercising this code after K2-3: TransportRefusal, ServerInput, TicklessReplayPass, ShutdownTurn, InitAndDrainSegment, ReevaluationDrain, LandRandomStep, LandKeeperReevaluationOutputMode, ServerInputDecodeAtSubmit, ReevaluationLiveInput (ActionJob too). So **don't delete them wholesale with the `.actorPath` trait**. Split their reevaluation tests out first.
+
+**e4. Stored closures and `Task {}` bodies that LSP can't see (read):**
+- `ServerInputSubmitter` (1313) → `submitServerInputErased` → `serverInputIntake` refuses `.notLive` (5584).
+- Every `outputs.stage { keeperReference… }` site: 5988, 6005, 6493, 6762 (destroy, reachable on reevaluation), 7412, 7729, 7751, 7790, 9060 (init failure, Table A), 9488.
+- `Task` bodies: `scheduleInputDrain`, `startServerInputKick`, the sync follow-ups, the destroy timer, `debugDrain`'s timer, `forceShutdownFlight`.
+- **Unverified: the callers of `M.requestSyncTurnAfterThisTurn`/`retrySyncOnlyTurnAfterWriterDrain`/`scheduleJoinSyncTurn`.** I believe they are in-turn sync phases (live). Check them with LSP `incomingCalls` before the trap round.
+- `awaitLeaveEnd` needs a leave in flight. Reevaluation skips OnLeave (6830), so it is probably dead. Not checked.
+
+**e5. Which trap candidates the remaining `.actorPath` tests reach.**
+- Essentially all of them. Every live keeper on `.actor` runs `runTick` → `runTickTurn` (ticked) or `submit`/`handleClientEvent` → `awaitInputTurn` → `runInputDrain` (tickless).
+- The trap round therefore needs the `.actorPath` live tests disabled or removed first. As they stand, that means the 40 suite-level files (about 540 tests), the 62 test-level traits and the 5 `$path` files.
+- By family (heuristic, from suite names): sync-turn requesters → InTurnSyncFoldReport, RequestedSyncTurnKeeper, TransportAdapterInTurnSync/RequestedSyncTurn/JoinFlip/SyncPhase, LiveRoutingPin, KeeperTurnSkeleton. Action jobs and slot watchers → ActionJob, TicklessActionJob, TransportAdapterActionJob, HeldFailure(Table), JoinReplacedDuringOnJoin. Server-input kick → ServerInput, ServerInputDecodeAtSubmit, KeeperProbeSignals. Debug freeze → LandKeeperDebugFreeze, TransportAdapterDebugFreeze. forceShutdown live part → ShutdownTurn, DrainTurn, GracefulShutdown (NIO). `runFailureTeardown` → ClosedGatePendingFailure, InitializeResolversLandFailureHosted, TickLandFailureBeforeFirstTick, KeeperCoreDifferential. Join/leave resolvers → JoinReplacedDuringOnJoin, RejoinHoldsPlace, RoutedJoinSuperseded, KeeperPlayerServices. Init `.runResolvers`/`.submitRecord` → InitializeTwoStage, InitAndDrainSegment, LandDSL (25 test-level).
+
+**e6. Line drift.** All lines are a2770b69's. LSP positions are stale (about 50 behind). Re-run the counts after any rebase.
+
+
+---
+
+### Appendix: replay reach (read at a987ada7, Sources = a2770b69)
+
+Correction: the "replay has no transport" prunes below are superseded by section (e) above (`.transportAndSink` is public).
+
+
+Scope: what a `mode: .reevaluation` keeper (`liveTurns == nil`) executes in `Sources/SwiftStateTree/Runtime/LandKeeper.swift` (9541 lines).
+Line numbers are the current file's. Counts run from the declaration to the closing brace. They leave out the doc comments above a member, stored properties and type declarations.
+"LSP" means the edge came from `outgoingCalls`/`incomingCalls`. "read" means I established it by reading the source (closures, `Task {}`, stored closures, staged outputs).
+
+### Entries (checked)
+- `ReevaluationRunnerImpl.swift`: `findReferences` on `keeper` (LSP) returned 16 references: init x2, `setReplayRecordsPassOrdinals`, `setReplayRecordsRejected`, `setReplayFailureEnd`, `setReplayPassObserver`, `awaitInitialization`, `replaySequenceExhausted` x2, `currentState` x2, `replayedInitializeRefusal` x2, `stepTickOnce`, `takeRecordedPassMismatch`. That matches the list; there are no others.
+- `ReevaluationEngine.swift:302-448`: LSP `findReferences` on the local `keeper` returned nothing twice. By reading, the same 11 members, with nothing extra.
+- `GenericReplayLand` and `ReevaluationFeature.swift` reach no `LandKeeper` member directly. The replay land's keeper is built by `LandManager.swift:615` with the default `mode: .live`, and `resolveGenericReplayKeeperMode` answers `.live` or `.invalidReplaySession`. So it is a **live keeper on the core**, not replay (read).
+- The three `.reevaluation` construction sites (`ReevaluationEngine.swift:305`, `ReevaluationRunnerImpl.swift:242/320`) all pass `autoStartLoops: false` and no transport.
+
+### Table A: members a replay keeper executes
+"Live?" asks whether the live path uses the member today: core code (KeeperMachine, LiveLandTurns, KeeperOwner) or a non-forwarding public entry.
+"#954?" asks whether the member belongs to the flows the chain API replaces.
+
+| Member(s) | Lines | # | How | Live? (caller) | #954? |
+|---|---|---|---|---|---|
+| `init(definition:…)` (public, delegating) | 1172-1205 | 34 | read (call sites) | yes: `LandManager:615` (read) | no |
+| `init(definition:resolverServices:…)` | 1249-1463 | 215 | read | yes: every keeper; core built at 1388-1433 | partly: eager init start 1459-1462 |
+| `refuseTransportWithoutInTurnPhase` (returns at 633) | 627-640 | 14 | read | yes: called from init (read) | no |
+| `deinit` | 1834-1838 | 5 | read | yes (read) | no |
+| `awaitInitialization`, `ensureInitialized`, `throwIfInitializationFailed`, `noteInitializationWait`, `resumeInitializationWaitWatchers` | 1468-1523, 824-828 | 42 | LSP | no: live forwards at 1470 (read) | yes: init wait, hold `.initializationStarterResumed` |
+| `failure(for:path:sequence:)` (failed init only) | 2442-2445 | 4 | LSP | no (read) | yes: init failure |
+| `performInitialization` (cases `.checkReplayHeader`, `.runReplayBeforeTickZero`, `.done`) | 1663-1742 | 80 | LSP | no: core uses `KeeperMachine.initializeDrive` (LSP) | yes: init driver |
+| `replayInitializeBeforeTickZero`, `noteReplayedInitializeRefusal` | 1602-1639 | 35 | LSP | no (LSP) | yes: replay's OnInitialize (legacy, #612) |
+| `replayedResolverOutputs` | 1590-1597 | 8 | LSP | no (LSP) | no: shared with tick loading |
+| `currentState` | 1784-1788 | 5 | entry | no: forwards (read) | no |
+| `replayedInitializeRefusal`, `setReplayRecordsPassOrdinals/Rejected`, `setReplayFailureEnd`, `replaySequenceExhausted`, `setReplayPassObserver`, `takeRecordedPassMismatch` | 460, 3871-3935 | 20 | entry | no (read) | no |
+| `stepTickOnce` | 3579-3585 | 7 | LSP | no: forwards (read) | no |
+| `runTick` | 3957-4328 | 372 | LSP | no: only stepTickOnce, tick loop, test hook (LSP) | no |
+| `debugEndWork` (actor), `endTickInFlight` | 2028-2030, 4882-4887 | 9 | LSP | no (LSP) | no: freeze/tick accounting |
+| `malformedRejected`, `rejectedDivergence`, `takeReplayRejected`, `restoreSequenceWatermark` | 3883-3955 | 41 | LSP | no (LSP) | no |
+| `decodeWithDescriptorType` | 566-581 | 16 | LSP | yes: `clientEventIntake` (LSP) | no |
+| `processPendingActions` (hold `.turnRecord`) | 3675-3715 | 41 | LSP | no (LSP) | no |
+| `replayRecordedPasses` (hold `.inputDrain`) | 3749-3865 | 117 | LSP | no (LSP) | no |
+| `runInputTurn`, `prepareFallbackRecordBytes(_:)` | 5078-5085, 535-537 | 11 | LSP | no (LSP) | no |
+| `static prepareFallbackRecordBytes(_:_:)` | 542-557 | 16 | LSP | yes: `KeeperMachine.inputDrainStep` (LSP) | no |
+| `flushOutputs`, `runSyncRequests` | 832-895 | 61 | LSP | no (LSP) | no |
+| `withTurn`, `withTurnSubmitting`, `flushOutsideTurn`, `applyLateReentry`, `submitTurnRecord` | 4420-4502, 4649-4655 | 50 | LSP | no (LSP) | no |
+| computed vars `isTickless`, `sentinel`, `routesThroughTurn`, `syncsInTurn`, `reevaluationRecorder` | 903-953, 510 | 7 | LSP | no (read) | no |
+| `failure`, `definition`, `shutdownLifecycleKind` | 727, 491, 219 | 3 | LSP | yes: nonisolated/static, shared (read) | no |
+| `tearDownAfterFailedInitialization`, `shutdownIfIdle`, `drainAfterIdleCheck`, `waitForTickInFlight`, `resumeDrainStartedWaitersForTesting`, `setTransport(nil)` (failed init only) | 1577-1584, 5226-5314, 4891-4894, 794-799, 606-621 | 105 | read (staged `Task` in `initializeFail`) | no: core has its own drain (LSP) | yes: destroy drain, holds `.failedInitializationTeardown`, `.drainStart` |
+| `submitServerInputErased` (a replayed handler's `ctx.serverInputs.submit`) | 3330-3338 | 9 | read (stored closure, init 1311) | no: core's submitter at 1407 (read) | no |
+| Nested: `PendingLifecycleItem.init(held…)`, `PendingActionItem.init(decoded…)`, `PendingClientEventItem.init`, `AppliedInputs.init`, `PendingItem.sequence/isShutdown/resolvedAtTick` | 262-415, 3602, 5471-5498 | 90 | LSP / read | yes: intake bodies (read) | no |
+| `KeeperDrainFlag.isSet/cause/failure/set` | 5335-5364 | 16 | read | yes: shared box | `set`: yes (drain) |
+| `KeeperModel.initializeBegin` (registration check, then the reevaluation branch at 8762) | 8716-8805 | 90 | LSP | yes: `KeeperMachine.handle` (LSP) | yes |
+| `KeeperModel.initializeAfterReplayHeader` | 8809-8824 | 16 | LSP | **no**: only performInitialization (LSP) | yes |
+| `KeeperModel.initializeFinish`, `initializeDone` | 8985-9020 | 30 | LSP | yes: `KeeperMachine.initializeDrive/handle` (LSP) | yes |
+| `KeeperModel.initializeFail` (failure), `recordFailure` | 9047-9067, 6352-6356 | 26 | LSP | yes (LSP) | fail: yes; recordFailure: no |
+| `KeeperModel.checkActionTables` (returns at 5955, test-only audit) | 5954-5963 | 10 | read | yes (read) | no |
+| `KeeperModel.makeContext`, `withHandlerStep`, `endLease` | 5785-5841, 7883-7939 | 107 | LSP | yes: `tickTurnBody`, `runSyncHandler` (LSP) | no |
+| `KeeperModel.executingTickIdForPendingItems`, `beginPass`, `takePassOrdinal`, `readyPendingItemsInOrder`, `removePendingItems`, `compactPendingItems` | 6256-6462 | 54 | LSP | yes: `inputTurnBody`, `nextInputTurnBatch` (LSP) | no |
+| `KeeperModel.applyInputs` | 8278-8351 | 74 | LSP | yes: `tickTurnBody`, `inputTurnBody` (LSP) | no (calls the join report and the shutdown seam) |
+| `KeeperModel.applyPendingItem`, `skipsAfterDestroy` | 8045-8266, 6431-6438 | 230 | LSP | yes (LSP) | no |
+| `KeeperModel.applyLifecycleItem` | 7944-8040 | 97 | LSP | yes (LSP) | partly: applies queued OnJoin/OnLeave; no admission or resolvers |
+| `KeeperModel.completeShutdownTurn` (replay runs 7570-7573) | 7569-7582 | 14 | LSP | yes: `applyInputs` (LSP) | yes: stop seam |
+| `KeeperModel.reportJoinsOutsideTurn` | 8535-8537 | 3 | LSP | **no**: only processPendingActions/replayRecordedPasses (LSP) | yes: join report |
+| `KeeperModel.reportJoinsInTurn`, `callOut` | 8542-8551, 7507-7527 | 31 | read (closure from inputTurnBody) | yes (read) | report: yes; callOut: no |
+| `KeeperModel.inputTurnBody` | 9152-9222 | 71 | LSP | yes: `KeeperMachine.inputDrainStep` (LSP) | no |
+| `KeeperModel.finishApply`, `applyPendingTransportFailure`, `setInputTurnResult`, `held`, `makeTurnRecord`, `takeEmittedEvents`, `stageRecorderSubmission` (returns at 7427) | 6313-8520 (scattered) | 79 | LSP / read | yes (LSP) | no |
+| `KeeperModel.serverInputIntake` (refuses at 5584) | 5577-5648 | 72 | read (stored closure) | yes: `KeeperMachine.serverInputBody` (LSP) | no |
+| `KeeperModel.debugEndWork` | 5568-5574 | 7 | LSP | yes (LSP) | no |
+| `KeeperModel.drainBegin`, `drainAfterTicks`, `assertDrainIsClosed`, `drainFinished`, `dropPendingInputs`, `releaseHeldInputsForDrain`, `dropServerInputsHeldWhileFrozen`, `endAllLeavesInFlight`, `cancelAllActionJobs` (failed init only) | 6415-8710 (scattered) | 94 | LSP / read | yes: `KeeperMachine.handle`, `startDrainIfIdle`, `stopBegin` (LSP) | yes: drain |
+
+### Prunes (each guard read)
+- Every public entry's `if let liveTurns`: `liveTurns` is nil unless `mode == .live` (1388, 1434-1435).
+- init: core build at 1388; recorder at 1328; eager core start at 1452.
+- `refuseTransportWithoutInTurnPhase` returns at 633.
+- `initializeBegin` returns at 8762, before the live OnInitialize and its resolvers. Not reached: `initializeResolved`, `initializeApply`, `initializeTurnBody`, `makeInitializeRecord`, `initializeRecorded`, `initializeEndedByDrain`, `resolverAbandonment`.
+- `initializeFinish` 8990 (`autoStartLoops` is false at all 3 replay sites), so `configureLoops`, `configureTickLoop` and `configureSyncLoop` are not reached.
+- `performInitialization`'s `.runResolvers`, `.submitRecord`, `.finish` and `.startLoops` (1687-1736) are never requested.
+- `runTick`: 3974 (tickless live: `runInputDrain`), 4015 (`routesThroughTurn` is `mode == .live`: `runTickTurn`, `finishTickTurn`), 4298 (state hash is off for replay, init 1352), 4315 (no recorder).
+- `processPendingActions` 3692. `flushOutputs` `.live` case at 842. `runSyncRequests` 892 (`syncsInTurn` at 911).
+- `inputTurnBody` 9186 (`runTurnOutputs`). `completeShutdownTurn` 7571. `applyPendingItem` 8260.
+- `drainAfterTicks` 8588: no destroy handlers in replay (`nextDestroyStep` and the rest).
+- `applyInputs` 8299/8342 (`.landFailure` items come only from `submitLandFailure`) and `applyPendingTransportFailure` 7305 (no transport): `failLand` is not reached.
+- `recordBytes`/`fallbackRecordBytes`: replay items always carry `recorded` bytes, so the `??` fallback never runs.
+
+### Other-file callees that matter
+`KeeperModel+Drivers.swift`: `tickAdmit`, `tickStart`, `tickEnd`, `resumeInputTurnWaiters`. `KeeperTurnFrame.swift`: `run`, `applyLateReentry`, `noteLateReentry`. `KeeperTurnSide.swift`: `flush`, `openStepScope`, `noteJoinInputsConsumed` (returns before the port when not live), `noteReplayedInitializeRefusal`, `currentPlayerServices`, `cancelDestroy`, `isDraining`. `KeeperModel.swift`: `KeeperSequenceCounter.take`, `behavior.recordsInputs/countsPasses/routesThroughTurn`. `HoldPoints.at`. `SyncRegistration.cachedProblems`. `ReevaluationSource.*`, `ReevaluationSink.onEmittedServerEvents`, `RecordPayloadDecoders.check`.
+
+### Totals
+- **Table A: 2,538 member lines** in 112 members.
+  - Actor-side and nested types: 1,433. KeeperModel extension: 1,105.
+  - **Replay-only** (Live = no): 1,043 lines, all actor-side except `initializeAfterReplayHeader` and `reportJoinsOutsideTurn` (19 lines).
+  - About 132 of those 1,043 are live-only branches inside replay-reached members: runTick 41, flushOutputs 19, processPendingActions 19, performInitialization cases 50, runSyncRequests 3. So about **910 lines remain for replay alone** once the live-only drivers go. The other 1,495 lines of Table A are shared with the core.
+- **K2-3 deletion candidates, about 1,050 member lines** (with their `///` comments, about 1,400 file lines; 1,052 `///` lines sit in 160-5318).
+  - Method: `documentSymbol`/brace-parse sweep of the 286 `LandKeeper` members (3,100 lines), minus Table A, then sorted into three groups:
+    - 611 lines: non-forwarding actor members not reached by replay, such as `joinReportingAdmission`, `driveLeave`, `runForceShutdown`, `submit`, `runInputDrain`, `runSync`, `configure*Loop`, the sync-turn requesters and `awaitActionResult`.
+    - 305 lines: the tails after `if let liveTurns` in forwarding entries that replay doesn't call.
+    - About 132 lines: the live-only branches above.
+  - Kept out: 174 lines that live still needs (static helpers the core calls, nonisolated shared-box reads, public delegating overloads), and 524 lines of `…ForTesting` hooks not reached by replay. Many of those hooks are actor-path only, so 524 is an upper bound to add.
+- The KeeperModel extension in this file (3,424 lines, 128 members) is shared turn bodies, not actor-side: the core calls it through KeeperMachine. Its 2,319 lines that replay doesn't reach are core-only.
+
+### Caveats
+- **Stale LSP index.** The call-site lines `outgoingCalls`/`incomingCalls` return are about 150-230 lines behind the current file, and `documentSymbol` positions are about 45-55 lines behind. I queried at the LSP's own coordinates and re-read every Table A edge in the current source. A call added after the index was built would be missing from the LSP results, but I would have seen it in the reads of the members' bodies.
+- **Stored closures.**
+  - `ServerInputSubmitter` reaches `submitServerInputErased` → `serverInputIntake`, which refuses `.notLive`.
+  - `initializeFail`'s staged `Task` runs the teardown and drain, but only when the registration check, the record header or the decoder check fails.
+  - `withTurn`'s `flush`/`lateReentry` closures. The `reportJoins` closures.
+  - `ReevaluationRunnerImpl`'s pass observer (`replayPassObserver`) calls back out of the keeper.
+- **`Task {}` bodies.** The init's eager `ensureInitialized` races the replay's `awaitInitialization`; that race is why `noteInitializationWait` is reached. `ensureInitialized`'s initialization task.
+- **Not traced.** Handler code (user closures) and `LandContext`'s emit/requestSync closures (they write the lease/collector only). `KeeperTurnFrame.run`'s late re-entry: a re-entry needs a transport, and replay has none, so `failLand` is treated as unreachable.
+- **`.actor` test path.** `LandKeeperTesting.path == .actor` runs a live keeper on the actor-side code. "Live?" ignores that test-only path. K2-3 removing it removes the only non-replay user of the 1,043 replay-only lines.
