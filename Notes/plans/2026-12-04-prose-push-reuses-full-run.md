@@ -19,6 +19,10 @@ Status: rev 3, plan only. CI and `scripts/` only; nothing under `Sources/` or `T
   - The compare API's silent caps are spelled out: 300 files means at the limit, and fewer commits than `total_commits` means past it (P8).
   - The cancel rule skips descendants of this head.
   - The lint walks tracked files only, and covers every `Package.swift`.
+- Rev 3 got a GO from Review-2 (review 6183224637), with 1 should and 2 nits, all folded in:
+  - the verdict runs from main's copy of `pr-ci-status.sh`, documented in step 5;
+  - the gate reads the list at the base too;
+  - the guarded-path check counts `previous_filename`.
 
 ## Problem
 
@@ -183,7 +187,7 @@ The gate runs the pull request's own workflow and script, so it can't guard agai
   - `.github/workflows/**`;
   - `scripts/pr-ci-status.sh`.
 
-  A change to any of them in `E...H` makes the delta non-prose. The gate applies the same guarded set, so an honest pull request gets a full run instead of a verdict of 1. A dishonest gate (one the pull request rewrote) can at most skip its own heavy jobs, which the verdict then refuses to cover.
+  A change to any of them in `E...H` makes the delta non-prose. A rename counts if either side of it is guarded: `filename` and `previous_filename` both count, as in the prose check (P6). The gate applies the same guarded set, so an honest pull request gets a full run instead of a verdict of 1. A dishonest gate (one the pull request rewrote) can at most skip its own heavy jobs, which the verdict then refuses to cover.
 
 The first pull request that adds the list has none at its base. The verdict then reuses nothing, so the pull request that introduces this feature runs in full.
 
@@ -213,7 +217,7 @@ This covers the five workflows with a `full-ci` job that run on `pull_request`:
    - For a same-repository `pull_request` event that today joins `pr-<n>`, the group becomes `pr-<n>-<head sha>`.
    - A fork's pull request (`head.repo.full_name != github.repository`) keeps `pr-<n>`. That is today's behavior: the new push cancels the older run.
    - The non-PR branches of each expression, and the ones for a label other than `ci:full`, stay as they are.
-2. **A `prose-gate` job.** It is cheap, runs on `ubuntu-22.04` (in the Windows workflow too), has job-level `permissions: actions: write`, and needs no checkout of history: it fetches only `scripts/ci-prose-paths.txt` and `scripts/ci-prose-gate.sh`.
+2. **A `prose-gate` job.** It is cheap, runs on `ubuntu-22.04` (in the Windows workflow too), has job-level `permissions: actions: write`, and needs no checkout of history: it fetches only `scripts/ci-prose-gate.sh` and `scripts/ci-prose-paths.txt`. It reads the list **at `github.event.pull_request.base.sha`**, as the verdict does. Otherwise a PR that changed the list in a commit before E would make the gate skip a delta the verdict won't cover.
    - **Its `if`** is the cheap jobs' label rule, `github.event.action != 'labeled' || github.event.label.name == 'ci:full'`. A label other than `ci:full` skips the gate, which then cancels nothing. The heavy jobs skip with it, as today.
    - **`prose_only=true`** only when all of these hold:
      - the event is `synchronize` with a `before`;
@@ -289,6 +293,8 @@ What this doesn't change: a `pull_request` run tests the merge of its head with 
 - a merge in `E..H` (1);
 - **the PR widens the prose list**: H adds `Sources/**` to the list and changes a Swift file. Expected 1: the list is read at the base, and the list is a guarded path;
 - a change to `pr-ci-status.sh` or a workflow in `E...H` (1);
+- a rename whose source side is guarded (a workflow moved to `Notes/x.md`) (1);
+- the script run from a blob that differs from `origin/main`'s (a WARN line);
 - the compare limits: exactly 300 files, and 250 commits of 251 (1);
 - no list at the base, the first PR that adds it (reuses nothing);
 - a fork (judged as today);
@@ -316,7 +322,13 @@ One PR, with commits in this order:
 2. `ci-prose-gate.sh` and its self-test;
 3. the five workflows;
 4. `pr-ci-status.sh` and its fixtures;
-5. AGENTS.md, CLAUDE.md and the draft-gate comments updated to say a prose-only push reuses the previous full run.
+5. AGENTS.md, CLAUDE.md and the draft-gate comments updated to say a prose-only push reuses the previous full run, and to make the trust root explicit.
+   - The guard is code in `pr-ci-status.sh`, so it holds only when the verdict runs **main's** copy, never the pull request's.
+   - The documented verdict command becomes `git show origin/main:scripts/pr-ci-status.sh | bash -s <n>`, after a `git fetch origin`. The script's header already supports it.
+   - CLAUDE.md (Common Commands and Git Conventions) and AGENTS.md change to match.
+   - The script prints a WARN line when it runs from a file whose blob differs from `origin/main`'s.
+
+   Today the verdict runs from whatever checkout the caller is in, so this hole predates the plan. The plan relies on the script as the guard, though, so it closes the hole here.
 
 ## Questions
 
