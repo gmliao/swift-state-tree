@@ -74,7 +74,7 @@ def parse_entry(path):
     name = path.name
     match = FILENAME.match(name)
     if not match:
-        return None, ["the name is not YYYY-MM-DD-<slug>.md"]
+        return None, ["the name is not YYYY-MM-DD-<slug>.md"]  # ci-prose: workflow plan-index.yml
     block = front_matter_lines(path.read_text(encoding="utf-8"))
     if block is None:
         return None, ["no front matter (the file must start with a --- line and have a closing ---)"]
@@ -134,7 +134,7 @@ def parse_entry(path):
 def load_entries(solutions):
     entries, errors = [], []
     for path in sorted(solutions.iterdir()):
-        if path.name == "README.md" or path.is_dir():
+        if path.name == "README.md" or path.is_dir():  # ci-prose: workflow plan-index.yml
             continue
         entry, problems = parse_entry(path)
         errors += [f"{path.name}: {problem}" for problem in problems]
@@ -164,7 +164,7 @@ def run(argv, solutions=SOLUTIONS, out=sys.stdout):
     if argv not in ([], ["--check"]):
         print("usage: scripts/solutions-index.py [--check | --self-test]", file=out)
         return 2
-    readme_path = solutions / "README.md"
+    readme_path = solutions / "README.md"  # ci-prose: workflow plan-index.yml
     entries, errors = load_entries(solutions)
     old = read_exact(readme_path)
     new, marker_error = replace_block(old, entries)
@@ -178,7 +178,7 @@ def run(argv, solutions=SOLUTIONS, out=sys.stdout):
         return 0
     if argv == ["--check"]:
         diff = difflib.unified_diff(
-            old.split("\n"), new.split("\n"), "Notes/solutions/README.md", "generated", lineterm=""
+            old.split("\n"), new.split("\n"), "Notes/solutions/README.md", "generated", lineterm=""  # ci-prose: workflow plan-index.yml
         )
         print("\n".join(diff), file=out)
         print(FIX_HINT, file=out)
@@ -206,7 +206,7 @@ def fixture(entries, readme=None):
     TEMP_DIRECTORIES.append(directory)
     for name, text in entries.items():
         (directory / name).write_text(text, encoding="utf-8")
-    (directory / "README.md").write_text(
+    (directory / "README.md").write_text(  # ci-prose: not read
         readme if readme is not None else PRE + BEGIN + "\n" + END + POST, encoding="utf-8", newline=""
     )
     return directory
@@ -219,13 +219,13 @@ def call(argv, directory):
 
 
 def read(directory):
-    return read_exact(directory / "README.md")
+    return read_exact(directory / "README.md")  # ci-prose: not read
 
 
 GOOD = {
-    "2026-11-05-b-second.md": entry_text("Alpha", "2026-11-05", ["x", "y z"]),
-    "2026-11-05-a-first.md": entry_text("Zebra", "2026-11-05", ["one"]),
-    "2026-11-04-z-earlier.md": entry_text("Mid", "2026-11-04", []),
+    "2026-11-05-b-second.md": entry_text("Alpha", "2026-11-05", ["x", "y z"]),  # ci-prose: not read
+    "2026-11-05-a-first.md": entry_text("Zebra", "2026-11-05", ["one"]),  # ci-prose: not read
+    "2026-11-04-z-earlier.md": entry_text("Mid", "2026-11-04", []),  # ci-prose: not read
 }
 EXPECTED_ROWS = [
     "| 2026-11-04 | [Mid](2026-11-04-z-earlier.md) |  |",
@@ -255,6 +255,7 @@ def self_test():
     expect(call(["--check"], directory)[0] == 0, "2 --check passes on a generated README")
 
     # 3. Stale: a row edited by hand.
+    # ci-prose: fixtures begin
     stale = directory / "README.md"
     stale.write_text(expected.replace("[Zebra]", "[Zebra!]"), encoding="utf-8", newline="")
     code, output = call(["--check"], directory)
@@ -330,6 +331,7 @@ def self_test():
 
     # 9. A title with a quote and a backslash round-trips.
     directory = fixture({"2026-11-08-q.md": entry_text('A \\"quoted\\" and \\\\ b', "2026-11-08", [])})
+    # ci-prose: fixtures end
     call([], directory)
     expect(
         '| 2026-11-08 | [A "quoted" and \\ b](2026-11-08-q.md) |  |' in read(directory),

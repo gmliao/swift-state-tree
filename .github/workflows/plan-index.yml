@@ -3,7 +3,11 @@
 # It runs here, not in Swift Build & Test: that workflow ignores Notes/** and *.md, and a plan-only
 # change is the usual way a row is added or changed. The plan-probes job runs
 # scripts/check-plan-probes.sh: each plan changed in the push or pull request adds a Probes entry,
-# and a new plan has a Probes section (AGENTS.md, Documentation).
+# and a new plan has a Probes section (AGENTS.md, Documentation). The solutions-index job checks
+# that Notes/solutions/README.md's index matches the entries' front matter; it moved here from Swift
+# Build & Test (#1073), which Notes/** doesn't trigger, so a lessons-only change runs it too. These
+# scripts read prose (Notes/**) and say so with `ci-prose: workflow plan-index.yml`: this workflow
+# isn't heavy and isn't filtered by scripts/ci-prose-paths.txt (check-prose-readers.py checks both).
 name: Plan index
 
 on:
@@ -14,6 +18,8 @@ on:
       - "Notes/plans/*.md"
       - "scripts/check-plan-index.sh"
       - "scripts/check-plan-probes.sh"
+      - "Notes/solutions/**"
+      - "scripts/solutions-index.py"
       - ".github/workflows/plan-index.yml"
   pull_request:
     branches: [ "main", "exp/**" ]
@@ -22,6 +28,8 @@ on:
       - "Notes/plans/*.md"
       - "scripts/check-plan-index.sh"
       - "scripts/check-plan-probes.sh"
+      - "Notes/solutions/**"
+      - "scripts/solutions-index.py"
       - ".github/workflows/plan-index.yml"
 
 # As in the push workflows: a new push to a pull request cancels its run still in progress, and
@@ -43,6 +51,18 @@ jobs:
       run: |
         scripts/check-plan-index.sh --self-test
         scripts/check-plan-index.sh
+
+  solutions-index:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v4
+    # The index is generated from each entry's front matter; the self-test proves the check still
+    # finds a stale index and a malformed entry first.
+    - name: Check the solutions index
+      run: |
+        python3 scripts/solutions-index.py --self-test
+        python3 scripts/solutions-index.py --check
 
   plan-probes:
     runs-on: ubuntu-22.04

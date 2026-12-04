@@ -1775,7 +1775,7 @@ class RerunSectionTests(unittest.TestCase):
             rule = r.recorded_rule(runs)
             self.assertIsNot(rule, r.a)
             self.assertEqual(rule.RULE_SHA256, runs[sorted(runs)[0]]["meta"]["analysisSha256"])
-            self.assertEqual(r.rerun_section(runs), r.section((r.HERE / "README.md").read_text(encoding="utf-8"), r.RERUN_HEADING))
+            self.assertEqual(r.rerun_section(runs), r.section((r.HERE / "README.md").read_text(encoding="utf-8"), r.RERUN_HEADING))  # ci-prose: deep-research/**/README*.md
         self.assertEqual(r.a.__name__, "analysis", "the tables use this checkout's rule again afterwards")
 
     def test_a_constant_of_the_rule_is_read_when_the_tables_are_built(self):
@@ -1815,7 +1815,7 @@ class RerunSectionTests(unittest.TestCase):
 
     def test_the_readme_has_the_section_and_check_covers_it(self):
         import regenerate as r
-        readme = (r.HERE / "README.md").read_text(encoding="utf-8")
+        readme = (r.HERE / "README.md").read_text(encoding="utf-8")  # ci-prose: deep-research/**/README*.md
         self.assertEqual(r.section(readme, r.RERUN_HEADING), r.rerun_section(r.load_runs(r.RERUN_DIR) if r.RERUN_DIR.is_dir() else {}))
 
 

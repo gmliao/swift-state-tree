@@ -260,7 +260,7 @@ def main():
     a = ap.parse_args()
     t = results_markdown()
     if a.check:
-        if results_section((TOPIC / "README.md").read_text(encoding="utf-8")).strip() != t.strip():
+        if results_section((TOPIC / "README.md").read_text(encoding="utf-8")).strip() != t.strip():  # ci-prose: deep-research/**/README*.md
             print("MISMATCH")
             sys.exit("README.md ## Results does not match regenerated tables")
         print("OK")

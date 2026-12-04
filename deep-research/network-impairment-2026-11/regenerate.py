@@ -1420,7 +1420,7 @@ def main() -> int:
         return 1
     generated = tables(runs)
     if args.check:
-        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        readme = (HERE / "README.md").read_text(encoding="utf-8")  # ci-prose: deep-research/**/README*.md
         ok = results_section(readme) == generated
         # #490's re-run section is generated too, from results/rerun-490/.
         rerun_ok = section(readme, RERUN_HEADING) == rerun_section(rerun)

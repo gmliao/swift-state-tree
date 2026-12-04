@@ -20,6 +20,7 @@ on:
       - '**/*.docc/**'
       - 'docs/core/resolver*.md'
       - 'docs/turns/README*.md'
+      - 'deep-research/**/README*.md'
       - '!.devcontainer/**'
       - '!README*'
       # Read by no job of this workflow: other workflows' files and scripts, the pre-push
@@ -53,6 +54,7 @@ on:
       - '**/*.docc/**'
       - 'docs/core/resolver*.md'
       - 'docs/turns/README*.md'
+      - 'deep-research/**/README*.md'
       - '!.devcontainer/**'
       - '!README*'
       # Read by no job of this workflow: other workflows' files and scripts, the pre-push

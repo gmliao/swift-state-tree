@@ -263,11 +263,11 @@ class Refreeze(unittest.TestCase):
     def test_a_fixture_sweep_comes_first_and_the_dry_run_leaves_the_readme(self):
         write_arm_sweep(self.raw, "refreeze", 0)
         collect.collect(self.raw, self.results)
-        readme = (TOPIC / "README.md").read_bytes()
+        readme = (TOPIC / "README.md").read_bytes()  # ci-prose: deep-research/**/README*.md
         done = subprocess.run([sys.executable, str(TOPIC / "regenerate.py"), "--results", str(self.results), "--markdown"],
                               capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual((TOPIC / "README.md").read_bytes(), readme)
+        self.assertEqual((TOPIC / "README.md").read_bytes(), readme)  # ci-prose: deep-research/**/README*.md
         sweep, record = done.stdout.split("### Pre-refreeze record", 1)
         self.assertTrue(sweep.startswith("### MoveTo arms (#430)\n\nWorkload: Hero Defense's spawn ramp skipped"), sweep[:200])
         self.assertIn("\n\n#### MoveTo 0/s per player\n\nProvenance, from the results' meta: commit `", sweep)
@@ -1096,7 +1096,7 @@ class Sweep(unittest.TestCase):
         write_sweep(self.raw)
         done = self.regenerate()
         self.assertEqual(done.returncode, 0, done.stderr)
-        readme = (TOPIC / "README.md").read_text(encoding="utf-8")
+        readme = (TOPIC / "README.md").read_text(encoding="utf-8")  # ci-prose: deep-research/**/README*.md
         # The fixture's reports are data/rerun/'s, the pre-refreeze record, so its counters table is
         # that section's (not the refreeze sweep's, which results/ fills); the steady table differs
         # only in host CPU (n/a here).
