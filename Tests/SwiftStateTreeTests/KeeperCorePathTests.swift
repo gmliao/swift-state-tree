@@ -74,6 +74,11 @@ extension LiveLandTurns {
     /// Whether the core's side holds an empty keeper reference (tests): the core reaches its
     /// keeper only through the owner box, never through the side's actor-path stagings.
     func keeperReferenceIsEmptyForTesting() -> Bool { store.withSide { $0.keeperReference.keeper == nil } }
+    /// Probe P-B10: closes the core's intake at the end of an `.awaitInitialized` step.
+    func closeIntakeForProbe() async {
+        store.withSide { side in side.coreInputReplies.closesIntakeForTesting = true }
+        _ = try? await callNoted(.awaitInitialized, cancellation: .ignoresCancel)
+    }
     /// The armed empty-room timer's ticket on the core's side (tests).
     func destroyTicketForTesting() -> DestroyTicket? { store.withSide { $0.destroyTicket } }
 }
@@ -363,6 +368,32 @@ struct KeeperCorePathTests {
         }
         await #expect(throws: LandInitializationError.self) { try await failing.initialize() }
         await failing.waitUntilDrained()
+    }
+
+    /// Probe P-B10 (Review r4 on #1037): on a closed intake (nothing in production closes it
+    /// before commit 4's owner; the test-only close), the armed timer's firing is still admitted
+    /// and drains the empty room. As `.normal` it would be refused `.closed`, which the facade's
+    /// `try?` swallows.
+    @Test("P-B10: a closed intake still admits the destroy timer's firing")
+    func closedIntakeAdmitsTheFiring() async throws {
+        let definition = Land("pb10-closed-intake", using: RoutingPinState.self) {
+            Rules {}
+            Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
+        }
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<RoutingPinState>(definition: definition, initialState: RoutingPinState(), autoStartLoops: false)
+        }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await keeper.leave(playerID: p1, clientID: c1)
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        // The test-only close at the end of a `.control` step's frame.
+        await core.closeIntakeForProbe()
+        #expect(!keeper.isDraining)
+        if case .timedOut = await raceDeadline(.seconds(10), { await core.destroyTimerFired(ticket) }) {
+            Issue.record("the firing never returned")
+        }
+        #expect(keeper.isDraining, "the closed intake refused the firing")
     }
 
     /// Probe P-B11 (Review r4 on #1037): a timer firing after the core ended must not park its
