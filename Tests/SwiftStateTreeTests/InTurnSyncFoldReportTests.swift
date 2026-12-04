@@ -617,7 +617,10 @@ struct InTurnSyncFoldReportTests {
         await core.runLoopSyncForTesting(tickDeadline: deadline)
         #expect(handlerRan.isSet, "the sync handler ran in the step")
         #expect(await keeper.foldedSyncs == 1, "the sync read its clock after the handler and folded")
-        await keeper.forceShutdown()
+        // Bounded (Review r2 on #1074).
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.forceShutdown() }) else {
+            Issue.record("the shutdown never returned"); return
+        }
     }
 
     /// Review r1 on #1074 (C-M10): the fold counters a live keeper reports come from the core's

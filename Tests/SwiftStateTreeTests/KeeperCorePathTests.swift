@@ -587,10 +587,37 @@ struct KeeperCorePathTests {
         await keeper.installHolds { point in
             if point == .leave { arrivals.increment() }
         }
-        // The leave starts the initialization, which fails.
-        await #expect(throws: (any Error).self) { try await keeper.leave(playerID: p1, clientID: c1) }
+        // The leave starts the initialization, which fails. Bounded (Review r2 on #1074): a leave
+        // held at `.leave` with no release would otherwise hang the case.
+        guard case let .finished(.success(result)) = await raceDeadline(.seconds(10), { () async -> Result<Void, any Error> in
+            do { return .success(try await keeper.leave(playerID: p1, clientID: c1)) } catch { return .failure(error) }
+        }) else {
+            Issue.record("the leave never returned"); return
+        }
+        if case .success = result { Issue.record("the leave succeeded on a land whose initialization failed") }
         #expect(arrivals.value == 0, "the leave reached .leave on a land whose initialization failed")
-        await keeper.waitUntilDrained()
+        await boundedWait("the drain") { await keeper.waitUntilDrained() }
+    }
+
+    /// Review r2 on #1074: the control for the case above. A leave on a land whose
+    /// initialization succeeded reaches `.leave` once, so removing the hold fails here.
+    @Test("A leave on an initialized land reaches the .leave hold once", arguments: CorePathCase.allCases)
+    func leaveHoldAfterASuccessfulInitialization(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<DeadlineTestState>(
+                definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                landID: "init-failure:ok:leave-hold-\(path.rawValue)"
+            )
+        }
+        #expect((keeper.liveTurns != nil) == (path == .core))
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let arrivals = CorePathRunCounter()
+        await keeper.installHolds { point in
+            if point == .leave { arrivals.increment() }
+        }
+        try await keeper.leave(playerID: p1, clientID: c1)
+        #expect(arrivals.value == 1, "the leave reached .leave \(arrivals.value) times")
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
 
     /// Review r1/r2 on #1037, MF1's second half: with no init transport, a first entry that

@@ -525,6 +525,10 @@ extension LiveLandTurns {
         // `.ignoresCancel`, so the stop is sent and runs whatever its caller does; a cancelled
         // caller leaves only its wait, before or after the end.
         let call = Task { () async throws -> Void in _ = try await self.callNoted(.shutdown, cancellation: .ignoresCancel) }
+        // "force-shutdown-joined" here means the caller is about to wait on its stop: the
+        // `.shutdown` task exists but may not have submitted yet (Review r2 on #1074). On the
+        // actor it fires later, after `ensureInitialized` and the caller's join of the stop's
+        // flight. A case that needs the stop submitted waits for a later signal.
         store.withSide { $0.probe?("force-shutdown-joined") }
         _ = try? await SingleFlight<Int, Void>.value(of: call)
         if let hooks { await hooks.hold(.forceShutdownReturn) }
@@ -639,9 +643,6 @@ extension LiveLandTurns {
         return core.read { $0.serverInputCapRejections }
     }
 
-    /// `LandKeeper.foldedSyncs`, `supersededSenderRejections` and the model's other plain
-    /// counters (4d-5 PR C): one read of the core's model. Refused during a step, it answers
-    /// `refused`, as the other counters answer 0.
     /// A test read of the model and the side together (`actionTableViolationsForTesting`,
     /// `playerServiceGenerationsForTesting`), between steps only.
     func modelAndSideForTesting<R>(_ name: String, _ body: (borrowing KeeperModel<State>, borrowing KeeperTurnSide) -> R) -> R {
@@ -650,6 +651,9 @@ extension LiveLandTurns {
         return store.withSide { side in core.read { body($0, side) } }
     }
 
+    /// `LandKeeper.foldedSyncs`, `supersededSenderRejections` and the model's other plain
+    /// counters (4d-5 PR C): one read of the core's model. Refused during a step, it answers
+    /// `refused`, as the other counters answer 0.
     func modelCounter<R>(_ name: String, refused: R, _ body: (borrowing KeeperModel<State>) -> R) -> R {
         guard !refusesDuringStep(name) else { return refused }
         return core.read(body)

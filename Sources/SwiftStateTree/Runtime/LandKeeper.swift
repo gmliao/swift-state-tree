@@ -476,7 +476,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     var supersededSenderRejections: Int { modelCounter("supersededSenderRejections", refused: 0) { $0.supersededSenderRejections } }
     var joinSyncWaitsForCommit: Bool { modelCounter("joinSyncWaitsForCommit", refused: false) { $0.joinSyncWaitsForCommit } }
 
-    /// One of the model's plain counters, from the core's model on the core path.
     /// A test read of the model on either path, with no refused value: a read from inside a step
     /// is a test bug, a crash.
     private func modelOrTrap<R: Sendable>(_ name: String, _ body: @escaping @Sendable (borrowing KeeperModel<State>) -> R) -> R {
@@ -485,6 +484,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         return read
     }
 
+    /// One of the model's plain counters, from the core's model on the core path; `refused`
+    /// when read from inside a step.
     private func modelCounter<R: Sendable>(_ name: String, refused: R, _ body: @escaping @Sendable (borrowing KeeperModel<State>) -> R) -> R {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.modelCounter(name, refused: refused, body) } }
         return body(model)

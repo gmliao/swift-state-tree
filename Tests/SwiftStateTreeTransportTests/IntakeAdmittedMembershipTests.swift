@@ -507,7 +507,8 @@ struct IntakeAdmittedMembershipTests {
         #expect(await f.state.total == 7)
     }
 
-    @Test("T4b: a frame sent while a non-deferring join waits for its OnJoin input turn carries the inserted entry's generation")
+    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps (the fixture's default path is the actor's too)
+    @Test("T4b: a frame sent while a non-deferring join waits for its OnJoin input turn carries the inserted entry's generation", .actorPath)
     func nonDeferringJoinGapFrameCarriesTheGeneration() async throws {
         let f = await IntakeFenceFixture()
         // The join's OnJoin input turn waits at the input drain's start: the admission has bound

@@ -180,6 +180,9 @@ struct LandKeeperAllocationBudgetTests {
             definition: land, initialState: AllocationBudgetState(),
             autoStartLoops: false, landID: "allocation-budget-tick:1"
         )
+        // The row's path, asserted: the two budgets are equal, so a row that built the other path
+        // would pass without it (Review r2 on #1074).
+        #expect((keeper.liveTurns != nil) == (path == .core))
         let log = TurnAllocationLog()
         await keeper.setInTurnProbeForTesting { log.probe($0) }
         let counted = try await Self.countTurns(log) { _ in
@@ -210,6 +213,9 @@ struct LandKeeperAllocationBudgetTests {
             definition: land, initialState: AllocationBudgetState(),
             autoStartLoops: false, landID: "allocation-budget-action:1"
         )
+        // The row's path, asserted: the two budgets are equal, so a row that built the other path
+        // would pass without it (Review r2 on #1074).
+        #expect((keeper.liveTurns != nil) == (path == .core))
         let player = PlayerID("p1"), client = ClientID("c1"), session = SessionID("s1")
         try await keeper.join(playerID: player, clientID: client, sessionID: session)
         let log = TurnAllocationLog()
