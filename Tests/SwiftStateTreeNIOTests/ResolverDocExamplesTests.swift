@@ -114,7 +114,7 @@ struct ResolverDocExamplesTests {
         let regions = source.components(separatedBy: "// docs:begin\n").dropFirst()
             .map { $0.components(separatedBy: "// docs:end")[0] }
         #expect(regions.count == 2)
-        for page in ["docs/core/resolver.md", "docs/core/resolver.zh-TW.md"] {
+        for page in ["docs/core/resolver.md", "docs/core/resolver.zh-TW.md"] { // ci-prose: docs/core/resolver*.md
             let text = flat(try String(contentsOf: root.appendingPathComponent(page), encoding: .utf8))
             for region in regions {
                 #expect(text.contains(flat(region)), "\(page): missing\n\(region)")

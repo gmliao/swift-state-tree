@@ -523,6 +523,14 @@ jobs:
         scripts/gate-close-census.sh --self-test
         scripts/gate-close-census.sh
 
+    # Every reader of a prose-looking file (a .md a test or a build reads) names the exclude of
+    # scripts/ci-prose-paths.txt that keeps it out of the prose set (#1061): a prose-only push
+    # reuses the previous head's full run, so a file a test reads must not count as prose.
+    - name: Prose readers
+      run: |
+        python3 -I scripts/check-prose-readers.py --self-test
+        python3 -I scripts/check-prose-readers.py
+
     # The draft gate's two scripts: the merge verdict (recorded API fixtures, a draft head with
     # every heavy job skipped must not pass) and the open-as-draft guard agent sessions' hook runs.
     - name: Draft gate scripts

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Every reader of a prose-looking file names the exclude that keeps it out of the prose set.
+
+A push whose delta is prose only (scripts/ci-prose-paths.txt) reuses the previous head's full CI
+run (#1061). A `.md` file that a test or a build reads isn't prose: a change to it must run the
+heavy jobs. So every line that could name such a file must say which exclude of the list covers
+it, and a new reader then needs a decision, not a pattern match.
+
+The lint walks tracked files only (`git ls-files`; an untracked .build/checkouts holds dependency
+code full of `.md` literals). It reads:
+  - Swift and TypeScript/JavaScript files under Tests/, Sources/, Examples/, sdk/ts/ and Tools/CLI/;
+  - every Package.swift (a `resources: [.copy("x.md")]` makes a .md file a build input).
+
+A line is flagged when its code, outside a comment, holds a string that ends in `.md` (`".md"`
+included) or is `"md"` (`pathExtension == "md"`). Comment lines (`//`, `/*`, `*`) and a trailing
+`// …` comment are not code. A flagged line passes only with an annotation in that line:
+  // ci-prose: <an exclude of scripts/ci-prose-paths.txt, without its `!`>
+  // ci-prose: not read     (a literal that names no file the code opens, e.g. a manifest exclude)
+
+Usage: scripts/check-prose-readers.py [--self-test] [repo root]
+"""
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LIST = "scripts/ci-prose-paths.txt"
+TREES = ("Tests/", "Sources/", "Examples/", "sdk/ts/", "Tools/CLI/")
+EXTENSIONS = (".swift", ".ts", ".tsx", ".js", ".mjs", ".cjs")
+LITERAL = re.compile(r"""\.md["'`]|["'`]md["'`]""")
+ANNOTATION = re.compile(r"ci-prose:\s*(.+?)\s*$")
+COMMENT_START = ("//", "/*", "*")
+TRAILING_COMMENT = re.compile(r"\s//.*$")
+
+
+def excludes(root: Path) -> set:
+    with open(root / LIST, encoding="utf-8") as f:
+        lines = [line.strip() for line in f]
+    return {line[1:] for line in lines if line.startswith("!")}
+
+
+def scanned(path: str) -> bool:
+    if path.rsplit("/", 1)[-1] == "Package.swift":
+        return True
+    return path.startswith(TREES) and path.endswith(EXTENSIONS)
+
+
+def tracked(root: Path) -> list:
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True).stdout
+    return sorted(p for p in out.decode("utf-8").split("\0") if p and scanned(p))
+
+
+def findings(root: Path) -> list:
+    allowed = excludes(root)
+    problems = []
+    for rel in tracked(root):
+        with open(root / rel, encoding="utf-8", errors="replace") as f:
+            for number, line in enumerate(f, 1):
+                stripped = line.strip()
+                if stripped.startswith(COMMENT_START):
+                    continue
+                if not LITERAL.search(TRAILING_COMMENT.sub("", stripped)):
+                    continue
+                note = ANNOTATION.search(stripped)
+                if not note:
+                    problems.append(f"{rel}:{number}: a .md literal with no `// ci-prose:` annotation: {stripped}")
+                elif note.group(1) != "not read" and note.group(1) not in allowed:
+                    problems.append(f"{rel}:{number}: `ci-prose: {note.group(1)}` names no exclude of {LIST}")
+    return problems
+
+
+def check(root: Path) -> bool:
+    problems = findings(root)
+    for p in problems:
+        print(p)
+    if problems:
+        print(f"check-prose-readers: {len(problems)} unannotated or misannotated reader(s); "
+              f"name the exclude of {LIST} that covers the file, or `not read`")
+        return False
+    print("check-prose-readers: every .md reader names its exclude")
+    return True
+
+
+def self_test() -> bool:
+    cases = [
+        # name, files {path: text}, untracked {path: text}, expected finding count
+        ("an unannotated .md path fails", {"Tests/A/T.swift": 'let p = "docs/x.md"\n'}, {}, 1),
+        ("hasSuffix(\".md\") fails", {"Tests/A/T.swift": '$0.hasSuffix(".md")\n'}, {}, 1),
+        ("pathExtension == \"md\" fails", {"Sources/A/S.swift": 'url.pathExtension == "md"\n'}, {}, 1),
+        ("a TypeScript string fails", {"sdk/ts/src/a.ts": "readFileSync('docs/x.md')\n"}, {}, 1),
+        ("a Package.swift resource fails", {"Examples/D/Package.swift": 'resources: [.copy("notes.md")]\n'}, {}, 1),
+        ("a root Package.swift exclude fails unannotated", {"Package.swift": 'exclude: ["README.md"]\n'}, {}, 1),
+        ("an exclude annotation passes", {"Tests/A/T.swift": 'let p = "docs/core/resolver.md" // ci-prose: docs/core/resolver*.md\n'}, {}, 0),
+        ("`not read` passes", {"Package.swift": '"README.md", // ci-prose: not read\n'}, {}, 0),
+        ("an annotation naming no exclude fails", {"Tests/A/T.swift": 'let p = "docs/y.md" // ci-prose: docs/y.md\n'}, {}, 1),
+        ("a comment line is not code", {"Sources/A/S.swift": "/// see `Notes/plans/x.md`\n// and `y.md`\n * `z.md`\n"}, {}, 0),
+        ("a trailing comment is not code", {"Sources/A/S.swift": "let x = 1 // plan `Notes/plans/x.md`\n"}, {}, 0),
+        ("an untracked file isn't read", {"Tests/A/T.swift": "let x = 1\n"}, {"Examples/D/.build/checkouts/nio/Package.swift": 'exclude: ["README.md"]\n'}, 0),
+        ("a file outside the trees isn't read", {"scripts/a.ts": "readFileSync('x.md')\n"}, {}, 0),
+    ]
+    ok = True
+    for name, files, untracked, want in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            (root / LIST).write_text("Notes/**\n**/*.md\n!**/*.docc/**\n!docs/core/resolver*.md\n", encoding="utf-8")
+            for rel, text in {**files, **untracked}.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "--", LIST, *files], cwd=root, check=True)
+            got = len(findings(root))
+        if got == want:
+            print(f"ok   self-test: {name}")
+        else:
+            print(f"FAIL self-test: {name}: {got} finding(s), wanted {want}")
+            ok = False
+    return ok
+
+
+def main(argv: list) -> int:
+    if argv[:1] == ["--self-test"]:
+        return 0 if self_test() else 1
+    root = Path(argv[0]) if argv else Path(__file__).resolve().parent.parent
+    return 0 if check(root) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
