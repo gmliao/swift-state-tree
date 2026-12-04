@@ -345,7 +345,7 @@ private final class FailFirstStartMiddleware: HostMiddleware, @unchecked Sendabl
     func onShutdown(context: HostContext) async throws {}
 }
 
-@Suite("Shutdown budget (#351, decision C2a)", .actorPath)
+@Suite("Shutdown budget (#351, decision C2a)")
 struct ShutdownBudgetTests {
     @Test("the default 8 s: steps 1–2 get 2 s, the leaves end at 4 s, the destroy keeps a 4 s floor")
     func defaultSplit() {
@@ -378,7 +378,7 @@ struct ShutdownBudgetTests {
     }
 }
 
-@Suite("NIOLandHost graceful shutdown (#351)", .serialized, .timeLimit(.minutes(1)), .actorPath)
+@Suite("NIOLandHost graceful shutdown (#351)", .serialized, .timeLimit(.minutes(1)))
 struct GracefulShutdownTests {
     @Test("shutdown closes every session with 1001 after its leave, then destroys the land through the normal path")
     func leavesThenDestroy() async throws {
@@ -672,7 +672,8 @@ struct GracefulShutdownTests {
         try await f.host.shutdown()
     }
 
-    @Test("a creation that ignores cancellation doesn't hold the stored lands' destroy")
+    // `.actorPath`: `keeper.installHolds` doesn't reach the core's `.forceShutdownReturn` (the core takes it only through its own test hooks).
+    @Test("a creation that ignores cancellation doesn't hold the stored lands' destroy", .actorPath)
     func stuckCreationDoesNotHoldStoredLands() async throws {
         let events = Events()
         let destroyDeadline = Gate()
@@ -1195,7 +1196,7 @@ private final class StopResultRecorder: @unchecked Sendable {
     var value: StopLandResult? { lock.lock(); defer { lock.unlock() }; return stored }
 }
 
-@Suite("Land stop: the admin DELETE (#102)", .actorPath)
+@Suite("Land stop: the admin DELETE (#102)")
 struct LandStopTests {
     @Test("a stop runs its sessions' leaves, closes them with 4014, then destroys the land")
     func stopLeavesClosesAndDestroys() async throws {
@@ -1612,7 +1613,7 @@ private final class ProbeLog: @unchecked Sendable {
 @Suite(
     "A hosted land that fails (#535), without the host's stop hook",
     .timeLimit(.minutes(1))
-, .actorPath)
+)
 struct HostedLandFailureTests {
     private struct PlanFault: Error {}
 
@@ -1666,7 +1667,8 @@ struct HostedLandFailureTests {
         try await f.host.shutdown()
     }
 
-    @Test("an admin stop racing the teardown joins it: one destroy, the cause stays .failed")
+    // `.actorPath`: it waits for the "force-shutdown-joined" probe, which only the actor's forceShutdown fires.
+    @Test("an admin stop racing the teardown joins it: one destroy, the cause stays .failed", .actorPath)
     func adminStopJoinsTheFailedTeardown() async throws {
         let events = Events()
         let f = try await Fixture.make(land: makeLand(events: events))
@@ -1759,7 +1761,7 @@ private final class BoundedRace<T: Sendable>: @unchecked Sendable {
     }
 }
 
-@Suite("Land stop: a failed land (#535 B2)", .serialized, .timeLimit(.minutes(1)), .actorPath)
+@Suite("Land stop: a failed land (#535 B2)", .serialized, .timeLimit(.minutes(1)))
 struct FailedLandStopTests {
     @Test("a failed land is stopped by its host: sessions closed with 4016, no OnLeave, destroyed with .failed, detached")
     func failedLandIsStopped() async throws {
@@ -1893,7 +1895,8 @@ struct FailedLandStopTests {
     /// The land has no tick, so the keeper's join admits the session, schedules the input drain and
     /// returns; OnJoin runs in that drain's turn. The router's `.afterAdmit` comes after the
     /// keeper's join returned, but the drain is its own task: it may not have run yet.
-    @Test("at .afterAdmit OnJoin may not have run yet; the join's input drain applies it (#833)")
+    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core has no drain to take.
+    @Test("at .afterAdmit OnJoin may not have run yet; the join's input drain applies it (#833)", .actorPath)
     func onJoinRunsInTheInputDrainAfterAfterAdmit() async throws {
         let events = Events()
         let f = try await Fixture.make(land: makeLand(events: events))
@@ -2104,7 +2107,7 @@ struct FailedLandStopTests {
     }
 }
 
-@Suite("Land stop flights: the sessions-closed latch (#535 B2)", .actorPath)
+@Suite("Land stop flights: the sessions-closed latch (#535 B2)")
 struct StopLatchTests {
     @Test("latches are by epoch: removing an old epoch's latch keeps a newer one, and a waiter holding a removed latch still returns")
     func latchesAreByEpoch() async {

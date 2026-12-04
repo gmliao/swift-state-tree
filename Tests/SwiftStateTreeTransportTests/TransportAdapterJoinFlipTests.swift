@@ -195,7 +195,7 @@ private func eventually(_ what: String, _ condition: @Sendable () async -> Bool)
 
 @Suite(
     "Join completes in a turn (#69)"
-, .actorPath)
+)
 struct TransportAdapterJoinFlipTests {
     @Test("Tickless land: the join returns after its flip; JoinResponse, then a firstSync with OnJoin applied")
     func ticklessJoinFlips() async throws {
@@ -251,7 +251,8 @@ struct TransportAdapterJoinFlipTests {
         #expect(try #require(s0Last) < (try #require(s1First)))
     }
 
-    @Test("No committed sync within the flip timeout: the join fails with timeout")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("No committed sync within the flip timeout: the join fails with timeout", .actorPath)
     func joinTimesOut() async throws {
         let fixture = await makeFixture(tick: true)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .milliseconds(50), budget: nil)
@@ -266,7 +267,8 @@ struct TransportAdapterJoinFlipTests {
         #expect(await fixture.sent.kinds(for: s1) == [])
     }
 
-    @Test("A newer join of the player supersedes a joining session; the newer one flips")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("A newer join of the player supersedes a joining session; the newer one flips", .actorPath)
     func newerJoinSupersedes() async throws {
         let fixture = await makeFixture(tick: true)
         let s1 = SessionID("s1"), s2 = SessionID("s2"), p = PlayerID("p")
@@ -293,7 +295,8 @@ struct TransportAdapterJoinFlipTests {
         await #expect(throws: JoinFlipError.disconnected) { _ = try await join.value }
     }
 
-    @Test("Flip budget: ready joins flip first in, first out, at most the budget per commit; the tick's commit is the first")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("Flip budget: ready joins flip first in, first out, at most the budget per commit; the tick's commit is the first", .actorPath)
     func flipBudgetIsFIFO() async throws {
         let fixture = await makeFixture(tick: true)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: nil, budget: 2)
@@ -367,7 +370,8 @@ struct TransportAdapterJoinFlipTests {
         #expect(await fixture.keeper.joinSyncTurnsForTesting == 0, "no join-sync retry turn")
     }
 
-    @Test("Not registered with the transport yet: a consumed join doesn't flip until it is; its registration then flips it in a sync-only turn")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("Not registered with the transport yet: a consumed join doesn't flip until it is; its registration then flips it in a sync-only turn", .actorPath)
     func flipWaitsForRegistration() async throws {
         let fixture = await makeFixture(tick: true)
         let gate = TestGate()
@@ -443,7 +447,8 @@ struct TransportAdapterJoinFlipTests {
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
 
-    @Test("A session-targeted event before the flip is held and follows the joiner's firstSync")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("A session-targeted event before the flip is held and follows the joiner's firstSync", .actorPath)
     func sessionEventBeforeFlipIsHeld() async throws {
         let fixture = await makeFixture(tick: true)
         let s1 = SessionID("s1")
@@ -459,7 +464,8 @@ struct TransportAdapterJoinFlipTests {
         #expect(await fixture.adapter.eventsHeldForJoiningSessions == 1)
     }
 
-    @Test("Periodic land under writer back-pressure: a deferred join sync isn't retried every tick; the next periodic sync flips it")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("Periodic land under writer back-pressure: a deferred join sync isn't retried every tick; the next periodic sync flips it", .actorPath)
     func joinSyncUnderBackPressureWaitsForThePeriodicSync() async throws {
         let fixture = await makeFixture(tick: true)
         let s0 = SessionID("s0"), s1 = SessionID("s1"), s2 = SessionID("s2")
@@ -502,7 +508,8 @@ struct TransportAdapterJoinFlipTests {
         #expect(await fixture.sent.firstSyncJoins(for: s2) == 3)
     }
 
-    @Test("Periodic land: a registration inside the fold window doesn't run the folded sync ahead of the tick; the tick flips the join")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("Periodic land: a registration inside the fold window doesn't run the folded sync ahead of the tick; the tick flips the join", .actorPath)
     func registrationInFoldWindowWaitsForTheTick() async throws {
         let fixture = await makeFixture(tick: true)
         let s0 = SessionID("s0"), s1 = SessionID("s1")
@@ -605,7 +612,8 @@ struct TransportAdapterJoinFlipTests {
         #expect(await f.sent.kinds(for: ready.session) == ["joinResponse", "firstSync"])
     }
 
-    @Test("Resume, no deferred sync: step 2's join-sync turn flips the ready join")
+    // `.actorPath`: `joinSyncRequestTurnsForTesting` reads the actor's model.
+    @Test("Resume, no deferred sync: step 2's join-sync turn flips the ready join", .actorPath)
     func resumeJoinSyncTurnFlipsReadyJoin() async throws {
         let f = await makeFixture(tick: false)
         let ready = try await readyUnflippedJoin(f, session: SessionID("s1"), player: PlayerID("p1"))
@@ -711,7 +719,8 @@ struct TransportAdapterJoinFlipTests {
         #expect(try await join.value.completedInTurn)
     }
 
-    @Test("Resume, frozen again between step 1 and step 2: step 2 waits for the next resume")
+    // `.actorPath`: `joinSyncRequestTurnsForTesting` reads the actor's model.
+    @Test("Resume, frozen again between step 1 and step 2: step 2 waits for the next resume", .actorPath)
     func resumeSkipsJoinSyncAfterARefreeze() async throws {
         let f = await makeFixture(tick: false)
         let resumeGate = TestGate()
@@ -796,7 +805,7 @@ private func joinOnTickLand(_ f: Fixture, session: SessionID, player: PlayerID) 
 }
 
 
-@Suite("A join and a rebind after an adapter noted a failure (#704)", .serialized, .timeLimit(.minutes(1)), .actorPath)
+@Suite("A join and a rebind after an adapter noted a failure (#704)", .serialized, .timeLimit(.minutes(1)))
 struct JoinFlipAfterNotedFailureTests {
     @Test("a join waiting for its flip doesn't flip after an adapter noted a failure (#704, plan test 5)")
     func waitingJoinDoesNotFlip() async throws {
@@ -888,7 +897,8 @@ struct JoinFlipAfterNotedFailureTests {
         await f.keeper.waitUntilDrained()
     }
 
-    @Test("a joiner's first sync that fails notes its failure: the next sync turn runs no phase (#704, plan test 9)")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("a joiner's first sync that fails notes its failure: the next sync turn runs no phase (#704, plan test 9)", .actorPath)
     func failedFirstSyncNotesItsFailure() async throws {
         let f = await makeFixture(tick: true)
         let p1 = PlayerID("p1"), s1 = SessionID("s1")

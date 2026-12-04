@@ -231,7 +231,7 @@ private func expectReplayMatchesLive(_ run: RecordedPayloadRun, sourceLocation: 
     )
 }
 
-@Suite("A recorded payload's bytes replay to the value live applied (#700 K1a)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("A recorded payload's bytes replay to the value live applied (#700 K1a)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct RecordedPayloadReplayTests {
     static let encodings: [TransportEncoding] = [.json, .opcodeJsonArray, .messagepack]
 
@@ -280,7 +280,8 @@ struct RecordedPayloadReplayTests {
         try await expectReplayMatchesLive(run)
     }
 
-    @Test("A land that records nothing holds no payload bytes in its queued items", arguments: encodings)
+    // `.actorPath`: `pendingItemsForTesting` reads the actor's pending items.
+    @Test("A land that records nothing holds no payload bytes in its queued items", .actorPath, arguments: encodings)
     func nonRecordingItemsHoldNoBytes(encoding: TransportEncoding) async throws {
         for recording in [false, true] {
             // The inputs stay queued: no tick runs after them.

@@ -715,7 +715,7 @@ private func count(_ message: String, in frames: [Data]) -> Int {
 
 // MARK: - Tests
 
-@Suite("TransportAdapter sync phase: plan + commit", .timeLimit(.minutes(1)), .actorPath)
+@Suite("TransportAdapter sync phase: plan + commit", .timeLimit(.minutes(1)))
 struct TransportAdapterSyncPhaseTests {
 
     @Test("a legacy plan that throws ends the land at its first throw, with no follow-up (#535 row 15)", arguments: SyncPhaseEncoding.allCases)
@@ -1118,7 +1118,7 @@ struct TransportAdapterSyncPhaseTests {
 
 // MARK: - Late joiners and the broadcast key table (#90)
 
-@Suite("TransportAdapter sync phase: late joiners decode merged broadcast frames (#90)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("TransportAdapter sync phase: late joiners decode merged broadcast frames (#90)", .timeLimit(.minutes(1)))
 struct TransportAdapterSyncPhaseLateJoinerTests {
     @Test(
         "A player joining after a broadcast dynamic key was defined decodes every later frame, and so does the member",
@@ -1214,10 +1214,12 @@ extension SyncPhaseFixture {
 
 @Suite(
     "A late joiner flipped in a turn decodes every frame (#69, #90)"
-, .actorPath)
+)
 struct TransportAdapterSyncPhaseJoinFlipTests {
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
     @Test(
         "A joiner flipped after a broadcast dynamic key was defined decodes every later frame, and so does the member",
+        .actorPath,
         arguments: SyncPhaseEncoding.allCases
     )
     func flippedJoinerDecodesBroadcastKeysDefinedBeforeItJoined(encoding: SyncPhaseEncoding) async throws {
@@ -1238,7 +1240,8 @@ struct TransportAdapterSyncPhaseJoinFlipTests {
         #expect(joiner.view == (try await fixture.serverView(second: true)))
     }
 
-    @Test("path index on (the schema's path table): member and flipped joiner decode every frame")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("path index on (the schema's path table): member and flipped joiner decode every frame", .actorPath)
     func pathIndexMemberAndJoinerDecode() async throws {
         let fixture = try await SyncPhaseFixture.make(encoding: .messagepack, realMessagePack: true, pathIndex: true)
         // Every kind of path: top-level values, map keys, nested map keys, per-player slices.

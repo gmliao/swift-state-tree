@@ -90,7 +90,7 @@ private struct RequestedSyncTurnFixture {
     }
 }
 
-@Suite("Requested sync turns (#546 L2a)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("Requested sync turns (#546 L2a)", .timeLimit(.minutes(1)))
 struct TransportAdapterRequestedSyncTurnTests {
     // MARK: The binding
 
@@ -144,7 +144,8 @@ struct TransportAdapterRequestedSyncTurnTests {
         #expect(await f.keeper.syncTurnNow(via: f.adapter, reason: .lagTimer, ticket: fresh) == .committed(clearDirtyFlags: true))
     }
 
-    @Test("a writer-drain retry armed under an older binding doesn't block the current binding's")
+    // `.actorPath`: `inTurnDrainRetryBindingForTesting` reads the actor's model.
+    @Test("a writer-drain retry armed under an older binding doesn't block the current binding's", .actorPath)
     func olderBindingsRetryDoesNotBlockTheCurrentOne() async throws {
         let f = try await RequestedSyncTurnFixture.make(attached: true)
         // A defers with its writer held: its retry waits on A's writer.

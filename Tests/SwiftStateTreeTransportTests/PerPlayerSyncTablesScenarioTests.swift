@@ -327,7 +327,7 @@ private func ppScenarioCell(_ cell: String) throws -> (encoding: TransportEncodi
 
 // MARK: - Tests
 
-@Suite("The per-player tables send today's frames through failures and membership changes (#514)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("The per-player tables send today's frames through failures and membership changes (#514)", .timeLimit(.minutes(1)))
 struct PerPlayerSyncTablesScenarioTests {
     @Test("Broadcast-only syncs, joins, leaves and supersedes", arguments: ppScenarioCells)
     func failuresAndMembership(cell: String) async throws {

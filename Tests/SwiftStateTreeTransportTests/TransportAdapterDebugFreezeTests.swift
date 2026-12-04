@@ -249,7 +249,7 @@ private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
 
 // MARK: - Tests
 
-@Suite("TransportAdapter debug freeze (#79)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("TransportAdapter debug freeze (#79)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct TransportAdapterDebugFreezeTests {
 
     @Test("Freeze sends a settle cycle with pending changes; projection equals the snapshot of that state")
@@ -625,7 +625,8 @@ struct TransportAdapterDebugFreezeTests {
         await shutdown.value
     }
 
-    @Test("A shutdown while the settle's drain waits for in-flight work ends the freeze as closed, not timed out (#730)")
+    // `.actorPath`: `waitUntilFreezeRegistrationsForTesting` counts the actor's freeze registrations.
+    @Test("A shutdown while the settle's drain waits for in-flight work ends the freeze as closed, not timed out (#730)", .actorPath)
     func shutdownDuringTheDrainAnswersClosed() async throws {
         let f = try await Fixture()
         // The action's turn waits at its record, so its work stays in flight and the drain waits.
@@ -653,7 +654,8 @@ struct TransportAdapterDebugFreezeTests {
         await f.keeper.installHolds(nil)
     }
 
-    @Test("A land failure while the settle's drain waits for in-flight work ends the freeze with that failure, not landClosed or a timeout, once the work ends (#730, Review on #987)")
+    // `.actorPath`: `waitUntilFreezeRegistrationsForTesting` counts the actor's freeze registrations.
+    @Test("A land failure while the settle's drain waits for in-flight work ends the freeze with that failure, not landClosed or a timeout, once the work ends (#730, Review on #987)", .actorPath)
     func failureDuringTheDrainThrowsIt() async throws {
         let f = try await Fixture()
         // The action's turn waits at its record, so its work stays in flight and the drain waits.

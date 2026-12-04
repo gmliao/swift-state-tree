@@ -105,7 +105,7 @@ private func recordedEvents(_ keeper: LandKeeper<PublicDescriptorState>) async t
     return await recorder.getAllFrames().flatMap(\.clientEvents)
 }
 
-@Suite("A client event registered with the public descriptor init (#700 K1b-1, F11)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("A client event registered with the public descriptor init (#700 K1b-1, F11)", .timeLimit(.minutes(1)))
 struct PublicDescriptorEventIntakeTests {
     @Test("A payload that doesn't decode: no error to the client, recorded when the land records, dropped, the handler doesn't run",
           arguments: PublicDescriptorForm.allCases, [false, true])

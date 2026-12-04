@@ -169,7 +169,7 @@ func releaseAndDrain(_ land: UntypedPayloadLand, _ submit: TestGate, _ failing: 
 
 // MARK: - Tests
 
-@Suite("A closed gate stops every frame, and the keeper sees a failure noted outside a turn (#696, #704)", .serialized, .timeLimit(.minutes(1)), .actorPath)
+@Suite("A closed gate stops every frame, and the keeper sees a failure noted outside a turn (#696, #704)", .serialized, .timeLimit(.minutes(1)))
 struct ClosedGatePendingFailureTests {
     @Test("an answer completed after another answer's failure closed the gate doesn't reach the transport (#696)", arguments: UntypedPayloadEncoding.allCases)
     func replyAfterAdapterCloseIsDropped(encoding: UntypedPayloadEncoding) async throws {
@@ -272,7 +272,8 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    @Test("a sync-only turn after a noted failure ends the land before its phase (#704)")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("a sync-only turn after a noted failure ends the land before its phase (#704)", .actorPath)
     func syncOnlyTurnAfterTheNoteRunsNoPhase() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateTickLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
@@ -408,7 +409,8 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    @Test("a batch [A, a failure item, B]: A applied but gets landClosed, B is dropped with landClosed (#704)")
+    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core has no drain to take.
+    @Test("a batch [A, a failure item, B]: A applied but gets landClosed, B is dropped with landClosed (#704)", .actorPath)
     func failureItemInTheBatchClosesEveryCaller() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()

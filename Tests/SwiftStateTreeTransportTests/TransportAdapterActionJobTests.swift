@@ -228,7 +228,7 @@ private func sendReturning(_ f: Fixture, _ requestID: String, _ action: some Act
     }
 }
 
-@Suite("Adapter: actions with resolvers don't block the session's chain (tick lands)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("Adapter: actions with resolvers don't block the session's chain (tick lands)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct TransportAdapterActionJobTests {
     let s1 = SessionID("s1"), c1 = ClientID("c1")
 
@@ -255,7 +255,8 @@ struct TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting().slots == 0)
     }
 
-    @Test("A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read")
+    // `.actorPath`: `actionJobCountsForTesting` reads the actor's job table.
+    @Test("A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read", .actorPath)
     func disconnectDropsPendingResponses() async throws {
         let f = await makeFixture()
         try await f.join(s1, c1, as: "p1")
@@ -316,7 +317,8 @@ struct TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting().slots == 0)
     }
 
-    @Test("A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read")
+    // `.actorPath`: it holds `.actionSubmitted`, which the core doesn't take.
+    @Test("A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read", .actorPath)
     func disconnectDuringSubmitReturn() async throws {
         let f = await makeFixture()
         try await f.join(s1, c1, as: "p1")
@@ -338,7 +340,8 @@ struct TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1))
     }
 
-    @Test("An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped", arguments: [false, true])
+    // `.actorPath`: it holds `.actionSubmitted`, which the core doesn't take.
+    @Test("An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped", .actorPath, arguments: [false, true])
     func staleIntakeAnswer(unregistered: Bool) async throws {
         let f = await makeFixture()
         try await f.join(s1, c1, as: "p1")

@@ -212,7 +212,7 @@ private func playTies(_ f: OrdinalFixture) async throws {
     await f.adapter.waitForOutboundIdleForTesting()
 }
 
-@Suite("Tickless pass ordinals (#563) and the recorded land failure (#535 D9)", .timeLimit(.minutes(1)), .drainsFixtureKeepers, .actorPath)
+@Suite("Tickless pass ordinals (#563) and the recorded land failure (#535 D9)", .timeLimit(.minutes(1)), .drainsFixtureKeepers)
 struct TicklessPassOrdinalTests {
     @Test("Each pass is numbered from 1, and every output and seed records the pass it read after")
     func passesAndEntriesAreNumbered() async throws {
@@ -477,7 +477,8 @@ struct TicklessPassOrdinalTests {
         #expect(reason.contains("has no ordinal"), "\(reason)")
     }
 
-    @Test("A failure applied as an input in a tickless pass ends that pass: its events are dropped, live and in replay")
+    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core has no drain to take.
+    @Test("A failure applied as an input in a tickless pass ends that pass: its events are dropped, live and in replay", .actorPath)
     func ticklessFailureInsideAPass() async throws {
         let f = await OrdinalFixture.make(encoding: .messagepack)
         try await f.join(1)

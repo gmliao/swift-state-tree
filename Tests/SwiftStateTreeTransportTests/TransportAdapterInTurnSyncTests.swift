@@ -421,7 +421,7 @@ private struct InTurnSyncFixture {
 @Suite(
     "In-turn sync: the sync phase inside the keeper turn",
     .timeLimit(.minutes(1))
-, .actorPath)
+)
 struct TransportAdapterInTurnSyncTests {
 
     @Test("in-turn sync only for the adapter's own keeper; for another keeper the adapter answers false")
@@ -667,7 +667,8 @@ struct TransportAdapterInTurnSyncTests {
         return (keeper, adapter, transport, session)
     }
 
-    @Test("coincident-sync rule: a sync due within the window of the next tick folds into that tick turn")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("coincident-sync rule: a sync due within the window of the next tick folds into that tick turn", .actorPath)
     func coincidentSyncFolds() async throws {
         // Loops run (hourly), so the keeper has a tick task and a sync task; the test sets the
         // next tick deadline and runs one sync loop iteration by hand.
@@ -711,7 +712,8 @@ struct TransportAdapterInTurnSyncTests {
         await f.keeper.forceShutdown()
     }
 
-    @Test("cadence: with tick ≠ sync interval, state frames keep the sync loop's interval (stepped)")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("cadence: with tick ≠ sync interval, state frames keep the sync loop's interval (stepped)", .actorPath)
     func cadenceKeepsSyncLoopInterval() async throws {
         // A simulated 1 s with ticks every 20 ms and syncs every 50 ms, stepped by hand: the
         // loops run hourly (so the keeper has both tasks) and never fire. At an instant with

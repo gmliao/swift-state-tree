@@ -217,7 +217,7 @@ private struct RoutedSupersedeHarness {
     }
 }
 
-@Suite("A routed join superseded during its OnJoin resolvers (#860)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("A routed join superseded during its OnJoin resolvers (#860)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededTests {
     @Test("Its JOIN_DENIED is the session's last frame, with the 4017 superseded close behind it; the newer join keeps the player")
     func supersededJoinClosesWith4017() async throws {
@@ -332,7 +332,8 @@ struct RoutedJoinSupersededTests {
         await h.expectSupersededAnswer(connection)
     }
 
-    @Test("A routed join fenced out at its kick (J2c) by a later join gets the 4017 close, never reaches OnJoin or the admission, and leaves no join bookkeeping")
+    // `.actorPath`: `waitForLeaveEndWaitersForTesting` counts the actor's leave-end waiters.
+    @Test("A routed join fenced out at its kick (J2c) by a later join gets the 4017 close, never reaches OnJoin or the admission, and leaves no join bookkeeping", .actorPath)
     func fencedAtTheKickClosesWith4017() async throws {
         // No join budget: no deadline is part of the ordering.
         let h = try await RoutedSupersedeHarness.make(joinBudget: .zero)
@@ -394,7 +395,8 @@ struct RoutedJoinSupersededTests {
         #expect(bookkeeping.expectedAdmission == false && bookkeeping.memberJoinAttempt == false, "left behind: \(bookkeeping)")
     }
 
-    @Test("A routed join parked behind its player's leave in flight, and superseded by a later join parked behind it too, gets the 4017 close, never reaches OnJoin or the admission, and leaves no join bookkeeping (#943)")
+    // `.actorPath`: `waitForLeaveEndWaitersForTesting` counts the actor's leave-end waiters.
+    @Test("A routed join parked behind its player's leave in flight, and superseded by a later join parked behind it too, gets the 4017 close, never reaches OnJoin or the admission, and leaves no join bookkeeping (#943)", .actorPath)
     func parkedLoserClosesWith4017() async throws {
         let h = try await RoutedSupersedeHarness.make(joinBudget: .zero)
         let adapter = h.container.transportAdapter
@@ -555,7 +557,7 @@ private struct StandaloneSupersedeHarness {
     }
 }
 
-@Suite("A standalone adapter's legacy join superseded by a newer join answers with the 4017 close (#947)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("A standalone adapter's legacy join superseded by a newer join answers with the 4017 close (#947)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct StandaloneJoinSupersededTests {
     @Test("Superseded during its OnJoin resolvers: JOIN_DENIED is the session's last frame, with the 4017 close behind it")
     func supersededAtOnJoin() async throws {
@@ -576,7 +578,8 @@ struct StandaloneJoinSupersededTests {
         await h.expectSupersededAnswer(session, connection, ended: ended)
     }
 
-    @Test("Fenced out at its kick (J2c) by a later join: JOIN_DENIED is the session's last frame, with the 4017 close behind it")
+    // `.actorPath`: `waitForLeaveEndWaitersForTesting` counts the actor's leave-end waiters.
+    @Test("Fenced out at its kick (J2c) by a later join: JOIN_DENIED is the session's last frame, with the 4017 close behind it", .actorPath)
     func supersededAtTheKick() async throws {
         let h = await StandaloneSupersedeHarness.make()
         // A holds the player; its OnLeave (the adapter's join's kick of it) is held.
