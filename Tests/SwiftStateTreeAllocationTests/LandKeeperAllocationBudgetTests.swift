@@ -118,8 +118,9 @@ struct LandKeeperAllocationBudgetTests {
     /// Linux x86_64).
     static let emptyTickTurnBudget: Int64 = handlerCallBudget
 
-    /// The core path's budgets (Review r1 on #1074, MF1). Provisional until the release run on
-    /// Linux names each allocation the core's step adds; that run sets them.
+    /// The core path's budgets (Review r1 on #1074, MF1): equal to the actor's, measured in a
+    /// release build on Linux x86_64 with Swift 6.4.3 at 6ffa8a00 (empty tick turn 7, tickless
+    /// action turn 10, every counted turn on both paths).
     static let coreEmptyTickTurnBudget: Int64 = emptyTickTurnBudget
     static let coreTicklessActionTurnBudget: Int64 = ticklessActionTurnBudget
 
@@ -185,6 +186,8 @@ struct LandKeeperAllocationBudgetTests {
             await keeper.stepTickOnce()
         }
         let budget = path == .core ? Self.coreEmptyTickTurnBudget : Self.emptyTickTurnBudget
+        // Logged on a pass too, so a measurement run reads the counts without a failure.
+        print("allocation budget: empty tick turn, \(path): \(counted)")
         #expect(counted == [Int64](repeating: budget, count: Self.countedTurns), "\(path): \(counted)")
     }
 
@@ -219,6 +222,8 @@ struct LandKeeperAllocationBudgetTests {
             )
         }
         let budget = path == .core ? Self.coreTicklessActionTurnBudget : Self.ticklessActionTurnBudget
+        // Logged on a pass too, so a measurement run reads the counts without a failure.
+        print("allocation budget: tickless action turn, \(path): \(counted)")
         #expect(counted == [Int64](repeating: budget, count: Self.countedTurns), "\(path): \(counted)")
     }
 }
