@@ -105,6 +105,11 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// `waitForInputDrainIdleForTesting`'s callers (`.awaitInputDrainIdle`): answered by the
     /// first step that leaves no input drain scheduled, or by the core's end (Review r2 on #1074).
     var inputDrainIdle: [InputID] = []
+    /// The `.waitCount` callers parked, at most: the gate on `answerWaitCountWaits`, which skips
+    /// its work at 0 (Review r2 on #1074). Raised at each park and recounted from the barrier by
+    /// each answer, so a wait withdrawn elsewhere (a cancel) only delays the recount; `endCore`
+    /// zeroes it. Not part of `isEmpty`. Always 0 in production.
+    var waitCountParked: Int = 0
     /// `stepTickOnce`'s callers (a `.tickDue` with a caller), in tick order (4d-5 PR B).
     var ticks: [KeeperTickWait] = []
 
@@ -1019,6 +1024,7 @@ extension KeeperModel: TurnMachine {
             } else {
                 switch turn.wait(caller, on: .waitCount(kind, atLeast: atLeast), holding: .syncWorkWait) {
                 case .waiting:
+                    coreBarrierWaits.waitCountParked += 1
                     store.testHooks.waitCountWaitParked?()
                 case .refused(_, .cancelled):
                     turn.reply(to: caller, .failure(CancellationError()))
@@ -1181,7 +1187,13 @@ extension KeeperModel: TurnMachine {
                 break
             }
             guard didInitialize else {
-                if let caller = turn.input { coreBarrierWaits.stopsAwaitingInitialization.append(caller) }
+                if let caller = turn.input {
+                    coreBarrierWaits.stopsAwaitingInitialization.append(caller)
+                    // Counted as an initialization waiter, as the actor's `forceShutdown` counts
+                    // when it enters `ensureInitialized` behind a started initialization (Review
+                    // r2 on #1074); a stop that arrives before the start isn't, on either path.
+                    if initializationPhase != .notStarted { store.testHooks.initializationArrivals += 1 }
+                }
                 stopAwaitsInitialization = true
                 break
             }
@@ -1263,7 +1275,10 @@ extension KeeperModel: TurnMachine {
         // The side is read only when a freeze caller is parked: this runs after every step.
         if !coreBarrierWaits.freeze.isEmpty { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
         if !coreBarrierWaits.actionJobs.isEmpty { answerActionJobWaits(&turn) }
-        answerWaitCountWaits(arrivals: (store.testHooks.initializationArrivals, store.testHooks.freezeArrivals), &turn)
+        // Test-only: the side's arrival counts are read only when a `.waitCount` caller parked.
+        if coreBarrierWaits.waitCountParked > 0 {
+            answerWaitCountWaits(arrivals: (store.testHooks.initializationArrivals, store.testHooks.freezeArrivals), &turn)
+        }
         if !coreBarrierWaits.inFlightWork.isEmpty, debugInFlightWork == 0 {
             for caller in coreBarrierWaits.inFlightWork { turn.reply(to: caller, .success(.done)) }
             coreBarrierWaits.inFlightWork.removeAll()
@@ -1492,6 +1507,7 @@ extension KeeperModel: TurnMachine {
         done += turn.release { key in if case .requestedSyncWork = key { true } else { false } }.map(\.caller)
         // The waiter counts' test waits: an ended core answers them, as `.awaitWaitCount` does.
         done += turn.release { key in if case .waitCount = key { true } else { false } }.map(\.caller)
+        coreBarrierWaits.waitCountParked = 0
         for caller in done { turn.reply(to: caller, .success(.done)) }
         // A slot reader parked before the end, its slot with no record in flight (an early
         // `endCore` with the job held): nothing will fill the slot, so it throws now, as a read
@@ -1544,12 +1560,18 @@ extension KeeperModel: TurnMachine {
 
     /// Answers the `.awaitWaitCount` callers whose count is reached, at the end of a step.
     mutating func answerWaitCountWaits(arrivals: (initialization: Int, freezes: Int), _ turn: inout Turn<KeeperModel<State>>) {
+        // Test-only work: skipped unless a `.waitCount` caller is still parked (Review r2 on #1074).
+        guard coreBarrierWaits.waitCountParked > 0 else { return }
         let leaveEndWaiters = leaveEndWaiterCounts(&turn)
         let initialization = (arrivals.initialization, didInitialize), freezes = arrivals.freezes
+        var parked = 0
         let released = turn.release { key in
             guard case let .waitCount(kind, atLeast) = key else { return false }
+            parked += 1
             return Self.waitCountReached(kind, atLeast: atLeast, initialization: initialization, freezes: freezes, leaveEndWaiters: leaveEndWaiters)
         }
+        // The recount: the `.waitCount` callers the barrier still holds.
+        coreBarrierWaits.waitCountParked = parked - released.count
         for wait in released { turn.reply(to: wait.caller, .success(.done)) }
     }
 

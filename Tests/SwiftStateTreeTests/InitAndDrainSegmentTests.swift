@@ -330,6 +330,27 @@ struct InitAndDrainSegmentTests {
         await keeper.forceShutdown()
     }
 
+    /// Review r2 on #1074: a stop that arrives during a started initialization is counted as an
+    /// initialization waiter on both paths. The actor's `forceShutdown` counts when it enters
+    /// `ensureInitialized`; the core's `.shutdown` parks in `stopsAwaitingInitialization`, where
+    /// it was not counted, so a count that waited for it hung until the initialization ended.
+    @Test("T1s: held in OnInitialize's resolvers, a stop that is the only waiter is counted as an initialization waiter", arguments: [LandKeeperPath.actor, .core])
+    func stopDuringInitializationIsCounted(path: LandKeeperPath) async throws {
+        let (landID, gate) = segmentLandID("init")
+        defer { gate.release() }
+        let keeper = LandKeeperTesting.$path.withValue(path) { makeSegmentKeeper(tick: false, landID: landID) }
+        #expect((keeper.liveTurns != nil) == (path == .core))
+        guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
+        let stop = Task { await keeper.forceShutdown() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await keeper.waitForInitializationWaitersForTesting(1) }) else {
+            Issue.record("the stop waiting for the initialization was never counted"); gate.release(); return
+        }
+        gate.release()
+        guard case .finished = await raceDeadline(.seconds(10), { await stop.value }) else {
+            Issue.record("the stop never returned after the initialization"); return
+        }
+    }
+
     // `.actorPath`: holds at the initialization's record handoff, which the core doesn't take through `installHolds`
     @Test("T2: held at the initialization's record, OnInitialize is applied, didInitialize is false and no loop is configured yet", .actorPath, arguments: [false, true])
     func heldAtInitializeRecord(tick: Bool) async throws {

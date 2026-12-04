@@ -1548,6 +1548,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// initialization ends first or the waiting task is cancelled, so a wrong count fails its
     /// test instead of hanging it (#447). True when `count` calls waited.
     /// `registered` runs once the watcher is in place, so a test can cancel a registered one.
+    /// On the core path the count is the core's: each `.awaitInitialized` and each stop that
+    /// parks behind a started initialization (Review r2 on #1074). One difference remains: under
+    /// `defersInitialization`, the actor doesn't count the entry that starts the initialization,
+    /// while the core counts that entry's `.awaitInitialized` if it parks.
     package func waitForInitializationWaitersForTesting(
         _ count: Int,
         registered: (@Sendable () -> Void)? = nil
