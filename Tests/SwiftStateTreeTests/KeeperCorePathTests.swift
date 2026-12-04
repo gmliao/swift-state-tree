@@ -1252,6 +1252,18 @@ struct KeeperCoreLoopTests {
         }
     }
 
+    /// `looping`, with the live state-hash recording on, so each tick submits a record and its
+    /// handoff takes `.turnRecord` on both paths.
+    private func loopingRecorded(_ path: CorePathCase, _ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
+        TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
+            LandKeeperTesting.$path.withValue(path.path) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
+                                            enableLiveStateHashRecording: true, enableLoopPhaseOffset: false,
+                                            landID: "core-loops-\(name)-\(UUID().uuidString)")
+            }
+        }
+    }
+
     /// Whether `task` ends within the bound: a loop that never ends is a recorded failure, not a
     /// hang (a suite's time limit doesn't interrupt a test blocked on a task's value).
     private func ends(_ task: Task<Void, Never>?) async -> Bool {
@@ -1319,6 +1331,91 @@ struct KeeperCoreLoopTests {
         await keeper.forceShutdown()
     }
 
+    /// Probe P-C1 (L2): the actor's tick loop awaits `runTick`, its record's handoff included,
+    /// before it computes the next deadline, so an overrun skips. The core's loop only sends:
+    /// does a second tick start while the first one's record is held? Pins the actor's rule.
+    @Test("P-C1: a tick whose record handoff is held across three deadlines starts no other tick; the loop skips to the next deadline", arguments: CorePathCase.allCases)
+    func tickOverrunWithAHeldRecord(_ path: CorePathCase) async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = loopingRecorded(path, clock, "overrun-\(path.rawValue)")
+        await keeper.awaitInitialization()
+        let recordHold = TestGate()
+        defer { recordHold.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await recordHold.arrive()
+        }
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        guard await recordHold.waitForArrivals(1) else {
+            Issue.record("tick 0's record never reached its handoff"); return
+        }
+        // Three more deadlines pass while tick 0's record is held.
+        let interval = Duration.seconds(3600)
+        let late = first + interval * 3
+        clock.advance(to: late)
+        recordHold.open()
+        // Settled: the loop sleeps toward the first deadline after `late`.
+        var deadline: ContinuousClock.Instant?
+        repeat {
+            deadline = await clock.nextSleep()
+        } while deadline != nil && deadline! <= late
+        #expect(deadline == late + interval, "the loop didn't settle on the next deadline: \(String(describing: deadline))")
+        let committed = await keeper.debugLastCommittedTickId()
+        print("P-C1 \(path.rawValue): record handoffs \(recordHold.arrivalCount), last committed tick \(committed)")
+        #expect(recordHold.arrivalCount == 1 && committed == 0, "a tick started while tick 0's record was held: handoffs \(recordHold.arrivalCount), last tick \(committed)")
+        await keeper.forceShutdown()
+    }
+
+    /// Probe P-C4 (L8): a tick loop woken before a drain sends after it: its send steps nothing.
+    /// Held right after the wake, before the loop takes the core.
+    @Test("P-C4: a tick loop held after its wake while the land drains sends nothing that ticks, and ends")
+    func wokenLoopAfterTheDrainTicksNothing() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "woken-\(UUID().uuidString)")
+        await keeper.awaitInitialization()
+        let wake = TestGate()
+        defer { wake.open() }
+        await keeper.installHolds { point in
+            guard point == .tickLoopWake else { return }
+            await wake.arrive()
+        }
+        let core = try #require(keeper.liveTurns)
+        let (tickLoop, _) = await core.loopTasksForTesting()
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        guard await wake.waitForArrivals(1) else { Issue.record("the loop never woke"); return }
+        let before = await keeper.debugLastCommittedTickId()
+        await keeper.forceShutdown()
+        wake.open()
+        #expect(await ends(tickLoop), "the old loop ends")
+        #expect(await keeper.debugLastCommittedTickId() == before, "the woken loop ticked after the drain")
+    }
+
+    /// Probe P-C5 (L10): a failing land emits no `.drainStarting`; its failure teardown ends the
+    /// loops in the flush, before the transport hears (held at `.landFailedTeardown`).
+    @Test("P-C5: a land failure ends both loops before its teardown's drain starts")
+    func landFailureEndsTheLoops() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "failure-\(UUID().uuidString)")
+        await keeper.awaitInitialization()
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        let core = try #require(keeper.liveTurns)
+        let (tickLoop, syncLoop) = await core.loopTasksForTesting()
+        #expect(tickLoop != nil && syncLoop != nil, "both loops run")
+        await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "p-c5", position: LandFailurePosition(stage: .syncPhase)))
+        guard await teardown.waitForArrivals(1) else { Issue.record("the teardown never started"); return }
+        #expect(await ends(tickLoop), "the tick loop runs on after the failure")
+        #expect(await ends(syncLoop), "the sync loop runs on after the failure")
+        teardown.open()
+        await keeper.waitUntilDrained()
+    }
+
     @Test("4e S2: a keeper dropped without a drain releases its core while both loops sleep, and the loops end")
     func droppedKeeperReleasesTheCore() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
@@ -1339,6 +1436,39 @@ struct KeeperCoreLoopTests {
     }
 }
 
+
+/// P-C2's count of sync steps (the `StateSync` callback runs once per step).
+private final class SyncStepCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func bump() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
+/// Probe P-C2 (L3), a measurement, not a test: the sync loop sleeps on the continuous clock, so
+/// its cadence can only be timed. Runs only with `SST_PROBE_PC2=1` (the cloud job).
+@Suite("P-C2: the sync loop's cadence on each path (measurement)", .serialized)
+struct SyncCadenceProbe {
+    @Test("P-C2: sync steps over 1 s at a 10 ms interval, no tick", .enabled(if: ProcessInfo.processInfo.environment["SST_PROBE_PC2"] == "1"), arguments: CorePathCase.allCases)
+    func syncCadence(_ path: CorePathCase) async throws {
+        let counter = SyncStepCounter()
+        let definition = Land("p-c2-sync-\(path.rawValue)", using: RoutingPinState.self) {
+            Lifetime {
+                StateSync(every: .milliseconds(10)) { _, _ in counter.bump() }
+            }
+        }
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<RoutingPinState>(definition: definition, initialState: RoutingPinState(), enableLoopPhaseOffset: false)
+        }
+        await keeper.awaitInitialization()
+        let start = counter.value
+        try await safeTaskSleep(for: .seconds(1)) // wall-clock: a cadence measurement (P-C2), cloud only
+        let steps = counter.value - start
+        print("P-C2 \(path.rawValue): sync steps in 1 s at 10 ms: \(steps)")
+        #expect(steps > 0, "no sync step ran")
+        await keeper.forceShutdown()
+    }
+}
 
 /// Released when the transport deinits: the core's side is its last holder.
 private final class ReleaseSignal: @unchecked Sendable {

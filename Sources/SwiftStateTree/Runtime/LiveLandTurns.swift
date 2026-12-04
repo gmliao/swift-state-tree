@@ -255,6 +255,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         let clock = tickLoopClock
         appliedTickPhaseOffset = phaseOffset
         tickLoopConfiguredAt = clock.now()
+        let holdBox = keeperHolds
         tickLoop = Task { [weak self] in
             if phaseOffset > .zero { await clock.sleepFor(phaseOffset) }
             var nextTickTime = clock.now() + interval
@@ -262,6 +263,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             if let core = self { await core.noteNextTickDeadline(nextTickTime) } else { return }
             while !Task.isCancelled {
                 if clock.now() < nextTickTime { await clock.sleepUntil(nextTickTime) }
+                await holdBox.holds.at(.tickLoopWake)
                 guard let core = self else { return }
                 await core.loopTick(epoch: epoch)
                 nextTickTime = nextTickTime + interval
