@@ -483,7 +483,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
     package var joinSyncRequestTurnsForTesting: Int { model.joinSyncRequestTurnsForTesting }
     var joinSyncTurnsForTesting: Int { model.joinSyncTurnsForTesting }
-    var requestedSyncTurnsForTesting: [SyncTurnReason: Int] { model.requestedSyncTurnsForTesting }
+    var requestedSyncTurnsForTesting: [SyncTurnReason: Int] { modelCounter("requestedSyncTurnsForTesting", refused: [:]) { $0.requestedSyncTurnsForTesting } }
 
     /// What the keeper is fixed with at init: the definition and its own configuration.
     nonisolated let behavior: KeeperBehavior<State>
@@ -656,7 +656,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: the transport attached now (after the destruction, the released placeholder,
     /// `ReleasedLandTransport`, #346).
-    var transportForTesting: LandKeeperTransport? { transport }
+    var transportForTesting: LandKeeperTransport? {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.attachedTransportForTesting() } }
+        return transport
+    }
 
     /// Tests: the land's generator now.
     var landRandomForTesting: DeterministicRng { model.landRandom }
@@ -960,6 +963,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Installs the side's probe (tests only).
     func setInTurnProbeForTesting(_ probe: (@Sendable (String) -> Void)?) {
+        // The core path: the core side's probe, which its steps fire (Review r1 on #1074, MF1).
+        if let liveTurns { forwardSync(to: liveTurns) { $0.setInTurnProbeForTesting(probe) }; return }
         turnSide.probe = probe
     }
 
@@ -1007,12 +1012,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Whether the tick loop has been started (tests only).
     func hasTickLoopForTesting() -> Bool {
-        tickTask != nil
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.hasLoopsForTesting().tick } }
+        return tickTask != nil
     }
 
     /// Whether the sync loop has been started (tests only).
     func hasSyncLoopForTesting() -> Bool {
-        syncTask != nil
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.hasLoopsForTesting().sync } }
+        return syncTask != nil
     }
 
     /// Installs `inTurnYieldForTesting` (tests only).
@@ -1036,17 +1043,23 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests only: the cadence diagnostics in one call, without copying the state (a sampler's
     /// probe on the keeper's executor stays small).
     func cadenceCountersForTesting() -> (deferredTurns: Int, foldedSyncs: Int, overdueFoldedSyncs: Int, lateFoldedSyncs: Int, ticksStarted: Int64) {
-        (model.inTurnDeferredTurns, model.foldedSyncs, model.overdueFoldedSyncs, model.lateFoldedSyncs, model.nextTickId)
+        modelCounter("cadenceCountersForTesting", refused: (0, 0, 0, 0, 0)) {
+            ($0.inTurnDeferredTurns, $0.foldedSyncs, $0.overdueFoldedSyncs, $0.lateFoldedSyncs, $0.nextTickId)
+        }
     }
 
     /// Tests only: one sync loop iteration (`runSync`), as the loop runs it.
     func runSyncLoopIterationForTesting() async {
+        // The actor's `runSync` only: on the core the sync loop is the core's (a crash, not a
+        // skip, so a default-path test that reaches it fails loudly; Review r1 on #1074).
+        precondition(liveTurns == nil, "runSyncLoopIterationForTesting runs the actor's sync loop body")
         await runSync()
     }
 
     /// Tests only: one sync loop iteration that reads `now` as its clock for the coincident-sync
     /// check, so a test decides fold and overdue without depending on scheduling.
     func runSyncLoopIterationForTesting(at now: ContinuousClock.Instant) async {
+        precondition(liveTurns == nil, "runSyncLoopIterationForTesting(at:) runs the actor's sync loop body")
         syncClockForTesting = now
         defer { syncClockForTesting = nil }
         await runSync()
@@ -1058,6 +1071,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests only: one `stepTickOnce` whose tick turn reads `now` as its start, for the folded
     /// sync's lateness (#232).
     func stepTickOnceForTesting(at now: ContinuousClock.Instant) async {
+        // The core's tick takes no injected clock: `at` would be ignored there (Review r1 on
+        // #1074, nit). A crash, not a skip.
+        precondition(liveTurns == nil, "stepTickOnceForTesting(at:) sets the actor's tick clock")
         tickClockForTesting = now
         defer { tickClockForTesting = nil }
         await stepTickOnce()
@@ -1068,7 +1084,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: the sequences of the queued inputs, in queue order.
     func pendingItemSequencesForTesting() -> [Int64] {
-        model.pendingItems.map(\.sequence)
+        modelCounter("pendingItemSequencesForTesting", refused: []) { $0.pendingItems.map(\.sequence) }
     }
 
     /// Tests only (#700 K2-1b): the initialization's and the drain's flags, read while a test
@@ -4596,6 +4612,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests only: waits until no tickless input task is in flight (`debugBeginWork`, counted
     /// before the call that started it returned), then until its recorder submissions are in.
     func waitForInFlightWorkForTesting() async {
+        // The core path: the core's own count (Review r1 on #1074, MF2); the keeper's model is
+        // idle there. The recorder's tracker is the one the core submits through.
+        if let liveTurns {
+            await liveTurns.bindOwned()
+            await liveTurns.waitForInFlightWorkForTesting()
+            await recorderSubmissions.waitForAll()
+            return
+        }
         while model.debugInFlightWork > 0 {
             // Its own ID space, counting down from the top: a test's wait leaves the model's
             // `debugNextWaiterID` alone, so the differential cases' digests don't depend on
@@ -4611,7 +4635,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: the next sync-stream position (how many entries were numbered).
     func syncStreamCounterForTesting() -> UInt64 {
-        model.syncStreamCounter
+        modelCounter("syncStreamCounterForTesting", refused: 0) { $0.syncStreamCounter }
     }
 
     /// Submits `record` after every earlier submission (turn order) and returns once it is

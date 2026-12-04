@@ -169,6 +169,10 @@ extension LiveLandTurns {
         }
         return stream
     }
+    /// Calls `hook` in each step that parks a `waitForInFlightWorkForTesting` caller.
+    func onInFlightWorkWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
+        store.testHooks.inFlightWorkWaitParked = hook
+    }
     /// Calls `hook` when `waitForDrainTaskForTesting` is about to await the teardown task.
     func onTeardownWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.teardownWaitParked = hook

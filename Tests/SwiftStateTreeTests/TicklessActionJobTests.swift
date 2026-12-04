@@ -323,6 +323,41 @@ struct TicklessActionJobTests {
         await #expect(throws: ActionResultUnavailable.self) { _ = try await keeper.awaitActionResult(sequence: sequence) }
     }
 
+    /// Review r1 on #1074, MF2: `waitForInFlightWorkForTesting` waits for the core's work on the
+    /// core path, where it read the keeper's idle model and returned at once. A tickless action
+    /// whose record is held is work in flight: the wait parks, and returns once it is taken.
+    @Test("On the core path, waitForInFlightWorkForTesting waits for the core's work in flight")
+    func inFlightWorkWaitFollowsTheCore() async throws {
+        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let core = try #require(keeper.liveTurns)
+        let record = TestGate()
+        defer { record.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await record.arrive()
+        }
+        let parked = TestGate()
+        parked.open()
+        await core.onInFlightWorkWaitParkForTesting { Task { await parked.arrive() } }
+        let key = TicklessJobGates.freshKey()
+        TicklessJobGates.gate(key).release()
+        let sequence = try await submitPending(keeper, key: key, tag: "work")
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await record.waitForArrivals(1) }) else {
+            Issue.record("the action's record never reached its handoff"); return
+        }
+        let waiter = Task { await keeper.waitForInFlightWorkForTesting() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("the wait didn't park on the core's work"); waiter.cancel(); return
+        }
+        record.open()
+        guard case .finished = await raceDeadline(.seconds(10), { await waiter.value }) else {
+            Issue.record("the wait never returned after the record"); return
+        }
+        let result = try await readResult(keeper, sequence)
+        #expect(ack(try #require(try result?.get()))?.entry == "work")
+    }
+
     /// Review r1 on #1063: one rule for `waitForActionJobs` on an ended core: a caller arriving
     /// after the end is answered at once, as `endCore` answers a parked one, with the job held.
     @Test("An ended core answers waitForActionJobs at once while a job is held")

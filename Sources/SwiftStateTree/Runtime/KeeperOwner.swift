@@ -369,6 +369,29 @@ extension LiveLandTurns {
     func waitForActionJobs() async {
         _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
     }
+
+    /// `LandKeeper.waitForInFlightWorkForTesting()`: the `.awaitInFlightWork` call, answered once
+    /// the core's work in flight is 0 (Review r1 on #1074, MF2).
+    func waitForInFlightWorkForTesting() async {
+        _ = try? await callNoted(.awaitInFlightWork, cancellation: .ignoresCancel)
+    }
+
+    /// `LandKeeper.transportForTesting`: the core side's attached transport (after the
+    /// destruction, its released stand-in).
+    func attachedTransportForTesting() -> (any LandKeeperTransport)? { store.withSide { $0.attachedTransport } }
+
+    /// `LandKeeper.hasTickLoopForTesting` / `hasSyncLoopForTesting`: the core's loop tasks.
+    func hasLoopsForTesting() -> (tick: Bool, sync: Bool) {
+        let tasks = loopTasksForTesting()
+        return (tasks.tick != nil, tasks.sync != nil)
+    }
+
+    /// `LandKeeper.setInTurnProbeForTesting`: the core side's probe, which the core's steps fire
+    /// ("turn-begin", "turn-end", …). Binds the store first: a probe can be set before start.
+    func setInTurnProbeForTesting(_ probe: (@Sendable (String) -> Void)?) {
+        bindOwned()
+        store.withSide { $0.probe = probe }
+    }
 }
 
 /// The facade's freeze, debug and stop entries on the live owner (plan §15, 4d-4).
