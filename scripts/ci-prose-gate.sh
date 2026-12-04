@@ -320,7 +320,7 @@ def self_test():
                 "head_repository": {"full_name": repo}}
 
     cancelled("an older head's run is cancelled", [1], branch_runs=[brun(1, A, "T1")], compare={(B, A): {"status": "behind"}})
-    cancelled("a newer run is kept", [], branch_runs=[brun(2, C, "T7")], compare={(B, C): {"status": "ahead"}})
+    cancelled("a newer run is kept, even a force-pushed head's", [], branch_runs=[brun(2, C, "T7")], compare={(B, C): {"status": "diverged"}})
     cancelled("a descendant's run created first is kept", [], branch_runs=[brun(2, C, "T3")], compare={(B, C): {"status": "ahead"}})
     cancelled("a completed run is left alone", [], branch_runs=[brun(1, A, "T1", status="completed")])
     cancelled("this head's own runs are left alone", [], branch_runs=[brun(1, B, "T1")])
