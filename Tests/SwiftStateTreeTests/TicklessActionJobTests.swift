@@ -259,15 +259,19 @@ struct TicklessActionJobTests {
         let keeper = try await LandKeeperTesting.$path.withValue(path.path) { try await makeKeeper(withPort: true) }
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let key = TicklessJobGates.freshKey()
+        // Every wait below is bounded, and the gate opens on every exit (Review r3 on #1063).
+        defer { TicklessJobGates.gate(key).release() }
         let sequence = try await submitPending(keeper, key: key, tag: "held")
         guard await TicklessJobGates.gate(key).waitUntilEntered() else { return }
         // The drain starts while the job is held, so the drain fills its slot (`landClosed`),
         // then the job is let go (Review r2 on #1063: no race between the stop and the release).
         let stop = Task { await keeper.forceShutdown() }
-        await keeper.waitUntilDrainStartedForTesting()
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.waitUntilDrainStartedForTesting() }) else {
+            Issue.record("the stop's drain never started"); return
+        }
         TicklessJobGates.gate(key).release()
-        await stop.value
-        await keeper.waitUntilDrained()
+        guard case .finished = await raceDeadline(.seconds(10), { await stop.value }) else { Issue.record("the stop never returned"); return }
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) else { Issue.record("the drain never finished"); return }
         let result = try await readResult(keeper, sequence)
         guard case .failure(let filled)? = result else { Issue.record("the drain's slot answered \(String(describing: result))"); return }
         #expect(filled as? LandInputRejection == .landClosed, "the drain's slot: \(filled)")

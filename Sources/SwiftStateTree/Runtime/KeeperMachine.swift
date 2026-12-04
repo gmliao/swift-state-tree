@@ -909,6 +909,11 @@ extension KeeperModel: TurnMachine {
         case .joinCallerCancelled:
             wakeCancelledLeaveWaits(behavior, store, &turn)
         case let .awaitRequestedSyncWork(atMost):
+            // A level, not a crossing (Review r3 on #1063): the caller is answered once the count
+            // is at most `atMost`, at once when it already is, as the keeper's waiter returns
+            // without waiting; a parked caller is answered at the end of the first step that
+            // leaves it there (`answerSyncWorkWaits`). A count that falls and rises inside one
+            // step answers nobody: a step is one turn, and its end is the level seen.
             guard let caller = turn.input else { break }
             if requestedSyncWork <= atMost || !turn.isLive(.land) {
                 turn.reply(to: caller, .success(.done))
@@ -1123,7 +1128,6 @@ extension KeeperModel: TurnMachine {
         // backstop applied ends the land in this step (Review r1 on #997, MF1).
         applyLateReentryOutsideFrame(behavior, store, since: stepBaseline, endsTicklessTurn: true)
         releaseCoreHeldIntakes(behavior, store, &turn)
-        answerSyncWorkWaits(&turn)
         // To a fixpoint (Review on #983): a released join's J2c runs here, after the teardown
         // and the stop's resume, so whatever it stores that they read (a land failure, a leave
         // marker's end) is seen by another pass, not by a next step that may never come. The
@@ -1134,6 +1138,10 @@ extension KeeperModel: TurnMachine {
         } while releaseEndedLeaveWaits(behavior, store, &turn)
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
+        // After every place in the step that ends a follow-up's work, the staging included (a
+        // request the core can't make ends its work there): the level the step leaves (Review
+        // r3 on #1063).
+        answerSyncWorkWaits(&turn)
         runCoreJobEffects(store, &turn)
         // The side is read only when a freeze caller is parked: this runs after every step.
         if !coreBarrierWaits.freeze.isEmpty { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
@@ -2701,7 +2709,11 @@ extension KeeperModel {
         case .syncWorkWait:
             // A withdrawn caller has its `CancellationError`; `endCore` releases these before
             // `endAll`, so an end answers one only if a wait slipped past it.
-            if case .ended = why { turn.reply(to: ended.caller, .success(.done)) }
+            switch why {
+            case .ended: turn.reply(to: ended.caller, .success(.done))
+            case .withdrawn, .answered: break
+            case .timedOut: preconditionFailure("K2-2: a requested-sync-work wait has no timeout")
+            }
         case let .joinAfterLeave(decided, _):
             switch why {
             case .withdrawn, .answered:

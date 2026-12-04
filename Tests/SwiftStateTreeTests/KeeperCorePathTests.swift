@@ -1048,7 +1048,7 @@ struct KeeperCorePathTests {
         let before = await keeper.debugLastCommittedTickId()
         guard case .finished = await raceDeadline(.seconds(10), { await keeper.stepTickOnce() }) else { Issue.record("stepTickOnce parked on a \(refusal) land"); return }
         #expect(await keeper.debugLastCommittedTickId() == before, "a \(refusal) land ticked")
-        #expect(parks.next() == 0, "a refused tick parked its caller")
+        #expect(parks.current == 0, "a refused tick parked its caller")
         #expect(await core.tickWaitsForTesting().isEmpty)
         if refusal == "frozen" {
             await keeper.debugResume(generation: 1)
@@ -1110,6 +1110,34 @@ struct KeeperCorePathTests {
         }
         drainHold.open()
         await keeper.waitUntilDrained()
+    }
+
+    /// Review r3 on #1063: a cancelled `forceShutdown` caller stops waiting while the shared stop
+    /// goes on, as the keeper's `SingleFlight.value` lets it go. The drain is held at its start:
+    /// the cancelled second caller returns while the first still waits, and the first returns
+    /// once the drain is let go.
+    @Test("A cancelled forceShutdown caller returns while the shared stop goes on, on both paths", arguments: CorePathCase.allCases)
+    func cancelledStopCallerReturns(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        let drainHold = TestGate()
+        defer { drainHold.open() }
+        await keeper.installHolds(holdsDrainStart: true) { point in
+            guard point == .drainStart else { return }
+            await drainHold.arrive()
+        }
+        let first = Task { await keeper.forceShutdown() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await drainHold.waitForArrivals(1) }) else {
+            Issue.record("the stop's drain never reached its start"); return
+        }
+        let second = Task { await keeper.forceShutdown() }
+        second.cancel()
+        guard case .finished = await raceDeadline(.seconds(10), { await second.value }) else {
+            Issue.record("a cancelled stop caller waited for the shared stop"); return
+        }
+        drainHold.open()
+        guard case .finished = await raceDeadline(.seconds(10), { await first.value }) else {
+            Issue.record("the first stop never returned"); return
+        }
     }
 
     /// MF1: a cancelled caller steps no tick, as `runTick`'s first check.
@@ -1462,6 +1490,8 @@ private final class SequenceCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
     func next() -> Int { lock.withLock { defer { value += 1 }; return value } }
+    /// The count so far, without moving it.
+    var current: Int { lock.withLock { value } }
 }
 
 private final class OrderLog: @unchecked Sendable {

@@ -6054,6 +6054,7 @@ extension KeeperCoreDifferentialTests {
         parked.open()
         await core.onSyncWorkWaitParkForTesting { Task { await parked.arrive() } }
         _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        defer { port.releaseDrain() }
         guard await port.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
         #expect(await keeper.hasRequestedSyncWorkForTesting, "the read missed the core's open retry")
         // A caller cancelled before its call sends nothing: no wait parks for it (Review r2).
@@ -6079,6 +6080,12 @@ extension KeeperCoreDifferentialTests {
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(2) }) else {
             Issue.record("the wait didn't park on the core's sync work"); port.releaseDrain(); return
         }
+        // A level, not a crossing (Review r3 on #1063): with one follow-up open, a caller that
+        // waits for at most one returns at once and parks nothing.
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.waitForRequestedSyncTurnsForTesting(atMost: 1) }) else {
+            Issue.record("a wait whose level was already reached parked"); return
+        }
+        #expect(await core.barrierWaitersForTesting() == 1, "the level wait parked")
         port.releaseDrain()
         if case .timedOut = await raceDeadline(.seconds(10), { await waiter.value }) {
             Issue.record("the wait never returned"); return

@@ -421,7 +421,12 @@ extension LiveLandTurns {
     /// keeper's `forceShutdown` awaits `ensureInitialized` first; concurrent stops join one
     /// drain. Non-throwing, as the keeper's.
     func forceShutdown() async {
-        _ = try? await callNoted(.shutdown, cancellation: .ignoresCancel)
+        // The keeper waits through `SingleFlight.value`: a cancelled caller stops waiting while
+        // the shared stop goes on (Review r3 on #1063). The call runs in a task of its own,
+        // `.ignoresCancel`, so the stop is sent and runs whatever its caller does; a cancelled
+        // caller leaves only its wait, before or after the end.
+        let call = Task { () async throws -> Void in _ = try await self.callNoted(.shutdown, cancellation: .ignoresCancel) }
+        _ = try? await SingleFlight<Int, Void>.value(of: call)
         if let hooks { await hooks.hold(.forceShutdownReturn) }
     }
 }
@@ -508,11 +513,10 @@ extension LiveLandTurns {
     }
 
     /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitRequestedSyncWork`
-    /// call. A cancelled caller returns, as the keeper's waiter does. One already cancelled sends
-    /// nothing: its input would park a wait nobody reads (Review r2 on #1063); one cancelled
-    /// while parked leaves its wait until the work ends or the core does.
+    /// call. A cancelled caller returns, as the keeper's waiter does: the core's barrier
+    /// withdraws it, whether it was cancelled before its wait (the wait is refused) or while
+    /// parked, and leaves no entry (Review r2 and r3 on #1063: a pre-check here was equivalent).
     func waitForRequestedSyncWorkForTesting(atMost count: Int) async {
-        guard !Task.isCancelled else { return }
         _ = try? await callNoted(.awaitRequestedSyncWork(atMost: count), cancellation: .cancelsCall)
     }
 

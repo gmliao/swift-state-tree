@@ -121,6 +121,13 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
         return lock.withLock { detoursDrainStart }
     }
 
+    /// The hold points a drain's start takes before `.drainStart`, or nil when it takes none:
+    /// the flag and the hook read under one lock (Review r3 on #1063), at the flush that decides.
+    var drainStartDetour: HoldPoints<LandKeeperHoldPoint>? {
+        guard installed.load(ordering: .acquiring) else { return nil }
+        return lock.withLock { detoursDrainStart ? stored : nil }
+    }
+
     /// Installs (or, with nil, removes) the hook.
     func install(_ hook: (@Sendable (LandKeeperHoldPoint) async -> Void)?, holdsDrainStart: Bool) {
         // The flag is stored under the lock, with the hook (Review r2 on #1063): two installs
@@ -598,7 +605,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             // Kept, so a test can await it: it holds the port until it returns.
             let wait = hooks?.takeFlushHold(.failureTeardown)
             let holds = keeperHolds.holds
-            let detour = keeperHolds
+            let detour = keeperHolds.drainStartDetour
             failureTeardown.task = Task {
                 if let wait { await wait() }
                 // The keeper's `.landFailedTeardown` hold (4d-5 PR B, from PR C's e5996072): the
@@ -607,7 +614,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
                 await port?.landDidFail(failure)
                 // The keeper's `runFailureTeardown` drains through `drainAfterIdleCheck`, which
                 // takes `.drainStart` too (Review r2 on #1063): the same seam when a test asks.
-                if detour.holdsDrainStart { await detour.holds.at(.drainStart) }
+                if let detour { await detour.at(.drainStart) }
                 await self.sendNoted(.drainStart)
             }
         }
@@ -621,13 +628,12 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
                     await wait()
                     await self.sendNoted(.drainStart)
                 }
-            } else if keeperHolds.holdsDrainStart {
+            } else if let detour = keeperHolds.drainStartDetour {
                 // A live keeper's test hold at `.drainStart` (4d-5 PR B, from PR C's 0da11d62):
                 // the same seam, the drain's start held before `drainBegin`, as the keeper's
                 // `drainAfterIdleCheck`.
-                let holds = keeperHolds.holds
                 Task {
-                    await holds.at(.drainStart)
+                    await detour.at(.drainStart)
                     await self.sendNoted(.drainStart)
                 }
             } else {
