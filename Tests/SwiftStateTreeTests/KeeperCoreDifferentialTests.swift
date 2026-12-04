@@ -5838,6 +5838,38 @@ extension KeeperCoreDifferentialTests {
         await noFollowUpLeft(pair.harness)
     }
 
+    /// Probe P-B9 (Review r4 on #1037): the reversed release of `consumedSlotAndASecondArm`. A's
+    /// old wake lands first, after `.syncTurnNow` consumed A's slot and armed B's.
+    @Test("P-B9: the consumed slot's old wake released first runs B's slot; B's wake then finds nothing")
+    func consumedSlotOldWakeFirst() async throws {
+        let pair = try await TracePair.make("follow-up-consumed-reversed")
+        pair.coreTransport.followUp = .keptEvents
+        pair.coreTransport.followUpPhasesLeft = 2
+        let hold = WatermarkGate(), holdB = WatermarkGate()
+        defer { hold.release(); holdB.release() }
+        pair.harness.followUpHold.arm(hold)
+        await harnessTick(pair)
+        guard await hold.waitUntilEntered("the first wake") else { return }
+        pair.harness.followUpHold.arm(holdB)
+        _ = await pair.harness.syncTurnNow(via: pair.coreTransport, reason: .syncNow)
+        let records = await pair.harness.syncFollowUpRecords
+        guard records == 2 else { Issue.record("follow-up records after .syncTurnNow: \(records), expected A's and B's"); return }
+        guard await holdB.waitUntilEntered("B's wake") else { return }
+        // A's old wake first.
+        hold.release()
+        guard await pair.harness.waitForInputs(named: "syncFollowUpDue", count: 1) else { return }
+        let afterA = await pair.harness.differentialRead()
+        let recordsAfterA = await pair.harness.syncFollowUpRecords
+        let openAfterA = await pair.harness.openRequests
+        print("P-B9 after A: phases \(phases(pair.coreTrace)), work \(afterA.model.requestedSyncWork), slot \(afterA.pendingSyncTurnAfterTurn), records \(recordsAfterA), open requests \(openAfterA)")
+        #expect(phases(pair.coreTrace) == 3, "A's old wake ran B's slot: \(pair.coreTrace.all)")
+        #expect(afterA.model.requestedSyncWork == 0, "the work ended once B's slot ran")
+        holdB.release()
+        guard await pair.harness.waitForInputs(named: "syncFollowUpDue", count: 2) else { return }
+        #expect(phases(pair.coreTrace) == 3, "B's wake found no slot: \(pair.coreTrace.all)")
+        await noFollowUpLeft(pair.harness)
+    }
+
     @Test("A writer-drain retry waiting on a back-pressured port: an attach of another port cancels its request and its worker (#988), the binding clears and the work ends; the old wake never runs a turn (MF5, the open question's answer)")
     func attachCancelsTheWriterDrainRetry() async throws {
         let pair = try await TracePair.make("follow-up-rebind")
