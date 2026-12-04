@@ -69,7 +69,7 @@ private func makeCoreProbeDefinition() -> LandDefinition<CoreProbeState> {
     }
 }
 
-private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
+private let c1 = ClientID("c1"), s1 = SessionID("s1")
 
 /// What the armed resume hook saw, read after the call returned.
 final class CoreProbeResumeLog: @unchecked Sendable {
@@ -90,7 +90,7 @@ extension LiveLandTurns {
             self.assumeIsolated { turns in // lint-allow: turns-isolated: probe, the hook runs on the core's executor
                 turns.sendNoted(.leave(who))
                 let entryGone = turns.core.read { $0.players[who.playerID] == nil }
-                log.append("resume \(id): leave sent, entry gone before the caller resumes: \(entryGone)")
+                log.append("resume \(id): leave sent; entry gone inside the hook (false: queued in the batch): \(entryGone)")
             }
         }
     }
@@ -109,6 +109,8 @@ struct IntakeAfterLeaveCoreProbeTests {
     @Test("PROBE #1055 core: a tick land's input whose sender leaves while the facade's .awaitInitialized reply resumes it isn't applied",
           arguments: CoreProbeInput.allCases, [false, true])
     func coreAwaitInitializedWindow(_ input: CoreProbeInput, leaves: Bool) async throws {
+        // A player ID per case: the cases run in parallel, and the intake record is keyed by it.
+        let p1 = PlayerID("p1-\(input.rawValue)-\(leaves)")
         let keeper = LandKeeperTesting.$path.withValue(.core) {
             LandKeeper<CoreProbeState>(
                 definition: makeCoreProbeDefinition(),
@@ -152,8 +154,13 @@ struct IntakeAfterLeaveCoreProbeTests {
         let entryAfterCall = await keeper.entrySession(for: p1)
         await keeper.stepTickOnce()
         let state = await keeper.currentState()
-        print("#1055 core probe \(input.rawValue) leaves=\(leaves): total=\(state.total) log=\(state.log)"
+        // The discriminator: what the input's intake saw. The join's own check isn't the intake,
+        // so the record holds only the input's: "noEntry" means the leave overtook the intake (the
+        // #1055 gap); "entry" means the intake admitted a member and the leave came after it.
+        let intakeSaw = IntakeProbe1055.seen(p1.rawValue)
+        print("#1055 core probe \(input.rawValue) leaves=\(leaves): intakeSaw=\(intakeSaw) total=\(state.total) log=\(state.log)"
               + " thrown=\(thrown ?? "nil") entryAfterCall=\(String(describing: entryAfterCall)) hook=\(log.lines)")
+        #expect(intakeSaw.count == 1, "control: one intake check for the input")
         if leaves {
             #expect(log.lines.count == 1, "control: the hook fired once, at the .awaitInitialized resume")
             #expect(entryAfterCall == nil, "control: the leave removed the entry")

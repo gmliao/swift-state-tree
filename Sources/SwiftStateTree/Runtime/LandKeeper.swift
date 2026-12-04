@@ -5713,6 +5713,8 @@ extension KeeperModel {
         sessionID: SessionID,
         input: String
     ) throws {
+        // PROBE (#1055, not for merge): what the intake saw for this sender.
+        IntakeProbe1055.note(playerID.rawValue, players[playerID] == nil ? "noEntry" : "entry")
         guard playerID != behavior.config.systemPlayerID, clientID != behavior.config.systemClientID,
               let entry = players[playerID] else { return }
         let otherClient = entry.clientID.map { $0 != clientID } ?? false
@@ -9478,4 +9480,16 @@ package enum LandKeeperTesting {
 package enum LandKeeperPath: Sendable {
     case actor
     case core
+}
+
+/// PROBE (#1055, not for merge): what `rejectSenderIfSuperseded` saw, per player ID.
+package enum IntakeProbe1055 {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var store: [String: [String]] = [:]
+    static func note(_ player: String, _ what: String) {
+        lock.lock(); store[player, default: []].append(what); lock.unlock()
+    }
+    package static func seen(_ player: String) -> [String] {
+        lock.lock(); defer { lock.unlock() }; return store[player] ?? []
+    }
 }
