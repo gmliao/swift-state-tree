@@ -365,6 +365,15 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         sendNoted(.syncDue(now: nil, tickDeadline: tickLoop != nil ? nextTickDeadline : nil, foldPending: pendingFold != nil, epoch: epoch))
     }
 
+    /// Tests: `loopSync` itself, with the tick deadline the tick loop would have noted and the
+    /// current loop epoch, then the same barrier as `driveSyncDueForTesting`: pins the loop's
+    /// own send (its `now` read in the step, L4), not a test's copy of it (Review r2 on #1074).
+    func runLoopSyncForTesting(tickDeadline: ContinuousClock.Instant) async {
+        nextTickDeadline = tickDeadline
+        loopSync(epoch: core.read { $0.loopEpoch })
+        _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
+    }
+
     /// Tests: one `.syncDue` with fixed readings, as `loopSync` sends it, then a barrier call
     /// behind it in the core's FIFO (`.awaitActionJobs`, answered at once with no job), so the
     /// sync's step has run when this returns.

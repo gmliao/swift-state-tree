@@ -2008,10 +2008,24 @@ struct KeeperCoreLoopTests {
             guard point == .turnRecord else { return }
             await recordHold.arrive()
         }
+        // Review r2 on #1074: on the core, the loop's park on `ticks` while the record is held,
+        // signalled, before the clock moves. Without it a send-only loop that resumes after
+        // the advance could skip straight to the next deadline with one wake, and pass.
+        let parked = TestGate()
+        parked.open()
+        if path == .core {
+            let core = try #require(keeper.liveTurns)
+            await core.onTickWaitParkForTesting { Task { await parked.arrive() } }
+        }
         let first = try #require(await clock.nextSleep(), "no first deadline")
         clock.advance(to: first)
         guard await recordHold.waitForArrivals(1) else {
             Issue.record("tick 0's record never reached its handoff"); return
+        }
+        if path == .core {
+            guard await parked.waitForArrivals(1) else {
+                Issue.record("the core's loop never parked on tick 0 while its record was held"); return
+            }
         }
         // Three more deadlines pass while tick 0's record is held.
         let interval = Duration.seconds(3600)

@@ -611,7 +611,10 @@ struct InTurnSyncFoldReportTests {
         let core = try #require(keeper.liveTurns, "the default path is the core")
         let deadline = ContinuousClock.now + .seconds(60)
         await core.setSyncNowForTesting { handlerRan.isSet ? deadline - .milliseconds(1) : deadline - .seconds(30) }
-        await core.driveSyncDueForTesting(now: nil, tickDeadline: deadline)
+        // `loopSync`'s own send (Review r2 on #1074): a loop that read `now` before sending
+        // would read it before the handler, and not fold.
+        #expect(await core.hasLoopsForTesting().tick, "the tick loop gives the sync its deadline")
+        await core.runLoopSyncForTesting(tickDeadline: deadline)
         #expect(handlerRan.isSet, "the sync handler ran in the step")
         #expect(await keeper.foldedSyncs == 1, "the sync read its clock after the handler and folded")
         await keeper.forceShutdown()
