@@ -319,6 +319,25 @@ public enum PlainDataWalk {
         variable.modifiers.contains { $0.name.tokenKind == .keyword(.static) }
     }
 
+    /// The first stored instance property inside an `#if` clause, at any depth. A macro whose
+    /// generated members read only the type's top-level fields refuses it (`@SnapshotConvertible`,
+    /// `@Payload`, #1031).
+    public static func firstStoredPropertyInIfConfig(_ members: MemberBlockItemListSyntax) -> VariableDeclSyntax? {
+        for member in members {
+            guard let ifConfig = member.decl.as(IfConfigDeclSyntax.self) else { continue }
+            for clause in ifConfig.clauses {
+                guard case .decls(let nested) = clause.elements else { continue }
+                for item in nested {
+                    if let variable = item.decl.as(VariableDeclSyntax.self), isStoredInstance(variable) {
+                        return variable
+                    }
+                }
+                if let deeper = firstStoredPropertyInIfConfig(nested) { return deeper }
+            }
+        }
+        return nil
+    }
+
     /// Whether a property is an instance field with storage: not `static`, and no binding
     /// computed (observers keep it stored). Every macro that lists a type's fields asks this, so
     /// the field list, the PlainData witness and the member check agree (#837).

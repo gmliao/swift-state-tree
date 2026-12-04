@@ -129,8 +129,24 @@ private final class MessagePackValueBoxEncoder: Encoder {
     }
 }
 
+/// A container's storage. A nested container, an unkeyed container's element and a
+/// `superEncoder` write back into their parent's storage through a closure that holds that
+/// storage strongly, as Foundation's `JSONEncoder` hands each child a strong reference to its
+/// parent's box (`JSONFuture.RefObject`/`RefArray`, `__JSONReferencingEncoder`). A parent
+/// container may be released before its child writes (`container = container.nestedContainer(...)`
+/// in a loop, or a helper that returns a nested container); a weak reference dropped those writes
+/// without an error (#1044). Children hold parents, never the reverse, so no cycle forms.
 private final class MessagePackObjectStorage {
     var map: [MessagePackValue: MessagePackValue] = [:]
+}
+
+/// The key a keyed container's `superEncoder()` writes under.
+private struct MessagePackSuperKey: CodingKey {
+    var stringValue: String { "super" }
+    var intValue: Int? { nil }
+    init() {}
+    init?(stringValue: String) { guard stringValue == "super" else { return nil } }
+    init?(intValue: Int) { nil }
 }
 
 private final class MessagePackArrayStorage {
@@ -243,11 +259,9 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
         let nestedStorage = MessagePackObjectStorage()
         let keyString = key.stringValue
         let parentSetValue = setValue
-        let updateParent: (MessagePackValue) -> Void = { [weak storage] value in
-            storage?.map[.string(keyString)] = value
-            if let storage {
-                parentSetValue(.map(storage.map))
-            }
+        let updateParent: (MessagePackValue) -> Void = { [storage] value in
+            storage.map[.string(keyString)] = value
+            parentSetValue(.map(storage.map))
         }
         let container = MessagePackKeyedEncodingContainer<NestedKey>(
             encoder: encoder,
@@ -262,11 +276,9 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
         let nestedStorage = MessagePackArrayStorage()
         let keyString = key.stringValue
         let parentSetValue = setValue
-        let updateParent: (MessagePackValue) -> Void = { [weak storage] value in
-            storage?.map[.string(keyString)] = value
-            if let storage {
-                parentSetValue(.map(storage.map))
-            }
+        let updateParent: (MessagePackValue) -> Void = { [storage] value in
+            storage.map[.string(keyString)] = value
+            parentSetValue(.map(storage.map))
         }
         return MessagePackUnkeyedEncodingContainer(
             encoder: encoder,
@@ -276,24 +288,24 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
         )
     }
 
+    /// Under the key "super" whatever `Key` is, as Foundation's encoders do. A `Key` without a
+    /// "super" case (a `CodingKeys` enum) used to get an encoder that dropped every write (#1044).
     mutating func superEncoder() -> Encoder {
-        if let key = Key(stringValue: "super") {
-            return superEncoder(forKey: key)
-        }
-        return MessagePackValueBoxEncoder(encoder: encoder, codingPath: codingPath, setValue: { _ in })
+        superEncoder(keyString: "super", codingKey: MessagePackSuperKey())
     }
 
     mutating func superEncoder(forKey key: Key) -> Encoder {
-        let keyString = key.stringValue
+        superEncoder(keyString: key.stringValue, codingKey: key)
+    }
+
+    private func superEncoder(keyString: String, codingKey: any CodingKey) -> Encoder {
         let parentSetValue = setValue
         return MessagePackValueBoxEncoder(
             encoder: encoder,
-            codingPath: codingPath + [key],
-            setValue: { [weak storage] value in
-                storage?.map[.string(keyString)] = value
-                if let storage {
-                    parentSetValue(.map(storage.map))
-                }
+            codingPath: codingPath + [codingKey],
+            setValue: { [storage] value in
+                storage.map[.string(keyString)] = value
+                parentSetValue(.map(storage.map))
             }
         )
     }
@@ -412,11 +424,9 @@ private struct MessagePackUnkeyedEncodingContainer: UnkeyedEncodingContainer {
         storage.values.append(.map([:]))
         updateValue()
         let parentSetValue = setValue
-        let updateParent: (MessagePackValue) -> Void = { [weak storage] value in
-            storage?.values[index] = value
-            if let storage {
-                parentSetValue(.array(storage.values))
-            }
+        let updateParent: (MessagePackValue) -> Void = { [storage] value in
+            storage.values[index] = value
+            parentSetValue(.array(storage.values))
         }
         let container = MessagePackKeyedEncodingContainer<NestedKey>(
             encoder: encoder,
@@ -433,11 +443,9 @@ private struct MessagePackUnkeyedEncodingContainer: UnkeyedEncodingContainer {
         storage.values.append(.array([]))
         updateValue()
         let parentSetValue = setValue
-        let updateParent: (MessagePackValue) -> Void = { [weak storage] value in
-            storage?.values[index] = value
-            if let storage {
-                parentSetValue(.array(storage.values))
-            }
+        let updateParent: (MessagePackValue) -> Void = { [storage] value in
+            storage.values[index] = value
+            parentSetValue(.array(storage.values))
         }
         return MessagePackUnkeyedEncodingContainer(
             encoder: encoder,
@@ -452,11 +460,9 @@ private struct MessagePackUnkeyedEncodingContainer: UnkeyedEncodingContainer {
         storage.values.append(.nil)
         updateValue()
         let parentSetValue = setValue
-        return MessagePackValueBoxEncoder(encoder: encoder, codingPath: codingPath) { [weak storage] value in
-            storage?.values[index] = value
-            if let storage {
-                parentSetValue(.array(storage.values))
-            }
+        return MessagePackValueBoxEncoder(encoder: encoder, codingPath: codingPath) { [storage] value in
+            storage.values[index] = value
+            parentSetValue(.array(storage.values))
         }
     }
 

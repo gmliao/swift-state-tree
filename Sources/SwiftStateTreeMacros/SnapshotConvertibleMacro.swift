@@ -91,7 +91,7 @@ public struct SnapshotConvertibleMacro: ExtensionMacro {
         // `#if` would be checked but never converted or snapshotted: refused, as
         // `@StateNodeBuilder` refuses a `@Sync` field there. Beside `@StateNodeBuilder` too, where
         // an `@Internal` field inside `#if` would otherwise drop out of the conversion.
-        if let stored = firstStoredPropertyInIfConfig(structDecl.memberBlock.members) {
+        if let stored = PlainDataWalk.firstStoredPropertyInIfConfig(structDecl.memberBlock.members) {
             let error = SnapshotConvertibleError.storedInIfConfig(node: Syntax(stored), name: stored.bindings.first?.pattern.trimmedDescription ?? "?")
             error.diagnose(context: context)
             throw error
@@ -296,24 +296,6 @@ public struct SnapshotConvertibleMacro: ExtensionMacro {
             return false
         }
         return true
-    }
-
-    /// The first stored instance property inside an `#if` clause, at any depth.
-    private static func firstStoredPropertyInIfConfig(_ members: MemberBlockItemListSyntax) -> VariableDeclSyntax? {
-        for member in members {
-            guard let ifConfig = member.decl.as(IfConfigDeclSyntax.self) else { continue }
-            for clause in ifConfig.clauses {
-                guard case .decls(let nested) = clause.elements else { continue }
-                for item in nested {
-                    if let variable = item.decl.as(VariableDeclSyntax.self),
-                       PlainDataWalk.isStoredInstance(variable) {
-                        return variable
-                    }
-                }
-                if let deeper = firstStoredPropertyInIfConfig(nested) { return deeper }
-            }
-        }
-        return nil
     }
 
     /// Collect all stored properties from a struct declaration

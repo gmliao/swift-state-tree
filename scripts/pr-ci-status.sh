@@ -10,8 +10,8 @@
 #      pull_request run while it conflicts, even when a local `git merge-tree` merges cleanly;
 #      `mergeable` null, GitHub still computing it, isn't read as a conflict: the runs decide);
 #      or a deciding run failed, was cancelled or timed out, or a job of a full run didn't
-#      succeed (skipped included); or a heavy workflow its files trigger has no full run on the
-#      head (the files are listed);
+#      succeed (skipped included), or a run shows no job that ran and succeeded; or a workflow
+#      its files trigger has no run on the head that ran (the files are listed);
 #   3  a deciding run is still queued or running, or runs can't be attributed (below);
 #   64 usage. Any error (the API can't be read, no workflow files found, a field missing) is
 #      1: the script fails closed and never passes on what it couldn't read.
@@ -21,27 +21,41 @@
 # heavy workflow the verdict run is the newest pull_request run for the head whose `full-ci`
 # didn't skip: a later run that skipped it (a label other than ci:full) is never the verdict,
 # while a newer run whose jobs aren't listed yet (queued) or never started (cancelled first)
-# is. Per other workflow it is the newest run. Advisory jobs (ADVISORY: the non-blocking
+# is. Per other workflow it is the newest run, a run that skipped every job (a label other than
+# ci:full) passing to an older one. Advisory jobs (ADVISORY: the non-blocking
 # Windows job, the disabled matchmaking job) print WARN when red and don't decide.
 #
-# A workflow is heavy when the checkout's file has a `full-ci` job or any of its runs on the
-# head lists one, so an old checkout still reads a gated run's marker. A run from before the
-# draft gate has no `full-ci` job: then every job of it must succeed, skipped included. The
-# workflows read are those the checkout has plus those any run on the head came from.
+# The workflow files are read through the contents API, never from the checkout, in the revision
+# the runs use: a pull_request run uses the merge commit, so a workflow file the pull request
+# adds or changes is read at the head (one it deletes or renames away is gone), any other at
+# `pull_request.base.sha`; plus every workflow a run on the head came from. Whether the files
+# trigger a workflow comes from that version; it is heavy when its base or head version has a
+# `full-ci` job or any of its runs on the head lists one. base.sha is where the pull request
+# last synced with main: a workflow main gained since then (or one it widened) may read as
+# triggered with no run, which is 3 until main is merged into the pull request: fail closed.
+# A file over 1 MB is read from its git blob; any other answer is an error. A run from before the draft
+# gate has no `full-ci` job: then every job of it must succeed, skipped included.
 #
-# Only success passes, and skipped where allowed (a job of a cheap workflow, an advisory job, a
-# cheap run whose jobs all skipped); any other conclusion, null or unknown included, is 1, and a
-# job that has one fails the verdict at once, even while its run goes on. A workflow the files
-# trigger with no run on the head yet is 3 (its runs may not exist yet, right after a push or
-# `gh pr ready`); a heavy one whose runs all skipped the full CI is 1.
+# Only success passes, and skipped where allowed (a job of a cheap workflow, an advisory job);
+# any other conclusion, null or unknown included, is 1, and a job that has one fails the verdict
+# at once, even while its run goes on. A run passes only on positive evidence: a job besides the
+# marker that isn't advisory succeeded, or, in the Windows workflow (its only job besides the
+# marker is advisory), that job succeeded or failed; no jobs, only skips, or a cancelled or
+# timed-out job is 1. A workflow the files trigger
+# with no run on the head yet is 3 (its runs may not exist yet, right after a push). A heavy one
+# whose runs all skipped the full CI is 3 when the pull request was marked ready after the newest
+# of them (the run `gh pr ready` starts isn't listed yet), else 1; a cheap one whose runs all
+# skipped every job is 1. A files list shorter than `changed_files` (the API lists up to 3000)
+# is an error.
 #
 # A run counts for the pull request when it lists it, or, listing none (a fork's run, or one
 # after the merge), ran on its branch in its head repository; if that branch is open to more
 # than one base (open, or closed at this head), such runs can't be attributed and the verdict
 # is 3. "Its files trigger" reads
 # the workflow's pull_request `branches`, `paths` and `paths-ignore` with GitHub's glob rules
-# (`*` stops at `/`, `**` doesn't, `!` negates in `paths`); over 300 changed files every
-# workflow counts as triggered, as GitHub runs them all.
+# (`*` stops at `/`, `**` doesn't, `!` negates in `paths`). Over 300 changed files GitHub
+# matches a paths filter against the first 300 only, so a path-filtered workflow with no run
+# can't be told apart from one that shouldn't run: 1, never a wait that doesn't end.
 #
 # Limits: a run re-run on the same head counts as its latest attempt.
 #
@@ -51,7 +65,7 @@ set -euo pipefail
 
 # The repository: the script's own checkout, or, when it is piped in (`git show
 # origin/main:scripts/pr-ci-status.sh | bash -s <n>`, no file to start from), the current one.
-# Neither found is an error: with no workflow files read, the verdict could pass on nothing.
+# Neither found is an error: `gh` reads the repository from it.
 src="${BASH_SOURCE[0]:-}"
 if [ -n "$src" ] && [ -f "$src" ]; then
   root="$(cd "$(dirname "$src")/.." && pwd)" || { echo "pr-ci-status: can't find the repository" >&2; exit 1; }
@@ -59,6 +73,7 @@ else
   root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "pr-ci-status: run it inside the repository" >&2; exit 1; }
 fi
 exec python3 -I - "$root" "$@" <<'PY'
+import base64
 import json
 import pathlib
 import re
@@ -206,7 +221,9 @@ def triggered(filters, base, files, changed_count):
     if filters["branches"] is not None and not matches_any_in_order(filters["branches"], base):
         return False
     if changed_count > 300:
-        return True
+        # GitHub matches a paths filter against the first 300 files only, so whether it ran
+        # can't be told: None, "unknown".
+        return None if filters["paths"] is not None or filters["paths-ignore"] is not None else True
     if filters["paths"] is not None:
         return any(matches_any_in_order(filters["paths"], f) for f in files)
     if filters["paths-ignore"] is not None:
@@ -216,9 +233,63 @@ def triggered(filters, base, files, changed_count):
 
 # --- the verdict ------------------------------------------------------------------------------
 
-def verdict(number, api, workflows):
-    """(exit status, [lines]). `api(path)` reads the GitHub API; `workflows` maps a workflow's
-    path to its text."""
+WINDOWS = ".github/workflows/build-and-test-windows.yml"
+
+
+def evidence(path, jobs):
+    """Whether a completed run shows that something ran: a job other than the marker that isn't
+    advisory succeeded; or, in the Windows workflow, whose only job besides the marker is the
+    advisory Windows job, that job ran: success or failure (a WARN). No jobs, only skips, or a
+    cancelled or timed-out job is no evidence."""
+    real = [j for j in jobs if j["name"] != "full-ci"]
+    if any(j["conclusion"] == "success" and not advisory(path, j["name"]) for j in real):
+        return True
+    return path == WINDOWS and any(j["conclusion"] in ("success", "failure") for j in real)
+
+
+def read_file(api, path, ref):
+    """A file's text at `ref`, through the contents API; over 1 MB the API answers with encoding
+    "none" and no content, and the text comes from the git blobs API. Any other answer is an
+    error, never an empty file."""
+    blob = api(f"repos/{{owner}}/{{repo}}/contents/{path}?ref={ref}")
+    if blob.get("encoding") == "none" and blob.get("sha"):
+        blob = api(f"repos/{{owner}}/{{repo}}/git/blobs/{blob['sha']}")
+    if blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
+        raise Unreadable(f"{path} at {ref[:8]}: contents encoding {blob.get('encoding')!r}")
+    return base64.b64decode(blob["content"]).decode("utf-8")
+
+
+def is_workflow(path):
+    return path.startswith(".github/workflows/") and path.count("/") == 2 and path.endswith((".yml", ".yaml"))
+
+
+def base_workflows(api, sha):
+    """The workflow files at the base commit, path -> text."""
+    listing = api(f"repos/{{owner}}/{{repo}}/contents/.github/workflows?ref={sha}")
+    out = {}
+    for entry in listing:
+        if entry["type"] == "file" and is_workflow(entry["path"]):
+            out[entry["path"]] = read_file(api, entry["path"], sha)
+    if not out:
+        raise Unreadable(f"no workflow files at the base {sha[:8]} (.github/workflows)")
+    return out
+
+
+def head_workflows(api, entries, sha):
+    """The workflow files the pull request changes, path -> its text at the head, None where it
+    deletes the file (or renames it away). A pull_request run uses the merge commit, so these
+    files run in the pull request's own version."""
+    out = {}
+    for e in entries:
+        if e["status"] == "renamed" and is_workflow(e.get("previous_filename", "")):
+            out[e["previous_filename"]] = None
+        if is_workflow(e["filename"]):
+            out[e["filename"]] = None if e["status"] == "removed" else read_file(api, e["filename"], sha)
+    return out
+
+
+def verdict(number, api):
+    """(exit status, [lines]). `api(path)` reads the GitHub API."""
     pr = api(f"repos/{{owner}}/{{repo}}/pulls/{number}")
     lines = []
     if pr["draft"]:
@@ -226,7 +297,13 @@ def verdict(number, api, workflows):
     if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
         return 1, [f"#{number} conflicts with {pr['base']['ref']}: no CI runs while the PR conflicts: merge {pr['base']['ref']}."]
     head, base = pr["head"]["sha"], pr["base"]["ref"]
-    files = [f["filename"] for f in api(f"repos/{{owner}}/{{repo}}/pulls/{number}/files?per_page=100")]
+    entries = api(f"repos/{{owner}}/{{repo}}/pulls/{number}/files?per_page=100")
+    files = [f["filename"] for f in entries]
+    # The files API lists at most 3000; a shorter list than that is a short read.
+    if len(files) != min(pr["changed_files"], 3000):
+        raise Unreadable(f"read {len(files)} changed files of {pr['changed_files']}")
+    workflows = base_workflows(api, pr["base"]["sha"])
+    changed = head_workflows(api, entries, head)
     runs = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&event=pull_request&per_page=100")["workflow_runs"]
     # A run lists its pull requests only while they are open in this repository; a run with an
     # empty list (a fork's, or after the merge) counts when it ran on the pull request's branch in
@@ -236,8 +313,6 @@ def verdict(number, api, workflows):
     unlisted = [r for r in runs if r["head_sha"] == head and not r["pull_requests"]
                 and r.get("head_branch") == branch and (r.get("head_repository") or {}).get("id") == repo_id]
     status = 0
-    if not workflows:
-        raise Unreadable("no workflow files read from the checkout (.github/workflows); run it from the repository")
     if unlisted:
         # An empty association can't tell apart two pull requests from this branch to different
         # bases (main and exp/next): their runs would credit each other. A closed one counts only
@@ -255,20 +330,35 @@ def verdict(number, api, workflows):
         nonlocal status
         status = 1 if 1 in (status, code) else max(status, code)
 
-    # Every workflow the checkout has, and every workflow a run on the head came from.
-    for path in sorted(set(workflows) | {r["path"] for r in runs}):
+    ready_times = []
+
+    def readied_since(t):
+        """Whether the pull request was marked ready after `t` (read once, when needed)."""
+        if not ready_times:
+            ready_times.append([e["created_at"] for e in api(f"repos/{{owner}}/{{repo}}/issues/{number}/events?per_page=100")
+                                if e["event"] == "ready_for_review"])
+        return any(r > t for r in ready_times[0])
+
+    # Every workflow the base has, and every workflow a run on the head came from.
+    for path in sorted(set(workflows) | set(changed) | {r["path"] for r in runs}):
+        # The base's version, and the one the pull request's runs use: its own where it changes
+        # the file ("" where it deletes it), else the base's.
         text = workflows.get(path, "")
+        ran_text = (changed[path] or "") if path in changed else text
         mine = [r for r in runs if r["path"] == path]
         jobs_of_run = {r["id"]: api(f"repos/{{owner}}/{{repo}}/actions/runs/{r['id']}/jobs?per_page=100")["jobs"]
                        for r in mine}
-        # Heavy if the checkout says so, or if any run on the head has the marker: a checkout
-        # older than the draft gate (or the piped form in an old clone) has no full-ci job in its
-        # text, yet its runs do.
-        heavy = has_full_ci(text) or any(j["name"] == "full-ci" for js in jobs_of_run.values() for j in js)
+        # Heavy if the base's file says so, or if any run on the head has the marker (a workflow
+        # the pull request adds or gates).
+        heavy = has_full_ci(text) or has_full_ci(ran_text) or any(j["name"] == "full-ci" for js in jobs_of_run.values() for j in js)
         chosen, full_ci, chosen_jobs = None, None, []
         for r in mine:
             jobs = jobs_of_run[r["id"]]
             if not heavy:
+                # A cheap run that completed with every job skipped (a label other than ci:full)
+                # passes to an older run, as a skipped marker does.
+                if r["status"] == "completed" and jobs and all(j["conclusion"] == "skipped" for j in jobs):
+                    continue
                 chosen, chosen_jobs = r, jobs
                 break
             marker = [j for j in jobs if j["name"] == "full-ci"]
@@ -278,17 +368,24 @@ def verdict(number, api, workflows):
                 chosen, full_ci, chosen_jobs = r, (marker[0] if marker else None), jobs
                 break
         if chosen is None:
-            if triggered(pull_request_filters(text), base, files, pr.get("changed_files", len(files))):
-                shown = ", ".join(files[:10]) + (f" (+{len(files) - 10} more)" if len(files) > 10 else "")
-                if not mine:
+            trig = triggered(pull_request_filters(ran_text), base, files, pr["changed_files"])
+            shown = ", ".join(files[:10]) + (f" (+{len(files) - 10} more)" if len(files) > 10 else "")
+            if not mine:
+                if trig is None:
+                    lines.append(f"FAIL {path}: no run on {head[:8]}, and over 300 changed files GitHub "
+                                 f"matches its paths filter against the first 300 only: can't tell it shouldn't run")
+                    worse(1)
+                elif trig:
                     # Its runs may not exist yet (right after a push or `gh pr ready`).
                     lines.append(f"WAIT {path}: no run on {head[:8]} yet, and these files trigger it: {shown}")
                     worse(3)
-                else:
-                    lines.append(f"FAIL {path}: no full run on {head[:8]}, and these files trigger it: {shown}")
-                    worse(1)
-            elif heavy and mine:
-                lines.append(f"FAIL {path}: its runs on {head[:8]} all skipped the full CI")
+            elif heavy and readied_since(max(r["created_at"] for r in mine)):
+                # Only the draft's runs so far: the one `gh pr ready` starts isn't listed yet.
+                lines.append(f"WAIT {path}: marked ready after its newest run on {head[:8]}; the full run isn't listed yet")
+                worse(3)
+            elif heavy or trig is not False:
+                what = "skipped the full CI" if heavy else "skipped every job"
+                lines.append(f"FAIL {path}: its runs on {head[:8]} all {what}, and these files trigger it: {shown}")
                 worse(1)
             continue
         name = f"{path} run {chosen['id']}"
@@ -312,11 +409,16 @@ def verdict(number, api, workflows):
         elif chosen["conclusion"] not in ("success",) and not (chosen["conclusion"] == "skipped" and skip_ok):
             lines.append(f"FAIL {name}: run {chosen['conclusion']}")
             worse(1)
-        elif heavy and not chosen_jobs:
-            lines.append(f"FAIL {name}: the run lists no jobs")
+        elif [j for j in chosen_jobs if j["conclusion"] is None and not advisory(path, j["name"])]:
+            missing = [j["name"] for j in chosen_jobs if j["conclusion"] is None and not advisory(path, j["name"])]
+            lines.append(f"FAIL {name}: completed, but job(s) {', '.join(map(repr, missing))} have no conclusion")
             worse(1)
         elif heavy and full_ci is not None and full_ci["conclusion"] != "success":
             lines.append(f"FAIL {name}: full-ci {full_ci['conclusion']}")
+            worse(1)
+        elif not evidence(path, chosen_jobs):
+            # Positive evidence: a run passes only on a job that ran and succeeded.
+            lines.append(f"FAIL {name}: no job ran and succeeded ({len(chosen_jobs)} listed)")
             worse(1)
         else:
             lines.append(f"ok   {name}: {chosen['conclusion']}")
@@ -324,10 +426,10 @@ def verdict(number, api, workflows):
     return status, lines
 
 
-def decide(number, api, workflows):
+def decide(number, api):
     """verdict(), failing closed: any error is 1, never a pass."""
     try:
-        return verdict(number, api, workflows)
+        return verdict(number, api)
     except Exception as error:  # noqa: BLE001 — every error must fail the verdict
         return 1, [f"pr-ci-status: couldn't judge #{number}: {type(error).__name__}: {error}"]
 
@@ -364,10 +466,34 @@ jobs:
     runs-on: ubuntu-22.04
 """
 WORKFLOWS = {".github/workflows/heavy.yml": HEAVY, ".github/workflows/cheap.yml": CHEAP}
-# A checkout from before the draft gate: the heavy workflow without its full-ci job.
+# A base from before the draft gate: the heavy workflow without its full-ci job.
 PRE_GATE = {".github/workflows/heavy.yml": HEAVY.replace("  full-ci:\n    runs-on: ubuntu-22.04\n", ""),
             ".github/workflows/cheap.yml": CHEAP}
 HEAD = "5e9228c13383eb2c1bd2cc16495cbf23d28fec21"
+BASE = "b0a5e0000000000000000000000000000000b0a5"
+
+
+def contents(workflows, ref=BASE, listing=True, large=()):
+    """The contents API's answers for `workflows` at `ref`: the directory listing and each file. A
+    file in `large` answers as the API does over 1 MB (encoding "none", no content), its text in
+    the git blobs API."""
+    api = {}
+    if listing:
+        api[f"repos/{{owner}}/{{repo}}/contents/.github/workflows?ref={ref}"] = [
+            {"type": "file", "name": path.rsplit("/", 1)[1], "path": path, "sha": f"blob-{ref[:4]}-{path}"}
+            for path in workflows]
+    for path, text in workflows.items():
+        if text is None:
+            continue
+        sha, encoded = f"blob-{ref[:4]}-{path}", base64.b64encode(text.encode()).decode()
+        if path in large:
+            api[f"repos/{{owner}}/{{repo}}/contents/{path}?ref={ref}"] = {
+                "type": "file", "encoding": "none", "content": "", "sha": sha}
+            api[f"repos/{{owner}}/{{repo}}/git/blobs/{sha}"] = {"encoding": "base64", "content": encoded}
+        else:
+            api[f"repos/{{owner}}/{{repo}}/contents/{path}?ref={ref}"] = {
+                "type": "file", "encoding": "base64", "content": encoded, "sha": sha}
+    return api
 
 
 def run(i, path, t, status="completed", conclusion="success", prs=(7,), head=HEAD, branch="topic", repo=100):
@@ -386,14 +512,21 @@ def jobs(full_ci, build=None):
 
 
 def fixture(draft=False, files=("Sources/A.swift",), runs=(), job_map=None, changed=None, mergeable=True,
-            open_prs=(("main", 7),), closed_prs=()):
+            open_prs=(("main", 7),), closed_prs=(), base=None, events=(), head=None, large=()):
     api = {
+        **contents(WORKFLOWS if base is None else base, large=large),
+        **contents(head or {}, ref=HEAD, listing=False),
+        "repos/{owner}/{repo}/issues/7/events?per_page=100":
+            [{"event": e, "created_at": t} for e, t in events],
         "repos/{owner}/{repo}/pulls/7": {"number": 7, "draft": draft,
                                          "head": {"sha": HEAD, "ref": "topic", "label": "me:topic", "repo": {"id": 100}},
-                                         "base": {"ref": "main"}, "mergeable": mergeable,
+                                         "base": {"ref": "main", "sha": BASE}, "mergeable": mergeable,
                                          "mergeable_state": "dirty" if mergeable is False else "clean",
                                          "changed_files": len(files) if changed is None else changed},
-        "repos/{owner}/{repo}/pulls/7/files?per_page=100": [{"filename": f} for f in files],
+        "repos/{owner}/{repo}/pulls/7/files?per_page=100": [
+            {"filename": f, "status": "modified"} if isinstance(f, str)
+            else dict({"filename": f[0], "status": f[1]}, **({"previous_filename": f[2]} if len(f) > 2 else {}))
+            for f in files],
         f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={HEAD}&event=pull_request&per_page=100":
             {"total_count": len(runs), "workflow_runs": list(runs)},
         "repos/{owner}/{repo}/pulls?head=me:topic&state=all&per_page=100":
@@ -407,6 +540,13 @@ def fixture(draft=False, files=("Sources/A.swift",), runs=(), job_map=None, chan
 
 
 H, C = ".github/workflows/heavy.yml", ".github/workflows/cheap.yml"
+W, N = ".github/workflows/build-and-test-windows.yml", ".github/workflows/new.yml"
+# The Windows workflow's base: it and the cheap one.
+WB = {W: HEAVY, C: CHEAP}
+# The heavy workflow, its pull_request paths narrowed to Sources/.
+NARROW = HEAVY.replace("    paths-ignore:\n      - '*.md'\n      - 'docs/**'\n      - 'Notes/**'\n",
+                       "    paths:\n      - 'Sources/**'\n")
+assert NARROW != HEAVY
 
 
 def jobs_of(*pairs):
@@ -415,8 +555,10 @@ def jobs_of(*pairs):
 
 
 def reading(workflows, api):
-    """The fixture `api`, read against `workflows` instead of WORKFLOWS."""
-    return dict(api, __workflows__=workflows)
+    """The fixture `api`, read against `workflows` instead of WORKFLOWS (at the base, and as the
+    checkout's)."""
+    kept = {k: v for k, v in api.items() if "/contents/" not in k}
+    return dict(kept, **contents(workflows), __workflows__=workflows)
 
 
 CASES = [
@@ -430,18 +572,18 @@ CASES = [
     ("(b) a pre-gate run that completed with a failed job (the run concluded success) fails", 1,
      reading(PRE_GATE, fixture(runs=[run(2, H, "T2")],
                                job_map={2: jobs_of(("build", "success"), ("macos (6.4.3)", "failure"))}))),
-    ("a pre-gate run read against a gated checkout passes when every job passed", 0,
+    ("a pre-gate run read against a gated base passes when every job passed", 0,
      fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("build", "success"), ("macos (6.4.3)", "success"))})),
-    ("a pre-gate run read against a gated checkout fails on a skipped job", 1,
+    ("a pre-gate run read against a gated base fails on a skipped job", 1,
      fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("build", "success"), ("examples", "skipped"))})),
-    ("no workflow files read (a wrong root) is an error, never a pass", 1,
+    ("no workflow files read is an error, never a pass", 1,
      reading({}, fixture(runs=[run(2, H, "T2", status="in_progress")], job_map={2: jobs_of(("build", None))}))),
     # #1042 round 1: the states with no evidence, not only the failures.
-    ("MF1: from a pre-gate checkout, a newer all-skipped label run doesn't hide an older failed full run", 1,
+    ("MF1: from a pre-gate base, a newer all-skipped label run doesn't hide an older failed full run", 1,
      reading(PRE_GATE, fixture(runs=[run(3, H, "T3"), run(2, H, "T2", conclusion="failure")],
                                job_map={3: jobs_of(("full-ci", "skipped"), ("build", "skipped")),
                                         2: jobs_of(("full-ci", "success"), ("build", "failure"))}))),
-    ("MF1: from a pre-gate checkout, a newer all-skipped run beside no full run isn't a pass", 1,
+    ("MF1: from a pre-gate base, a newer all-skipped run beside no full run isn't a pass", 1,
      reading(PRE_GATE, fixture(runs=[run(3, H, "T3")],
                                job_map={3: jobs_of(("full-ci", "skipped"), ("build", "skipped"))}))),
     ("MF2: a triggered cheap workflow with no run yet waits", 3,
@@ -454,7 +596,59 @@ CASES = [
      fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "neutral"))})),
     ("a failed job named report outside the nightly isn't advisory", 1,
      fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build", "success"), ("report", "failure"))})),
-    ("a failed run of a workflow the checkout doesn't have still fails", 1,
+    # #1042 follow-up (review 6170857823): positive evidence, the base's workflow files, and the
+    # states with no evidence.
+    ("S1: a completed run with a job that has no conclusion fails", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build", None))})),
+    ("S1: a completed cheap run that lists no jobs fails", 1,
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")])),
+    ("S1: the Windows workflow's run (the marker and its advisory job that ran) passes", 0,
+     fixture(base=WB, runs=[run(2, W, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build and test (Windows)", "success"))})),
+    ("S1: the Windows workflow's run whose advisory job skipped fails", 1,
+     fixture(base=WB, runs=[run(2, W, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build and test (Windows)", "skipped"))})),
+    # #1047 round 1 (review 6172019705).
+    ("the Windows workflow's run whose advisory job was cancelled fails (cancelled isn't evidence)", 1,
+     fixture(base=WB, runs=[run(2, W, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build and test (Windows)", "cancelled"))})),
+    ("the Windows exception is the Windows workflow's only: elsewhere advisory jobs alone aren't evidence", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("full-ci", "success"), ("build and test (Windows)", "success"))})),
+    ("MF: a workflow the pull request adds, its run not listed yet, waits", 3,
+     fixture(files=("Sources/A.swift", (N, "added")), head={N: HEAVY},
+             runs=[run(2, H, "T2")], job_map={2: jobs("success")})),
+    ("MF: a workflow the pull request deletes isn't waited for", 0,
+     fixture(files=((H, "removed"), "Notes/plans/p.md"), head={H: None},
+             runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))})),
+    ("MF: a workflow whose paths the pull request narrows is triggered by its head version", 0,
+     fixture(files=((H, "modified"), "Notes/plans/p.md"), head={H: NARROW},
+             runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))})),
+    ("MF: a renamed workflow: the old path is gone, the new one's head version decides", 0,
+     fixture(files=((".github/workflows/heavy2.yml", "renamed", H), "Notes/plans/p.md"),
+             head={".github/workflows/heavy2.yml": NARROW},
+             runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))})),
+    ("nit: a workflow file over 1 MB (contents encoding none) is read from its blob", 3,
+     fixture(runs=[], large=(H,))),
+    ("S1: a heavy run listing only its marker fails", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("full-ci", "success"))})),
+    ("S1: a completed cheap run whose only job is an advisory skip fails", 1,
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")],
+             job_map={5: jobs_of(("e2e-matchmaking-tests", "skipped"))})),
+    ("S1: a cheap workflow whose only run on the head skipped every job fails", 1,
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "skipped"))})),
+    ("S1: a cheap workflow's all-skipped label run passes to the older run that checked", 0,
+     fixture(files=("Notes/plans/p.md",), runs=[run(6, C, "T6"), run(5, C, "T5")],
+             job_map={6: jobs_of(("check", "skipped")), 5: jobs_of(("check", "success"))})),
+    ("S2: the workflows are the base's: one the checkout lacks, triggered with no run yet, waits", 3,
+     dict(fixture(runs=[]), __workflows__={C: CHEAP})),
+    ("S2: no workflow files at the base is an error", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs("success")}, base={})),
+    ("nit: just after `gh pr ready`, with only draft runs on the head, the full run waits", 3,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(("full-ci", "skipped"), ("build", "skipped"))},
+             events=(("convert_to_draft", "T1"), ("ready_for_review", "T3")))),
+    ("nit: readied before the newest all-skipped run, with no full run since, fails", 1,
+     fixture(runs=[run(4, H, "T4")], job_map={4: jobs_of(("full-ci", "skipped"), ("build", "skipped"))},
+             events=(("ready_for_review", "T3"),))),
+    ("nit: a files list shorter than changed_files is an error", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs("success")}, changed=5)),
+    ("a failed run of a workflow the base doesn't have still fails", 1,
      fixture(runs=[run(2, H, "T2"), run(6, ".github/workflows/gone.yml", "T6", conclusion="failure")],
              job_map={2: jobs("success")})),
     ("a draft head, every heavy job skipped, doesn't pass", 1,
@@ -477,12 +671,13 @@ CASES = [
     ("a conflicting pull request (no runs start) doesn't pass, even with a passed full run", 1,
      fixture(mergeable=False, runs=[run(2, H, "T2")], job_map={2: jobs("success")})),
     ("a docs-only change needs no heavy run", 0, fixture(files=("docs/a.md", "README.md"))),
-    ("over 300 changed files, a docs-only list still needs the heavy run (none yet: waits)", 3,
-     fixture(files=("docs/a.md",), changed=301)),
+    ("over 300 changed files, a path-filtered workflow with no run can't be judged: 1, not a wait", 1,
+     fixture(files=tuple(f"docs/{i}.md" for i in range(301)))),
     ("a cheap workflow's failure on the head fails", 1,
      fixture(files=("Notes/plans/p.md",), runs=[run(4, C, "T4", conclusion="failure")])),
     ("a cheap workflow's newest run decides", 0,
-     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5"), run(4, C, "T4", conclusion="failure")])),
+     fixture(files=("Notes/plans/p.md",), runs=[run(5, C, "T5"), run(4, C, "T4", conclusion="failure")],
+             job_map={5: jobs_of(("check", "success")), 4: jobs_of(("check", "failure"))})),
     ("a run with no pull_requests on the pull request's branch counts", 0,
      fixture(runs=[run(2, H, "T2", prs=())], job_map={2: jobs("success")})),
     ("a run with no pull_requests on another branch isn't read (so none yet: waits)", 3,
@@ -496,7 +691,7 @@ CASES = [
     ("a heavy job skipped in a full run fails", 1,
      fixture(runs=[run(2, H, "T2")], job_map={2: jobs("success", "skipped")})),
     ("an advisory job (Windows) red under a green full run passes, with a WARN line", 0,
-     fixture(runs=[run(2, H, "T2")], job_map={2: {"total_count": 3, "jobs": [
+     fixture(base=WB, runs=[run(2, W, "T2")], job_map={2: {"total_count": 3, "jobs": [
          {"name": "full-ci", "status": "completed", "conclusion": "success"},
          {"name": "build and test (Windows)", "status": "completed", "conclusion": "failure"},
          {"name": "e2e-matchmaking-tests", "status": "completed", "conclusion": "skipped"}]}}), "WARN"),
@@ -544,7 +739,7 @@ GLOBS = [  # (patterns, path, matched)
 def self_test():
     failed = 0
     for name, want, api, *shown in CASES:
-        got, lines = decide(7, lambda p, a=api: a[p], api.get("__workflows__", WORKFLOWS))
+        got, lines = decide(7, lambda p, a=api: a[p])
         ok = got == want and all(any(line.startswith(x) for line in lines) for x in shown)
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f": got {got}, want {want}; " + " | ".join(lines)))
@@ -582,11 +777,7 @@ def main():
     if len(ARGS) != 1 or not ARGS[0].isdigit():
         print("usage: scripts/pr-ci-status.sh <pr number> | --self-test", file=sys.stderr)
         return 64
-    try:
-        workflows = repo_workflows()
-    except Exception:  # noqa: BLE001 — no workflows read: verdict() refuses to judge
-        workflows = {}
-    status, lines = decide(int(ARGS[0]), gh_api, workflows)
+    status, lines = decide(int(ARGS[0]), gh_api)
     print("\n".join(lines))
     return status
 
