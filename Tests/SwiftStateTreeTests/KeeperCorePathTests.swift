@@ -1896,6 +1896,30 @@ struct KeeperCoreLoopTests {
         await keeper.forceShutdown()
     }
 
+    /// Review r1 on #1074 (the orphaned core): a worker that holds the core keeps its `deinit`
+    /// from cancelling the loops. Here the case holds it. Once the keeper is gone, the tick loop
+    /// stops at its next wake: no tick runs on a land nobody owns.
+    @Test("4e: a core whose keeper is released while something holds it runs no tick at the loop's next wake")
+    func orphanedCoreRunsNoTick() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        weak var weakKeeper: LandKeeper<RoutingPinState>?
+        var core: LiveLandTurns<RoutingPinState>?
+        do {
+            let keeper = looping(.core, clock, "orphan")
+            await keeper.awaitInitialization()
+            core = keeper.liveTurns
+            weakKeeper = keeper
+        }
+        #expect(weakKeeper == nil, "the keeper is released")
+        let held = try #require(core)
+        let (tickLoop, _) = await held.loopTasksForTesting()
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        #expect(await ends(tickLoop), "the tick loop stops at its wake")
+        #expect(await held.differentialRead().model.lastCommittedTickId == -1, "a tick ran on the orphaned core")
+        core = nil
+    }
+
     /// L2 (P-C1, decided (a)): the actor's tick loop awaits `runTick`, its record's handoff
     /// included, before it computes the next deadline, so an overrun skips. The core's loop parks
     /// on the `ticks` barrier for the same rule; before, it only sent, and a second tick started

@@ -304,6 +304,11 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
                 if clock.now() < nextTickTime { await clock.sleepUntil(nextTickTime) }
                 await holdBox.holds.at(.tickLoopWake)
                 guard let core = self else { return }
+                // A worker that holds the core (a writer wait, a slow resolver, a record handoff)
+                // keeps `deinit` from cancelling the loops: once the keeper is gone, the loop
+                // stops at its wake, so no tick handler runs on a land nobody owns (Review r1 on
+                // #1074). A core with no owner (the differential's twin) is never released.
+                if core.ownerBox.isReleased { return }
                 await core.loopTick(epoch: epoch, generation: generation)
                 nextTickTime = nextTickTime + interval
                 while nextTickTime <= clock.now() { nextTickTime = nextTickTime + interval }
@@ -350,6 +355,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             while !Task.isCancelled {
                 if ContinuousClock.now < nextSyncTime { try? await safeTaskSleep(until: nextSyncTime) }
                 guard let core = self else { return }
+                // As the tick loop: a released keeper's loop stops at its wake.
+                if core.ownerBox.isReleased { return }
                 await core.loopSync(epoch: epoch)
                 nextSyncTime = nextSyncTime + interval
                 while nextSyncTime <= ContinuousClock.now { nextSyncTime = nextSyncTime + interval }
@@ -505,7 +512,10 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             // (events kept by the commit, joins left after it). The keeper's staged Task held
             // the keeper weakly and ended with it; here the worker stops once the keeper this
             // core was built for is gone, or the chain would keep the core alive and running
-            // (#700 4d-5 PR C). Nobody can wait on the follow-up's work then.
+            // (#700 4d-5 PR C). Nobody can wait on the follow-up's work then, so returning nil
+            // here, which skips `endSyncFollowUp`, leaves no waiter behind. The check runs after
+            // the wait: a custom port whose writer wait never ends keeps the core alive until it
+            // does (the stock ports' waits end with their writers).
             if ownerBox.isReleased { return nil }
             result = .syncFollowUpDue(id: id)
         case let .awaitRecordTaken(submission, applied, results, endsTickWork):
