@@ -26,11 +26,16 @@ struct DeadlineResolverOutput: ResolverOutput {
 /// Behaviour by player ID: "stuck-<n>" waits on `DeliveryGates` gate n, a key from
 /// `freshKey()` (ignoring cancellation), "sleep-<n>"
 /// sleeps until cancelled, "fail-<n>" throws; any other player passes. A client ID starting
-/// with "sleep-" sleeps too, whatever the player.
+/// with "sleep-" sleeps too, whatever the player; "gatefail-<n>" waits on `DeliveryGates` gate n
+/// (ignoring cancellation), then throws.
 private enum DeadlineBehaviour {
     static func run(_ ctx: ResolverContext) async throws -> DeadlineResolverOutput {
-        if ctx.clientID.rawValue.hasPrefix("sleep-") {
+        let client = ctx.clientID.rawValue
+        if client.hasPrefix("sleep-") {
             try await safeTaskSleep(for: .seconds(3600))
+        } else if client.hasPrefix("gatefail-") {
+            await DeliveryGates.gate(Int(client.split(separator: "-").last ?? "") ?? 0).enterAndWait()
+            throw ResolverError.dataLoadFailed("gatefail")
         }
         let id = ctx.playerID.rawValue
         let key = Int(id.split(separator: "-").last ?? "") ?? 0
@@ -426,28 +431,35 @@ struct ResolverDeadlineTests {
         #expect(await keeper.playerCount() == 0)
     }
 
+    /// Join A is held in its OnJoin resolver, after its insert, while join B replaces its entry;
+    /// then A's resolver fails. The hold forces the order: a caller's cancel doesn't reach A's
+    /// resolver on the core (plan section 15, divergence (e)), and a short deadline would race B.
     @Test("A join that fails after a newer join of the player replaced its entry leaves the newer player alone")
     func failureAfterReplacement() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
         let player = PlayerID("p-7")
-        // Join A sleeps in its OnJoin resolver (its client ID), after its insert.
+        let key = DeliveryGates.freshKey()
+        let gate = DeliveryGates.gate(key)
+        defer { gate.release() }
         let joinA = Task {
             try await withDeadline(generous, metrics: metrics) {
-                try await keeper.join(playerID: player, clientID: ClientID("sleep-7"), sessionID: SessionID("s-7a"))
+                try await keeper.join(playerID: player, clientID: ClientID("gatefail-\(key)"), sessionID: SessionID("s-7a"))
             }
         }
-        _ = try await withinDeadline("join A is in its resolver") { () async -> Void in
-            while await keeper.playerCount() == 0 { await Task.yield() }
-        }
+        guard await gate.waitUntilEntered("join A is in its resolver") else { return }
         // Join B kicks A's entry and inserts its own.
         try await withDeadline(generous, metrics: metrics) {
             try await keeper.join(playerID: player, clientID: ClientID("c-7b"), sessionID: SessionID("s-7b"))
         }
-        joinA.cancel()
-        await #expect(throws: (any Error).self) { try await joinA.value }
+        gate.release()
+        _ = try await withinDeadline("join A fails once released") { () async -> Void in
+            _ = await joinA.result
+        }
+        await #expect(throws: ResolverExecutionError.self) { try await joinA.value }
         #expect(await keeper.playerCount() == 1, "B's entry is not A's to remove")
         #expect(await keeper.currentState().log.last == "join:p-7")
+        #expect(metrics.snapshot.timeouts == 0, "A failed on its own, not at a deadline")
     }
 
     @Test("An OnInitialize resolver stuck past the init deadline: the waiting join gets landShuttingDown, later calls fail, the land is torn down without its destroy handlers")
