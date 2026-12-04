@@ -1843,6 +1843,36 @@ struct KeeperCoreLoopTests {
     /// included, before it computes the next deadline, so an overrun skips. The core's loop parks
     /// on the `ticks` barrier for the same rule; before, it only sent, and a second tick started
     /// while the first one's record was held (two handoffs, last committed tick 1).
+    /// Review r3 on #1063: a cancelled stop caller returns while the shutdown turn's record is
+    /// held, on both paths: the keeper's second caller leaves its `SingleFlight` wait, and the
+    /// first returns once the record is taken. Both paths take `.turnRecord` for that record.
+    @Test("A cancelled stop caller returns while the shutdown record is held, and the first returns after it, on both paths", arguments: CorePathCase.allCases)
+    func cancelledStopWhileTheShutdownRecordIsHeld(_ path: CorePathCase) async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = loopingRecorded(path, clock, "stop-record-\(path.rawValue)")
+        await keeper.awaitInitialization()
+        let recordHold = TestGate()
+        defer { recordHold.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await recordHold.arrive()
+        }
+        let first = Task { await keeper.forceShutdown() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await recordHold.waitForArrivals(1) }) else {
+            Issue.record("the shutdown turn's record never reached .turnRecord"); return
+        }
+        let second = Task { await keeper.forceShutdown() }
+        second.cancel()
+        guard case .finished = await raceDeadline(.seconds(10), { await second.value }) else {
+            Issue.record("a cancelled stop caller waited for the held record"); return
+        }
+        recordHold.open()
+        guard case .finished = await raceDeadline(.seconds(10), { await first.value }) else {
+            Issue.record("the first stop never returned after its record"); return
+        }
+        #expect(recordHold.arrivalCount == 1, "records held: \(recordHold.arrivalCount)")
+    }
+
     @Test("4e L2: a tick whose record handoff is held across three deadlines starts no other tick; the loop skips to the next deadline", arguments: CorePathCase.allCases)
     func tickOverrunWithAHeldRecord(_ path: CorePathCase) async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)

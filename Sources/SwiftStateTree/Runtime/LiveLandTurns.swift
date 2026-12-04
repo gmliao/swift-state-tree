@@ -575,6 +575,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             await submission?.taken()
             result = .tickRecordTaken(tickId: tickId)
         case let .shutdownRecord(submission):
+            // The keeper's `submitTurnRecord` takes `.turnRecord` for the shutdown turn's record
+            // too: the same seam, so a test can hold a stop at its record on both paths.
+            await keeperHolds.holds.at(.turnRecord)
             await submission?.taken()
             result = .shutdownRecorded
         }
