@@ -142,11 +142,14 @@ def unquote(text):
 
 # The items the reader takes as written: a plain scalar that can't start a YAML indicator (no
 # leading `&`, `*`, `!`, quote, bracket or `-`) and holds no space, comment or flow indicator;
-# or the same set, plus brackets, braces, commas and spaces, inside single or double quotes with
-# no quote or backslash inside. Anything else is Unreadable.
-ITEM = re.compile(r"""'([A-Za-z0-9_./*?!\[\]{}, -]+)'|"([A-Za-z0-9_./*?!\[\]{}, -]+)"|([A-Za-z0-9_./][A-Za-z0-9_./*?!-]*)""")
-# One element of a one-line flow list and the comma after it (or the end).
-FLOW_ITEM = re.compile(r"""('[^']*'|"[^"]*"|[^,'"\s][^,]*?)\s*(?:,\s*|$)""")
+# or the same set, plus braces, commas and spaces, inside single or double quotes with no quote
+# or backslash inside. Anything else is Unreadable. `?`, `[`, `]` (and `+`) are left out: GitHub
+# gives them a glob meaning (`?` makes the character before it optional, `[a-z]` is a class) that
+# glob_regex doesn't implement, so an item using them couldn't be matched right.
+ITEM = re.compile(r"""'([A-Za-z0-9_./*!{}, -]+)'|"([A-Za-z0-9_./*!{}, -]+)"|([A-Za-z0-9_./][A-Za-z0-9_./*!-]*)""")
+# One element of a one-line flow list and the comma after it (or the end). Only spaces are
+# trimmed: other whitespace (a no-break space) stays in the element, and ITEM refuses it.
+FLOW_ITEM = re.compile(r"""('[^']*'|"[^"]*"|[^,'" ][^,]*?) *(?:, *|$)""")
 
 
 def pull_request_filters(text):
@@ -178,7 +181,7 @@ def pull_request_filters(text):
         # item may hold a comma).
         if not rest.endswith("]"):
             refuse(line, "a flow list the reader doesn't close on its line")
-        body = rest[1:-1].strip()
+        body = rest[1:-1].strip(" ")
         items = []
         while body:
             m = FLOW_ITEM.match(body)
@@ -192,7 +195,7 @@ def pull_request_filters(text):
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if in_on and "\t" in line:
+        if (in_on or line.startswith("on:")) and "\t" in line:
             refuse(line, "a tab the reader doesn't read")
         indent = len(line) - len(line.lstrip(" "))
         if indent == 0:
@@ -209,7 +212,8 @@ def pull_request_filters(text):
             seen_on = True
             if " #" in line:
                 refuse(line, "a trailing comment the reader doesn't strip")
-            inline = line[3:].strip()
+            # Spaces only, here and below: other whitespace stays, and the reader refuses it.
+            inline = line[3:].strip(" ")
             inline_on = bool(inline)
             if inline.startswith("["):
                 names = flow_list(line, inline)
@@ -231,7 +235,7 @@ def pull_request_filters(text):
             refuse(line, f"an `on:` line at indent {indent}")
         if indent == 2:
             events += 1
-            event = line.strip()
+            event = line.strip(" ")
             in_pr, key = False, None
             if event.startswith("- "):
                 # `on:` as a list of event names.
@@ -240,7 +244,7 @@ def pull_request_filters(text):
                     refuse(line, "an event name the reader doesn't know")
                 result["trigger"] = result["trigger"] or name == "pull_request"
                 continue
-            m = re.fullmatch(r"([A-Za-z_]+):\s*(.*)", event)
+            m = re.fullmatch(r"([A-Za-z_]+): *(.*)", event)
             if not m:
                 refuse(line, "an `on:` entry the reader doesn't know")
             in_pr = m.group(1) == "pull_request"
@@ -251,7 +255,7 @@ def pull_request_filters(text):
         if not in_pr:
             continue
         if indent == 4:
-            m = re.fullmatch(r"([A-Za-z_-]+):\s*(.*)", line.strip())
+            m = re.fullmatch(r"([A-Za-z_-]+): *(.*)", line.strip(" "))
             if not m:
                 refuse(line, "a pull_request line that isn't a key (a compact sequence?)")
             name, rest = m.group(1), m.group(2)
@@ -268,9 +272,9 @@ def pull_request_filters(text):
         if indent == 5:
             refuse(line, "a pull_request line at indent 5")
         if key:
-            if not line.strip().startswith("- "):
+            if not line.strip(" ").startswith("- "):
                 refuse(line, f"a {key} line that isn't a `- item`")
-            result[key].append(item(line, line.strip()[2:]))
+            result[key].append(item(line, line.strip(" ")[2:]))
     # No file ("": deleted, or a run's workflow the base doesn't have) triggers nothing; a file
     # without an `on:` line the reader finds is one it can't read.
     if text.strip() and not seen_on:
@@ -824,6 +828,21 @@ CASES = [
      head_case(HEAVY.replace(IGNORE, "    paths-ignore:\n      - !Notes/**\n"))),
     ("r2 S: an item with a tab before its comment is unreadable", 1,
      head_case(HEAVY.replace(IGNORE, "    paths:\n      - Sources/**\t# sources\n"))),
+    # #1051 round 3 (review on b9e78512).
+    ("r3 S: a `[a-z]` class in an item is unreadable (glob_regex doesn't implement it)", 1,
+     fixture(files=("Sources/a.swift", (H, "modified")),
+             head={H: HEAVY.replace(IGNORE, "    paths: [ 'Sources/[a-z].swift' ]\n")}, runs=[])),
+    ("r3 S: a `?` in a quoted item is unreadable (GitHub's `?` makes the character before optional)", 1,
+     fixture(files=("page.js", (H, "modified")),
+             head={H: HEAVY.replace(IGNORE, "    paths:\n      - '*.jsx?'\n")}, runs=[])),
+    ("r3 S: a `?` in a plain item is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths:\n      - Sources/?.swift\n"))),
+    ("r3 nit: a no-break space after a plain item is unreadable, not trimmed", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths-ignore:\n      - Sources/** \n"))),
+    ("r3 nit: a tab after an inline `on:` value is unreadable", 1,
+     head_case("on: push\t\njobs:\n" + HEAVY.split("jobs:\n", 1)[1])),
+    ("r3 nit: a tab indenting an event is unreadable (it would read as column 0, the event lost)", 1,
+     head_case("on:\n  push:\n\tpull_request:\njobs:\n" + HEAVY.split("jobs:\n", 1)[1])),
     ("r2 S: a quoted flow item holding a comma is one pattern (triggered, no run: waits)", 3,
      fixture(files=("Sources/a,b.swift", (H, "modified")),
              head={H: HEAVY.replace(IGNORE, "    paths: [ 'Sources/a,b.swift' ]\n")}, runs=[])),
