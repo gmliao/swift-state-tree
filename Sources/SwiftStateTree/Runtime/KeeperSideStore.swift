@@ -178,6 +178,7 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     /// The clock a loop's sync step reads after its sync handler (`.syncDue` with no `now`), when
     /// set: lets a case tell a read before the handler from one after it (Review r1 on #1074, L4).
     var syncNowForTesting: (@Sendable () -> ContinuousClock.Instant)?
+    var inputDrainIdleWaitParked: (@Sendable () -> Void)?
     var initializationArrivals = 0
     var freezeArrivals = 0
     /// Called in the step that parks a `waitUntilDrained` caller on the drain's end, so a case

@@ -102,12 +102,15 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// `waitForInFlightWorkForTesting`'s callers (`.awaitInFlightWork`): answered by the first
     /// step that leaves no work in flight, or by the core's end (Review r1 on #1074, MF2).
     var inFlightWork: [InputID] = []
+    /// `waitForInputDrainIdleForTesting`'s callers (`.awaitInputDrainIdle`): answered by the
+    /// first step that leaves no input drain scheduled, or by the core's end (Review r2 on #1074).
+    var inputDrainIdle: [InputID] = []
     /// `stepTickOnce`'s callers (a `.tickDue` with a caller), in tick order (4d-5 PR B).
     var ticks: [KeeperTickWait] = []
 
     var isEmpty: Bool {
         freeze.isEmpty && initialized.isEmpty && drained.isEmpty && drainEnded.isEmpty && stopsAwaitingInitialization.isEmpty
-            && actionJobs.isEmpty && ticks.isEmpty && inFlightWork.isEmpty
+            && actionJobs.isEmpty && ticks.isEmpty && inFlightWork.isEmpty && inputDrainIdle.isEmpty
     }
 }
 
@@ -270,6 +273,10 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// sequenced `.landFailure`: no pending item, no wait for a tick or a drain. A `.control`
     /// input.
     case failLandForTesting(LandFailure)
+    /// Tests only: `markDrainingForTesting`'s body in this step, as the keeper's hook runs it in a
+    /// turn: the drain flag set, and `players`, the player services and the rejoin reservations
+    /// cleared, without starting the drain (Review r2 on #1074). A `.control` input.
+    case markDrainingForTesting(LandDestructionCause)
     /// Tests (and the adapter's `waitForBackgroundSyncsForTesting`): answered once the requested
     /// sync work is at most `atMost` (Review r1 on #1063: the keeper's test wait read its own idle
     /// model on the core path). A `.control` input.
@@ -278,6 +285,14 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// is or the core ended: the keeper's `waitForInFlightWorkForTesting`, which read its own idle
     /// model on the core path (Review r1 on #1074, MF2). A `.control` input.
     case awaitInFlightWork
+    /// Tests: answered once no input drain is scheduled or running (`inputDrainScheduled`), at
+    /// once when none is or the core ended: the keeper's `waitForInputDrainIdleForTesting`,
+    /// which read its own idle model on the core path (Review r2 on #1074). A `.control` input.
+    case awaitInputDrainIdle
+    /// Tests: the joins parked on `player`'s leave in flight, answered `.count` at once: the
+    /// keeper's `leaveEndWaiterCountForTesting`, which read its own side on the core path
+    /// (Review r2 on #1074). A `.control` input; the count is the core barrier's.
+    case countLeaveEndWaiters(PlayerID)
     /// Tests: answered once `count` is at least `atLeast` (`KeeperWaitCount`), at once when it is
     /// or the core ended; `.initialization` also when the initialization has ended. In the core's
     /// barrier, so a cancelled caller is withdrawn. A `.control` input (Review r1 on #1074).
@@ -314,6 +329,10 @@ enum KeeperInputRoutes {
         .awaitRequestedSyncWork,
         // 4d-5 PR C, Review r1 MF2: the in-flight work's test wait.
         .awaitInFlightWork,
+        // 4d-5 PR C, Review r2: the input drain's idle wait and the leave-end count.
+        .awaitInputDrainIdle,
+        .countLeaveEndWaiters,
+        .markDrainingForTesting,
         // 4d-5 PR C, Review r1: the waiter counts' test wait.
         .awaitWaitCount,
     ]
@@ -349,7 +368,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitRequestedSyncWork, awaitInFlightWork, awaitWaitCount
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitRequestedSyncWork, awaitInFlightWork, awaitWaitCount, awaitInputDrainIdle, countLeaveEndWaiters, markDrainingForTesting
 }
 
 extension KeeperInput {
@@ -399,6 +418,9 @@ extension KeeperInput {
         case .failLandForTesting: .failLandForTesting
         case .awaitRequestedSyncWork: .awaitRequestedSyncWork
         case .awaitInFlightWork: .awaitInFlightWork
+        case .awaitInputDrainIdle: .awaitInputDrainIdle
+        case .countLeaveEndWaiters: .countLeaveEndWaiters
+        case .markDrainingForTesting: .markDrainingForTesting
         case .awaitWaitCount: .awaitWaitCount
         }
     }
@@ -681,6 +703,8 @@ enum KeeperReply<State: StateNodeProtocol>: Sendable {
     /// `.freeze`'s answer: how the drain ended (#730), by the keeper's closed-first rule.
     case frozen(DebugDrainOutcome)
     case done
+    /// A test count (`.countLeaveEndWaiters`).
+    case count(Int)
     /// A tickless server input's outcome (`.serverInput`).
     case serverInput(ServerInputOutcome)
 }
@@ -711,7 +735,7 @@ extension KeeperModel: TurnMachine {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitRequestedSyncWork, .awaitInFlightWork, .awaitWaitCount: .control
+        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitRequestedSyncWork, .awaitInFlightWork, .awaitWaitCount, .awaitInputDrainIdle, .countLeaveEndWaiters, .markDrainingForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -977,6 +1001,14 @@ extension KeeperModel: TurnMachine {
         case let .failLandForTesting(failure):
             step(behavior, store) { m, side, outputs in m.failLand(behavior, &side, &outputs, failure) }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+        case let .markDrainingForTesting(cause):
+            step(behavior, store) { m, side, _ in
+                side.sharedDrainFlag.set(cause: cause)
+                m.players.removeAll()
+                side.playerServices.removeAll()
+                m.rejoinReservations.removeAll()
+            }
+            if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case .endCoreForTesting:
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
@@ -1006,6 +1038,17 @@ extension KeeperModel: TurnMachine {
                 coreBarrierWaits.inFlightWork.append(caller)
                 store.testHooks.inFlightWorkWaitParked?()
             }
+        case .awaitInputDrainIdle:
+            guard let caller = turn.input else { break }
+            if !inputDrainScheduled || !turn.isLive(.land) {
+                turn.reply(to: caller, .success(.done))
+            } else {
+                coreBarrierWaits.inputDrainIdle.append(caller)
+                store.testHooks.inputDrainIdleWaitParked?()
+            }
+        case let .countLeaveEndWaiters(player):
+            guard let caller = turn.input else { break }
+            turn.reply(to: caller, .success(.count(leaveEndWaiterCounts(&turn)[player] ?? 0)))
         case .awaitActionJobs:
             // The keeper's `waitForActionJobs`: the jobs registered now, answered once all left.
             guard let caller = turn.input else { break }
@@ -1225,6 +1268,10 @@ extension KeeperModel: TurnMachine {
             for caller in coreBarrierWaits.inFlightWork { turn.reply(to: caller, .success(.done)) }
             coreBarrierWaits.inFlightWork.removeAll()
         }
+        if !coreBarrierWaits.inputDrainIdle.isEmpty, !inputDrainScheduled {
+            for caller in coreBarrierWaits.inputDrainIdle { turn.reply(to: caller, .success(.done)) }
+            coreBarrierWaits.inputDrainIdle.removeAll()
+        }
         // The attached gate's copy agrees with the port (plan §14.2): a writer that bypassed
         // `attachedTransport` would leave a refusal during a step closing the wrong gate.
         assert(store.withSide { $0.attachedGateMatches }, "KeeperModel: the attached gate's copy differs from the attached transport")
@@ -1435,6 +1482,8 @@ extension KeeperModel: TurnMachine {
         coreBarrierWaits.actionJobs.removeAll()
         done += coreBarrierWaits.inFlightWork
         coreBarrierWaits.inFlightWork.removeAll()
+        done += coreBarrierWaits.inputDrainIdle
+        coreBarrierWaits.inputDrainIdle.removeAll()
         // An ended core takes no record and ends no drain: its ticks' callers return.
         done += coreBarrierWaits.ticks.map(\.caller)
         coreBarrierWaits.ticks.removeAll()

@@ -272,6 +272,9 @@ struct RejoinHoldsPlaceTests {
             Issue.record("the rejoin never waited for p1's leave")
             return
         }
+        // The count reads the path's own waiters: the core's barrier on the default path
+        // (Review r2 on #1074), where the `== 0` checks elsewhere would otherwise prove nothing.
+        #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1, "the parked rejoin isn't counted")
         #expect(try await join(keeper, "p3", client: "p3-a") == .roomIsFull, "the waiting rejoin's place was given to a newcomer")
         box.gate.open()
         try await leaving.value

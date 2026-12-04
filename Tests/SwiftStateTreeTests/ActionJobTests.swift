@@ -393,6 +393,9 @@ struct ActionJobTests {
         let keeper = await makeKeeper()
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         await keeper.markDrainingForTesting(cause: .forceShutdown)
+        // The hook's clears ran on the path's own model: the core's on the default path, where
+        // only the shared drain flag moved before (Review r2 on #1074).
+        #expect(await keeper.playerCount() == 0, "the drain start's clears didn't run")
         await #expect(throws: LandInputRejection.landClosed) {
             _ = try await keeper.submitAction(plain(5), playerID: p1, clientID: c1, sessionID: s1)
         }

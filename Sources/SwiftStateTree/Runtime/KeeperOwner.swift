@@ -381,6 +381,19 @@ extension LiveLandTurns {
         _ = try? await callNoted(.awaitInFlightWork, cancellation: .ignoresCancel)
     }
 
+    /// `LandKeeper.waitForInputDrainIdleForTesting()`: the `.awaitInputDrainIdle` call, answered
+    /// once the core has no input drain scheduled (Review r2 on #1074).
+    func waitForInputDrainIdleForTesting() async {
+        _ = try? await callNoted(.awaitInputDrainIdle, cancellation: .ignoresCancel)
+    }
+
+    /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in
+    /// the core's barrier; 0 on an ended core (Review r2 on #1074).
+    func leaveEndWaiterCountForTesting(_ player: PlayerID) async -> Int {
+        guard case let .count(n)? = try? await callNoted(.countLeaveEndWaiters(player), cancellation: .ignoresCancel) else { return 0 }
+        return n
+    }
+
     /// The keeper's waiter-count test waits (`.awaitWaitCount`, Review r1 on #1074): returns
     /// once `kind`'s count is at least `count`, or when the core ended, `bound` ran out or the
     /// caller was cancelled. A cancelled or timed-out call is withdrawn from the core's barrier.

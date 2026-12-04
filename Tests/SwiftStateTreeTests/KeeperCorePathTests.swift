@@ -177,6 +177,10 @@ extension LiveLandTurns {
     func onInFlightWorkWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.inFlightWorkWaitParked = hook
     }
+    /// Calls `hook` in each step that parks a `waitForInputDrainIdleForTesting` caller.
+    func onInputDrainIdleWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
+        store.testHooks.inputDrainIdleWaitParked = hook
+    }
     /// Calls `hook` when `waitForDrainTaskForTesting` is about to await the teardown task.
     func onTeardownWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.teardownWaitParked = hook

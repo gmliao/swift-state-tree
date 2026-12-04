@@ -363,6 +363,42 @@ struct TicklessActionJobTests {
         #expect(ack(try #require(try result?.get()))?.entry == "work")
     }
 
+    /// Review r2 on #1074, MF: `waitForInputDrainIdleForTesting` waits for the core's input drain
+    /// on the core path, where it read the keeper's idle model and returned at once. A tickless
+    /// action whose record is held keeps the drain scheduled: the wait parks, and returns once
+    /// the record is taken and the drain ends.
+    @Test("On the core path, waitForInputDrainIdleForTesting waits for the core's input drain")
+    func inputDrainIdleWaitFollowsTheCore() async throws {
+        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let core = try #require(keeper.liveTurns)
+        let record = TestGate()
+        defer { record.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await record.arrive()
+        }
+        let parked = TestGate()
+        parked.open()
+        await core.onInputDrainIdleWaitParkForTesting { Task { await parked.arrive() } }
+        let key = TicklessJobGates.freshKey()
+        TicklessJobGates.gate(key).release()
+        _ = try await submitPending(keeper, key: key, tag: "drain")
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await record.waitForArrivals(1) }) else {
+            Issue.record("the action's record never reached its handoff"); return
+        }
+        #expect(await keeper.inputDrainScheduledForTesting(), "the held record keeps the core's drain scheduled")
+        let waiter = Task { await keeper.waitForInputDrainIdleForTesting() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("the wait didn't park on the core's drain"); waiter.cancel(); return
+        }
+        record.open()
+        guard case .finished = await raceDeadline(.seconds(10), { await waiter.value }) else {
+            Issue.record("the wait never returned after the drain"); return
+        }
+        #expect(await keeper.inputDrainScheduledForTesting() == false)
+    }
+
     /// Review r1 on #1074: the waiter-count waits (here the freeze registrations) wait on the
     /// core's own count on the core path. The wait parks before any freeze arrives, and returns
     /// once a freeze caller parks on the work in flight (a held record).
