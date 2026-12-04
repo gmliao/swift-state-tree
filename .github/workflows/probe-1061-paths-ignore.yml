@@ -1,0 +1,27 @@
+# Throwaway probe for #1061 (closed with its draft PR, never merged): today's shape, a per-PR
+# group with cancel-in-progress and paths-ignore on the prose paths.
+name: probe-1061 paths-ignore
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened ]
+    paths-ignore:
+      - 'Notes/**'
+      - 'docs/**'
+      - '**/*.md'
+
+concurrency:
+  group: probe-1061-pi-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  heavy:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+    - run: |
+        echo "head ${{ github.event.pull_request.head.sha }} before ${{ github.event.before }}"
+        sleep 360

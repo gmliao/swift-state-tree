@@ -1,0 +1,67 @@
+# Throwaway probe for #1061 (closed with its draft PR, never merged): a per-head group, and a
+# gate job that cancels the older heads' runs itself only when the delta isn't prose-only.
+name: probe-1061 gate
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened ]
+
+concurrency:
+  group: probe-1061-gate-pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    outputs:
+      prose_only: ${{ steps.delta.outputs.prose_only }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        fetch-depth: 0
+    - name: Delta since the previous head
+      id: delta
+      env:
+        BEFORE: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        prose_only=false
+        if [ -n "$BEFORE" ] && git merge-base --is-ancestor "$BEFORE" "$HEAD_SHA" \
+           && [ -z "$(git rev-list --merges "$BEFORE..$HEAD_SHA")" ]; then
+          files="$(git diff --name-only "$BEFORE" "$HEAD_SHA")"
+          echo "delta $BEFORE..$HEAD_SHA:"; echo "$files"
+          if [ -n "$files" ] && ! echo "$files" | grep -v -E '^(Notes|docs)/|\.md$' | grep -q . \
+             && ! echo "$files" | grep -q '\.docc/'; then
+            prose_only=true
+          fi
+        else
+          echo "no comparable previous head (before='$BEFORE')"
+        fi
+        echo "prose_only=$prose_only"
+        echo "prose_only=$prose_only" >> "$GITHUB_OUTPUT"
+    - name: Cancel the older heads' runs (not prose-only)
+      if: steps.delta.outputs.prose_only != 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        BRANCH: ${{ github.head_ref }}
+      run: |
+        gh run list -R "$GITHUB_REPOSITORY" --workflow probe-1061-gate.yml --branch "$BRANCH" \
+          --json databaseId,headSha,status --jq '.[] | select(.headSha != env.HEAD_SHA and .status != "completed") | .databaseId' |
+        while read -r id; do echo "cancel run $id"; gh run cancel -R "$GITHUB_REPOSITORY" "$id"; done
+
+  heavy:
+    needs: gate
+    if: needs.gate.outputs.prose_only != 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+    - run: |
+        echo "head ${{ github.event.pull_request.head.sha }}"
+        sleep 360
