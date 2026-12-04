@@ -1264,7 +1264,7 @@ CASES += [
         f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={BASE}": {
             "type": "file", "encoding": "base64", "content": base64.b64encode(PROSE_TEXT.encode()).decode()}})),
     ("the head's own exclude narrows the base branch's list", 1,
-     reuse_case(delta=("Notes/read-by-a-test.md",), head_list=PROSE_TEXT + "!Notes/read-by-a-test.md\n")),
+     reuse_case(delta=("Notes/read-by-a-test.md",), head_list=PROSE_TEXT + "!Notes/read-by-a-test.md\n")),  # ci-prose: not read
     ("a head with the same list reuses", 0, reuse_case(head_list=PROSE_TEXT), REUSED),
     ("an API error reading the head's list (HTTP 502) reuses nothing", 1,
      reuse_case(extra={f"repos/{{owner}}/{{repo}}/contents/{PROSE_LIST}?ref={HEAD}":
