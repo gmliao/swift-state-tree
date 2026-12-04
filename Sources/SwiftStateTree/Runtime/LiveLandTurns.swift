@@ -281,6 +281,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         let clock = tickLoopClock
         appliedTickPhaseOffset = phaseOffset
         tickLoopConfiguredAt = clock.now()
+        let holdBox = keeperHolds
         tickLoop = Task { [weak self] in
             if phaseOffset > .zero { await clock.sleepFor(phaseOffset) }
             var nextTickTime = clock.now() + interval
@@ -288,6 +289,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             if let core = self { await core.noteNextTickDeadline(nextTickTime) } else { return }
             while !Task.isCancelled {
                 if clock.now() < nextTickTime { await clock.sleepUntil(nextTickTime) }
+                await holdBox.holds.at(.tickLoopWake)
                 guard let core = self else { return }
                 await core.loopTick(epoch: epoch)
                 nextTickTime = nextTickTime + interval
@@ -302,12 +304,17 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     }
 
     /// One loop tick: the deadline is cleared (a sync from now on no longer folds into it), and
-    /// the pending fold goes with the tick, read at its start.
-    private func loopTick(epoch: UInt64) {
+    /// the pending fold goes with the tick, read at its start. A call parked on the core barrier
+    /// `ticks` until the tick ended, its record taken, as the keeper's loop awaits `runTick`
+    /// (the maintainer's decision on P-C1, L2 (a)): a tick whose record handoff runs past the
+    /// next deadlines starts no other tick, and the loop then skips to the next deadline. The
+    /// wait ignores the loop's cancel, as `runTick` does: a drain or a restart cancels the loop,
+    /// the tick in flight still ends (or `endCore` answers), and the loop then stops.
+    private func loopTick(epoch: UInt64) async {
         guard !Task.isCancelled else { return }
         nextTickDeadline = nil
         let (fold, foldStart) = takePendingFold()
-        sendNoted(.tickDue(fold: fold, foldStart: foldStart, epoch: epoch))
+        _ = try? await callNoted(.tickDue(fold: fold, foldStart: foldStart, epoch: epoch), cancellation: .ignoresCancel)
     }
 
     func takePendingFold() -> (PendingFold?, ContinuousClock.Instant?) {
