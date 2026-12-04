@@ -4,8 +4,10 @@
 // keeper's intake later. A leave in between removes the entry, and the intake's sender check
 // passes a player with no entry (the direct-caller rule), so the frame is applied. A leave and a
 // join under the same IDs pass the client and session compare, so the frame is applied as the
-// new membership. The window here is the tickless freeze's intake wait (the plan's P1); the
-// interleaving is forced with the freeze and its "input-held-frozen" probe, never timing.
+// new membership. The window here is the tickless freeze: the actor path's intake wait (the
+// plan's P1) and the core's freeze barrier (P5), which holds the input and steps its intake at
+// the resume. The interleaving is forced with the freeze and its "input-held-frozen" probe,
+// never timing.
 
 import Foundation
 import Testing
@@ -74,7 +76,23 @@ private actor IntakeFenceTransport: Transport {
     nonisolated var supportsCloseSession: Bool { true }
 }
 
+extension LiveLandTurns {
+    /// Sets the core side's probe (the facade's `setInTurnProbeForTesting` sets the actor's).
+    func setProbeForIntakeFence(_ probe: @escaping @Sendable (String) -> Void) {
+        store.withSide { $0.probe = probe }
+    }
+}
+
+extension LiveLandTurns where State == IntakeFenceState {
+    func stateForIntakeFence() -> IntakeFenceState { core.read { $0.state } }
+    func hasEntryForIntakeFence(_ playerID: PlayerID) -> Bool { core.read { $0.players[playerID] != nil } }
+}
+
+/// The keeper paths a row runs on: the actor path and the turn core behind the facade.
+let intakeFencePaths: [LandKeeperPath] = [.actor, .core]
+
 private struct IntakeFenceFixture {
+    let path: LandKeeperPath
     let keeper: LandKeeper<IntakeFenceState>
     let adapter: TransportAdapter<IntakeFenceState>
     let transport: IntakeFenceTransport
@@ -84,17 +102,26 @@ private struct IntakeFenceFixture {
     let client = ClientID("c1")
     let session = SessionID("s1")
 
-    init() async {
+    init(_ path: LandKeeperPath = .actor) async {
+        self.path = path
         transport = IntakeFenceTransport()
-        keeper = LandKeeper(definition: makeIntakeFenceLand(), initialState: IntakeFenceState(), autoStartLoops: false)
+        keeper = LandKeeperTesting.$path.withValue(path) {
+            LandKeeper(definition: makeIntakeFenceLand(), initialState: IntakeFenceState(), autoStartLoops: false)
+        }
         adapter = TransportAdapter<IntakeFenceState>(keeper: keeper, transport: transport, landID: "intake-fence")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         held = stream
-        await keeper.setInTurnProbeForTesting { label in
+        let probe: @Sendable (String) -> Void = { label in
             if label == "input-held-frozen" { continuation.yield() }
         }
+        if let core = keeper.liveTurns {
+            await core.setProbeForIntakeFence(probe)
+        } else {
+            await keeper.setInTurnProbeForTesting(probe)
+        }
+        #expect((keeper.liveTurns != nil) == (path == .core), "control: the keeper is on the path the row names")
     }
 
     /// The library's join: the keeper's join and the admission, in the membership queue.
@@ -162,11 +189,22 @@ private struct IntakeFenceFixture {
 
     func leave() async throws {
         try await keeper.leave(playerID: player, clientID: client, sessionID: session)
-        #expect(await keeper.entrySession(for: player) == nil, "control: the leave removed the entry")
+        #expect(await !hasEntry, "control: the leave removed the entry")
+    }
+
+    /// Whether the keeper holds an entry for the player (the core's, on the core path).
+    var hasEntry: Bool {
+        get async {
+            if let core = keeper.liveTurns { return await core.hasEntryForIntakeFence(player) }
+            return await keeper.entrySession(for: player) != nil
+        }
     }
 
     var state: IntakeFenceState {
-        get async { await keeper.currentState() }
+        get async {
+            if let core = keeper.liveTurns { return await core.stateForIntakeFence() }
+            return await keeper.currentState()
+        }
     }
 }
 
@@ -177,10 +215,10 @@ private struct IntakeFenceFixture {
 struct IntakeAdmittedMembershipTests {
     @Test(
         "T1: a frame whose sender leaves while its intake waits in the freeze isn't applied",
-        arguments: IntakeFenceInput.allCases
+        arguments: IntakeFenceInput.allCases, intakeFencePaths
     )
-    func leaveInWindow(_ input: IntakeFenceInput) async throws {
-        let f = await IntakeFenceFixture()
+    func leaveInWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
+        let f = await IntakeFenceFixture(path)
         try await f.libraryJoin()
         let sender = try await f.sendHeld(input, amount: 7)
         try await f.leave()
@@ -193,15 +231,15 @@ struct IntakeAdmittedMembershipTests {
 
     @Test(
         "T2: a frame whose sender leaves and joins again under the same IDs in the window isn't applied as the new membership",
-        arguments: IntakeFenceInput.allCases
+        arguments: IntakeFenceInput.allCases, intakeFencePaths
     )
-    func rejoinInWindow(_ input: IntakeFenceInput) async throws {
-        let f = await IntakeFenceFixture()
+    func rejoinInWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
+        let f = await IntakeFenceFixture(path)
         try await f.libraryJoin()
         let sender = try await f.sendHeld(input, amount: 7)
         try await f.leave()
         try await f.keeperJoin()
-        #expect(await f.keeper.entrySession(for: f.player) != nil, "control: the rejoin inserted an entry")
+        #expect(await f.hasEntry, "control: the rejoin inserted an entry")
         await f.release(sender)
 
         let state = await f.state
@@ -211,15 +249,15 @@ struct IntakeAdmittedMembershipTests {
 
     @Test(
         "T2k: a frame whose sender is kicked by a join under the same IDs in the window isn't applied",
-        arguments: IntakeFenceInput.allCases
+        arguments: IntakeFenceInput.allCases, intakeFencePaths
     )
-    func kickInWindow(_ input: IntakeFenceInput) async throws {
-        let f = await IntakeFenceFixture()
+    func kickInWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
+        let f = await IntakeFenceFixture(path)
         try await f.libraryJoin()
         let sender = try await f.sendHeld(input, amount: 7)
         // The entry exists: this join kicks it (a leave) and inserts a new one.
         try await f.keeperJoin()
-        #expect(await f.keeper.entrySession(for: f.player) != nil, "control: the kicking join inserted an entry")
+        #expect(await f.hasEntry, "control: the kicking join inserted an entry")
         await f.release(sender)
 
         let state = await f.state
@@ -228,6 +266,8 @@ struct IntakeAdmittedMembershipTests {
     }
 
     @Test(
+        // Actor path only until PR C: the public registerSession reads `entrySession`, which the
+        // facade forwards to the core from PR C on.
         "T6: a frame of a session registered through the public registerSession, whose sender leaves in the window, isn't applied",
         arguments: IntakeFenceInput.allCases
     )
@@ -264,10 +304,10 @@ struct IntakeAdmittedMembershipTests {
 
     @Test(
         "Pin: a direct keeper call with no join is applied after the player leaves in the window (the direct-caller rule)",
-        arguments: IntakeFenceInput.allCases
+        arguments: IntakeFenceInput.allCases, intakeFencePaths
     )
-    func directCallerKeepsTodaysRule(_ input: IntakeFenceInput) async throws {
-        let f = await IntakeFenceFixture()
+    func directCallerKeepsTodaysRule(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
+        let f = await IntakeFenceFixture(path)
         try await f.keeperJoin()
         #expect(await f.keeper.debugFreeze(generation: 1, timeout: .seconds(600)))
         let keeper = f.keeper
