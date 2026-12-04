@@ -1438,6 +1438,18 @@ extension KeeperModel: TurnMachine {
         // The waiter counts' test waits: an ended core answers them, as `.awaitWaitCount` does.
         done += turn.release { key in if case .waitCount = key { true } else { false } }.map(\.caller)
         for caller in done { turn.reply(to: caller, .success(.done)) }
+        // A slot reader parked before the end, its slot with no record in flight (an early
+        // `endCore` with the job held): nothing will fill the slot, so it throws now, as a read
+        // arriving after the end does (`.awaitActionResult`, Review r1 on #1074). A reader whose
+        // record is in flight keeps waiting: that record's handoff still steps and fills it.
+        let inFlightRecords = inFlightRecordSequences
+        let stranded: [(sequence: Int64, caller: InputID?)] = store.withSide { side in
+            let sequences = side.coreInputReplies.slots.waits.keys.filter { !inFlightRecords.contains($0) }.sorted()
+            return sequences.map { ($0, side.coreInputReplies.slots.waits.removeValue(forKey: $0) ?? nil) }
+        }
+        for (sequence, caller) in stranded {
+            if let caller { turn.reply(to: caller, .success(.input(.failure(ActionResultUnavailable(sequence: sequence))))) }
+        }
         // The armed empty-room timer would fire into an ended core: cancelled here, as the
         // keeper's deinit cancels its own (Review r4 on #1037). The ticket stays in its slot,
         // cancelled: the slot is the core's record of the last arm, which a test reads

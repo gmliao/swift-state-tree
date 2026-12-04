@@ -433,6 +433,32 @@ struct TicklessActionJobTests {
         #expect(error is ActionResultUnavailable, "\(error)")
     }
 
+    /// Review r1 on #1074: the same slot, its reader parked before the end. `endCore` settles
+    /// it as a read after the end is answered; before, it stranded (the late result is not
+    /// applied, so no fill reaches it).
+    @Test("An early end answers a reader parked on an empty slot with no record in flight")
+    func readerParkedBeforeTheEndIsAnswered() async throws {
+        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let key = TicklessJobGates.freshKey()
+        defer { TicklessJobGates.gate(key).release() }
+        let sequence = try await submitPending(keeper, key: key, tag: "held")
+        guard await TicklessJobGates.gate(key).waitUntilEntered() else { return }
+        let core = try #require(keeper.liveTurns)
+        let parked = await keeper.watchActionSlotForTesting(sequence, waiter: true)
+        let read = Task { () -> Result<InputOutcome, any Error> in
+            do { return .success(try await keeper.awaitActionResult(sequence: sequence)) } catch { return .failure(error) }
+        }
+        guard case .finished = await raceDeadline(.seconds(10), { for await _ in parked {} }) else {
+            Issue.record("the reader never parked on its slot"); read.cancel(); return
+        }
+        await core.endCoreForTesting()
+        guard case let .finished(.success(.failure(error))) = await raceDeadline(.seconds(10), { await read.value }) else {
+            Issue.record("a reader parked before the end stranded or got a result"); read.cancel(); return
+        }
+        #expect(error is ActionResultUnavailable, "\(error)")
+    }
+
     /// P-B8: a slot filled before an early end (`endCoreForTesting`) still answers its ACK.
     @Test("P-B8: an ended core answers a slot filled before its end")
     func filledSlotAnswersAfterEndCore() async throws {
