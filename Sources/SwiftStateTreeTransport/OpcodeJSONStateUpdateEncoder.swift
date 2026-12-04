@@ -221,7 +221,7 @@ public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
         payload.canonicalOrder = canonicalOrder
         payload.rowAddressing = rowAddressing
 
-        return try encoder.encode(payload)
+        return try boundedServerJSONFrame(encoder.encode(payload))
     }
     
     // MARK: - Optimized Encoding (without recursion)

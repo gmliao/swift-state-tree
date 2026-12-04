@@ -29,7 +29,7 @@ public struct JSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
     }
 
     public func encode(update: StateUpdate, landID: String, playerID: PlayerID) throws -> Data {
-        try encoder.encode((canonicalOrder.map { update.canonicallyOrdered(by: $0) } ?? update))
+        try boundedServerJSONFrame(encoder.encode((canonicalOrder.map { update.canonicallyOrdered(by: $0) } ?? update)))
     }
     
     public func encode(update: StateUpdate, landID: String, playerID: PlayerID, playerSlot: Int32?) throws -> Data {
@@ -57,7 +57,7 @@ public struct JSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
         resync: Bool
     ) throws -> Data {
         guard let syncSeq else { return try encode(update: update, landID: landID, playerID: playerID) }
-        return try encoder.encode(SequencedStateUpdate(update: (canonicalOrder.map { update.canonicallyOrdered(by: $0) } ?? update), seq: syncSeq, resync: resync))
+        return try boundedServerJSONFrame(encoder.encode(SequencedStateUpdate(update: (canonicalOrder.map { update.canonicallyOrdered(by: $0) } ?? update), seq: syncSeq, resync: resync)))
     }
 }
 

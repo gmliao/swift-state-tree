@@ -25,7 +25,9 @@ import Logging
 ///   deepest real frame is 7 levels: a 4-level payload in 3 levels of frame.
 /// - `serverFrameMaxDepth` (64) is the MessagePack unpacker's default, for frames the server
 ///   builds from the developer's own state. It is the unpacker's limit from before #362 and
-///   passed on Darwin's pool stack; a lower one would limit what a game's state can model.
+///   passed on Darwin's pool stack; a lower one would limit what a game's state can model. It
+///   bounds every encoding's server frames: the MessagePack packer refuses a deeper frame (#697),
+///   and the JSON encoders scan their output with `checkJSON` (#715).
 package enum PayloadNesting {
     package static let clientFrameMaxDepth = 32
     package static let serverFrameMaxDepth = 64
