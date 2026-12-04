@@ -6,8 +6,11 @@ import SwiftStateTree
 /// This component simplifies the large switch statement in `onMessage`, making it easier
 /// to add new message types and maintain routing logic.
 ///
-/// **Performance**: This is a value type (struct) with zero allocation overhead. All logic remains
-/// within TransportAdapter's actor isolation domain (no actor hopping).
+/// **Isolation**: `route` is a nonisolated `async` function, so a call from the adapter leaves the
+/// adapter's executor (SE-0338) and each handler call hops back. Other adapter work can run in
+/// between. The player-message branch (actions, action responses and client events) checks the sender against
+/// `admitted`, which the adapter read before the call (#1039). The other branches don't: the
+/// legacy `.join` reads the client and its auth by session ID after the hop, which #1040 lists.
 struct MessageRoutingTable: Sendable {
     
     /// Route a decoded message to the appropriate handler.
@@ -18,10 +21,12 @@ struct MessageRoutingTable: Sendable {
     /// - Parameters:
     ///   - message: Decoded transport message
     ///   - sessionID: Session ID of the sender
+    ///   - admitted: The sender (its membership stamp and client) when the adapter took the frame
     ///   - adapter: TransportAdapter instance to handle the message
     func route<State: StateNodeProtocol>(
         _ message: TransportMessage,
         from sessionID: SessionID,
+        admittedAs admitted: InboundSender?,
         to adapter: TransportAdapter<State>
     ) async {
         switch message.kind {
@@ -36,7 +41,7 @@ struct MessageRoutingTable: Sendable {
             
         case .action, .actionResponse, .event:
             // These messages require player to be joined
-            await adapter.handlePlayerMessage(message, from: sessionID)
+            await adapter.handlePlayerMessage(message, from: sessionID, admittedAs: admitted)
         }
     }
 }

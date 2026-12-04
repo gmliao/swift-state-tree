@@ -51,6 +51,17 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case inboundDrainDispatched
     /// A drain's Task, after its drain ended and it removed its own record (#610).
     case inboundDrainEnded
+    /// A decoded inbound frame in `dispatchInbound`, after it read the sender's membership stamp
+    /// and before the routing table's call (#1039): the first point of the window in which the
+    /// sender can leave and join again before its frame is handled.
+    case inboundRouteCall
+    /// A routed player message (an action or a client event) at `handlePlayerMessage`'s entry,
+    /// before it looks its sender up: after the routing table's call returned to the adapter
+    /// (#1039), the last point of that window.
+    case playerMessageRouted
+    /// A client event whose handling threw, after `handleClientEvent`'s await and before the
+    /// error reply is checked against the event's membership and enqueued (#1039).
+    case clientEventErrorReply
     /// The sync the lag timer requested (#332), before its `syncNow()`.
     case syncLagTimerSync
     /// A terminal lag close's Task (#332), before it asks the transport to close.
@@ -2574,8 +2585,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                 }
             }
 
-            // Use routing table to dispatch message to appropriate handler
-            await routingTable.route(transportMsg, from: sessionID, to: self)
+            // The sender's membership when the frame was taken, read in this segment: the
+            // routing table's call leaves the adapter's executor, so a leave and a join under
+            // the same session ID can run before the handler reads the session again (#1039).
+            let admitted = membershipCoordinator.currentMembershipStamp(for: sessionID).flatMap { stamp in
+                membershipCoordinator.clientID(for: sessionID).map { InboundSender(stamp: stamp, clientID: $0) }
+            }
+            await holds.at(.inboundRouteCall)
+            await routingTable.route(transportMsg, from: sessionID, admittedAs: admitted, to: self)
         } catch {
             profilerCounters?.incrementErrors()
             // Compute messagePreview for error logging (only when error occurs)
@@ -2659,18 +2676,25 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
     
     /// Handle messages that require player to be joined (action, actionResponse, event).
-    func handlePlayerMessage(_ message: TransportMessage, from sessionID: SessionID) async {
-        // For other messages, require player to be joined.
-        // Under load, clients may send (e.g. MoveTo) before join ack is processed; log at debug to avoid noise.
-        guard let playerID = membershipCoordinator.playerID(for: sessionID),
-              let clientID = membershipCoordinator.clientID(for: sessionID),
-              let sessionVersion = membershipCoordinator.currentMembershipStamp(for: sessionID)?.version,
-              membershipCoordinator.isSessionCurrent(sessionID, expected: sessionVersion) else {
+    /// Handles an action or a client event from a joined session. `admitted` is the sender's
+    /// membership when `dispatchInbound` took the frame, before the routing table's call.
+    func handlePlayerMessage(_ message: TransportMessage, from sessionID: SessionID, admittedAs admitted: InboundSender?) async {
+        await holds.at(.playerMessageRouted)
+        // The sender must still be the membership the frame came in under (#1039). The whole
+        // stamp is compared: a version counts per player, so a later join under the same
+        // session ID as another player can have the same version. A frame from a session that
+        // wasn't joined (under load, a client may send before its join is acknowledged), or
+        // whose session left or joined again since, is dropped and logged at debug. The player
+        // and client are the ones the frame was taken under, not read again.
+        guard let admitted,
+              membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
             if logger.logLevel <= .debug {
-                logger.debug("Message received from session that has not joined: \(sessionID.rawValue)")
+                logger.debug("Message received from a session that isn't joined, or isn't the membership it came in under: \(sessionID.rawValue)")
             }
             return
         }
+        let playerID = admitted.stamp.playerID
+        let clientID = admitted.clientID
         
         switch message.kind {
         case .action:
@@ -2791,6 +2815,20 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                         } else {
                             errorCode = .eventHandlerError
                             errorMessage = "Event handler error: \(error)"
+                        }
+
+                        // The reply goes by session ID, after `handleClientEvent`'s await: the
+                        // session may have left and joined again meanwhile, as another player,
+                        // and a reply enqueued now would reach the new connection (#1039). So it
+                        // is sent only while the session is still the membership the event came
+                        // in under, checked in the segment that enqueues it.
+                        await holds.at(.clientEventErrorReply)
+                        guard membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
+                            logger.debug("Client event error reply dropped: its session isn't the membership the event came in under", metadata: [
+                                "eventType": .string(anyClientEvent.type),
+                                "sessionID": .string(sessionID.rawValue)
+                            ])
+                            return
                         }
 
                         // Send error to client

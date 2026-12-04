@@ -9,6 +9,15 @@ struct MembershipStamp: Sendable, Equatable {
     let version: UInt64
 }
 
+/// The sender of an inbound frame as the adapter took it (#1039): its membership stamp and its
+/// client, read in one segment. The stamp is the ticket a handler checks after an await; the
+/// client is the one the frame came from, used instead of a later read, since a re-registration
+/// of the same membership keeps the stamp but may replace the client.
+struct InboundSender: Sendable {
+    let stamp: MembershipStamp
+    let clientID: ClientID
+}
+
 /// Membership coordinator for managing player sessions and membership versioning.
 ///
 /// This component encapsulates all membership-related state and logic, including:
