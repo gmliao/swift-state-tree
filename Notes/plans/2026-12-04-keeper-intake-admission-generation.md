@@ -1,0 +1,289 @@
+# The keeper's intake checks the membership the adapter admitted the sender under (#1055)
+
+Revision 2 (2026-12-04), Review on #1058 rev 1 (NOT GO: 5 must-fix, 3 should). The token is unchanged (the keeper's entry generation); what changed is how it is published and carried:
+- MF1: rev 1's P2 made its own window (the adapter shares the keeper's executor). It is withdrawn, and its blocked run isn't cited. The windows are listed in "The windows", and the core path's `.awaitInitialized` window is probed (P2, the cloud worker's Linux run).
+- MF2: the generation comes from the insert. It is carried in the join's requests and published with the binding at the transport's admission, in the insert's segment, on every join path.
+- MF3: no defaults. The ticket is a required named value (`SenderTicket`), so a forward that drops it doesn't compile. The PR C dependencies are listed, and the Public API section is corrected.
+- MF4: the adapter's stored ticket has a lifecycle. It is written on every `registerPlayer`, before its early return, and removed with the binding on every teardown path.
+- MF5: T4 asserts the ticket the intake saw, not a stored map, and m4 is redefined.
+- The shoulds: a named case for the unfenced ticket, the client and session check kept, the system exemption only for unfenced input (#1062), a client-event hold, and the missing cases.
+
+Revision 1 (2026-12-04, 7c66c32f). Issue: #1055. Related: #1039 (PR #1053, the adapter-side half), #1040 (re-reads by session ID after an await), #1062 (`_system` isn't reserved at join), #700 (the keeper's move onto the turn core; 4d-5 is in three PRs: A #1037, then B and C).
+
+## The gap
+
+The adapter checks the sender's membership before it submits an action or a client event (#1039). The keeper's intake runs later. A leave that lands between the two removes the sender's entry. `rejectSenderIfSuperseded` (`LandKeeper.swift`, the shared model function) returns without refusing when the player has no entry:
+
+```swift
+guard playerID != behavior.config.systemPlayerID, clientID != behavior.config.systemClientID,
+      let entry = players[playerID] else { return }
+```
+
+That carve-out is on purpose, for direct callers that send before or without a join (its doc comment). So the keeper can't tell "a direct caller with no join" from "a member whose entry was removed after its frame was checked". It applies the stale input as a non-member. The answer is suppressed (the adapter's `actionResponseTickets`), but the state change is not.
+
+A leave and a rejoin under the same IDs in the window is the same gap with an entry present. The entry matches the sender's client and session, so the check passes, and the old frame is applied as the new membership.
+
+The keeper's own ticket can't fence this. `actionTicket` is minted at intake (`players[playerID]?.generation`), so it describes whatever entry is there at intake: the new one, or none.
+
+## The windows
+
+The adapter runs on the keeper's executor (`TransportAdapter.unownedExecutor` returns `keeper.unownedExecutor`, P3). So the window is a suspension inside the keeper's entry, between the caller's call and the intake segment, not the call itself:
+
+| Path | Land | Window | Status |
+|---|---|---|---|
+| Actor | tickless | the freeze's intake wait (`debugWaitWhileFrozen`) | confirmed, P1 |
+| Actor | tick | none: `ensureInitialized` returns before any await once initialized, and the freeze wait is tickless-only | by read, P3 |
+| Core | tickless | the freeze barrier (`holdAtFreezeBarrier` re-sends the input with its caller at resume) | by read, P5 |
+| Core | tick and tickless | the facade's `ensureInitialized`, a `.awaitInitialized` call through a continuation, also after initialization | confirmed, P2 |
+
+The core rows are live from PR C's switch on. So "before PR C" is the point of the order (Q2).
+
+## Probes
+
+Environment for the reads: main 7b3a61b9, no build. The runs are quoted with their own environment.
+
+**P1, the actor tickless window (confirmed).** Branch `probe/1055-intake-after-leave` @ ab5e8686 on main c0e72b59, `Tests/SwiftStateTreeTests/IntakeAfterLeaveProbeTests.swift`, Linux, Swift 6.4.3, debug. The run is quoted from #1055.
+
+The steps:
+1. p1/c1/s1 joins a tickless land.
+2. `debugFreeze(1)`.
+3. `keeper.submitAction` (amount 7) runs, and the test waits for "input-held-frozen".
+4. `leave(p1, c1, s1)` completes, and the entry is nil.
+5. `debugResume(1)`.
+
+```
+#1055 probe: total=7 log=["join", "leave", "action"]
+✘ ... Expectation failed: state.total == 0 (state.total → 7)
+✘ ... Expectation failed: !state.log.contains("action") (state.log → ["join", "leave", "action"])
+✘ Test run with 1 test in 1 suite failed after 0.008 seconds with 2 issues.
+```
+
+**P2, the core path's `.awaitInitialized` window on a tick land (confirmed).** Branch `probe/1055-core` @ 4b3b40d3, on 4d-5 PR C's probe head `probe/700-4d-5-c-gate4` @ fbd67324, not for merge. File: `Tests/SwiftStateTreeTests/IntakeAfterLeaveCoreProbeTests.swift`.
+
+The setup:
+- A live keeper under `LandKeeperTesting.$path.withValue(.core)`.
+- A tick land: an hour's interval, `autoStartLoops: false`, ticks from `stepTickOnce`.
+- The sender joined, with ticks stepped while the join runs.
+
+**The probe adds no await.** It arms the core's own synchronous test hook `TurnCore.onResumeForTesting`. `drainProducts` calls that hook on the core's executor, right before `waiter.resume`. At the next resume, which is the reply to the facade's `.awaitInitialized`, the hook sends the sender's `.leave`. Inside the batch the send is queued, not stepped.
+
+**The discriminator.** A probe-only record in `rejectSenderIfSuperseded` notes, per player ID, whether the input's intake saw an entry:
+- `["noEntry"]`: the leave overtook the intake, the #1055 gap;
+- `["entry"]`: the intake admitted a member, and the leave came after it. That is a different question, and this plan's ticket doesn't change it.
+
+The applied log order can't tell the two apart on a tick land, because an input is sequenced at intake and applied at a later tick.
+
+Cases: an action and a client event, each with and without the leave.
+
+**The run.** Environment: Linux, the cloud worker's `swift:6.4.3-noble` build image, debug. Commands: `swift build --build-tests`, then `swift test --skip-build --filter IntakeAfterLeaveCoreProbeTests`, 3 runs. Run 1, verbatim (from #1055, issuecomment-7400014579):
+```
+#1055 core probe clientEvent leaves=false: intakeSaw=["entry"] total=7 log=["join", "event"] thrown=nil entryAfterCall=Optional((clientID: Optional(c1), sessionID: Optional(s1))) hook=[]
+#1055 core probe action leaves=false: intakeSaw=["entry"] total=7 log=["join", "action"] thrown=nil entryAfterCall=Optional((clientID: Optional(c1), sessionID: Optional(s1))) hook=[]
+#1055 core probe action leaves=true: intakeSaw=["noEntry"] total=7 log=["join", "leave", "action"] thrown=nil entryAfterCall=nil hook=["resume InputID(raw: 106): leave sent; entry gone inside the hook (false: queued in the batch): false"]
+#1055 core probe clientEvent leaves=true: intakeSaw=["noEntry"] total=7 log=["join", "leave", "event"] thrown=nil entryAfterCall=nil hook=["resume InputID(raw: 104): leave sent; entry gone inside the hook (false: queued in the batch): false"]
+✘ Test "PROBE #1055 core: a tick land's input whose sender leaves while the facade's .awaitInitialized reply resumes it isn't applied" recorded an issue with 2 arguments input → action, leaves → true at IntakeAfterLeaveCoreProbeTests.swift:167:13: Expectation failed: state.total == 0
+✘ Test "PROBE #1055 core: a tick land's input whose sender leaves while the facade's .awaitInitialized reply resumes it isn't applied" recorded an issue with 2 arguments input → clientEvent, leaves → true at IntakeAfterLeaveCoreProbeTests.swift:167:13: Expectation failed: state.total == 0
+✘ Test "PROBE #1055 core: a tick land's input whose sender leaves while the facade's .awaitInitialized reply resumes it isn't applied" with 4 test cases failed after 0.029 seconds with 2 issues.
+✘ Suite "PROBE #1055: the core path's .awaitInitialized window on a tick land" failed after 0.029 seconds with 2 issues.
+✘ Test run with 1 test in 1 suite failed after 0.030 seconds with 2 issues.
+```
+
+What it shows:
+- **The gap.** Runs 2 and 3 are identical except for the resume `InputID` numbers. With the leave, both inputs give `intakeSaw=["noEntry"]` in all 3 runs: the leave stepped before the input's intake, which then admitted it with no entry and applied it (`total=7`).
+- **The hook.** "false: queued in the batch" is expected. The hook's send runs inside `drainProducts`, so the leave is queued there, and the discriminator decides.
+- **The controls.** Without the leave, `intakeSaw=["entry"]` and `total=7`. The `intakeSaw.count == 1` control passed.
+
+So the `.awaitInitialized` window is a #1055 window for actions and client events alike. A Mac run of an earlier commit, without the discriminator, is withdrawn and not quoted: its log order alone couldn't tell this case from an input admitted while the sender was a member and applied after the leave.
+
+Rev 1's P2 (`probe/1055-tick` @ f545638b, a hold in the adapter) is withdrawn. It made the window it was meant to find, and its run was blocked by the join's flip waiting for a tick.
+
+**P3, the actor path's tick land has no window (verified by read, main 7b3a61b9).**
+- `TransportAdapter.swift:118-119`: `public nonisolated var unownedExecutor: UnownedSerialExecutor { keeper.unownedExecutor }`.
+- `LandKeeper.swift:1326-1328`: `private func ensureInitialized() async throws { try throwIfInitializationFailed(); if model.didInitialize { return } …`.
+- `submit`: `debugWaitWhileFrozen()` sits inside `if isTickless`.
+
+From #1053's check to the intake segment there is no `await` that gives up the executor. T3's actor rows are therefore a guard against a future await, not a reproduction.
+
+**P4, both paths reach one intake check (verified, read).** The actor path's entries and the core's four inputs call the same model functions:
+```
+$ grep -rn "actionIntakeBody(\|clientEventIntake(" Sources | grep -v "func "
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1219: … m.actionIntakeBody(…      (.admitAction, a tick land's action)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1241: … m.clientEventIntake(…     (.admitClientEvent, a tick land's event)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2247: … m.actionIntakeBody(…      (.action, a tickless land's action)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2297: … m.clientEventIntake(…     (.clientEvent, a tickless land's event)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:3019: … m.actionIntakeBody(…         (the actor path's submit)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:3089: … m.clientEventIntake(…        (the actor path's handleClientEvent)
+```
+- The core's four inputs carry a `KeeperCaller`.
+- The actor path passes the IDs straight in, with no `KeeperCaller`. So the model functions take the ticket as their own required parameter, `ticket: SenderTicket`, and the core reads it from `KeeperCaller.ticket`.
+
+**P5, the core's freeze barrier keeps the caller (verified, read).** `holdAtFreezeBarrier(store, .action(envelope, who, …, caller: caller))` re-sends the same input, with its `KeeperCaller`, at resume. A ticket in `KeeperCaller` survives the barrier.
+
+**P6, PR A doesn't touch these symbols (verified, read).**
+```
+$ git diff origin/main...origin/feat/700-4d-5-cutover -- Sources | grep -c 'rejectSenderIfSuperseded\|actionIntakeBody\|clientEventIntake\|struct KeeperCaller\|admitJoiningSession\|struct KeeperJoinOutcome'
+0
+```
+That is at #1037's head 0cbf1bd5.
+
+**P7, the generation's one minting site and the outcome sites (verified, read).**
+```
+$ git grep -n 'entryGenerations.next()' origin/main -- Sources
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:6651:        let entryGeneration = entryGenerations.next()
+$ git grep -n 'KeeperJoinOutcome(decision\|JoinOutcome(decision' origin/main -- Sources
+KeeperMachine.swift:2158   (the core's J3b, after .admit; no generation in scope)
+LandKeeper.swift:2036      (the actor's J3b, after .admit; no generation in scope)
+LandKeeper.swift:6664      (joinInsert, no OnJoin, not admitted through the transport)
+LandKeeper.swift:6722      (joinAfterAdmission)
+LandKeeper.swift:8963      (a deny)
+LandKeeper.swift:8976      (refusedStale)
+```
+`joinInsert` mints the generation, and nothing else writes it. The only in-place write to an entry after that is `onJoinPending`, which keeps the generation (Review on rev 1, checked).
+
+**P8, the non-deferring join's window (verified by read, Review on rev 1).**
+- The adapter's `admitJoining` calls `registerPlayer` inside the keeper's join, through `admitJoiningSession`.
+- Frames are deferred only when `inTurn.joinResponse` returns a response.
+- The legacy `.join` (`performJoin` without a response builder) and a builder that returns nil leave `inTurn` nil.
+- On a tickless land with OnJoin, the join then awaits its input turn (`LandKeeper.swift:2048`) before `performJoinQueued` resumes.
+- Frames that arrive in that gap are dispatched with the membership published at admission. A generation written after the join returns is too late for them, so it has to be written at the admission. T4b tests this.
+
+**P9, the delivery after an action's resolvers checks the intake ticket (verified, read).** `validateDelivery`, `LandKeeper.swift`:
+```swift
+if let generation = ticket.entryGeneration, players[item.playerID]?.generation != generation {
+```
+With the fix, a ticketed input's intake ticket is its admitted generation, so this check covers the resolver window unchanged.
+
+**Prior art.** This is generation fencing: a token minted where the authority admits a client, carried with each request, and checked by the resource against the current one. Examples are Chubby's sequencers, ZooKeeper's epochs, and the fencing token in Kleppmann's 2016 note on distributed locking.
+- In this repository, the keeper already fences its own resolver window with the entry generation (P9).
+- `Notes/solutions/2026-11-27-after-an-await-recheck-the-slot-by-identity-not-key.md` is the rule: re-check the slot by its identity, never by its key. That is why the generation is carried from the insert, not read back by key.
+- `Notes/solutions/2026-12-03-a-nonisolated-async-call-from-an-actor-is-a-suspension-point-check-a-ticket-from-before-it.md` (in #1053) is #1039's adapter-side half of the same window.
+
+## Design
+
+**The ticket.** A package enum in `SwiftStateTree`:
+```swift
+package enum SenderTicket: Sendable, Equatable {
+    /// The keeper entry generation the sender was admitted under (`KeeperPlayerEntry.generation`).
+    case entry(Epoch)
+    /// No admitted entry: a direct caller, or a session the adapter registered without one.
+    case unfenced
+}
+```
+
+1. **Minted at the insert, carried as a required value.**
+   - `joinInsert` (`:6651`) puts `entryGeneration` into what the join carries:
+     - `JoinRequest.admit(decided, joinSequence:, entryGeneration:)`;
+     - the core's `.admit` handling;
+     - `joinAppend`, from `OnJoinCapture.entryGeneration`, which already holds it;
+     - `joinAfterAdmission(…, entryGeneration:)`.
+   - Each of the six `JoinOutcome` sites (P7) passes it to a required `KeeperJoinOutcome.entryGeneration: Epoch?`: the minted value at the four `.allow` sites, nil at the deny and refusedStale sites. No init has a default.
+   - Nothing reads it back from `players[playerID]` by key.
+2. **Published at admission, in the insert's segment.**
+   - New `LandKeeperTransport` requirements, each with a default that forwards to today's requirement:
+     - `admitJoiningSession(playerID:clientID:sessionID:joinSequence:entryGeneration:)`;
+     - `admitJoiningSessionInStep(playerID:clientID:sessionID:joinSequence:entryGeneration:recordsSyncStream:)`.
+   - The keeper calls only the new ones: `admitJoiningInTurn` on the actor path, `admitJoiningBody` on the core.
+   - The adapter implements them and passes `.entry(entryGeneration)` into its `admitJoining`, which binds it with `registerPlayer` in the same segment.
+   - A join that isn't admitted through the transport (not in turn) is admitted by the adapter after the join returns, from `outcome.entryGeneration`, in the segment after the await. That is today's place for the binding, so frames can't arrive before it.
+3. **The adapter's lifecycle** (`MembershipCoordinator`):
+   - `registerPlayer(sessionID:playerID:authInfo:ticket:)` takes a required `ticket: SenderTicket`. It writes `admittedTicketBySession[sessionID] = ticket` first, before the early return for a re-registration of the same membership. So it always overwrites.
+   - The callers and their tickets:
+
+     | Caller | Ticket |
+     |---|---|
+     | `admitJoining` | from the admission, or from the outcome |
+     | `_registerSessionImpl`, from `performJoinQueued` | `.entry` of the outcome |
+     | `_registerSessionImpl`, from the public `registerSession` | `.entry` of the generation `entrySession(for:)` now returns, or `.unfenced` when the keeper has no entry for the player |
+
+     `_registerSessionImpl` takes it as a required parameter and writes it after `sessionTickets.resolve`, in `registerPlayer`'s segment.
+   - Removed with the binding: in `unregisterSession`, in `removeJoinedPlayer` and in `invalidateMembership`.
+   - Read in one segment with the stamp: `currentMembership(for: sessionID) -> (stamp, ticket)?`. #1053's `InboundSender` gains a required `ticket: SenderTicket`.
+   - A stamp without a ticket can't happen: every bind writes one, and every path that ends a stamp removes it. The capture `assertionFailure`s on it and drops the frame, as for a missing stamp.
+4. **The caller carries it.**
+   - `KeeperCaller.ticket: SenderTicket`, required.
+   - The package entries take a required `ticket:`:
+     - `submitAction(_:playerID:clientID:sessionID:ticket:)`;
+     - a package `handleClientEvent(_:playerID:clientID:sessionID:ticket:)`;
+     - the facade twins of both in `KeeperOwner.swift`.
+
+     The label differs and there's no default, so no call is ambiguous.
+   - The public `handleClientEvent` and `handleActionEnvelope` (a `LandKeeperProtocol` requirement) keep their signatures and pass `.unfenced` explicitly. The adapter calls neither of them for client input.
+   - `actionIntakeBody` and `clientEventIntake` take `ticket:`. The actor path passes its parameter, and the core passes `caller.ticket`.
+   - The adapter passes `admitted.ticket` in `handleActionRequest` and in the client-event branch.
+5. **The check** (`rejectSenderIfSuperseded(…, ticket:)`):
+   - **`.unfenced`:** today's rule, unchanged: the system exemption, no entry passes, and another client or session is refused.
+   - **`.entry(g)`:** no system exemption (#1062 is why). Refused when the player has no entry (reason `left`) or its generation isn't `g` (reason `replaced`). Then the client and session check runs as today (reason `otherSender`): `registerClient` can change a session's client without a new keeper entry (`MembershipCoordinator.swift:47`), and today's check refuses that.
+   - The refusal throws `LandInputRejection.senderSuperseded` and counts in `supersededSenderRejections`.
+   - The log gets a `reason` key and a message for each reason. Today's message says "a newer session … replaced the sender's" in every case, which is wrong for a leave.
+   - The intake ticket (`actionTicket`) then equals `g`, so delivery after the resolvers checks it (P9).
+6. **Server inputs, joins and leaves** are unchanged: none has a sender entry to fence.
+
+## How it fits #700
+
+The check is in the shared model function, so one change covers both paths (P4). The ticket rides `KeeperCaller` on the core, keeps its caller through the freeze barrier (P5), and is a required parameter on the actor path.
+
+**PR C's dependencies.** PR C's probe forwards these live entries to the core:
+- `entrySession`, with its third field;
+- `joinReportingAdmission`, with the outcome's generation;
+- `handleActionEnvelope`, `.unfenced`;
+- `submitAction(ticket:)`;
+- `handleClientEvent(ticket:)`.
+
+It also builds the core's join outcome (`KeeperMachine.swift:2158`). Each of these takes the ticket or the generation as a required value, so a forward that leaves it out doesn't compile. T3, T5 and T6 run under both `.actorPath` and `LandKeeperTesting.path = .core`.
+
+**Order (Q2).** It lands after #1053 (it extends `InboundSender`) and PR A (#1037), and **before PR C**: from PR C's switch, the core's `.awaitInitialized` window (P2) is on the live path. Whether it goes before or after PR B is a rebase question. Their overlap is the facade signatures in `KeeperOwner.swift`. Per the #700 priority rule, its review comes after PR B's.
+
+## Tests
+
+All are failing first: each runs red on main + #1053 (the actor rows) or on PR A's head (the core rows) before the fix, and the run is quoted in the PR. "Both paths" means `.actorPath` and `LandKeeperTesting.path = .core`.
+
+| Test | What it runs | Expected on the fix |
+|---|---|---|
+| T1 | Tickless, both paths. p1 joins; freeze; a ticketed action is held at the window (the actor's freeze wait, the core's barrier); p1 leaves; resume. | Not applied, `.senderSuperseded`. The same input `.unfenced` is applied (the direct-caller rule, pinned). |
+| T1e | T1 with a client event. | The same. |
+| T2 | T1 with a rejoin under the same IDs before the resume. | The old ticket is refused. A new action with the new ticket is applied. |
+| T2k | A kick: p1 joins again with the same IDs while its entry exists, through the keeper's kick (`LandKeeper.swift:6565-6567`), not a leave and a rejoin. | An input with the first join's ticket is refused. |
+| T3 | Tick land, core path: P2's shape as a committed test (the resume hook, no added await). Action and client event; `.entry` and `.unfenced`. | `.entry` is refused; `.unfenced` is applied (the core's nil control). On the actor path it runs with the same calls, as a guard (P3). |
+| T4a | A deferred in-turn join through the adapter: a frame sent while the flip is held, drained after it. | A keeper test record of the ticket each intake saw (`intakeTicketsForTesting`) shows `.entry(g)`, with `g` the entry's generation. |
+| T4b | A non-deferring join (the legacy `.join`, and a nil response builder) on a tickless land with OnJoin: a frame sent while the join waits for its OnJoin input turn (held there by a freeze). | The record shows `.entry(g)`. |
+| T4c | The drained frame of T4a held at `.inboundRouteCall`; p1 leaves; release. | `.senderSuperseded` at the intake, and nothing applied. |
+| T5 | The differential: the four core inputs (`.action`, `.clientEvent`, `.admitAction`, `.admitClientEvent`) and the three facade entries (`submitAction`, `handleClientEvent` ticketed; `handleActionEnvelope` unfenced), on tickless and tick lands, each with a matching ticket, a stale ticket after a leave, and `.unfenced`. | The same answer on both paths. |
+| T6 | The public `registerSession` path. | The session's ticket is the entry's generation; a leave in the window refuses its next input. A re-registration after a same-ID rejoin is accepted (always overwrite). A rebind of the session to a player with no keeper entry carries `.unfenced` (`TransportAdapterRegisterSessionTests.swift:345-371`'s shape). |
+| T7 | A member whose join had OnJoin resolvers (`onJoinPending`) sends a ticketed input after the join. | Applied: the generation is kept. |
+| T8 | A ticketed input from the system player's ID with no entry. | Refused: the exemption is only for `.unfenced`. |
+| T9 | A ticketed input whose generation matches but whose client ID is another (a `registerClient` change). | Refused (`otherSender`). |
+
+A new adapter hold point, `.clientEventSubmitting`, sits right before `keeper.handleClientEvent` in the client-event branch, for T1e and T5's adapter rows. The action side has no adapter hold: the window is in the keeper (P3).
+
+**Mutants:**
+
+| Mutant | What it changes | Expected red |
+|---|---|---|
+| m1 | The intake treats `.entry` as `.unfenced` | T1, T1e, T2, T2k, T3's `.entry` rows, T4c, T5's stale rows, T6's leave case, T8 |
+| m2 | With `.entry`: no entry is refused, but with an entry only the client and session are compared (not the generation) | T2, T2k, T5's rejoin rows |
+| m3 | `InboundSender.ticket` is always `.unfenced` | T4a, T4b, T4c, T6 |
+| m4 | The ticket is written after the capture point: `admitJoining` binds `.unfenced`, and `_registerSessionImpl`, after the keeper join's await, writes the generation | T4b |
+| m5a–m5f | One intake site each (P4's six) passes `.unfenced` | that site's rows of T1 (or T1e), T3 and T5 |
+| m6 | `registerPlayer` writes the ticket only past its early return | T6's re-registration case |
+| m7 | The system exemption is kept for `.entry` | T8 |
+| m8 | The client and session check is dropped for `.entry` | T9 |
+
+## Limits
+
+- **A registration without a keeper entry.** The public `registerSession` for a player the keeper has no entry for registers `.unfenced`, and its inputs keep today's rule. That includes the race in which the player leaves the keeper before `registerSession`'s `entrySession` read. That path is a direct registration, not a join; #1040 lists it.
+- **Callers that stay `.unfenced` on purpose:** the public `handleClientEvent` and `handleActionEnvelope`, `LandKeeperProtocol`'s callers, `DeterminismCheck`, the benchmarks, and tests that call the keeper directly.
+- **`_system` at join** (#1062, probe first). This plan only stops ticketed input from using the exemption.
+- **Before the adapter.** The `LandRouter` window and the legacy `.join`'s reads by session ID are #1040's.
+- **`handleActionRequest`'s answer ticket** (`?? issue(sessionID)` after an await) stays with #546.
+
+## Questions
+
+- **Q1, a new rejection case or a widened one.** Recommendation: widen `LandInputRejection.senderSuperseded`'s meaning, with no new case. A new public case breaks an exhaustive `switch` in adopters' code, and the adapter handles both the same way. The log's `reason` key tells a leave from a replacement.
+- **Q2, the order.** Recommendation: after #1053 and PR A, before PR C (above).
+
+## Public API
+
+- **`LandKeeperTransport`:** two new requirements (item 2), each with a default implementation that forwards to today's requirement and drops the generation. This is additive: an existing conformer compiles and keeps today's behavior, without fencing its joins.
+- **`LandInputRejection.senderSuperseded`:** its documented meaning widens to "the membership the sender was admitted under is no longer the player's entry, or another client or session sent it". This is a behavior change: a ticketed input from a membership that left or was replaced is refused at the keeper's intake, where today it is applied as a non-member or as the new membership. `validateDelivery` already throws it for a leave during an action's resolvers (`LandKeeper.swift:5662-5670`).
+- **Unchanged:** the public `handleClientEvent`, `handleActionEnvelope` and `LandKeeperProtocol` keep their signatures and pass `.unfenced`.
+- **New package-level types:** `SenderTicket`, plus the package parameters above. `Epoch` is already public.
