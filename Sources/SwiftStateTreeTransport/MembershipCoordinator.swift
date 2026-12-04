@@ -9,13 +9,16 @@ struct MembershipStamp: Sendable, Equatable {
     let version: UInt64
 }
 
-/// The sender of an inbound frame as the adapter took it (#1039): its membership stamp and its
-/// client, read in one segment. The stamp is the ticket a handler checks after an await; the
-/// client is the one the frame came from, used instead of a later read, since a re-registration
-/// of the same membership keeps the stamp but may replace the client.
+/// The sender of an inbound frame as the adapter took it (#1039): its membership stamp, its
+/// client and the keeper membership it was admitted under, read in one segment. The stamp is
+/// the ticket a handler checks after an await; the client is the one the frame came from, used
+/// instead of a later read, since a re-registration of the same membership keeps the stamp but
+/// may replace the client. The sender ticket goes to the keeper with the input, whose intake
+/// checks it against the player's entry then (#1055).
 struct InboundSender: Sendable {
     let stamp: MembershipStamp
     let clientID: ClientID
+    let ticket: SenderTicket
 }
 
 /// Membership coordinator for managing player sessions and membership versioning.
@@ -37,6 +40,11 @@ final class MembershipCoordinator: Sendable {
     nonisolated(unsafe) private var sessionToClient: [SessionID: ClientID] = [:]
     nonisolated(unsafe) private var sessionToAuthInfo: [SessionID: AuthenticatedInfo] = [:]
     
+    /// The keeper membership each bound session was admitted under (#1055): written by every
+    /// `registerPlayer`, removed with the binding (`unregisterSession`, `removeJoinedPlayer`,
+    /// `invalidateMembership`). A bound session always has one.
+    nonisolated(unsafe) private var admittedTickets: [SessionID: SenderTicket] = [:]
+
     // Membership versioning (for stale operation prevention)
     nonisolated(unsafe) private var membershipVersionByPlayer: [PlayerID: UInt64] = [:]
     nonisolated(unsafe) private var membershipVersionBySession: [SessionID: UInt64] = [:]
@@ -61,14 +69,29 @@ final class MembershipCoordinator: Sendable {
     }
     
     /// Register a player session (after successful join).
+    ///
+    /// `ticket` is the keeper membership the session's input is admitted under (#1055). It is
+    /// written before the early return below, so a re-registration of the same membership
+    /// after a same-ID rejoin carries the new entry's generation. An `.unfenced` registration
+    /// never replaces a fenced ticket of the same player: a registration that found no keeper
+    /// entry (the player left before its read) keeps the session fenced to the membership that
+    /// ended, so its input is refused instead of applied as a non-member.
     func registerPlayer(
         sessionID: SessionID,
         playerID: PlayerID,
-        authInfo: AuthenticatedInfo?
+        authInfo: AuthenticatedInfo?,
+        ticket: SenderTicket
     ) -> MembershipStamp {
         if let authInfo = authInfo {
             sessionToAuthInfo[sessionID] = authInfo
         }
+        let keepsFenced: Bool
+        if case .unfenced = ticket, sessionToPlayer[sessionID] == playerID, case .entry? = admittedTickets[sessionID] {
+            keepsFenced = true
+        } else {
+            keepsFenced = false
+        }
+        if !keepsFenced { admittedTickets[sessionID] = ticket }
         // A re-registration of the same membership (an in-turn join registers its player at
         // admission and again at transport registration) keeps its stamp, so events queued in
         // between with it stay current (#69). Bound means the session maps to this player and
@@ -87,6 +110,7 @@ final class MembershipCoordinator: Sendable {
         sessionToPlayer.removeValue(forKey: sessionID)
         sessionToClient.removeValue(forKey: sessionID)
         sessionToAuthInfo.removeValue(forKey: sessionID)
+        admittedTickets.removeValue(forKey: sessionID)
     }
 
     /// Remove joined player mapping for a session while keeping client connection.
@@ -97,6 +121,7 @@ final class MembershipCoordinator: Sendable {
             invalidateMembership(sessionID: sessionID, playerID: playerID)
         }
         sessionToPlayer.removeValue(forKey: sessionID)
+        admittedTickets.removeValue(forKey: sessionID)
     }
     
     /// Release player slot when player leaves permanently.
@@ -125,6 +150,12 @@ final class MembershipCoordinator: Sendable {
     func invalidateMembership(sessionID: SessionID, playerID: PlayerID) {
         _ = nextMembershipVersion(for: playerID)
         membershipVersionBySession.removeValue(forKey: sessionID)
+        admittedTickets.removeValue(forKey: sessionID)
+    }
+
+    /// The keeper membership the session's input is admitted under (#1055); nil when unbound.
+    func admittedTicket(for sessionID: SessionID) -> SenderTicket? {
+        admittedTickets[sessionID]
     }
     
     func currentMembershipStamp(for playerID: PlayerID) -> MembershipStamp? {
