@@ -166,6 +166,8 @@ The response has no file total, and the list stops at exactly 300. Commits stop 
 - a second event on the same head (`ready_for_review` after `synchronize`, a `ci:full` label) replaces that head's run in its per-head group, as it does in today's per-PR group;
 - a fork's token is read-only, so `actions: write` is downgraded. The design no longer depends on this: forks keep today's group and never cancel.
 
+Probes: a32083ab (rev 3's GO follow-ups) is prose only and adds no new probe. The implementation gives the main-copy WARN, the gate's list read at the base, and the `previous_filename` guard their own fixtures (Tests).
+
 ## Design
 
 ### Prose set: one file, read by both sides
