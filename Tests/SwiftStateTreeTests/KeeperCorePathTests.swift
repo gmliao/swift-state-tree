@@ -365,6 +365,55 @@ struct KeeperCorePathTests {
         await failing.waitUntilDrained()
     }
 
+    /// Probe P-B11 (Review r4 on #1037): a timer firing after the core ended must not park its
+    /// caller forever in `drainEnded`.
+    @Test("P-B11: a destroy-timer firing after endCoreForTesting returns")
+    func firingAfterEndCoreReturns() async throws {
+        let definition = Land("pb11-end-core", using: RoutingPinState.self) {
+            Rules {}
+            Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
+        }
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<RoutingPinState>(definition: definition, initialState: RoutingPinState(), autoStartLoops: false)
+        }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await keeper.leave(playerID: p1, clientID: c1)
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        _ = try? await core.callNoted(.endCoreForTesting, cancellation: .ignoresCancel)
+        if case .timedOut = await raceDeadline(.seconds(10), { await core.destroyTimerFired(ticket) }) {
+            Issue.record("the firing after endCore never returned (parked in drainEnded)")
+        }
+        #expect(ticket.installedTask?.isCancelled == true, "endCore left the timer's ticket armed")
+    }
+
+    /// Probe P-B2 (Review r2 on #1037): a transport attached while the drain notifies a nil port
+    /// must still hear of the destruction (or be refused for the released stand-in).
+    @Test("P-B2: a transport attached during a nil-port notify hears of the destruction")
+    func lateAttachDuringNilPortNotify() async throws {
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+        }
+        let notifyHold = TestGate()
+        defer { notifyHold.open() }
+        await keeper.installHolds { point in
+            guard point == .notifyTransport else { return }
+            await notifyHold.arrive()
+        }
+        let stopping = Task { await keeper.forceShutdown() }
+        guard await notifyHold.waitForArrivals(1) else {
+            Issue.record("the drain never reached its notify"); return
+        }
+        let late = CycleTransport()
+        await keeper.setTransport(late)
+        notifyHold.open()
+        if case .timedOut = await raceDeadline(.seconds(10), { await stopping.value }) {
+            Issue.record("the shutdown never ended"); return
+        }
+        await keeper.waitUntilDrained()
+        #expect(late.destroyedCount == 1, "the late transport never heard of the destruction")
+    }
+
     /// Review r1/r2 on #1037, MF1's second half: with no init transport, a first entry that
     /// attaches one must not let a synchronous initialization failure drain first (before
     /// d043fec9 the forward sent `.initialize` ahead of `.setTransport`, so the drain read no

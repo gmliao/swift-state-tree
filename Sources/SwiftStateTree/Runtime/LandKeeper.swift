@@ -86,6 +86,9 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     case turnRecord
     /// The start of an action job's completion (`completeAction`), before its segment.
     case actionComplete
+    /// Probe P-B2 (4d-5 PR B): the core's `.notifyTransport` effect, right after the drain took
+    /// its port and before `onLandDestroyed`.
+    case notifyTransport
     /// The start of an action job's task, before its resolvers run. The values were built in
     /// the intake segment (#769 §3.2); a test changes the State here and checks they don't see it.
     case actionJobStart

@@ -523,6 +523,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             scope.close()
             result = .afterFinalizeReturned
         case let .notifyTransport(port):
+            await keeperHolds.holds.at(.notifyTransport)
             await port?.onLandDestroyed()
             result = .drainFinished
         case let .awaitTickRecord(submission, tickId):
