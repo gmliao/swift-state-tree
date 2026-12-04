@@ -121,7 +121,7 @@ private func makeFullKeeper(withLeaveResolver: Bool = true) async throws -> (Lan
     return (keeper, RejoinBoxes.box(for: landID))
 }
 
-@Suite("A duplicate login holds its player's place across the kick (#852)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("A duplicate login holds its player's place across the kick (#852)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct RejoinHoldsPlaceTests {
     @Test("a newcomer during the kick is refused, the returning player keeps its place, and the land never holds more than maxPlayers")
     func newcomerDuringKickIsRefused() async throws {
@@ -189,7 +189,8 @@ struct RejoinHoldsPlaceTests {
         #expect(await keeper.playerCount() == 2)
     }
 
-    @Test("control: a second duplicate login of the same player keeps its own hold when the first one's join ends")
+    // `.actorPath`: holds at `.join` while a rejoin waits; the core takes `.join` at another point (§15 (b))
+    @Test("control: a second duplicate login of the same player keeps its own hold when the first one's join ends", .actorPath)
     func secondLoginKeepsItsHold() async throws {
         let (keeper, box) = try await makeFullKeeper()
         defer { box.gate.open() }

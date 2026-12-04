@@ -66,7 +66,7 @@ private final class KeptEventsReportingTransport: LandKeeperTransport, @unchecke
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-@Suite("The keeper's requested sync turns (#546 L2a)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("The keeper's requested sync turns (#546 L2a)", .timeLimit(.minutes(1)))
 struct RequestedSyncTurnKeeperTests {
     @Test("A commit that keeps events gets one sync-only turn after it, without periodic sync only", arguments: [false, true])
     func keptEventsRequestOneTurn(periodic: Bool) async throws {

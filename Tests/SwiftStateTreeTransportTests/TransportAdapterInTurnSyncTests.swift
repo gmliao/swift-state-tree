@@ -467,8 +467,10 @@ struct TransportAdapterInTurnSyncTests {
         #expect(text.contains("TransportAdapter"))
     }
 
+    // `.actorPath`: measures exclusion on the keeper actor's executor (`runIsolatedForTesting`); on the core the turn runs on the core's executor, so the actor is idle
     @Test(
         "reentrancy probe: jobs started during the turn run after its commit; an inserted yield is detected",
+        .actorPath,
         arguments: [false, true]
     )
     func reentrancyProbe(insertYield: Bool) async throws {

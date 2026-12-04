@@ -25,7 +25,7 @@ private func foldReportLandInitializing() -> LandDefinition<FoldReportState> {
     }
 }
 
-@Suite("A tick land's failure before its first tick ends frame 0's inputs (#901)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("A tick land's failure before its first tick ends frame 0's inputs (#901)", .timeLimit(.minutes(1)))
 struct TickLandFailureBeforeFirstTickTests {
     /// Where the land fails, outside any tick turn.
     enum Site: String, CaseIterable {
@@ -43,7 +43,8 @@ struct TickLandFailureBeforeFirstTickTests {
 
     private static let failure = LandFailure(kind: .syncPlan, detail: "the transport's noted failure", position: LandFailurePosition(stage: .syncPhase))
 
-    @Test("a failure outside a tick turn replays as it ran, before and after the first tick",
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a failure outside a tick turn replays as it ran, before and after the first tick", .actorPath,
           arguments: Site.allCases, [false, true])
     func failureOutsideATickReplays(site: Site, afterFirstTick: Bool) async throws {
         let transport = FoldRecordingTransport(records: true)
@@ -121,7 +122,8 @@ struct TickLandFailureBeforeFirstTickTests {
     /// Controls: a failure inside the first tick turn keeps the flag its site passes. The fold
     /// report sits before the inputs (ended); the joins read after the tick's commit (the handler
     /// ran).
-    @Test("a failure inside the first tick turn replays as it ran", arguments: [
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a failure inside the first tick turn replays as it ran", .actorPath, arguments: [
         FoldRecordingTransport.Reentry.foldNote, .joinsRead,
     ])
     func failureInsideTheFirstTickReplays(_ reentry: FoldRecordingTransport.Reentry) async throws {

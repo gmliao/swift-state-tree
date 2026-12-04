@@ -199,7 +199,7 @@ private func makeReevalKeeper(
 
 // MARK: - Tests
 
-@Suite("Reevaluation keeper drain runs no land code (#826)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("Reevaluation keeper drain runs no land code (#826)", .timeLimit(.minutes(1)))
 struct ReevaluationDrainTests {
     @Test("Reevaluation keeper: drain runs no land code")
     func reevaluationDrainRunsNoLandCode() async throws {
@@ -221,7 +221,8 @@ struct ReevaluationDrainTests {
         #expect(transport.destroyedCount == 1, "onLandDestroyed must still fire once after the keeper drains")
     }
 
-    @Test("Reevaluation keeper: empty-room destroy path runs no land code")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("Reevaluation keeper: empty-room destroy path runs no land code", .actorPath)
     func emptyRoomDestroyRunsNoLandCode() async throws {
         let box = ReevalDrainBox()
         let definition = makeReevalDrainDefinition(box: box)

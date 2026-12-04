@@ -191,13 +191,14 @@ private func envelope<A: ActionPayload>(_ action: A) -> ActionEnvelope {
 
 // MARK: - Tests
 
-@Suite("LandKeeper debug freeze (#79)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("LandKeeper debug freeze (#79)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct LandKeeperDebugFreezeTests {
     let player = PlayerID("p1")
     let client = ClientID("c1")
     let session = SessionID("s1")
 
-    @Test("Freeze waits for a tick already running; no tick body starts while frozen")
+    // `.actorPath`: holds a tick's `.turnRecord`, which the core's tick record handoff doesn't take through `installHolds`
+    @Test("Freeze waits for a tick already running; no tick body starts while frozen", .actorPath)
     func freezeDrainsRunningTick() async throws {
         let keeper = LandKeeper<DebugFreezeKeeperState>(
             definition: makeTickDefinition(),

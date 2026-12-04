@@ -387,6 +387,11 @@ extension LiveLandTurns {
         await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() }
     }
 
+    /// The `.awaitWaitCount` counters (`KeeperWaitCount`): arrivals since the start.
+    func waitArrivalsForTesting() -> (initialization: Int, freezes: Int) {
+        (store.testHooks.initializationArrivals, store.testHooks.freezeArrivals)
+    }
+
     /// `LandKeeper.transportForTesting`: the core side's attached transport (after the
     /// destruction, its released stand-in).
     func attachedTransportForTesting() -> (any LandKeeperTransport)? { store.withSide { $0.attachedTransport } }
@@ -395,6 +400,48 @@ extension LiveLandTurns {
     func hasLoopsForTesting() -> (tick: Bool, sync: Bool) {
         let tasks = loopTasksForTesting()
         return (tasks.tick != nil, tasks.sync != nil)
+    }
+
+    /// `LandKeeper.watchActionSlotForTesting`: a watcher on the core side's slot table, which the
+    /// shared model bodies fire when the slot fills or a caller waits on it.
+    func watchActionSlotForTesting(_ sequence: Int64, waiter: Bool) -> AsyncStream<Void> {
+        bindOwned()
+        let key = KeeperSlotWatchKey(waiter: waiter, sequence: sequence)
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        let already = store.withSide { side in
+            waiter
+                ? side.actions.slotWaiters[sequence] != nil || side.coreInputReplies.slots.waits[sequence] != nil
+                : core.read { $0.actionSlots[sequence]?.result != nil }
+        }
+        if already {
+            continuation.yield()
+            continuation.finish()
+            return stream
+        }
+        let id = UUID()
+        store.withSide { $0.actions.slotWatchers[key, default: []].append((id: id, continuation: continuation)) }
+        continuation.onTermination = { _ in Task { await self.removeSlotWatcherForTesting(key, id: id) } }
+        return stream
+    }
+
+    private func removeSlotWatcherForTesting(_ key: KeeperSlotWatchKey, id: UUID) {
+        store.withSide { side in
+            guard var watchers = side.actions.slotWatchers[key], let index = watchers.firstIndex(where: { $0.id == id }) else { return }
+            watchers.remove(at: index)
+            side.actions.slotWatchers[key] = watchers.isEmpty ? nil : watchers
+        }
+    }
+
+    /// `LandKeeper.setActionTableAuditForTesting`: the core side's audit flag.
+    func setActionTableAuditForTesting(_ enabled: Bool) {
+        bindOwned()
+        store.withSide { $0.actions.auditOn = enabled }
+    }
+
+    /// `LandKeeper.setLateStepOutputAssertsForTesting`: the core side's flag.
+    func setLateStepOutputAssertsForTesting(_ asserts: Bool) {
+        bindOwned()
+        store.withSide { $0.lateStepOutputAssertsForTesting = asserts }
     }
 
     /// `LandKeeper.setInTurnProbeForTesting`: the core side's probe, which the core's steps fire
@@ -573,6 +620,14 @@ extension LiveLandTurns {
     /// `LandKeeper.foldedSyncs`, `supersededSenderRejections` and the model's other plain
     /// counters (4d-5 PR C): one read of the core's model. Refused during a step, it answers
     /// `refused`, as the other counters answer 0.
+    /// A test read of the model and the side together (`actionTableViolationsForTesting`,
+    /// `playerServiceGenerationsForTesting`), between steps only.
+    func modelAndSideForTesting<R>(_ name: String, _ body: (borrowing KeeperModel<State>, borrowing KeeperTurnSide) -> R) -> R {
+        precondition(!refusesDuringStep(name), "\(name): read from inside a step")
+        bindOwned()
+        return store.withSide { side in core.read { body($0, side) } }
+    }
+
     func modelCounter<R>(_ name: String, refused: R, _ body: (borrowing KeeperModel<State>) -> R) -> R {
         guard !refusesDuringStep(name) else { return refused }
         return core.read(body)

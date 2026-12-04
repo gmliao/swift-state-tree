@@ -127,7 +127,7 @@ private func expectAligned(_ keeper: LandKeeper<PlayerServicesState>, _ step: St
     #expect(generations.services == generations.players, "\(step)", sourceLocation: sourceLocation)
 }
 
-@Suite("A player's services beside the keeper's model (#700 K1b-4)", .actorPath)
+@Suite("A player's services beside the keeper's model (#700 K1b-4)")
 struct KeeperPlayerServicesTests {
     @Test("After a join, the player's action sees the player's services")
     func joinThenAction() async throws {

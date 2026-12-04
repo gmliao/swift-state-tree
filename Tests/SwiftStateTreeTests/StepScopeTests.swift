@@ -53,7 +53,7 @@ private final class KeptContexts: Sendable {
     var last: LandContext? { contexts.withLock { $0.last } }
 }
 
-@Suite("A handler call's scope gates its context's outputs (#700 K2-E)", .actorPath)
+@Suite("A handler call's scope gates its context's outputs (#700 K2-E)")
 struct StepScopeTests {
     private func scope(asserts: Bool = false) -> (StepScope, LateStepOutputCounter) {
         let late = LateStepOutputCounter()
@@ -107,7 +107,8 @@ struct StepScopeTests {
         #expect(await keeper.syncRequestTicksForTesting() == syncsBefore, "the late sync requests reached no table")
     }
 
-    @Test("The sync handler's outputs are dropped and counted in the call (K2-E2), and late once kept past it")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("The sync handler's outputs are dropped and counted in the call (K2-E2), and late once kept past it", .actorPath)
     func syncHandlerContextIsScoped() async throws {
         let kept = KeptContexts()
         let definition = Land("step-scope-sync", using: StepScopeState.self) {

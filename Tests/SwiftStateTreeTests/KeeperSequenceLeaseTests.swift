@@ -18,7 +18,7 @@ struct SequenceLeaseState: StateNodeProtocol {
     @Sync(.broadcast) var n: Int = 0
 }
 
-@Suite("The sequence lease: the step's counter and staged sync requests (#700 K1b-5 D15.3)", .actorPath)
+@Suite("The sequence lease: the step's counter and staged sync requests (#700 K1b-5 D15.3)")
 struct KeeperSequenceLeaseTests {
     @Test("Events take numbers from the lent counter in emit order, and the counter comes back with the takes")
     func eventsNumberFromTheLentCounter() {

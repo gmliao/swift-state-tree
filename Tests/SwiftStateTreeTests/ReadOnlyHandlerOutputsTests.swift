@@ -139,9 +139,10 @@ private func runReadOnlyOutputs(tick: Bool) async throws -> ReadOnlyOutputsRun {
     return ReadOnlyOutputsRun(keeper: keeper, recorder: recorder, keysAfter: keysAfter)
 }
 
-@Suite("CanJoin's and the sync handler's outputs are dropped and counted (#700 K2-E2)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("CanJoin's and the sync handler's outputs are dropped and counted (#700 K2-E2)", .timeLimit(.minutes(1)))
 struct ReadOnlyHandlerOutputsTests {
-    @Test("no event or sync request is left in the keeper's tables after any call", arguments: [true, false])
+    // `.actorPath`: trap: its run steps the actor's sync loop body (`runSyncLoopIterationForTesting`)
+    @Test("no event or sync request is left in the keeper's tables after any call", .actorPath, arguments: [true, false])
     func noOutputIsStranded(tick: Bool) async throws {
         let run = try await runReadOnlyOutputs(tick: tick)
         for after in run.keysAfter {
@@ -151,7 +152,8 @@ struct ReadOnlyHandlerOutputsTests {
         await run.keeper.forceShutdown()
     }
 
-    @Test("each of CanJoin's and the sync handler's outputs is counted, and takes no sequence number", arguments: [true, false])
+    // `.actorPath`: trap: its run steps the actor's sync loop body (`runSyncLoopIterationForTesting`)
+    @Test("each of CanJoin's and the sync handler's outputs is counted, and takes no sequence number", .actorPath, arguments: [true, false])
     func outputsAreCountedAndTakeNoNumber(tick: Bool) async throws {
         let run = try await runReadOnlyOutputs(tick: tick)
         // Three CanJoins (one refused) and one sync handler call, two outputs each.
@@ -170,7 +172,8 @@ struct ReadOnlyHandlerOutputsTests {
         await run.keeper.forceShutdown()
     }
 
-    @Test("a run whose CanJoin and sync handler emit replays clean", arguments: [true, false])
+    // `.actorPath`: trap: its run steps the actor's sync loop body (`runSyncLoopIterationForTesting`)
+    @Test("a run whose CanJoin and sync handler emit replays clean", .actorPath, arguments: [true, false])
     func recordReplaysClean(tick: Bool) async throws {
         let run = try await runReadOnlyOutputs(tick: tick)
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("read-only-outputs-\(UUID().uuidString).sstr").path

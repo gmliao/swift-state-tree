@@ -125,7 +125,7 @@ private func sequence(_ outcome: ServerInputOutcome, sourceLocation: SourceLocat
     return sequence
 }
 
-@Suite("Server inputs are decoded once, at submit, from their record form", .timeLimit(.minutes(1)), .actorPath)
+@Suite("Server inputs are decoded once, at submit, from their record form", .timeLimit(.minutes(1)))
 struct ServerInputDecodeAtSubmitTests {
     @Test("An input whose record form doesn't decode back is refused at submit: nothing queued or recorded, no sequence taken")
     func undecodableIsRefusedAtSubmit() async throws {

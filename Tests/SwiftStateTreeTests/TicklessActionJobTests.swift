@@ -236,7 +236,7 @@ private func saveRecord(_ keeper: LandKeeper<TicklessJobState>, name: String) as
     return path
 }
 
-@Suite("Tickless action jobs: resolvers off the session's line", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("Tickless action jobs: resolvers off the session's line", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct TicklessActionJobTests {
     @Test("Under .core, awaitActionResult forwards: the core's slot answers the job; the keeper's own model has no slot and would throw (P-B3)")
     func awaitActionResultForwardsOnCore() async throws {
@@ -635,7 +635,8 @@ struct TicklessActionJobTests {
         #expect(await keeper.debugInFlightWorkForTesting() == 0)
     }
 
-    @Test("A leave between a job's delivery and its apply doesn't reject it: it applies and answers once", arguments: [true, false])
+    // `.actorPath`: holds at `.inputDrain`: the core has no input drain
+    @Test("A leave between a job's delivery and its apply doesn't reject it: it applies and answers once", .actorPath, arguments: [true, false])
     func leaveBetweenDeliveryAndApply(withPort: Bool) async throws {
         let keeper = try await makeKeeper(withPort: withPort)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
@@ -667,7 +668,8 @@ struct TicklessActionJobTests {
     /// `failLand` drops the pending inputs while it holds the keeper's model (#700 K1b-5a), so
     /// the slot fill for a delivered job runs inside that hold: this path traps if it reaches
     /// `self.model`.
-    @Test("A land failure between a job's delivery and its apply answers the job with landClosed", arguments: [true, false])
+    // `.actorPath`: holds at `.inputDrain`: the core has no input drain
+    @Test("A land failure between a job's delivery and its apply answers the job with landClosed", .actorPath, arguments: [true, false])
     func landFailureBetweenDeliveryAndApply(withPort: Bool) async throws {
         let keeper = try await makeKeeper(withPort: withPort)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)

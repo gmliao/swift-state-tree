@@ -271,7 +271,7 @@ private func expectCancellation(
     }
 }
 
-@Suite("Action jobs: resolvers off the caller's wait", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("Action jobs: resolvers off the caller's wait", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct ActionJobTests {
     @Test("A tick land's action with resolvers is submitted without waiting for them")
     func submitReturnsBeforeResolvers() async throws {
@@ -444,7 +444,8 @@ struct ActionJobTests {
         #expect(await counts(keeper) == [0, 0])
     }
 
-    @Test("The drain rejects every pending job with landClosed, while their resolvers still hold")
+    // `.actorPath`: an ended core answers `waitForActionJobs` at once while a job still runs (PR B, B2); this settles on the actor's wait
+    @Test("The drain rejects every pending job with landClosed, while their resolvers still hold", .actorPath)
     func drainCancelsAllJobs() async throws {
         let keeper = await makeKeeper()
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
@@ -679,7 +680,7 @@ private func expectTimedOut(_ keeper: LandKeeper<ActionJobTestState>, _ sequence
     }
 }
 
-@Suite("Action jobs: the in-flight and abandoned caps", .timeLimit(.minutes(1)), .actorPath)
+@Suite("Action jobs: the in-flight and abandoned caps", .timeLimit(.minutes(1)))
 struct ActionJobLimitTests {
     @Test("The session's jobs past the cap are rejected; a resolver-free action and another session's job still pass")
     func perSessionCap() async throws {
@@ -1163,7 +1164,7 @@ private func abandonOneByGate(_ keeper: LandKeeper<ActionJobTestState>, _ kind: 
     return gate
 }
 
-@Suite("Resolver abandonment: per land and per kind (#364)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("Resolver abandonment: per land and per kind (#364)", .timeLimit(.minutes(1)))
 struct ResolverAbandonmentTests {
     @Test("At the per-land cap, a land's next resolver action is refused; another land's runs; the land's own runs again once its groups end")
     func perLandActionCap() async throws {
@@ -1201,7 +1202,8 @@ struct ResolverAbandonmentTests {
         #expect(String(describing: ActionLimitRejection.landAbandonedResolverLimit(limit: 2)).hasPrefix("action rejected: abandoned-resolver limit reached"))
     }
 
-    @Test("Kinds are counted apart: an abandoned join or leave group doesn't count toward the action cap", arguments: [ResolverAbandonment.Kind.canJoin, .onJoin, .onLeave])
+    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    @Test("Kinds are counted apart: an abandoned join or leave group doesn't count toward the action cap", .actorPath, arguments: [ResolverAbandonment.Kind.canJoin, .onJoin, .onLeave])
     func kindsAreSeparate(kind: ResolverAbandonment.Kind) async throws {
         let keeper = await makeKindKeeper("kinds-\(kind.rawValue)")
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
@@ -1287,7 +1289,7 @@ struct ResolverAbandonmentTests {
     }
 }
 
-@Suite("A cache-hit action in the record (#825)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("A cache-hit action in the record (#825)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct CacheHitActionReplayTests {
     @Test("A cache-hit action, delivered inline, records and replays the same as live")
     func cacheHitReplaysAsLive() async throws {

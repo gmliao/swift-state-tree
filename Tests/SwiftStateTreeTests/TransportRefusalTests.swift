@@ -50,7 +50,7 @@ private func standardError(_ result: ExitTest.Result?) -> String {
 
 /// Each case runs in a child process (an exit test), as RuntimeStopTests does: a refused one must
 /// fail with the keeper's message on its standard error; an exempt one must exit normally.
-@Suite("A live keeper refuses a transport that can't run its sync phase in turn (#546 L2d)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("A live keeper refuses a transport that can't run its sync phase in turn (#546 L2d)", .timeLimit(.minutes(1)))
 struct TransportRefusalTests {
     // Refused: the child stops with the message, in every build (`fatalError`).
 

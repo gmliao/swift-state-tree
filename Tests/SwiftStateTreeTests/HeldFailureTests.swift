@@ -188,7 +188,7 @@ private func submitPending(_ keeper: LandKeeper<HeldFailureState>, _ action: som
     return sequence
 }
 
-@Suite("Held failures reach their callers as the same value", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("Held failures reach their callers as the same value", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct HeldFailureTests {
     @Test("A resolver's error reaches the job's caller as the same value, read waiting or late", arguments: [true, false])
     func failedActionResultReachesItsCallerAsTheSameValue(tick: Bool) async throws {

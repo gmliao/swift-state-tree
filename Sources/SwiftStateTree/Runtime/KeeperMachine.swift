@@ -102,10 +102,6 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// `waitForInFlightWorkForTesting`'s callers (`.awaitInFlightWork`): answered by the first
     /// step that leaves no work in flight, or by the core's end (Review r1 on #1074, MF2).
     var inFlightWork: [InputID] = []
-    /// Tests: the callers that parked on a running initialization, and on a freeze's drain, since
-    /// the start (`KeeperWaitCount`). Counters only; never reset.
-    var initializationArrivals: Int = 0
-    var freezeArrivals: Int = 0
     /// `stepTickOnce`'s callers (a `.tickDue` with a caller), in tick order (4d-5 PR B).
     var ticks: [KeeperTickWait] = []
 
@@ -942,7 +938,7 @@ extension KeeperModel: TurnMachine {
                 turn.reply(to: caller, .failure(TurnError.closed))
             } else {
                 coreBarrierWaits.initialized.append(caller)
-                coreBarrierWaits.initializationArrivals += 1
+                store.testHooks.initializationArrivals += 1
             }
         case .joinCallerCancelled:
             wakeCancelledLeaveWaits(behavior, store, &turn)
@@ -1266,7 +1262,7 @@ extension KeeperModel: TurnMachine {
             return
         }
         coreBarrierWaits.freeze[generation, default: []].append(caller)
-        coreBarrierWaits.freezeArrivals += 1
+        turn.behavior.sideStore?.testHooks.freezeArrivals += 1
         // The keeper numbers each drain wait (`debugFreeze`'s waiter ID): the same count here.
         debugNextWaiterID &+= 1
         // One timer per caller, as `debugFreeze` gives each call its own deadline.
@@ -1452,12 +1448,10 @@ extension KeeperModel: TurnMachine {
     /// Whether `kind`'s count is at least `atLeast` (`.awaitWaitCount`); `.initialization` also
     /// once the initialization has ended, as the keeper's watcher returns then.
     func waitCountReached(_ kind: KeeperWaitCount, atLeast: Int, _ turn: inout Turn<KeeperModel<State>>) -> Bool {
-        waitCountReached(kind, atLeast: atLeast, leaveEndWaiters: leaveEndWaiterCounts(&turn))
-    }
-
-    private func waitCountReached(_ kind: KeeperWaitCount, atLeast: Int, leaveEndWaiters: [PlayerID: Int]) -> Bool {
-        Self.waitCountReached(kind, atLeast: atLeast, initialization: (coreBarrierWaits.initializationArrivals, didInitialize),
-                              freezes: coreBarrierWaits.freezeArrivals, leaveEndWaiters: leaveEndWaiters)
+        let leaveEndWaiters = leaveEndWaiterCounts(&turn)
+        let hooks = turn.behavior.sideStore?.testHooks
+        return Self.waitCountReached(kind, atLeast: atLeast, initialization: (hooks?.initializationArrivals ?? 0, didInitialize),
+                                     freezes: hooks?.freezeArrivals ?? 0, leaveEndWaiters: leaveEndWaiters)
     }
 
     private static func waitCountReached(
@@ -1482,7 +1476,8 @@ extension KeeperModel: TurnMachine {
     /// Answers the `.awaitWaitCount` callers whose count is reached, at the end of a step.
     mutating func answerWaitCountWaits(_ turn: inout Turn<KeeperModel<State>>) {
         let leaveEndWaiters = leaveEndWaiterCounts(&turn)
-        let initialization = (coreBarrierWaits.initializationArrivals, didInitialize), freezes = coreBarrierWaits.freezeArrivals
+        let hooks = turn.behavior.sideStore?.testHooks
+        let initialization = (hooks?.initializationArrivals ?? 0, didInitialize), freezes = hooks?.freezeArrivals ?? 0
         let released = turn.release { key in
             guard case let .waitCount(kind, atLeast) = key else { return false }
             return Self.waitCountReached(kind, atLeast: atLeast, initialization: initialization, freezes: freezes, leaveEndWaiters: leaveEndWaiters)

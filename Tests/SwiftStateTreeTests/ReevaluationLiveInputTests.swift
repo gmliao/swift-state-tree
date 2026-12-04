@@ -18,7 +18,7 @@ private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
 /// removed, no OnJoin / OnLeave runs and no input is queued. Its other live entries refuse it
 /// without applying anything. How a re-evaluation keeper takes (or can't take) live input is for
 /// #612 to design; these pin today's behaviour so a change to it is deliberate.
-@Suite("A re-evaluation keeper takes live inputs as observer membership only (#546 L2d-3)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("A re-evaluation keeper takes live inputs as observer membership only (#546 L2d-3)", .timeLimit(.minutes(1)))
 struct ReevaluationLiveInputTests {
     @Test("join(playerID:) then leave adds and removes an observer, with no handler and no queued input", arguments: [false, true])
     func joinAndLeaveUpdateObserversOnly(tick: Bool) async throws {

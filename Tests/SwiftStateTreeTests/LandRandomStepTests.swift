@@ -203,7 +203,7 @@ private func recordPath() -> String {
     FileManager.default.temporaryDirectory.appendingPathComponent("land-random-\(UUID().uuidString).sstr").path
 }
 
-@Suite("The land's generator is keeper state (#700 K1b-3, #765)", .actorPath)
+@Suite("The land's generator is keeper state (#700 K1b-3, #765)")
 struct LandRandomStepTests {
     @Test("Every handler replay repeats continues one sequence, and replay repeats it through the inline tick")
     func sequenceContinuesAndReplays() async throws {
@@ -329,7 +329,8 @@ struct LandRandomStepTests {
         #expect(await keeper.currentState().draws == expectedDraws(seed: 42, count: 1), "the handler draws from the land's generator, seeded 42")
     }
 
-    @Test("CanJoin and the sync handler draw from copies; the land's sequence doesn't move")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("CanJoin and the sync handler draw from copies; the land's sequence doesn't move", .actorPath)
     func canJoinAndSyncAreDetached() async throws {
         let log = DrawLog()
         let definition = Land("land-random-detached", using: LandRandomState.self) {

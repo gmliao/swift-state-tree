@@ -93,9 +93,10 @@ private func unrecordedAction(sequence: Int64, n: Int) -> LandKeeper<InputTurnHo
     ))
 }
 
-@Suite("The input turn's hold: user code it newly covers runs before it (#700 K1b-5a)", .serialized, .timeLimit(.minutes(1)), .actorPath)
+@Suite("The input turn's hold: user code it newly covers runs before it (#700 K1b-5a)", .serialized, .timeLimit(.minutes(1)))
 struct InputTurnHoldTests {
-    @Test("A payload whose encode reads the keeper's state runs before the hold: no trap, and the input applies and is recorded")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("A payload whose encode reads the keeper's state runs before the hold: no trap, and the input applies and is recorded", .actorPath)
     func fallbackEncodeRunsBeforeTheHold() async throws {
         let keeper = LandKeeper<InputTurnHoldState>(
             definition: inputTurnHoldLand(),
@@ -124,7 +125,8 @@ struct InputTurnHoldTests {
     /// Each prepared encode keeps its own error: the input whose encode threw is refused alone
     /// (`applyInputs`), and its bytes aren't encoded again inside the hold, where the callback's
     /// read would trap.
-    @Test("A payload whose encode throws refuses only its own input, and is encoded once")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("A payload whose encode throws refuses only its own input, and is encoded once", .actorPath)
     func fallbackEncodeErrorStaysWithItsInput() async throws {
         let keeper = LandKeeper<InputTurnHoldState>(
             definition: inputTurnHoldLand(),

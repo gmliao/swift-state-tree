@@ -171,6 +171,12 @@ final class KeeperReleasedStandInBox: @unchecked Sendable {
 }
 
 final class KeeperStoreTestHooks: @unchecked Sendable {
+    /// The callers that parked on a running initialization, and on a freeze's drain, since the
+    /// start (`KeeperWaitCount`, `.awaitWaitCount`). Counters on the core's executor only; kept
+    /// out of the model, so the differential's digest doesn't see a count the actor path never
+    /// keeps (Review r1 on #1074).
+    var initializationArrivals = 0
+    var freezeArrivals = 0
     /// Called in the step that parks a `waitUntilDrained` caller on the drain's end, so a case
     /// can tell a waiter the core holds from one that returned without reaching it.
     var awaitDrainedParked: (@Sendable () -> Void)?

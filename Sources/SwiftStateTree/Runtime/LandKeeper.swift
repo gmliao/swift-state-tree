@@ -477,6 +477,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     var joinSyncWaitsForCommit: Bool { modelCounter("joinSyncWaitsForCommit", refused: false) { $0.joinSyncWaitsForCommit } }
 
     /// One of the model's plain counters, from the core's model on the core path.
+    /// A test read of the model on either path, with no refused value: a read from inside a step
+    /// is a test bug, a crash.
+    private func modelOrTrap<R: Sendable>(_ name: String, _ body: @escaping @Sendable (borrowing KeeperModel<State>) -> R) -> R {
+        let value: R?? = modelCounter(name, refused: R??.none) { .some(.some(body($0))) }
+        guard case let .some(.some(read)) = value else { preconditionFailure("\(name): read from inside a step") }
+        return read
+    }
+
     private func modelCounter<R: Sendable>(_ name: String, refused: R, _ body: @escaping @Sendable (borrowing KeeperModel<State>) -> R) -> R {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.modelCounter(name, refused: refused, body) } }
         return body(model)
@@ -662,7 +670,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests: the land's generator now.
-    var landRandomForTesting: DeterministicRng { model.landRandom }
+    var landRandomForTesting: DeterministicRng { modelOrTrap("landRandomForTesting") { $0.landRandom } }
 
     /// The seed the land's generator started from, for the record header: a caller-registered
     /// `DeterministicRngService`'s seed, else the one derived from the land ID. Never `nil`.
@@ -986,7 +994,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: the ticks with sync requests still in the output collector.
     func syncRequestTicksForTesting() -> [Int64] {
-        model.syncRequestsByTick.keys.sorted()
+        modelCounter("syncRequestTicksForTesting", refused: []) { $0.syncRequestsByTick.keys.sorted() }
     }
 
     /// Tests only: the ticks of the events still in the output collector, one entry per event.
@@ -1034,7 +1042,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: sets the tick loop's next deadline (the coincident-sync rule's input).
     /// Whether a sync is folded into the next tick turn (tests only).
-    var inTurnSyncDueForTesting: Bool { model.inTurnSyncDue }
+    var inTurnSyncDueForTesting: Bool { modelCounter("inTurnSyncDueForTesting", refused: false) { $0.inTurnSyncDue } }
 
     func setNextTickDeadlineForTesting(_ deadline: ContinuousClock.Instant?) {
         nextTickDeadline = deadline
@@ -1107,16 +1115,21 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: see `LifecycleFlagsForTesting`.
     func lifecycleFlagsForTesting() -> LifecycleFlagsForTesting {
-        LifecycleFlagsForTesting(
-            didInitialize: model.didInitialize,
-            initializationApplied: model.initializationApplied,
-            initializationFailed: model.initializationFailure != nil,
-            destroyHandlersStarted: model.destroyHandlersStarted,
-            destructionFinished: model.destructionFinished,
-            pendingInputs: model.pendingItems.count,
-            tickLoopConfigured: actorTickLoopConfiguredAt != nil,
-            hasBoundRequester: boundRequester.object != nil
-        )
+        // The core path reads the core's model and loop driver (Review r1 on #1074).
+        let tickLoopConfigured = liveTurns.map { core in forwardSync(to: core) { $0.tickLoopConfiguredAt != nil } } ?? (actorTickLoopConfiguredAt != nil)
+        let hasBoundRequester = boundRequester.object != nil
+        return modelOrTrap("lifecycleFlagsForTesting") { m in
+            LifecycleFlagsForTesting(
+                didInitialize: m.didInitialize,
+                initializationApplied: m.initializationApplied,
+                initializationFailed: m.initializationFailure != nil,
+                destroyHandlersStarted: m.destroyHandlersStarted,
+                destructionFinished: m.destructionFinished,
+                pendingInputs: m.pendingItems.count,
+                tickLoopConfigured: tickLoopConfigured,
+                hasBoundRequester: hasBoundRequester
+            )
+        }
     }
 
     /// Tests only: the queued inputs, in queue order (#700 K1a: whether each holds its bytes).
@@ -1126,7 +1139,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: how many input-turn outcomes are kept for callers (`inputTurnResults`).
     func inputTurnResultCountForTesting() -> Int {
-        model.inputTurnResults.count
+        modelCounter("inputTurnResultCountForTesting", refused: 0) { $0.inputTurnResults.count }
     }
 
     /// Whether this keeper runs its sync phases in its turns (tests and diagnostics).
@@ -1558,7 +1571,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: how many calls have waited on a running initialization so far.
     package func initializationWaitsForTesting() -> Int {
-        if liveTurns != nil { return modelCounter("initializationWaitsForTesting", refused: 0) { $0.coreBarrierWaits.initializationArrivals } }
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.waitArrivalsForTesting().initialization } }
         return initializationWaits
     }
 
@@ -2466,12 +2479,21 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Runs the check after a completed pair, logging and counting what it found, when a test
     /// turned it on. In production it reads one flag and returns.
 
-    package func failureTableCountForTesting() -> Int { turnSide.failures.count }
-    package func failureTableMissesForTesting() -> Int { model.failureTableMisses }
-    package func alignmentViolationsForTesting() -> Int { model.alignmentViolations }
+    package func failureTableCountForTesting() -> Int {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.modelAndSideForTesting("failureTableCountForTesting") { $1.failures.count } } }
+        return turnSide.failures.count
+    }
+    package func failureTableMissesForTesting() -> Int { modelCounter("failureTableMissesForTesting", refused: 0) { $0.failureTableMisses } }
+    package func alignmentViolationsForTesting() -> Int { modelCounter("alignmentViolationsForTesting", refused: 0) { $0.alignmentViolations } }
     /// Turns the alignment check at the call sites on or off (off by default).
-    package func setActionTableAuditForTesting(_ enabled: Bool) { turnSide.actions.auditOn = enabled }
-    package func actionTableViolationsForTesting() -> [String] { model.actionTableViolations(turnSide) }
+    package func setActionTableAuditForTesting(_ enabled: Bool) {
+        if let liveTurns { forwardSync(to: liveTurns) { $0.setActionTableAuditForTesting(enabled) }; return }
+        turnSide.actions.auditOn = enabled
+    }
+    package func actionTableViolationsForTesting() -> [String] {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.modelAndSideForTesting("actionTableViolationsForTesting") { $0.actionTableViolations($1) } } }
+        return model.actionTableViolations(turnSide)
+    }
 
     /// Tests (#700 K2-1's differential): a test core's machine and behavior, from this keeper's
     /// model and behavior, with a fresh side of the core's own boxed in a `KeeperSideStore`. A
@@ -2564,7 +2586,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// The player-services table's generations, and the player table's (tests: they must match).
     package func playerServiceGenerationsForTesting() -> (services: [PlayerID: Epoch], players: [PlayerID: Epoch]) {
-        (turnSide.playerServices.mapValues(\.generation), model.players.mapValues(\.generation))
+        if let liveTurns {
+            return forwardSync(to: liveTurns) {
+                $0.modelAndSideForTesting("playerServiceGenerationsForTesting") { ($1.playerServices.mapValues(\.generation), $0.players.mapValues(\.generation)) }
+            }
+        }
+        return (turnSide.playerServices.mapValues(\.generation), model.players.mapValues(\.generation))
     }
 
     /// The stored labels of the keeper and of each container it holds, by storage path, for the
@@ -2585,6 +2612,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         ]
     }
     package func setInputTurnResultForTesting(_ sequence: Int64, _ result: Result<InputOutcome, any Error>?) {
+        precondition(liveTurns == nil, "setInputTurnResultForTesting writes the actor's outcome table")
         model.setInputTurnResult(&turnSide, sequence, result)
     }
     /// This land's abandoned resolver groups still running, per kind (#364). Shared by its
@@ -2690,12 +2718,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Test hook: the players with a join attempt in flight, by their latest arrival token.
     package func latestJoinArrivalsForTesting() -> [PlayerID: Epoch] {
-        model.latestJoinArrivals
+        modelCounter("latestJoinArrivalsForTesting", refused: [:]) { $0.latestJoinArrivals }
     }
 
     /// Test hook: the players with a leave in flight, by the leaving entry's generation (#943).
     package func leavesInFlightForTesting() -> [PlayerID: Epoch] {
-        model.leavesInFlight
+        modelCounter("leavesInFlightForTesting", refused: [:]) { $0.leavesInFlight }
     }
 
     /// Test hook: ends `player`'s leave in flight as the segment that closes a window does, for
@@ -2706,7 +2734,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Test hook: the places `player`'s join attempts hold, one per attempt.
     package func rejoinReservationCountForTesting(_ player: PlayerID) -> Int {
-        model.rejoinReservations[player]?.count ?? 0
+        modelCounter("rejoinReservationCountForTesting", refused: 0) { $0.rejoinReservations[player]?.count ?? 0 }
     }
 
     /// Test hook: the joins waiting for `player`'s leave in flight.
@@ -2783,12 +2811,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Test hook: whether the slot of `sequence` holds its outcome, unread.
     package func actionSlotIsFilledForTesting(_ sequence: Int64) -> Bool {
-        model.actionSlots[sequence]?.result != nil
+        modelCounter("actionSlotIsFilledForTesting", refused: false) { $0.actionSlots[sequence]?.result != nil }
     }
 
     /// Test hook: the in-flight work count `debugFreeze` waits on.
     package func debugInFlightWorkForTesting() -> Int {
-        model.debugInFlightWork
+        modelCounter("debugInFlightWorkForTesting", refused: 0) { $0.debugInFlightWork }
     }
 
     /// Test hook: whether the land is frozen.
@@ -2811,7 +2839,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // The core path: the freeze callers parked on a drain wait in the core.
         if let liveTurns {
             await liveTurns.waitForWaitCountForTesting(.freezeRegistrations, atLeast: count, within: bound)
-            return modelCounter("freezeRegistrationsForTesting", refused: 0) { $0.coreBarrierWaits.freezeArrivals } >= count
+            return forwardSync(to: liveTurns) { $0.waitArrivalsForTesting().freezes } >= count
         }
         guard freezeRegistrationsForTesting < count else { return true }
         nextFreezeWatcherForTesting += 1
@@ -2838,12 +2866,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     private var freezeWaitWatchersForTesting: [Int: (count: Int, continuation: CheckedContinuation<Bool, Never>)] = [:]
 
     package func debugIsFrozenForTesting() -> Bool {
-        model.debugFrozen
+        modelCounter("debugIsFrozenForTesting", refused: false) { $0.debugFrozen }
     }
 
     /// Test hook: whether an input drain is scheduled or running (`runInputDrain`).
     package func inputDrainScheduledForTesting() -> Bool {
-        model.inputDrainScheduled
+        modelCounter("inputDrainScheduledForTesting", refused: false) { $0.inputDrainScheduled }
     }
 
     /// Callers of `waitForInputDrainIdleForTesting`, resumed when the drain ends.
@@ -2858,7 +2886,15 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Test hook: whether a caller waits on the slot of `sequence`.
     package func actionResultHasWaiterForTesting(_ sequence: Int64) -> Bool {
-        turnSide.actions.slotWaiters[sequence] != nil
+        // The core path: a caller parked on the core's slot (`coreInputReplies.slots`).
+        if let liveTurns {
+            return forwardSync(to: liveTurns) {
+                $0.modelAndSideForTesting("actionResultHasWaiterForTesting") { _, side in
+                    side.actions.slotWaiters[sequence] != nil || side.coreInputReplies.slots.waits[sequence] != nil
+                }
+            }
+        }
+        return turnSide.actions.slotWaiters[sequence] != nil
     }
 
     /// Test hook, observation only: registers a watcher on the slot of `sequence` in this call,
@@ -2868,6 +2904,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// first. A consumer that is cancelled ends its iteration, and the watcher is removed
     /// (`onTermination`), so a bound that cancels the consumer can't leave it behind.
     package func watchActionSlotForTesting(_ sequence: Int64, waiter: Bool) -> AsyncStream<Void> {
+        // The core path: the same watchers on the core side, fired by the shared model bodies.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.watchActionSlotForTesting(sequence, waiter: waiter) } }
         let key = KeeperSlotWatchKey(waiter: waiter, sequence: sequence)
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         let already = waiter
@@ -3114,6 +3152,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: what the empty-room timer runs when it fires.
     func runEmptyRoomShutdownForTesting() async {
+        precondition(liveTurns == nil, "runEmptyRoomShutdownForTesting runs the actor's empty-room shutdown")
         await shutdownIfIdle(cause: .emptyTimeout)
     }
 
@@ -3401,7 +3440,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: server inputs submitted and not yet applied.
     package func serverInputsInFlightForTesting() -> Int {
-        model.serverInputsInFlight
+        modelCounter("serverInputsInFlightForTesting", refused: 0) { $0.serverInputsInFlight }
     }
 
 
@@ -3471,6 +3510,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: lets a late output be dropped and counted without stopping a debug build.
     func setLateStepOutputAssertsForTesting(_ asserts: Bool) {
+        // The core path: the core side's flag, which its steps' scopes read (Review r1 on #1074).
+        if let liveTurns { forwardSync(to: liveTurns) { $0.setLateStepOutputAssertsForTesting(asserts) }; return }
         turnSide.lateStepOutputAssertsForTesting = asserts
     }
 
@@ -3640,6 +3681,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// recorded would be (its `recorded` nil), for a core twin copied after it. The item is
     /// synthetic: its sequence is the caller's, not taken from the allocator.
     package func appendPendingItemForTesting(_ item: PendingItem) {
+        precondition(liveTurns == nil, "appendPendingItemForTesting writes the actor's queue")
         model.pendingItems.append(item)
     }
 
@@ -3647,6 +3689,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// live drain runs one, then the waiters' step that clears the turn's outcomes. Returns the
     /// turn's recorded actions.
     package func runInputTurnForTesting(_ batch: [PendingItem]) -> [ReevaluationRecordedAction] {
+        // The actor's turn body on hand-built items: on the core, a crash, not a skip.
+        precondition(liveTurns == nil, "runInputTurnForTesting runs the actor's input turn body")
         let outcome = runInputTurn(batch, removingFromQueue: false)
         model.resumeInputTurnWaiters(behavior, &turnSide, for: outcome.appliedItems)
         return outcome.record.actions
@@ -3655,6 +3699,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests: runs the real `applyPendingItem` on one item, outside a turn, into a fresh
     /// `AppliedInputs` at the last committed tick.
     package func applyPendingItemForTesting(_ item: PendingItem) throws -> AppliedItemForTesting {
+        precondition(liveTurns == nil, "applyPendingItemForTesting runs the actor's apply path")
         var applied = AppliedInputs(executingTickId: max(model.lastCommittedTickId, 0))
         let outcome = try model.applyPendingItem(behavior, &turnSide, item, executingTickId: applied.executingTickId, into: &applied)
         if case .skipped = outcome {
@@ -3669,11 +3714,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: `pendingItemScans` so far.
     func pendingItemScansForTesting() -> Int {
-        model.pendingItemScans
+        modelCounter("pendingItemScansForTesting", refused: 0) { $0.pendingItemScans }
     }
 
     /// Tests only: removes the queued input with `sequence` (a queue changed across an await).
     func removePendingItemForTesting(sequence: Int64) {
+        precondition(liveTurns == nil, "removePendingItemForTesting writes the actor's queue")
         model.pendingItems.removeAll { $0.sequence == sequence }
     }
 
@@ -4541,7 +4587,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         observe: (_ bodyDepth: Int) -> Void = { _ in },
         throwing error: (any Error)? = nil
     ) throws -> Bool {
-        try withTurn { m, side, outputs in
+        precondition(liveTurns == nil, "runTestBodyForTesting runs a body in the actor's turn frame")
+        return try withTurn { m, side, outputs in
             for index in 0..<count { outputs.stage { effect(index) } }
             var refused = false
             if let callingOut, case .refused = m.callOut(behavior, &side, &outputs, { _, _ in callingOut() }) { refused = true }
@@ -4553,7 +4600,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: join sync turns scheduled, counted where they are scheduled (before the turn's own
     /// guards could retire it).
-    package var joinSyncTurnsScheduledForTesting: Int { model.joinSyncTurnsScheduledForTesting }
+    package var joinSyncTurnsScheduledForTesting: Int { modelCounter("joinSyncTurnsScheduledForTesting", refused: 0) { $0.joinSyncTurnsScheduledForTesting } }
 
     /// Tests: `submitTurnRecord` on an empty record of `tickId`.
     package func submitTurnRecordForTesting(tickId: Int64) async {

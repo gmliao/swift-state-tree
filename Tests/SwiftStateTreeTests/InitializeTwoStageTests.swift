@@ -469,7 +469,7 @@ private func makeDestroyDefinition(failingResolver: Bool) -> LandDefinition<Room
 
 // MARK: - Tests
 
-@Suite("OnInitialize in two stages (#593)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("OnInitialize in two stages (#593)", .timeLimit(.minutes(1)))
 struct InitializeTwoStageTests {
     @Test("The docs' example: with .continue, a resolver that throws leaves no config, and validate refuses: the initialization fails with nothing written; log only, no metric")
     func refusalFailsTheInitialization() async throws {
@@ -662,7 +662,8 @@ struct InitializeTwoStageTests {
 
     // Deadlines off: the resolver's init deadline would end the initialization too, which also
     // resumes the watcher with `false`. Only the cancellation may resume it here.
-    @Test("A cancelled wait for initialization waiters returns false, while the initialization is still held", .resolverDeadlinesOff)
+    // `.actorPath`: trap: watches the actor's initialization watcher table (`registered:`)
+    @Test("A cancelled wait for initialization waiters returns false, while the initialization is still held", .actorPath, .resolverDeadlinesOff)
     func cancelledWaiterWaitReturnsFalse() async throws {
         let key = DeliveryGates.freshKey()
         // Released on every exit, a late entry included.

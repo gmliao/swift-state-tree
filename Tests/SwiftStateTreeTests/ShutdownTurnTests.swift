@@ -287,9 +287,10 @@ private func recordedAdd(_ amount: Int, sequence: Int64, tickId: Int64, player: 
     )
 }
 
-@Suite("Forced shutdown as a turn (#382)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("Forced shutdown as a turn (#382)", .timeLimit(.minutes(1)))
 struct ShutdownTurnTests {
-    @Test("The clear, the drop and the drain flag are seen together right after the shutdown turn, before the destroy", arguments: ShutdownPath.allCases)
+    // `.actorPath`: holds at `.shutdownTurnApplied`, which the core doesn't take
+    @Test("The clear, the drop and the drain flag are seen together right after the shutdown turn, before the destroy", .actorPath, arguments: ShutdownPath.allCases)
     func oneTurn(path: ShutdownPath) async throws {
         let keeper = try await makeKeeper(path)
         try await join(keeper, path, [(p1, c1, s1), (p2, c2, s2)])
@@ -341,7 +342,8 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
-    @Test("Tick land: no tick starts between the wait for the tick in flight and the shutdown turn")
+    // `.actorPath`: holds a tick's `.turnRecord`, which the core's tick record handoff doesn't take through `installHolds`
+    @Test("Tick land: no tick starts between the wait for the tick in flight and the shutdown turn", .actorPath)
     func tickStopGate() async throws {
         // In-turn tick land: a tick holds at its record, still in flight.
         let keeper = try await makeKeeper(.tick, transport: ShutdownInTurnTransport())
@@ -372,7 +374,8 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
-    @Test("Concurrent forceShutdown calls queue one shutdown input and all return")
+    // `.actorPath`: holds at `.inputDrain`: the core has no input drain
+    @Test("Concurrent forceShutdown calls queue one shutdown input and all return", .actorPath)
     func concurrentCallsShareOneShutdown() async throws {
         let keeper = try await makeKeeper(.inTurn)
         let signals = KeeperProbeSignals()
@@ -428,7 +431,8 @@ struct ShutdownTurnTests {
         }
     }
 
-    @Test("The shutdown turn sends nothing: no sync phase with the sync, no server event")
+    // `.actorPath`: holds at `.shutdownTurnApplied`, which the core doesn't take
+    @Test("The shutdown turn sends nothing: no sync phase with the sync, no server event", .actorPath)
     func shutdownTurnSendsNoFrame() async throws {
         let transport = ShutdownInTurnTransport()
         let keeper = try await makeKeeper(.inTurn, transport: transport)
@@ -445,7 +449,8 @@ struct ShutdownTurnTests {
         await shutdown.value
     }
 
-    @Test("Tickless: an empty-room drain that starts before the shutdown turn drops its input; forceShutdown waits for that drain")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("Tickless: an empty-room drain that starts before the shutdown turn drops its input; forceShutdown waits for that drain", .actorPath)
     func emptyRoomDrainBeforeTheTurn() async throws {
         let keeper = try await makeKeeper(.inTurn, destroyWhenEmpty: true)
         let signals = KeeperProbeSignals()
@@ -471,7 +476,8 @@ struct ShutdownTurnTests {
         gate.release()
     }
 
-    @Test("Tickless: a leave whose OnLeave input the land's failure drops before its turn throws landClosed and arms no destroy timer; applied, the same leave arms it (#897)", arguments: [ShutdownPath.inTurn, .portless], [true, false])
+    // `.actorPath`: holds at `.inputDrain`: the core has no input drain
+    @Test("Tickless: a leave whose OnLeave input the land's failure drops before its turn throws landClosed and arms no destroy timer; applied, the same leave arms it (#897)", .actorPath, arguments: [ShutdownPath.inTurn, .portless], [true, false])
     func droppedLeaveArmsNoDestroyTimer(path: ShutdownPath, dropped: Bool) async throws {
         let keeper = try await makeKeeper(path, destroyWhenEmpty: true)
         let signals = KeeperProbeSignals()

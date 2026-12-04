@@ -111,7 +111,7 @@ final class KeeperProbeSignals: @unchecked Sendable {
     }
 }
 
-@Suite("KeeperProbeSignals", .timeLimit(.minutes(1)), .actorPath)
+@Suite("KeeperProbeSignals", .timeLimit(.minutes(1)))
 struct KeeperProbeSignalsTests {
     @Test("A wait returns true once its label reaches the count, before or after the wait starts")
     func reachesCount() async {

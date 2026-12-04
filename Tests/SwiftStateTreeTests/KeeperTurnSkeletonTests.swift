@@ -445,9 +445,10 @@ private func attachedKeeper(
     return (keeper, transport, tracker)
 }
 
-@Suite("The turn skeleton: outputs, the depth and the re-entry sentinel (#700 K1b-5a)", .timeLimit(.minutes(1)), .actorPath)
+@Suite("The turn skeleton: outputs, the depth and the re-entry sentinel (#700 K1b-5a)", .timeLimit(.minutes(1)))
 struct KeeperTurnSkeletonTests {
-    @Test("A re-entry during a requested sync-only turn ends the land in that turn", arguments: [
+    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
+    @Test("A re-entry during a requested sync-only turn ends the land in that turn", .actorPath, arguments: [
         TurnSkeletonReenteringTransport.Where.phase, .joinsAwaitingSync, .phaseRequestingSyncTurn,
         .draftFactory, .runsSyncPhaseWitness,
     ])
@@ -638,7 +639,8 @@ struct KeeperTurnSkeletonTests {
     /// the nth port call made during a body, for each n until the body makes no more, and each
     /// re-entry ends the land in that call, before the body reads the call's answer. The late
     /// backstop applies none.
-    @Test("A re-entry at any port call of an input turn ends the land in that call")
+    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
+    @Test("A re-entry at any port call of an input turn ends the land in that call", .actorPath)
     func inputTurnReentryAtEveryPortCall() async throws {
         var reentered: [Int] = []
         var passes: [Int?] = []
@@ -681,7 +683,8 @@ struct KeeperTurnSkeletonTests {
     /// Initialization is a turn body (#700 K1b-5a step 2): every port call it makes goes through
     /// `callOut`. A refusal ends the land in that call; OnInitialize had applied, and no output
     /// step follows.
-    @Test("A re-entry at any port call of the initialization ends the land in that call")
+    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
+    @Test("A re-entry at any port call of the initialization ends the land in that call", .actorPath)
     func initializationReentryAtEveryPortCall() async throws {
         var reentered: [Int] = []
         for n in 1...30 {
@@ -732,7 +735,8 @@ struct KeeperTurnSkeletonTests {
     /// J2's stale-join refusal (#234) goes through `callOut` (#700 K1b-5b): a re-entry at either
     /// of its port calls ends the land in that call, and the drain check refuses the join as
     /// shutting down before the player limit and the insert.
-    @Test("A re-entry at the stale-join refusal ends the land and refuses the join", arguments: [1, 2])
+    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
+    @Test("A re-entry at the stale-join refusal ends the land and refuses the join", .actorPath, arguments: [1, 2])
     func staleRefusalReentryRefusesTheJoin(at call: Int) async throws {
         let (keeper, transport, tracker) = await attachedKeeper(.nthCallInBody, onJoin: true)
         await keeper.awaitInitialization()
@@ -771,7 +775,8 @@ struct KeeperTurnSkeletonTests {
 
     /// A batch's queued failure is applied before its join report (#884's second track), so a
     /// re-entry refused in that report can't take its place as the cause.
-    @Test("A queued failure in the batch stays the cause when the join report re-enters", arguments: [1, 2])
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("A queued failure in the batch stays the cause when the join report re-enters", .actorPath, arguments: [1, 2])
     func queuedFailureOutranksAJoinReportReentry(at call: Int) async throws {
         let (keeper, transport, _) = await attachedKeeper(.nthCallInBody, onJoin: true)
         await keeper.awaitInitialization()
@@ -800,7 +805,8 @@ struct KeeperTurnSkeletonTests {
     /// `landDidFail` after the failing turn's last port call, as before the move (#914 review).
     /// Limit: a keeper whose teardown runs off the keeper fails this test only if that task
     /// reaches `landDidFail` within the report's 500 ms wait.
-    @Test("A failed land's teardown starts after the failing turn's join report")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("A failed land's teardown starts after the failing turn's join report", .actorPath)
     func teardownWaitsForTheFailingTurn() async throws {
         let (keeper, transport, _) = await attachedKeeper(.nowhere, onJoin: true)
         await keeper.awaitInitialization()
@@ -849,7 +855,8 @@ struct KeeperTurnSkeletonTests {
 
     /// Every port call a requested sync-only turn makes goes through `callOut`, as the input
     /// turn's do.
-    @Test("A re-entry at any port call of a sync-only turn ends the land in that call")
+    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
+    @Test("A re-entry at any port call of a sync-only turn ends the land in that call", .actorPath)
     func syncOnlyReentryAtEveryPortCall() async throws {
         var reentered: [Int] = []
         for n in 1...30 {
@@ -905,7 +912,8 @@ struct KeeperTurnSkeletonTests {
 
     /// Every port call the settle makes goes through `callOut`, as the input turn's do; the
     /// terminal entry is recorded before the turn's end.
-    @Test("A re-entry at any port call of the settle ends the land in that call")
+    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
+    @Test("A re-entry at any port call of the settle ends the land in that call", .actorPath)
     func settleReentryAtEveryPortCall() async throws {
         var reentered: [Int] = []
         for n in 1...30 {
@@ -1011,7 +1019,8 @@ struct KeeperTurnSkeletonTests {
         #expect(tracker.traceForTesting == ["sync-output", "sync-marker"])
     }
 
-    @Test("A throwing body flushes once and leaves the depth at zero")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("A throwing body flushes once and leaves the depth at zero", .actorPath)
     func throwingBodyFlushes() async throws {
         let keeper = makeKeeper(recording: true)
         let applied = Counter()
@@ -1037,7 +1046,8 @@ struct KeeperTurnSkeletonTests {
         #expect(tracker.traceForTesting == ["sync-output"])
     }
 
-    @Test("A body's staged effects wait for the flush and run in staging order")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("A body's staged effects wait for the flush and run in staging order", .actorPath)
     func stagedEffectsRunInOrderAtTheFlush() async throws {
         let keeper = makeKeeper(recording: false)
         let order = OrderLog()
@@ -1049,7 +1059,8 @@ struct KeeperTurnSkeletonTests {
         #expect(order.entries == ["body end", "effect-0", "effect-1", "effect-2"])
     }
 
-    @Test("A call out sees every effect staged before it (Rule 2)")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("A call out sees every effect staged before it (Rule 2)", .actorPath)
     func callOutFlushesFirst() async throws {
         let keeper = makeKeeper(recording: false)
         let order = OrderLog()
@@ -1063,7 +1074,8 @@ struct KeeperTurnSkeletonTests {
         #expect(order.entries == ["effect-0", "effect-1", "call", "body end"])
     }
 
-    @Test("A staged effect that re-enters during a call out's flush: the call isn't made, and it is refused")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("A staged effect that re-enters during a call out's flush: the call isn't made, and it is refused", .actorPath)
     func reentryInTheFlushSkipsTheCall() async throws {
         let keeper = makeKeeper(recording: false)
         let order = OrderLog()
@@ -1115,7 +1127,8 @@ struct KeeperTurnSkeletonTests {
         #expect(await keeper.currentState().value == 0)
     }
 
-    @Test("The backstop applies a re-entry a body didn't apply, once, and only while the land runs")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("The backstop applies a re-entry a body didn't apply, once, and only while the land runs", .actorPath)
     func backstopAppliesLateReentry() async throws {
         let keeper = makeKeeper(recording: false)
         // A body that is re-entered outside `callOut`: the backstop ends the land after it.

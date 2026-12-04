@@ -300,7 +300,7 @@ final class FirstTickSleepSignal: @unchecked Sendable {
 /// The land's coincident-sync window: min(5 ms, tick / 4, sync / 4) with hourly loops.
 private let window = Duration.milliseconds(5)
 
-@Suite("In-turn sync: folds reported to the transport", .timeLimit(.minutes(1)), .actorPath)
+@Suite("In-turn sync: folds reported to the transport", .timeLimit(.minutes(1)))
 struct InTurnSyncFoldReportTests {
     func makeKeeper(
         _ transport: FoldRecordingTransport,
@@ -371,7 +371,8 @@ struct InTurnSyncFoldReportTests {
         await keeper.stepTickOnceForTesting(at: deadline + tickAt)
     }
 
-    @Test("each folded tick turn is reported once, with overdue at the fold and lateness at the turn's start")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("each folded tick turn is reported once, with overdue at the fold and lateness at the turn's start", .actorPath)
     func foldsAreReported() async throws {
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await makeKeeper(transport)
@@ -401,7 +402,8 @@ struct InTurnSyncFoldReportTests {
 
     /// The tick turn is a turn body (#700 K1b-5a step 2): its port calls go through `callOut`,
     /// so a synchronous callback from one ends the land in that tick, with no output step.
-    @Test("a callback from a tick turn's port call ends the land in that tick", arguments: [
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a callback from a tick turn's port call ends the land in that tick", .actorPath, arguments: [
         FoldRecordingTransport.Reentry.foldNote, .joinsRead, .joinSyncTickNote,
     ])
     func tickTurnReentryEndsTheLand(_ reentry: FoldRecordingTransport.Reentry) async throws {
@@ -435,7 +437,8 @@ struct InTurnSyncFoldReportTests {
     /// terminal entry, then the tick's own record, and the failure's position says whether the
     /// tick's inputs ended (the fold report, before the handler) or not (the joins read, after
     /// it). Replay then runs the handler only where live did: no server-event mismatch.
-    @Test("a recorded tick ended by a port call's re-entry replays as it ran", arguments: [
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a recorded tick ended by a port call's re-entry replays as it ran", .actorPath, arguments: [
         FoldRecordingTransport.Reentry.foldNote, .joinsRead,
     ])
     func recordedTickRefusalReplays(_ reentry: FoldRecordingTransport.Reentry) async throws {
@@ -479,7 +482,8 @@ struct InTurnSyncFoldReportTests {
     /// Before the first tick, its terminal entry goes into frame 0, whose handler never ran, so
     /// the failure must end that tick's inputs; after a committed tick, the frame's handler ran.
     /// Either way the record replays with the server events verified (#896 round 1).
-    @Test("a recorded stale-join refusal that re-enters replays as it ran, before and after the first tick", arguments: [false, true])
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a recorded stale-join refusal that re-enters replays as it ran, before and after the first tick", .actorPath, arguments: [false, true])
     func recordedStaleRefusalReplays(afterFirstTick: Bool) async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("stale-refusal-\(UUID().uuidString).sstr").path
         defer { try? FileManager.default.removeItem(atPath: path) }
@@ -530,7 +534,8 @@ struct InTurnSyncFoldReportTests {
     /// the joins' sync), and on a tick that applies a join's OnJoin (the join report).
     enum TickKind: CaseIterable { case folded, joinSync, appliesJoin }
 
-    @Test("a re-entry at any port call of a tick turn ends the land in that call", arguments: TickKind.allCases)
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a re-entry at any port call of a tick turn ends the land in that call", .actorPath, arguments: TickKind.allCases)
     func tickTurnReentryAtEveryPortCall(kind: TickKind) async throws {
         let folded = kind == .folded
         var reentered: [Int] = []
@@ -580,7 +585,8 @@ struct InTurnSyncFoldReportTests {
         #expect(endedInputs == ended[kind]!, "\(calls)")
     }
 
-    @Test("a sync-only turn when the tick is far away is not a fold")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a sync-only turn when the tick is far away is not a fold", .actorPath)
     func noFoldWhenTickFarAway() async throws {
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await makeKeeper(transport)
@@ -590,7 +596,8 @@ struct InTurnSyncFoldReportTests {
         await keeper.forceShutdown()
     }
 
-    @Test("two sync iterations before one tick turn give one report, on the first fold's deadline")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("two sync iterations before one tick turn give one report, on the first fold's deadline", .actorPath)
     func lateTickCountsOneFold() async throws {
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await makeKeeper(transport)
@@ -613,7 +620,8 @@ struct InTurnSyncFoldReportTests {
         await keeper.forceShutdown()
     }
 
-    @Test("a fold whose tick turn runs without a port ends with it: a later attach doesn't report it")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a fold whose tick turn runs without a port ends with it: a later attach doesn't report it", .actorPath)
     func foldEndsWithAPortlessTickTurn() async throws {
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await makeKeeper(transport)
@@ -631,7 +639,8 @@ struct InTurnSyncFoldReportTests {
         await keeper.forceShutdown()
     }
 
-    @Test("a fold is reported at the first tick turn after it, also when that turn's sync phase defers")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a fold is reported at the first tick turn after it, also when that turn's sync phase defers", .actorPath)
     func reportedAtFirstTurnWhenItsSyncDefers() async throws {
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await makeKeeper(transport)
@@ -649,7 +658,8 @@ struct InTurnSyncFoldReportTests {
         await keeper.forceShutdown()
     }
 
-    @Test("a fold pending when the land freezes isn't reported; a fold after the resume is")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a fold pending when the land freezes isn't reported; a fold after the resume is", .actorPath)
     func freezeDropsPendingFold() async throws {
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await makeKeeper(transport)
@@ -671,7 +681,8 @@ struct InTurnSyncFoldReportTests {
         await keeper.forceShutdown()
     }
 
-    @Test("a transport that doesn't record folds is not called")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a transport that doesn't record folds is not called", .actorPath)
     func notCalledWhenNotRecording() async throws {
         let transport = FoldRecordingTransport(records: false)
         let keeper = try await makeKeeper(transport)
@@ -684,7 +695,8 @@ struct InTurnSyncFoldReportTests {
         await keeper.forceShutdown()
     }
 
-    @Test("the recording flag is read when the transport is attached with setTransport")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("the recording flag is read when the transport is attached with setTransport", .actorPath)
     func flagReadOnSetTransport() async throws {
         let signal = FirstTickSleepSignal()
         let keeper = TickLoopClock.$forNewKeepers.withValue(signal.tickLoopClock) {
@@ -751,7 +763,8 @@ extension InTurnSyncFoldReportTests {
     /// the loop's first sleep is kept, and the sync folds. If the keeper comes to write the first
     /// deadline synchronously when it configures the loop, the first expectation fails: the race
     /// is gone, and `waitForLoops` no longer needs to wait for the first sleep.
-    @Test("a tick deadline set before the loop's first write is overwritten; one set after its first sleep is kept")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("a tick deadline set before the loop's first write is overwritten; one set after its first sleep is kept", .actorPath)
     func loopStartDeadlineOrder() async throws {
         let transport = FoldRecordingTransport(records: false)
         let clock = HeldLoopStartClock()

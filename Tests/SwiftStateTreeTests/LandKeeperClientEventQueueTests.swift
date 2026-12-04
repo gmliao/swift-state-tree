@@ -18,7 +18,7 @@ struct ClickCookieEvent: ClientEventPayload {
     let amount: Int
 }
 
-@Test("Client event executes on tick when tick handler is configured", .actorPath)
+@Test("Client event executes on tick when tick handler is configured")
 func testClientEventQueuedUntilTick() async throws {
     let definition = Land("client-event-queue-test", using: ClientEventQueueTestState.self) {
         ClientEvents {
@@ -66,7 +66,7 @@ func testClientEventQueuedUntilTick() async throws {
     #expect(stateAfterTick.ticks == 1, "Tick handler should have executed once")
 }
 
-@Test("Tickless land records events with valid tick ID", .actorPath)
+@Test("Tickless land records events with valid tick ID")
 func testTicklessLandRecordsWithValidTickId() async throws {
     let definition = Land("tickless-test", using: ClientEventQueueTestState.self) {
         ClientEvents {

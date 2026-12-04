@@ -45,7 +45,7 @@ private func sendIncrement(to keeper: LandKeeper<QueueTestState>, as player: Pla
     _ = try await keeper.handleActionEnvelope(envelope, playerID: player, clientID: ClientID("c1"), sessionID: SessionID("s1"))
 }
 
-@Test("Action is queued and executed in tick", .actorPath)
+@Test("Action is queued and executed in tick")
 func testActionQueuing() async throws {
     // An hourly tick, stepped by hand: no real tick can run between the action and the "still
     // queued" check, which a short real interval allowed (#184).
@@ -124,7 +124,7 @@ private final class SteppedTickClock: @unchecked Sendable {
     }
 }
 
-@Test("Real tick loop: a queued action is applied by the running loop's next tick", .actorPath)
+@Test("Real tick loop: a queued action is applied by the running loop's next tick")
 func testActionQueuingRealTick() async throws {
     // The loop task runs for real; only its clock is stepped. A 50 ms loop and a 2 s wait for the
     // counter missed the deadline beside CPU-heavy tests, while the order held (#447).

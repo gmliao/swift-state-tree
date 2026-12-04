@@ -163,7 +163,7 @@ private func frames(_ keeper: LandKeeper<RoutingPinState>) async throws -> [Reev
 
 // MARK: - Routing with no port
 
-@Suite("L2d-2 routing pin: a live keeper with no port", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("L2d-2 routing pin: a live keeper with no port", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct LiveRoutingPinTests {
     @Test("A portless live keeper reports no in-turn sync and records no sync stream", arguments: [false, true])
     func portlessAnswers(tick: Bool) async throws {
@@ -247,7 +247,8 @@ struct LiveRoutingPinTests {
         #expect(keeper.failure?.detail == noted.detail)
     }
 
-    @Test("No port: a sync loop iteration sets no due sync and runs no turn", arguments: [false, true])
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("No port: a sync loop iteration sets no due sync and runs no turn", .actorPath, arguments: [false, true])
     func syncLoopWithoutPort(tick: Bool) async throws {
         let keeper = await makePortlessKeeper(tick: tick)
         let probe = RoutingPinProbe()
@@ -263,7 +264,7 @@ struct LiveRoutingPinTests {
 /// The keeper-level twin of `LandManager`'s `.wiring` hold, which holds exactly the
 /// `setTransport` call (`LandManager.swift:707–708`): initialize and one step with no port, then
 /// the attach.
-@Suite("L2d-2 pin: outputs made before the attach", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Suite("L2d-2 pin: outputs made before the attach", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct PreAttachOutputPinTests {
     @Test("Tickless: OnInitialize's event and the input before the attach are recorded and never delivered")
     func ticklessPreAttach() async throws {

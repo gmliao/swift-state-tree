@@ -50,7 +50,7 @@ struct DemoMessageEvent: ServerEventPayload {
     }
 }
 
-@Test("Land builder collects access control and allowed events", .actorPath)
+@Test("Land builder collects access control and allowed events")
 func testLandBuilderCollectsNodes() {
     let definition = Land(
         "demo",
@@ -99,7 +99,7 @@ func testLandBuilderCollectsNodes() {
     #expect(definition.lifetimeHandlers.destroyWhenEmptyAfter == .seconds(5))
 }
 
-@Test("LandKeeper handles joins, actions, and events", .actorPath)
+@Test("LandKeeper handles joins, actions, and events")
 func testLandKeeperLifecycle() async throws {
     let definition = Land(
         "demo-lifecycle",
@@ -169,7 +169,7 @@ func testLandKeeperLifecycle() async throws {
     #expect(state.readyPlayers.contains(playerID))
 }
 
-@Test("LandKeeper enforces allowed client events", .actorPath)
+@Test("LandKeeper enforces allowed client events")
 func testLandKeeperAllowedEvents() async throws {
     let definition = Land(
         "allowed-events",
@@ -238,7 +238,7 @@ private func waitFor(
     Issue.record("Timeout waiting for: \(description)")
 }
 
-@Test("Tick handler runs on interval", .actorPath)
+@Test("Tick handler runs on interval")
 func testLandKeeperTickHandler() async throws {
     let definition = Land(
         "tick-land",
@@ -269,7 +269,7 @@ func testLandKeeperTickHandler() async throws {
 
 // NEW TESTS FOR ASYNC FEATURES
 
-@Test("CanJoin handler allows valid joins", .actorPath)
+@Test("CanJoin handler allows valid joins")
 func testCanJoinAllows() async throws {
     let definition = Land(
         "can-join-test",
@@ -314,7 +314,7 @@ func testCanJoinAllows() async throws {
     #expect(state.players.count == 1)
 }
 
-@Test("CanJoin handler denies invalid joins", .actorPath)
+@Test("CanJoin handler denies invalid joins")
 func testCanJoinDenies() async throws {
     let definition = Land(
         "can-join-deny-test",
@@ -370,7 +370,7 @@ func testCanJoinDenies() async throws {
     #expect(state.players.count == 1)
 }
 
-@Test("ctx.emitEvent queues and flushes deterministically", .actorPath)
+@Test("ctx.emitEvent queues and flushes deterministically")
 func testCtxEmitEventQueuesAndFlushes() async throws {
     /// Records the events each turn hands over (#546 L2d: a live keeper's transport opts in).
     final class RecordingTransport: LandKeeperTransport, @unchecked Sendable {
@@ -423,7 +423,7 @@ func testCtxEmitEventQueuesAndFlushes() async throws {
     #expect(transport.events.count == 2)
 }
 
-@Test("OnTick is synchronous and does not block", .actorPath)
+@Test("OnTick is synchronous and does not block")
 func testOnTickSynchronous() async throws {
     let definition = Land(
         "sync-tick-test",
@@ -467,7 +467,7 @@ fileprivate enum TestClientEventsRegisterFixtures {
     }
 }
 
-@Test("ClientEvents Register collects event types", .actorPath)
+@Test("ClientEvents Register collects event types")
 func testClientEventsRegister() {
     let definition = Land(
         "test-register",
@@ -512,7 +512,7 @@ fileprivate enum TestServerEventsRegisterFixtures {
     }
 }
 
-@Test("ServerEvents Register collects event types", .actorPath)
+@Test("ServerEvents Register collects event types")
 func testServerEventsRegister() {
     let definition = Land(
         "test-server-register",
@@ -547,7 +547,7 @@ fileprivate enum TestEventRegistryFindDescriptorFixtures {
     }
 }
 
-@Test("EventRegistry findDescriptor works correctly", .actorPath)
+@Test("EventRegistry findDescriptor works correctly")
 func testEventRegistryFindDescriptor() {
     let definition = Land(
         "test-find",
@@ -583,7 +583,7 @@ fileprivate enum TestEventRegistryIsRegisteredFixtures {
     }
 }
 
-@Test("EventRegistry isRegistered works correctly", .actorPath)
+@Test("EventRegistry isRegistered works correctly")
 func testEventRegistryIsRegistered() {
     let definition = Land(
         "test-is-registered",
@@ -618,7 +618,7 @@ fileprivate enum TestBothClientAndServerEventsFixtures {
     }
 }
 
-@Test("ClientEvents and ServerEvents can be registered together", .actorPath)
+@Test("ClientEvents and ServerEvents can be registered together")
 func testBothClientAndServerEvents() {
     let definition = Land(
         "test-both",
@@ -646,7 +646,7 @@ func testBothClientAndServerEvents() {
 
 // MARK: - Lifecycle Handler Tests
 
-@Test("OnInitialize executes when Land is created", .actorPath)
+@Test("OnInitialize executes when Land is created")
 func testOnInitialize() async throws {
     let definition = Land(
         "init-test",
@@ -694,7 +694,7 @@ fileprivate enum TestOnInitializeWithResolverFixtures {
     }
 }
 
-@Test("OnInitialize with resolver loads data before handler executes", .actorPath)
+@Test("OnInitialize with resolver loads data before handler executes")
 func testOnInitializeWithResolver() async throws {
     let definition = Land(
         "init-resolver-test",
@@ -723,7 +723,7 @@ func testOnInitializeWithResolver() async throws {
     #expect(state.ticks == 8, "OnInitialize should use resolver output to set ticks to 8")
 }
 
-@Test("OnFinalize executes before Land is destroyed", .actorPath)
+@Test("OnFinalize executes before Land is destroyed")
 func testOnFinalize() async throws {
     let definition = Land(
         "finalize-test",
@@ -758,7 +758,7 @@ func testOnFinalize() async throws {
     #expect(state.spawnedTaskCount == 1, "OnFinalize should be called once")
 }
 
-@Test("AfterFinalize executes after OnFinalize", .actorPath)
+@Test("AfterFinalize executes after OnFinalize")
 func testAfterFinalize() async throws {
     actor FinalizeOrder {
         var afterFinalizeCalled = false
@@ -811,7 +811,7 @@ func testAfterFinalize() async throws {
 
 // MARK: - DestroyWhenEmpty Tests
 
-@Test("DestroyWhenEmpty destroys Land after delay when empty", .actorPath)
+@Test("DestroyWhenEmpty destroys Land after delay when empty")
 func testDestroyWhenEmptyDestroysAfterDelay() async throws {
     actor DestroyTracker {
         var afterFinalizeCalled = false
@@ -863,7 +863,7 @@ func testDestroyWhenEmptyDestroysAfterDelay() async throws {
     #expect(finalState.spawnedTaskCount == 1, "OnFinalize should have been called once")
 }
 
-@Test("DestroyWhenEmpty cancels destroy timer when new player joins", .actorPath)
+@Test("DestroyWhenEmpty cancels destroy timer when new player joins")
 func testDestroyWhenEmptyCancelsOnJoin() async throws {
     let definition = Land(
         "cancel-destroy-test",
@@ -919,7 +919,7 @@ func testDestroyWhenEmptyCancelsOnJoin() async throws {
     #expect(state.players[player2ID] != nil, "Player 2 should still be in the land")
 }
 
-@Test("DestroyWhenEmpty resets timer when last player leaves again", .actorPath)
+@Test("DestroyWhenEmpty resets timer when last player leaves again")
 func testDestroyWhenEmptyResetsTimerOnRejoin() async throws {
     let definition = Land(
         "reset-timer-test",
@@ -969,7 +969,7 @@ func testDestroyWhenEmptyResetsTimerOnRejoin() async throws {
 /// A leave with an OnLeave handler arms the timer from its last segment: after the input turn on
 /// a tickless land (L3), at the append on a tick land (L2) (#700 K1b-5b §4.3). The other tests'
 /// lands have no OnLeave, so their leaves arm it in L1.
-@Test("DestroyWhenEmpty: the last leave arms the timer when the land has an OnLeave handler", .actorPath, arguments: [false, true])
+@Test("DestroyWhenEmpty: the last leave arms the timer when the land has an OnLeave handler", arguments: [false, true])
 func testDestroyWhenEmptyArmsAfterOnLeave(tick: Bool) async throws {
     let definition = tick
         ? Land("destroy-after-onleave-tick", using: DemoLandState.self) {
@@ -1025,7 +1025,7 @@ private final class DestroyTimerHolds: @unchecked Sendable {
 /// its ticket) and a leave (which arms a new one) can both land in between. The old timer must
 /// not drain on its stale deadline: the keeper checks the timer's ticket in the segment that
 /// starts the drain (#896 round 1).
-@Test("DestroyWhenEmpty: a timer whose ticket was replaced after its own check doesn't drain", .actorPath)
+@Test("DestroyWhenEmpty: a timer whose ticket was replaced after its own check doesn't drain")
 func testDestroyWhenEmptyStaleTimerDoesNotDrain() async throws {
     let definition = Land("stale-destroy-timer", using: DemoLandState.self) {
         Lifetime {
@@ -1069,7 +1069,7 @@ func testDestroyWhenEmptyStaleTimerDoesNotDrain() async throws {
     #expect(keeper.isDraining)
 }
 
-@Test("DestroyWhenEmpty does not destroy when players are present", .actorPath)
+@Test("DestroyWhenEmpty does not destroy when players are present")
 func testDestroyWhenEmptyDoesNotDestroyWithPlayers() async throws {
     let definition = Land(
         "no-destroy-with-players-test",
@@ -1134,7 +1134,7 @@ fileprivate enum TestCanJoinWithResolverFixtures {
     }
 }
 
-@Test("CanJoin with resolver loads data before validation", .actorPath)
+@Test("CanJoin with resolver loads data before validation")
 func testCanJoinWithResolver() async throws {
     let definition = Land(
         "can-join-resolver-test",
@@ -1229,7 +1229,7 @@ private struct InitOrderGatedResolver: Resolver {
     }
 }
 
-@Test("OnInitialize completes before tick starts", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .actorPath)
+@Test("OnInitialize completes before tick starts", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 func testOnInitializeBeforeTick() async throws {
     let definition = Land(
         "init-tick-order-test",
