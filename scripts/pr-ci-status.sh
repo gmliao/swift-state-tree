@@ -143,67 +143,113 @@ def unquote(text):
 def pull_request_filters(text):
     """{'trigger': bool, 'branches': [...], 'paths': [...] or None, 'paths-ignore': [...] or None}
     from a workflow's `on:` block. A narrow reader for this repository's layout: `on:` at column
-    0, the events at two spaces (keys, or `- event` items), their keys at four, list items at six
-    (or a `[ ... ]` list). A layout it doesn't know (no `on:` line, an event at another indent)
-    is Unreadable, never "not triggered"."""
+    0 (bare, or with one event name or a one-line `[ ... ]` list), the events at two spaces (keys,
+    or `- event` items), pull_request's keys at four, a filter's items at six or more (or a
+    one-line `[ ... ]` list). It consumes every line of `on:` and of pull_request; any line it
+    doesn't (another indent, a compact sequence, a trailing `# comment`, a flow list over several
+    lines, a filter with no items, no `on:` line at all) is Unreadable, never "not triggered".
+    The other events' own lines are skipped."""
     result = {"trigger": False, "branches": None, "paths": None, "paths-ignore": None}
-    lines = text.splitlines()
-    in_on, in_pr, key, seen_on, events = False, False, None, False, 0
-    for line in lines:
+
+    def refuse(line, why):
+        raise Unreadable(f"{why}: {line.strip()!r}")
+
+    def flow_list(line, rest):
+        # A `[ ... ]` list on one line: its items.
+        if not rest.endswith("]"):
+            refuse(line, "a flow list the reader doesn't close on its line")
+        return [unquote(x) for x in rest[1:-1].split(",") if x.strip()]
+
+    in_on, in_pr, key, seen_on, events, inline_on = False, False, None, False, 0, False
+    for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         indent = len(line) - len(line.lstrip(" "))
         if indent == 0:
             in_on = line.startswith("on:")
-            in_pr = False
-            if in_on and seen_on:
-                raise Unreadable("two `on:` lines")
-            seen_on = seen_on or in_on
-            if in_on and line.strip() != "on:":
-                inline = line.split(":", 1)[1]
-                result["trigger"] = re.search(r"\bpull_request\b(?!_)", inline) is not None
+            in_pr, key = False, None
+            if not in_on:
+                continue
+            if seen_on:
+                refuse(line, "a second `on:` line")
+            seen_on = True
+            if " #" in line:
+                refuse(line, "a trailing comment the reader doesn't strip")
+            inline = line[3:].strip()
+            inline_on = bool(inline)
+            if inline.startswith("["):
+                names = flow_list(line, inline)
+            elif re.fullmatch(r"[A-Za-z_]+", inline) or not inline:
+                names = [inline] if inline else []
+            else:
+                refuse(line, "an `on:` value the reader doesn't know")
+            result["trigger"] = "pull_request" in names
             continue
         if not in_on:
             continue
-        if indent in (1, 3) or (indent > 2 and not events):
-            raise Unreadable(f"an `on:` line at indent {indent}: {line.strip()!r}")
+        if indent == 2 and re.fullmatch(r"\s*[A-Za-z_]+:\s+#.*", line):
+            # An event key whose only value is a comment (`workflow_dispatch: # manual`).
+            line = line.split("#", 1)[0].rstrip()
+        if (in_pr or indent == 2 or not events) and " #" in line:
+            # A line the reader consumes: a trailing comment would read as part of its value.
+            refuse(line, "a trailing comment the reader doesn't strip")
+        if inline_on or indent in (1, 3) or (indent > 2 and not events):
+            refuse(line, f"an `on:` line at indent {indent}")
         if indent == 2:
             events += 1
             event = line.strip()
+            in_pr, key = False, None
             if event.startswith("- "):
                 # `on:` as a list of event names.
-                result["trigger"] = result["trigger"] or unquote(event[2:]) == "pull_request"
-                in_pr, key = False, None
+                name = unquote(event[2:])
+                if not re.fullmatch(r"[A-Za-z_]+", name):
+                    refuse(line, "an event name the reader doesn't know")
+                result["trigger"] = result["trigger"] or name == "pull_request"
                 continue
-            if not re.match(r"[A-Za-z_]+:", event):
-                raise Unreadable(f"an `on:` entry the reader doesn't know: {event!r}")
-            in_pr = event.split(":", 1)[0] == "pull_request"
+            m = re.fullmatch(r"([A-Za-z_]+):\s*(.*)", event)
+            if not m:
+                refuse(line, "an `on:` entry the reader doesn't know")
+            in_pr = m.group(1) == "pull_request"
+            if in_pr and m.group(2):
+                refuse(line, "a pull_request value on its own line the reader doesn't know")
             result["trigger"] = result["trigger"] or in_pr
-            key = None
             continue
         if not in_pr:
             continue
         if indent == 4:
-            name, _, rest = line.strip().partition(":")
+            m = re.fullmatch(r"([A-Za-z_-]+):\s*(.*)", line.strip())
+            if not m:
+                refuse(line, "a pull_request line that isn't a key (a compact sequence?)")
+            name, rest = m.group(1), m.group(2)
             key = name if name in ("branches", "paths", "paths-ignore") else None
             if key:
-                result[key] = []
-                rest = rest.strip()
                 if rest.startswith("["):
-                    result[key] = [unquote(x) for x in rest.strip("[]").split(",") if x.strip()]
+                    result[key] = flow_list(line, rest)
                     key = None
+                elif rest:
+                    refuse(line, "a filter value the reader doesn't know")
+                else:
+                    result[key] = []
             continue
-        if key and indent >= 6 and line.strip().startswith("- "):
+        if indent == 5:
+            refuse(line, "a pull_request line at indent 5")
+        if key:
+            if not line.strip().startswith("- "):
+                refuse(line, f"a {key} line that isn't a `- item`")
             result[key].append(unquote(line.strip()[2:]))
     # No file ("": deleted, or a run's workflow the base doesn't have) triggers nothing; a file
     # without an `on:` line the reader finds is one it can't read.
     if text.strip() and not seen_on:
         raise Unreadable("no `on:` line at column 0")
+    for name in ("branches", "paths", "paths-ignore"):
+        if result[name] == []:
+            raise Unreadable(f"pull_request's {name} has no items the reader read")
     return result
 
 
 def has_full_ci(text):
-    return re.search(r"(?m)^  full-ci:\s*$", text) is not None
+    # The marker job's key, a trailing comment allowed (`  full-ci: # marker`).
+    return re.search(r"(?m)^  full-ci:\s*(?:#.*)?$", text) is not None
 
 
 def glob_regex(pattern):
@@ -305,7 +351,9 @@ def head_workflows(api, entries, sha):
     files run in the pull request's own version."""
     out = {}
     for e in entries:
-        if e["status"] == "renamed" and is_workflow(e.get("previous_filename", "")):
+        if e["status"] == "renamed" and not e.get("previous_filename"):
+            raise Unreadable(f"{e['filename']}: renamed, but the files API gives no previous_filename")
+        if e["status"] == "renamed" and is_workflow(e["previous_filename"]):
             out[e["previous_filename"]] = None
         if is_workflow(e["filename"]):
             out[e["filename"]] = None if e["status"] == "removed" else read_file(api, e["filename"], sha)
@@ -378,7 +426,9 @@ def verdict(number, api):
         # The base's version of this workflow: at this path, or at the path it was renamed from.
         base_text = text or workflows.get(renamed_from.get(path, ""), "")
         if path in changed and has_full_ci(base_text):
-            # The pull request changes its own gate: say so (the verdict reads the base's).
+            # The pull request changes its own gate: say so. A workflow it drops full-ci from is
+            # still read as heavy, as the base's is; one it deletes (or renames out of
+            # .github/workflows/) runs no more, so the WARN line is all that shows it.
             if changed[path] is None and path not in renamed_from.values():
                 lines.append(f"WARN {path}: this pull request deletes a heavy workflow")
             elif changed[path] is not None and not has_full_ci(changed[path]):
@@ -591,6 +641,17 @@ assert NARROW != HEAVY
 # The heavy workflow without its full-ci job (a pull request that un-gates it).
 UNGATED = HEAVY.replace("  full-ci:\n    runs-on: ubuntu-22.04\n", "")
 assert UNGATED != HEAVY
+# The heavy workflow's paths-ignore filter, as written.
+IGNORE = "    paths-ignore:\n      - '*.md'\n      - 'docs/**'\n      - 'Notes/**'\n"
+assert IGNORE in HEAVY
+
+
+def head_case(text):
+    """A pull request that changes Sources/A.swift and writes the heavy workflow as `text`, with
+    no run listed yet."""
+    return fixture(files=("Sources/A.swift", (H, "modified")), head={H: text}, runs=[])
+
+
 # The heavy workflow, its events a list.
 LISTED_ON = "on:\n  - push\n  - pull_request\njobs:\n" + HEAVY.split("jobs:\n", 1)[1]
 
@@ -662,16 +723,18 @@ CASES = [
              runs=[run(2, H, "T2")], job_map={2: jobs("success")})),
     ("MF: a workflow the pull request deletes isn't waited for (a WARN line says it deletes a heavy one)", 0,
      fixture(files=((H, "removed"), "Notes/plans/p.md"), head={H: None},
-             runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))}), "WARN"),
+             runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))}),
+     f"WARN {H}: this pull request deletes a heavy workflow"),
     # #1048 (leftovers from #1047's review 6172174013).
     ("S: a renamed heavy workflow whose head drops full-ci keeps the base's heaviness: a skipped job fails", 1,
      fixture(files=((".github/workflows/heavy2.yml", "renamed", H),),
              head={".github/workflows/heavy2.yml": UNGATED},
              runs=[run(2, ".github/workflows/heavy2.yml", "T2")],
-             job_map={2: jobs_of(("build", "success"), ("examples", "skipped"))}), "WARN"),
+             job_map={2: jobs_of(("build", "success"), ("examples", "skipped"))}),
+     "WARN .github/workflows/heavy2.yml: this pull request removes its full-ci job"),
     ("S: a pull request that drops a heavy workflow's full-ci job prints a WARN line", 0,
      fixture(files=((H, "modified"),), head={H: UNGATED}, runs=[run(2, H, "T2")],
-             job_map={2: jobs_of(("build", "success"))}), "WARN"),
+             job_map={2: jobs_of(("build", "success"))}), f"WARN {H}: this pull request removes its full-ci job"),
     ("S: a renamed heavy workflow that keeps full-ci prints no WARN line", 0,
      fixture(files=((".github/workflows/heavy2.yml", "renamed", H),),
              head={".github/workflows/heavy2.yml": HEAVY},
@@ -686,6 +749,35 @@ CASES = [
      fixture(files=((H, "modified"),), head={H: "on:\n  push:\n" + HEAVY}, runs=[])),
     ("nit: a head `on:` event list (`- pull_request`) is read: triggered with no run waits", 3,
      fixture(files=((H, "modified"),), head={H: LISTED_ON}, runs=[])),
+    # #1051 round 1 (review on 162680e2): the reader refuses every line it doesn't consume.
+    ("r1 MF: a compact sequence under paths (items at the key's indent) is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths:\n    - 'Sources/**'\n"))),
+    ("r1 MF: a compact sequence under branches is unreadable", 1,
+     head_case(HEAVY.replace('    branches: [ "main" ]\n    paths-ignore', "    branches:\n    - main\n    paths-ignore"))),
+    ("r1 MF: paths items at indent 5 are unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths:\n     - 'Sources/**'\n"))),
+    ("r1 MF: a quoted paths item with a trailing comment is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths:\n      - 'Sources/**' # sources\n"))),
+    ("r1 MF: an unquoted paths item with a trailing comment is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths:\n      - Sources/** # sources\n"))),
+    ("r1 MF: an `- event` item with a trailing comment is unreadable", 1,
+     head_case(LISTED_ON.replace("  - pull_request\n", "  - pull_request # PRs\n"))),
+    ("r1 MF: a flow list over two lines is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths: [ 'docs/**',\n      'Sources/**' ]\n"))),
+    ("r1 MF: a filter key with no items is unreadable", 1,
+     head_case(HEAVY.replace(IGNORE, "    paths:\n"))),
+    ("r1 S: events at indent 1 are unreadable", 1,
+     head_case("on:\n push:\n pull_request:\njobs:\n" + HEAVY.split("jobs:\n", 1)[1])),
+    ("r1 S: an event at indent 3 is unreadable", 1,
+     head_case(HEAVY.replace("  pull_request:", "   pull_request:"))),
+    ("r1: an event key whose only value is a comment is read (triggered, no run: waits)", 3,
+     head_case(HEAVY.replace("  pull_request:", "  workflow_dispatch: # manual\n  pull_request:"))),
+    ("r1 nit: `full-ci: # marker` is the marker: no removal WARN", 0,
+     fixture(files=((H, "modified"),), head={H: HEAVY.replace("  full-ci:\n", "  full-ci: # marker\n")},
+             runs=[run(2, H, "T2")], job_map={2: jobs("success")}), "!WARN"),
+    ("r1 nit: a renamed entry without previous_filename is unreadable", 1,
+     fixture(files=((".github/workflows/heavy2.yml", "renamed"),), head={".github/workflows/heavy2.yml": HEAVY},
+             runs=[run(2, ".github/workflows/heavy2.yml", "T2")], job_map={2: jobs("success")})),
     ("nit: in the Windows workflow, another advisory job's failure isn't the Windows job's evidence", 1,
      fixture(base=WB, runs=[run(2, W, "T2")], job_map={2: jobs_of(
          ("full-ci", "success"), ("build and test (Windows)", "skipped"), ("e2e-matchmaking-tests", "failure"))})),
@@ -831,7 +923,12 @@ def self_test():
     failed += not ok
     print(f"{'ok  ' if ok else 'FAIL'} the filter reader reads a workflow's pull_request block" + ("" if ok else f": {filters}"))
     for path, text in repo_workflows().items():
-        f = pull_request_filters(text)
+        try:
+            f = pull_request_filters(text)
+        except Unreadable as error:
+            print(f"FAIL {path}: {error}")
+            failed += 1
+            continue
         if f["trigger"] and f["paths"] is not None and f["paths-ignore"] is not None:
             print(f"FAIL {path}: both paths and paths-ignore")
             failed += 1
