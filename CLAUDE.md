@@ -33,7 +33,7 @@ cd Examples/Demo/WebClient && npm run codegen
 # Pull requests: open as draft, full CI after Review's GO, merge on the verdict
 gh pr create --draft ...             # a draft runs only the cheap checks
 gh pr ready <n>                      # after Review's GO: starts the full CI on that head
-scripts/pr-ci-status.sh <n>          # merge verdict: 0 passed, 1 not passed, 3 still running
+git fetch origin && git show origin/main:scripts/pr-ci-status.sh | bash -s <n>   # merge verdict: 0 passed, 1 not passed, 3 still running
 ```
 
 ## Module Architecture
@@ -101,7 +101,8 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 - All git operations and CLI command outputs from AI agents must be in English
 - Keep library changes (`Sources/`) separate from demo changes (`Examples/`) when possible
 - Pull requests open as drafts (`gh pr create --draft`). A draft runs only the cheap checks (lints, shellcheck, the TypeScript and deep-research tests, image pin, plan index); the jobs that build Swift skip. After Review's GO, `gh pr ready <n>` starts the full CI once, on the head that will merge. For an early full run on a draft (a Linux-only or Windows-only question), add the `ci:full` label.
-- The merge verdict is `scripts/pr-ci-status.sh <n>` exiting 0, not `gh pr checks`: on a draft every heavy job shows "skipped", which `gh pr checks` reports as passing. The script also fails a pull request that conflicts with main, which gets no CI runs at all.
+- The merge verdict is main's copy of `scripts/pr-ci-status.sh` exiting 0 (`git fetch origin && git show origin/main:scripts/pr-ci-status.sh | bash -s <n>`), not `gh pr checks`: on a draft every heavy job shows "skipped", which `gh pr checks` reports as passing. The script also fails a pull request that conflicts with main, which gets no CI runs at all. Run main's copy, never the pull request's: the script is the guard that decides what a run covers, and a copy whose blob differs from `origin/main`'s prints a WARN line.
+- A push to a ready pull request whose delta since the previous head is prose only (`scripts/ci-prose-paths.txt`: `Notes/**`, `docs/**`, `**/*.md`, minus the files tests read) doesn't rerun the heavy jobs: each heavy workflow's `prose-gate` job skips them, the previous head's full run keeps going, and the verdict reuses it and names the head it reused (it looks back over the branch's newest 100 runs, 20 heads; past that it fails with a hint to label `ci:full`). Any other push cancels the older heads' runs and runs the full CI (#1061). A `.md` file a test or build reads gets an exclude in the list and a `// ci-prose: <exclude>` annotation on the reading line (`scripts/check-prose-readers.py`).
 
 ## Key File Locations
 

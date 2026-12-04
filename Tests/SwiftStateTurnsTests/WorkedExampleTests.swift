@@ -174,9 +174,9 @@ struct WorkedExampleTests {
         let root = tests.deletingLastPathComponent().deletingLastPathComponent()
         let catalog = root.appendingPathComponent("Sources/SwiftStateTurns/SwiftStateTurns.docc")
         let pages = try FileManager.default.contentsOfDirectory(atPath: catalog.path)
-            .filter { $0.hasSuffix(".md") }
+            .filter { $0.hasSuffix(".md") } // ci-prose: **/*.docc/**
             .map { catalog.appendingPathComponent($0) }
-            + ["README.md", "README.zh-TW.md"].map { root.appendingPathComponent("docs/turns/\($0)") }
+            + ["README.md", "README.zh-TW.md"].map { root.appendingPathComponent("docs/turns/\($0)") } // ci-prose: docs/turns/README*.md
         let source = try [here, tests.appendingPathComponent("ComparisonTests.swift"), tests.appendingPathComponent("ConceptsTests.swift")]
             .map { try String(contentsOf: $0, encoding: .utf8) }
             .joined(separator: "\n")

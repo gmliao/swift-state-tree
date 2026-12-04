@@ -260,6 +260,7 @@ if let provBaseUrl = getEnvStringOptional(key: ProvisioningEnvKeys.baseUrl) {
 - PRs: describe intent, note new APIs, list test coverage (`swift test` output), and include manual steps for demo changes.
 - A PR that raises a count in `scripts/wall-clock-baseline.txt` (CI prints `BASELINE RAISED: <file> <rule> a→b`) states why in its body: `Baseline raised: <file>: <reason>`. Every other PR touching tests writes `Baseline raised: none`.
 - Keep changes scoped; separate library additions from demo tweaks when possible.
+- The merge verdict is main's copy of `scripts/pr-ci-status.sh` (`git fetch origin && git show origin/main:scripts/pr-ci-status.sh | bash -s <n>`) exiting 0, never the pull request's own copy. A prose-only push to a ready pull request reuses the previous head's full run (#1061; `scripts/ci-prose-paths.txt`), and a code file that reads a `.md` file names the exclude that covers it with a `// ci-prose: <exclude>` annotation (`scripts/check-prose-readers.py`).
 - **AI CLI Operations**: When AI agents perform git operations (commit, rebase, merge, etc.) or any CLI commands through tools, all commit messages, branch names, and command outputs must be in English. This ensures consistency and compatibility across different environments and tools.
 
 ## Security & Configuration Tips
