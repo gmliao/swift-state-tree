@@ -598,8 +598,14 @@ struct JoinPendingInboundTests {
         #expect(await h.log.contains("y"))
     }
 
-    @Test("Direct ingress: a frame routed while its session leaves and joins again under the same ID as another player is dropped, not submitted as the new player (#1039)")
-    func directIngressFrameAcrossRejoinIsDropped() async throws {
+    /// The two ends of the window between the stamp's read and the sender's lookup: before the
+    /// routing table's call (a stamp read after it would see the new membership) and after it
+    /// returned to the adapter (a lookup by session ID alone would see it).
+    static let routeWindowHolds: [TransportAdapterHoldPoint] = [.inboundRouteCall, .playerMessageRouted]
+
+    @Test("Direct ingress: a frame routed while its session leaves and joins again under the same ID as another player is dropped, not submitted as the new player (#1039)",
+          arguments: JoinPendingInboundTests.routeWindowHolds)
+    func directIngressFrameAcrossRejoinIsDropped(holdAt point: TransportAdapterHoldPoint) async throws {
         let h = try await PendingHarness.make()
         await h.adapter.setEndedSessionCapacityForTesting(1)
         try await h.joinPending()
@@ -607,10 +613,10 @@ struct JoinPendingInboundTests {
         #expect(await h.adapter.isJoined(sessionID: h.session))
         let routed = TestGate()
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.playerMessageRouted, arrival: 1) { await routed.arrive() }
+            .on(point, arrival: 1) { await routed.arrive() }
             .hook)
         // "x" comes in on the direct ingress path (joined and flipped, nothing queued), and
-        // holds between the routing table's call and the sender's lookup.
+        // holds at `point`, after its sender's stamp was read and before the sender's lookup.
         let frame = try h.actionFrame("x")
         let ingress = Task { [transport = h.transport, session = h.session] in
             await transport.handleIncomingMessage(sessionID: session, data: frame)
@@ -623,18 +629,19 @@ struct JoinPendingInboundTests {
         try await expectStaleFrameDropped(h)
     }
 
-    @Test("Drain: a deferred frame routed while its session leaves and joins again under the same ID as another player is dropped, not submitted as the new player (#1039)")
-    func drainedFrameAcrossRejoinIsDropped() async throws {
+    @Test("Drain: a deferred frame routed while its session leaves and joins again under the same ID as another player is dropped, not submitted as the new player (#1039)",
+          arguments: JoinPendingInboundTests.routeWindowHolds)
+    func drainedFrameAcrossRejoinIsDropped(holdAt point: TransportAdapterHoldPoint) async throws {
         let h = try await PendingHarness.make()
         await h.adapter.setEndedSessionCapacityForTesting(1)
         try await h.joinPending()
         try await h.send("x")
         let routed = TestGate()
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.playerMessageRouted, arrival: 1) { await routed.arrive() }
+            .on(point, arrival: 1) { await routed.arrive() }
             .hook)
-        // The flip's drain dispatches "x" (its session still current), which holds between the
-        // routing table's call and the sender's lookup.
+        // The flip's drain dispatches "x" (its session still current), which holds at `point`,
+        // after its sender's stamp was read and before the sender's lookup.
         await h.flip()
         #expect(await routed.waitForArrivals(1))
 

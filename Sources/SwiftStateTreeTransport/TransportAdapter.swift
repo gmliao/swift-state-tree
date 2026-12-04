@@ -51,9 +51,13 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case inboundDrainDispatched
     /// A drain's Task, after its drain ended and it removed its own record (#610).
     case inboundDrainEnded
+    /// A decoded inbound frame in `dispatchInbound`, after it read the sender's membership stamp
+    /// and before the routing table's call (#1039): the first point of the window in which the
+    /// sender can leave and join again before its frame is handled.
+    case inboundRouteCall
     /// A routed player message (an action or a client event) at `handlePlayerMessage`'s entry,
     /// before it looks its sender up: after the routing table's call returned to the adapter
-    /// (#1039).
+    /// (#1039), the last point of that window.
     case playerMessageRouted
     /// The sync the lag timer requested (#332), before its `syncNow()`.
     case syncLagTimerSync
@@ -2582,6 +2586,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             // routing table's call leaves the adapter's executor, so a leave and a join under
             // the same session ID can run before the handler reads the session again (#1039).
             let admitted = membershipCoordinator.currentMembershipStamp(for: sessionID)
+            await holds.at(.inboundRouteCall)
             await routingTable.route(transportMsg, from: sessionID, admittedAs: admitted, to: self)
         } catch {
             profilerCounters?.incrementErrors()
