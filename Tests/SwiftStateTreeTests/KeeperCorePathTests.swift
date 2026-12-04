@@ -70,6 +70,21 @@ private final class ReenteringWitnessTransport: LandKeeperTransport, @unchecked 
     func waitForWriterDrainForInTurnSync() async {}
 }
 
+/// An exit test of the loop refusal must stop on the refusal itself, not on another crash such
+/// as the eager start's debug `initializeDone` assert (Review r4 on #1037).
+private func expectLoopRefusal(_ result: ExitTest.Result?, sourceLocation: SourceLocation = #_sourceLocation) {
+    let text = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
+    #expect(text.contains("the core path builds no loops until 4e"), sourceLocation: sourceLocation)
+}
+
+extension LiveLandTurns {
+    /// Whether the core's side holds an empty keeper reference (tests): the core reaches its
+    /// keeper only through the owner box, never through the side's actor-path stagings.
+    func keeperReferenceIsEmptyForTesting() -> Bool { store.withSide { $0.keeperReference.keeper == nil } }
+    /// The armed empty-room timer's ticket on the core's side (tests).
+    func destroyTicketForTesting() -> DestroyTicket? { store.withSide { $0.destroyTicket } }
+}
+
 extension LiveLandTurns where State == RoutingPinState {
     /// The core's state log (tests).
     func logForTesting() -> [String] { core.read { $0.state.log } }
@@ -206,9 +221,9 @@ struct KeeperCorePathTests {
             await keeper.waitForDrainTaskForTesting()
             // The core's side holds an empty keeper reference: a core step's failure stages no
             // actor-path teardown, which would drain the keeper's own model and hold the keeper
-            // (Review r3 on #1037, mutant #4).
-            let keeperModel = await keeper.differentialReadForTesting().model
-            #expect(!keeperModel.drainRequested, "the keeper's own model never drained")
+            // (Review r3/r4 on #1037, mutant #4).
+            let core = try #require(keeper.liveTurns)
+            #expect(await core.keeperReferenceIsEmptyForTesting(), "the core's side reaches no keeper")
             weakKeeper = keeper
             weakCore = keeper.liveTurns
             weakTransport = transport
@@ -303,7 +318,10 @@ struct KeeperCorePathTests {
                 LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
             }
         }
-        await keeper.awaitInitialization()
+        // Bounded: the call ignores cancellation, so a forward that parks it must fail by name.
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.awaitInitialization() }) else {
+            Issue.record("awaitInitialization never returned"); return
+        }
         #expect(await keeper.liveTurns?.logForTesting() == ["initialize"])
         #expect(await keeper.differentialReadForTesting().model.didInitialize == false, "the keeper's model didn't initialize")
         await keeper.forceShutdown()
@@ -323,7 +341,7 @@ struct KeeperCorePathTests {
         }
         let keeperModel = await keeper.differentialReadForTesting().model
         #expect(keeperModel.didInitialize == false, "the keeper's model didn't initialize")
-        #expect(!keeperModel.drainRequested, "the keeper's model didn't drain")
+        #expect(!keeperModel.destroyHandlersStarted && !keeperModel.destructionFinished, "the keeper's model didn't drain")
     }
 
     @Test("Under .core, initialize() is the core's: it runs OnInitialize on the core, and a failed one throws its LandInitializationError")
@@ -333,7 +351,11 @@ struct KeeperCorePathTests {
                 LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
             }
         }
-        try await keeper.initialize()
+        // Bounded, as `awaitInitializationForwards`.
+        guard case let .finished(result) = await raceDeadline(.seconds(10), { try await keeper.initialize() }) else {
+            Issue.record("initialize() never returned"); return
+        }
+        try result.get()
         #expect(await keeper.liveTurns?.logForTesting() == ["initialize"])
         #expect(await keeper.differentialReadForTesting().model.didInitialize == false, "the keeper's model didn't initialize")
         await keeper.forceShutdown()
@@ -354,18 +376,19 @@ struct KeeperCorePathTests {
     /// it sets the path itself.
     @Test("Until 4e, a core-path keeper of a land with a tick loop refuses autoStartLoops: true")
     func coreRefusesAutoStartLoops() async {
-        await #expect(processExitsWith: .failure) {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             _ = LandKeeperTesting.$path.withValue(.core) {
                 LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState())
             }
         }
+        expectLoopRefusal(result)
     }
 
     /// Runs on the cloud worker (an exit test): the sync interval alone is refused too (Review
     /// r3 on #1037, mutant #18).
     @Test("Until 4e, a core-path keeper of a land with only a sync loop refuses autoStartLoops: true")
     func coreRefusesAutoStartSyncLoop() async {
-        await #expect(processExitsWith: .failure) {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             _ = LandKeeperTesting.$path.withValue(.core) {
                 LandKeeper<RoutingPinState>(
                     definition: Land("core-path-sync-only", using: RoutingPinState.self) {
@@ -376,6 +399,7 @@ struct KeeperCorePathTests {
                 )
             }
         }
+        expectLoopRefusal(result)
     }
 
     /// Review r1/r2 on #1037, MF1's second half: with no init transport, a first entry that
@@ -401,6 +425,8 @@ struct KeeperCorePathTests {
             try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         }
         await keeper.waitUntilDrained()
+        // The actor path's failed initialization tears down in a task of its own (Review r4).
+        await keeper.waitForFailedInitializationTeardownForTesting()
         #expect(transport.destroyedCount == 1)
     }
 
@@ -524,6 +550,8 @@ extension LiveLandTurns where State == DemoLandState {
     func drainFinishedForTesting() -> Bool { core.read { $0.drainPhase == .finished } }
     /// The core's player count (tests); the keeper's `playerCount()` still reads its own model.
     func playerCountForTesting() -> Int { core.read { $0.players.count } }
+    /// How many callers wait for the core's drain to end (tests).
+    func drainEndedWaitsForTesting() -> Int { core.read { $0.coreBarrierWaits.drainEnded.count } }
 }
 
 /// An ordered log a case writes from several tasks.
@@ -627,8 +655,12 @@ struct KeeperCoreDestroyTimerTests {
             order.append("timer-ended")
         }
         holds.first.open()
-        // The drain reached the transport's notice, which waits at the gate.
+        // The drain reached the transport's notice, which waits at the gate; the firing's caller
+        // is parked on the drain's end meanwhile, which forces the order (Review r4 on #1037).
         #expect(await gate.waitForArrivals(1))
+        let core = try #require(keeper.liveTurns)
+        #expect(await core.drainEndedWaitsForTesting() == 1, "the firing's caller isn't parked while the drain runs")
+        #expect(order.entries.isEmpty)
         gate.open()
         if case .timedOut = await raceDeadline(.seconds(10), { await ended.value }) {
             Issue.record("the timer never ended")
@@ -677,8 +709,30 @@ struct KeeperCoreDestroyTimerTests {
             Issue.record("the rejoin left the timer asleep")
         }
         #expect(!keeper.isDraining)
-        let core = try #require(await keeper.liveTurns)
+        let core = try #require(keeper.liveTurns)
         #expect(await core.playerCountForTesting() == 1, "the rejoined player is the core's")
+        await keeper.forceShutdown()
+    }
+
+    /// The firing ends the land, so a full queue must never refuse it: `.control`, as the other
+    /// inputs that end the land (Review r4 on #1037).
+    @Test("The empty-room timer's firing is a control input: a full queue never refuses it")
+    func timerFiringIsControl() async throws {
+        let definition = Land("core-destroy-timer-control", using: DemoLandState.self) {
+            Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
+        }
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        }
+        let playerID = PlayerID("p1"), clientID = ClientID("c1")
+        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
+        try await keeper.leave(playerID: playerID, clientID: clientID)
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        let model = await keeper.differentialReadForTesting().model
+        guard case .control = model.inputPolicy(for: .destroyTimerFired(ticket)) else {
+            Issue.record("a full queue could refuse the timer's firing"); return
+        }
         await keeper.forceShutdown()
     }
 
@@ -707,15 +761,23 @@ struct KeeperCoreDestroyTimerTests {
         #expect(current != stale)
 
         holds.first.open()
-        // The timer's task ends once the core stepped its firing (an awaited call).
-        await stale.value
+        // A stale ticket answers the firing at once; bounded, so a firing parked on a drain
+        // fails by name.
+        if case .timedOut = await raceDeadline(.seconds(10), { await stale.value }) {
+            Issue.record("the stale timer never ended"); return
+        }
         try #require(!keeper.isDraining, "the stale timer drained the land")
 
         // Control: the current timer drains.
         #expect(await holds.later.waitForArrivals(1))
         holds.later.open()
-        await current.value
+        // The current timer's task ends after the drain it started (MF-a).
+        if case .timedOut = await raceDeadline(.seconds(10), { await current.value }) {
+            Issue.record("the current timer never ended"); return
+        }
         #expect(keeper.isDraining)
-        await keeper.waitUntilDrained()
+        if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
+            Issue.record("the drain never ended")
+        }
     }
 }

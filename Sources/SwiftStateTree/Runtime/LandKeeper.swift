@@ -670,9 +670,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `waitUntilDrained` returns when the drain finished, which can be before its task returns
     /// and releases the keeper (a release case reads the keeper's weak reference after it).
     package func waitForDrainTaskForTesting() async {
-        // The core path: the core's teardown tasks, then a job on the executor it shares with
-        // this keeper (Review on #1037: the worker that notified the transport can still hold
-        // it when the drain's waiter resumes).
+        // The core path: the core's failure teardown task. The effect worker that notified the
+        // transport is covered by the caller's order (see `waitForTeardownTasksForTesting`).
         if let liveTurns { return await liveTurns.waitForTeardownTasksForTesting() }
         await drainHandle.task?.value
     }
@@ -1340,12 +1339,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if mode == .live, LandKeeperTesting.path == .core {
             // Until 4e's loop drivers, the core answers `.startLoops` with no loop configured, so
             // a land with a tick or sync loop would trip `initializeDone`'s assert (debug) or run
-            // with no ticks (release). Refused here instead (Review on #1037).
+            // with no ticks (release). Refused here instead (Review on #1037), with `fatalError`
+            // so the message prints in every build.
             let loopHandlers = definition.lifetimeHandlers
-            precondition(
-                !autoStartLoops || (loopHandlers.tickInterval == nil && loopHandlers.syncInterval == nil),
-                "LandKeeper: the core path builds no loops until 4e: pass autoStartLoops: false for a land with a tick or sync interval"
-            )
+            guard !autoStartLoops || (loopHandlers.tickInterval == nil && loopHandlers.syncInterval == nil) else {
+                fatalError("LandKeeper: the core path builds no loops until 4e: pass autoStartLoops: false for a land with a tick or sync interval")
+            }
             // The core's own side, built as the differential's twin builds it: a fresh keeper
             // reference (a failure in a core step must not stage the keeper's actor-path
             // teardown, which would hold the keeper), its own drain handle and gate box. It

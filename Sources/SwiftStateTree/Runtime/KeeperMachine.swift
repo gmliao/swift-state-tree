@@ -47,7 +47,8 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// The drain's callers (a `.shutdown`, and a second one that joins it): answered by
     /// `.drainFinished`'s step (K2-2 commit 1b).
     var drained: [InputID] = []
-    /// `waitUntilDrained`'s callers (`.awaitDrained`), parked while a drain runs: answered by
+    /// `waitUntilDrained`'s callers (`.awaitDrained`) and the empty-room timer's firing when it
+    /// started or found a drain (`.destroyTimerFired`), parked while a drain runs: answered by
     /// `.drainFinished`'s step, whatever the stop's phase, as the keeper's `drainTask.value`.
     var drainEnded: [InputID] = []
     /// Stops that arrived before the initialization ended (`forceShutdown`'s `ensureInitialized`):
@@ -189,9 +190,12 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// failed; a closed intake (`TurnError.closed`) is `.refused(.draining)` too, not a throw.
     case serverInput(any ServerInputPayload)
     /// The empty-room timer fired (4d-5): the keeper's `destroyTimerFired`, on the core.
-    /// Its step drains only while `ticket` is still the side's current one (#896), and answers
-    /// `.done`, so the timer's task ends after the step. The core side's keeper reference is
-    /// empty by design, so the timer reaches the core through this input, not the keeper.
+    /// Its step drains only while `ticket` is still the side's current one (#896). A stale ticket
+    /// or a room that isn't empty answers `.done` at once; a firing that started a drain or found
+    /// one running parks its caller in `drainEnded`, so the timer's task ends after that drain,
+    /// as the keeper's `shutdownIfIdle` awaits it (Review r2 on #1037, MF-a). The core side's
+    /// keeper reference is empty by design, so the timer reaches the core through this input,
+    /// not the keeper.
     case destroyTimerFired(DestroyTicket)
     /// The owner starts `.land` at initialization, which a step's outputs for it need (K2-1: the
     /// test harness's start; K2-2: the core's initialization).
@@ -598,11 +602,14 @@ extension KeeperModel: TurnMachine {
     /// `TurnError.closed`.
     /// The resume, the teardown and the initialization's two owner sends are `.control`: a closed
     /// or full queue must never refuse the input that opens the freeze's barriers, ends the land,
-    /// or answers the initialization's waiters (Review on #948, on #966). The choice
+    /// or answers the initialization's waiters (Review on #948, on #966). The empty-room timer's
+    /// firing too: refused, its ticket would stay current with no timer left to run, and the
+    /// room would never be destroyed; its step re-checks the ticket and the room, so overtaking
+    /// queued inputs is safe (Review r4 on #1037). The choice
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue: .control
+        case .resume, .shutdown, .awaitDrained, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
