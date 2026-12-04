@@ -320,7 +320,12 @@ struct TicklessActionJobTests {
             Issue.record("the parked read didn't get the action's response: \(outcome)"); return
         }
         #expect(ack.entry == "rec")
-        await #expect(throws: ActionResultUnavailable.self) { _ = try await keeper.awaitActionResult(sequence: sequence) }
+        // Bounded (Review r1 on #1074, nit): a second read that parked would hang the case.
+        let second = await raceDeadline(.seconds(10)) { () async -> (any Error)? in
+            do { _ = try await keeper.awaitActionResult(sequence: sequence); return nil } catch { return error }
+        }
+        guard case let .finished(.success(error)) = second else { Issue.record("a second read on the taken slot parked"); return }
+        #expect(error is ActionResultUnavailable, "\(String(describing: error))")
     }
 
     /// Review r1 on #1074, MF2: `waitForInFlightWorkForTesting` waits for the core's work on the

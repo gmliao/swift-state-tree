@@ -517,14 +517,17 @@ struct KeeperCensusTests {
             for (index, line) in lines.enumerated() {
                 let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
                 let trimmed = code.trimmingCharacters(in: .whitespaces)
-                if code.hasPrefix("@Suite") { readingSuite = true; suiteIsActor = false }
+                if trimmed.hasPrefix("@Suite") { readingSuite = true; suiteIsActor = false }
                 if trimmed.hasPrefix("@Test(") { readingTest = true; testIsActor = false }
                 if readingSuite, code.contains(actorPath) { suiteIsActor = true }
                 if readingTest, code.contains(actorPath) { testIsActor = true }
                 if readingSuite, ["struct ", "final class ", "class ", "enum ", "extension "].contains(where: { trimmed.hasPrefix($0) }) { readingSuite = false }
                 if readingTest, trimmed.contains("func ") { readingTest = false }
                 guard code.contains(exitTest), suiteIsActor || testIsActor else { continue }
-                let body = lines[(index + 1)..<min(lines.count, index + 4)]
+                // A comment naming the setter doesn't set the path: only the code before `//` counts.
+                let body = lines[(index + 1)..<min(lines.count, index + 4)].map { line in
+                    line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
+                }
                 if !body.contains(where: { $0.contains(setter) }) {
                     missing.append("\(file.lastPathComponent):\(index + 1)")
                 }
