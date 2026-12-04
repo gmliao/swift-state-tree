@@ -89,6 +89,9 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     /// The start of an action job's task, before its resolvers run. The values were built in
     /// the intake segment (#769 §3.2); a test changes the State here and checks they don't see it.
     case actionJobStart
+    /// The core's tick loop, woken from its sleep, before it takes the core for its tick (4e,
+    /// L8). The actor path's loop has no such seam.
+    case tickLoopWake
     /// The end of `submitAction`, before it returns or throws to its caller: its intake (and
     /// a job's registration) is done.
     case actionSubmitted

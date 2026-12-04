@@ -57,6 +57,23 @@ private final class CycleTransport: LandKeeperTransport, @unchecked Sendable {
     func waitForWriterDrainForInTurnSync() async {}
 }
 
+/// A port whose `onLandDestroyed` waits at `gate` (closed until opened), so a drain stays at its
+/// notice with the core's intake open (L8).
+private final class DestroyGatedTransport: LandKeeperTransport, @unchecked Sendable {
+    let gate = TestGate()
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func syncNowFromTransport() async {}
+    func syncBroadcastOnlyFromTransport() async {}
+    func onLandDestroyed() async { await gate.arrive() }
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
 /// An in-turn port that always reports joins waiting for a committed sync phase.
 private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Sendable {
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
@@ -1713,6 +1730,18 @@ struct KeeperCoreLoopTests {
         }
     }
 
+    /// `looping`, with the live state-hash recording on, so each tick submits a record and its
+    /// handoff takes `.turnRecord` on both paths.
+    private func loopingRecorded(_ path: CorePathCase, _ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
+        TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
+            LandKeeperTesting.$path.withValue(path.path) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
+                                            enableLiveStateHashRecording: true, enableLoopPhaseOffset: false,
+                                            landID: "core-loops-\(name)-\(UUID().uuidString)")
+            }
+        }
+    }
+
     /// Whether `task` ends within the bound: a loop that never ends is a recorded failure, not a
     /// hang (a suite's time limit doesn't interrupt a test blocked on a task's value).
     private func ends(_ task: Task<Void, Never>?) async -> Bool {
@@ -1778,6 +1807,115 @@ struct KeeperCoreLoopTests {
         try await tick(clock, 3)
         #expect(await keeper.debugLastCommittedTickId() == before + 3, "one tick per deadline")
         await keeper.forceShutdown()
+    }
+
+    /// L2 (P-C1, decided (a)): the actor's tick loop awaits `runTick`, its record's handoff
+    /// included, before it computes the next deadline, so an overrun skips. The core's loop parks
+    /// on the `ticks` barrier for the same rule; before, it only sent, and a second tick started
+    /// while the first one's record was held (two handoffs, last committed tick 1).
+    @Test("4e L2: a tick whose record handoff is held across three deadlines starts no other tick; the loop skips to the next deadline", arguments: CorePathCase.allCases)
+    func tickOverrunWithAHeldRecord(_ path: CorePathCase) async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = loopingRecorded(path, clock, "overrun-\(path.rawValue)")
+        await keeper.awaitInitialization()
+        let recordHold = TestGate()
+        defer { recordHold.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await recordHold.arrive()
+        }
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        guard await recordHold.waitForArrivals(1) else {
+            Issue.record("tick 0's record never reached its handoff"); return
+        }
+        // Three more deadlines pass while tick 0's record is held.
+        let interval = Duration.seconds(3600)
+        let late = first + interval * 3
+        clock.advance(to: late)
+        recordHold.open()
+        // Settled: the loop sleeps toward the first deadline after `late`.
+        var deadline: ContinuousClock.Instant?
+        repeat {
+            deadline = await clock.nextSleep()
+        } while deadline != nil && deadline! <= late
+        #expect(deadline == late + interval, "the loop didn't settle on the next deadline: \(String(describing: deadline))")
+        let committed = await keeper.debugLastCommittedTickId()
+        #expect(recordHold.arrivalCount == 1 && committed == 0, "a tick started while tick 0's record was held: handoffs \(recordHold.arrivalCount), last tick \(committed)")
+        await keeper.forceShutdown()
+    }
+
+    /// L8 (P-C4): the old tick loop, woken before a drain and released while the drain
+    /// waits on the transport's notice (the drain's start stepped, its own final tick taken, the
+    /// intake still open), adds no tick.
+    @Test("4e L8: a tick loop held after its wake, released after the drain started, adds no tick to the drain's own")
+    func wokenLoopAfterTheDrainTicksNothing() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "woken-\(UUID().uuidString)")
+        await keeper.awaitInitialization()
+        let port = DestroyGatedTransport()
+        defer { port.gate.open() }
+        await keeper.setTransport(port)
+        let wake = TestGate()
+        defer { wake.open() }
+        await keeper.installHolds { point in
+            guard point == .tickLoopWake else { return }
+            await wake.arrive()
+        }
+        let core = try #require(keeper.liveTurns)
+        let (tickLoop, _) = await core.loopTasksForTesting()
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await wake.waitForArrivals(1) }) else { Issue.record("the loop never woke"); return }
+        let before = await keeper.debugLastCommittedTickId()
+        let shutdown = Task { await keeper.forceShutdown() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await port.gate.waitForArrivals(1) }) else { Issue.record("the drain never notified"); return }
+        let atNotice = await keeper.debugLastCommittedTickId()
+        wake.open()
+        #expect(await ends(tickLoop), "the old loop ends")
+        let afterRelease = await keeper.debugLastCommittedTickId()
+        port.gate.open()
+        await shutdown.value
+        #expect(atNotice == before + 1, "the drain's own final tick: \(before) -> \(atNotice)")
+        #expect(afterRelease == atNotice, "the old loop's send ticked: \(atNotice) -> \(afterRelease)")
+    }
+
+    /// L8's baseline (P-C4): with the loop asleep, the drain itself commits one final tick on both
+    /// paths, the forced shutdown's turn (`shutdownTurnBetweenTicksBody`).
+    @Test("4e L8 baseline: a drain with the loop asleep commits its own final tick, one", arguments: CorePathCase.allCases)
+    func drainAloneTicks(_ path: CorePathCase) async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(path, clock, "control-\(UUID().uuidString)")
+        await keeper.awaitInitialization()
+        _ = try #require(await clock.nextSleep(), "no first deadline")
+        let before = await keeper.debugLastCommittedTickId()
+        await keeper.forceShutdown()
+        let after = await keeper.debugLastCommittedTickId()
+        #expect(after == before + 1, "the drain commits its own final tick, one: \(before) -> \(after)")
+    }
+
+    /// L10 (P-C5): a failing land emits no `.drainStarting`; its failure teardown ends the
+    /// loops in the flush, before the transport hears (held at `.landFailedTeardown`).
+    @Test("4e L10: a land failure ends both loops before its teardown's drain starts")
+    func landFailureEndsTheLoops() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "failure-\(UUID().uuidString)")
+        await keeper.awaitInitialization()
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        let core = try #require(keeper.liveTurns)
+        let (tickLoop, syncLoop) = await core.loopTasksForTesting()
+        #expect(tickLoop != nil && syncLoop != nil, "both loops run")
+        await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "l10", position: LandFailurePosition(stage: .syncPhase)))
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await teardown.waitForArrivals(1) }) else { Issue.record("the teardown never started"); return }
+        #expect(await ends(tickLoop), "the tick loop runs on after the failure")
+        #expect(await ends(syncLoop), "the sync loop runs on after the failure")
+        teardown.open()
+        await keeper.waitUntilDrained()
     }
 
     @Test("4e S2: a keeper dropped without a drain releases its core while both loops sleep, and the loops end")
