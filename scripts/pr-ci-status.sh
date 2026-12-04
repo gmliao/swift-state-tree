@@ -1200,6 +1200,8 @@ CASES += [
      fixture(runs=[run(3, H, "T3")], job_map={3: jobs_of(*FULL)}), "ok   .github/workflows/heavy.yml run 3: success"),
     ("a full run with another heavy job skipped still fails", 1,
      fixture(runs=[run(3, H, "T3")], job_map={3: jobs_of(*FULL, ("examples", "skipped"))})),
+    ("a skipped heavy job whose name only contains the marker's still fails", 1,
+     fixture(runs=[run(3, H, "T3")], job_map={3: jobs_of(*FULL, ("prose-reuse-check", "skipped"))})),
     ("the head's own run with a failed cheap job fails", 1,
      reuse_case(own=(("prose-gate", "success"), ("full-ci", "skipped"), ("prose-reuse", "success"), ("lints", "failure")))),
     ("code in E...H isn't reused", 1, reuse_case(delta=("Notes/p.md", "Sources/A.swift")), "FAIL .github/workflows/heavy.yml: its run"),
