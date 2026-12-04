@@ -54,6 +54,20 @@ public enum MessageKindOpcode: Int, Sendable {
     public static let stateUpdateWithEvents: Int64 = 107
 }
 
+// MARK: - Server frame depth on JSON
+
+/// A JSON frame the server built, refused when it nests deeper than
+/// `PayloadNesting.serverFrameMaxDepth` (64), the bound the MessagePack packer applies to the same
+/// frames (#697, #715): one rule for every encoding. The check scans the encoded bytes once,
+/// without recursion, so it adds no stack depth of its own. It runs after the encode, so it can't
+/// stop a payload whose own `encode(to:)` recurses deep enough to overflow the stack (#1043).
+/// The thrown `PayloadNesting.TooDeep` fails the frame's encode, which ends the land as any frame
+/// that doesn't encode does (`eventEncode`, `responseEncode`, `syncEncode`).
+func boundedServerJSONFrame(_ data: Data) throws -> Data {
+    try PayloadNesting.checkJSON(data, limit: PayloadNesting.serverFrameMaxDepth)
+    return data
+}
+
 // MARK: - TransportMessageEncoder Protocol
 
 /// Encodes TransportMessage for wire transmission.
@@ -88,7 +102,7 @@ public struct JSONTransportMessageEncoder: TransportMessageEncoder {
     
     public func encode(_ message: TransportMessage) throws -> Data {
         try DecimalScan.check(message)
-        return try encoder.encode(message)
+        return try boundedServerJSONFrame(encoder.encode(message))
     }
 }
 
@@ -96,7 +110,7 @@ extension JSONTransportMessageEncoder: ActionResponseFrameEncoder {
     package func encodeActionResponse(requestID: String, outcome: InputOutcome) throws -> Data {
         let message = ActionResponseJSONMessage(requestID: requestID, outcome: outcome)
         try DecimalScan.check(message)
-        return try encoder.encode(message)
+        return try boundedServerJSONFrame(encoder.encode(message))
     }
 }
 
@@ -160,7 +174,7 @@ public struct OpcodeTransportMessageEncoder: TransportMessageEncoder {
     public func encode(_ message: TransportMessage) throws -> Data {
         let array = try encodeToArray(message)
         try DecimalScan.check(array)
-        return try encoder.encode(array)
+        return try boundedServerJSONFrame(encoder.encode(array))
     }
     
     // ... existing private methods ...
@@ -421,7 +435,7 @@ extension OpcodeTransportMessageEncoder: ActionResponseFrameEncoder {
             positional: enablePayloadCompression
         )
         try DecimalScan.check(array)
-        return try encoder.encode(array)
+        return try boundedServerJSONFrame(encoder.encode(array))
     }
 }
 

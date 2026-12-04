@@ -8,6 +8,14 @@ import SwiftStateTree
 /// 2. PathHash: `[updateOpcode, playerID, [pathHash, dynamicKey, op, value?], ...]`
 ///
 /// Format is determined by presence of PathHasher during initialization.
+///
+/// A thrown `encode` leaves the scope's dynamic key table invalid. The keys it gave slots to are
+/// already marked as sent (`DynamicKeyTable.reserve`, `getSlot`), so the scope's next diff would
+/// send a bare slot whose definition the receiver never got. After a throw, encode the scope's
+/// next frame as a `.firstSync` (or with `resync: true`), which starts a new table, or use a new
+/// encoder. A frame refused by the nesting bound (`PayloadNesting.TooDeep`, #715) is such a
+/// throw. The transport adapter needs neither: the land ends on that throw. #1059 tracks
+/// committing the slots only after a frame succeeds.
 public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
     public let encoding: StateUpdateEncoding = .opcodeJsonArray
 
@@ -221,7 +229,7 @@ public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
         payload.canonicalOrder = canonicalOrder
         payload.rowAddressing = rowAddressing
 
-        return try encoder.encode(payload)
+        return try boundedServerJSONFrame(encoder.encode(payload))
     }
     
     // MARK: - Optimized Encoding (without recursion)
