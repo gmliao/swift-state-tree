@@ -280,8 +280,7 @@ struct RecordedPayloadReplayTests {
         try await expectReplayMatchesLive(run)
     }
 
-    // `.actorPath`: `pendingItemsForTesting` reads the actor's pending items.
-    @Test("A land that records nothing holds no payload bytes in its queued items", .actorPath, arguments: encodings)
+    @Test("A land that records nothing holds no payload bytes in its queued items", arguments: encodings)
     func nonRecordingItemsHoldNoBytes(encoding: TransportEncoding) async throws {
         for recording in [false, true] {
             // The inputs stay queued: no tick runs after them.

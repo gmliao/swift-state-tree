@@ -182,6 +182,8 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     var syncWorkWaitParked: (@Sendable () -> Void)?
     /// A `waitForInFlightWorkForTesting` caller parked in the core (Review r1 on #1074, MF2).
     var inFlightWorkWaitParked: (@Sendable () -> Void)?
+    /// A waiter-count test wait (`.awaitWaitCount`) parked in the core's barrier.
+    var waitCountWaitParked: (@Sendable () -> Void)?
     /// `waitForDrainTaskForTesting` about to await the core's failure teardown task (Review r2 on
     /// #1063): a wait that returns without awaiting it never calls this.
     var teardownWaitParked: (@Sendable () -> Void)?

@@ -672,8 +672,7 @@ struct GracefulShutdownTests {
         try await f.host.shutdown()
     }
 
-    // `.actorPath`: `keeper.installHolds` doesn't reach the core's `.forceShutdownReturn` (the core takes it only through its own test hooks).
-    @Test("a creation that ignores cancellation doesn't hold the stored lands' destroy", .actorPath)
+    @Test("a creation that ignores cancellation doesn't hold the stored lands' destroy")
     func stuckCreationDoesNotHoldStoredLands() async throws {
         let events = Events()
         let destroyDeadline = Gate()
@@ -1667,8 +1666,7 @@ struct HostedLandFailureTests {
         try await f.host.shutdown()
     }
 
-    // `.actorPath`: it waits for the "force-shutdown-joined" probe, which only the actor's forceShutdown fires.
-    @Test("an admin stop racing the teardown joins it: one destroy, the cause stays .failed", .actorPath)
+    @Test("an admin stop racing the teardown joins it: one destroy, the cause stays .failed")
     func adminStopJoinsTheFailedTeardown() async throws {
         let events = Events()
         let f = try await Fixture.make(land: makeLand(events: events))

@@ -376,6 +376,17 @@ extension LiveLandTurns {
         _ = try? await callNoted(.awaitInFlightWork, cancellation: .ignoresCancel)
     }
 
+    /// The keeper's waiter-count test waits (`.awaitWaitCount`, Review r1 on #1074): returns
+    /// once `kind`'s count is at least `count`, or when the core ended, `bound` ran out or the
+    /// caller was cancelled. A cancelled or timed-out call is withdrawn from the core's barrier.
+    func waitForWaitCountForTesting(_ kind: KeeperWaitCount, atLeast count: Int, within bound: Duration? = nil) async {
+        bindOwned()
+        let call = Task { _ = try? await self.callNoted(.awaitWaitCount(kind, atLeast: count), cancellation: .cancelsCall) }
+        let timer = bound.map { bound in Task { try? await safeTaskSleep(for: bound); call.cancel() } }
+        defer { timer?.cancel() }
+        await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() }
+    }
+
     /// `LandKeeper.transportForTesting`: the core side's attached transport (after the
     /// destruction, its released stand-in).
     func attachedTransportForTesting() -> (any LandKeeperTransport)? { store.withSide { $0.attachedTransport } }
@@ -449,8 +460,12 @@ extension LiveLandTurns {
         // `.ignoresCancel`, so the stop is sent and runs whatever its caller does; a cancelled
         // caller leaves only its wait, before or after the end.
         let call = Task { () async throws -> Void in _ = try await self.callNoted(.shutdown, cancellation: .ignoresCancel) }
+        store.withSide { $0.probe?("force-shutdown-joined") }
         _ = try? await SingleFlight<Int, Void>.value(of: call)
         if let hooks { await hooks.hold(.forceShutdownReturn) }
+        // The keeper's hold too, so a test's `installHolds` reaches the same point on both paths
+        // (Review r1 on #1074).
+        await keeperHolds.holds.at(.forceShutdownReturn)
     }
 }
 

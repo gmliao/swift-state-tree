@@ -255,8 +255,7 @@ struct TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting().slots == 0)
     }
 
-    // `.actorPath`: `actionJobCountsForTesting` reads the actor's job table.
-    @Test("A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read", .actorPath)
+    @Test("A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read")
     func disconnectDropsPendingResponses() async throws {
         let f = await makeFixture()
         try await f.join(s1, c1, as: "p1")

@@ -625,8 +625,7 @@ struct TransportAdapterDebugFreezeTests {
         await shutdown.value
     }
 
-    // `.actorPath`: `waitUntilFreezeRegistrationsForTesting` counts the actor's freeze registrations.
-    @Test("A shutdown while the settle's drain waits for in-flight work ends the freeze as closed, not timed out (#730)", .actorPath)
+    @Test("A shutdown while the settle's drain waits for in-flight work ends the freeze as closed, not timed out (#730)")
     func shutdownDuringTheDrainAnswersClosed() async throws {
         let f = try await Fixture()
         // The action's turn waits at its record, so its work stays in flight and the drain waits.
@@ -654,8 +653,7 @@ struct TransportAdapterDebugFreezeTests {
         await f.keeper.installHolds(nil)
     }
 
-    // `.actorPath`: `waitUntilFreezeRegistrationsForTesting` counts the actor's freeze registrations.
-    @Test("A land failure while the settle's drain waits for in-flight work ends the freeze with that failure, not landClosed or a timeout, once the work ends (#730, Review on #987)", .actorPath)
+    @Test("A land failure while the settle's drain waits for in-flight work ends the freeze with that failure, not landClosed or a timeout, once the work ends (#730, Review on #987)")
     func failureDuringTheDrainThrowsIt() async throws {
         let f = try await Fixture()
         // The action's turn waits at its record, so its work stays in flight and the drain waits.

@@ -481,8 +481,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.modelCounter(name, refused: refused, body) } }
         return body(model)
     }
-    package var joinSyncRequestTurnsForTesting: Int { model.joinSyncRequestTurnsForTesting }
-    var joinSyncTurnsForTesting: Int { model.joinSyncTurnsForTesting }
+    package var joinSyncRequestTurnsForTesting: Int { modelCounter("joinSyncRequestTurnsForTesting", refused: 0) { $0.joinSyncRequestTurnsForTesting } }
+    var joinSyncTurnsForTesting: Int { modelCounter("joinSyncTurnsForTesting", refused: 0) { $0.joinSyncTurnsForTesting } }
     var requestedSyncTurnsForTesting: [SyncTurnReason: Int] { modelCounter("requestedSyncTurnsForTesting", refused: [:]) { $0.requestedSyncTurnsForTesting } }
 
     /// What the keeper is fixed with at init: the definition and its own configuration.
@@ -1121,7 +1121,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: the queued inputs, in queue order (#700 K1a: whether each holds its bytes).
     func pendingItemsForTesting() -> [PendingItem] {
-        model.pendingItems
+        modelCounter("pendingItemsForTesting", refused: []) { $0.pendingItems }
     }
 
     /// Tests only: how many input-turn outcomes are kept for callers (`inputTurnResults`).
@@ -1531,6 +1531,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         _ count: Int,
         registered: (@Sendable () -> Void)? = nil
     ) async -> Bool {
+        if let liveTurns {
+            // The core counts its own parked initialization waiters (`.awaitWaitCount`). The
+            // watcher's own registration seam is the actor's: a crash on the core, not a skip.
+            precondition(registered == nil, "waitForInitializationWaitersForTesting(registered:) watches the actor's watcher table")
+            await liveTurns.waitForWaitCountForTesting(.initialization, atLeast: count)
+            return initializationWaitsForTesting() >= count
+        }
         if initializationWaits >= count { return true }
         if model.didInitialize { return false }
         let id = UUID()
@@ -1551,7 +1558,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: how many calls have waited on a running initialization so far.
     package func initializationWaitsForTesting() -> Int {
-        initializationWaits
+        if liveTurns != nil { return modelCounter("initializationWaitsForTesting", refused: 0) { $0.coreBarrierWaits.initializationArrivals } }
+        return initializationWaits
     }
 
     private func cancelInitializationWaitWatcher(_ id: UUID) {
@@ -2677,7 +2685,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Test hook: the jobs still running and the slots not yet read.
     package func actionJobCountsForTesting() -> (jobs: Int, slots: Int, started: Int) {
-        (model.actionJobs.count, model.actionSlots.count, model.actionJobsStarted)
+        modelCounter("actionJobCountsForTesting", refused: (0, 0, 0)) { ($0.actionJobs.count, $0.actionSlots.count, $0.actionJobsStarted) }
     }
 
     /// Test hook: the players with a join attempt in flight, by their latest arrival token.
@@ -2709,6 +2717,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Test hook: returns once `count` joins wait for `player`'s leave in flight, or when its
     /// task is cancelled (a test bounds it with `withinHangBound`).
     package func waitForLeaveEndWaitersForTesting(_ player: PlayerID, count: Int) async {
+        // The core path: the joins parked on the player's leave in the core's barrier.
+        if let liveTurns { return await liveTurns.waitForWaitCountForTesting(.leaveEnd(player), atLeast: count) }
         guard leaveEndWaiterCountForTesting(player) < count else { return }
         let id = turnSide.leaveEnds.makeID()
         await withTaskCancellationHandler {
@@ -2798,6 +2808,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// nothing; it only ends a wait that correct code never reaches.
     @discardableResult
     package func waitUntilFreezeRegistrationsForTesting(_ count: Int, within bound: Duration = .seconds(30)) async -> Bool {
+        // The core path: the freeze callers parked on a drain wait in the core.
+        if let liveTurns {
+            await liveTurns.waitForWaitCountForTesting(.freezeRegistrations, atLeast: count, within: bound)
+            return modelCounter("freezeRegistrationsForTesting", refused: 0) { $0.coreBarrierWaits.freezeArrivals } >= count
+        }
         guard freezeRegistrationsForTesting < count else { return true }
         nextFreezeWatcherForTesting += 1
         let id = nextFreezeWatcherForTesting
@@ -4812,8 +4827,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests: the binding a pending writer-drain retry was armed under, and the current binding.
-    package var inTurnDrainRetryBindingForTesting: SyncTurnTicket? { model.inTurnDrainRetryBinding }
-    package var syncBindingForTesting: SyncTurnTicket { model.syncBinding.current }
+    package var inTurnDrainRetryBindingForTesting: SyncTurnTicket? { modelCounter("inTurnDrainRetryBindingForTesting", refused: nil) { $0.inTurnDrainRetryBinding } }
+    package var syncBindingForTesting: SyncTurnTicket {
+        let current: SyncTurnTicket? = modelCounter("syncBindingForTesting", refused: nil) { $0.syncBinding.current }
+        guard let current else { preconditionFailure("syncBindingForTesting: read from inside a step") }
+        return current
+    }
 
 
     // MARK: Requested sync work, for the test wait

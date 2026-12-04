@@ -358,6 +358,42 @@ struct TicklessActionJobTests {
         #expect(ack(try #require(try result?.get()))?.entry == "work")
     }
 
+    /// Review r1 on #1074: the waiter-count waits (here the freeze registrations) wait on the
+    /// core's own count on the core path. The wait parks before any freeze arrives, and returns
+    /// once a freeze caller parks on the work in flight (a held record).
+    @Test("On the core path, waitUntilFreezeRegistrationsForTesting waits for a freeze caller the core parks")
+    func freezeRegistrationWaitFollowsTheCore() async throws {
+        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let core = try #require(keeper.liveTurns)
+        let record = TestGate()
+        defer { record.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await record.arrive()
+        }
+        let parked = TestGate()
+        parked.open()
+        await core.onWaitCountWaitParkForTesting { Task { await parked.arrive() } }
+        let key = TicklessJobGates.freshKey()
+        TicklessJobGates.gate(key).release()
+        _ = try await submitPending(keeper, key: key, tag: "work")
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await record.waitForArrivals(1) }) else {
+            Issue.record("the action's record never reached its handoff"); return
+        }
+        let waiter = Task { await keeper.waitUntilFreezeRegistrationsForTesting(1) }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("the count wait didn't park before any freeze"); waiter.cancel(); return
+        }
+        let freeze = Task { await keeper.debugFreeze(generation: 1, timeout: .seconds(30)) }
+        guard case let .finished(.success(registered)) = await raceDeadline(.seconds(10), { await waiter.value }) else {
+            Issue.record("the count wait never returned after the freeze parked"); freeze.cancel(); return
+        }
+        #expect(registered)
+        record.open()
+        #expect(await freeze.value)
+    }
+
     /// Review r1 on #1063: one rule for `waitForActionJobs` on an ended core: a caller arriving
     /// after the end is answered at once, as `endCore` answers a parked one, with the job held.
     @Test("An ended core answers waitForActionJobs at once while a job is held")

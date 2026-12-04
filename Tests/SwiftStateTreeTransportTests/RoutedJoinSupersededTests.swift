@@ -332,8 +332,7 @@ struct RoutedJoinSupersededTests {
         await h.expectSupersededAnswer(connection)
     }
 
-    // `.actorPath`: `waitForLeaveEndWaitersForTesting` counts the actor's leave-end waiters.
-    @Test("A routed join fenced out at its kick (J2c) by a later join gets the 4017 close, never reaches OnJoin or the admission, and leaves no join bookkeeping", .actorPath)
+    @Test("A routed join fenced out at its kick (J2c) by a later join gets the 4017 close, never reaches OnJoin or the admission, and leaves no join bookkeeping")
     func fencedAtTheKickClosesWith4017() async throws {
         // No join budget: no deadline is part of the ordering.
         let h = try await RoutedSupersedeHarness.make(joinBudget: .zero)
@@ -395,8 +394,7 @@ struct RoutedJoinSupersededTests {
         #expect(bookkeeping.expectedAdmission == false && bookkeeping.memberJoinAttempt == false, "left behind: \(bookkeeping)")
     }
 
-    // `.actorPath`: `waitForLeaveEndWaitersForTesting` counts the actor's leave-end waiters.
-    @Test("A routed join parked behind its player's leave in flight, and superseded by a later join parked behind it too, gets the 4017 close, never reaches OnJoin or the admission, and leaves no join bookkeeping (#943)", .actorPath)
+    @Test("A routed join parked behind its player's leave in flight, and superseded by a later join parked behind it too, gets the 4017 close, never reaches OnJoin or the admission, and leaves no join bookkeeping (#943)")
     func parkedLoserClosesWith4017() async throws {
         let h = try await RoutedSupersedeHarness.make(joinBudget: .zero)
         let adapter = h.container.transportAdapter
@@ -578,8 +576,7 @@ struct StandaloneJoinSupersededTests {
         await h.expectSupersededAnswer(session, connection, ended: ended)
     }
 
-    // `.actorPath`: `waitForLeaveEndWaitersForTesting` counts the actor's leave-end waiters.
-    @Test("Fenced out at its kick (J2c) by a later join: JOIN_DENIED is the session's last frame, with the 4017 close behind it", .actorPath)
+    @Test("Fenced out at its kick (J2c) by a later join: JOIN_DENIED is the session's last frame, with the 4017 close behind it")
     func supersededAtTheKick() async throws {
         let h = await StandaloneSupersedeHarness.make()
         // A holds the player; its OnLeave (the adapter's join's kick of it) is held.

@@ -612,8 +612,7 @@ struct TransportAdapterJoinFlipTests {
         #expect(await f.sent.kinds(for: ready.session) == ["joinResponse", "firstSync"])
     }
 
-    // `.actorPath`: `joinSyncRequestTurnsForTesting` reads the actor's model.
-    @Test("Resume, no deferred sync: step 2's join-sync turn flips the ready join", .actorPath)
+    @Test("Resume, no deferred sync: step 2's join-sync turn flips the ready join")
     func resumeJoinSyncTurnFlipsReadyJoin() async throws {
         let f = await makeFixture(tick: false)
         let ready = try await readyUnflippedJoin(f, session: SessionID("s1"), player: PlayerID("p1"))
@@ -719,8 +718,7 @@ struct TransportAdapterJoinFlipTests {
         #expect(try await join.value.completedInTurn)
     }
 
-    // `.actorPath`: `joinSyncRequestTurnsForTesting` reads the actor's model.
-    @Test("Resume, frozen again between step 1 and step 2: step 2 waits for the next resume", .actorPath)
+    @Test("Resume, frozen again between step 1 and step 2: step 2 waits for the next resume")
     func resumeSkipsJoinSyncAfterARefreeze() async throws {
         let f = await makeFixture(tick: false)
         let resumeGate = TestGate()

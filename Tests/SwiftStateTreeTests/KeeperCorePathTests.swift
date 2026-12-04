@@ -169,6 +169,10 @@ extension LiveLandTurns {
         }
         return stream
     }
+    /// Calls `hook` in each step that parks a waiter-count test wait (`.awaitWaitCount`).
+    func onWaitCountWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
+        store.testHooks.waitCountWaitParked = hook
+    }
     /// Calls `hook` in each step that parks a `waitForInFlightWorkForTesting` caller.
     func onInFlightWorkWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.inFlightWorkWaitParked = hook

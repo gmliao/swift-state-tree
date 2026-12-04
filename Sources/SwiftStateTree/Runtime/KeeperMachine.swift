@@ -30,6 +30,22 @@ enum KeeperBarrierKey: Hashable, Sendable {
     /// the core's barrier, so a cancelled caller is withdrawn by the core and leaves no entry
     /// (Review r2 on #1063).
     case requestedSyncWork(atMost: Int)
+    /// A test's wait for a count of the core's own waiters (`.awaitWaitCount`, Review r1 on
+    /// #1074): released by the first step after which the count is at least `atLeast`.
+    case waitCount(KeeperWaitCount, atLeast: Int)
+}
+
+/// The waiter counts a test can wait for (`.awaitWaitCount`), each the core's twin of a keeper
+/// test hook (Review r1 on #1074).
+enum KeeperWaitCount: Hashable, Sendable {
+    /// Calls that parked on a running initialization, since the start
+    /// (`waitForInitializationWaitersForTesting`).
+    case initialization
+    /// Freeze callers that parked on a drain wait, since the start
+    /// (`waitUntilFreezeRegistrationsForTesting`).
+    case freezeRegistrations
+    /// Joins waiting now on `player`'s leave in flight (`waitForLeaveEndWaitersForTesting`).
+    case leaveEnd(PlayerID)
 }
 
 /// What a waiting caller holds; it comes back once, released or ended.
@@ -86,6 +102,10 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// `waitForInFlightWorkForTesting`'s callers (`.awaitInFlightWork`): answered by the first
     /// step that leaves no work in flight, or by the core's end (Review r1 on #1074, MF2).
     var inFlightWork: [InputID] = []
+    /// Tests: the callers that parked on a running initialization, and on a freeze's drain, since
+    /// the start (`KeeperWaitCount`). Counters only; never reset.
+    var initializationArrivals: Int = 0
+    var freezeArrivals: Int = 0
     /// `stepTickOnce`'s callers (a `.tickDue` with a caller), in tick order (4d-5 PR B).
     var ticks: [KeeperTickWait] = []
 
@@ -257,6 +277,10 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// is or the core ended: the keeper's `waitForInFlightWorkForTesting`, which read its own idle
     /// model on the core path (Review r1 on #1074, MF2). A `.control` input.
     case awaitInFlightWork
+    /// Tests: answered once `count` is at least `atLeast` (`KeeperWaitCount`), at once when it is
+    /// or the core ended; `.initialization` also when the initialization has ended. In the core's
+    /// barrier, so a cancelled caller is withdrawn. A `.control` input (Review r1 on #1074).
+    case awaitWaitCount(KeeperWaitCount, atLeast: Int)
     /// The owner starts `.land` at initialization, which a step's outputs for it need (K2-1: the
     /// test harness's start; K2-2: the core's initialization).
     case startLand
@@ -289,6 +313,8 @@ enum KeeperInputRoutes {
         .awaitRequestedSyncWork,
         // 4d-5 PR C, Review r1 MF2: the in-flight work's test wait.
         .awaitInFlightWork,
+        // 4d-5 PR C, Review r1: the waiter counts' test wait.
+        .awaitWaitCount,
     ]
     /// Empty since K2-2 commit 1b: every input is routed.
     static let deferred: [KeeperInputRoute: String] = [:]
@@ -322,7 +348,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitRequestedSyncWork, awaitInFlightWork
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitRequestedSyncWork, awaitInFlightWork, awaitWaitCount
 }
 
 extension KeeperInput {
@@ -372,6 +398,7 @@ extension KeeperInput {
         case .failLandForTesting: .failLandForTesting
         case .awaitRequestedSyncWork: .awaitRequestedSyncWork
         case .awaitInFlightWork: .awaitInFlightWork
+        case .awaitWaitCount: .awaitWaitCount
         }
     }
 
@@ -683,7 +710,7 @@ extension KeeperModel: TurnMachine {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitRequestedSyncWork, .awaitInFlightWork: .control
+        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitRequestedSyncWork, .awaitInFlightWork, .awaitWaitCount: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -915,6 +942,7 @@ extension KeeperModel: TurnMachine {
                 turn.reply(to: caller, .failure(TurnError.closed))
             } else {
                 coreBarrierWaits.initialized.append(caller)
+                coreBarrierWaits.initializationArrivals += 1
             }
         case .joinCallerCancelled:
             wakeCancelledLeaveWaits(behavior, store, &turn)
@@ -947,6 +975,24 @@ extension KeeperModel: TurnMachine {
         case .endCoreForTesting:
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+        case let .awaitWaitCount(kind, atLeast):
+            guard let caller = turn.input else { break }
+            if waitCountReached(kind, atLeast: atLeast, &turn) || !turn.isLive(.land) {
+                turn.reply(to: caller, .success(.done))
+            } else {
+                switch turn.wait(caller, on: .waitCount(kind, atLeast: atLeast), holding: .syncWorkWait) {
+                case .waiting:
+                    store.testHooks.waitCountWaitParked?()
+                case .refused(_, .cancelled):
+                    turn.reply(to: caller, .failure(CancellationError()))
+                case .refused(_, .ended):
+                    turn.reply(to: caller, .success(.done))
+                case .refused(_, .noWaiter):
+                    break
+                case .expired:
+                    preconditionFailure("K2-2: a wait-count wait has no timeout")
+                }
+            }
         case .awaitInFlightWork:
             guard let caller = turn.input else { break }
             if debugInFlightWork == 0 || !turn.isLive(.land) {
@@ -1169,6 +1215,7 @@ extension KeeperModel: TurnMachine {
         // The side is read only when a freeze caller is parked: this runs after every step.
         if !coreBarrierWaits.freeze.isEmpty { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
         if !coreBarrierWaits.actionJobs.isEmpty { answerActionJobWaits(&turn) }
+        answerWaitCountWaits(&turn)
         if !coreBarrierWaits.inFlightWork.isEmpty, debugInFlightWork == 0 {
             for caller in coreBarrierWaits.inFlightWork { turn.reply(to: caller, .success(.done)) }
             coreBarrierWaits.inFlightWork.removeAll()
@@ -1219,6 +1266,7 @@ extension KeeperModel: TurnMachine {
             return
         }
         coreBarrierWaits.freeze[generation, default: []].append(caller)
+        coreBarrierWaits.freezeArrivals += 1
         // The keeper numbers each drain wait (`debugFreeze`'s waiter ID): the same count here.
         debugNextWaiterID &+= 1
         // One timer per caller, as `debugFreeze` gives each call its own deadline.
@@ -1389,6 +1437,8 @@ extension KeeperModel: TurnMachine {
         // `endAll` closes every follow-up: no requested sync work is left to wait for. Its
         // waits leave the core's barrier here, answered, before `endAll` would end them.
         done += turn.release { key in if case .requestedSyncWork = key { true } else { false } }.map(\.caller)
+        // The waiter counts' test waits: an ended core answers them, as `.awaitWaitCount` does.
+        done += turn.release { key in if case .waitCount = key { true } else { false } }.map(\.caller)
         for caller in done { turn.reply(to: caller, .success(.done)) }
         // The armed empty-room timer would fire into an ended core: cancelled here, as the
         // keeper's deinit cancels its own (Review r4 on #1037). The ticket stays in its slot,
@@ -1397,6 +1447,47 @@ extension KeeperModel: TurnMachine {
         // firing that was already in flight finds `.land` ended and returns.
         store.withSide { $0.destroyTicket?.cancel() }
         turn.endAll()
+    }
+
+    /// Whether `kind`'s count is at least `atLeast` (`.awaitWaitCount`); `.initialization` also
+    /// once the initialization has ended, as the keeper's watcher returns then.
+    func waitCountReached(_ kind: KeeperWaitCount, atLeast: Int, _ turn: inout Turn<KeeperModel<State>>) -> Bool {
+        waitCountReached(kind, atLeast: atLeast, leaveEndWaiters: leaveEndWaiterCounts(&turn))
+    }
+
+    private func waitCountReached(_ kind: KeeperWaitCount, atLeast: Int, leaveEndWaiters: [PlayerID: Int]) -> Bool {
+        Self.waitCountReached(kind, atLeast: atLeast, initialization: (coreBarrierWaits.initializationArrivals, didInitialize),
+                              freezes: coreBarrierWaits.freezeArrivals, leaveEndWaiters: leaveEndWaiters)
+    }
+
+    private static func waitCountReached(
+        _ kind: KeeperWaitCount, atLeast: Int, initialization: (arrivals: Int, ended: Bool), freezes: Int, leaveEndWaiters: [PlayerID: Int]
+    ) -> Bool {
+        switch kind {
+        case .initialization: initialization.arrivals >= atLeast || initialization.ended
+        case .freezeRegistrations: freezes >= atLeast
+        case let .leaveEnd(player): (leaveEndWaiters[player] ?? 0) >= atLeast
+        }
+    }
+
+    /// The joins waiting now on each leave in flight.
+    private func leaveEndWaiterCounts(_ turn: inout Turn<KeeperModel<State>>) -> [PlayerID: Int] {
+        var counts: [PlayerID: Int] = [:]
+        for (player, generation) in leavesInFlight {
+            counts[player] = turn.waiterCount(on: .leaveEnd(player, generation: generation))
+        }
+        return counts
+    }
+
+    /// Answers the `.awaitWaitCount` callers whose count is reached, at the end of a step.
+    mutating func answerWaitCountWaits(_ turn: inout Turn<KeeperModel<State>>) {
+        let leaveEndWaiters = leaveEndWaiterCounts(&turn)
+        let initialization = (coreBarrierWaits.initializationArrivals, didInitialize), freezes = coreBarrierWaits.freezeArrivals
+        let released = turn.release { key in
+            guard case let .waitCount(kind, atLeast) = key else { return false }
+            return Self.waitCountReached(kind, atLeast: atLeast, initialization: initialization, freezes: freezes, leaveEndWaiters: leaveEndWaiters)
+        }
+        for wait in released { turn.reply(to: wait.caller, .success(.done)) }
     }
 
     /// Answers each `.awaitActionJobs` caller whose jobs have all left the job table, after a
@@ -2699,7 +2790,7 @@ extension KeeperModel {
         let released = turn.release { key in
             switch key {
             case let .leaveEnd(player, generation): inFlight[player] != generation
-            case .requestedSyncWork: false
+            case .requestedSyncWork, .waitCount: false
             }
         }
         guard !released.isEmpty else { return false }
