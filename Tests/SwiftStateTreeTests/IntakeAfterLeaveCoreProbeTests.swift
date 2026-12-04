@@ -72,7 +72,7 @@ private func makeCoreProbeDefinition() -> LandDefinition<CoreProbeState> {
 private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
 
 /// What the armed resume hook saw, read after the call returned.
-private final class CoreProbeResumeLog: @unchecked Sendable {
+final class CoreProbeResumeLog: @unchecked Sendable {
     private let lock = NSLock()
     private var fired: [String] = []
     func append(_ line: String) { lock.lock(); fired.append(line); lock.unlock() }
