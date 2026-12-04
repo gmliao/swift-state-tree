@@ -30,7 +30,10 @@
 # adds or changes is read at the head (one it deletes or renames away is gone), any other at
 # `pull_request.base.sha`; plus every workflow a run on the head came from. Whether the files
 # trigger a workflow comes from that version; it is heavy when its base or head version has a
-# `full-ci` job or any of its runs on the head lists one. base.sha is where the pull request
+# `full-ci` job or any of its runs on the head lists one (a renamed workflow's base version is
+# the one at its old path). A pull request that deletes a heavy workflow or removes its `full-ci`
+# job prints WARN: it changes its own gate. An `on:` block the narrow reader can't parse is an
+# error, never "not triggered". base.sha is where the pull request
 # last synced with main: a workflow main gained since then (or one it widened) may read as
 # triggered with no run, which is 3 until main is merged into the pull request: fail closed.
 # A file over 1 MB is read from its git blob; any other answer is an error. A run from before the draft
@@ -40,13 +43,13 @@
 # any other conclusion, null or unknown included, is 1, and a job that has one fails the verdict
 # at once, even while its run goes on. A run passes only on positive evidence: a job besides the
 # marker that isn't advisory succeeded, or, in the Windows workflow (its only job besides the
-# marker is advisory), that job succeeded or failed; no jobs, only skips, or a cancelled or
+# marker is advisory), that job, by name, succeeded or failed; no jobs, only skips, or a cancelled or
 # timed-out job is 1. A workflow the files trigger
 # with no run on the head yet is 3 (its runs may not exist yet, right after a push). A heavy one
 # whose runs all skipped the full CI is 3 when the pull request was marked ready after the newest
 # of them (the run `gh pr ready` starts isn't listed yet), else 1; a cheap one whose runs all
-# skipped every job is 1. A files list shorter than `changed_files` (the API lists up to 3000)
-# is an error.
+# skipped every job is 1. A files list shorter than `changed_files` is an error, and so is a
+# pull request over 3000 changed files (the files API lists 3000 at most).
 #
 # A run counts for the pull request when it lists it, or, listing none (a fork's run, or one
 # after the merge), ran on its branch in its head repository; if that branch is open to more
@@ -140,10 +143,12 @@ def unquote(text):
 def pull_request_filters(text):
     """{'trigger': bool, 'branches': [...], 'paths': [...] or None, 'paths-ignore': [...] or None}
     from a workflow's `on:` block. A narrow reader for this repository's layout: `on:` at column
-    0, the events at two spaces, their keys at four, list items at six (or a `[ ... ]` list)."""
+    0, the events at two spaces (keys, or `- event` items), their keys at four, list items at six
+    (or a `[ ... ]` list). A layout it doesn't know (no `on:` line, an event at another indent)
+    is Unreadable, never "not triggered"."""
     result = {"trigger": False, "branches": None, "paths": None, "paths-ignore": None}
     lines = text.splitlines()
-    in_on, in_pr, key = False, False, None
+    in_on, in_pr, key, seen_on, events = False, False, None, False, 0
     for line in lines:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -151,14 +156,28 @@ def pull_request_filters(text):
         if indent == 0:
             in_on = line.startswith("on:")
             in_pr = False
+            if in_on and seen_on:
+                raise Unreadable("two `on:` lines")
+            seen_on = seen_on or in_on
             if in_on and line.strip() != "on:":
                 inline = line.split(":", 1)[1]
                 result["trigger"] = re.search(r"\bpull_request\b(?!_)", inline) is not None
             continue
         if not in_on:
             continue
+        if indent in (1, 3) or (indent > 2 and not events):
+            raise Unreadable(f"an `on:` line at indent {indent}: {line.strip()!r}")
         if indent == 2:
-            in_pr = line.strip().rstrip(":") == "pull_request" or line.strip().startswith("pull_request:")
+            events += 1
+            event = line.strip()
+            if event.startswith("- "):
+                # `on:` as a list of event names.
+                result["trigger"] = result["trigger"] or unquote(event[2:]) == "pull_request"
+                in_pr, key = False, None
+                continue
+            if not re.match(r"[A-Za-z_]+:", event):
+                raise Unreadable(f"an `on:` entry the reader doesn't know: {event!r}")
+            in_pr = event.split(":", 1)[0] == "pull_request"
             result["trigger"] = result["trigger"] or in_pr
             key = None
             continue
@@ -176,6 +195,10 @@ def pull_request_filters(text):
             continue
         if key and indent >= 6 and line.strip().startswith("- "):
             result[key].append(unquote(line.strip()[2:]))
+    # No file ("": deleted, or a run's workflow the base doesn't have) triggers nothing; a file
+    # without an `on:` line the reader finds is one it can't read.
+    if text.strip() and not seen_on:
+        raise Unreadable("no `on:` line at column 0")
     return result
 
 
@@ -234,17 +257,18 @@ def triggered(filters, base, files, changed_count):
 # --- the verdict ------------------------------------------------------------------------------
 
 WINDOWS = ".github/workflows/build-and-test-windows.yml"
+WINDOWS_JOB = "build and test (Windows)"
 
 
 def evidence(path, jobs):
     """Whether a completed run shows that something ran: a job other than the marker that isn't
     advisory succeeded; or, in the Windows workflow, whose only job besides the marker is the
-    advisory Windows job, that job ran: success or failure (a WARN). No jobs, only skips, or a
-    cancelled or timed-out job is no evidence."""
+    advisory Windows job, that job (by name) ran: success or failure (a WARN). No jobs, only
+    skips, or a cancelled or timed-out job is no evidence."""
     real = [j for j in jobs if j["name"] != "full-ci"]
     if any(j["conclusion"] == "success" and not advisory(path, j["name"]) for j in real):
         return True
-    return path == WINDOWS and any(j["conclusion"] in ("success", "failure") for j in real)
+    return path == WINDOWS and any(j["name"] == WINDOWS_JOB and j["conclusion"] in ("success", "failure") for j in real)
 
 
 def read_file(api, path, ref):
@@ -299,11 +323,17 @@ def verdict(number, api):
     head, base = pr["head"]["sha"], pr["base"]["ref"]
     entries = api(f"repos/{{owner}}/{{repo}}/pulls/{number}/files?per_page=100")
     files = [f["filename"] for f in entries]
-    # The files API lists at most 3000; a shorter list than that is a short read.
-    if len(files) != min(pr["changed_files"], 3000):
+    # The files API lists at most 3000: over that the list is incomplete, and a shorter list
+    # than changed_files is a short read.
+    if pr["changed_files"] > 3000:
+        raise Unreadable(f"{pr['changed_files']} changed files: the files API lists 3000 at most")
+    if len(files) != pr["changed_files"]:
         raise Unreadable(f"read {len(files)} changed files of {pr['changed_files']}")
     workflows = base_workflows(api, pr["base"]["sha"])
     changed = head_workflows(api, entries, head)
+    # A renamed workflow's new path -> its old one: the new path inherits the base's heaviness.
+    renamed_from = {e["filename"]: e["previous_filename"] for e in entries
+                    if e["status"] == "renamed" and is_workflow(e["filename"]) and is_workflow(e.get("previous_filename", ""))}
     runs = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&event=pull_request&per_page=100")["workflow_runs"]
     # A run lists its pull requests only while they are open in this repository; a run with an
     # empty list (a fork's, or after the merge) counts when it ran on the pull request's branch in
@@ -345,12 +375,20 @@ def verdict(number, api):
         # the file ("" where it deletes it), else the base's.
         text = workflows.get(path, "")
         ran_text = (changed[path] or "") if path in changed else text
+        # The base's version of this workflow: at this path, or at the path it was renamed from.
+        base_text = text or workflows.get(renamed_from.get(path, ""), "")
+        if path in changed and has_full_ci(base_text):
+            # The pull request changes its own gate: say so (the verdict reads the base's).
+            if changed[path] is None and path not in renamed_from.values():
+                lines.append(f"WARN {path}: this pull request deletes a heavy workflow")
+            elif changed[path] is not None and not has_full_ci(changed[path]):
+                lines.append(f"WARN {path}: this pull request removes its full-ci job; read as heavy, as the base's is")
         mine = [r for r in runs if r["path"] == path]
         jobs_of_run = {r["id"]: api(f"repos/{{owner}}/{{repo}}/actions/runs/{r['id']}/jobs?per_page=100")["jobs"]
                        for r in mine}
         # Heavy if the base's file says so, or if any run on the head has the marker (a workflow
         # the pull request adds or gates).
-        heavy = has_full_ci(text) or has_full_ci(ran_text) or any(j["name"] == "full-ci" for js in jobs_of_run.values() for j in js)
+        heavy = has_full_ci(base_text) or has_full_ci(ran_text) or any(j["name"] == "full-ci" for js in jobs_of_run.values() for j in js)
         chosen, full_ci, chosen_jobs = None, None, []
         for r in mine:
             jobs = jobs_of_run[r["id"]]
@@ -368,7 +406,10 @@ def verdict(number, api):
                 chosen, full_ci, chosen_jobs = r, (marker[0] if marker else None), jobs
                 break
         if chosen is None:
-            trig = triggered(pull_request_filters(ran_text), base, files, pr["changed_files"])
+            try:
+                trig = triggered(pull_request_filters(ran_text), base, files, pr["changed_files"])
+            except Unreadable as error:
+                raise Unreadable(f"{path} at {(head if path in changed else pr['base']['sha'])[:8]}: {error}")
             shown = ", ".join(files[:10]) + (f" (+{len(files) - 10} more)" if len(files) > 10 else "")
             if not mine:
                 if trig is None:
@@ -547,6 +588,11 @@ WB = {W: HEAVY, C: CHEAP}
 NARROW = HEAVY.replace("    paths-ignore:\n      - '*.md'\n      - 'docs/**'\n      - 'Notes/**'\n",
                        "    paths:\n      - 'Sources/**'\n")
 assert NARROW != HEAVY
+# The heavy workflow without its full-ci job (a pull request that un-gates it).
+UNGATED = HEAVY.replace("  full-ci:\n    runs-on: ubuntu-22.04\n", "")
+assert UNGATED != HEAVY
+# The heavy workflow, its events a list.
+LISTED_ON = "on:\n  - push\n  - pull_request\njobs:\n" + HEAVY.split("jobs:\n", 1)[1]
 
 
 def jobs_of(*pairs):
@@ -614,9 +660,39 @@ CASES = [
     ("MF: a workflow the pull request adds, its run not listed yet, waits", 3,
      fixture(files=("Sources/A.swift", (N, "added")), head={N: HEAVY},
              runs=[run(2, H, "T2")], job_map={2: jobs("success")})),
-    ("MF: a workflow the pull request deletes isn't waited for", 0,
+    ("MF: a workflow the pull request deletes isn't waited for (a WARN line says it deletes a heavy one)", 0,
      fixture(files=((H, "removed"), "Notes/plans/p.md"), head={H: None},
-             runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))})),
+             runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))}), "WARN"),
+    # #1048 (leftovers from #1047's review 6172174013).
+    ("S: a renamed heavy workflow whose head drops full-ci keeps the base's heaviness: a skipped job fails", 1,
+     fixture(files=((".github/workflows/heavy2.yml", "renamed", H),),
+             head={".github/workflows/heavy2.yml": UNGATED},
+             runs=[run(2, ".github/workflows/heavy2.yml", "T2")],
+             job_map={2: jobs_of(("build", "success"), ("examples", "skipped"))}), "WARN"),
+    ("S: a pull request that drops a heavy workflow's full-ci job prints a WARN line", 0,
+     fixture(files=((H, "modified"),), head={H: UNGATED}, runs=[run(2, H, "T2")],
+             job_map={2: jobs_of(("build", "success"))}), "WARN"),
+    ("S: a renamed heavy workflow that keeps full-ci prints no WARN line", 0,
+     fixture(files=((".github/workflows/heavy2.yml", "renamed", H),),
+             head={".github/workflows/heavy2.yml": HEAVY},
+             runs=[run(2, ".github/workflows/heavy2.yml", "T2")], job_map={2: jobs("success")}), "!WARN"),
+    ("nit: a head `on:` block the reader can't parse (quoted key) is unreadable, not untriggered", 1,
+     fixture(files=((H, "modified"),), head={H: HEAVY.replace("on:", '"on":', 1)}, runs=[])),
+    ("nit: a head `on:` block indented past two spaces is unreadable", 1,
+     fixture(files=((H, "modified"),), head={H: HEAVY.replace("\n  ", "\n    ")}, runs=[])),
+    ("nit: a head `on:` event the reader doesn't know (a quoted key) is unreadable", 1,
+     fixture(files=((H, "modified"),), head={H: HEAVY.replace("  pull_request:", '  "pull_request":', 1)}, runs=[])),
+    ("nit: a head workflow with two `on:` lines is unreadable", 1,
+     fixture(files=((H, "modified"),), head={H: "on:\n  push:\n" + HEAVY}, runs=[])),
+    ("nit: a head `on:` event list (`- pull_request`) is read: triggered with no run waits", 3,
+     fixture(files=((H, "modified"),), head={H: LISTED_ON}, runs=[])),
+    ("nit: in the Windows workflow, another advisory job's failure isn't the Windows job's evidence", 1,
+     fixture(base=WB, runs=[run(2, W, "T2")], job_map={2: jobs_of(
+         ("full-ci", "success"), ("build and test (Windows)", "skipped"), ("e2e-matchmaking-tests", "failure"))})),
+    ("nit: over 3000 changed files the files list is incomplete: unreadable", 1,
+     fixture(files=tuple(f"docs/{i}.md" for i in range(3000)), changed=3001,
+             runs=[run(2, H, "T2"), run(5, C, "T5")],
+             job_map={2: jobs("success"), 5: jobs_of(("check", "success"))})),
     ("MF: a workflow whose paths the pull request narrows is triggered by its head version", 0,
      fixture(files=((H, "modified"), "Notes/plans/p.md"), head={H: NARROW},
              runs=[run(5, C, "T5")], job_map={5: jobs_of(("check", "success"))})),
@@ -740,7 +816,10 @@ def self_test():
     failed = 0
     for name, want, api, *shown in CASES:
         got, lines = decide(7, lambda p, a=api: a[p])
-        ok = got == want and all(any(line.startswith(x) for line in lines) for x in shown)
+        # A shown prefix must start some line; "!prefix" must start none.
+        ok = got == want and all(
+            (not any(line.startswith(x[1:]) for line in lines)) if x.startswith("!")
+            else any(line.startswith(x) for line in lines) for x in shown)
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}" + ("" if ok else f": got {got}, want {want}; " + " | ".join(lines)))
     for patterns, path, want in GLOBS:
