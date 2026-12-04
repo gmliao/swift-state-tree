@@ -204,8 +204,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         }
     }
 
-    /// The empty-room timer fired (4d-5): an awaited `.control` call, so a full queue never
-    /// refuses it. The timer's task ends once the core answered: after the drain this firing
+    /// The empty-room timer fired (4d-5): an awaited `.control` call, so a closed intake still
+    /// admits it. The timer's task ends once the core answered: after the drain this firing
     /// started or found running, at once for a stale ticket or a room that isn't empty.
     func destroyTimerFired(_ ticket: DestroyTicket) async {
         _ = try? await callNoted(.destroyTimerFired(ticket), cancellation: .ignoresCancel)

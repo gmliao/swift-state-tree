@@ -603,9 +603,10 @@ extension KeeperModel: TurnMachine {
     /// The resume, the teardown and the initialization's two owner sends are `.control`: a closed
     /// or full queue must never refuse the input that opens the freeze's barriers, ends the land,
     /// or answers the initialization's waiters (Review on #948, on #966). The empty-room timer's
-    /// firing too: refused, its ticket would stay current with no timer left to run, and the
-    /// room would never be destroyed; its step re-checks the ticket and the room, so overtaking
-    /// queued inputs is safe (Review r4 on #1037). The choice
+    /// firing too. No keeper input waits behind a key (every `.normal` one has `waitsFor: nil`),
+    /// so a full queue refuses nothing here; `.control` matters once the intake is closed, where
+    /// a refused firing would leave its ticket current with no timer left to run. Its step
+    /// re-checks the ticket and the room (Review r4 on #1037). The choice
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
@@ -662,6 +663,12 @@ extension KeeperModel: TurnMachine {
         case let .syncFollowUpDue(id):
             step(behavior, store) { m, side, outputs in m.syncFollowUpDueBody(behavior, &side, &outputs, id: id) }
         case let .destroyTimerFired(ticket):
+            // After the core ended (`endCore`, `.land` not live), nothing answers `drainEnded`
+            // again: answered at once (Review r4 on #1037).
+            guard turn.isLive(.land) else {
+                if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+                break
+            }
             // As the keeper's `destroyTimerFired`: the ticket check and the drain's start are one
             // step. A stale ticket (a rejoin cancelled it, a later leave replaced it) drains nothing.
             let current = store.withSide { $0.destroyTicket === ticket }
@@ -1192,6 +1199,9 @@ extension KeeperModel: TurnMachine {
         coreBarrierWaits.stopsAwaitingInitialization.removeAll()
         stopAwaitsInitialization = false
         for caller in done { turn.reply(to: caller, .success(.done)) }
+        // The armed empty-room timer would fire into an ended core: cancelled here, as the
+        // keeper's deinit cancels its own (Review r4 on #1037).
+        store.withSide { $0.destroyTicket?.cancel() }
         turn.endAll()
     }
 

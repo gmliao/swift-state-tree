@@ -81,6 +81,15 @@ extension LiveLandTurns {
     /// Whether the core's side holds an empty keeper reference (tests): the core reaches its
     /// keeper only through the owner box, never through the side's actor-path stagings.
     func keeperReferenceIsEmptyForTesting() -> Bool { store.withSide { $0.keeperReference.keeper == nil } }
+    /// Ends the core (`.endCoreForTesting`), as the differential's harness does.
+    func endCoreForTesting() async {
+        _ = try? await callNoted(.endCoreForTesting, cancellation: .ignoresCancel)
+    }
+    /// Closes the core's intake at the end of an `.awaitInitialized` step (the test-only close).
+    func closeIntakeForTesting() async {
+        store.withSide { side in side.coreInputReplies.closesIntakeForTesting = true }
+        _ = try? await callNoted(.awaitInitialized, cancellation: .ignoresCancel)
+    }
     /// The armed empty-room timer's ticket on the core's side (tests).
     func destroyTicketForTesting() -> DestroyTicket? { store.withSide { $0.destroyTicket } }
 }
@@ -714,11 +723,13 @@ struct KeeperCoreDestroyTimerTests {
         await keeper.forceShutdown()
     }
 
-    /// The firing ends the land, so a full queue must never refuse it: `.control`, as the other
-    /// inputs that end the land (Review r4 on #1037).
-    @Test("The empty-room timer's firing is a control input: a full queue never refuses it")
-    func timerFiringIsControl() async throws {
-        let definition = Land("core-destroy-timer-control", using: DemoLandState.self) {
+    /// The firing ends the land, so a closed intake must still admit it (`.control`); refused,
+    /// the facade's `try?` would swallow `.closed` and the room would never be destroyed. Nothing
+    /// in production closes the intake before the owner's end, so the case uses the test-only
+    /// close (Review r4 on #1037; P-B10).
+    @Test("A closed intake still admits the empty-room timer's firing, which drains the room")
+    func closedIntakeAdmitsTheFiring() async throws {
+        let definition = Land("core-destroy-timer-closed-intake", using: DemoLandState.self) {
             Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
         }
         let keeper = LandKeeperTesting.$path.withValue(.core) {
@@ -729,11 +740,35 @@ struct KeeperCoreDestroyTimerTests {
         try await keeper.leave(playerID: playerID, clientID: clientID)
         let core = try #require(keeper.liveTurns)
         let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
-        let model = await keeper.differentialReadForTesting().model
-        guard case .control = model.inputPolicy(for: .destroyTimerFired(ticket)) else {
-            Issue.record("a full queue could refuse the timer's firing"); return
+        await core.closeIntakeForTesting()
+        #expect(!keeper.isDraining)
+        if case .timedOut = await raceDeadline(.seconds(10), { await core.destroyTimerFired(ticket) }) {
+            Issue.record("the firing never returned"); return
         }
-        await keeper.forceShutdown()
+        #expect(keeper.isDraining, "the closed intake refused the firing")
+    }
+
+    /// After the core ended (`.endCoreForTesting`; the owner's end later), an armed timer's
+    /// firing answers at once instead of parking in `drainEnded`, which nothing answers again,
+    /// and the end cancels the armed ticket's task (Review r4 on #1037; P-B11).
+    @Test("A destroy-timer firing after the core ended returns, and the end cancels the armed timer")
+    func firingAfterEndCoreReturns() async throws {
+        let definition = Land("core-destroy-timer-ended", using: DemoLandState.self) {
+            Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
+        }
+        let keeper = LandKeeperTesting.$path.withValue(.core) {
+            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        }
+        let playerID = PlayerID("p1"), clientID = ClientID("c1")
+        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
+        try await keeper.leave(playerID: playerID, clientID: clientID)
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        await core.endCoreForTesting()
+        #expect(ticket.installedTask?.isCancelled == true, "the end left the armed timer asleep")
+        if case .timedOut = await raceDeadline(.seconds(10), { await core.destroyTimerFired(ticket) }) {
+            Issue.record("the firing after the end parked its caller")
+        }
     }
 
     /// A rejoin replaces the ticket after the timer's own check: the core's step checks the
