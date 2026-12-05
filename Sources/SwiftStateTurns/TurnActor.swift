@@ -1080,14 +1080,28 @@ extension TurnActor {
         return !core.rt.releasing.isEmpty && core.rt.releasing.contains(caller)
     }
 
+    /// Whether the worker launched now yields before its effect: one in every
+    /// `TurnCore.launchYieldBudget` launches, so a chain of effects that never suspend gives the
+    /// actor's thread back (#1074).
+    @inlinable func takesLaunchYield() -> Bool {
+        let core = self.core
+        core.launchesSinceYield &+= 1
+        guard core.launchesSinceYield >= TurnCore<M>.launchYieldBudget else { return false }
+        core.launchesSinceYield = 0
+        core.launchYieldsForTesting &+= 1
+        return true
+    }
+
     @inlinable func launch(_ pending: PendingEffect<M>) {
         let core = self.core
         let incarnation = core.incarnation
         let effect = pending.effect
         let id = pending.request
+        let yields = takesLaunchYield()
         // Held strongly: an effect, once launched, runs and its result is handled (a weak
         // capture would drop an effect whose task hadn't started when the actor was released).
         let worker = Task {
+            if yields { await Task.yield() }
             let input = await self.perform(effect)
             self.complete(id, input, incarnation: incarnation)
         }
@@ -1109,8 +1123,10 @@ extension TurnActor {
         #if DEBUG
         core.gateLaunchesForTesting &+= 1
         #endif
+        let yields = takesLaunchYield()
         // Held strongly, as an effect's task: a launched gate runs and its return is handled.
         Task {
+            if yields { await Task.yield() }
             let input = await self.perform(effect)
             self.gateReturned(id, input, incarnation: incarnation)
         }

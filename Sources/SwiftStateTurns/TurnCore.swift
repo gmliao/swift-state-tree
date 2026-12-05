@@ -249,6 +249,16 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var gateLaunchesForTesting = 0
+    /// Workers launched since one last yielded (`launchYieldBudget`).
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var launchesSinceYield = 0
+    /// Tests: how many workers yielded before their effect (`launchYieldBudget`).
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var launchYieldsForTesting = 0
     /// Follow-ups taken by the current continuation job at its start, to step in this batch.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
@@ -468,6 +478,16 @@ public final class TurnCore<M: TurnMachine> {
     @inlinable static var maxStalePopsPerWake: Int { 256 }
     /// A compaction needs at least this many stale entries, and at least half the heap stale.
     @inlinable static var compactionFloor: Int { 64 }
+
+    /// Every this many launched workers (effects and follow-up gates), one yields before its
+    /// effect. A chain whose effects never suspend (a result whose step launches the next
+    /// effect) runs on the actor's executor job after job and never gives its thread back, so
+    /// on a pool of one or two threads it starves every other task, timers included (#1074).
+    /// The yield gives the thread back once per budget, as Tokio's coop budget and Erlang's
+    /// reductions do; a strict-pool probe with N = 64 kept an unrelated actor and a 200 ms
+    /// timer running at about 63 % of the unyielding chain's rate. Fixed here; a host setting
+    /// is #1076.
+    @inlinable package static var launchYieldBudget: Int { 64 }
 
     /// Whether `entry`'s request is open, its follow-up's gate deadline still pending, or its
     /// timer still its key's current one.
