@@ -571,7 +571,7 @@ private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns<ShutdownTurnSt
     core.store.withSide { side in
         side.onInputSteppedForTesting = { [unowned core] name in
             guard name == "leave", fired.take() else { return }
-            core.assumeIsolated { $0.sendNoted(.failLandForTesting(failure)) }
+            core.assumeIsolated { $0.sendNoted(.failLandForTesting(failure)) } // lint-allow: turns-isolated: the post-step hook runs on the core, after the leave's step ended; it posts the failure as the next input
         }
     }
 }
