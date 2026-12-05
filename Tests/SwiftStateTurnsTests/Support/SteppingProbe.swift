@@ -10,9 +10,14 @@ final class SteppingProbe: @unchecked Sendable {
 
     /// The predicate's reading for each step kind, the last one per kind.
     private(set) var stepping: [String: Bool] = [:]
+    /// `isInSegment` and `isReading` for each step kind, the last one per kind (#546 B1).
+    private(set) var inSegment: [String: Bool] = [:]
+    private(set) var reading: [String: Bool] = [:]
 
     func line(_ kind: String) -> String {
         stepping[kind] = core?.isStepping == true
+        inSegment[kind] = core?.isInSegment == true
+        reading[kind] = core?.isReading == true
         return kind
     }
 }

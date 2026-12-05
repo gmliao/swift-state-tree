@@ -75,6 +75,9 @@ actor SteppingActor: TurnActor {
     nonisolated let clock: TestClock
     /// What the predicate said at each flush.
     private(set) var steppingAtFlush: [Bool] = []
+    /// `isInSegment` and `isReading` at each flush (#546 B1).
+    private(set) var segmentAtFlush: [Bool] = []
+    private(set) var readingAtFlush: [Bool] = []
 
     init(fixture: Fixture) {
         self.fixture = fixture
@@ -97,6 +100,8 @@ actor SteppingActor: TurnActor {
 
     func flush(_ outputs: consuming [String]) {
         steppingAtFlush.append(core.isStepping)
+        segmentAtFlush.append(core.isInSegment)
+        readingAtFlush.append(core.isReading)
         for line in outputs { fixture.open(line) }
     }
 
@@ -109,6 +114,18 @@ actor SteppingActor: TurnActor {
     /// The predicate between steps, and inside a read.
     func outsideSteps() -> (between: Bool, inRead: Bool) {
         (core.isStepping, core.read { _ in core.isStepping })
+    }
+    /// `isInSegment` and `isReading` in the last step of `kind` (nil: no such step ran).
+    func segmentAndReading(_ kind: String) -> (segment: Bool?, reading: Bool?) {
+        (probe.inSegment[kind], probe.reading[kind])
+    }
+    /// `isInSegment` and `isReading` between entries, inside a read and inside a nested read.
+    func segmentAndReadingOutsideSteps() -> [String: [Bool]] {
+        [
+            "between": [core.isInSegment, core.isReading],
+            "read": core.read { _ in [core.isInSegment, core.isReading] },
+            "nested read": core.read { _ in core.read { _ in [core.isInSegment, core.isReading] } },
+        ]
     }
 }
 
@@ -163,5 +180,62 @@ struct IsSteppingTests {
         await fixture.reach("completion")
         #expect(await actor.stepping("completion") == true)
         #expect(await actor.outsideSteps() == (between: false, inRead: false))
+    }
+}
+
+/// `TurnCore.isInSegment` and `TurnCore.isReading` (#546 B1, plan rev 16.2 §3): the reads an
+/// adopter's synchronous entry takes, with `isStepping`, to refuse a nested call before it
+/// reaches the core. Same machine and steps as above.
+@Suite("TurnCore.isInSegment and isReading")
+struct InSegmentAndReadingTests {
+    /// `isInSegment` in each step kind. A step that an entry runs directly (a send stepping now,
+    /// a query's answer, a timer's wake, a worker's completion or late result) runs before the
+    /// entry's segment starts, so it reads false; a step the segment's loop runs (a follow-up,
+    /// an abandonment, mail) reads true. `isInSegment` alone therefore can't tell a step from the
+    /// time between entries: a nested-call guard reads it with `isStepping` and `isReading`.
+    static let inSegmentByKind: [String: Bool] = [
+        "input": false, "answer": false, "timer": false, "completion": false, "late": false,
+        "follow-up": true, "abandoned": true, "mail": true,
+    ]
+
+    @Test("isInSegment: per step kind, true in flush, false between entries and in a read; isReading: true only inside a read")
+    func segmentAndReading() async {
+        let fixture = Fixture()
+        let actor = SteppingActor(fixture: fixture)
+        let before = await actor.segmentAndReadingOutsideSteps()
+        #expect(before == ["between": [false, false], "read": [false, true], "nested read": [false, true]])
+
+        // The same walk as `trueOnlyInsideSteps`.
+        await actor.go()
+        await fixture.reach("input")
+        await fixture.reach("follow-up")
+        await fixture.reach("work started")
+        await actor.stop()
+        await fixture.reach("abandoned")
+        fixture.open("work go")
+        await fixture.reach("late")
+        #expect(actor.post(.ping))
+        await fixture.reach("mail")
+        #expect(await actor.ask() == "answer")
+        await actor.arm(seconds: 5)
+        actor.clock.advance(to: 5)
+        await fixture.reach("timer")
+        // A completion that isn't late, on a second actor (as `completionStepReadsTrue`).
+        let completing = SteppingActor(fixture: Fixture())
+        await completing.go()
+        await completing.fixture.reach("work started")
+        completing.fixture.open("work go")
+        await completing.fixture.reach("completion")
+
+        for (kind, inSegment) in Self.inSegmentByKind {
+            let seen = await (kind == "completion" ? completing : actor).segmentAndReading(kind)
+            #expect(seen.segment == inSegment, "\(kind)")
+            #expect(seen.reading == false, "\(kind): a step holds the write borrow, not a read")
+        }
+        let atFlush = (await actor.segmentAtFlush, await actor.readingAtFlush)
+        #expect(!atFlush.0.isEmpty)
+        #expect(atFlush.0.allSatisfy { $0 }, "flush runs inside the segment, between its steps")
+        #expect(atFlush.1.allSatisfy { !$0 }, "flush holds no read borrow")
+        #expect(await actor.segmentAndReadingOutsideSteps() == before)
     }
 }

@@ -140,10 +140,25 @@ public final class TurnCore<M: TurnMachine> {
     /// shared executor to refuse a call made from inside a step before it reaches the core,
     /// whose own stop for that call ends the process (#700 K2, plan draft 7 §4.2).
     package var isStepping: Bool { borrows < 0 }
+    /// Whether a `read` borrow is open now (the borrow state is above 0): a `query` or a step
+    /// entered from it stops the process. False between steps, inside a step and in `flush`. An
+    /// adopter's synchronous entry reads it on the shared executor, with `isStepping` and
+    /// `isInSegment`, to refuse a nested call before it reaches the core (#546 plan rev 16.2 §3).
+    package var isReading: Bool { borrows > 0 }
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
     @usableFromInline var inSegment = false
+    /// Whether the actor's segment loop is running now (`runSegment`, or an entry's mailbox
+    /// take): the steps it runs (follow-ups, abandonments, mail, released inputs) and the
+    /// flushes, replies and launches between them, `flush` included. False between entries and
+    /// inside a `read` made between them, and also inside a step an entry runs directly before
+    /// its segment (a send stepping now, a query's answer, a timer's wake, a completion): read it
+    /// with `isStepping` to cover those. A synchronous call into this actor's core from inside
+    /// its own segment (another actor's code that the flush called, on the shared executor)
+    /// would nest a step in it: an adopter's entry reads this, `isStepping` and `isReading` to
+    /// refuse it first (#546 plan rev 16.2 §3).
+    package var isInSegment: Bool { inSegment }
     /// Sends and calls made while a step or a batch was running, each with the scope-end clock
     /// at its arrival.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
