@@ -6,7 +6,9 @@
 // Notes/plans/2026-11-26-afterfinalize-outputs-probe.swift). Now a destroy handler's outputs are
 // dropped, so nothing reaches the collector off the actor. The actor is held inside CanJoin's
 // handler (a semaphore that only AfterFinalize's emit releases), never by timing: the timeout
-// only turns a hang into a failed expectation.
+// only turns a hang into a failed expectation. That semaphore blocks the actor's pool thread by
+// design (a hold would end the segment under test), so the test needs at least two cooperative
+// threads: on a one-thread pool AfterFinalize can't run and the wait times out (#1077).
 
 import Foundation
 import Testing

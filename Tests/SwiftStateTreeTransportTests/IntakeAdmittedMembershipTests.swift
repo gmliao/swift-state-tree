@@ -18,8 +18,8 @@
 // Each test is in one of four classes (the PR body lists them):
 // - fails first on main, through today's API: T1, T2, T2k, T6, T6r;
 // - red under m1 (the intake treats `.entry` as `.unfenced`, main's check), shown on this
-//   branch instead of on main: T4c, written after the fix (its control is the route-call
-//   gate), and Tk, whose control waits for the intake's probe label, which main doesn't have;
+//   branch instead of on main: T4c and T1d, written after the fix (T4c's control is the
+//   route-call gate), and Tk, whose control waits for the intake's probe label, which main doesn't have;
 // - lands with the fix (it needs `SenderTicket` or the probe labels): T4a, T4b, T5, T6t, T6d,
 //   T8, T8d, and the membership coordinator's ticket cases;
 // - guards, green before and after: T7, T9, and the unfenced pin.
@@ -357,6 +357,27 @@ struct IntakeAdmittedMembershipTests {
 
         let state = await f.state
         #expect(state.total == 0, "the frame of a membership that ended isn't applied")
+        #expect(state.log == ["join", "leave"])
+        #expect(f.refusals == ["left"])
+    }
+
+    @Test(
+        "T1d: a frame parked in the freeze whose session disconnects through the adapter (unbind, then the keeper's leave) isn't applied",
+        arguments: IntakeFenceInput.allCases
+    )
+    func adapterDisconnectInFreezeWindow(_ input: IntakeFenceInput) async throws {
+        // The adapter case of the freeze window: the frame passed #1053's check before the
+        // disconnect invalidated the stamp, so only the keeper's intake can refuse it.
+        let f = await IntakeFenceFixture()
+        try await f.libraryJoin()
+        defer { f.resumeOnExit() }
+        let sender = try await f.sendHeldInFreeze(input, amount: 7)
+        await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client)
+        #expect(await f.generation == nil, "control: the disconnect's keeper leave removed the entry")
+        await f.release(sender)
+
+        let state = await f.state
+        #expect(state.total == 0, "the frame of a session that disconnected isn't applied")
         #expect(state.log == ["join", "leave"])
         #expect(f.refusals == ["left"])
     }
