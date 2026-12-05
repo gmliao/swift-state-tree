@@ -26,12 +26,15 @@ own grant. External calls (`uses: owner/repo/...@ref`) are out of scope.
 
 The reader is narrow and strict, for this repository's layout (no YAML library: the hook's
 container has none). Top-level keys at column 0, jobs at two spaces under `jobs:`, a job's keys at
-four, a block's scope lines two spaces deeper than its `permissions:` key, or the block on the
+the indent of its first key (a line between that and the job's is refused), a block's scope lines
+two spaces deeper than its `permissions:` key, or the block on the
 key's line as `read-all`, `write-all`, `{}` or a one-line `{ scope: level, ... }`; the events
 of `on:` at two spaces (`event:` or `- event`), or on its line (one event or a `[ ... ]` list). A permissions
 line it can't read (an unknown scope or level, another indent, a tab, a duplicate, an empty
-block), a job key it doesn't know, a local call outside .github/workflows/ or a call cycle is
-Unreadable (exit 2), never a pass.
+block), a jobs line it doesn't know, a near-miss of a job's `permissions:` or `uses:` key (quoted,
+spaced before the colon, a `?` complex key, a `<<` merge key), a local call outside
+.github/workflows/ or a call cycle is Unreadable (exit 2), never a pass: strict means refusing a
+near-miss, not skipping it.
 
 Usage: scripts/check-workflow-permissions.py [--self-test] [--repo-default read|write] [repo root]
 Exit: 0 every call grants enough, 1 a call grants less than a callee asks, 2 unreadable or usage.
@@ -55,6 +58,7 @@ SCOPE_LINE = re.compile(r"([a-z-]+):\s*([a-z]+)\s*(?:#.*)?$")
 FLOW = re.compile(r"\{\s*(.*?)\s*\}")
 LOCAL_CALL = re.compile(r"\./\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)")
 TRAILING_COMMENT = re.compile(r"\s+#.*$")
+NEAR_KEY = re.compile(r"""\s*["']?\s*(?:permissions|uses)\s*["']?\s*:""")
 EVENT = re.compile(r"  (?:- )?([a-z_]+)(?::.*)?")
 EVENT_LIST = re.compile(r"\[\s*([a-z_]+(?:\s*,\s*[a-z_]+)*)\s*\]|([a-z_]+)")
 
@@ -116,13 +120,14 @@ def read_workflow(name: str, text: str) -> dict:
     section = None
     block = None  # (indent of its scope lines, the dict being filled, where, setter)
     job = None
+    key_indent = None  # the current job's key indent, from its first key
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         lead = line[:len(line) - len(line.lstrip(" \t"))]
         indent = len(lead)
         where = f"{name}:{number}"
-        if "\t" in lead and (indent <= 6 or block is not None):
+        if "\t" in lead and (indent <= (key_indent or 4) + 2 or block is not None):
             raise Unreadable(f"{where}: a tab the reader doesn't read")
         if block is not None:
             scope_indent, named, block_where, setter = block
@@ -174,25 +179,37 @@ def read_workflow(name: str, text: str) -> dict:
             continue
         if section != "jobs":
             continue
-        if indent < 4:
+        if indent <= 2 or job is None:
             m = JOB.fullmatch(line)
             if indent != 2 or not m:
                 raise Unreadable(f"{where}: a jobs line the reader doesn't know: {line.strip()!r}")
-            job = m.group(1)
+            job, key_indent = m.group(1), None
             if job in wf["jobs"]:
                 raise Unreadable(f"{where}: job {job} given twice")
             wf["jobs"][job] = {"permissions": None, "uses": None}
             continue
-        if indent != 4:
+        # The job's keys sit at the indent of its first key; a line between that and the job's own
+        # is refused, deeper lines (a key's value, a step's keys) are skipped.
+        if key_indent is None:
+            key_indent = indent
+        if indent < key_indent:
+            raise Unreadable(f"{where}: a job line at an indent the reader doesn't read: {line.strip()!r}")
+        if indent != key_indent:
             continue
         entry = wf["jobs"][job]
-        body = line[4:]
+        body = line[key_indent:]
+        if not (body.startswith("permissions:") or body.startswith("uses:")):
+            # Strict means refusing a near-miss, not skipping it: a quoted or spaced form of either
+            # key, a complex key or a merge key is YAML GitHub reads, and the reader doesn't.
+            if NEAR_KEY.match(body) or body.startswith(("?", "<<")):
+                raise Unreadable(f"{where}: a job key form the reader doesn't read: {body.strip()!r}")
+            continue
         if body.startswith("permissions:"):
             if entry["permissions"] is not None:
                 raise Unreadable(f"{where}: permissions given twice in job {job}")
             grant = inline_block(where, body[len("permissions:"):])
             if grant is None:
-                block = (6, {}, where, lambda g, e=entry: e.__setitem__("permissions", g))
+                block = (key_indent + 2, {}, where, lambda g, e=entry: e.__setitem__("permissions", g))
             else:
                 entry["permissions"] = grant
         elif body.startswith("uses:"):
@@ -426,6 +443,40 @@ def self_test() -> bool:
           "callee.yml": callee(job_perms=GATE)}, "read", ["actions: write, the call grants actions: none"]),
         ("an on: line the reader doesn't know",
          {"caller.yml": caller(READ).replace("  schedule:", "  push:\n  schedule :"), "callee.yml": callee()}, "read", "unreadable"),
+        ("no block anywhere: the restricted repository default reads packages",
+         {"caller.yml": caller(), "callee.yml": callee(job_perms="    permissions:\n      packages: read")}, "read", 0),
+        # A job's keys at another indent are read at that indent, never skipped (#1082 review).
+        ("a callee job with its keys at six spaces is read",
+         {"caller.yml": caller(READ),
+          "callee.yml": "name: C\non:\n  workflow_call:\njobs:\n  prose-gate:\n      runs-on: x\n"
+                        "      permissions:\n        contents: read\n        actions: write\n"
+                        "      steps:\n      - run: echo\n"}, "read",
+         ["callee.yml job prose-gate asks actions: write, the call grants actions: none"]),
+        ("a caller job with its keys at six spaces is read",
+         {"caller.yml": "name: A\non:\n  push:\npermissions:\n  contents: read\njobs:\n  call:\n"
+                        "      uses: ./.github/workflows/callee.yml\n",
+          "callee.yml": callee(job_perms=GATE)}, "read", ["caller.yml job call -> callee.yml job prose-gate"]),
+        ("a job line between the job's indent and its keys'",
+         {"caller.yml": caller(READ), "callee.yml": callee() + "  odd:\n      runs-on: x\n    permissions: write-all\n"},
+         "read", "unreadable"),
+        ("jobs at four spaces under jobs:",
+         {"caller.yml": caller(READ),
+          "callee.yml": "name: C\non:\n  workflow_call:\njobs:\n    prose-gate:\n      permissions: write-all\n"},
+         "read", "unreadable"),
+        ("a quoted permissions key",
+         {"caller.yml": caller(READ), "callee.yml": callee(job_perms='    "permissions":\n      actions: write')},
+         "read", "unreadable"),
+        ("a spaced permissions key",
+         {"caller.yml": caller(READ), "callee.yml": callee(job_perms="    permissions :\n      actions: write")},
+         "read", "unreadable"),
+        ("a quoted uses key",
+         {"caller.yml": caller(READ).replace("    uses: ./", "    'uses': ./"), "callee.yml": callee(job_perms=GATE)},
+         "read", "unreadable"),
+        ("a merge key in a job",
+         {"caller.yml": caller(READ), "callee.yml": callee(job_perms="    <<: *grant")}, "read", "unreadable"),
+        ("a complex key in a job",
+         {"caller.yml": caller(READ), "callee.yml": callee(job_perms="    ? permissions\n    : write-all")},
+         "read", "unreadable"),
         ("a call cycle", {"caller.yml": caller(READ), "callee.yml": callee() + "  back:\n    uses: ./.github/workflows/callee.yml\n"},
          "read", "unreadable"),
         ("an unknown scope", {"caller.yml": caller("permissions:\n  content: read"), "callee.yml": callee()}, "read", "unreadable"),
@@ -473,9 +524,13 @@ def self_test() -> bool:
                 print(f"FAIL {name}: expected {expected!r}, got {got!r}"
                       + (f" ({detail})" if got == "unreadable" else ""), file=sys.stderr)
     # The exit codes, on the first cases' trees.
-    for files, want in (({"caller.yml": caller(READ), "callee.yml": callee(job_perms=GATE)}, 1),
-                        ({"caller.yml": caller(READ, GATE), "callee.yml": callee(job_perms=GATE)}, 0),
-                        ({"caller.yml": caller("permissions:\n  contents: admin")}, 2)):
+    exits = (({"caller.yml": caller(READ), "callee.yml": callee(job_perms=GATE)}, 1),
+             ({"caller.yml": caller(READ, GATE), "callee.yml": callee(job_perms=GATE)}, 0),
+             ({"caller.yml": caller("permissions:\n  contents: admin")}, 2),
+             # Jobs at four spaces: unreadable (2), not a KeyError's exit 1, the findings code.
+             ({"caller.yml": caller(READ),
+               "callee.yml": "name: C\non:\n  workflow_call:\njobs:\n    prose-gate:\n      runs-on: x\n"}, 2))
+    for files, want in exits:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / WORKFLOWS).mkdir(parents=True)
@@ -486,7 +541,7 @@ def self_test() -> bool:
             if got != want:
                 failures += 1
                 print(f"FAIL exit code: expected {want}, got {got}", file=sys.stderr)
-    total = len(cases) + 3
+    total = len(cases) + len(exits)
     print(f"check-workflow-permissions self-test: {total - failures}/{total} passed")
     return failures == 0
 
