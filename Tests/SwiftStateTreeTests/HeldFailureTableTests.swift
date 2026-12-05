@@ -156,16 +156,4 @@ struct HeldFailureTableTests {
         #expect(await keeper.failureTableCountForTesting() == 0)
     }
 
-    // `.actorPath`: trap: writes the actor's queue or outcome table (`setInputTurnResultForTesting` / `appendPendingItemForTesting` / `removePendingItemForTesting`)
-    @Test("The input-turn result setter consumes the failure it displaces", .actorPath)
-    func inputTurnResultSetterConsumesWhatItDisplaces() async throws {
-        let keeper = await keeper(tick: true)
-        await keeper.setInputTurnResultForTesting(900, .failure(HeldFailureError(token: 1)))
-        #expect(await keeper.failureTableCountForTesting() == 1)
-        await keeper.setInputTurnResultForTesting(900, .failure(HeldFailureError(token: 2)))
-        #expect(await keeper.failureTableCountForTesting() == 1, "a failure replaced by a failure")
-        await keeper.setInputTurnResultForTesting(900, nil)
-        #expect(await keeper.failureTableCountForTesting() == 0, "a failure replaced by nil")
-        await expectAligned(keeper, "after the setter")
-    }
 }

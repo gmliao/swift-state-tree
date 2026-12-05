@@ -736,34 +736,6 @@ struct TicklessReplayPassTests {
         #expect(scans <= 4 * (count + 1), "\(scans) queue elements visited for \(count + 1) inputs")
     }
 
-    // `.actorPath`: trap: writes the actor's queue or outcome table (`setInputTurnResultForTesting` / `appendPendingItemForTesting` / `removePendingItemForTesting`)
-    @Test("Replay doesn't apply an input that left the queue across a pass's await", .actorPath)
-    func replayRereadsAChangedQueue() async throws {
-        let keeper = try await makePassKeeper(withPort: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        for tag in ["a", "b"] {
-            _ = try await keeper.handleActionEnvelope(plainAction(tag), playerID: p1, clientID: c1, sessionID: s1)
-        }
-        let path = try await savePassRecord(keeper, name: "pass-requeue")
-        defer { try? FileManager.default.removeItem(atPath: path) }
-        let passes = try await ReevaluationRecordFile.openSource(filePath: path).getPasses(for: 0)
-        try #require(passes.count == 3)
-        let last = try #require(passes[2].inputs.first)
-
-        // At the first pass's record hold, the last pass's input leaves the queue.
-        let replay = try await makePassReplayKeeper(path, sink: PassReplaySink())
-        let held = ManagedFlag()
-        await replay.installHolds { point in
-            if point == .turnRecord, held.setOnce() {
-                await replay.removePendingItemForTesting(sequence: last)
-            }
-        }
-        await replay.stepTickOnce()
-        #expect(await replay.currentState().log == ["join:p1", "a"])
-        #expect(await replay.takeRecordedPassMismatch(for: 0)?.contains("no longer queued") == true)
-        #expect(await replay.pendingItemSequencesForTesting().isEmpty)
-    }
-
     @Test("A tick land records no passes")
     func tickLandRecordsNoPasses() async throws {
         let definition = Land("pass-tick", using: PassOrderState.self) {

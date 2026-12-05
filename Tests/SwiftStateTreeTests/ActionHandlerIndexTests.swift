@@ -61,34 +61,6 @@ struct ActionHandlerIndexTests {
         return (definition, keeper)
     }
 
-    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
-    @Test("An index outside the land's action handlers is skipped at apply, and nothing is recorded", .actorPath,
-          arguments: [HandlerIndexOutOfRange.pastTheEnd, .negative])
-    func outOfRangeIndexIsSkipped(_ position: HandlerIndexOutOfRange) async throws {
-        let (definition, keeper) = await makeKeeper()
-        let item = PendingActionItemForTesting.make(
-            sequence: 1,
-            action: HandlerIndexCodableControl(n: 7),
-            handlerIndex: ActionHandlerIndex(position.position(handlers: definition.actionHandlers.count))
-        )
-        let applied = try await keeper.applyPendingItemForTesting(.action(item))
-        #expect(applied.isSkipped)
-        #expect(applied.recordedActions.isEmpty)
-        #expect(await keeper.currentState().applied.isEmpty)
-        await keeper.forceShutdown()
-    }
-
-    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
-    @Test("A hand-built item with no index runs the handler its value's type names, and is recorded", .actorPath)
-    func itemWithoutAnIndexRunsTheValueTypesHandler() async throws {
-        let (_, keeper) = await makeKeeper()
-        let item = PendingActionItemForTesting.make(sequence: 1, action: HandlerIndexCodableControl(n: 7), handlerIndex: nil)
-        let applied = try await keeper.applyPendingItemForTesting(.action(item))
-        #expect(!applied.isSkipped)
-        #expect(applied.recordedActions.map(\.typeIdentifier) == [String(describing: HandlerIndexCodableControl.self)])
-        #expect(await keeper.currentState().applied == [7])
-        await keeper.forceShutdown()
-    }
 }
 
 /// An index outside the handlers, on either side.

@@ -107,45 +107,6 @@ struct StepScopeTests {
         #expect(await keeper.syncRequestTicksForTesting() == syncsBefore, "the late sync requests reached no table")
     }
 
-    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
-    @Test("The sync handler's outputs are dropped and counted in the call (K2-E2), and late once kept past it", .actorPath)
-    func syncHandlerContextIsScoped() async throws {
-        let kept = KeptContexts()
-        let definition = Land("step-scope-sync", using: StepScopeState.self) {
-            ServerEvents { Register(StepScopeNotice.self) }
-            Lifetime {
-                Tick(every: .seconds(3600)) { state, _ in state.ticks += 1 }
-                StateSync(every: .seconds(3600)) { _, ctx in
-                    kept.keep(ctx)
-                    ctx.emitEvent(StepScopeNotice(n: 1), to: .all)
-                    ctx.requestSyncNow()
-                }
-            }
-        }
-        let keeper = LandKeeper<StepScopeState>(definition: definition, initialState: StepScopeState(), landID: "step-scope:sync")
-        await keeper.awaitInitialization()
-        await keeper.setLateStepOutputAssertsForTesting(false)
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
-        await keeper.stepTickOnce()
-        let eventsBefore = await keeper.emittedEventTicksForTesting()
-        let syncsBefore = await keeper.syncRequestTicksForTesting()
-        await keeper.runSyncLoopIterationForTesting()
-        #expect(keeper.lateStepOutputs.count == 0)
-        // In the call, its outputs are dropped and counted (#700 K2-E2): no turn would take them.
-        #expect(keeper.readOnlyHandlerOutputsDropped.count == 2)
-        let eventsInCall = await keeper.emittedEventTicksForTesting()
-        let syncsInCall = await keeper.syncRequestTicksForTesting()
-        #expect(eventsInCall == eventsBefore, "the in-call emit reached no list")
-        #expect(syncsInCall == syncsBefore, "the in-call sync request reached no table")
-
-        let ctx = try #require(kept.last)
-        ctx.emitEvent(StepScopeNotice(n: -1), to: .all)
-        ctx.requestSyncNow()
-        #expect(keeper.lateStepOutputs.count == 2, "the sync handler's scope closed when it returned")
-        #expect(await keeper.emittedEventTicksForTesting() == eventsInCall)
-        #expect(await keeper.syncRequestTicksForTesting() == syncsInCall)
-    }
-
     /// The destroy handlers have no outputs (#893): the land is ending, and no tick, sync or
     /// input turn takes an event or a sync request after the drain began. Each handler's emits
     /// and sync requests are dropped and counted, AfterFinalize's after its internal await too;

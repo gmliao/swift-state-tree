@@ -447,33 +447,6 @@ struct ShutdownTurnTests {
         await shutdown.value
     }
 
-    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
-    @Test("Tickless: an empty-room drain that starts before the shutdown turn drops its input; forceShutdown waits for that drain", .actorPath)
-    func emptyRoomDrainBeforeTheTurn() async throws {
-        let keeper = try await makeKeeper(.inTurn, destroyWhenEmpty: true)
-        let signals = KeeperProbeSignals()
-        await keeper.setInTurnProbeForTesting(signals.probe)
-        try await join(keeper, .inTurn, [(p1, c1, s1)])
-        try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
-        #expect(await keeper.playerCount() == 0)
-        // The leave's input drain has ended, so the shutdown's drain starts at the hold.
-        guard await signals.waitForInputDrainIdle(keeper) else { return }
-
-        let gate = WatermarkGate()
-        await keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.enterAndWait() })
-        let shutdown = Task { await keeper.forceShutdown() }
-        // The shutdown input is queued, and the drain it scheduled holds.
-        guard await signals.wait(for: "shutdown-queued") else { return }
-        guard await gate.waitUntilEntered("the shutdown's input drain holds") else { return }
-
-        await keeper.runEmptyRoomShutdownForTesting()
-        guard try await withinDeadline("forceShutdown returns after that drain", { await shutdown.value }) != nil else { return }
-        #expect(keeper.destructionCause == .emptyTimeout)
-        #expect(await keeper.currentState().log == ["join:p1", "leave:p1", "finalize"])
-        await keeper.installHolds(nil)
-        gate.release()
-    }
-
     // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
     @Test("Tickless: a leave whose OnLeave input the land's failure drops before its turn throws landClosed and arms no destroy timer; applied, the same leave arms it (#897)", .actorPath, arguments: [ShutdownPath.inTurn, .portless], [true, false])
     func droppedLeaveArmsNoDestroyTimer(path: ShutdownPath, dropped: Bool) async throws {

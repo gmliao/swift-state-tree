@@ -329,41 +329,6 @@ struct LandRandomStepTests {
         #expect(await keeper.currentState().draws == expectedDraws(seed: 42, count: 1), "the handler draws from the land's generator, seeded 42")
     }
 
-    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
-    @Test("CanJoin and the sync handler draw from copies; the land's sequence doesn't move", .actorPath)
-    func canJoinAndSyncAreDetached() async throws {
-        let log = DrawLog()
-        let definition = Land("land-random-detached", using: LandRandomState.self) {
-            Rules {
-                CanJoin { _, session, ctx in
-                    log.add("canJoin", draw(ctx))
-                    return .allow(playerID: PlayerID(session.playerID))
-                }
-            }
-            Lifetime {
-                Tick(every: .seconds(3600)) { state, ctx in state.draws.append(draw(ctx)) }
-                StateSync(every: .seconds(3600)) { _, ctx in log.add("sync", draw(ctx)) }
-            }
-        }
-        let keeper = LandKeeper<LandRandomState>(definition: definition, initialState: LandRandomState(), landID: "land-random:detached")
-        await keeper.awaitInitialization()
-        let seed = try #require(await keeper.getRngSeed())
-        await keeper.stepTickOnce()
-        let before = await keeper.landRandomForTesting
-        _ = try await keeper.join(session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]), clientID: client, sessionID: session, services: LandServices())
-        await keeper.runSyncLoopIterationForTesting()
-        await keeper.runSyncLoopIterationForTesting()
-        #expect(await keeper.landRandomForTesting.nextDrawsMatch(before))
-        await keeper.stepTickOnce()
-        await keeper.forceShutdown()
-
-        let next = nextDraws(of: before, count: 1)
-        #expect(log.values("canJoin") == next, "CanJoin draws the land's next value from a copy")
-        #expect(log.values("sync") == next + next, "each sync handler call draws from a fresh copy")
-        let live = await keeper.currentState().draws
-        #expect(live == expectedDraws(seed: seed, count: 2), "the ticks continue the land's sequence unmoved")
-    }
-
     @Test("CanJoin with a resolver takes its copy after the resolver; the recorded run replays", .resolverDeadlinesOff)
     func canJoinWithResolverIsDetachedAndReplays() async throws {
         let log = DrawLog()

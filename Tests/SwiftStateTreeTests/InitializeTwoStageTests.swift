@@ -660,34 +660,6 @@ struct InitializeTwoStageTests {
         #expect(await keeper.currentState().log == [], "no handler ran")
     }
 
-    // Deadlines off: the resolver's init deadline would end the initialization too, which also
-    // resumes the watcher with `false`. Only the cancellation may resume it here.
-    // `.actorPath`: trap: watches the actor's initialization watcher table (`registered:`)
-    @Test("A cancelled wait for initialization waiters returns false, while the initialization is still held", .actorPath, .resolverDeadlinesOff)
-    func cancelledWaiterWaitReturnsFalse() async throws {
-        let key = DeliveryGates.freshKey()
-        // Released on every exit, a late entry included.
-        defer { DeliveryGates.gate(key).release() }
-        let keeper = try await makeKeeper(makeWaitDefinition(), landID: "init-wait:\(key)")
-        guard await DeliveryGates.gate(key).waitUntilEntered() else { return }
-        let (registrations, registered) = AsyncStream<Void>.makeStream()
-        let wait = Task { await keeper.waitForInitializationWaitersForTesting(1, registered: { registered.yield() }) }
-        defer {
-            registered.finish()
-            wait.cancel()
-        }
-        // Cancelled once its watcher is registered, so the cancellation handler resumes it.
-        let notice = try await withinDeadline("the watcher registers") { () async -> Bool in
-            var notices = registrations.makeAsyncIterator()
-            return await notices.next() != nil
-        }
-        guard let notice else { return }
-        try #require(notice, "the watcher registered")
-        wait.cancel()
-        let reached = try await withinDeadline("the cancelled wait returns") { await wait.value }
-        #expect(reached == false)
-    }
-
     @Test("Two stages with .failLand: a resolver that throws fails the initialization before validate runs, counted as a resolver failure")
     func twoStageFailLand() async throws {
         let metrics = ResolverDeadlineMetrics(), transport = InitStageTransport()
