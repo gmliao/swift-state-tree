@@ -745,6 +745,10 @@ extension KeeperModel: TurnMachine {
     /// a refused firing would leave its ticket current with no timer left to run. Its step
     /// re-checks the ticket and the room (Review r4 on #1037). The choice
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
+    // #1087 probe, NOT FOR MERGE: built with -DPROBE1087_ESHELL, the machine stays generic.
+    #if PROBE1087_ESHELL
+    @_semantics("optimize.sil.specialize.generic.never") @inline(never)
+    #endif
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
         case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitRequestedSyncWork, .awaitInFlightWork, .awaitWaitCount, .awaitInputDrainIdle, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting: .control
@@ -752,6 +756,10 @@ extension KeeperModel: TurnMachine {
         }
     }
 
+    // #1087 probe, NOT FOR MERGE: built with -DPROBE1087_ESHELL, the machine stays generic.
+    #if PROBE1087_ESHELL
+    @_semantics("optimize.sil.specialize.generic.never") @inline(never)
+    #endif
     mutating func handle(_ input: KeeperInput<State>, _ turn: inout Turn<KeeperModel<State>>) {
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
@@ -1235,6 +1243,10 @@ extension KeeperModel: TurnMachine {
     /// A sync follow-up's request abandoned (K2-2 commit 3c): `.keyEnded` at the core's end, or
     /// `.cancelled` when an attach or detach left a writer-drain retry on the old port. Its
     /// worker is cancelled (#988); its slot or binding and its work end here.
+    // #1087 probe, NOT FOR MERGE: built with -DPROBE1087_ESHELL, the machine stays generic.
+    #if PROBE1087_ESHELL
+    @_semantics("optimize.sil.specialize.generic.never") @inline(never)
+    #endif
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel<State>>) {
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
@@ -1632,6 +1644,10 @@ extension KeeperModel: TurnMachine {
         }
     }
 
+    // #1087 probe, NOT FOR MERGE: built with -DPROBE1087_ESHELL, the machine stays generic.
+    #if PROBE1087_ESHELL
+    @_semantics("optimize.sil.specialize.generic.never") @inline(never)
+    #endif
     mutating func answer(_ query: KeeperQuery, _ turn: inout Turn<KeeperModel<State>>) -> KeeperAnswer<State> {
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
