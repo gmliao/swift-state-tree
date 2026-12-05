@@ -21,28 +21,32 @@ struct CoreFairnessTests {
 
     /// Meaningful on a pool of one thread (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS,
     /// `taskset -c 0` on Linux, where one CPU can still time-slice a second worker; plan § Probes,
-    /// run 2), as `LaunchYieldTests.timerRunsBesideTheChain` is. The stop is an input to the
-    /// chain's own core, sent by a task that waits for the chain's first step: on one thread that
-    /// task runs only if the chain gives the thread back. Without a yield on the path, the chain
-    /// ends at its cap. On a wider pool the stop has a thread of its own and the check holds
-    /// either way. No wall clock: the stop is sent as soon as the stopper runs.
-    @Test("A stop sent beside a self-rescheduling chain steps before the chain's cap",
+    /// run 2), as `LaunchYieldTests.timerRunsBesideTheChain` is. The stop comes from a timer
+    /// that a task starts once the chain has stepped, as in the probe: without a yield on the
+    /// path, the chain holds the only thread, the timer's task never runs, and the chain ends at
+    /// its cap. A stopper that sent at once was green on one CPU before the fix (plan § Order,
+    /// step 1), so the timer is the shape under test. It can't be red on a wider pool: there the
+    /// timer's task has a thread of its own, and the actor serves the stop between the chain's
+    /// jobs.
+    @Test("A timer started beside a self-rescheduling chain stops it before the chain's cap",
           arguments: [SelfChainMachine.Via.afterBatch, .selfQueue, .dueTimer, .selfMail])
     func stopStepsBesideTheChain(via: SelfChainMachine.Via) async {
         let chain = SelfChainActor()
         let run = Task { (try? await chain.sendAndWait(.start(cap: Self.cap, via: via), cancellation: .cancelsCall)) != nil }
-        let stopper = Task.detached {
+        let timer = Task.detached {
             guard await chain.started.wait() else { return }
+            // wall-clock: the timer is the task under test; it only has to fire while the chain runs
+            do { try await safeTaskSleep(for: .milliseconds(20)) } catch { return }
             await chain.send(SelfChainMachine.Input.stop)
         }
-        // The stopper ends on every exit: a failing run doesn't leave it parked or sending.
-        defer { stopper.cancel() }
+        // The timer ends on every exit: a failing run doesn't leave it parked or sending.
+        defer { timer.cancel() }
         guard await settled(run) else {
             Issue.record("\(via): the chain's start was refused or never answered")
             return
         }
         let steps = await chain.steps
-        #expect(await chain.stopped == .stop, "\(via): the chain ran \(steps) steps to its cap; the stop never stepped beside it")
+        #expect(await chain.stopped == .stop, "\(via): the chain ran \(steps) steps to its cap; the timer never ran beside it")
         #expect(steps > 0)
     }
 
