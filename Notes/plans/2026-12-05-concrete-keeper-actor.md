@@ -1,6 +1,12 @@
 # Specialize the keeper's action path: where E ends and C begins (#1097)
 
-Rev 2, 2026-12-05. Plan only, for Review. Rev 2 (the maintainer's two points) splits every mutating entry into a throwing prepare on a read-only view and a non-throwing apply, which moves the state out with `consume` instead of rebinding a pointer (§4.4, P8). It also adds what the turn core provides against a generic machine running unspecialized (§8.1, P9, P10). Rev 1 added §4.4 and P8 (Main's point: a type-erased handler entry must not copy the state out of its existential, or every copy-on-write buffer the handler mutates is copied in full), and names D24 in §9. Base: main 3c728337. The code was read at #1089's head (66e5b60f, K2-3, which deletes the keeper's actor path). This plan lands after #1089 and before #954's code.
+Rev 2b, 2026-12-05. Plan only. Rev 2b folds Review's NOT GO on rev 2 (issuecomment-7439551422):
+- MF-1 and MF-2 with the maintainer's choice (b): open the existential in place (§4.4, step 2);
+- MF-3 to MF-6 in §8, §8.1, §9 and §10;
+- the shoulds where marked;
+- the maintainer's API freedom: public API may change where it simplifies (no external users), so step 1 keeps no typealias bridges.
+
+Rev 2 (the maintainer's two points) splits every mutating entry into a throwing prepare on a read-only view and a non-throwing apply, which moves the state out with `consume` instead of rebinding a pointer (§4.4, P8). It also adds what the turn core provides against a generic machine running unspecialized (§8.1, P9, P10). Rev 1 added §4.4 and P8 (Main's point: a type-erased handler entry must not copy the state out of its existential, or every copy-on-write buffer the handler mutates is copied in full), and names D24 in §9. Base: main 3c728337. The code was read at #1089's head (66e5b60f, K2-3, which deletes the keeper's actor path). This plan lands after #1089 and before #954's code.
 
 ## 1. Summary
 
@@ -138,53 +144,57 @@ The handler entries wrap the user's typed closure: decode `Any` to the action ty
 
 P4's result: **CL ≈ C**: plain 21.1 k against 20.9 k (+0.8 %), equal under CMO, 0 % metadata in both. The table is built in `SwiftStateTree` from the `LandDefinition<State>`, and the DSL is unchanged.
 
-### 4.4 How an entry mutates the state: a read-only prepare, then a non-throwing move (P8)
+### 4.4 How an entry mutates the state: opened in place, the DSL unchanged (MF-1, the maintainer's (b))
 
-The model holds the state in an existential (`any StateNodeProtocol`). A mutating entry must not copy the value out while the existential still holds it. If it does, every copy-on-write buffer the handler mutates (arrays, dictionaries, the sync containers) is copied in full: O(state size) per call. P8 measures that copy on a state with a 10k-element array; the probes' small states would hide it.
+The model holds the state in an existential (`any StateNodeProtocol`). A mutating entry must not copy the value out while the existential still holds it. If it does, every copy-on-write buffer the handler mutates (arrays, dictionaries, the sync containers) is copied in full: O(state size) per call (P8).
 
-**What throws, and where (the audit, at 66e5b60f).** No user body throws after it writes (#586, `LandDSL.swift:909–914`). Only the erased `invoke` wrappers throw, and only before the write:
+**The audit (rev 2, upheld by Review).** No user body throws after it writes. Only the erased wrappers throw, from the payload cast, the decode or `validate`, all before the first write. That holds for:
+- actions (single, two-stage, with 1 or 2 resolvers);
+- client events;
+- server inputs;
+- OnInitialize (the plan and resolver forms);
+- OnJoin, OnLeave, tick, OnDestroyWhenEmpty and OnFinalize.
 
-| Entry | Erased form today | What throws | Before the write? |
-|---|---|---|---|
-| Action, every form (`HandleAction`: single, two-stage, with 1–3 resolvers; `makeActionHandler`, `twoStage`, `LandDSL+Resolvers.swift`) | `(inout State, Any, LandContext) throws -> any ResponsePayload` | the payload cast (`LandError.invalidActionType`); `validate` (`State` as a constant, plus the resolvers' outputs) | yes. Every body and `apply` is non-throwing |
-| Client event (`HandleEvent` forms; `AnyClientEventHandler.handler` and `decodedHandler`) | `(inout State, …) throws -> Void/Bool` | the decode (it returns early and writes nothing); `validate` | yes |
-| Server input (`HandleServerInput` forms; `AnyServerInputHandler.handler`) | `(inout State, any ServerInputPayload, LandContext) throws -> Void` | `validate` (the payload cast is a precondition) | yes |
-| OnInitialize (`InitializeHandler`: single; the plan form `validate` → `Plan` → `apply`; the resolver forms through `init(invoke:)`) | `(inout State, LandContext) throws -> Void` | `validate` | yes |
-| OnJoin, OnLeave, tick, OnDestroyWhenEmpty, OnFinalize | `(inout State, LandContext) -> Void` | nothing | n/a |
-| CanJoin (all forms) | `(State, PlayerSession, LandContext) throws -> JoinDecision` | the body, on a read-only `State` | it never writes |
-| sync handler, AfterFinalize | `(State, LandContext) [async] -> Void` | nothing; read-only | it never writes |
+CanJoin, the sync handler and AfterFinalize read only. Each form carries its own rule text: `LandDSL.swift:910–915` (actions and events), `ServerInput.swift:150`, `LandDSL.swift:666/716/744/789`.
 
-**The shape.** Every mutating table entry is two closures:
+**The shape: (b), chosen by the maintainer.** The DSL's erased storage is unchanged: the fused, throwing closures stay, typed on `State`. The table holds, per handler, one generic entry. The keeper opens the existential (SE-0352) and calls it, and the entry rebinds the opened value to the land's `State`, the identical type, and runs the stored closure on it in place:
 
 ```swift
-struct MutatingEntry {
-    /// The payload check and `validate`, on the state as a `let`. May throw; writes nothing.
-    let prepare: (any StateNodeProtocol, Any, LandContext) throws -> any Sendable   // the plan
-    /// The write. Can't throw, so the state is always put back.
-    let apply: (inout any StateNodeProtocol, Any, any Sendable, LandContext) -> any ResponsePayload
+// In the table, built from LandDefinition<S> (S known):
+func apply<T: StateNodeProtocol>(_ state: inout T, _ input: Any, _ ctx: LandContext) throws -> Outcome {
+    precondition(T.self == S.self, "LandOps: a state of another type")
+    return try withUnsafeMutablePointer(to: &state) {
+        try $0.withMemoryRebound(to: S.self, capacity: 1) { try handler.invoke(&$0.pointee, input, ctx) }
+    }
 }
-// apply, built where S is known (the table's builder, generic over S):
-{ state, input, plan, ctx in
-    var s = (consume state) as! S     // a move, also at -Onone
-    let response = typedApply(&s, input as! A, plan as! Plan, ctx)
-    state = s                          // reinitialized on the only path out
-    return response
-}
+// At the call site (step 3), the existential opened as T:
+try ops.apply(&m.state, input, ctx)    // m.state: any StateNodeProtocol
 ```
 
-`consume` on the `inout` parameter (SE-0366) is legal because the non-throwing `apply` reinitializes the parameter on its only path out. It makes the move explicit:
-- **at -O:** plain copy-out is already moved by the optimizer;
-- **at -Onone:** plain copy-out copies (P8: +1 malloc per call over M). `swift test` runs at -Onone, so step 2's buffer-identity test needs the explicit move.
+Why this is sound and cheap:
+- **Sound.** The rebind is to the identical type, which is well defined, and the precondition checks that the types are identical. The model's storage stays initialized during the handler. A throw leaves the state as the handler left it, which is today's semantics for `try handler.invoke(&m.state, …)`.
+- **Cheap.** P8's open-in-place shape: 663 instructions and 0 mallocs per call with a boxed state at -O; at -Onone no extra malloc over M. There's no new box, and the DSL, its `Plan` and the client event's `Bool` contract are untouched.
+- **Compiles.** Review typechecked the spelling on Swift 6.4.2.
 
-The read-only entries are a cast to a `let`, which copies no buffer (P8's read shape): `canJoin`, the sync handler, AfterFinalize (on its snapshot), `stateHashAndSnapshot` and the facade's `currentState()`. `clearDirty` is a mutating entry with no prepare.
+How each kind of entry reaches the state:
+- **Entries that need no table (should):** they open the existential at the call (SE-0352):
+  - `clearDirty()`, a mutating requirement (`StateNodeProtocol.swift:238`), dispatches in place through the witness;
+  - `calculateStateHashAndSnapshot` is generic (`ReevaluationEngine.swift:582`);
+  - the port requirements `runSyncPhaseInTurn` (`LandKeeperTransport.swift:198`) and `runSettlePhaseInTurn` (`:327`);
+  - `makeState`: store the metatype, since `init()` is a requirement.
+- **The table keeps** the handlers and the resolver builds.
+- **Read-only uses** (CanJoin, the sync handler, the facade's `currentState()`) open the existential or cast at the edge.
 
-**No entry needs `withConcrete`.** It was rev 1's in-place opening through unsafe pointer rebinding. No entry throws after writing (the audit above), so the move is always completed. The rebinding and its review track go away.
+**The tests that pin it.** In step 2 (MF-2), the entry is called with `T = State` on the still-typed model; in step 3, on the opened existential. So the test means the same thing in both steps:
+- a state with a large array, its capacity reserved;
+- an action whose `apply` writes an element at a fixed index;
+- the assertion that the array's buffer base address (`withUnsafeBufferPointer`; only the address is held, not a copy of the state) is unchanged across a successful action, at -Onone (`swift test`).
 
-**The one cost the move keeps (P8, boxed state).** A land's state is larger than the existential's 3-word inline buffer, so it lives in a heap box, and `state = s` puts the value into a new box. That's one small allocation per mutating call: about 1,600 instructions over the in-place floor, and constant in the state's size (no buffer is copied).
-- **Instructions:** P8 measured 2,189 instructions with 1 malloc for consume-move, against 663 with 0 for open-in-place and 171 for the concrete floor. On the keeper floor's 177.7 k per plain action, the move's cost is under 1 %.
-- **Fallback:** if step 3's gate (arm A within 5 % of arm M) misses and the profile names the box, `withConcrete`'s in-place opening is the measured alternative (0 mallocs). It would be added then, with its own review.
+Any new allocation is pinned in `LandKeeperAllocationBudgetTests`, where today's budget is 7 for the empty tick and 10 for the tickless action. A throwing `validate` leaves the state untouched, as today.
 
-**The test that pins it (step 2).** A state with a large array, a two-stage action whose `validate` can throw and whose `apply` appends. The array's buffer base address (`withUnsafeBufferPointer`) must be unchanged across a successful action, at -Onone (`swift test`). The test fails on the plain copy-out adapter. A `validate` that throws leaves the state untouched; that's today's behavior and is tested again on the erased path.
+**The two-stage resolver forms (nit).** They compute the outputs once for `validate` and `apply` (`LandDSL+Resolvers.swift:101–104`) inside the fused closure. That's unchanged.
+
+Rev 2's prepare/apply split with `consume` is withdrawn, so its rule ("a state write happens only in a non-throwing apply") binds no future writer.
 
 ## 5. `TransportAdapter<State>` (#546)
 
@@ -204,7 +214,7 @@ The adapter is a generic actor over `State` (7.5 k lines). It reaches the keeper
 
 ## 7. Public API
 
-`SwiftStateTree` adds nothing. `SwiftStateTurns` adds one hook, from §8.1: `TurnDiagnostics.unspecializedStep`, which a host sets to log or to fail. That PR's Public API section names it.
+Public API may change where it simplifies (the maintainer, for #1097: no external users, no deprecation or typealias bridges); each step's PR lists its changes. Expected: the hoisted `Keeper…` types (step 1), the shape of `SettleTurnOutcome.settled` (step 1), and in `SwiftStateTurns` one hook, from §8.1: `TurnDiagnostics.unspecializedStep`, which a host sets to log or to fail. That PR's Public API section names it.
 - The nested public types of `LandKeeper<State>` (`LifecycleKind`, `PendingLifecycleItem`, `PendingAction<ID>`) move to the top level, and typealiases keep their old spellings.
 - `LandDefinition<State>`, `AnyActionHandler<State>` and the DSL keep their signatures.
 - P4 settled §4.3 on its first branch, so no DSL builder gains `@inlinable`.
@@ -214,29 +224,42 @@ Each PR runs `swift package diagnose-api-breaking-changes` against main and quot
 ## 8. The CI guard (extends #760's `check-turns-inlinable.sh`)
 
 - **What #760 checks today:** TurnsBench, a client of `SwiftStateTurns` in the same package, gets the step path specialized. It has a negative control.
-- **New case 1, the keeper:** build one executable outside `SwiftStateTree` that declares its own land and drives `submitAction`: the probe's arm A, as `Sources/KeeperStepBench`. Its symbols must show the following, with no generic `KeeperModel` entry:
+- **New case 1, the keeper (lands with step 3):** `Sources/KeeperStepBench`, one executable outside `SwiftStateTree` that declares its own land and drives `submitAction`. It is the keeper probe's harness made permanent (§10 step 3). Its symbols must show:
   - `KeeperModel.handle` as a non-generic function;
   - `TurnActor.runSegment`, `drainProducts`, `sendAndWait`, `launch` and `complete` specialized on `SwiftStateTree.LiveLandTurns`.
-  - **Negative control:** a copy of the check run on main's shape before step 3 (generic `KeeperModel`) must find the generic `handle` and fail. Like #760's control, this shows the check can tell the two apart.
-- **New case 2, the cross-package adopter (the #760 case):** a trimmed `Benchmarks/TurnsAdopterProbe` (arms E and C only), its own package depending on `SwiftStateTurns` by path. `TurnActor`'s step path must be specialized on the app's actor (E) and on the library's non-generic actor (C).
-- **The instruction budget (#954 D22 (c)):** `KeeperStepBench` doubles as the core's instruction-budget run on the measurement host, with instructions:u per action against a recorded budget. CI's runners don't expose perf counters, so CI runs only the symbol checks.
+
+  It can't land before step 3: it asserts the non-generic `handle` (MF-5).
+- **New case 2, the cross-package adopter (the #760 case):** a trimmed `Benchmarks/TurnsAdopterProbe` (arms E and C), its own package depending on `SwiftStateTurns` by path. `TurnActor`'s step path must be specialized on the app's actor (E) and on the library's non-generic actor (C).
+- **The standing negative control (MF-5):** P9's G shape, a generic driver in a library instantiated by an app. It is kept as a release fixture in the adopter package. Every run of the check must find its step path unspecialized, and the runtime detector must report it. A check that passes on it proves nothing. Rev 2's "a copy of the check run on main's shape" can't be rerun once step 3 removes the generic keeper, so this fixture replaces it.
+- **The instruction budget (#954 D22 (c)):** `KeeperStepBench` doubles as the per-step instruction count on the measurement host, against a recorded budget. CI's runners don't expose perf counters, so CI runs only the symbol checks. D22 (c) asks for a core-layer budget that catches a regression before the host; this plan doesn't provide it, and #954 still owes it (§9).
 
 ### 8.1 What the turn core provides, so the next adopter can't fall into this
 
-The class: a generic machine or actor instantiated from another module runs its step path unspecialized, silently. The core gives four guards:
+The class: a generic machine or actor instantiated from another module runs its step path unspecialized, silently. It has two halves:
+- **the generic actor:** the step path itself, A − E-shell in §2, 51–53 %;
+- **the generic machine under a concrete actor:** E-shell − M, 47–49 %.
 
-1. **The rule, in the core's docs.** `TurnMachine`'s and `TurnActor`'s doc comments, and the SwiftStateTurns guide in `docs/` (both languages), get the same sentence: a machine and its actor are non-generic; an app's types are erased at the machine's edge (a table of operations, `any P` with `P: PlainData` for values). The reason sits next to it: the core's step path is `@inlinable`, and it is specialized only where the actor's type is concrete. A generic actor in a library is instantiated by its users' modules, which can't specialize it (#1087: +264 k instructions per action).
-2. **The CI symbol check (§8's cases 1 and 2).** It covers a same-package executable for the keeper and a cross-package adopter (#760).
-3. **A runtime detector at no cost on the specialized path (P9).** `TurnActor.runSegment` checks `_isConcrete(Self.self)`, a transparent stdlib builtin that the optimizer folds to a constant.
-   - In a specialized copy it is `true`, and the check disappears.
-   - In the generic copy it is `false`, and the core reports once per actor type: a `TurnDiagnostics.unspecializedStep` hook, which logs by default and is fatal under a test flag.
-   - The check is meaningful only in optimized builds: at -Onone nothing is specialized, and P9's detector fires in every arm. So it's compiled under `#if !DEBUG`.
-   - Who it catches: an adopter's release build, a benchmark, and CI's release-mode symbol job, which runs `KeeperStepBench` with the fatal flag.
-4. **A compile-time check, as far as one exists (P10).**
-   - **The compiler:** it has no diagnostic for this. The declaring module can't know that its users instantiate across a module boundary.
-   - **A macro:** it can't see the conformance. An attached macro sees only its declaration, and `KeeperModel`'s `TurnMachine` conformance is an extension in another file (`KeeperMachine.swift:724`); `@PlainData`'s own doc states the limit.
-   - **What works for this repository:** a source lint, `scripts/check-turns-generic-machines.py`, in pre-push and CI's lint job. It finds every type that conforms to `TurnMachine` or `TurnActor` (on its declaration or on an extension) and is declared generic. P10's version finds exactly `KeeperModel` and `LiveLandTurns` in `Sources/`, plus two test types in `Tests/SwiftStateTurnsTests`. Those test types are machines instantiated in their own module, allow-listed with a reason. After step 3, `Sources/` must report none.
-   - **External adopters:** they get the docs' rule and the runtime detector.
+The core's guards, and which half each one covers:
+
+1. **The rule, in the core's docs** (both halves). `TurnMachine`'s and `TurnActor`'s doc comments, and the SwiftStateTurns guide in `docs/` (both languages): a machine and its actor are non-generic, and an app's types are erased at the machine's edge (a table of operations, `any P` with `P: PlainData` for values). The reason: the core's step path is `@inlinable` and specializes only where the actor's type is concrete. A generic `handle` compiled in a library runs generic even under a concrete actor (E-shell).
+2. **The CI symbol checks of §8** (both halves, in this repository). Case 1 asserts a non-generic `handle`, which covers the machine half; case 2 and the negative control cover the actor half.
+3. **A runtime detector: the generic-actor half only (MF-3, P9).**
+   - **What it does:** `TurnActor.runSegment` checks `_isConcrete(Self.self)`. The optimizer folds it to a constant: `true` in a specialized copy, where the check disappears, and `false` in the generic copy.
+   - **What it can't see:** the machine half. `M` is concrete in every specialized step. E-shell, a concrete actor over a generic `handle` compiled out of line, passes the check: P9's arm E is that shape, and it reported 0. The docs say so too. D25's macro (item 4) covers the machine half for adopters, and the symbol check covers it here.
+   - **It only logs (MF-5).** The first hit on a core sets a per-core one-shot `Bool`: a `TurnCore` stored var, under the `unchecked-state` rule's attribute. Only that first hit takes a global lock, to record the actor type once and call the `TurnDiagnostics.unspecializedStep` hook, which logs. There's no fatal flag in CI's release test run (`build-and-test.yml:376`): those lands step through the generic copy until step 3. A fatal flag is set only for `KeeperStepBench`, in step 3.
+   - **The build gate:** `_isDebugAssertConfiguration()`, not `#if !DEBUG`. `DEBUG` is a SwiftPM define, not the optimization level, so a plain `swiftc`, CMake or Bazel build would leave it unset and fire the detector at -Onone. A `TURNS_UNSPECIALIZED_CHECK_OFF` escape define is the opt-out, as `TURNS_EXCLUSIVITY_CHECKED` does.
+   - **The stability risk:** `_isConcrete` is `@_alwaysEmitIntoClient @_transparent` over `Builtin.isConcrete`, underscored, with no stability promise.
+     - Its removal would be a compile error.
+     - If folding moved earlier, it would read false everywhere, which is loud.
+     - A silent miss would need it to read true in a generic copy, and §8's negative control catches that.
+   - **After step 3,** every land shares one actor type, so "per type" no longer names the land. The hook's report carries the core's land ID.
+4. **A compile-time check (MF-6, P10, D25).**
+   - **The compiler** has no diagnostic for this: the declaring module can't know that its users instantiate it across a module boundary.
+   - **A macro that writes the conformance can reject a generic machine.** It sees the declaration it is attached to, generic clause included, as `@PlainData`'s extension macro does when it writes its requirement. The limit at `PlainData.swift:26` is about members other macros add, not the generic clause. Rev 2 was wrong to say a macro can't see the conformance: that's true only of a macro that doesn't write it, such as `KeeperModel`'s hand-written `extension KeeperModel: TurnMachine`.
+   - **That macro is D25** (`@TurnMachine`, #954), deferred to #954's plan. It could also emit a non-inlinable `_isConcrete(Self.self)` member for the step to call, which would close item 3's machine gap. The E-shell gap is an argument for D25.
+   - **Until then, in this repository:** a source lint, `scripts/check-turns-generic-machines.py`, in pre-push and CI's lint job (P10). It finds every type that conforms to `TurnMachine` or `TurnActor`, on its declaration or on an extension, and is declared generic.
+     - It lands with an exact allow-list (MF-5): `KeeperModel` and `LiveLandTurns`, removed in step 3, plus the two same-module test types in `Tests/SwiftStateTurnsTests` (`OrderModel`, `OrderActor`), kept with their reason.
+     - A conformer not on the list fails.
 
 ## 9. #954's design inputs: rows this plan changes
 
@@ -247,6 +270,7 @@ The class: a generic machine or actor instantiated from another module runs its 
 | D1 | A link's effect and its result input are cases of `KeeperEffect`/`KeeperInput`, which become non-generic. A link carries no `State`; the state it reads is the model's `any StateNodeProtocol` through `LandOps` |
 | D11 | "a single step run by name against a given state": the test support takes a typed `State` and erases it into the model, as `LandKeeper<State>`'s init does |
 | D14 | The reevaluation keeper shares the non-generic model and table (§6). The replay owner's 11 keeper entries keep their number; their types lose `<State>` |
+| D25 | A `@TurnMachine` macro that writes the conformance, and can reject a generic machine at compile time (§8.1 item 4). This plan's step 4 is its interim guard: the docs, the log-only detector, the source lint and the symbol checks. The E-shell gap of the runtime detector (§8.1 item 3) is an argument for it. #954's plan decides whether it lands with the chain API |
 | D24 | Answered by this plan: the types D24 names lose `<State>` (§3.3, §4.1); `LandKeeper<State>` stays as the public facade. #954's plan answers D24 against this table |
 | D22 | (a) a link's cost is measured on the non-generic machine; (b) the hot paths #1087 found (the generic step path and the generic `handle`) are removed by this plan; (c) the per-step budget run is §8's `KeeperStepBench` |
 
@@ -256,13 +280,40 @@ No other row changes. A design input for #546 (§5): the adapter's machine is no
 
 Each step is one PR, after #1089:
 
-1. **Hoist the nested types.** `LandKeeper<State>`'s nested types move to the top level as non-generic `Keeper…` types, with typealiases for the public ones. A pure move; the existing tests are the proof.
-2. **`LandOps`.** The per-land table, built from `LandDefinition<State>` at the keeper's init. `KeeperBehavior` holds it, and the handler, hash, dirty and sync sites call through it. The model is still generic in this step. Mutating entries are split into prepare and apply, and apply moves with `consume` (§4.4); the buffer-identity test pins it.
+0. **The SwiftStateTurns guards (MF-5).** Can land first:
+   - the docs' rule;
+   - the log-only runtime detector (§8.1 item 3);
+   - the source lint with its exact allow-list (§8.1 item 4);
+   - §8's case 2 and the standing negative control.
+1. **Hoist the nested types.** `LandKeeper<State>`'s nested types move to the top level as non-generic `Keeper…` types.
+   - **No typealias bridges:** the maintainer allows public API changes for #1097, since there are no external users. The public nested types move or rename outright, and their users (about 17 test references, plus `SwiftStateTreeTransport`) follow in the same PR.
+   - **`SettleTurnOutcome`'s typed `.settled(state:)`**, used from Transport (`TransportAdapter.swift:6505/6518`), may change shape. It is mapped at the facade's `settleTurn` (`LandKeeper.swift:1745`).
+   - **Each step's PR lists its public changes.**
+   - A pure move otherwise; the existing tests are the proof.
+2. **`LandOps`.** The per-land table, built from `LandDefinition<State>` at the keeper's init, with the generic `apply<T>` entries of §4.4. The model is still `State`-typed, and the entries are called with `T = State`. The buffer-identity test lands here.
 3. **The non-generic machine.**
-   - `KeeperModel.state` becomes `any StateNodeProtocol`; `KeeperModel`, its inputs, effects, replies and answers, `LiveLandTurns` and `KeeperOwner` lose `<State>`.
+   - `KeeperModel.state` becomes `any StateNodeProtocol`. `KeeperModel`, its inputs, effects, replies and answers, `LiveLandTurns` and `KeeperOwner` lose `<State>`, and the call sites open the existential (§4.4).
    - `LandKeeper<State>` erases on the way in and casts at the edge.
-   - The gate: the keeper probe's arm A within 5 % of arm M on both kinds, then the host's EncodingBenchmark A/B.
-4. **The guards of §8 and §8.1.** The CI symbol checks and the source lint go in this repo's scripts. The docs' rule and the runtime detector change `SwiftStateTurns`, so they are their own PR, which can land before step 1.
+   - `KeeperStepBench` (§8 case 1) lands here as the gate's harness, with the fatal detector flag set for it alone. The allow-list's two keeper entries are removed.
+   - Three comments say the run-time exclusivity check stops a re-entrant read "in release builds too", but `TurnCore`'s storage is `@exclusivity(unchecked)` in release. Step 3 fixes them (`LandKeeper.swift:6204–6207`, `LandContext.swift:13–17`, `KeeperModel.swift:250–251`) and states the invariant: the machine's state is read only inside a step or through `TurnCore.read`.
+   - **The gate (MF-4):** instructions:u per action on `KeeperStepBench`, both kinds, with arm M (the land inside `SwiftStateTree`) as the denominator. The arms:
+
+     | Arm | What it measures |
+     |---|---|
+     | **X** | step 3's build, with the land outside |
+     | **M** | the floor |
+     | **CF** | C with a generic facade: a non-generic core behind a generic `LandKeeper<State>`-like facade |
+
+     X must be within 5 % of M on both kinds.
+   - **CF is probed before step 3**, on the adopter probe, to price the facade's two awaited hops (`LandKeeper.swift:2734`). Neither E-shell nor P3/P4's C arm has a generic facade.
+   - **The host's EncodingBenchmark A/B is not a gate.** It runs on the merged SHA (standing rule), and §5's adapter decision reads it.
+   - **The suspects on a miss, ranked:**
+     1. the generic facade's hops (CF prices them);
+     2. the edge cast and the existential opens;
+     3. the handler's indirect call through the table;
+     4. not the box, which (b) doesn't have.
+   - **A miss holds step 3** and goes back to the maintainer with the profile, the suspects measured and a proposal. It isn't merged with an issue.
+4. **The keeper's symbol case (§8 case 1).** It asserts the non-generic `handle`, so it runs in CI from step 3 on.
 
 Size: steps 1 and 3 are wide but mechanical (`KeeperMachine.swift` alone names `<State>` 121 times). Step 2 is the design step.
 
@@ -270,6 +321,27 @@ Size: steps 1 and 3 are wide but mechanical (`KeeperMachine.swift` alone names `
 
 - **Q1 (answered).** C-first instead of E: the maintainer chose C (#1097 issuecomment-7438694095).
 - **Q2.** `LandKeeper<State>` stays the public generic facade (§4.1). Making it non-generic, with typed views, would be a public API change and is left out. Agreed?
+- **Q3 (answered).** Review's MF-1: split the DSL's storage (a), or open in place (b)? The maintainer chose (b) (§4.4).
+
+## Open from Review's rev 2 shoulds (rev 3)
+
+These are carried to rev 3, not folded tonight:
+- **The State-typed sites §3.1, §3.3 and P6 miss.**
+  - the resolver builds `resolvers.build((state, …))` (`LandKeeper.swift:4523`, `:7139`, `:6981`);
+  - CanJoin (`:7714`);
+  - the sync handler (`KeeperModel+Drivers.swift:110`) and the second `runSyncPhaseInTurn` (`:161`);
+  - the settle turn's copy and `.settled(state:)` (`:7647`, `:7679–7681`);
+  - replay's `stateAfter` (RL `:403`) and `replayPassObserver` (`:452`, RL `:485`);
+  - `KeeperModel.init(state:)`;
+  - `KeeperDifferentialRead`, `TwinSource`, `SyncOutputShadow`, `SyncOutputReplayDriver` and `SyncOutputDriverBox`.
+- **The rows of §3.1 that are wrong as written.** `KeeperInput`, `KeeperEffect` and `KeeperAnswer` carry the State-typed lifecycle types. Rev 3 says which types stay generic and why: `LandKeeper`, and the replay verifier's `SyncOutput*`.
+- **#954's rows:**
+  - D22 (b) is partial while the facade's hops remain, and (c) is still owed by #954;
+  - D14: the 11 replay entries stay on the generic `LandKeeper<State>` and forward; name the observer's edge cast;
+  - D1: `KeeperActionJobStart` carries a `ResolverContext` with an erased state snapshot.
+- **#546 B1** makes `TransportAdapter<State>` a generic `TurnActor`, which the lint would flag. State the consequence: a non-generic adapter actor, or an allow-list entry with its measured cost. Also tighten §5's "already go through the State's conformance", since the adapter's diff runs generic `SyncEngine` code.
+- **The replay keeper.** Its handlers run under an actor-stored-property modify access, which release still checks. Keep that check, and say so.
+- **Nits:** `LiveLandTurnsTestHooks` is a protocol; the "declared last for layout" comment is moot once the field is an existential.
 
 ## Probes
 
@@ -335,3 +407,4 @@ Environment for the runs, unless a line says otherwise: Swift 6.4.3 (`swift:6.4.
   - `Tests/`: `OrderActor` (`GeneratedOrderTests.swift:89`) and `OrderModel` (`Support/OrderModel.swift:38`).
 
   The core's own `<M: TurnMachine>` helpers (`Turn`, `Runtime`, `ReleasedWait`, …) aren't reported: they are constrained on a machine, not conformers.
+- **Not yet run: arm CF** (§10 step 3), C behind a generic facade on the adopter probe. It runs before step 3.
