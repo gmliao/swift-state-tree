@@ -790,7 +790,9 @@ extension KeeperModel: TurnMachine {
                 if case .failed(let id) = result { inFlightRecordResults.removeValue(forKey: id) }
                 inputTurnResults[sequence] = result
             }
-            let taken = Set(applied.map(\.sequence))
+            // A closure, not `\.sequence`: a key path on a type generic over State is built at
+            // runtime on every evaluation (#1087).
+            let taken = Set(applied.map { $0.sequence })
             inFlightRecordSequences.removeAll { taken.contains($0) }
             let waits = store.withSide { side in resumeInputTurnWaiters(behavior, &side, for: applied) }
             answerCoreInputWaits(behavior, store, &turn, waits)
@@ -1270,17 +1272,18 @@ extension KeeperModel: TurnMachine {
         // To a fixpoint (Review on #983): a released join's J2c runs here, after the teardown
         // and the stop's resume, so whatever it stores that they read (a land failure, a leave
         // marker's end) is seen by another pass, not by a next step that may never come. The
-        // loop ends: each release consumes its waits.
+        // loop ends: each release consumes its waits. A step with no barrier waits skips the
+        // scans (#1087: a generic table read per scan on every step).
         repeat {
             startFailureTeardownIfNeeded(behavior, store, &turn)
             resumeStopAfterShutdownTurn(behavior, store, &turn)
-        } while releaseEndedLeaveWaits(behavior, store, &turn)
+        } while turn.hasBarrierWaiters && releaseEndedLeaveWaits(behavior, store, &turn)
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
         // After every place in the step that ends a follow-up's work, the staging included (a
         // request the core can't make ends its work there): the level the step leaves (Review
         // r3 on #1063).
-        answerSyncWorkWaits(&turn)
+        if turn.hasBarrierWaiters { answerSyncWorkWaits(&turn) }
         runCoreJobEffects(store, &turn)
         // The side is read only when a freeze caller is parked: this runs after every step.
         if !coreBarrierWaits.freeze.isEmpty { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
@@ -2572,7 +2575,7 @@ extension KeeperModel {
                     if case .failed(let id) = result { inFlightRecordResults[id] = item.sequence }
                     results[item.sequence] = result
                 }
-                inFlightRecordSequences.append(contentsOf: outcome.appliedItems.map(\.sequence))
+                inFlightRecordSequences.append(contentsOf: outcome.appliedItems.map { $0.sequence })
                 turn.run(.awaitRecordTaken(submission: submission, applied: outcome.appliedItems, results: results, endsTickWork: endsTickWork))
                 return
             }

@@ -230,6 +230,10 @@ extension Turn {
         return .waiting
     }
 
+    /// Whether any caller waits on a barrier now. A machine checks it before its `release(where:)`
+    /// scans, so a step with no waits skips them (#1087).
+    @inlinable public var hasBarrierWaiters: Bool { !core.rt.barrierWaiters.isEmpty }
+
     /// Takes every caller waiting on a key that `matches` out of the table, oldest first by
     /// `InputID` across the matching keys, each with its timer invalidated and its `cancelled`
     /// read now, once for the whole array. The machine replies to each one, or continues it
