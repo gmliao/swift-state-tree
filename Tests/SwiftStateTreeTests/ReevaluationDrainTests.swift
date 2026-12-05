@@ -123,7 +123,6 @@ private func makeLiveKeeper(
     LandKeeper<ReevalDrainState>(
         definition: definition,
         initialState: ReevalDrainState(),
-        mode: .live,
         autoStartLoops: false,
         landID: "reeval-drain:live"
     )

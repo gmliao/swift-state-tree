@@ -30,19 +30,11 @@ import SwiftStateTurns
 ///     /// - When Resolver mechanism is implemented and Action Handlers become synchronous,
 ///     ///   we may be able to directly modify state without copying
 ///     /// - Consider sync queue or debouncing for high-frequency sync scenarios
-public enum LandMode: Sendable {
+package enum LandMode: Sendable {
     case live
     case reevaluation
 }
 
-/// Output mode for reevaluation mode: when to forward emitted events.
-public enum ReevaluationOutputMode: Sendable {
-    /// Only forward to reevaluation sink (default, backward compatible).
-    case sinkOnly
-    /// Forward to both the keeper's transport and the sink. No adapter serves a reevaluation
-    /// keeper (#612), so the transport is one the caller set directly.
-    case transportAndSink
-}
 
 /// The one key of a keeper's sync binding generations (#546 L2a).
 @PlainData
@@ -878,11 +870,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 await recorder.recordServerEvents(tickId: tickId, events: records)
             }
         case .reevaluation:
-            if behavior.config.reevaluationOutputMode == .transportAndSink {
-                for item in toFlush {
-                    await transport?.sendEventToTransport(item.event, to: item.target)
-                }
-            }
             if let sink = turnSide.replay?.reevaluationSink, !toFlush.isEmpty {
                 let records = toFlush.map { item in
                     ReevaluationRecordedServerEvent(
@@ -1179,17 +1166,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// - Parameters:
     ///   - definition: The Land definition containing all handlers and configuration.
     ///   - initialState: The initial state of the Land.
-    ///   - mode: The execution mode (live or re-evaluation). Defaults to .live.
-    ///   - reevaluationSource: Optional re-evaluation source. Required when mode is .reevaluation.
-    ///   - payloadDecoders: The decoders a replay reads recorded client payloads with (#700 K1a).
-    ///                `.jsonOnly` reads a record whose header says `json`; a record of a MessagePack
-    ///                land needs `RecordPayloadDecoders.standard` (SwiftStateTreeMessagePack), and is
-    ///                refused at initialization without it. A live keeper ignores it.
-    ///   - reevaluationSink: Optional sink for emitted events. Used when mode is .reevaluation.
-    ///   - reevaluationOutputMode: When mode is .reevaluation, controls whether emitted events go to sink only (.sinkOnly) or both transport and sink (.transportAndSink). Defaults to .sinkOnly.
     ///   - enableLoopPhaseOffset: Delay the first tick and the first sync by a per-land offset in
     ///     `[0, min(interval, 100 ms))` (`LandLoopPhase`), keeping the period, so lands created together do not
-    ///     run their loops in phase. Live mode only. Defaults to on unless
+    ///     run their loops in phase. Defaults to on unless
     ///     `LAND_LOOP_PHASE_OFFSET` is false.
     ///   - landID: The land instance ID (e.g. "counter:550e8400-..."), when known at creation.
     ///     Set before the eager initialization can start, so OnInitialize, the default RNG seed
@@ -1206,11 +1185,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     public init(
         definition: LandDefinition<State>,
         initialState: State,
-        mode: LandMode = .live,
-        reevaluationSource: (any ReevaluationSource)? = nil,
-        payloadDecoders: RecordPayloadDecoders = .jsonOnly,
-        reevaluationSink: (any ReevaluationSink)? = nil,
-        reevaluationOutputMode: ReevaluationOutputMode = .sinkOnly,
         services: LandServices = LandServices(),
         enableLiveStateHashRecording: Bool = false,
         autoStartLoops: Bool = true,
@@ -1223,11 +1197,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             definition: definition,
             resolverServices: nil,
             initialState: initialState,
-            mode: mode,
-            reevaluationSource: reevaluationSource,
-            payloadDecoders: payloadDecoders,
-            reevaluationSink: reevaluationSink,
-            reevaluationOutputMode: reevaluationOutputMode,
+            mode: .live,
+            reevaluationSource: nil,
+            payloadDecoders: .jsonOnly,
+            reevaluationSink: nil,
             services: services,
             enableLiveStateHashRecording: enableLiveStateHashRecording,
             autoStartLoops: autoStartLoops,
@@ -1240,8 +1213,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// A re-evaluation keeper, the shape the replay runner builds (`ReevaluationEngine`,
     /// `ReevaluationRunnerImpl`): it replays `source` through the land's handlers and writes its
-    /// outputs to `sink`; with no source it replays nothing (a test of what a reevaluation
-    /// keeper refuses). It has no transport and runs no loops; the runner steps it. Only the
+    /// outputs to `sink`. `source` is optional for tests only: the runner always passes one, and
+    /// a keeper with none replays nothing (a test of what a re-evaluation keeper refuses). It has no transport and runs no loops; the runner steps it. Only the
     /// runner builds one (K2-3, decision A), so a test of replay builds this shape and nothing
     /// a production replay can't reach.
     package init(
@@ -1262,7 +1235,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             reevaluationSource: source,
             payloadDecoders: payloadDecoders,
             reevaluationSink: sink,
-            reevaluationOutputMode: .sinkOnly,
             services: services,
             enableLiveStateHashRecording: false,
             autoStartLoops: false,
@@ -1281,11 +1253,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         land: TypedLand<State, Services>,
         resolverServices: Services,
         initialState: State,
-        mode: LandMode = .live,
-        reevaluationSource: (any ReevaluationSource)? = nil,
-        payloadDecoders: RecordPayloadDecoders = .jsonOnly,
-        reevaluationSink: (any ReevaluationSink)? = nil,
-        reevaluationOutputMode: ReevaluationOutputMode = .sinkOnly,
         services: LandServices = LandServices(),
         enableLiveStateHashRecording: Bool = false,
         autoStartLoops: Bool = true,
@@ -1298,11 +1265,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             definition: land.definition,
             resolverServices: resolverServices,
             initialState: initialState,
-            mode: mode,
-            reevaluationSource: reevaluationSource,
-            payloadDecoders: payloadDecoders,
-            reevaluationSink: reevaluationSink,
-            reevaluationOutputMode: reevaluationOutputMode,
+            mode: .live,
+            reevaluationSource: nil,
+            payloadDecoders: .jsonOnly,
+            reevaluationSink: nil,
             services: services,
             enableLiveStateHashRecording: enableLiveStateHashRecording,
             autoStartLoops: autoStartLoops,
@@ -1323,7 +1289,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         reevaluationSource: (any ReevaluationSource)? = nil,
         payloadDecoders: RecordPayloadDecoders = .jsonOnly,
         reevaluationSink: (any ReevaluationSink)? = nil,
-        reevaluationOutputMode: ReevaluationOutputMode = .sinkOnly,
         services: LandServices = LandServices(),
         enableLiveStateHashRecording: Bool = false,
         autoStartLoops: Bool = true,
@@ -1426,7 +1391,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 // Live lands only: re-evaluation replays recorded ticks, its timing is not live load.
                 enableLoopPhaseOffset: (mode == .live) ? enableLoopPhaseOffset : false,
                 enableLiveStateHashRecording: (mode == .live) ? enableLiveStateHashRecording : false,
-                reevaluationOutputMode: reevaluationOutputMode,
                 mode: mode,
                 actualLandID: landID,
                 landRandomSeed: rngSeed
@@ -1912,7 +1876,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Get the current LandMode (for testing/debugging).
-    public func getMode() -> LandMode {
+    package func getMode() -> LandMode {
         behavior.config.mode
     }
 
@@ -5354,8 +5318,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             }
             runSyncOnlyTurn(transport: transport)
         } else if behavior.config.mode == .reevaluation {
-            // A re-evaluation keeper may hold a transport (`ReevaluationOutputMode.transportAndSink`;
-            // the attach check exempts it): its sync loop syncs through the legacy call until #612.
+            // A re-evaluation keeper with a transport: the runner's keeper has none and runs no
+            // loops (K2-3, decision A). The trap round decides this branch.
             await transport?.syncNowFromTransport()
         }
         // A live keeper without a port has nothing to sync through: its transport runs its sync

@@ -117,7 +117,6 @@ enum KeeperCensus {
             "behavior.config.enableLoopPhaseOffset": .behavior,
             "behavior.config.landRandomSeed": .behavior,
             "behavior.config.mode": .behavior,
-            "behavior.config.reevaluationOutputMode": .behavior,
             "behavior.config.systemClientID": .behavior,
             "behavior.config.systemPlayerID": .behavior,
             "behavior.config.systemSessionID": .behavior,

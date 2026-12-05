@@ -392,7 +392,6 @@ struct KeeperConfig: Sendable {
     /// Delay each loop's first iteration by `LandLoopPhase.offset` (see `loopPhaseOffset`).
     let enableLoopPhaseOffset: Bool
     let enableLiveStateHashRecording: Bool
-    let reevaluationOutputMode: ReevaluationOutputMode
     let mode: LandMode
     /// Actual land instance ID (e.g., "counter:550e8400-...")
     /// This is different from definition.id which is just the land type (e.g., "counter")

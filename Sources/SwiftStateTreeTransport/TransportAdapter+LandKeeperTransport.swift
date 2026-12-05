@@ -14,7 +14,7 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     
     /// One requested sync-only turn. No keeper calls it on this adapter: a live keeper syncs in its
     /// turns, and `TransportAdapter.init` takes only a live keeper, so no re-evaluation keeper
-    /// (`ReevaluationOutputMode.transportAndSink`) holds one. It stays as the witness until #612.
+    /// holds one. K2-3 removes it with the protocol requirement.
     public func syncNowFromTransport() async {
         await self.syncNow()
     }

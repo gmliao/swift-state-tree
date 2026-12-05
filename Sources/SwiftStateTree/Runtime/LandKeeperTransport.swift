@@ -49,8 +49,8 @@ public protocol LandKeeperTransport: Sendable {
     
     /// Trigger immediate state synchronization to all connected players.
     ///
-    /// No live keeper calls it (it syncs in its turns, #546 L2d); a re-evaluation keeper with a
-    /// transport (`ReevaluationOutputMode.transportAndSink`) does from its sync loop, until #612.
+    /// No live keeper calls it (it syncs in its turns, #546 L2d). Only a re-evaluation keeper
+    /// with a transport would, which no public init builds since K2-3; K2-3 removes it.
     /// The default does nothing.
     func syncNowFromTransport() async
     
