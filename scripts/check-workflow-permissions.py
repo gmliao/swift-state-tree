@@ -24,7 +24,10 @@ follows the call. A workflow whose only event is `workflow_call` never runs on i
 calls are checked only from its callers; one with other events is also checked as a caller with its
 own grant. External calls (`uses: owner/repo/...@ref`) are out of scope, except that a call naming
 this repository (GITHUB_REPOSITORY, else the origin remote) is refused: it runs the callee at that
-ref, which the check can't read, so a call into this repository must be `./`.
+ref, which the check can't read, so a call into this repository must be `./`. When the name is
+unknown (no GITHUB_REPOSITORY, no git, no origin or a local-path one), every external call is
+refused. A known limit: in a fork's clone, origin names the fork, so a call naming the upstream
+passes pre-push; CI sets GITHUB_REPOSITORY.
 
 The reader is narrow and strict, for this repository's layout (no YAML library: the hook's
 container has none). Top-level keys at column 0, jobs at two spaces under `jobs:`, a job's keys at
@@ -63,7 +66,9 @@ SCOPE_LINE = re.compile(r"([a-z-]+):\s*([a-z]+)\s*(?:#.*)?$")
 FLOW = re.compile(r"\{\s*(.*?)\s*\}")
 LOCAL_CALL = re.compile(r"\./\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)")
 EXTERNAL_CALL = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@[A-Za-z0-9_./-]+")
-REMOTE = re.compile(r"[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+# A GitHub origin only: a local path or another host names no GitHub repository.
+REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                    r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?")
 # Job key lines that start like this are refused: a complex key, a merge key, a flow mapping or
 # sequence as the job's body, an anchor, alias or tag, a quoted key.
 KEY_REFUSED = ("?", "<<", "{", "[", "&", "*", "!", '"', "'")
@@ -257,11 +262,15 @@ def capped(own, grant: dict) -> dict:
 
 def own_repository(root: Path):
     """This repository's `owner/name`: GITHUB_REPOSITORY in CI, else the origin remote's URL, else
-    None (a tree with neither, such as a self-test fixture, skips the self-call refusal)."""
+    None (no git, no origin, a local-path origin), and then every external call is refused."""
     name = os.environ.get("GITHUB_REPOSITORY", "").strip()
     if not name:
-        out = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True, encoding="utf-8")
-        m = REMOTE.search(out.stdout.strip()) if out.returncode == 0 else None
+        try:
+            out = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"],
+                                 capture_output=True, text=True, encoding="utf-8")
+        except OSError:
+            return None
+        m = REMOTE.fullmatch(out.stdout.strip()) if out.returncode == 0 else None
         name = m.group(1) if m else ""
     return name.lower() or None
 
@@ -277,8 +286,14 @@ def findings(root: Path, default: str = "read", own=None) -> list:
             for job, entry in (wf["jobs"].items() if wf else ()):
                 # This repository called by name runs the callee at that ref, which the check can't
                 # read: refused, so a call into this repository is always `./` and always checked.
-                if own and entry["uses"] and EXTERNAL_CALL.fullmatch(entry["uses"]) \
-                        and "/".join(entry["uses"].split("/")[:2]).lower() == own:
+                # With the own name unknown, no external call can be told apart from one: all are
+                # refused (fail closed; CI always sets GITHUB_REPOSITORY).
+                if not (entry["uses"] and EXTERNAL_CALL.fullmatch(entry["uses"])):
+                    continue
+                if own is None:
+                    raise Unreadable(f"{file_name} job {job} calls {entry['uses']!r}, and this repository's "
+                                     "name is unknown (no GITHUB_REPOSITORY, no GitHub origin remote)")
+                if "/".join(entry["uses"].split("/")[:2]).lower() == own:
                     raise Unreadable(f"{file_name} job {job} calls this repository by name, "
                                      f"{entry['uses']!r}: call it as ./{WORKFLOWS}/<file>")
             cache[file_name] = wf
@@ -609,15 +624,53 @@ def self_test() -> bool:
             if got != want:
                 failures += 1
                 print(f"FAIL exit code: expected {want}, got {got}", file=sys.stderr)
-    # The origin URL forms own_repository reads.
-    remotes = (("git@github.com:Owner/Name.git", "Owner/Name"), ("https://github.com/owner/name", "owner/name"),
-               ("https://github.com/owner/name.git/", "owner/name"), ("ssh://git@github.com/o/n.git", "o/n"))
-    for url, want in remotes:
-        m = REMOTE.search(url)
-        if not m or m.group(1) != want:
-            failures += 1
-            print(f"FAIL remote {url!r}: expected {want!r}, got {m and m.group(1)!r}", file=sys.stderr)
-    total = len(cases) + len(exits) + len(remotes)
+    # own_repository on a real repository: the GitHub origin forms, and None (so every external call
+    # is refused) for no origin, a local-path origin and another host; GITHUB_REPOSITORY wins.
+    # (env value, origin or None, expected)
+    lookups = ((None, "git@github.com:Owner/Name.git", "owner/name"),
+               (None, "https://github.com/owner/name", "owner/name"),
+               (None, "https://github.com/owner/name.git/", "owner/name"),
+               (None, "ssh://git@github.com/o/n.git", "o/n"),
+               (None, None, None),
+               (None, "/srv/git/repo", None),
+               (None, "../repo.git", None),
+               (None, "https://example.com/owner/name.git", None),
+               ("Env/Repo", "https://github.com/owner/name", "env/repo"))
+    saved = os.environ.pop("GITHUB_REPOSITORY", None)
+    try:
+        for env, origin, want in lookups:
+            with tempfile.TemporaryDirectory() as tmp:
+                subprocess.run(["git", "init", "-q", tmp], check=True, capture_output=True)
+                if origin is not None:
+                    subprocess.run(["git", "-C", tmp, "remote", "add", "origin", origin], check=True, capture_output=True)
+                if env is not None:
+                    os.environ["GITHUB_REPOSITORY"] = env
+                got = own_repository(Path(tmp))
+                os.environ.pop("GITHUB_REPOSITORY", None)
+            if got != want:
+                failures += 1
+                print(f"FAIL own repository (env {env!r}, origin {origin!r}): expected {want!r}, got {got!r}",
+                      file=sys.stderr)
+    finally:
+        if saved is not None:
+            os.environ["GITHUB_REPOSITORY"] = saved
+    # The own name unknown: an external call is refused, local calls are still checked (#1082 r4).
+    unknown = ((caller(READ).replace("./.github/workflows/callee.yml", "owner/repo/.github/workflows/x.yml@v1"), "unreadable"),
+               (caller(READ, GATE), 0))
+    for text, want in unknown:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / WORKFLOWS).mkdir(parents=True)
+            (root / WORKFLOWS / "caller.yml").write_text(text, encoding="utf-8")
+            (root / WORKFLOWS / "callee.yml").write_text(callee(job_perms=GATE), encoding="utf-8")
+            try:
+                got = len(findings(root, "read", None))
+            except Unreadable:
+                got = "unreadable"
+            if got != want:
+                failures += 1
+                print(f"FAIL own name unknown: expected {want!r}, got {got!r}", file=sys.stderr)
+    total = len(cases) + len(exits) + len(lookups) + len(unknown)
     print(f"check-workflow-permissions self-test: {total - failures}/{total} passed")
     return failures == 0
 
