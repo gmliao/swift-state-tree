@@ -171,13 +171,12 @@ private func makePassDefinition(initializeWithResolver: Bool = false) -> LandDef
 /// over, in order: `sync` when the turn runs a sync phase, then `event:<entry>` per `PassLogged`
 /// event.
 private final class PassInTurnTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var entries: [String] = []
     var log: [String] { lock.withLock { entries } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -276,12 +275,10 @@ private func makePassReplayKeeper(_ path: String, sink: PassReplaySink) async th
     let source = try ReevaluationRecordFile.openSource(filePath: path)
     let recordLandID = try await source.getMetadata().landID
     let keeper = LandKeeper<PassOrderState>(
-        definition: makePassDefinition(),
+        reevaluating: makePassDefinition(),
         initialState: PassOrderState(),
-        mode: .reevaluation,
-        reevaluationSource: source,
-        reevaluationSink: sink,
-        autoStartLoops: false,
+        source: source,
+        sink: sink,
         landID: recordLandID
     )
     await keeper.awaitInitialization()
@@ -323,56 +320,37 @@ struct TicklessReplayPassTests {
         #expect(result.serverEventVerification == .passed)
     }
 
-    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
-    @Test("A pass that applies several inputs restores its counter; replayed sequences equal live ones", .actorPath)
-    func multiInputPassReplaysExactSequences() async throws {
+    /// The core's version of `multiInputPassReplaysExactSequences` (K2-3): the three events are
+    /// held at a freeze, in the order x, y, z, and the resume applies them in one turn.
+    @Test("A pass of three inputs batched behind a freeze restores its counter and replays the live sequences (core)")
+    func multiInputPassBehindAFreezeReplaysExactSequences() async throws {
         let keeper = try await makePassKeeper(withPort: true)
-        // The join's drain must have ended before the hold goes in: a drain still in its loop
-        // (past its `.inputDrain` hold, yielding between turns) would take x itself.
-        let (drainEnds, drainEnded) = AsyncStream.makeStream(of: Void.self)
-        await keeper.setInTurnProbeForTesting { point in
-            if point == "input-drain-end" { drainEnded.yield() }
-        }
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        var ends = drainEnds.makeAsyncIterator()
-        _ = await ends.next()
-        await keeper.setInTurnProbeForTesting(nil)
-        // Hold the next drain at its start, so three client events queue for one input turn.
-        // Each event is sent from its own task: a tickless event's call waits for its turn
-        // (#55), which the held drain runs only after the release below. Each one's queueing is
-        // awaited (the keeper's synchronous probe), so they queue in the order x, y, z.
-        let gate = WatermarkGate()
-        await keeper.installHolds { point in
-            if point == .inputDrain { await gate.enterAndWait() }
-        }
-        let (queuedEvents, queued) = AsyncStream.makeStream(of: Void.self)
-        var queuedIterator = queuedEvents.makeAsyncIterator()
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(2)))
+        let (heldEvents, held) = AsyncStream.makeStream(of: Void.self)
+        var heldIterator = heldEvents.makeAsyncIterator()
         await keeper.setInTurnProbeForTesting { point in
-            if point == "client-event-queued" { queued.yield() }
-            if point == "input-drain-end" { drainEnded.yield() }
+            if point == "input-held-frozen" { held.yield() }
         }
         let send = { (tag: String) in
             Task { try await keeper.handleClientEvent(AnyClientEvent(PassNoteEvent(tag: tag)), playerID: p1, clientID: c1, sessionID: s1) }
         }
+        // Each one is held before the next is sent, so they queue in the order x, y, z.
         let x = send("x")
-        _ = await queuedIterator.next()
-        guard await gate.waitUntilEntered() else { return }
+        _ = await heldIterator.next()
         let y = send("y")
-        _ = await queuedIterator.next()
+        _ = await heldIterator.next()
         let z = send("z")
-        _ = await queuedIterator.next()
-        await keeper.installHolds(nil)
-        // Wait for this drain's end, not for time: x, y and z go in its one turn.
-        gate.release()
-        _ = await ends.next()
+        _ = await heldIterator.next()
         await keeper.setInTurnProbeForTesting(nil)
+        await keeper.debugResume(generation: 1)
         try await x.value
         try await y.value
         try await z.value
         #expect(await keeper.currentState().log == ["join:p1", "x", "y", "z"])
         _ = try await keeper.handleActionEnvelope(plainAction("after"), playerID: p1, clientID: c1, sessionID: s1)
 
-        let path = try await savePassRecord(keeper, name: "pass-multi")
+        let path = try await savePassRecord(keeper, name: "pass-multi-core")
         defer { try? FileManager.default.removeItem(atPath: path) }
         let source = try ReevaluationRecordFile.openSource(filePath: path)
         let passes = try await source.getPasses(for: 0)
@@ -738,8 +716,9 @@ struct TicklessReplayPassTests {
         #expect(scans <= 4 * (count + 1), "\(scans) queue elements visited for \(count + 1) inputs")
     }
 
-    // `.actorPath`: trap: writes the actor's queue or outcome table (`setInputTurnResultForTesting` / `appendPendingItemForTesting` / `removePendingItemForTesting`)
-    @Test("Replay doesn't apply an input that left the queue across a pass's await", .actorPath)
+    /// Runs on a re-evaluation keeper, whose queue the test may write (#1090: restored unchanged
+    /// but for its marker; a re-evaluation keeper has no core).
+    @Test("Replay doesn't apply an input that left the queue across a pass's await")
     func replayRereadsAChangedQueue() async throws {
         let keeper = try await makePassKeeper(withPort: false)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)

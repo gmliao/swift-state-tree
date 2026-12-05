@@ -186,12 +186,9 @@ struct ServerInputDecodeAtSubmitTests {
         let tickId = try #require(frames.first { !$0.serverInputs.isEmpty }?.tickId)
         let metadata = try #require(await recorder.getMetadata())
         let replay = LandKeeper<ServerInputTestState>(
-            definition: makeDecodeDefinition(),
+            reevaluating: makeDecodeDefinition(),
             initialState: ServerInputTestState(),
-            mode: .reevaluation,
-            reevaluationSource: JSONReevaluationSource(metadata: metadata, frames: frames),
-            autoStartLoops: false
-        )
+            source: JSONReevaluationSource(metadata: metadata, frames: frames))
         let decodes = SIDecodeCount.Box()
         await SIDecodeCount.$box.withValue(decodes) {
             for _ in 0...tickId { await replay.stepTickOnce() }
@@ -244,12 +241,9 @@ struct ServerInputDecodeAtSubmitTests {
         try await recorder.save(to: path)
         let source = try ReevaluationRecordFile.openSource(filePath: path)
         let replay = LandKeeper<ServerInputTestState>(
-            definition: makeDecodeDefinition(),
+            reevaluating: makeDecodeDefinition(),
             initialState: ServerInputTestState(),
-            mode: .reevaluation,
-            reevaluationSource: source,
-            autoStartLoops: false
-        )
+            source: source)
         let maxTickId = try await source.getMaxTickId()
         for _ in 0...max(maxTickId, 0) { await replay.stepTickOnce() }
         #expect(await replay.currentState().log == live)

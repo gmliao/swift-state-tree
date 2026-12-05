@@ -296,19 +296,6 @@ struct LandKeeperLoopPhaseOffsetTests {
         #expect(await keeper.loopPhaseOffset(interval: .milliseconds(100)) == .zero)
     }
 
-    @Test("A re-evaluation keeper applies no offset (replay timing is unchanged)")
-    func reevaluationAppliesNoOffset() async {
-        let keeper = LandKeeper<PhaseOffsetTestState>(
-            definition: phaseOffsetLand(tick: .milliseconds(100), recorder: TickInstants()),
-            initialState: PhaseOffsetTestState(),
-            mode: .reevaluation,
-            autoStartLoops: false,
-            enableLoopPhaseOffset: true,
-            landID: "counter:550e8400-e29b-41d4-a716-446655440000"
-        )
-        #expect(await keeper.loopPhaseOffset(interval: .milliseconds(100)) == .zero)
-    }
-
     @Test("The opt-out env var turns the default off")
     func envOptOut() {
         #expect(LandLoopPhase.isEnabled(environment: [:]) == true)

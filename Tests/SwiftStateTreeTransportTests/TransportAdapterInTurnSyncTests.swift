@@ -447,104 +447,25 @@ struct TransportAdapterInTurnSyncTests {
     @Test("setTransport with another keeper's adapter stops the process (#546 L2d)")
     func otherKeepersAdapterIsRefused() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            // An exit test's child inherits no task-local: each child sets its path, the actor's here.
-            await LandKeeperTesting.$path.withValue(.actor) {
-                let keeper = LandKeeper<InTurnSyncTestState>(
-                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
-                )
-                let adapter = TransportAdapter<InTurnSyncTestState>(
-                    keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
-                )
-                await keeper.setTransport(adapter)
-                // Its own keeper accepted it: a child refused at the first attach lacks this
-                // (Review r3 on #1074).
-                FileHandle.standardError.write(Data("OWN-KEEPER-ACCEPTED\n".utf8))
-                let other = LandKeeper<InTurnSyncTestState>(
-                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
-                )
-                await other.setTransport(adapter)
-            }
+            let keeper = LandKeeper<InTurnSyncTestState>(
+                definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+            )
+            let adapter = TransportAdapter<InTurnSyncTestState>(
+                keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
+            )
+            await keeper.setTransport(adapter)
+            // Its own keeper accepted it: a child refused at the first attach lacks this
+            // (Review r3 on #1074).
+            FileHandle.standardError.write(Data("OWN-KEEPER-ACCEPTED\n".utf8))
+            let other = LandKeeper<InTurnSyncTestState>(
+                definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+            )
+            await other.setTransport(adapter)
         }
         let text = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
         #expect(text.contains("a live keeper's transport must run its sync phase in turn"))
         #expect(text.contains("TransportAdapter"))
         #expect(text.contains("OWN-KEEPER-ACCEPTED"), "refused at its own keeper's attach")
-        let coreResult = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            // The core's child (the default path, set explicitly).
-            await LandKeeperTesting.$path.withValue(.core) {
-                let keeper = LandKeeper<InTurnSyncTestState>(
-                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
-                )
-                let adapter = TransportAdapter<InTurnSyncTestState>(
-                    keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
-                )
-                await keeper.setTransport(adapter)
-                // Its own keeper accepted it: a child refused at the first attach lacks this
-                // (Review r3 on #1074).
-                FileHandle.standardError.write(Data("OWN-KEEPER-ACCEPTED\n".utf8))
-                let other = LandKeeper<InTurnSyncTestState>(
-                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
-                )
-                await other.setTransport(adapter)
-            }
-        }
-        let coreText = coreResult.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
-        #expect(coreText.contains("a live keeper's transport must run its sync phase in turn"))
-        #expect(coreText.contains("TransportAdapter"))
-        #expect(coreText.contains("OWN-KEEPER-ACCEPTED"), "refused at its own keeper's attach")
-    }
-
-    // `.actorPath`: measures exclusion on the keeper actor's executor (`runIsolatedForTesting`); on the core the turn runs on the core's executor, so the actor is idle
-    @Test(
-        "reentrancy probe: jobs started during the turn run after its commit; an inserted yield is detected",
-        .actorPath,
-        arguments: [false, true]
-    )
-    func reentrancyProbe(insertYield: Bool) async throws {
-        let f = try await InTurnSyncFixture.make(encoding: .messagepack)
-        let keeper = f.keeper
-        let adapter = f.adapter
-        let log = InTurnProbeLog()
-        let started = InTurnCounter()
-        let spawned = InTurnSwitch()
-        await keeper.setInTurnYieldForTesting(insertYield)
-        await keeper.setInTurnProbeForTesting { label in
-            log.append(label)
-            guard label == "turn-begin", !spawned.isOn else { return }
-            spawned.set(true)
-            Task {
-                started.increment()
-                await keeper.runIsolatedForTesting { log.append("keeper-job") }
-            }
-            Task {
-                started.increment()
-                await adapter.runIsolatedForTesting { log.append("adapter-job") }
-            }
-            // Inside the turn: wait until both tasks have started (bumped right before their
-            // await), then a little longer so both jobs are enqueued on the shared executor.
-            // Bounded: this blocks a pool thread; a miss fails the `started` expectation below.
-            let deadline = ContinuousClock.now + .milliseconds(500)
-            while started.value < 2 && ContinuousClock.now < deadline {
-                usleep(100)
-            }
-            usleep(5_000)
-        }
-
-        await keeper.stepTickOnce()
-        for _ in 0..<200 where !(log.snapshot.contains("keeper-job") && log.snapshot.contains("adapter-job")) {
-            try await safeTaskSleep(for: .milliseconds(10))
-        }
-        let order = log.snapshot
-        #expect(started.value == 2, "both tasks started inside the turn: \(order)")
-        let committed = try #require(order.firstIndex(of: "sync-committed"), "order: \(order)")
-        let jobs = [order.firstIndex(of: "keeper-job"), order.firstIndex(of: "adapter-job")].compactMap { $0 }
-        #expect(jobs.count == 2, "both jobs ran: \(order)")
-        if insertYield {
-            #expect(jobs.contains { $0 < committed }, "negative control: the yield lets a job run inside the turn: \(order)")
-        } else {
-            #expect(Array(order.prefix(3)) == ["turn-begin", "sync-committed", "turn-end"], "order: \(order)")
-            #expect(jobs.allSatisfy { $0 > committed }, "both jobs ran after the commit: \(order)")
-        }
     }
 
     @Test(
@@ -655,6 +576,96 @@ struct TransportAdapterInTurnSyncTests {
 
     // MARK: - Coincident-sync rule and cadence (A.2)
 
+    @Test("coincident-sync rule: a sync due within the window of the next tick folds into that tick turn")
+    func coincidentSyncFolds() async throws {
+        // Loops run (hourly), so the keeper has a tick task and a sync task; the test drives one
+        // sync loop iteration on the core by hand, with its own tick deadline (#1090).
+        let firstTickSleep = FirstTickSleepSignal()
+        let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600), firstTickSleep: firstTickSleep)
+        // The tick loop has written its first deadline: the test's own deadlines stay.
+        await firstTickSleep.waitUntilReached()
+        try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
+        #expect(await f.adapter.waitForOutboundDrain())
+        let base = await f.transport.messages(for: f.session).count
+
+        // The sync step reads the `now` it is given, so the fold rules see the distances set here,
+        // whatever the runner's wall time does in between (#335).
+        let now = ContinuousClock.now
+
+        // Next tick far away: a sync-only turn now, no fold.
+        await f.keeper.stepTickOnce()  // ticks = 1, no sync requested
+        await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + .seconds(10))
+        #expect(await f.keeper.foldedSyncs == 0)
+        #expect(await f.adapter.waitForOutboundDrain())
+        let afterSyncOnly = await f.transport.messages(for: f.session).dropFirst(base)
+            .flatMap { decodeItems($0, encoding: .json) }
+        #expect(afterSyncOnly.contains(.state("ticks", 1)), "the sync-only turn sent the state: \(afterSyncOnly)")
+
+        // Next tick within the window: the sync folds into that tick turn instead of running first.
+        let mid = await f.transport.messages(for: f.session).count
+        await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + .milliseconds(1))
+        #expect(await f.keeper.foldedSyncs == 1)
+        #expect(await f.keeper.overdueFoldedSyncs == 0)
+        #expect(await f.adapter.waitForOutboundDrain())
+        #expect(await f.transport.messages(for: f.session).count == mid, "no sync-only turn ran ahead of the tick")
+        await f.keeper.stepTickOnce()  // the folded sync runs in this tick turn: ticks = 2
+        #expect(await f.adapter.waitForOutboundDrain())
+        let folded = await f.transport.messages(for: f.session).dropFirst(mid)
+            .flatMap { decodeItems($0, encoding: .json) }
+        #expect(folded.contains(.state("ticks", 2)), "the tick turn carried the folded sync: \(folded)")
+        #expect(await f.keeper.syncRequestTicksForTesting().isEmpty, "the handler's request was taken too")
+        #expect(!folded.contains(.state("ticks", 1)), "no frame with the pre-tick state: \(folded)")
+        await f.keeper.forceShutdown()
+    }
+
+    @Test("cadence: with tick ≠ sync interval, state frames keep the sync loop's interval (stepped)")
+    func cadenceKeepsSyncLoopInterval() async throws {
+        // A simulated 1 s with ticks every 20 ms and syncs every 50 ms, stepped by hand: the
+        // loops run hourly (so the keeper has both tasks) and never fire. At an instant with
+        // both, the sync runs first, with the tick due now: it folds into that tick turn.
+        // Counted on simulated time, so the result doesn't depend on the runner's scheduler
+        // (#164); the wall-clock comparison belongs to the perf A/B. The sync loop reads a fixed
+        // `now` as its clock, so "due in 1 ms" stays 1 ms however slow the runner is (#335).
+        do {
+            let firstTickSleep = FirstTickSleepSignal()
+            let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600), firstTickSleep: firstTickSleep)
+            // The tick loop has written its first deadline: the test's own deadlines stay.
+            await firstTickSleep.waitUntilReached()
+            try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
+            #expect(await f.adapter.waitForOutboundDrain())
+            var seen = await f.transport.messages(for: f.session).count
+            var times: [Int] = []
+            for t in stride(from: 10, through: 1000, by: 10) {
+                let tickDue = t % 20 == 0
+                if t % 50 == 0 {
+                    let untilTick: Duration = tickDue ? .milliseconds(1) : .seconds(10)
+                    let now = ContinuousClock.now
+                    await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + untilTick)
+                }
+                if tickDue { await f.keeper.stepTickOnce() }
+                #expect(await f.adapter.waitForOutboundDrain())
+                let messages = await f.transport.messages(for: f.session)
+                let stateFrames = messages.dropFirst(seen).filter { message in
+                    decodeItems(message, encoding: .json).contains { if case .state = $0 { return true } else { return false } }
+                }
+                seen = messages.count
+                times += Array(repeating: t, count: stateFrames.count)
+            }
+            let foldedSyncs = await f.keeper.foldedSyncs
+            // The coincident tick is due 1 ms after each fold, never overdue.
+            #expect(await f.keeper.overdueFoldedSyncs == 0)
+            // The control: a fold whose tick is already 1 ms late counts as overdue.
+            let late = ContinuousClock.now
+            await f.keeper.liveTurns!.driveSyncDueForTesting(now: late, tickDeadline: late - .milliseconds(1))
+            #expect(await f.keeper.overdueFoldedSyncs == 1)
+            await f.keeper.forceShutdown()
+            let every50 = Array(stride(from: 50, through: 1000, by: 50))
+            #expect(times == every50, "one state frame per sync, at its instant: \(times)")
+            // 100, 200, ... 1000: the syncs coincident with a tick folded into it.
+            #expect(foldedSyncs == 10)
+        }
+    }
+
     /// A land with running loops: `ticks` changes every tick, the sync loop runs at `sync`.
     private static func makeTimedFixture(
         tick: Duration,
@@ -694,102 +705,6 @@ struct TransportAdapterInTurnSyncTests {
             playerID: PlayerID("timed-player")
         )
         return (keeper, adapter, transport, session)
-    }
-
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("coincident-sync rule: a sync due within the window of the next tick folds into that tick turn", .actorPath)
-    func coincidentSyncFolds() async throws {
-        // Loops run (hourly), so the keeper has a tick task and a sync task; the test sets the
-        // next tick deadline and runs one sync loop iteration by hand.
-        let firstTickSleep = FirstTickSleepSignal()
-        let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600), firstTickSleep: firstTickSleep)
-        // The tick loop has written its first deadline: the test's own deadlines stay.
-        await firstTickSleep.waitUntilReached()
-        try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
-        #expect(await f.adapter.waitForOutboundDrain())
-        let base = await f.transport.messages(for: f.session).count
-
-        // The sync loop reads `now` as its clock, so the fold rules see the distances set here,
-        // whatever the runner's wall time does in between (#335).
-        let now = ContinuousClock.now
-
-        // Next tick far away: a sync-only turn now, no fold.
-        await f.keeper.setNextTickDeadlineForTesting(now + .seconds(10))
-        await f.keeper.stepTickOnce()  // ticks = 1, no sync requested
-        await f.keeper.runSyncLoopIterationForTesting(at: now)
-        #expect(await f.keeper.foldedSyncs == 0)
-        #expect(await f.adapter.waitForOutboundDrain())
-        let afterSyncOnly = await f.transport.messages(for: f.session).dropFirst(base)
-            .flatMap { decodeItems($0, encoding: .json) }
-        #expect(afterSyncOnly.contains(.state("ticks", 1)), "the sync-only turn sent the state: \(afterSyncOnly)")
-
-        // Next tick within the window: the sync folds into that tick turn instead of running first.
-        let mid = await f.transport.messages(for: f.session).count
-        await f.keeper.setNextTickDeadlineForTesting(now + .milliseconds(1))
-        await f.keeper.runSyncLoopIterationForTesting(at: now)
-        #expect(await f.keeper.foldedSyncs == 1)
-        #expect(await f.keeper.overdueFoldedSyncs == 0)
-        #expect(await f.adapter.waitForOutboundDrain())
-        #expect(await f.transport.messages(for: f.session).count == mid, "no sync-only turn ran ahead of the tick")
-        await f.keeper.stepTickOnce()  // the folded sync runs in this tick turn: ticks = 2
-        #expect(await f.adapter.waitForOutboundDrain())
-        let folded = await f.transport.messages(for: f.session).dropFirst(mid)
-            .flatMap { decodeItems($0, encoding: .json) }
-        #expect(folded.contains(.state("ticks", 2)), "the tick turn carried the folded sync: \(folded)")
-        #expect(await f.keeper.syncRequestTicksForTesting().isEmpty, "the handler's request was taken too")
-        #expect(!folded.contains(.state("ticks", 1)), "no frame with the pre-tick state: \(folded)")
-        await f.keeper.forceShutdown()
-    }
-
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("cadence: with tick ≠ sync interval, state frames keep the sync loop's interval (stepped)", .actorPath)
-    func cadenceKeepsSyncLoopInterval() async throws {
-        // A simulated 1 s with ticks every 20 ms and syncs every 50 ms, stepped by hand: the
-        // loops run hourly (so the keeper has both tasks) and never fire. At an instant with
-        // both, the sync runs first, with the tick due now: it folds into that tick turn.
-        // Counted on simulated time, so the result doesn't depend on the runner's scheduler
-        // (#164); the wall-clock comparison belongs to the perf A/B. The sync loop reads a fixed
-        // `now` as its clock, so "due in 1 ms" stays 1 ms however slow the runner is (#335).
-        do {
-            let firstTickSleep = FirstTickSleepSignal()
-            let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600), firstTickSleep: firstTickSleep)
-            // The tick loop has written its first deadline: the test's own deadlines stay.
-            await firstTickSleep.waitUntilReached()
-            try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
-            #expect(await f.adapter.waitForOutboundDrain())
-            var seen = await f.transport.messages(for: f.session).count
-            var times: [Int] = []
-            for t in stride(from: 10, through: 1000, by: 10) {
-                let tickDue = t % 20 == 0
-                if t % 50 == 0 {
-                    let untilTick: Duration = tickDue ? .milliseconds(1) : .seconds(10)
-                    let now = ContinuousClock.now
-                    await f.keeper.setNextTickDeadlineForTesting(now + untilTick)
-                    await f.keeper.runSyncLoopIterationForTesting(at: now)
-                }
-                if tickDue { await f.keeper.stepTickOnce() }
-                #expect(await f.adapter.waitForOutboundDrain())
-                let messages = await f.transport.messages(for: f.session)
-                let stateFrames = messages.dropFirst(seen).filter { message in
-                    decodeItems(message, encoding: .json).contains { if case .state = $0 { return true } else { return false } }
-                }
-                seen = messages.count
-                times += Array(repeating: t, count: stateFrames.count)
-            }
-            let foldedSyncs = await f.keeper.foldedSyncs
-            // The coincident tick is due 1 ms after each fold, never overdue.
-            #expect(await f.keeper.overdueFoldedSyncs == 0)
-            // The control: a fold whose tick is already 1 ms late counts as overdue.
-            let late = ContinuousClock.now
-            await f.keeper.setNextTickDeadlineForTesting(late - .milliseconds(1))
-            await f.keeper.runSyncLoopIterationForTesting(at: late)
-            #expect(await f.keeper.overdueFoldedSyncs == 1)
-            await f.keeper.forceShutdown()
-            let every50 = Array(stride(from: 50, through: 1000, by: 50))
-            #expect(times == every50, "one state frame per sync, at its instant: \(times)")
-            // 100, 200, ... 1000: the syncs coincident with a tick folded into it.
-            #expect(foldedSyncs == 10)
-        }
     }
 
     /// Counters sampled while a cadence run goes.

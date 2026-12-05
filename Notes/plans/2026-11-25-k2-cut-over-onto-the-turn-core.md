@@ -342,7 +342,7 @@ Parent §5 has K2 as one slice. It is the largest one, so K2 is four PRs, each b
 | **K2-E2, CanJoin's and the sync handler's outputs** | their scopes drop and count their outputs (#899's drop), instead of leaving them in the tick-keyed tables (§4.4). On today's keeper, before K1b-5's move | yes: nothing a client receives changes; in a new record their sequence gaps go and later sequences are lower; old records replay unchanged | none: record bytes change only for lands whose CanJoin or sync handler emits |
 | **K2-1b, the initialization and the destroy drain in segments** | keeper-only, based on main: the K1b-5 split of `performInitialization` and `drainAfterIdleCheck`; ends #522's exception (§16 item 18) | none | the init and drain suites, plus a hold per await |
 | **K2-2, the cut-over** | first, the action jobs routed on the core (§16 item 17), before the wiring; then the facade and `KeeperOwner`; every entry forwards to the core; the binding token, the services table, the package admission path, the drivers. A pure cut-over. The K2-Q1 docs (§5) | none | full, plus §8's three cells |
-| **K2-3, the leftovers** | the code paths K2-2 made unreachable, each proven unreachable on live keepers **and in the replay owner**: until #612, replay calls the same bodies without a core (§7.2), so a path dead on live keepers can still be live in replay (condition 4). K9 still owns the deletions that need K3–K7 | none | none, unless it touches a hot path |
+| **K2-3, the leftovers** (implemented 2026-12-05 per `2026-12-04-k2-3-delete-the-actor-path.md`: bulk delete plus one Linux trap round; the replay-only bodies wait in `LandKeeper+ReplayLegacy.swift` for #612) | the code paths K2-2 made unreachable, each proven unreachable on live keepers **and in the replay owner**: until #612, replay calls the same bodies without a core (§7.2), so a path dead on live keepers can still be live in replay (condition 4). K9 still owns the deletions that need K3–K7 | none | none, unless it touches a hot path |
 
 **K2-0, split out of K2-1 (2026-11-26).** The facade lint, `facade` in `scripts/lint-turns.sh` (§3's three clauses), lands first, as its own PR with its `--self-test` fixture.
 - It touches no keeper file, and none of the move's.
@@ -555,3 +555,5 @@ This section records the scope changes K2-1's implementation and its review made
 
 §6's conditions are unchanged. Each one applies to the PR that holds its commit. K2-2b's wiring needs the routed subset total and no refusal reachable (K2-2 plan §3.2).
 
+
+Probes: none needed for the 2026-12-05 status note on the K2-3 row (prose only); K2-3 carries its own in `2026-12-04-k2-3-delete-the-actor-path.md`.

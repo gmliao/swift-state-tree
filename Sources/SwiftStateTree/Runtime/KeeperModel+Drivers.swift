@@ -127,7 +127,7 @@ extension KeeperModel {
         return fold
     }
 
-    /// The sync-only turn's body (`runSyncOnlyTurn`), moved unchanged. Static, with the model as
+    /// The sync-only turn's body, moved unchanged from the actor's sync-only turn. Static, with the model as
     /// its first parameter, so the text is the old closure's: `m` is the hold.
     static func syncOnlyTurnBody(
         _ m: inout KeeperModel<State>,
