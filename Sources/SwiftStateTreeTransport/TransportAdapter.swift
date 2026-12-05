@@ -2019,6 +2019,44 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// Sessions superseded by a newer join of their player so far.
     private(set) var supersededSessionCount = 0
+
+    /// Spike #1083 (MF-B): what a supersede found, read at its start, before it changes anything.
+    package struct SupersedeWitnessForTesting: Sendable {
+        /// The keeper's core was in a step: every write below is inside the keeper's turn.
+        package let keeperStepping: Bool
+        /// The clears went to the in-step join's sink (`SyncStreamClearSink`), not to a submit.
+        package let clearsToSink: Bool
+        package let superseded: [SessionID]
+        /// The state the supersede writes, each with whether it held an entry for an old session
+        /// (or, for the per-player ones, the player) before the supersede.
+        package let present: [String: Bool]
+    }
+
+    private var onSupersedeForTesting: (@Sendable (SupersedeWitnessForTesting) -> Void)?
+
+    package func setOnSupersedeForTesting(_ hook: (@Sendable (SupersedeWitnessForTesting) -> Void)?) {
+        onSupersedeForTesting = hook
+    }
+
+    private func supersedeWitness(_ superseded: [SessionID], playerID: PlayerID, clears: SyncStreamClearSink?) -> SupersedeWitnessForTesting {
+        let any: ((SessionID) -> Bool) -> Bool = { test in superseded.contains(where: test) }
+        let present: [String: Bool] = [
+            "joiningSessions (failInTurnJoin)": any { self.joiningSessions[$0] != nil },
+            "inboundAfterFlip": any { self.inboundAfterFlip[$0] != nil },
+            "syncLag": any { self.syncLag[$0] != nil },
+            "connectionGenerations": any { self.connectionGenerations[$0] != nil },
+            "endedSessions (already)": any { self.endedSessions.contains($0) },
+            "memberJoinAttempts": any { self.memberJoinAttempts[$0] != nil },
+            "initialSyncingPlayers": initialSyncingPlayers[playerID] != nil,
+            "perPlayerTables": perPlayerTables != nil,
+        ]
+        return SupersedeWitnessForTesting(
+            keeperStepping: keeper.coreIsSteppingForTesting(),
+            clearsToSink: clears != nil,
+            superseded: superseded,
+            present: present
+        )
+    }
     /// Router joins refused as stale before the keeper's join (`staleJoinAttempt`, #97).
     package private(set) var staleJoinAttemptsRefused = 0
 
@@ -2037,6 +2075,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     private func supersedeSessions(of playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) {
         let superseded = membershipCoordinator.sessionIDs(for: playerID).filter { $0 != sessionID }
         guard !superseded.isEmpty else { return }
+        if let hook = onSupersedeForTesting { hook(supersedeWitness(Array(superseded), playerID: playerID, clears: clears)) }
         for old in superseded {
             // The close runs later, behind the frames queued for the session: it closes only
             // this connection, never a later one that reuses the ID (#531).

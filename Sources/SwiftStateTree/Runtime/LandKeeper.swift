@@ -4648,6 +4648,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests: turn bodies running now (0 outside a body).
     package var bodyDepthForTesting: Int { sentinel.bodyDepth }
 
+    /// Spike #1083 (MF-B): whether the live keeper's turn core is in a step now. Called on the
+    /// keeper's executor (the adapter shares it); false for a keeper not on the core.
+    package nonisolated func coreIsSteppingForTesting() -> Bool {
+        // Through `forwardSync` (KeeperOwner.swift's listed boundary), so no new `assumeIsolated`.
+        guard let liveTurns else { return false }
+        return forwardSync(to: liveTurns) { $0.core.isStepping }
+    }
+
     /// Tests: the recorder submission tracker (its count and trace).
     package var recorderSubmissionsForTesting: ReevaluationSubmissionTracker { recorderSubmissions }
 
