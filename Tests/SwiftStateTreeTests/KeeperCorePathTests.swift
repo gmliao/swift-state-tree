@@ -79,17 +79,19 @@ private final class DestroyGatedTransport: LandKeeperTransport, @unchecked Senda
 /// true forever would make every sync turn arm another join-sync follow-up, a chain that never
 /// suspends and pins a cooperative thread (#1074 on a 3-CPU runner).
 private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Sendable {
-    /// Reads answered true before the fake gives up: a phase that never clears the wait is
-    /// reported (`overRead`) instead of chaining join-sync turns until the test's time limit.
+    /// Reads answered true before the fake gives up: a phase that never clears the wait ends the
+    /// chain there instead of at the test's time limit.
     static let readBound = 100
     private let lock = NSLock()
     private var joinsWait = false
     private var readsWhileWaiting = 0
-    private var overReadFlag = false
+    private var cleared = 0
     /// Joins wait from now until the next committed phase.
     func arm() { lock.withLock { joinsWait = true; readsWhileWaiting = 0 } }
-    /// Whether the wait was read true `readBound` times without a committed phase clearing it.
-    var overRead: Bool { lock.withLock { overReadFlag } }
+    /// Committed phases that found the wait armed and cleared it.
+    var clearingPhases: Int { lock.withLock { cleared } }
+    /// Whether joins wait now.
+    var joinsWaiting: Bool { lock.withLock { joinsWait } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func syncNowFromTransport() async {}
@@ -99,8 +101,9 @@ private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Send
         lock.withLock {
             guard joinsWait else { return false }
             readsWhileWaiting += 1
+            // The backstop against a hang: a phase that never clears the wait ends the chain
+            // here, and `clearingPhases` stays 0.
             guard readsWhileWaiting <= Self.readBound else {
-                overReadFlag = true
                 joinsWait = false
                 return false
             }
@@ -112,7 +115,10 @@ private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Send
         state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
     ) -> InTurnSyncOutput {
         guard includeSync else { return InTurnSyncOutput(.notRequested) }
-        lock.withLock { joinsWait = false }
+        lock.withLock {
+            if joinsWait { cleared += 1 }
+            joinsWait = false
+        }
         return InTurnSyncOutput(.committed(clearDirtyFlags: true))
     }
     func waitForWriterDrainForInTurnSync() async {}
@@ -502,7 +508,8 @@ struct KeeperCorePathTests {
         transport.arm()
         await keeper.requestJoinSyncTurn()
         #expect(await core.joinSyncRequestTurnsForTesting() == 1, "the core ran no join sync turn")
-        #expect(!transport.overRead, "the join sync turn's phase didn't clear the wait: join-sync turns chained")
+        #expect(transport.clearingPhases == 1, "the join sync turn's phase didn't clear the wait once: \(transport.clearingPhases)")
+        #expect(!transport.joinsWaiting, "joins still wait after the join sync turn")
         await keeper.forceShutdown()
     }
 
@@ -2202,10 +2209,15 @@ struct KeeperCoreLoopTests {
 private final class ReleaseSignal: @unchecked Sendable {
     private let lock = NSLock()
     private var released = false
+    private var releasedAtBound = false
     private var waiter: CheckedContinuation<Void, Never>?
-    func fire() {
+    /// Whether the transport was released after its chain ran to the fake's bound: the chain
+    /// ended by itself, not at the owner check (Review r5 on #1074).
+    var hitBound: Bool { lock.withLock { releasedAtBound } }
+    func fire(hitBound: Bool = false) {
         let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
             released = true
+            releasedAtBound = hitBound
             defer { self.waiter = nil }
             return self.waiter
         }
@@ -2237,7 +2249,8 @@ private final class KeepsEventsTransport: LandKeeperTransport, @unchecked Sendab
     var hitBound: Bool { lock.withLock { phases >= Self.phaseBound } }
     private var phaseWaiter: (count: Int, continuation: CheckedContinuation<Void, Never>)?
     init(signal: ReleaseSignal) { self.signal = signal }
-    deinit { signal.fire() }
+    // The bound's outcome outlives the transport: a chain that ran to the bound releases it too.
+    deinit { signal.fire(hitBound: phases >= Self.phaseBound) }
 
     /// Waits until `count` phases ran.
     func waitForPhases(_ count: Int) async {
@@ -2307,6 +2320,8 @@ struct KeeperCoreOwnerGoneTests {
         // another way). The core's side is the transport's last holder.
         if case .timedOut = await raceDeadline(.seconds(10), { await signal.wait() }) {
             Issue.record("the dropped keeper's core kept its follow-up chain, and its transport, alive")
+            return
         }
+        #expect(!signal.hitBound, "the chain ended at the fake's bound after the drop, not at the owner check")
     }
 }

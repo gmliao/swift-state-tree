@@ -1,18 +1,28 @@
 import SwiftStateTurns
 
-/// A machine whose every result launches the next effect: a chain with no suspension of its own
-/// (an effect that returns at once), until `.stop` or `cap` steps. `.start`'s caller is answered
-/// with the step count when the chain ends.
+/// A machine whose every step launches the next worker: a chain with no suspension of its own
+/// (a worker that returns at once), until `.stop` or `cap` steps. The chain runs on effect
+/// workers (`turn.run`, the actor's `launch`) or on `.afterWork` follow-up gates
+/// (`launchGate`). `.start`'s caller is answered with the step count when the chain ends.
 @PlainData
 struct LaunchChainMachine: TurnMachine {
+    @PlainData
+    enum Via: Sendable, Equatable {
+        case effect
+        case followUp
+    }
+
     enum Input: Sendable {
-        case start(cap: Int)
+        case start(cap: Int, via: Via)
         case stepped
         case stop
     }
 
     enum Effect: Sendable {
+        /// An effect worker: returns `.stepped`.
         case step
+        /// A follow-up gate: returns nothing; its follow-up's `.stepped` steps.
+        case gate
     }
 
     @PlainData
@@ -24,9 +34,13 @@ struct LaunchChainMachine: TurnMachine {
     typealias Output = Int
     typealias Key = String
     typealias Reply = Int
+    typealias FollowUpSlot = Int
+
+    static let chainKey = "chain"
 
     var steps: Int = 0
     var cap: Int = 0
+    var via: Via = .effect
     var stopped: StopCause?
     var starter: InputID?
 
@@ -34,12 +48,14 @@ struct LaunchChainMachine: TurnMachine {
 
     mutating func handle(_ input: Input, _ turn: inout Turn<LaunchChainMachine>) {
         switch input {
-        case .start(let cap):
+        case .start(let cap, let via):
             self.cap = cap
+            self.via = via
             starter = turn.input
             // A `.stop` that stepped first ends the chain before it starts.
             if let stopped { end(stopped, &turn); return }
-            turn.run(.step)
+            if via == .followUp { _ = turn.start(Self.chainKey) }
+            next(&turn)
         case .stepped:
             guard stopped == nil else { return }
             steps += 1
@@ -47,9 +63,16 @@ struct LaunchChainMachine: TurnMachine {
                 end(.cap, &turn)
                 return
             }
-            turn.run(.step)
+            next(&turn)
         case .stop:
             if stopped == nil { end(.stop, &turn) }
+        }
+    }
+
+    private func next(_ turn: inout Turn<LaunchChainMachine>) {
+        switch via {
+        case .effect: turn.run(.step)
+        case .followUp: turn.followUp(.stepped, 0, of: Self.chainKey, .afterWork(.gate, deadline: nil))
         }
     }
 

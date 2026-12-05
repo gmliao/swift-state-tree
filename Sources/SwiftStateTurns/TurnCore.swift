@@ -254,7 +254,9 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var launchesSinceYield = 0
-    /// Tests: how many workers yielded before their effect (`launchYieldBudget`).
+    /// Tests: how many workers were chosen to yield before their effect (`launchYieldBudget`).
+    /// Counted in every build configuration on purpose, so a release-build test run checks the
+    /// cadence too; one write per budget's launches.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
@@ -480,13 +482,15 @@ public final class TurnCore<M: TurnMachine> {
     @inlinable static var compactionFloor: Int { 64 }
 
     /// Every this many launched workers (effects and follow-up gates), one yields before its
-    /// effect. A chain whose effects never suspend (a result whose step launches the next
-    /// effect) runs on the actor's executor job after job and never gives its thread back, so
-    /// on a pool of one or two threads it starves every other task, timers included (#1074).
-    /// The yield gives the thread back once per budget, as Tokio's coop budget and Erlang's
-    /// reductions do; a strict-pool probe with N = 64 kept an unrelated actor and a 200 ms
-    /// timer running at about 63 % of the unyielding chain's rate. Fixed here; a host setting
-    /// is #1076.
+    /// effect. A chain of effect workers whose effects never suspend (a result whose step
+    /// launches the next worker) runs on the actor's executor job after job and never gives its
+    /// thread back, so on a pool of one or two threads it starves every other task, timers
+    /// included (#1074). The yield offers the thread back once per budget, as Tokio's coop budget
+    /// and Erlang's reductions do. `Task.yield` is a scheduling opportunity, not a guaranteed
+    /// hand-off; a strict-pool probe with N = 64 kept an unrelated actor and a 200 ms timer
+    /// running at about 63 % of the unyielding chain's rate. This covers worker chains only:
+    /// `continueBatch`, a due-now timer wake and self-fed mail can also reschedule without a
+    /// worker, and they are #1076's, with a host setting for the budget.
     @inlinable package static var launchYieldBudget: Int { 64 }
 
     /// Whether `entry`'s request is open, its follow-up's gate deadline still pending, or its

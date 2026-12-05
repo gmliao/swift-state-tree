@@ -874,8 +874,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     enum FollowUp: Sendable, CaseIterable { case none, joinsAwaiting, keptEvents, deferred }
     let trace: CoreDiffTrace
     var followUp: FollowUp = .none
-    /// How many phases answer `followUp` (nil: every one).
-    var followUpPhasesLeft: Int?
+    /// How many phases answer `followUp`, then none. Finite by default: a follow-up answered on
+    /// every phase chains sync-only turns that never suspend (#1074).
+    var followUpPhasesLeft = 1
     /// The writer-drain wait blocks until cancelled (K2-2 commit 3c), logging "drain entered"
     /// and "drain cancelled" in `drainEntered`.
     var drainBlocks = false
@@ -1003,8 +1004,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     /// Joins wait for a sync while set (K2-2 commit 3b's `requestJoinSyncTurn` cases); the next
     /// sync phase completes them and clears it.
     var joinsAwaiting = false
-    /// How many reads of `hasJoinsAwaitingSync` answer `.joinsAwaiting`'s true (nil: every one).
-    var joinsAwaitingReadsLeft: Int?
+    /// How many reads of `hasJoinsAwaitingSync` answer `.joinsAwaiting`'s true. Finite by default:
+    /// a fake that answers true forever chains join-sync turns that never suspend (#1074).
+    var joinsAwaitingReadsLeft = 1
     var hasJoinsAwaitingSync: Bool {
         trace.append("hasJoinsAwaitingSync")
         if let keeper = lock.withLock({ () -> LandKeeper<CoreDiffState>? in
@@ -1020,7 +1022,7 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
         if joinsAwaiting { return true }
         guard followUp == .joinsAwaiting else { return false }
         return lock.withLock {
-            guard let left = joinsAwaitingReadsLeft else { return true }
+            let left = joinsAwaitingReadsLeft
             joinsAwaitingReadsLeft = left - 1
             return left > 0
         }
@@ -1064,7 +1066,7 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
         // The follow-up answers for `followUpPhasesLeft` phases, then none (a case that must
         // not chain follow-ups forever, K2-2 commit 3c).
         let followUp: FollowUp = lock.withLock {
-            guard let left = followUpPhasesLeft else { return self.followUp }
+            let left = followUpPhasesLeft
             guard left > 0 else { return .none }
             followUpPhasesLeft = left - 1
             return self.followUp

@@ -1081,8 +1081,8 @@ extension TurnActor {
     }
 
     /// Whether the worker launched now yields before its effect: one in every
-    /// `TurnCore.launchYieldBudget` launches, so a chain of effects that never suspend gives the
-    /// actor's thread back (#1074).
+    /// `TurnCore.launchYieldBudget` launches, so a chain of effect workers that never suspend
+    /// offers the actor's thread back (#1074). Worker chains only; see `launchYieldBudget`.
     @inlinable func takesLaunchYield() -> Bool {
         let core = self.core
         core.launchesSinceYield &+= 1
