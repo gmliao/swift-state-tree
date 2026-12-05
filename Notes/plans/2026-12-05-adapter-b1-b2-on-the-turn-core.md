@@ -1,6 +1,12 @@
 # TransportAdapter on the turn core: B1 and B2 against today's main (#546)
 
-**Status:** rev 15 of #546's B1 and B2, plan only, for review. It replaces B1 and B2 of `2026-11-19-adapter-turn-core-rewrite.md` (rev 13: §3.2 "B1" and "B2", §3.3 as it applies to B2, §3.4). That plan stays the record of B0, E, L1 and the B3–B6 outlines; L2 has its own plan (`2026-11-20-remove-adapter-off-mode.md`, done). Code waits for K2-3 (#700) to merge (§7).
+**Status:** rev 16 of #546's B1 and B2, plan only. **Under review: B1 (§3) and the cross-core seam (§4.2 with §4.2.1–§4.2.3), with §2's gate as it applies to them.** B2 (§4.1, §4.3–§4.7) is **deferred to #954, kept as its design input** (the maintainer, 2026-12-05, #546 issuecomment-7434494815). The plan replaces B1 and B2 of `2026-11-19-adapter-turn-core-rewrite.md` (rev 13: §3.2 "B1" and "B2", §3.3 as it applies to B2, §3.4). That plan stays the record of B0, E, L1 and the B3–B6 outlines; L2 has its own plan (`2026-11-20-remove-adapter-off-mode.md`, done). Code waits for K2-3 (#700) to merge (§7).
+
+**Rev 16 (2026-12-05)** splits the plan after the maintainer's decision on #546: "B2 … waits for #954 and is written with its chain API, as #954's first adopter, instead of hand-rolling chain counting, retirement and the act fence first. B1 … goes ahead after K2-3 as planned." Prose only; no design point changes. What moves:
+- **Under review now:** B1 (§3) and §4.2's cross-core seam. Each stands alone. §3 names no B2 detail it relies on. §4.2's rows that name §4.3–§4.5 state the seam those deferred sections would use, and each row says what it needs.
+- **Deferred to #954, kept as its design input:** §4.1 (the machine's state, which §4.2 reads as context), §4.3–§4.7, B2's lint rows and its host A/B (§2), the decisions N2, N3, N4, N7 and N8 (§5), and B2's risks (§8). They stay in this file unchanged, so #954's plan can cite them, and Review doesn't read them for this GO.
+- **Where the seam's code lands:** with its first adopter, the first change that makes the adapter's core step (B2, as #954's first adopter). In B1 the adapter's core never steps, so a guard or a witness there would count nothing (§4.2).
+- **P13's cloud run** (job 1083-p13, (a) and (b) verified) is in this revision (Probes). Its (c) stays open and moves with B2 to #954.
 
 **Rev 15 (2026-12-05)** answers Review's re-check at 65e267e2 (pullrequestreview-6201017996: 7 must-fix, 4 should, 5 nits). Each point was read against 3c728337 before it was answered:
 - **MF-1:** a refusal inside the supersede now stops the admission. The refusal travels up `supersedeSessions` → `applySessionPerPlayerPolicy` → `admitJoining`, and `admitJoiningSessionIsolated` returns `.notAdmitted` before the member, the slot, the response or the waiter exist. The guard test uses real answer- and `flush`-side violations, with its zero checks scoped to the refused operation (§4.2, §4.3).
@@ -63,7 +69,8 @@
 
 **Decided inputs:**
 - #555's golden harness stays as the gate, moved onto the core path by K2-3 (the maintainer, 2026-12-05: keep the harness, on the core). Every step here is gated by the golden compare, as in rev 13.
-- B2 code waits for K2-3's merge, and B1 too (Main, 2026-12-05).
+- B1's code waits for K2-3's merge (Main, 2026-12-05).
+- **B2 waits for #954** and is written with #954's chain API as its first adopter; §4.5 and its probes (P10, P13) become #954's design inputs (the maintainer, 2026-12-05, #546 issuecomment-7434494815).
 - Rev 13's D4 (a) and the machine's representation rule (B0, #666) hold unchanged.
 
 ## 1. Why a new revision
@@ -83,6 +90,8 @@ Each step's gate is rev 13's §3 gate in its one-mode form (L1 removed the switc
 - the wall-clock baseline lowered for the files the step touched;
 - `scripts/pre-push-checks.sh origin/main`.
 
+**B1's gate** is the list above, plus the last bullet of the lint list below (the turn rules lint on `AdapterMachine`'s file) and the Mac check that stands in for B1's A/B (end of this section). The other lint rows and B2's host A/B are B2's, **deferred to #954**: they apply to the change that lands the seam's code and B2's machine.
+
 **Lints that change in the same step as the code they pin** (each step's PR names the new counts):
 - `scripts/gate-close-census.sh` allows `outputGate.close(` only in `closeAndNoteOutsideTurn`, `runSyncPhaseInTurnResult` and `closeOutputs`. B2 moves `runSyncPhaseInTurnResult`'s in-turn close into the commit answer; the census's allowed list changes to the answer's function in that step.
 - `scripts/lint-turns.sh` (`isolated`, :80–81) and `TurnRulesLintTests.isolatedBoundaries` (`Tests/SwiftStateTurnsMacrosTests/TurnRulesLintTests.swift:74–75`) count `assumeIsolated` per file (S2):
@@ -97,7 +106,7 @@ Each step's gate is rev 13's §3 gate in its one-mode form (L1 removed the switc
   - The PR that changes a count names the before and after.
 - The turn rules lint applies to `AdapterMachine`'s file from B1 on (it's a `TurnMachine`).
 
-**B2's host A/B**, rev 13 §5's builds, order and judgement, with these cells and thresholds:
+**B2's host A/B** (deferred to #954 with B2), rev 13 §5's builds, order and judgement, with these cells and thresholds:
 - the cells: #554's five EncodingBenchmark cells (`rows-mp`, `rows-json`, `router-mp`, `rows-mp-100`, `json-control`, `ENCODING_BENCHMARK_PERF_WINDOW=iteration`) plus `nonsync`;
 - per cell: mean `instructions:u` above base by more than max(0.5 %, 3 × base's spread) is a regression;
 - the per-phase cost (S3, S-d): rev 13's +100-instruction budget was for one `core.read` per message. B2 adds one query per phase (an ordinal, a segment, the view's build), so its budget is **+400 instructions per phase entry**.
@@ -117,19 +126,21 @@ B1 gets no A/B: it adds a core that no per-message path reads (P4, P8 for the sh
 - **`AdapterMachine<State>` is generic** (`@PlainData struct`, in its own file in `SwiftStateTreeTransport`), as the keeper's `KeeperModel<State>` is. B2's queries carry `State`-typed values (the state, `SyncTableBroadcastDiff<State>`, the typed tables), and a generic machine carries them with no type erasure or box. Rev 13 §2.2's reason for a non-generic machine (its stored state holds no `State`-typed value) still holds for the stored part and doesn't decide the type. P8 compiles the shape: a generic `@PlainData` machine with a `Query` carrying `State`, `SyncTableBroadcastDiff<State>?` and a non-`Sendable` tools class, on a `package` generic actor with a borrowed executor (passed on the cloud, job 1083-p8; see Probes).
 - Its `Input`, `Effect`, `Output`, `Key` and `Query` are empty in B1 except `Key.land`, which the machine's first step starts (B2's first query) and B5 ends.
 - `perform` and `flush` are empty. No call site changes.
-- **SwiftStateTurns, additive:** three `package` reads, each with a core test. §4.2's guard, §4.2.1's witness and §4.5's fence need them from another module of the package, so none is public:
+- **SwiftStateTurns, additive:** three `package` reads, each with a core test. §4.2's guard, §4.2.1's witness and §4.5's fence (deferred to #954) need them from another module of the package, so none is public. No production code calls them in B1; their first callers are the seam's code and #954's chain work, which land later (rev 16). B1 adds them so that the seam's code needs no SwiftStateTurns change. `generation(of:)`'s only planned caller is §4.5's fence, so it could instead move with B2 to #954; rev 16 keeps rev 15's scope, and Review may move it:
   - `TurnCore.isInSegment`, whether a core is inside a segment (today `inSegment` is `@usableFromInline` internal, TC:146);
   - `TurnCore.isReading`, `borrows > 0`: a `read` borrow is open (TC:535–539), and a `query` or a step from inside it stops the process;
   - `TurnCore.generation(of:)`, a key's current generation **between steps**, from `rt.live[key]` as `Turn.generation(of:)` reads it inside a step (Turn.swift:143). Today the generation is core runtime state, visible only to a step. Like `read`, it stops the process when called from inside a step, and it takes no borrow.
 
   `isStepping` is `package` already (TC:142).
-- **The clock** (S5): `TransportAdapter`'s `package init` (TA:1000) takes a `clock: any TurnClock` parameter, defaulted to `SystemTurnClock`, `package`, and builds its core with it. It replaces `setSyncLagClockForTesting` (TA:3425): lag reads `Turn.now` (§4.1), so a test passes its clock at `init`.
+- **The clock** (S5): `TransportAdapter`'s `package init` (TA:1000) takes a `clock: any TurnClock` parameter, defaulted to `SystemTurnClock`, `package`, and builds its core with it. In B1 the core reads no clock (its machine is empty). `setSyncLagClockForTesting` (TA:3425) stays until B2, which replaces it: lag then reads `Turn.now` (§4.1, deferred), so a test passes its clock at `init`.
 - **Access:** the conformance is on a `package` actor (E, #673), so the machine and its witnesses stay `package`: every `TurnMachine`/`TurnActor` requirement and every type they mention (P8). No public API change (the reads and the clock parameter are `package`).
 - **Gate:** §2; the goldens pass unchanged. A test pins that the core exists and is idle after a join, a sync and a leave (`pendingWork([.followUps, .requests, .timers]) == 0`; `TurnWork`'s options, `Values.swift:125–129`).
 
 ## 4. B2: sync and lag move to the machine
 
-### 4.1 What the machine owns
+**Status (rev 16).** §4.2, with §4.2.1–§4.2.3, is the **cross-core seam** and is under review with B1. §4.1 and §4.3–§4.7 are B2's, **deferred to #954, kept as its design input**: B2 is written with #954's chain API as its first adopter. They stay here unchanged so #954's plan can cite them. §4.2 reads §4.1 as context, for what the adapter's machine holds, and doesn't rely on §4.3–§4.7's detail beyond what each of its rows states.
+
+### 4.1 What the machine owns (B2: deferred to #954, kept as its design input; context for §4.2)
 
 From the inventory at 3c728337 (P5; each line checked against TA). "Machine" is stored in `AdapterMachine`; "actor" stays on `TransportAdapter` in B2; "view" is read by actor code and passed in the query's `MembershipView`.
 
@@ -171,7 +182,15 @@ From the inventory at 3c728337 (P5; each line checked against TA). "Machine" is 
 
 **Tools** (rev 13 §2.1, unchanged): `CommitTools` (the encoders, `perPlayerTables`, the broadcast tables, the layout table, the writer, the output gate) travels in the query's value and is never stored. **`Behavior`** holds only what is fixed at `init`: `tracksSyncLag`, the keeper's `hasPeriodicSync` (a `nonisolated` fixed read, LK:1844), and `syncFailedPlanFollowUpDelay` (a constant, TA:802).
 
-### 4.2 The in-turn commit: a query from inside the keeper's step
+### 4.2 The in-turn commit: a query from inside the keeper's step (the seam: under review)
+
+**What stands alone here** (rev 16). §4.2 is the rule set for any call between the adapter's core and the keeper's, whoever writes the code that makes one:
+- the nested query's precondition, and its guard with the refusal route;
+- the route table and the submission witness (§4.2.1);
+- the flip's mark (§4.2.2);
+- the held events and the freeze (§4.2.3).
+
+The commit, the settle and the supersede are its three nested sites. Their machines are B2's (§4.1, §4.3, §4.4, deferred), and the rows here say only what crosses the seam at each site. **Its code** (`nestedQuery`, `refuseNestedQuery`, `keeperCall`/`awaitKeeper` with the witness and its grep lint) lands with its first adopter: the first change that makes the adapter's core step, B2 as #954's first adopter. In B1 the adapter's core never steps, so a guard or a witness there would count nothing. B1 provides the reads the code needs (§3).
 
 The keeper's sync-only turn and its tick turn call `runSyncPhaseInTurn` synchronously inside the keeper core's step, through `callOut` (KD:160–162, LK:8036), on the shared executor (`TransportAdapter.unownedExecutor` is the keeper's, TA:127–131; `assumeIsolated`, LKT:104). In B2 `runSyncPhaseInTurnIsolated` builds the `MembershipView` and calls `nestedQuery(.syncPhase(read, events, view, tools))`, which calls the actor's `query`; the answer runs rev 13's decision 5 (the event prepass with `PhaseScratch`, then the commit's steps 0–7) and returns the `InTurnSyncOutput` the keeper reads today, `keepsEvents` included.
 
@@ -338,7 +357,7 @@ Pinned (each pin is something a single answer can show; all its emits run inside
 - **The merged path:** a joiner the plan's targeted events would overflow is not flipped and is failed after the plan's frames were enqueued, with today's drop count.
 - **A frozen phase with a busy writer:** `.skipped`, the deferral output, and `syncSkips.outboundBacklog` unchanged.
 
-### 4.3 Bridges
+### 4.3 Bridges (B2: deferred to #954, kept as its design input)
 
 Rev 13 §3.2's two bridge lists hold, minus the legacy cycle:
 - **Outputs, machine to actor:** `.flipped(session, attempt)`, `.drainsStarted(sessions)`, `.initialSyncCommitted(session)`, `.initialSyncFollowUp`, `.eventHeld`, `.joiningEventsDropped`, `.joinFailed(session, .eventOverflow, dropped:)`, `.ceilingDropped`, `.syncDeferredByFreeze`, `.lagClose(session, generation, code, closeGrace)`, plus `.lagViewNeeded` (§4.5). Emission and flush order as rev 13's decision 5. No output's `flush` calls the keeper (§4.2.1).
@@ -401,13 +420,13 @@ Rejected: one query per machine write, at its current line. That means four nest
 
 The disconnect's clear (`.playerCleared(outsideTurn: true)`) is a query from actor code outside any step. The other queries in the list above are also made from actor code outside any adapter step.
 
-### 4.4 The settle, the initial sync and `syncNow`
+### 4.4 The settle, the initial sync and `syncNow` (B2: deferred to #954, kept as its design input)
 
 - **The settle** (decision N2): `runSettlePhaseInTurnIsolated` (TA:6591) calls `nestedQuery(.settleCommit(read, settle, view, tools))`, the same nested shape and guard as §4.2. The empty-land copy and the generation fence (`InTurnSettle.generation`) move into the answer in today's order. `debugFreezeKeepsEventsUnsent` (TA:6643–6645) isn't read in the settle's phase today: it is read at the publish (TA:6555) and at the release (TA:6665), after suspensions, so whichever runs sees the events still queued. B2 keeps both reads where they are, fresh, each as `core.read { $0.pendingEventManager.hasAnyEvents } && !hasPeriodicSync`; no value captured by the settle stands in for them. The freeze's control (count, generation, `deferredSyncNow`, the resumes) stays on the actor until B5; `.syncDeferredByFreeze` is its only bridge from the commit. Rev 13's decision 2 is superseded.
 - **The standalone initial sync** (`_syncStateForNewPlayer`, TA:5425) keeps rev 13's `.initialSyncCommit` query, called from actor code outside any step after its awaits and the actor's re-checks (the ticket and membership, TA:5448–5459; the closed gate, TA:5462–5470). The behind-commit check (TA:5480–5490) moves into the answer, which reads `syncPhaseCommits` there. The answer returns the drafts and any failure to the actor (§4.2.1). Its behind-commit follow-up is §4.5's repair.
 - **`syncNow`** (TA+Sync.swift:6 → TA:3320) and `syncNowReportingOutcome` stay as they are: they request a keeper sync-only turn and await it (`keeper.syncTurnNow`), and that turn's phase is §4.2's query. No machine input. (`syncBroadcastOnly` has no public entry left; its witness goes with K2-3's step 5, P6.)
 
-### 4.5 Follow-ups and the lag timer: one external act per request, fenced at the act (decisions N7, N8)
+### 4.5 Follow-ups and the lag timer: one external act per request, fenced at the act (decisions N7, N8; B2: deferred to #954, kept as its design input)
 
 Today both are adapter `Task`s (P5): `startBackgroundSync` (TA:3326) for the repair and the lag sync, and a looping `Task` with `safeTaskSleep` for the lag timer (TA:3527–3537). On the core, every act on the keeper after an await is its own request, filed by a step that re-validated what the act depends on, and its completion comes back as an input (Elm's `Cmd`/`Msg`, gen_server). A worker never does two acts with an await between them.
 
@@ -494,7 +513,7 @@ The mutants:
 
 `TransportAdapterSyncLagTests`' cases change as §4.7 lists.
 
-### 4.6 Holds and test waits
+### 4.6 Holds and test waits (B2: deferred to #954, kept as its design input)
 
 Rev 13 §3.2's hold list, minus the legacy driver's: `failedPlanFollowUp` and `syncLagTimerSync` run inside `act`, before its fence (§4.5); `syncLagClose` and `syncLagClosed` stay on the close `Task` (TA:3920–3924); `initialSync` and `initialSyncAfterRead` stay on the actor's path. B2 adds `.adapterActBeforeFence`, for the fence tests. A timer test steps the test clock (the adapter's `init` clock, §3) and waits for the timer step's apply milestone.
 
@@ -509,7 +528,7 @@ The keeper's requested-turn wait isn't a barrier wait, so it keeps today's `comp
 
 The test: a wait that times out, then `waiterCount(on: .backgroundIdle) == 0` right after the helper returns. `waiterCount(on:)` is on `Turn` (Barrier.swift:253), a step's view, so the test reads it through a test query, `.waiterCountForTesting(.backgroundIdle)`, whose answer returns `turn.waiterCount(on:)` (MF-6 (c)). The test also reads a flag the operation sets when it returns, right after the helper returns: true by construction with the helper above. The mutant that cancels without awaiting leaves both checks to a race with the `callerCancelled` hop, which no hold point in SwiftStateTurns can force. So that mutant can't be made to fail reliably; the review checks it in the helper's code, and the PR says so.
 
-### 4.7 The tests B2 changes, and the ones it doesn't (MF-6)
+### 4.7 The tests B2 changes, and the ones it doesn't (MF-6) (B2: deferred to #954, kept as its design input)
 
 Rev 14.2 called several tests unchanged without checking their bodies. Every test that touches B2's changes was read at 3c728337 against them:
 - the clock passed at `init`;
@@ -579,6 +598,8 @@ No test reads `heldEventOverflows` (private, TA:690), `backgroundSyncTasks` or `
 
 ## 5. Decisions
 
+Under review with the seam (rev 16): N1, N5, N6 and N9 (§4.2). Deferred to #954 with B2, kept as its design input: N2 (§4.4), N3 (§4.1), N4, N7 and N8 (§4.5). §4.2 names the settle as a nested site; that holds if #954's B2 keeps N2.
+
 **N1: the commit query runs nested in the keeper's step, with its precondition guarded.** §4.2. P3 verified the idle branch (no trap, the flush before the return, the request and timer), and P10 the core states at each route. The precondition, that the adapter core is neither in a segment nor stepping at the query, is checked by `nestedQuery`'s guard at all three nested sites. A violation goes through the keeper's reentry sentinel, so `callOut` ends the land in that turn and the refused query doesn't run. It is tested on its violating branch. *Recommended.* The alternative (a deferred apply) loses the in-turn reads.
 
 **N2: the settle's commit is a nested query too.** §4.4. *Recommended.* Keeping it actor code until B5 would leave the commit's state written from two places in B2.
@@ -598,6 +619,8 @@ No test reads `heldEventOverflows` (private, TA:690), `backgroundSyncTasks` or `
 **N9: one route for a held event's overflow; the freeze before the backlog.** §4.2.3. *Recommended:* the answer's per-emit transition emits `.joinFailed`, whose `flush` is the one actor counterpart; main's freeze-first order overrides rev 13's.
 
 ## 6. #954's design inputs (D1–D21)
+
+Rev 16: B2 is now #954's first adopter, so these answers, with §4.1 and §4.3–§4.7, are inputs to #954's plan, not commitments of this one. The rows that cite §4.2 (D18 among them) are the seam under review.
 
 | ID | B1/B2's answer |
 |---|---|
@@ -628,6 +651,7 @@ No test reads `heldEventOverflows` (private, TA:690), `backgroundSyncTasks` or `
 
 ## 7. Order and overlap
 
+- **B1, then B2 with #954** (rev 16, the maintainer's decision on #546). B1 lands after K2-3. B2 waits for #954's chain API and is its first adopter; the seam's code (§4.2) lands with it.
 - **K2-3 (#700) first.** It collapses the path rows in the adapter's sync test files B2 rewrites, deletes the `.transportAndSink` witnesses in LKT (`syncNowFromTransport`, `syncBroadcastOnlyFromTransport`, step 5), and moves the golden harness onto the core (the maintainer, 2026-12-05). B1 lands after K2-3 too (decided 2026-12-05): it touches the same adapter files, its gate needs the harness on the core, and the flow keeps no stacked chains.
 - **#953's finish** (the keeper's waits on the barrier, its own plan) touches the keeper's model, not the adapter. §4.6's test waits use the barrier as it is today.
 - **#1040** (keyed state re-read after an await) is B3's: its sites are membership, join and inbound. No overlap with B1/B2 (comment on #1040, 2026-12-05).
@@ -636,6 +660,8 @@ No test reads `heldEventOverflows` (private, TA:690), `backgroundSyncTasks` or `
 
 ## 8. Risks
 
+The first two risks are the seam's. The last three (a stale act, the splits' timing, the A/B) are B2's, deferred with it to #954.
+
 - **A nested case P3 and P10 didn't cover isn't clean.** P10 ran the supersede's nesting, so what is left is several answer kinds in one step and a real sleeper timer. `nestedQuery`'s guard turns a violation into a land failure in that turn. If one is found, N1 changes: the commit's outputs go to an adapter field the keeper's turn reads after `callOut`, and the actor applies them in its own next segment. Stop and revise before code.
 - **A keeper call hidden in a flush path or an answer.** The sentinel catches an adapter call into a keeper body. The submission witness (§4.2.1) catches a keeper call made while the adapter core steps, a queued send included.
 - **A stale act.** The fence (N8) refuses it at the act. If a keeper entry turns out to suspend before it admits the call, the check and the call aren't in one segment any more. Each act's keeper entry is checked for that in B2's step 0, and today's TA:3704–3706 has the same shape.
@@ -643,6 +669,8 @@ No test reads `heldEventOverflows` (private, TA:690), `backgroundSyncTasks` or `
 - **The A/B** (§2): above +400 instructions per phase, B2 stops for the maintainer.
 
 ## Probes
+
+Rev 16 adds no claim and runs no probe: it moves sections between "under review" and "deferred". The probes that back B2's deferred sections (P10's fence, P13) stay here as #954's inputs.
 
 Environment: reading at 3c728337 (`git show`/`grep` on `origin/main`, macOS). P3, P7 and P8 ran on the Linux cloud worker (Swift 6.4.3), each probe file copied into its test target on a throwaway branch: P3 at bd42da8f, P7 at ea54964f, P8 at cfb9b04f.
 
