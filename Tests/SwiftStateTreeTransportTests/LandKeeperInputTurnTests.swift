@@ -189,6 +189,42 @@ private func blockUntil(timeout: Duration = .milliseconds(500), _ condition: () 
     }
 }
 
+/// A value set once from any task (nil until then).
+private final class InputTurnCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Int?
+
+    func set(_ value: Int) { lock.lock(); stored = value; lock.unlock() }
+    var value: Int? { lock.lock(); defer { lock.unlock() }; return stored }
+    /// Adds one (from nil, 0) and returns the new value.
+    func increment() -> Int { lock.lock(); defer { lock.unlock() }; stored = (stored ?? 0) + 1; return stored! }
+}
+
+/// A one-shot latch: `wait` returns once `open` was called.
+private final class InputTurnLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        lock.lock()
+        isOpen = true
+        let toResume = waiters
+        waiters = []
+        lock.unlock()
+        toResume.forEach { $0.resume() }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if isOpen { lock.unlock(); continuation.resume(); return }
+            waiters.append(continuation)
+            lock.unlock()
+        }
+    }
+}
+
 /// A thread-safe switch.
 private final class InputTurnSwitch: @unchecked Sendable {
     private let lock = NSLock()
@@ -380,14 +416,73 @@ struct LandKeeperInputTurnTests {
         #expect(await f.keeper.currentState().total == 100)
     }
 
-    /// On both paths (Review r2 on #1074: it holds nothing the core lacks). Each path throws
-    /// with its own amount, so the shared run counter tells the two apart.
-    @Test("a throwing tickless client event's error reaches its caller once, and the event isn't run again (#55)", arguments: [LandKeeperPath.actor, .core])
-    func throwingClientEventFailsItsCallerOnce(path: LandKeeperPath) async throws {
-        let f = try await LandKeeperTesting.$path.withValue(path) { try await InputTurnFixture.make() }
-        #expect((f.keeper.liveTurns != nil) == (path == .core))
+    /// The 64-input cap on the core (K2-3; it replaces the actor's `otherJobsRunBetweenInputTurns`,
+    /// which held `.inputDrain`). A job that a batch's step starts runs before the next batch:
+    /// the keeper builds a turn record on every land, so a batch that applied an input ends its
+    /// step at `.awaitRecordTaken`, and the next batch comes in a later step, after
+    /// `.recordTaken`. The job reads the queue when it runs: 10 inputs left means it ran
+    /// between the two batches; 0 means after them.
+    ///
+    /// The freeze holds all the inputs, so the resume puts them in the queue in one step and one
+    /// drain takes them as a batch of 64 and a batch of 10. The probe that starts the job blocks
+    /// until the job's task started and gives it 5 ms to reach the core, as the actor's test did.
+    /// The land doesn't record: on a recording land the job and `.recordTaken` race.
+    @Test("the 64-input cap on the core: a job a batch's step starts runs before the next batch, without a recorder")
+    func otherJobsRunBetweenInputTurnsOnTheCore() async throws {
+        let f = try await InputTurnFixture.make()
+        let keeper = f.keeper
+        let log = f.log
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
+        let limit = LandKeeper<InputTurnTestState>.inputTurnBatchLimit
+        let count = limit + 10
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(30)))
+        let spawned = InputTurnSwitch()
+        let started = InputTurnSwitch()
+        let seen = InputTurnCount()
+        let allHeld = InputTurnLatch()
+        let jobRan = InputTurnLatch()
+        let held = InputTurnCount()
+        await keeper.setInTurnProbeForTesting { label in
+            log.append(label)
+            if label == "input-held-frozen", held.increment() == count { allHeld.open() }
+            guard label == "input-batch-\(limit)", !spawned.isOn else { return }
+            spawned.set(true)
+            Task {
+                started.set(true)
+                seen.set(await keeper.pendingItemSequencesForTesting().count)
+                jobRan.open()
+            }
+            blockUntil { started.isOn }
+            usleep(5_000)
+        }
+        let actions = Task {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for _ in 0..<count {
+                    group.addTask { _ = try await f.add(1) }
+                }
+                try await group.waitForAll()
+            }
+        }
+        // Every input is held by the freeze before the resume.
+        guard await withinHangBound({ await allHeld.wait() }) else {
+            Issue.record("the freeze never held all \(count) inputs: \(held.value ?? 0)"); return
+        }
+        await keeper.debugResume(generation: 1)
+        try await actions.value
+        guard await withinHangBound({ await jobRan.wait() }) else {
+            Issue.record("the job started in the first batch never ran"); return
+        }
+
+        #expect(log.batchSizes.suffix(2) == [limit, count - limit], "control: one drain, a batch of \(limit) then \(count - limit): \(log.batchSizes)")
+        #expect(seen.value == count - limit, "the job ran between the two batches (it saw \(count - limit) inputs queued), not after both (it saw \(seen.value.map(String.init) ?? "nothing"))")
+        #expect(await keeper.currentState().total == count)
+    }
+
+    @Test("a throwing tickless client event's error reaches its caller once, and the event isn't run again (#55)")
+    func throwingClientEventFailsItsCallerOnce() async throws {
+        let f = try await InputTurnFixture.make()
         let runs = InputTurnEventRuns.shared
-        let bad = path == .actor ? -7 : -11
+        let bad = -11
         let before = await f.keeper.currentState().total
         // Bounded (Review r3 on #1074): each input is awaited at most the hang bound.
         guard case let .finished(.success(thrown)) = await raceDeadline(.seconds(10), { () async -> Bool in
