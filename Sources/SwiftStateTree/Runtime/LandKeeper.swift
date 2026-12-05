@@ -2053,6 +2053,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Holds tickless intake while frozen. Returns when the freeze is released or the drain
     /// starts (`releaseHeldInputsForDrain`); the intake then re-checks `rejectIfLandClosed`.
     private func debugWaitWhileFrozen() async {
+        k23Trap("debugWaitWhileFrozen")
         while model.debugFrozen, !isDraining {
             await withCheckedContinuation { continuation in
                 turnSide.debugHeldInputs.append(continuation)
@@ -2134,6 +2135,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         _ resolverContext: ResolverContext,
         _ landContext: LandContext
     ) async throws -> [String: HeldResolverOutput] {
+        k23Trap("runOnJoinResolvers")
         do {
             return try await ResolverExecutor.executeResolvers(
                 executors: definition.lifetimeHandlers.onJoinResolverExecutors,
@@ -2430,6 +2432,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// land (`inTurnDeferredTurns`, and the profiler's `syncDeferredTurns`), not one per tick or
     /// per registration.
     private var periodicJoinSyncAllowed: Bool {
+        k23Trap("periodicJoinSyncAllowed")
         hasPeriodicSync && !isDraining && !model.joinSyncWaitsForCommit && transportHasJoinsAwaitingSync
     }
 
@@ -2676,6 +2679,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sequence: Int64,
         resolved: Result<[String: HeldResolverOutput], any Error>
     ) async {
+        k23Trap("completeAction")
         await holds.at(.actionComplete)
         withTurn { m, side, outputs in
             m.completeActionBody(behavior, &side, &outputs, sequence: sequence, resolved: resolved)
@@ -2687,6 +2691,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// The abandoned resolvers of a completed job ended: it leaves the caps.
     fileprivate func releaseCompletedActionJob(_ sequence: Int64) {
+        k23Trap("releaseCompletedActionJob")
         withTurn { m, side, outputs in
             m.releaseCompletedActionJobBody(behavior, &side, &outputs, sequence)
         }
@@ -2974,6 +2979,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
     private func resumeSlotWatchers(_ key: KeeperSlotWatchKey) {
+        k23Trap("resumeSlotWatchers")
         guard !turnSide.actions.slotWatchers.isEmpty else { return }
         turnSide.actions.slotWatchers.removeValue(forKey: key)?.forEach {
             $0.continuation.yield()
@@ -3203,6 +3209,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// applied, as it would without the shutdown turn. Held intake and `debugFreeze` waiters
     /// resume; the intake re-enters behind the shutdown input and is rejected.
     private func endDebugFreezeForShutdown() {
+        k23Trap("endDebugFreezeForShutdown")
         guard let generation = model.debugActiveGeneration else { return }
         model.debugReleasedGeneration = max(model.debugReleasedGeneration, generation)
         // Its drain waiters wake before the drain flag is set: `shutdownRequested`, set first,
@@ -3220,6 +3227,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// flight. It is a frame of its own, the tick ID the next tick would have taken, holding
     /// only the shutdown. The turn changes no land state, so its state hash is the last tick's.
     private func applyShutdownTurnBetweenTicks() async {
+        k23Trap("applyShutdownTurnBetweenTicks")
         let record = withTurn { m, side, outputs in
             m.shutdownTurnBetweenTicksBody(behavior, &side, &outputs)
         }
@@ -3475,6 +3483,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// counted as in-flight work from now (`debugFreeze` drains it), that waits for the turn
     /// applying `sequence`. A tick land's next tick applies them.
     private func kickServerInputTurn(upTo sequence: Int64) {
+        k23Trap("kickServerInputTurn")
         guard definition.lifetimeHandlers.tickHandler == nil else { return }
         model.debugBeginWork()
         startServerInputKick(upTo: sequence)
@@ -3483,6 +3492,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The kick's task (D14): its first await is the hold, then the wait for the turn applying
     /// `sequence`, then the work count's end. Started by the kick, or by a body's staged start.
     nonisolated func startServerInputKick(upTo sequence: Int64) {
+        k23Trap("startServerInputKick")
         Task { [weak self] in
             guard let self else { return }
             await self.holds.at(.serverInputKick)
@@ -4480,6 +4490,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         tickId: Int64,
         transport: (any LandKeeperTransport)?
     ) -> TickTurnOutput {
+        k23Trap("runTickTurn")
         // The fold and the turn's start are taken here, as the turn starts: actor state the body
         // can't reach (the loop driver's). The clock is read only for a fold.
         let fold = pendingFold
@@ -4495,6 +4506,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// After a tick turn: one recorder submission with everything the turn recorded. Live mode
     /// records a frame for every tick, even without inputs.
     private func finishTickTurn(_ output: TickTurnOutput) async {
+        k23Trap("finishTickTurn")
         await submitTurnRecord(output.record)
     }
 
@@ -4814,6 +4826,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// with the dirty-flag clear in the same turn.
     @discardableResult
     private func runSyncOnlyTurn(transport: any LandKeeperTransport, joinSyncOnly: Bool = false) -> InTurnSyncResult {
+        k23Trap("runSyncOnlyTurn")
         // A failed land sends nothing more (#535): a scheduled repair, writer-drain retry or
         // join-sync turn that runs after the failure returns here.
         guard failure == nil else { return .skipped }
@@ -4824,12 +4837,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// A sync-only turn, if this keeper still runs in-turn sync (scheduled turns).
     private func runSyncOnlyTurnIfInTurn() {
+        k23Trap("runSyncOnlyTurnIfInTurn")
         guard syncsInTurn, let transport else { return }
         runSyncOnlyTurn(transport: transport)
     }
 
 
     fileprivate func runRetriedSyncOnlyTurn(_ followUp: SyncTurnFollowUp) {
+        k23Trap("runRetriedSyncOnlyTurn")
         // A newer binding's retry owns the mark; this one only retires its own.
         if model.inTurnDrainRetryBinding == followUp.binding { model.inTurnDrainRetryBinding = nil }
         defer { endRequestedSyncWork() }
@@ -4839,6 +4854,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
     fileprivate func runJoinSyncTurn(_ followUp: SyncTurnFollowUp) {
+        k23Trap("runJoinSyncTurn")
         if model.joinSyncTurnBinding == followUp.binding { model.joinSyncTurnBinding = nil }
         defer { endRequestedSyncWork() }
         // `transportHasJoinsAwaitingSync` reads the slot: a keeper with no slot admits no in-turn
@@ -4871,6 +4887,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// requester per keeper at a time. The follow-ups' pending state is kept per binding
     /// generation, so a follow-up armed under an older binding never blocks the current one's.
     private func bindSyncRequester(_ port: any LandKeeperTransport) -> Bool {
+        k23Trap("bindSyncRequester")
         model.bindSyncRequester(turnSide, port)
     }
 
@@ -4888,10 +4905,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     private func acceptsSyncTurn(through followUp: SyncTurnFollowUp) -> Bool {
+        k23Trap("acceptsSyncTurnFollowUp")
         acceptsSyncTurn(through: followUp.port, binding: followUp.binding)
     }
 
     private func runFollowUpSyncOnlyTurn(_ followUp: SyncTurnFollowUp) {
+        k23Trap("runFollowUpSyncOnlyTurn")
         guard acceptsSyncTurn(through: followUp) else { return }
         runSyncOnlyTurn(transport: followUp.port)
     }
@@ -4940,6 +4959,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
     fileprivate func runPendingSyncTurnAfterTurn() {
+        k23Trap("runPendingSyncTurnAfterTurn")
         // Consumed by an outside request meanwhile: retired without a turn.
         guard let followUp = turnSide.pendingSyncTurnAfterTurn else { return }
         turnSide.pendingSyncTurnAfterTurn = nil
@@ -4965,6 +4985,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
     private func endRequestedSyncWork() {
+        k23Trap("endRequestedSyncWork")
         model.requestedSyncWork -= 1
         assert(model.requestedSyncWork >= 0, "requested sync work ended twice")
         guard !requestedSyncWorkWaitersForTesting.isEmpty else { return }
@@ -5137,6 +5158,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// appended, the caller gets `landClosed`, not the `.none` that `awaitInputTurn` returns for
     /// a sequence it can't find.
     private func rejectIfAppendedInputDropped(_ sequence: Int64) throws {
+        k23Trap("rejectIfAppendedInputDropped")
         guard failure != nil,
               model.inputTurnResults[sequence] == nil,
               !model.pendingItems.contains(where: { $0.sequence == sequence })
@@ -5145,7 +5167,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     private func awaitInputTurn(sequence: Int64) async throws -> InputOutcome {
-        try await withCheckedThrowingContinuation { continuation in
+        k23Trap("awaitInputTurn")
+        return try await withCheckedThrowingContinuation { continuation in
             guard model.inputTurnResults[sequence] != nil
                 || model.pendingItems.contains(where: { $0.sequence == sequence })
             else {
@@ -5159,6 +5182,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Schedules the input drain unless one is scheduled or running.
     private func scheduleInputDrain() {
+        k23Trap("scheduleInputDrain")
         guard !model.inputDrainScheduled else { return }
         model.inputDrainScheduled = true
         Task { [weak self] in
@@ -5172,6 +5196,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Between turns the drain yields, so sync-only turns and other jobs interleave whether or
     /// not a recorder is attached. The caller has set `inputDrainScheduled`.
     fileprivate func runInputDrain() async {
+        k23Trap("runInputDrain")
         await holds.at(.inputDrain)
         while true {
             let batch = model.nextInputTurnBatch(limit: Self.inputTurnBatchLimit)
@@ -5392,6 +5417,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// so it starts only after the failing turn's synchronous segment ends, as when the task was
     /// created in a keeper method.
     fileprivate func runFailureTeardown(_ failure: LandFailure, transport: (any LandKeeperTransport)?) async {
+        k23Trap("runFailureTeardown")
         await holds.at(.landFailedTeardown)
         if let transport { await transport.landDidFail(failure) }
         await drainAfterIdleCheck()
@@ -9725,4 +9751,11 @@ package enum LandKeeperTesting {
     /// A keeper built under this skips its eager initialization: the first entry that awaits it
     /// starts it, and a core twin copied before then runs it on the core (K2-2 commit 1a).
     @TaskLocal package static var defersInitialization = false
+}
+
+/// K2-3's trap round (#700): marks actor-path code that reading says no keeper reaches any more.
+/// Deleted with the code, or kept with its caller named, after the round.
+@inline(never)
+func k23Trap(_ site: StaticString) -> Never {
+    preconditionFailure("K2-3 trap: \(site)")
 }
