@@ -376,7 +376,7 @@ struct CoreDiffShape: Sendable, CustomStringConvertible {
     ctx.emitEvent(CoreDiffServerEvent(n: 2), to: .all)
 }
 
-private func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState> {
+func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState> {
     Land("core-diff", using: CoreDiffState.self) {
         AccessControl { MaxPlayers(4) }
         ClientEvents { Register(CoreDiffEvent.self) }

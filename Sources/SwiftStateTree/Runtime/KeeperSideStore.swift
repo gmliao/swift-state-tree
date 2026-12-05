@@ -201,6 +201,9 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     /// or ended), since the start. Tests read these, never the current waiters.
     var testWaitParks: [KeeperTestWaitKind: Int] = [:]
     var testWaitExits: [KeeperTestWaitKind: Int] = [:]
+    /// Steps that passed `answerTestWaits`' gate and scanned the barrier (#953 §4): flat once no
+    /// test wait is parked, so a gate left high shows here.
+    var testWaitReleaseScans = 0
     /// `waitForDrainTaskForTesting` about to await the core's failure teardown task (Review r2 on
     /// #1063): a wait that returns without awaiting it never calls this.
     var teardownWaitParked: (@Sendable () -> Void)?

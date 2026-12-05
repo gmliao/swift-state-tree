@@ -1239,6 +1239,7 @@ extension KeeperModel: TurnMachine {
     /// stepped yet), never low, so the skip never strands a caller.
     mutating func answerTestWaits(_ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>, kinds: [KeeperTestWaitKind]) {
         guard testWaitsParked > 0 else { return }
+        store.testHooks.testWaitReleaseScans += 1
         var leaveEndWaiters: [PlayerID: Int]?
         for kind in kinds {
             let work = requestedSyncWork, inFlight = debugInFlightWork, drainScheduled = inputDrainScheduled

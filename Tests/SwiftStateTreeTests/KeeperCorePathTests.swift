@@ -217,6 +217,8 @@ extension LiveLandTurns {
     func testWaitWitnessForTesting(_ kind: KeeperTestWaitKind) -> (parks: Int, exits: Int) {
         (store.testHooks.testWaitParks[kind, default: 0], store.testHooks.testWaitExits[kind, default: 0])
     }
+    /// Steps that scanned the barrier for test waits (`answerTestWaits` past its gate).
+    func testWaitReleaseScansForTesting() -> Int { store.testHooks.testWaitReleaseScans }
     /// Calls `hook` in each step that parks a `waitForInputDrainIdleForTesting` caller.
     func onInputDrainIdleWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.inputDrainIdleWaitParked = hook
@@ -1391,6 +1393,82 @@ struct KeeperCorePathTests {
         record.open()
         _ = await raceDeadline(.seconds(10)) { await submitter.value }
         await keeper.waitUntilDrained()
+    }
+
+    /// A keeper whose writer-drain retry is held at the drain, so one unit of requested sync work
+    /// stays open and a `waitForRequestedSyncTurnsForTesting` caller parks (#953 §4's pins).
+    private func heldRetryKeeper(_ name: String) async throws -> (LandKeeper<CoreDiffState>, LiveLandTurns<CoreDiffState>, CoreDiffTraceTransport, TestGate) {
+        let port = CoreDiffTraceTransport(CoreDiffTrace())
+        port.followUp = .deferred
+        port.followUpPhasesLeft = 1
+        port.drainBlocks = true
+        let keeper = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)),
+                                               initialState: CoreDiffState(), autoStartLoops: false, landID: "\(name)-\(UUID().uuidString)", transport: port)
+        await keeper.awaitInitialization()
+        let core = try #require(keeper.liveTurns)
+        let parked = TestGate()
+        parked.open()
+        await core.onSyncWorkWaitParkForTesting { Task { await parked.arrive() } }
+        _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        return (keeper, core, port, parked)
+    }
+
+    /// #953 §4: the test-wait gate is only raised and lowered. The last test waiter withdrawn
+    /// by its cancel lowers it in the withdrawal's hook, so the gate is 0 and the steps after it
+    /// stop scanning the barrier (`waitCountParked`, which this replaces, stayed high).
+    @Test("The last test waiter cancelled brings the test-wait gate back to 0, and later steps stop scanning for test waits (#953 §4)")
+    func cancelledLastTestWaiterClearsTheGate() async throws {
+        let (keeper, core, port, parked) = try await heldRetryKeeper("test-wait-cancel")
+        defer { port.releaseDrain() }
+        guard await port.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
+        let withdrawn = Task { await keeper.waitForRequestedSyncTurnsForTesting() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("the wait didn't park on the core's sync work"); return
+        }
+        #expect(await core.testWaitsParkedForTesting() == 1)
+        withdrawn.cancel()
+        guard case .finished = await raceDeadline(.seconds(10), { await withdrawn.value }) else {
+            Issue.record("a cancelled wait never returned"); return
+        }
+        // Two queued steps: the first may still meet the withdrawal's hook; after it the gate is
+        // exact, and a step scans only while a test wait is parked.
+        await keeper.awaitInitialization()
+        let scans = await core.testWaitReleaseScansForTesting()
+        await keeper.awaitInitialization()
+        await keeper.awaitInitialization()
+        #expect(await core.testWaitReleaseScansForTesting() == scans, "a step scanned for test waits with none parked")
+        #expect(await core.testWaitsParkedForTesting() == 0)
+        let witness = await core.testWaitWitnessForTesting(.requestedSyncWork)
+        #expect(witness.parks == 1 && witness.exits == 1, "parks \(witness.parks), exits \(witness.exits)")
+        #expect(await core.barrierWaitersForTesting() == 0)
+        port.releaseDrain()
+        await keeper.forceShutdown()
+    }
+
+    /// #953 §4 (Review r2 on #1063, MF2, moved here from the differential suite): a writer-drain
+    /// retry abandoned by an attach ends its work in `handleAbandoned`, which no `endOfStep`
+    /// follows and no later input wakes. That step answers the parked `.requestedSyncWork` wait.
+    @Test("A requested-sync-work test wait parked on a retry that an attach abandons is answered by the abandonment's own step (#953 §4)")
+    func abandonmentAnswersTheParkedTestWait() async throws {
+        let (keeper, core, port, parked) = try await heldRetryKeeper("test-wait-abandon")
+        defer { port.releaseDrain() }
+        guard await port.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
+        let waiter = Task { await keeper.waitForRequestedSyncTurnsForTesting(atMost: 0) }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("the wait didn't park on the core's sync work"); return
+        }
+        // The attach cancels the retry left on the old port; its drain stays held, so no input
+        // follows the abandonment.
+        await keeper.setTransport(CoreDiffTraceTransport(CoreDiffTrace()))
+        if case .timedOut = await raceDeadline(.seconds(10), { await waiter.value }) {
+            Issue.record("the wait stranded after the retry was abandoned"); return
+        }
+        let witness = await core.testWaitWitnessForTesting(.requestedSyncWork)
+        #expect(witness.parks == 1 && witness.exits == 1, "parks \(witness.parks), exits \(witness.exits)")
+        await keeper.awaitInitialization()
+        #expect(await core.testWaitsParkedForTesting() == 0)
+        #expect(await core.differentialRead().model.requestedSyncWork == 0)
+        await keeper.forceShutdown()
     }
 }
 
