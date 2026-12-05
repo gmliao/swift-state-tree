@@ -508,28 +508,6 @@ struct IntakeAdmittedMembershipTests {
         #expect(await f.state.total == 7)
     }
 
-    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps (the fixture's default path is the actor's too)
-    @Test("T4b: a frame sent while a non-deferring join waits for its OnJoin input turn carries the inserted entry's generation", .actorPath)
-    func nonDeferringJoinGapFrameCarriesTheGeneration() async throws {
-        let f = await IntakeFenceFixture()
-        // The join's OnJoin input turn waits at the input drain's start: the admission has bound
-        // the session, and the join hasn't returned.
-        let drain = TestGate()
-        defer { drain.open() }
-        let holds = HoldRegistry<LandKeeperHoldPoint>().on(.inputDrain) { await drain.arrive() }
-        await f.keeper.installHolds(holds.hook)
-        let join = Task { try await f.libraryJoin() }
-        #expect(await drain.waitForArrivals(1), "control: the join waits for its OnJoin input turn")
-        let generation = try #require(await f.generation)
-        let sender = try f.send(.action, amount: 7)
-        #expect(await f.waitForIntake(), "control: the frame reached the intake")
-
-        #expect(f.intakeTickets == ["\(SenderTicket.entry(generation))"], "the admission published the generation, not the join's return")
-        drain.open()
-        try await join.value
-        await sender.value
-    }
-
     /// The core's version of T4b (K2-3, replacing `nonDeferringJoinGapFrameCarriesTheGeneration`):
     /// the core has no `.inputDrain` hold, so the join is held at its OnJoin input turn's record
     /// (`.turnRecord`, on a recording land): the admission has bound the session, the OnJoin turn

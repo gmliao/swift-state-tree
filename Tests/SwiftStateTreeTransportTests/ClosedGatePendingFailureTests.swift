@@ -394,29 +394,28 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps.
-    @Test("a batch [A, a failure item, B]: A applied but gets landClosed, B is dropped with landClosed (#704)", .actorPath)
-    func failureItemInTheBatchClosesEveryCaller() async throws {
+    /// The core's version of `failureItemInTheBatchClosesEveryCaller` (K2-3): A is held at a
+    /// freeze, the failure is submitted, then B. On the core B may be refused at its admission
+    /// instead of queued behind the failure item (`submitLandFailure`'s note); either way both
+    /// callers get landClosed and nothing of the failing batch goes out.
+    @Test("A failure submitted between two held actions closes both callers, and no frame goes out (core)")
+    func failureBetweenHeldActionsClosesEveryCaller() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
-        let queued = ClosedGateProbeCounter(label: "action-queued")
-        await land.keeper.setInTurnProbeForTesting(queued.probe)
-        let drain = TestGate()
-        await land.keeper.installHolds(HoldRegistry.at(.inputDrain) { await drain.arrive() })
+        let held = ClosedGateProbeCounter(label: "input-held-frozen")
+        await land.keeper.setInTurnProbeForTesting(held.probe)
+        #expect(await land.keeper.debugFreeze(generation: 1, timeout: .seconds(2)))
         let a = Task { try await land.okActionThroughKeeper(amount: 1) }
-        try #require(await drain.waitForArrivals(1), "the drain holds before its first turn")
+        try #require(await withinHangBound { await held.wait(count: 1) }, "A is held by the freeze")
+        let sentBefore = await land.transport.sends
         await land.keeper.submitLandFailure(LandFailure(
             kind: .responseEncode, detail: "test", position: LandFailurePosition(stage: .actionResponse)))
         let b = Task { try await land.okActionThroughKeeper(amount: 2) }
-        // B is queued behind the failure item before the drain goes on.
-        try #require(await withinHangBound { await queued.wait(count: 2) }, "B was queued")
-        let sentBefore = await land.transport.sends
-        drain.open()
-        await land.keeper.installHolds(nil)
+        await land.keeper.debugResume(generation: 1)
         await #expect(throws: LandInputRejection.landClosed) { _ = try await a.value }
         await #expect(throws: LandInputRejection.landClosed) { _ = try await b.value }
         #expect(land.keeper.failure?.kind == .responseEncode)
         await land.keeper.waitUntilDrained()
-        #expect(await land.transport.sends == sentBefore, "no frame of the failing turn goes out")
+        #expect(await land.transport.sends == sentBefore, "no frame of the failing batch goes out")
     }
 }

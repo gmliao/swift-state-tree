@@ -494,59 +494,6 @@ struct TransportAdapterInTurnSyncTests {
         #expect(coreText.contains("OWN-KEEPER-ACCEPTED"), "refused at its own keeper's attach")
     }
 
-    // `.actorPath`: measures exclusion on the keeper actor's executor (`runIsolatedForTesting`); on the core the turn runs on the core's executor, so the actor is idle
-    @Test(
-        "reentrancy probe: jobs started during the turn run after its commit; an inserted yield is detected",
-        .actorPath,
-        arguments: [false, true]
-    )
-    func reentrancyProbe(insertYield: Bool) async throws {
-        let f = try await InTurnSyncFixture.make(encoding: .messagepack)
-        let keeper = f.keeper
-        let adapter = f.adapter
-        let log = InTurnProbeLog()
-        let started = InTurnCounter()
-        let spawned = InTurnSwitch()
-        await keeper.setInTurnYieldForTesting(insertYield)
-        await keeper.setInTurnProbeForTesting { label in
-            log.append(label)
-            guard label == "turn-begin", !spawned.isOn else { return }
-            spawned.set(true)
-            Task {
-                started.increment()
-                await keeper.runIsolatedForTesting { log.append("keeper-job") }
-            }
-            Task {
-                started.increment()
-                await adapter.runIsolatedForTesting { log.append("adapter-job") }
-            }
-            // Inside the turn: wait until both tasks have started (bumped right before their
-            // await), then a little longer so both jobs are enqueued on the shared executor.
-            // Bounded: this blocks a pool thread; a miss fails the `started` expectation below.
-            let deadline = ContinuousClock.now + .milliseconds(500)
-            while started.value < 2 && ContinuousClock.now < deadline {
-                usleep(100)
-            }
-            usleep(5_000)
-        }
-
-        await keeper.stepTickOnce()
-        for _ in 0..<200 where !(log.snapshot.contains("keeper-job") && log.snapshot.contains("adapter-job")) {
-            try await safeTaskSleep(for: .milliseconds(10))
-        }
-        let order = log.snapshot
-        #expect(started.value == 2, "both tasks started inside the turn: \(order)")
-        let committed = try #require(order.firstIndex(of: "sync-committed"), "order: \(order)")
-        let jobs = [order.firstIndex(of: "keeper-job"), order.firstIndex(of: "adapter-job")].compactMap { $0 }
-        #expect(jobs.count == 2, "both jobs ran: \(order)")
-        if insertYield {
-            #expect(jobs.contains { $0 < committed }, "negative control: the yield lets a job run inside the turn: \(order)")
-        } else {
-            #expect(Array(order.prefix(3)) == ["turn-begin", "sync-committed", "turn-end"], "order: \(order)")
-            #expect(jobs.allSatisfy { $0 > committed }, "both jobs ran after the commit: \(order)")
-        }
-    }
-
     @Test(
         "json / opcodeJsonArray: input and tick events reach the writer in emit order, before the turn's state",
         arguments: [InTurnEncoding.json, .opcodeJsonArray]
