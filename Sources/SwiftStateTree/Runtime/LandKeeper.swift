@@ -848,6 +848,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         switch behavior.config.mode {
         case .live:
             for item in toFlush {
+                k23Trap("flushOutputs.live")
                 await transport?.sendEventToTransport(item.event, to: item.target)
             }
             // Record server events for verification when reevaluation recording is enabled
@@ -892,6 +893,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // request through the legacy transport calls (#546 L2d); a re-evaluation keeper never
         // did here (its replayed passes make their broadcast-only call where they run).
         if syncsInTurn, req.syncNow || req.syncBroadcastOnly {
+            k23Trap("runSyncRequests.inTurn")
             runSyncOnlyTurnIfInTurn()
         }
     }
@@ -1725,6 +1727,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 await replayInitializeBeforeTickZero()
                 request = withTurn { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
             case let .runResolvers(resolving):
+                k23Trap("performInitialization.runResolvers")
                 // In a task of their own, started through the run's box, which a land failure
                 // cancels (#955): the failure cancels the resolvers, not the initialization's
                 // task, so the record's hand-off after them is never cut. A failure that came
@@ -1759,9 +1762,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                     m.initializeResolved(behavior, &side, &outputs, resolving, result, initializationTaskCancelled: initializationTaskCancelled)
                 }
             case let .submitRecord(record):
+                k23Trap("performInitialization.submitRecord")
                 await submitTurnRecord(record)
                 request = withTurn { m, side, outputs in m.initializeRecorded(behavior, &side, &outputs) }
             case .finish:
+                k23Trap("performInitialization.finish")
                 // A turn of its own after OnInitialize's: that turn's late re-entry backstop has
                 // run, so the guard sees a failure it applied.
                 request = withTurn { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
@@ -2413,6 +2418,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.requestJoinSyncTurn() }
         // Draining: the drain fails the waiting joins with `landClosed`, none flips now.
         guard !isDraining, transportHasJoinsAwaitingSync, let transport else { return }
+        k23Trap("requestJoinSyncTurn.live")
         if hasPeriodicSync {
             // A sync folded into the next tick (`inTurnSyncDue`) must not run ahead of that tick
             // (coincident-sync rule): the tick turn's cadence sync flips the ready joins.
@@ -3176,6 +3182,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // One synchronous segment: commit to the stop (no tick starts, and every drain caller
         // answered from here on answers closed, #730), end a freeze (held intake then re-enters
         // behind the shutdown), then wait for the tick in flight or queue the shutdown input.
+        k23Trap("runForceShutdown.live")
         model.shutdownRequested = true
         endDebugFreezeForShutdown()
         if definition.lifetimeHandlers.tickHandler != nil {
@@ -4109,6 +4116,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // applies that tick's recorded inputs and flushes their events under it (#268).
         let tickHandler = definition.lifetimeHandlers.tickHandler
         if tickHandler == nil, behavior.config.mode == .live {
+            k23Trap("runTick.ticklessLive")
             // Tickless: the ready inputs run as input turns (or join the drain in progress).
             // This path returns after the drain: no tick segment follows it.
             if model.scheduleInputDrain() {
@@ -4150,6 +4158,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // Every live tick is a turn (inputs, tick handler, events, and with a port the sync plan,
         // commit and writer enqueue), with no suspension point; the recorder follows the turn.
         if routesThroughTurn, let handler = tickHandler {
+            k23Trap("runTick.liveTurn")
             turnSide.probe?("turn-begin")
             if inTurnYieldForTesting {
                 // Negative control (tests only): a suspension point inside the turn, which the
@@ -4433,6 +4442,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
         // Optionally record live per-tick state hash as ground truth for deterministic re-evaluation.
         if behavior.config.enableLiveStateHashRecording, let recorder = reevaluationRecorder {
+            k23Trap("runTick.liveStateHash")
             let enableStateSnapshotRecording = EnvHelpers.getEnvBool(
                 key: EnvKeys.Runtime.stateSnapshotRecording,
                 defaultValue: false
@@ -4450,6 +4460,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // Ensure we have a frame for every tick in live mode, even if no inputs occurred,
         // and store this tick's sequence watermarks on it.
         if let recorder = reevaluationRecorder {
+            k23Trap("runTick.liveRecorderFrame")
             await recorder.record(
                 tickId: tickId,
                 actions: [],
@@ -4949,6 +4960,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
         model.requestedSyncTurnsForTesting[reason, default: 0] += 1
         guard acceptsSyncTurn(through: port, binding: ticket) else { return .skipped }
+        k23Trap("syncTurnNow.accepted")
         if let pending = turnSide.pendingSyncTurnAfterTurn,
            ObjectIdentifier(pending.port as AnyObject) == ObjectIdentifier(port as AnyObject) {
             turnSide.pendingSyncTurnAfterTurn = nil
@@ -5088,6 +5100,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             ])
             return
         }
+        k23Trap("submitLandFailure.live")
         let sequence = model.sequence.take()
         model.pendingItems.append(.landFailure(PendingLandFailureItem(
             sequence: sequence,
@@ -5311,6 +5324,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // past, the tick loop late) counts as due: the frame then waits for that late tick,
         // where the legacy path would send it now with the pre-tick state. Kept by design.
         if syncsInTurn, let transport {
+            k23Trap("runSync.inTurn")
             let now = syncClockForTesting ?? ContinuousClock.now
             if tickTask != nil, let deadline = nextTickDeadline,
                deadline - now <= coincidentSyncWindow
