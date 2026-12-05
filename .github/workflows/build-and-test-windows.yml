@@ -297,6 +297,21 @@ jobs:
         fi
       timeout-minutes: 30
 
+    # The turn core's wall-clock stop tests (#1076), in a process of their own: the parallel
+    # suite skips them (`WALL_CLOCK_TESTS`), and beside it CPU-heavy neighbours can starve them.
+    - name: Wall-clock fairness tests
+      shell: bash
+      env:
+        WALL_CLOCK_TESTS: "1"
+      run: |
+        set -o pipefail
+        log="$RUNNER_TEMP/wall-clock-fairness.log"
+        swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log"
+        grep -qF "✔ Test "A timer started beside a self-rescheduling chain stops it before the chain's cap" with 4 test cases passed" "$log" \
+          || { echo "::error title=Wall-clock fairness tests::the stop tests did not run their four paths"; exit 1; }
+        scripts/check-test-run.sh "$log" "Wall-clock fairness tests"
+      timeout-minutes: 10
+
     - name: Keep the test log
       if: ${{ failure() }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -308,6 +323,7 @@ jobs:
           ${{ runner.temp }}/xunit-swift-testing.xml
           ${{ runner.temp }}/xunit-retry-swift-testing.xml
           ${{ runner.temp }}/retry-filters.txt
+          ${{ runner.temp }}/wall-clock-fairness.log
         retention-days: 3
         if-no-files-found: ignore
 

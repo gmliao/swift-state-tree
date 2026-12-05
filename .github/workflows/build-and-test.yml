@@ -278,24 +278,41 @@ jobs:
         scripts/check-test-run.sh "$log" "Tests, per-player sync tables off"
       timeout-minutes: 40
 
-    # The wall-clock cadence smoke, in a process of its own: beside the parallel suite, CPU-heavy
-    # neighbours can starve it. Once: the smoke runs both sync
-    # paths itself (`inTurn: [true, false]`). It fails the job when it didn't run (a renamed suite
-    # or test would otherwise match nothing and pass).
+    # The wall-clock tests, each in a process of its own: beside the parallel suite, CPU-heavy
+    # neighbours can starve them. The cadence smoke runs once (it runs both sync paths itself,
+    # `inTurn: [true, false]`); the turn core's stop tests (#1076) run their four paths. Each
+    # invocation keeps its own log and status, so a failed one doesn't stop the later ones; the
+    # step fails after all ran. Each fails when it didn't run (a renamed suite or test would
+    # otherwise match nothing and pass).
     - name: Run wall-clock tests
       id: wall_clock
       if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       shell: bash
       run: |
         set -o pipefail
+        failed=0
+        status=0
         log="$RUNNER_TEMP/wall-clock.log"
-        WALL_CLOCK_TESTS=1 swift test --skip-build --no-parallel --filter WallClockCadenceSmokeTests 2>&1 | tee "$log"
-        if ! grep -q '✔ Test "cadence smoke (wall clock)' "$log"; then
+        WALL_CLOCK_TESTS=1 swift test --skip-build --no-parallel --filter WallClockCadenceSmokeTests 2>&1 | tee "$log" || status=$?
+        if [ "$status" = 0 ] && ! grep -q '✔ Test "cadence smoke (wall clock)' "$log"; then
           echo "::error::the wall-clock cadence smoke did not run"
-          exit 1
+          status=1
         fi
-        scripts/check-test-run.sh "$log" "Run wall-clock tests"
-      timeout-minutes: 5
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Run wall-clock tests" || status=$?; }
+        echo "$status" > "$RUNNER_TEMP/wall-clock.status"
+        [ "$status" = 0 ] || failed=1
+        status=0
+        log="$RUNNER_TEMP/wall-clock-fairness.log"
+        WALL_CLOCK_TESTS=1 swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log" || status=$?
+        if [ "$status" = 0 ] && ! grep -qF "✔ Test "A timer started beside a self-rescheduling chain stops it before the chain's cap" with 4 test cases passed" "$log"; then
+          echo "::error::the turn core's stop tests did not run their four paths"
+          status=1
+        fi
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Run wall-clock tests (fairness)" || status=$?; }
+        echo "$status" > "$RUNNER_TEMP/wall-clock-fairness.status"
+        [ "$status" = 0 ] || failed=1
+        exit "$failed"
+      timeout-minutes: 10
 
     # One check stands for every variant, so the run's summary names each one's outcome and its
     # closing line.
@@ -307,13 +324,22 @@ jobs:
         TESTS_OUTCOME: ${{ steps.tests.outcome }}
         TABLES_OFF_OUTCOME: ${{ steps.sync_tables_off.outcome }}
         PER_PLAYER_OFF_OUTCOME: ${{ steps.per_player_off.outcome }}
-        WALL_CLOCK_OUTCOME: ${{ steps.wall_clock.outcome }}
         DETERMINISM_TRACE_OUTCOME: ${{ steps.determinism_trace.outcome }}
       run: |
         row() {
           local result
           result=$(grep -h 'Test run with' "$RUNNER_TEMP/$3.log" 2>/dev/null | tail -1)
           echo "| $1 | $2 | ${result:-} |"
+        }
+        # One wall-clock invocation's own status (0: passed), not the shared step's outcome.
+        invocation() {
+          local status
+          status=$(cat "$RUNNER_TEMP/$1.status" 2>/dev/null) || status=""
+          case "$status" in
+            0) echo success ;;
+            "") echo "not run" ;;
+            *) echo "failure (exit $status)" ;;
+          esac
         }
         {
           echo "| step | outcome | closing line |"
@@ -322,7 +348,8 @@ jobs:
           row "Tests" "$TESTS_OUTCOME" tests
           row "Tests, sync tables off" "$TABLES_OFF_OUTCOME" sync-tables-off
           row "Tests, per-player sync tables off" "$PER_PLAYER_OFF_OUTCOME" per-player-sync-tables-off
-          row "Run wall-clock tests" "$WALL_CLOCK_OUTCOME" wall-clock
+          row "Run wall-clock tests: cadence smoke" "$(invocation wall-clock)" wall-clock
+          row "Run wall-clock tests: turn core stops (#1076)" "$(invocation wall-clock-fairness)" wall-clock-fairness
           row "Determinism trace across processes (compare)" "$DETERMINISM_TRACE_OUTCOME" determinism-compare
         } >> "$GITHUB_STEP_SUMMARY"
 
@@ -360,6 +387,21 @@ jobs:
         swift test -c release --filter "SwiftStateTurnsTests|SwiftStateTurnsMacrosTests" 2>&1 | tee "$log"
         scripts/check-test-run.sh "$log" "Run the turn core's tests in release"
       timeout-minutes: 40
+
+    # The turn core's wall-clock stop tests (#1076) in release, in a process of their own: the
+    # run above skips them (`WALL_CLOCK_TESTS`).
+    - name: Run the turn core's wall-clock tests in release
+      shell: bash
+      env:
+        WALL_CLOCK_TESTS: "1"
+      run: |
+        set -o pipefail
+        log="$RUNNER_TEMP/turns-release-wall-clock-fairness.log"
+        swift test -c release --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log"
+        grep -qF "✔ Test "A timer started beside a self-rescheduling chain stops it before the chain's cap" with 4 test cases passed" "$log" \
+          || { echo "::error title=Turn core wall-clock tests::the stop tests did not run their four paths"; exit 1; }
+        scripts/check-test-run.sh "$log" "Run the turn core's wall-clock tests in release"
+      timeout-minutes: 10
 
     # Catches tests that read DEBUG-only probes (#748), and shows that release registration
     # runs the value walks (RegistrationValueWalkTests, SyncRegistrationTests), and that the
@@ -928,11 +970,28 @@ jobs:
         scripts/check-test-run.sh "$RUNNER_TEMP/tests.log" "Tests"
       timeout-minutes: 60
 
+    # The turn core's wall-clock stop tests (#1076), in a process of their own: the parallel
+    # suite skips them (`WALL_CLOCK_TESTS`), and beside it CPU-heavy neighbours can starve them.
+    - name: Wall-clock fairness tests
+      shell: bash
+      env:
+        WALL_CLOCK_TESTS: "1"
+      run: |
+        set -o pipefail
+        log="$RUNNER_TEMP/wall-clock-fairness.log"
+        swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log"
+        grep -qF "✔ Test "A timer started beside a self-rescheduling chain stops it before the chain's cap" with 4 test cases passed" "$log" \
+          || { echo "::error title=Wall-clock fairness tests::the stop tests did not run their four paths"; exit 1; }
+        scripts/check-test-run.sh "$log" "Wall-clock fairness tests"
+      timeout-minutes: 10
+
     - name: Keep the test log
       if: ${{ failure() }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: macos-tests-log
-        path: ${{ runner.temp }}/tests.log
+        path: |
+          ${{ runner.temp }}/tests.log
+          ${{ runner.temp }}/wall-clock-fairness.log
         retention-days: 3
         if-no-files-found: ignore
