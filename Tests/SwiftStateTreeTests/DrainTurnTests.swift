@@ -574,6 +574,53 @@ struct DrainTurnTests {
         #expect(log.filter { $0 == "finalize" }.count == 1)
     }
 
+    /// The core's version (K2-3, replacing `drainWaitsForOverlappingTicks`): on a recording land,
+    /// tick A is held at its record (`.turnRecord`, which the core's `.awaitTickRecord` takes),
+    /// still in flight, while tick B starts and ends. The stop commits at its stop gate and waits
+    /// for tick A, not only for the last tick to start: no drain begins until A's record is
+    /// released.
+    @Test("Tick land on the core: a drain waits for every overlapping tick, not only the last to start")
+    func drainWaitsForOverlappingTicksOnTheCore() async throws {
+        let hold = FirstTurnRecordHold()
+        let keeper = LandKeeper<DrainTestState>(
+            definition: makeDrainDefinition(tick: true),
+            initialState: DrainTestState(),
+            enableLiveStateHashRecording: true,
+            autoStartLoops: false,
+            landID: "drain-test:\(UUID().uuidString)"
+        )
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
+        let p2 = PlayerID("p2"), c2 = ClientID("c2"), s2 = SessionID("s2")
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        await keeper.stepTickOnce()
+
+        // Tick A (p2's OnLeave) is held at its record; tick B starts and ends meanwhile.
+        try await keeper.leave(playerID: p2, clientID: c2, sessionID: s2)
+        await hold.install(on: keeper)
+        let tickA = Task { await keeper.stepTickOnce() }
+        guard await hold.gate.waitUntilEntered("tick A's record") else { return }
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.stepTickOnce() }) else {
+            Issue.record("tick B never returned while tick A was held"); return
+        }
+
+        let signals = KeeperProbeSignals()
+        await keeper.setInTurnProbeForTesting(signals.probe)
+        let shutdown = Task { await keeper.forceShutdown() }
+        guard await signals.wait(for: "shutdown-stop-gate") else { return }
+        #expect(!keeper.isDraining, "the drain began with tick A still in flight")
+        hold.gate.release()
+        await tickA.value
+        guard case .finished = await raceDeadline(.seconds(10), { await shutdown.value }) else {
+            Issue.record("the stop never returned after tick A's record"); return
+        }
+
+        let log = await keeper.currentState().log
+        #expect(log.last == "finalize")
+        #expect(log.filter { $0 == "tick" }.count == 3)
+        #expect(log.filter { $0 == "finalize" }.count == 1)
+    }
+
     @Test("Tickless: an action held by a freeze when the drain starts gets landClosed instead of hanging")
     func frozenIntakeAcrossDrainIsRejected() async throws {
         let keeper = LandKeeper<DrainTestState>(
