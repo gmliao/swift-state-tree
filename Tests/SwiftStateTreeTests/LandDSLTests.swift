@@ -1134,7 +1134,10 @@ fileprivate enum TestCanJoinWithResolverFixtures {
     }
 }
 
-@Test("CanJoin with resolver loads data before validation")
+// The resolver's 10 ms sleep runs under no deadline: on a starved runner (one CPU shared by the
+// whole target) the group can outlast the default 5 s one, and this test isn't about it (#1077;
+// Notes/solutions/2026-11-17-a-gated-test-under-a-wall-clock-deadline.md).
+@Test("CanJoin with resolver loads data before validation", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 func testCanJoinWithResolver() async throws {
     let definition = Land(
         "can-join-resolver-test",
