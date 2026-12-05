@@ -1,9 +1,13 @@
 # K2-3: delete the actor path (#700)
 
-Draft 1 (2026-12-04). This opens after PR C (#1074) merges, and is retaken at PR C's merge head before any code. Inputs:
+Draft 2 (2026-12-05). The plan branch now sits on PR C's reviewed head (#1074 at `debd8ea9`, round 7). The deletion starts on a branch off main right after PR C merges, and step 1 retakes the counts there. Inputs:
 - the maintainer's method and decision A (both 2026-12-04, below);
-- the trap list, rev 2 (Appendix A, taken at a2770b69, which is PR C round 1 plus a test-hook commit);
-- PR C round 3's actor-path table (`2026-12-03-k2-2-4d-5-cutover.md`, "PR C round 3").
+- decision B on the differential suites (#135, 2026-12-05, below);
+- the trap list, rev 2 (Appendix A: Code-2's `0b59910b`, taken at a2770b69, which is PR C round 1 plus a test-hook commit);
+- PR C round 3's actor-path table (`2026-12-03-k2-2-4d-5-cutover.md`, "PR C round 3");
+- #954's design-inputs checklist, for the rows this change touches (§ Design inputs).
+
+PR C's rounds 5–7 (after round 3) change nothing this plan deletes. They add the turn core's launch-yield budget and its tests (`LaunchYieldTests`, core only), and fix three test fakes. Two of those fakes are in suites that stay: `JoinsAwaitingTransport` and `KeepsEventsTransport` in `KeeperCorePathTests`. The third is in `InTurnSyncFoldReportTests`, whose actor-path cases go in step 4. `CoreDiffTraceTransport`'s finite follow-up defaults go with `KeeperCoreDifferentialTests` (decision B).
 
 Line numbers in Appendix A are a2770b69's. Every count is redone at the merge head (risk R7).
 
@@ -55,6 +59,26 @@ A path that only production traffic reaches, outside these gates, is not proven.
 - `ReevaluationEngine.run(…)` and the runner's public API are unchanged. The Examples' ReevaluationRunners call `ReevaluationEngine.run` and are unaffected (Probes).
 - Whatever the trap round deletes that was `public` (to be listed at the merge head; Appendix A's candidates are almost all `private`).
 
+## Decision B: the differential suites (the maintainer, #135, 2026-12-05)
+
+Option (a) of the former Q1.
+- **The actor-against-core comparisons go.** `KeeperCoreDifferentialTests` (166 at round 3), `DiffSelfCheckTests` (16) and `DifferentialHarnessTests` (2) lose their reference with the actor, and are deleted in step 4.
+- **A case's core half stays only where it asserts something itself.** It is rewritten as a plain core test, against the core's own seams: a core hold point, a barrier park, or a `.control` input. A case whose only check is "the same as the actor" goes with nothing in its place. Step 1 sorts the 166 into "keep as a core test" and "delete", and the PR lists both.
+  - Keep, at least: the join's cancel contract (MF2 on #1004, #954's D6). Cancelled before the insert, the join is void: `CancellationError`, no insert, no OnJoin. Cancelled after the insert, it completes. #954 builds on that rule.
+- **The comparison stays reproducible by a tag, not by code.** There is no `#if` and no moved copy.
+  - `actor-reference-final` is an annotated tag on main's commit right before the actor implementation is deleted: the parent of K2-3's squash commit on main.
+  - It is created right after K2-3 merges, from the merge commit: `git tag -a actor-reference-final <K2-3 merge>^ -m "Last commit with the actor keeper and the differential suites"`, then `git push origin actor-reference-final`.
+  - The message stays neutral. Before the push, check `git show actor-reference-final:Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift` (the file exists at the tag).
+- **The rerun command** is recorded in this plan and in a Notes/solutions entry written in K2-3's change:
+
+  ```bash
+  git checkout actor-reference-final
+  swift test --filter KeeperCoreDifferentialTests
+  swift test --filter "DiffSelfCheckTests|DifferentialHarnessTests"   # the NIO harness suites
+  ```
+
+  The entry is titled along the lines of "Rerun the actor-against-core differential at a tag after the actor is deleted". It names the tag, the commands and the toolchain the suites last passed on (CI's pinned image at the tag), and why a tag replaced the code (decision B).
+
 ## Tests: convert or delete in the same change
 
 The trap round can't run while tests still drive live keepers on the actor: every such keeper reaches almost every trap (Appendix A, e5). So the change that adds the traps also removes or converts every actor-path live test. At PR C round 3 (00cd34ff) these are:
@@ -62,7 +86,7 @@ The trap round can't run while tests still drive live keepers on the actor: ever
 | Group | Count | What happens |
 |---|---|---|
 | Per-test `.actorPath` | 104 tests (57 traps on the core, 47 hold points or actor-only shapes) | Delete. A test that pins a behavior with no core-path equivalent gets a core-path test first, written against the core's own seam: a core hold point (`LiveLandTurns.hooks`), a barrier park signal, or a `.control` input. The reason comments in the 4d-5 plan's table say which seam each one used. |
-| Reference suites | `KeeperCoreDifferentialTests` (166), `DiffSelfCheckTests` (16), `DifferentialHarnessTests` (2) | Their reference keeper is the actor, so they lose their oracle. See Q1. |
+| Reference suites | `KeeperCoreDifferentialTests` (166), `DiffSelfCheckTests` (16), `DifferentialHarnessTests` (2) | Their reference keeper is the actor. Decision B: deleted; a case's core half that asserts something itself becomes a plain core test; the comparison stays reproducible at the `actor-reference-final` tag. |
 | Both-path rows | 61 argument sites (`[LandKeeperPath]`, `CorePathCase`, `AllocationBudgetPath`, `intakeFencePaths`) | Collapse to the core row. Each loses its `path` argument; the path assertion goes with it. |
 | Exit tests' actor children | `TransportRefusalTests` (9), `TransportAdapterInTurnSyncTests` (1) | Drop the actor child; the core child stays. |
 | The `.actorPath` trait and its lints | `KeeperPathTrait.swift` (3 targets), the census's two exit-test lints, the `.actorPath` reason convention | Delete. `LandKeeperTesting.path` goes too, and the census then pins that nothing names it. |
@@ -101,7 +125,10 @@ All of this is one PR. A trap round needs the tests gone on the same head, so it
 6. Trap every (b) candidate. Run the trap round on Linux with the gate set.
 7. Delete the traps that didn't fire. Keep any that fired, with their callers named in the PR.
 8. Move the replay-only bodies into `LandKeeper+ReplayLegacy.swift`.
-9. Update the K2 plan's row and this plan's row. Add a solutions entry if the trap round finds a path the reading missed.
+9. Update the K2 plan's row and this plan's row. Add the decision B solutions entry (the tag and its rerun command), and another entry if the trap round finds a path the reading missed.
+10. After the merge (not a commit in the PR): create and push the `actor-reference-final` tag on the merge commit's parent (decision B).
+
+Step 4 also does decision B's sort. The kept core halves land in the same commit as the differential suites' deletion.
 
 ## Carried from PR C's review (Review r4 on #1074, non-blocking)
 
@@ -119,12 +146,21 @@ These go into this change, which touches the same files anyway:
 
 ## Questions
 
-**Q1. The differential suites lose their reference.** `KeeperCoreDifferentialTests` (166), `DiffSelfCheckTests` and `DifferentialHarnessTests` compare the core against the actor keeper. Options:
-- (a) Delete them. Each case's core half is kept as a core-only test only where it asserts a value of its own, not just "same as the actor".
-- (b) Keep the harness against recorded golden outputs, captured from the actor before the deletion.
-- (c) Keep the actor reference in the test target.
+None open. Q1 (the differential suites) is decided: see decision B (#135).
 
-Recommend (a). The differential was the cutover's proof, and PR C's merge closes that proof. (b) freezes today's outputs, bugs included. (c) keeps the ~1,500 lines K2-3 exists to remove. This is the maintainer's call; it gets its own issue before step 4.
+## Design inputs (#954's checklist, the rows this change touches)
+
+#954's checklist (D1–D17, https://github.com/gmliao/swift-state-tree/issues/954#issuecomment-7429672558) binds #954's plan, not this one. K2-3 answers only the rows it touches, so that #954 finds them where it expects them.
+
+| ID | K2-3's answer |
+|---|---|
+| D5 | **Deferred to #954.** #954's join prototype runs against the hand-written join on the core (`KeeperMachine`), not the actor. K2-3 removes the actor harness; the core's interleaving tests (#943 rejoin, #940/#860 ordering, T6/Tk/T8) stay where they run on the core. |
+| D6 | **Handled here.** The join's cancel contract is kept as a plain core test when the differential goes (decision B). |
+| D12 | **Deferred to #954 and #1077.** K2-3 adds no flow. The one-CPU failures on main are #1077. PR C's budget cleared 36 of main's 37. |
+| D14 | **Handled here, input to #954.** The replay owner's 11 entries move to `LandKeeper+ReplayLegacy.swift` (Appendix A, c). That file is the list #954 and #612 work from. |
+| D15 | **Deferred to #954.** K2-3 deletes the actor's live join and leave, but the CLAUDE.md exceptions name the keeper's resolvers, the freeze drain (#129) and `LandFailureMailbox` (#732), and these stay until flows replace them. K2-3 only rewords a line in that section if a named path is gone. |
+| D17 | **Handled here.** The fakes that stay already clear the way the adapter does (PR C round 5). A kept core half from the differential that uses `CoreDiffTraceTransport` keeps its finite limits. |
+| D1–D4, D7–D11, D13, D16 | **Not applicable.** These rows are about #954's flows, the turn core's scheduling and the budget (#1076). K2-3 deletes code and changes none of them. |
 
 ## Risks
 
@@ -172,7 +208,9 @@ Recommend (a). The differential was the cutover's proof, and PR C's merge closes
 - **`package` access already used in the file:** `LandKeeper.swift:262` and `:311` (`package init(` on the nested items). So a `package` init on `LandKeeper` needs no new language mode.
 - **The actor-path inventory:** the 4d-5 plan's "PR C round 3" table (104 per-test, 57 traps; three reference suites), generated from the reason comments.
 - **The carried items:** Probes: none new. Each is a review finding on #1074 r4, checked by Review in code; item 1 gets its fixture when it is fixed.
-- **Still to run (step 1, at the merge head):** `incomingCalls` on `M.requestSyncTurnAfterThisTurn`, `retrySyncOnlyTurnAfterWriterDrain` and `scheduleJoinSyncTurn` (Appendix A, e4); `awaitLeaveEnd`'s reach; the trap list's counts again.
+- **Still to run (step 1, at the merge head):** `incomingCalls` on `M.requestSyncTurnAfterThisTurn`, `retrySyncOnlyTurnAfterWriterDrain` and `scheduleJoinSyncTurn` (Appendix A, e4); `awaitLeaveEnd`'s reach; the trap list's counts again; decision B's sort of the 166 differential cases.
+- **Decision B's tag target exists only after the merge**, so there is nothing to probe now. The check is the post-merge `git show actor-reference-final:Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift` before the push (§ Decision B).
+- **Appendix A is Code-2's rev 2 as committed:** a diff of the appendix against `0b59910b`'s file shows only the demoted headings and the one omitted scratch-file line.
 
 ---
 
