@@ -2040,12 +2040,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
 
+
     /// Whether the transport has joins that wait for a committed sync phase, read in a turn.
     private var transportHasJoinsAwaitingSync: Bool {
         guard syncsInTurn, behavior.config.mode == .live, let transport else { return false }
         return transport.hasJoinsAwaitingSync
     }
-
 
     /// A sync-only turn for joins that wait for a committed sync phase (#69). Called by the
     /// transport when a join became ready outside a turn (its session registered with the
@@ -5841,6 +5841,14 @@ extension KeeperModel {
     /// actions re-entered the keeper and were refused (`noteReentry`), the land ends there and
     /// the call isn't made. If the callee re-entered, the land ends after the call, before the
     /// body could read the answer. Either way the outcome is `.refused`.
+    ///
+    /// The flush's re-entry branch is unreachable today (#1090). The effects a step stages before
+    /// a port call are continuation resumes and recorder submissions, which run no user code, so
+    /// nothing in them can call back into the keeper; the destroy timer's install, the one staged
+    /// effect that calls a probe, is staged only in steps that make no port call after it. Debug
+    /// builds trip deliberately when the branch is reached, so the first step that stages a
+    /// user-code effect before a port call fails every test that reaches it and gets a test that
+    /// pins the order. Release builds keep the refusal.
     mutating func callOut<Answer>(
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
@@ -5852,6 +5860,7 @@ extension KeeperModel {
         let before = behavior.reentrySentinel.reentryViolations
         side.flush(&outputs)
         guard behavior.reentrySentinel.reentryViolations == before else {
+            assertionFailure("#954 D23: a step staged an effect before a port call; pin the order with a test")
             behavior.reentrySentinel.reentriesAppliedInCall += 1
             return .refused(applyReentryFailure(behavior, &side, &outputs, endsInputs: endsInputs, appliedInputs: appliedInputs))
         }
