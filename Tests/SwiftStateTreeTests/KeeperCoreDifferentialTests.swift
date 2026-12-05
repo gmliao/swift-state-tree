@@ -1260,10 +1260,10 @@ private struct CoreDiffPair {
         let landID = "core-diff:\(name):\(UUID().uuidString)"
         // Set before the keeper exists: a gate or failure mark the initialization reads.
         before?(landID)
-        let twinSource = actorTwinSource { LandKeeperTesting.$defersInitialization.withValue(!initializes) {
+        let twinSource = LandKeeperTesting.$defersInitialization.withValue(!initializes) {
             LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(),
                                       enableLiveStateHashRecording: records, autoStartLoops: autoStartLoops, landID: landID)
-        } }
+        }
         if let holds {
             // Before the twin copies the source's side.
             await twinSource.installHolds(holds)
@@ -1374,14 +1374,6 @@ private func readHoldingFailureTeardown<R>(
     // No wait for the teardown's entry: armed, the hold stops it whether or not it entered, and
     // a land that didn't fail (a mutant) then fails on the read's values, not at the hang bound.
     return try await read()
-}
-
-/// Builds a twin's source keeper on the actor path: `coreTwinForTesting` copies an actor
-/// keeper's own model and side, so its source can't be a keeper on the core. Until the core-only
-/// twin factory (#700 K2-3's deletion commit) replaces this body, it is the only `$path` use in
-/// this file. Every case drives the twin's core, never the source.
-private func actorTwinSource<R>(_ build: () throws -> R) rethrows -> R {
-    try build()
 }
 
 /// The core's join, through the facade's entry (K2-2 commit 4d-2).
@@ -2193,7 +2185,7 @@ struct KeeperCoreDifferentialTests {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
         let landID = "core-diff:failure:\(UUID().uuidString)"
         let failure = LandFailure(kind: .syncPlan, detail: "the differential's failure", position: LandFailurePosition(stage: .syncPhase))
-        let twinSource = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID) }
+        let twinSource = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         await twinSource.awaitInitialization()
         _ = try await twinSource.joinReportingAdmission(session: session("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), services: LandServices(), admitThroughTransport: false)
         // The join's drain has ended: a drain still running would apply the failure item.
@@ -2236,7 +2228,7 @@ struct KeeperCoreDifferentialTests {
         let landID = "core-diff:tick:\(UUID().uuidString)"
         // An in-turn port, which hears each event with its output sequence.
         let coreTransport = FoldRecordingTransport(records: false)
-        let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID) }
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         await source.awaitInitialization()
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: coreTransport))
         await harness.start()
@@ -2257,7 +2249,7 @@ struct KeeperCoreDifferentialTests {
     func foldRoundTrip() async throws {
         // A loop-less twin with its own transport attached: a sync 1 ms before the tick deadline,
         // the tick 20 ms after it (late).
-        let source = actorTwinSource { LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false) }
+        let source = LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false)
         try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session"))
         let coreTransport = FoldRecordingTransport(records: true)
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: coreTransport))
@@ -2275,7 +2267,7 @@ struct KeeperCoreDifferentialTests {
 
     @Test("A fold emitted before the owner started .land is dropped and counted by the core; the debug assert is on by default")
     func foldBeforeLandStarted() async throws {
-        let source = actorTwinSource { LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false) }
+        let source = LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false)
         await source.awaitInitialization()
         let twin = await source.coreTwinForTesting(transport: FoldRecordingTransport(records: true))
         #expect(twin.store.assertsOnUnstartedLandKey, "on by default")
@@ -2292,7 +2284,7 @@ struct KeeperCoreDifferentialTests {
     func actionJoinsTheRunningDrain() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
         let landID = "core-diff:mid-drain:\(UUID().uuidString)"
-        let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID) }
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         await source.awaitInitialization()
         _ = try await source.joinReportingAdmission(session: session("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), services: LandServices(), admitThroughTransport: false)
         // The join's work ends when its turn answers it; its drain ends after.
@@ -2329,7 +2321,7 @@ struct KeeperCoreDifferentialTests {
     func failedResultOwnedInFlight() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
         let landID = "core-diff:in-flight:\(UUID().uuidString)"
-        let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID) }
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         await source.awaitInitialization()
         _ = try await source.joinReportingAdmission(session: session("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), services: LandServices(), admitThroughTransport: false)
         await source.waitForInFlightWorkForTesting()
@@ -2518,7 +2510,7 @@ struct KeeperCoreDifferentialTests {
     @Test("Each core has its own side box: two twins of one source share no store, and a step on one leaves the other's side unchanged")
     func eachCoreHasItsOwnBox() async {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
-        let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: "core-diff:box:\(UUID().uuidString)") }
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: "core-diff:box:\(UUID().uuidString)")
         await source.awaitInitialization()
         let a = await source.coreTwinForTesting()
         let b = await source.coreTwinForTesting()
@@ -2562,8 +2554,8 @@ struct KeeperCoreDifferentialTests {
             let coreTrace = CoreDiffTrace()
             let coreTransport = CoreDiffTraceTransport(coreTrace)
             let coreLandID = "core-diff:\(name):core:\(UUID().uuidString)"
-            let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), enableLiveStateHashRecording: true,
-                                                   autoStartLoops: false, landID: coreLandID, transport: nil) }
+            let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), enableLiveStateHashRecording: true,
+                                                   autoStartLoops: false, landID: coreLandID, transport: nil)
             await source.awaitInitialization()
             let recorder = try #require(await source.getReevaluationRecorder())
             await recorder.setMetadata(ReevaluationRecordMetadata(landID: "core-diff", landType: "core-diff", createdAt: Date(timeIntervalSince1970: 1_700_000_000),
@@ -2723,7 +2715,7 @@ struct KeeperCoreDifferentialTests {
     @Test("The core's flush sends an input and then asks a query: the query is answered in place, before the queued input steps (§16 item 5)")
     func flushSendsThenQueries() async throws {
         let shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
-        let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: "core-diff:flush-query:\(UUID().uuidString)") }
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: "core-diff:flush-query:\(UUID().uuidString)")
         await source.awaitInitialization()
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: FoldRecordingTransport(records: true)))
         await harness.start()
@@ -3666,7 +3658,7 @@ extension KeeperCoreDifferentialTests {
     func shutdownWhileFrozenDropsHeldIntakes() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
         let landID = "core-diff:stop-frozen:\(UUID().uuidString)"
-        let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID) }
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         // Joined, frozen, and a server input held by the freeze, on the source before the twin
         // copies it (the core has no server-input entry of its own yet).
         await source.awaitInitialization()
@@ -3710,7 +3702,7 @@ extension KeeperCoreDifferentialTests {
     func drainBeforeTheShutdownTurnKeepsHeldInputsOut() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
         let landID = "core-diff:stop-frozen-redrain:\(UUID().uuidString)"
-        let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID) }
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         // As P11-2: joined, frozen as generation 1, and a server input held by the freeze, on
         // the source before the twin copies it (the core has no server-input entry).
         await source.awaitInitialization()
@@ -3801,7 +3793,7 @@ extension KeeperCoreDifferentialTests {
     func freezeAfterResumeWaitsForTheKick() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
         let landID = "core-diff:resume-kick:\(UUID().uuidString)"
-        let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID) }
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         await source.awaitInitialization()
         #expect(await source.debugFreeze(generation: 1, timeout: .seconds(5)))
         guard case .accepted = await source.submitServerInput(CoreDiffServerInput(n: 9)) else { Issue.record("not accepted"); return }
@@ -4385,9 +4377,9 @@ extension KeeperCoreDifferentialTests {
             kickHold.release(); drainHold.release(); coreGate.release()
             CoreDiffInitGates.set(landID, nil)
         }
-        let source = actorTwinSource { LandKeeperTesting.$defersInitialization.withValue(true) {
+        let source = LandKeeperTesting.$defersInitialization.withValue(true) {
             LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
-        } }
+        }
         // The twin's source queues the failure with its kick and drain held, so the copy carries
         // it, and the core's drain applies it while the core's resolver is held.
         await source.installHolds(HoldRegistry<LandKeeperHoldPoint>()
@@ -4474,9 +4466,9 @@ extension KeeperCoreDifferentialTests {
         }
         CoreDiffInitGates.setHonoursCancellation(landID, honoursCancellation)
         #expect(ResolverDeadline.currentInit == nil, "the init deadline is on")
-        let source = actorTwinSource { LandKeeperTesting.$defersInitialization.withValue(true) {
+        let source = LandKeeperTesting.$defersInitialization.withValue(true) {
             LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
-        } }
+        }
 
         // The twin's source queues the failure with its kick and drain held, so the
         // copy carries it, and the core's drain applies it while the core's resolver is held.
@@ -4541,9 +4533,9 @@ extension KeeperCoreDifferentialTests {
         coreGate.release()
         defer { CoreDiffInitGates.set(landID, nil) }
         #expect(ResolverDeadline.currentInit == nil, "the init deadline is on")
-        let source = actorTwinSource { LandKeeperTesting.$defersInitialization.withValue(true) {
+        let source = LandKeeperTesting.$defersInitialization.withValue(true) {
             LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
-        } }
+        }
         let expected = String(describing: failure)
 
         // The twin's source queues the failure with its kick and drain held, so the copy
@@ -4594,9 +4586,9 @@ extension KeeperCoreDifferentialTests {
         }
         CoreDiffInitGates.set(landID, resolverGate)
         #expect(ResolverDeadline.currentInit == nil, "the init deadline is on")
-        let source = actorTwinSource { LandKeeperTesting.$defersInitialization.withValue(true) {
+        let source = LandKeeperTesting.$defersInitialization.withValue(true) {
             LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
-        } }
+        }
         // The twin's source queues the failure with its kick and drain held, so the copy
         // carries it unapplied.
         await source.installHolds(HoldRegistry<LandKeeperHoldPoint>()
@@ -5338,8 +5330,8 @@ struct KeeperCoreInStepAdmissionTests {
 struct KeeperCoreAttachedGateTests {
     @Test("A side built with a transport seeds the gate's copy with it, before any step reads it (Review r2 mutants on #997: the init's seed)")
     func initSeedsTheCopy() async throws {
-        let source = actorTwinSource { LandKeeper<CoreDiffState>(definition: coreDiffDefinition(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)),
-                                               initialState: CoreDiffState(), autoStartLoops: false, landID: "core-diff:gate-seed:\(UUID().uuidString)") }
+        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)),
+                                               initialState: CoreDiffState(), autoStartLoops: false, landID: "core-diff:gate-seed:\(UUID().uuidString)")
         await source.awaitInitialization()
         let port = CoreDiffTraceTransport(CoreDiffTrace())
         // Read from the store's reference to the side's gate box, which the store takes at its
