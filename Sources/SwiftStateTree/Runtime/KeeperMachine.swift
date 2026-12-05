@@ -2499,7 +2499,7 @@ extension KeeperModel {
         if let deadline = tickDeadline, deadline - now <= behavior.coincidentSyncWindow {
             return foldSyncIntoTick(now: now, deadline: deadline, foldPending: foldPending)
         }
-        // `runSyncOnlyTurn`: a failed land sends nothing more.
+        // The sync-only turn's guard: a failed land sends nothing more.
         guard store.withSide({ side in side.failure }) == nil else { return nil }
         step(behavior, store) { m, side, outputs in
             _ = KeeperModel<State>.syncOnlyTurnBody(&m, behavior, &side, &outputs, transport: transport, joinSyncOnly: false)

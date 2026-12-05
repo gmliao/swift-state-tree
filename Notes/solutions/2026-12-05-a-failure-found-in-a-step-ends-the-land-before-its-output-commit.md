@@ -31,9 +31,9 @@ The output gate guards only the enqueue (`if !outputGate.isClosed`). The output 
 
 ## Fix
 
-`runTurnOutputs` checks the sentinel's failure at its start, right after the pending transport failure: if a refusal is stored and the land hasn't failed yet, it applies it (`applyReentryFailure`) and returns before the sync phase. A refusal during a step ends the land before that step's output step, with no mailbox (maintainer's choice (b), plan K2-2 §14.2). The adapter-level test `handlerReentryEndsTheLandBeforeTheOutputStep` pins it. It checks that no frame goes out, the ready join doesn't flip, no flip commits, `reentryViolations` moves by 1 and `lateReentriesApplied` by 0.
+`runTurnOutputs` checks the sentinel's failure at its start, right after the pending transport failure: if a refusal is stored and the land hasn't failed yet, it applies it (`applyReentryFailure`) and returns before the sync phase. A refusal during a step ends the land before that step's output step, with no mailbox (maintainer's choice (b), plan K2-2 §14.2). The adapter-level test `handlerReentryEndsTheLandBeforeTheOutputStep` pins it. What tells the fix apart is the commits, not the frames (the closed gate drops those either way): the ready join doesn't flip and no flip commits, `reentryViolations` moves by 1 and `lateReentriesApplied` by 0. In KCD, `tokenlessStepBackstop` also sees no `runSyncPhaseInTurn` after the close.
 
-## Lesson
+## Prevention
 
 - When a failure can be found inside a step, list every commit that the step's output phase makes, not only its sends, and apply the failure before the first one. A closed gate that drops frames doesn't undo state commits made around them.
 - When a refusal moves from a mailbox to direct application, check that it is applied at the same point the mailbox was read, not at the next backstop.

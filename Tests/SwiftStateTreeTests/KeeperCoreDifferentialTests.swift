@@ -2653,8 +2653,18 @@ struct KeeperCoreDifferentialTests {
         // The facade's refusal closes the gate at once; the output step then ends the land before
         // the tick's events and its sync phase, as the removed actor keeper's mailbox did.
         let close = try #require(trace.firstIndex { $0.hasPrefix("closeOutputs keeperReentry") }, "the refusal closed the gate: \(trace)")
-        let after = trace[close...].filter { $0.hasPrefix("runSyncPhaseInTurn") || $0.hasPrefix("sendEvent") }
-        #expect(after.isEmpty, "the phase or an event ran after the close: \(after)")
+        let after = trace[close...].filter { $0.hasPrefix("runSyncPhaseInTurn") }
+        #expect(after.isEmpty, "the phase ran after the close: \(after)")
+        // The record (Review r2 on #1089, S-B): the refused tick's frame holds the terminal entry,
+        // with no `endsInputs` (the handler ran), and the tick's own record with its hash; no
+        // sync output, because no phase ran.
+        let recorder = try #require(await pair.source.getReevaluationRecorder())
+        let frames = await recorder.getAllFrames()
+        let refusedTick = try #require(frames.last, "the refused tick has a frame")
+        #expect(refusedTick.landFailure?.kind == .keeperReentry, "\(String(describing: refusedTick.landFailure))")
+        #expect(refusedTick.landFailure?.position.endsInputs == nil, "the handler ran: the failure doesn't end the tick's inputs")
+        #expect(refusedTick.stateHash != nil, "the tick's own record kept its hash")
+        #expect(refusedTick.syncOutputs.isEmpty, "no sync output for the refused tick: \(refusedTick.syncOutputs.count)")
     }
 
     /// The core's tick through a due sync. A sync due before the tick folds into it (as the fold round trip drives it), so the

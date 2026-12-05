@@ -726,7 +726,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Notes a failure that a transport found outside a keeper turn, in the same segment as it
     /// closed the land's output gate (#704). The keeper's next step reads it before anything of
-    /// that step goes out (`finishApply`, `runSyncOnlyTurn`, `runTurnOutputs`) and ends the land
+    /// that step goes out (`finishApply`, the sync-only turn, `runTurnOutputs`) and ends the land
     /// with it. The transport still submits it (`submitLandFailure`), which wakes a keeper with no
     /// turn due; by then the land has usually failed, and the first cause stays.
     ///
@@ -2157,6 +2157,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // from an empty mailbox, and one source closes at most one twin's gate, so a second twin
         // with a transport can't replace the first one's gate unseen.
         precondition(pendingTransportFailure.failure == nil, "coreTwinForTesting: the source's mailbox holds a failure")
+        // The twin shares the source's sentinel: a refusal stored there would end the twin's
+        // first output step (Review r2 on #1089).
+        precondition(behavior.reentrySentinel.reentryFailure == nil, "coreTwinForTesting: the source's sentinel holds a refusal")
         precondition(twinTransport == nil || behavior.reentrySentinel.twinGateForTesting == nil, "coreTwinForTesting: one twin with a transport per source")
         var twinModel = model
         twinModel.pendingItems.append(contentsOf: pendingItemsForTwinForTesting)
@@ -6105,6 +6108,20 @@ extension KeeperModel {
         preconditionFailure("LandKeeper: a join sync turn is staged on a core (K2-3)")
     }
 
+    /// Applies a refusal stored earlier in this step (a re-entry outside `callOut`, such as a
+    /// handler calling the facade) before the step's output step, and returns whether it did.
+    /// Same guard as the frame's backstop (`applyLateReentry`): not on a land that already
+    /// failed or is draining, where `failLand` can't take it (Review r2 on #1089, S-C).
+    mutating func applyStoredRefusal(
+        _ behavior: KeeperBehavior<State>,
+        _ side: inout KeeperTurnSide,
+        _ outputs: inout TurnOutputs
+    ) -> Bool {
+        guard side.failure == nil, !side.isDraining, behavior.reentrySentinel.reentryFailure != nil else { return false }
+        _ = applyReentryFailure(behavior, &side, &outputs)
+        return true
+    }
+
     /// The output step of a turn, synchronous: the turn's events, then (when `wantsSync`) the sync
     /// phase, handed to the transport in this actor turn, and the result applied in it.
     /// `runTurnOutputs` for a turn body: the transport's phase and the joins-awaiting read go
@@ -6127,8 +6144,7 @@ extension KeeperModel {
         // events and the sync phase, as the actor's mailbox ended it. A phase on the closed gate
         // would still commit its join flips, sync lag and recorded drafts for frames no client
         // gets (Review r1 on #1089, MF-1).
-        if side.failure == nil, behavior.reentrySentinel.reentryFailure != nil {
-            _ = applyReentryFailure(behavior, &side, &outputs)
+        if applyStoredRefusal(behavior, &side, &outputs) {
             inTurnSyncDue = false
             return
         }
@@ -6760,9 +6776,13 @@ extension KeeperModel {
         let cadenceSync = inTurnSyncDue || requested
         // A refused port call ends the land in that call: no output step follows, as after a
         // failed phase. The tick's events are recorded, taken and not sent.
+        // A handler's refusal ends the land before the join-sync decision, so a refused tick
+        // counts no join-sync tick and reports none (Review r2 on #1089). With no transport no
+        // output step follows, and the frame's backstop applies it, as on a portless turn.
         var refused = false
+        if transport != nil { refused = applyStoredRefusal(behavior, &side, &outputs) }
         var joinSync = false
-        if !cadenceSync {
+        if !refused, !cadenceSync {
             if let allowed = periodicJoinSyncAllowed(behavior, &side, &outputs, transport: transport) {
                 joinSync = allowed
             } else {

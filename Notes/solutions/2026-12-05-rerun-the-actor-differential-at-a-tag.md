@@ -28,7 +28,7 @@ Through K2-2 the live keeper had two implementations: the actor path and the tur
 
 ## Root cause
 
-This was decided, not lost (decision B, #135, in `Notes/plans/2026-12-04-k2-3-delete-the-actor-path.md`). A moved copy or an `#if` would keep a second keeper compiling and drifting. A tag keeps the comparison exactly as it last passed.
+This was decided, not lost (decision B, #135, in `Notes/plans/2026-12-04-k2-3-delete-the-actor-path.md`). A moved copy or an `#if` would keep a second keeper compiling and drifting. A tag keeps the comparison runnable at the commit where it last ran.
 
 ## Fix
 

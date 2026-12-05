@@ -86,6 +86,35 @@ func makeClosedGateLand() -> LandDefinition<UntypedPayloadState> {
     }
 }
 
+/// A one-shot body an action handler runs (S-A), and a count of the sync phases planned.
+final class ClosedGateHandlerReentry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+    private var phases = 0
+    func arm(_ body: @escaping @Sendable () -> Void) { lock.withLock { self.body = body } }
+    func fire() {
+        let body = lock.withLock { () -> (@Sendable () -> Void)? in defer { self.body = nil }; return self.body }
+        body?()
+    }
+    func notePhase() { lock.withLock { phases += 1 } }
+    var phaseCount: Int { lock.withLock { phases } }
+}
+
+/// The tickless closed-gate land whose action handler runs `reentry`'s armed body first.
+func makeClosedGateReentryLand(_ reentry: ClosedGateHandlerReentry) -> LandDefinition<UntypedPayloadState> {
+    Land("closed-gate-reentry", using: UntypedPayloadState.self) {
+        Rules {
+            HandleAction(ClosedGateOkAction.self) {
+                state, action, ctx in
+                reentry.fire()
+                state.round += action.amount
+                ctx.requestSyncNow()
+                return ClosedGateOkReply(ok: true)
+            }
+        }
+    }
+}
+
 /// The failure another closer notes in a test.
 let notedFailure = LandFailure(
     kind: .responseEncode, detail: "another closer", position: LandFailurePosition(stage: .actionResponse))
@@ -287,6 +316,26 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
+    @Test("a tickless action handler that calls the facade ends the land before the input turn's output step: the caller gets landClosed, no sync phase (Review r2 on #1089, S-A)")
+    func actionHandlerReentryEndsTheLandBeforeTheOutputStep() async throws {
+        let reentry = ClosedGateHandlerReentry()
+        let land = try await UntypedPayloadLand.make(makeClosedGateReentryLand(reentry), encoding: .messagepack)
+        await land.adapter.waitForOutboundIdleForTesting()
+        // Counts the phases planned from here on, without failing them.
+        await land.adapter.setSyncPlanFaultForTesting { reentry.notePhase() }
+        let keeper = land.keeper
+        reentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: an action handler calls the facade during its step, which refuses it
+        let violationsBefore = await land.keeper.reentryViolationsForTesting
+        let lateBefore = await land.keeper.lateReentriesAppliedForTesting
+        await #expect(throws: LandInputRejection.landClosed) { _ = try await land.okActionThroughKeeper(amount: 10) }
+        #expect(land.keeper.failure?.kind == .keeperReentry, "\(String(describing: land.keeper.failure))")
+        // One refusal, applied at the start of the output step, not by the frame's backstop.
+        #expect(await land.keeper.reentryViolationsForTesting - violationsBefore == 1)
+        #expect(await land.keeper.lateReentriesAppliedForTesting == lateBefore)
+        #expect(reentry.phaseCount == 0, "a sync phase was planned after the refusal")
+        await land.keeper.waitUntilDrained()
+    }
+
     @Test("the keeper's failure mailbox keeps the first failure noted")
     func mailboxKeepsTheFirstFailure() {
         let mailbox = LandFailureMailbox()
@@ -434,6 +483,9 @@ struct ClosedGatePendingFailureTests {
         await land.keeper.submitLandFailure(LandFailure(
             kind: .responseEncode, detail: "test", position: LandFailurePosition(stage: .actionResponse)))
         let b = Task { try await land.okActionThroughKeeper(amount: 100) }
+        // B is queued behind the failure, in the same batch, before the record is released
+        // (Review r2 on #1089, S-D): not refused at intake.
+        try #require(await withinHangBound { await queued.wait(count: 3) }, "B is queued behind the failure")
         await land.keeper.setInTurnProbeForTesting(nil)
         record.open()
         _ = try await earlier.value
