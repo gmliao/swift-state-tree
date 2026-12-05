@@ -519,6 +519,46 @@ struct TicklessPassOrdinalTests {
         #expect(hosted.sync.verdict == .passed, "\(hosted.sync.summary)")
     }
 
+    /// The core's version of `ticklessFailureInsideAPass` (K2-3): the emitting action is held at
+    /// a freeze, the failure is submitted behind it, and the resume applies both in one pass.
+    @Test("A failure submitted behind a held action ends that tickless pass: its events are dropped, live and in replay (core)")
+    func ticklessFailureInsideAPassBehindAFreeze() async throws {
+        let f = await OrdinalFixture.make(encoding: .messagepack)
+        try await f.join(1)
+        try await f.emit(1, 2)
+        await f.keeper.waitForInputDrainIdleForTesting()
+        let held = ClosedGateProbeCounter(label: "input-held-frozen")
+        await f.keeper.setInTurnProbeForTesting(held.probe)
+        #expect(await f.keeper.debugFreeze(generation: 1, timeout: .seconds(2)))
+        let action = Task { try? await f.emit(1, 7) }
+        #expect(await withinHangBound { await held.wait(count: 1) }, "the action is held by the freeze")
+        await f.keeper.submitLandFailure(LandFailure(
+            kind: .syncEncode, detail: "test failure", position: LandFailurePosition(stage: .syncPhase)
+        ))
+        await f.keeper.setInTurnProbeForTesting(nil)
+        await f.keeper.debugResume(generation: 1)
+        _ = await action.value
+        #expect(await f.keeper.waitForFailureForTesting())
+
+        let frames = try await f.frames()
+        let failure = try #require(frames.compactMap(\.landFailure).first)
+        let passes = frames.flatMap(\.passes)
+        #expect(failure.position.endsInputs == true)
+        #expect(failure.position.pass.map(Int64.init) == passes.last?.ordinal, "the pass the failure ended")
+        #expect(failure.position.sequence == nil, "a sequence names an input only for the .input stage")
+        let lastPass = try #require(passes.last)
+        let recordedEvents = frames.flatMap(\.serverEvents)
+        #expect(!recordedEvents.contains { $0.sequence >= lastPass.sequenceBefore }, "the failing pass's events were sent")
+
+        let result = try await f.replay()
+        #expect(result.liveFailure?.kind == .syncEncode)
+        #expect(result.serverEventVerification == .passed, "the replayed failing pass emitted its events")
+        #expect(result.recordedPassMismatches.isEmpty, "\(result.recordedPassMismatches)")
+        let hosted = try await f.replayHosted()
+        #expect(hosted.liveFailure?.kind == .syncEncode)
+        #expect(hosted.sync.verdict == .passed, "\(hosted.sync.summary)")
+    }
+
     @Test("A failure applied as an input inside a tick ends that tick: no tick handler and none of its events, live and in replay")
     func tickFailureInsideATick() async throws {
         let f = await VerifierFixture.make(encoding: .json)

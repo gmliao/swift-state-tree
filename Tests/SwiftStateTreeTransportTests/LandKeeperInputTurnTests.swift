@@ -262,6 +262,24 @@ private struct InputTurnFixture {
         )
     }
 
+    /// Holds the inputs `start` sends at a freeze until `count` of them are held, then resumes:
+    /// the core applies them in one batch (K2-3: the core takes no `.inputDrain` hold, and a
+    /// resume releases the held inputs together). Returns `start`'s value and the batch sizes
+    /// logged after the resume.
+    func batchedBehindFreeze<T>(_ count: Int, generation: UInt64 = 1, _ start: () -> T) async throws -> (T, [Int]) {
+        #expect(await keeper.debugFreeze(generation: generation, timeout: .seconds(2)))
+        let held = ClosedGateProbeCounter(label: "input-held-frozen")
+        await keeper.setInTurnProbeForTesting { [log] in log.append($0); held.probe($0) }
+        let started = start()
+        #expect(await withinHangBound { await held.wait(count: count) }, "inputs held by the freeze")
+        let resumedAt = log.snapshot.count
+        await keeper.debugResume(generation: generation)
+        let sizes = { [log] in
+            log.snapshot.dropFirst(resumedAt).compactMap { $0.hasPrefix("input-batch-") ? Int($0.dropFirst("input-batch-".count)) : nil }
+        }
+        return (started, sizes())
+    }
+
     /// Waits until `count` inputs are pending.
     func waitForPending(_ count: Int) async throws {
         for _ in 0..<400 where await keeper.pendingItemSequencesForTesting().count < count {
@@ -667,6 +685,52 @@ struct LandKeeperInputTurnTests {
         #expect(!after.contains { $0.contains("/total") }, "no state frame from the failed plan: \(after)")
         // Intake is closed: a later input is refused.
         await #expect(throws: (any Error).self) { try await f.add(1, sync: true) }
+    }
+
+    /// The core's version of `clientEventsInOneDrainGetTheirOwnOutcomes` (K2-3): the three
+    /// inputs are batched behind a freeze instead of an `.inputDrain` hold.
+    @Test("client events applied in one batch each get their own outcome; no in-flight work is left behind (core)")
+    func clientEventsInOneBatchGetTheirOwnOutcomes() async throws {
+        let f = try await InputTurnFixture.make()
+        let before = await f.keeper.currentState().total
+        let ((failing, bump, add), _) = try await f.batchedBehindFreeze(3) {
+            (Task { try await f.sendBump(-1) }, Task { try await f.sendBump(5) }, Task { try await f.add(2) })
+        }
+        await #expect(throws: InputTurnHandlerError.self) { try await failing.value }
+        try await bump.value
+        #expect(try await add.value == 2)
+        #expect(f.log.snapshot.contains("input-batch-3"), "one batch applied the three: \(f.log.snapshot)")
+        #expect(await f.keeper.currentState().total == before + 7)
+        #expect(await withinHangBound { await f.keeper.waitForInFlightWorkForTesting() }, "in-flight work left behind by the events' callers")
+        #expect(await f.keeper.debugInFlightWorkForTesting() == 0)
+    }
+
+    /// The core's version of `throwAfterInnocentInputInOneBatch` (K2-3): both inputs batched
+    /// behind a freeze.
+    @Test("a throw at P in a batch: the input before P succeeds, P fails and is removed (core)")
+    func throwAfterInnocentInputInOneBatchOnTheCore() async throws {
+        let f = try await InputTurnFixture.make()
+        // Sent in order: the second waits until the first is held, so P is second in the batch.
+        #expect(await f.keeper.debugFreeze(generation: 1, timeout: .seconds(2)))
+        let before = f.log.snapshot.count
+        let held = ClosedGateProbeCounter(label: "input-held-frozen")
+        await f.keeper.setInTurnProbeForTesting { [log = f.log] in log.append($0); held.probe($0) }
+        let first = Task { try await f.add(1) }
+        #expect(await withinHangBound { await held.wait(count: 1) })
+        let poison = Task { try await f.add(-5) }
+        #expect(await withinHangBound { await held.wait(count: 2) })
+        await f.keeper.debugResume(generation: 1)
+        let firstResult = (try? await first.value) ?? nil
+        var failed = false
+        do { _ = try await poison.value } catch { failed = true }
+        let pending = await f.keeper.pendingItemSequencesForTesting()
+        let total = await f.keeper.currentState().total
+        #expect(f.log.snapshot.dropFirst(before).contains("input-batch-2"), "one batch: \(f.log.snapshot.dropFirst(before))")
+        #expect(firstResult == 1, "the input before P succeeds: \(String(describing: firstResult))")
+        #expect(failed, "P's caller gets its error")
+        #expect(pending.isEmpty, "P is removed, not left pending: \(pending)")
+        // 1 only: P was refused before it wrote (#586).
+        #expect(total == 1, "state \(total)")
     }
 
     @Test("freeze and resume interleaved with a deferred writer retry: the change still goes out once")

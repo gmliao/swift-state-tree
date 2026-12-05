@@ -861,6 +861,44 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.leavesInFlightForTesting().isEmpty)
     }
 
+    /// The core's version of W5's failure cause (K2-3; the shutdown cause is
+    /// `KeeperCoreDifferentialTests.stopWhileTheRejoinWaits`): no hold, the leave's OnLeave
+    /// resolver gate keeps the rejoin waiting.
+    @Test("W5 on the core: a land failure while a rejoin waits for the player's leave tells the rejoin the land is shutting down before the leave's resolvers return, and the drain ends (#943)", arguments: [false, true])
+    func failureWhileTheRejoinWaits(tick: Bool) async throws {
+        let f = await ReplacedJoinFixture(tick: tick, reporting: true)
+        let key = ReplacedJoinGates.freshKey()
+        let gate = ReplacedJoinGates.gate(key)
+        defer { gate.release() }
+        guard let (leaveA, joinC) = try await rejoinWaitingForTheLeave(f, clientA: ClientID("lgate-\(key)"), sessionA: SessionID("s-a"), leaveGate: gate) else { return }
+        await f.keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "#943", position: LandFailurePosition(stage: .syncPhase)))
+        // A tick land applies the failure in its next tick.
+        await f.settle()
+        #expect(await f.keeper.waitForFailureForTesting(), "the failure didn't end the land")
+        guard await withinHangBound({ await f.keeper.waitUntilDrainStartedForTesting() }) else {
+            Issue.record("the drain never started")
+            return
+        }
+        // The drain's teardown ends the window: C resumes before A's resolver returns.
+        guard let errorC = await valueWithinHangBound(joinC) else {
+            Issue.record("tick=\(tick): C's join didn't end after the teardown")
+            return
+        }
+        var shuttingDown = false
+        if case .landShuttingDown? = errorC as? JoinError { shuttingDown = true }
+        #expect(shuttingDown, "tick=\(tick): C's join \(describe(errorC))")
+        gate.release()
+        _ = await valueWithinHangBound(leaveA)
+        let drained = EventLog()
+        Task {
+            await f.keeper.waitUntilDrained()
+            drained.append("drained")
+        }
+        #expect(await drained.waitFor("drained"), "the drain didn't end")
+        #expect(await f.keeper.leavesInFlightForTesting().isEmpty)
+        #expect(await f.keeper.leaveEndWaiterCountForTesting(f.player) == 0)
+    }
+
     // `.actorPath`: holds `.shutdownTurnApplied`, which the core never takes (its shutdown is a step)
     @Test("W5: the land drains while a rejoin waits for the player's leave, by a shutdown or by a land failure: the rejoin is told the land is shutting down before the leave's resolvers return, and the drain ends (#943)", .actorPath, arguments: [false, true], ["shutdown", "failure"])
     func drainWhileTheRejoinWaits(tick: Bool, cause: String) async throws {

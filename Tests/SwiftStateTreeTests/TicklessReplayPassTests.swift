@@ -383,6 +383,49 @@ struct TicklessReplayPassTests {
         #expect(result.serverEventVerification == .passed)
     }
 
+    /// The core's version of `multiInputPassReplaysExactSequences` (K2-3): the three events are
+    /// held at a freeze, in the order x, y, z, and the resume applies them in one turn.
+    @Test("A pass of three inputs batched behind a freeze restores its counter and replays the live sequences (core)")
+    func multiInputPassBehindAFreezeReplaysExactSequences() async throws {
+        let keeper = try await makePassKeeper(withPort: true)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(2)))
+        let (heldEvents, held) = AsyncStream.makeStream(of: Void.self)
+        var heldIterator = heldEvents.makeAsyncIterator()
+        await keeper.setInTurnProbeForTesting { point in
+            if point == "input-held-frozen" { held.yield() }
+        }
+        let send = { (tag: String) in
+            Task { try await keeper.handleClientEvent(AnyClientEvent(PassNoteEvent(tag: tag)), playerID: p1, clientID: c1, sessionID: s1) }
+        }
+        // Each one is held before the next is sent, so they queue in the order x, y, z.
+        let x = send("x")
+        _ = await heldIterator.next()
+        let y = send("y")
+        _ = await heldIterator.next()
+        let z = send("z")
+        _ = await heldIterator.next()
+        await keeper.setInTurnProbeForTesting(nil)
+        await keeper.debugResume(generation: 1)
+        try await x.value
+        try await y.value
+        try await z.value
+        #expect(await keeper.currentState().log == ["join:p1", "x", "y", "z"])
+        _ = try await keeper.handleActionEnvelope(plainAction("after"), playerID: p1, clientID: c1, sessionID: s1)
+
+        let path = try await savePassRecord(keeper, name: "pass-multi-core")
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let source = try ReevaluationRecordFile.openSource(filePath: path)
+        let passes = try await source.getPasses(for: 0)
+        #expect(passes.contains { $0.inputs.count == 3 }, "\(passes)")
+        let recordedSequences = try await source.getServerEvents(for: 0).map(\.sequence)
+
+        let result = try await replayPassRecord(path)
+        #expect(result.watermarkedTicks == [0])
+        #expect(result.serverEventMismatches.isEmpty, "recorded \(recordedSequences)")
+        #expect(result.serverEventVerification == .passed)
+    }
+
     @Test("A turn held at its record and a turn queued meanwhile are recorded in apply order")
     func heldAndQueuedTurnsRecordInApplyOrder() async throws {
         let keeper = try await makePassKeeper(withPort: false)

@@ -419,4 +419,29 @@ struct ClosedGatePendingFailureTests {
         await land.keeper.waitUntilDrained()
         #expect(await land.transport.sends == sentBefore, "no frame of the failing turn goes out")
     }
+
+    /// The core's version of `failureItemInTheBatchClosesEveryCaller` (K2-3): A is held at a
+    /// freeze, the failure is submitted, then B. On the core B may be refused at its admission
+    /// instead of queued behind the failure item (`submitLandFailure`'s note); either way both
+    /// callers get landClosed and nothing of the failing batch goes out.
+    @Test("A failure submitted between two held actions closes both callers, and no frame goes out (core)")
+    func failureBetweenHeldActionsClosesEveryCaller() async throws {
+        let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
+        await land.adapter.waitForOutboundIdleForTesting()
+        let held = ClosedGateProbeCounter(label: "input-held-frozen")
+        await land.keeper.setInTurnProbeForTesting(held.probe)
+        #expect(await land.keeper.debugFreeze(generation: 1, timeout: .seconds(2)))
+        let a = Task { try await land.okActionThroughKeeper(amount: 1) }
+        try #require(await withinHangBound { await held.wait(count: 1) }, "A is held by the freeze")
+        let sentBefore = await land.transport.sends
+        await land.keeper.submitLandFailure(LandFailure(
+            kind: .responseEncode, detail: "test", position: LandFailurePosition(stage: .actionResponse)))
+        let b = Task { try await land.okActionThroughKeeper(amount: 2) }
+        await land.keeper.debugResume(generation: 1)
+        await #expect(throws: LandInputRejection.landClosed) { _ = try await a.value }
+        await #expect(throws: LandInputRejection.landClosed) { _ = try await b.value }
+        #expect(land.keeper.failure?.kind == .responseEncode)
+        await land.keeper.waitUntilDrained()
+        #expect(await land.transport.sends == sentBefore, "no frame of the failing batch goes out")
+    }
 }

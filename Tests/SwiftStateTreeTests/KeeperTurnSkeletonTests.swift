@@ -447,10 +447,10 @@ private func attachedKeeper(
 
 @Suite("The turn skeleton: outputs, the depth and the re-entry sentinel (#700 K1b-5a)", .timeLimit(.minutes(1)))
 struct KeeperTurnSkeletonTests {
-    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
-    @Test("A re-entry during a requested sync-only turn ends the land in that turn", .actorPath, arguments: [
-        TurnSkeletonReenteringTransport.Where.phase, .joinsAwaitingSync, .phaseRequestingSyncTurn,
-        .draftFactory, .runsSyncPhaseWitness,
+    // `.runsSyncPhaseWitness` re-enters at a witness read after the phase, which the core
+    // doesn't make: its witness is read once, before the phase (the sweep below covers it).
+    @Test("A re-entry during a requested sync-only turn ends the land in that turn", arguments: [
+        TurnSkeletonReenteringTransport.Where.phase, .joinsAwaitingSync, .phaseRequestingSyncTurn, .draftFactory,
     ])
     func reentryEndsTheLandInTheTurn(at reenter: TurnSkeletonReenteringTransport.Where) async throws {
         let (keeper, transport, tracker) = await attachedKeeper(reenter)
@@ -468,7 +468,6 @@ struct KeeperTurnSkeletonTests {
         #expect(keeper.failure?.kind == .keeperReentry)
         // Closed and noted by the sentinel, inside the transport's call, before the turn went on.
         #expect(transport.gateClosedAtReentry == true)
-        #expect(transport.mailboxFailureAtReentry?.kind == .keeperReentry)
         // Closed once: `failLand` doesn't close the gate the sentinel already closed.
         #expect(transport.closeCount == 1)
         #expect(await keeper.reentryViolationsForTesting == 1)
@@ -482,7 +481,7 @@ struct KeeperTurnSkeletonTests {
         switch reenter {
         case .draftFactory:
             #expect(trace == ["sync-output", "sync-output", "terminal", "endTurn"])
-        case .joinsAwaitingSync, .runsSyncPhaseWitness:
+        case .joinsAwaitingSync:
             #expect(trace == ["sync-output", "terminal", "endTurn"])
         default:
             #expect(trace == ["terminal", "endTurn"])
@@ -492,13 +491,9 @@ struct KeeperTurnSkeletonTests {
         #expect(await keeper.joinSyncTurnsScheduledForTesting == 0)
         #expect(await keeper.hasRequestedSyncWorkForTesting == false)
         #expect(await keeper.requestedSyncTurnsForTesting[.keptEvents] == nil)
-        // A refused phase's answer is never applied; the witnesses' phase was answered first.
-        let applied: Set<TurnSkeletonReenteringTransport.Where> = [.joinsAwaitingSync, .runsSyncPhaseWitness]
-        #expect(probes.entries.contains("sync-committed") == applied.contains(reenter))
-        // A trip in the first witness stops the read before the second one.
-        if reenter == .runsSyncPhaseWitness {
-            #expect(transport.joinsAskedCount == 0)
-        }
+        // A refused phase's answer is never applied; the joins read comes after the phase was
+        // answered.
+        #expect(probes.entries.contains("sync-committed") == (reenter == .joinsAwaitingSync))
         // The refused `syncTurnNow` changed nothing: only the outer request was counted.
         #expect(await keeper.requestedSyncTurnsForTesting[.syncNow] == 1)
         // The backstop had nothing left to apply.
@@ -639,8 +634,7 @@ struct KeeperTurnSkeletonTests {
     /// the nth port call made during a body, for each n until the body makes no more, and each
     /// re-entry ends the land in that call, before the body reads the call's answer. The late
     /// backstop applies none.
-    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
-    @Test("A re-entry at any port call of an input turn ends the land in that call", .actorPath)
+    @Test("A re-entry at any port call of an input turn ends the land in that call")
     func inputTurnReentryAtEveryPortCall() async throws {
         var reentered: [Int] = []
         var passes: [Int?] = []
@@ -670,11 +664,10 @@ struct KeeperTurnSkeletonTests {
             #expect(await keeper.bodyDepthForTesting == 0, "call \(n)")
             passes.append(keeper.failure?.position.pass)
         }
-        // The calls of an OnJoin's input turn on a land without periodic sync, in order: the
-        // consumed join's report (its witness, then the report), the turn's in-turn check, the
-        // joins read before the phase (its witness, then the read), the recording's witness, the
-        // phase, and the joins read after the committed phase (its witness, then the read).
-        #expect(reentered == Array(1...9), "calls that re-entered: \(reentered)")
+        // The calls of an OnJoin's input turn on a land without periodic sync, in order, on the
+        // core: the consumed join's report, the joins read before the phase, the phase, and the
+        // joins read after the committed phase.
+        #expect(reentered == Array(1...4), "calls that re-entered: \(reentered)")
         // Each failure names the turn's own pass, the join report's (before the pass is
         // numbered) included.
         #expect(passes.first != nil && passes.allSatisfy { $0 == passes.first }, "the failures' passes: \(passes)")
@@ -683,14 +676,20 @@ struct KeeperTurnSkeletonTests {
     /// Initialization is a turn body (#700 K1b-5a step 2): every port call it makes goes through
     /// `callOut`. A refusal ends the land in that call; OnInitialize had applied, and no output
     /// step follows.
-    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
-    @Test("A re-entry at any port call of the initialization ends the land in that call", .actorPath)
+    @Test("A re-entry at any port call of the initialization ends the land in that call")
     func initializationReentryAtEveryPortCall() async throws {
         var reentered: [Int] = []
         for n in 1...30 {
-            let (keeper, transport, _) = await attachedKeeper(.nthCallInBody, onInitialize: true)
+            // Armed before the attach: the core can start the initialization from `setTransport`.
+            let keeper = makeKeeper(recording: true, onInitialize: true)
+            let transport = TurnSkeletonReenteringTransport(reenter: .nthCallInBody)
+            transport.attach(keeper)
             transport.armNthCallInBody(n)
+            await keeper.setTransport(transport)
             await keeper.awaitInitialization()
+            // The joins read after the phase can run in a sync turn the initialization
+            // requested, after the wait above returned.
+            await keeper.waitForRequestedSyncTurnsForTesting(atMost: 0)
             guard transport.reenteredAtNth else {
                 #expect(keeper.failure == nil, "past the last call (\(n))")
                 break
@@ -699,15 +698,20 @@ struct KeeperTurnSkeletonTests {
             #expect(keeper.failure?.kind == .keeperReentry, "call \(n)")
             #expect(await keeper.reentryViolationsForTesting == 1, "call \(n)")
             #expect(await keeper.lateReentriesAppliedForTesting == 0, "call \(n): applied by the backstop, not in the call")
+            #expect(await keeper.bodyDepthForTesting == 0, "call \(n)")
+            if n == 1 {
+                // The attach's own witness, in `setTransport`'s step: the land fails before the
+                // initialization, with no gate attached yet to close.
+                #expect(await keeper.currentState().value == 0, "call 1: OnInitialize ran on a failed land")
+                continue
+            }
             #expect(await keeper.reentriesAppliedInCallForTesting == 1, "call \(n): not applied by its call's callOut")
             #expect(transport.closeCount == 1, "call \(n)")
-            #expect(await keeper.bodyDepthForTesting == 0, "call \(n)")
             #expect(await keeper.currentState().value == 1, "call \(n): OnInitialize applied before the calls")
         }
-        // The initialize marker's witness, the in-turn check, the joins read before the phase
-        // (its witness, then the read), the recording's witness, the phase, and the joins read
-        // after the committed phase (its witness, then the read).
-        #expect(reentered == Array(1...8), "calls that re-entered: \(reentered)")
+        // On the core: the attach's witness, then the initialization's three: the joins read
+        // before its sync phase, the phase, and the joins read after it.
+        #expect(reentered == Array(1...4), "calls that re-entered: \(reentered)")
     }
 
     /// `submitSyncStream`'s own body checks its drafts' factories (#884's second track): a factory
@@ -735,12 +739,12 @@ struct KeeperTurnSkeletonTests {
     /// J2's stale-join refusal (#234) goes through `callOut` (#700 K1b-5b): a re-entry at either
     /// of its port calls ends the land in that call, and the drain check refuses the join as
     /// shutting down before the player limit and the insert.
-    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
-    @Test("A re-entry at the stale-join refusal ends the land and refuses the join", .actorPath, arguments: [1, 2])
+    // On the core the refusal is the join step's first port call; its second is the join's
+    // report, after the refusal.
+    @Test("A re-entry at the stale-join refusal ends the land and refuses the join", arguments: [1])
     func staleRefusalReentryRefusesTheJoin(at call: Int) async throws {
         let (keeper, transport, tracker) = await attachedKeeper(.nthCallInBody, onJoin: true)
         await keeper.awaitInitialization()
-        // The in-turn check (`runsSyncPhaseInTurn`), then the refusal.
         transport.armNthCallInBody(call)
 
         var refusal: JoinError?
@@ -802,8 +806,7 @@ struct KeeperTurnSkeletonTests {
 
     /// Every port call a requested sync-only turn makes goes through `callOut`, as the input
     /// turn's do.
-    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
-    @Test("A re-entry at any port call of a sync-only turn ends the land in that call", .actorPath)
+    @Test("A re-entry at any port call of a sync-only turn ends the land in that call")
     func syncOnlyReentryAtEveryPortCall() async throws {
         var reentered: [Int] = []
         for n in 1...30 {
@@ -827,9 +830,9 @@ struct KeeperTurnSkeletonTests {
             #expect(transport.closeCount == 1, "call \(n)")
             #expect(tracker.traceForTesting.suffix(2) == ["terminal", "endTurn"], "call \(n): \(tracker.traceForTesting)")
         }
-        // The recording's witness, the phase, and the joins read after the committed phase (its
-        // witness, then the read).
-        #expect(reentered == Array(1...4), "calls that re-entered: \(reentered)")
+        // On the core: the witness (`runsSyncPhaseInTurn`, read in the step through `callOut`),
+        // the phase, and the joins read after the committed phase.
+        #expect(reentered == Array(1...3), "calls that re-entered: \(reentered)")
     }
 
     /// A failure applied outside a turn body would close the gate at depth zero, where a
@@ -859,8 +862,7 @@ struct KeeperTurnSkeletonTests {
 
     /// Every port call the settle makes goes through `callOut`, as the input turn's do; the
     /// terminal entry is recorded before the turn's end.
-    // `.actorPath`: pins the actor's turn skeleton (K1b-5a): its re-entry and mailbox counts
-    @Test("A re-entry at any port call of the settle ends the land in that call", .actorPath)
+    @Test("A re-entry at any port call of the settle ends the land in that call")
     func settleReentryAtEveryPortCall() async throws {
         var reentered: [Int] = []
         for n in 1...30 {
@@ -887,8 +889,8 @@ struct KeeperTurnSkeletonTests {
             #expect(transport.closeCount == 1, "call \(n)")
             #expect(tracker.traceForTesting.suffix(2) == ["terminal", "endTurn"], "call \(n): \(tracker.traceForTesting)")
         }
-        // The in-turn check, the recording's witness, and the settle phase.
-        #expect(reentered == Array(1...3), "calls that re-entered: \(reentered)")
+        // On the core: the in-turn check and the settle phase.
+        #expect(reentered == Array(1...2), "calls that re-entered: \(reentered)")
     }
 
     /// The body applies `.failed` while it holds the keeper's model: `failLand` runs inside the
