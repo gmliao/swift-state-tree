@@ -42,9 +42,12 @@ extension LiveLandTurns {
     /// `handle` or `answer` began. `handleAbandoned` and `handleWaitEnded` take no baseline; their
     /// port calls are all inside frames.
     func refusesDuringStep(_ entry: String) -> Bool {
-        guard core.isStepping else { return false }
+        // A body running on this sentinel is this core's in production. In tests the
+        // differential's twin shares its source's sentinel, so a call back into the source
+        // during a twin's body is refused here as well, and closes the twin's gate.
+        guard core.isStepping || sentinel.bodyDepth > 0 else { return false }
         let reported = sentinel.noteRefusal(through: entry)
-        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port, for: reported)
+        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port ?? sentinel.twinGateForTesting, for: reported)
         return true
     }
 
@@ -663,6 +666,21 @@ extension LiveLandTurns {
     func serverInputCapRejections() -> Int {
         guard !refusesDuringStep("serverInputCapRejections") else { return 0 }
         return core.read { $0.serverInputCapRejections }
+    }
+
+    /// Tests (the differential's twin, K2-3): a copy of this core's model and the side fields a
+    /// twin takes from its source, between steps only.
+    func twinSourceForTesting() -> LandKeeper<State>.TwinSource {
+        precondition(!refusesDuringStep("twinSourceForTesting"), "twinSourceForTesting: read from inside a step")
+        bindOwned()
+        return store.withSide { side in
+            core.read { model in
+                LandKeeper<State>.TwinSource(
+                    model: copy model, hasTransport: side.attachedTransport != nil, playerServices: side.playerServices,
+                    holdPoints: side.holdPoints, auditOn: side.actions.auditOn
+                )
+            }
+        }
     }
 
     /// A test read of the model and the side together (`actionTableViolationsForTesting`,

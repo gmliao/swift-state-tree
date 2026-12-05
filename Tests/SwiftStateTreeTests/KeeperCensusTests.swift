@@ -477,129 +477,25 @@ struct KeeperCensusTests {
         #expect(uses.contains { $0.contains("if LandKeeperTesting.defersInitialization { return }") }, "\(uses)")
     }
 
-    @Test("LandKeeperTesting.path is test-only: no source in the package sets it (#700 K2-2 4d-5, the lint against `$path` outside Tests/)")
-    func keeperPathIsTestOnly() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources")
-        var setters: [String] = []
-        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
-        while let file = files?.nextObject() as? URL {
-            guard file.pathExtension == "swift" else { continue }
-            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
-            for (index, line) in lines.enumerated() {
-                let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? String(line)
-                // A `withValue` on the task-local, in any spelling of its projection.
-                guard code.contains("$path") else { continue }
-                setters.append("\(file.lastPathComponent):\(index + 1): \(code.trimmingCharacters(in: .whitespaces))")
-            }
-        }
-        #expect(setters.isEmpty, "a production path could pick the keeper's path: \(setters)")
-    }
-
-    /// An exit test's body runs in a child process, which has no task-local from the suite's
-    /// trait (4d-5 PR C): an exit test in an `.actorPath` suite (or test) that doesn't set the
-    /// path itself builds its keepers on the core. Each one sets it within its first lines.
-    @Test("Every exit test in an .actorPath scope sets the path in its child (4d-5 PR C)")
-    func exitTestsInActorPathScopesSetThePath() throws {
-        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    /// K2-3 deleted the actor path's test selector: a live keeper always builds its core. No
+    /// source or test names the selector, its enum or the suite trait that set it.
+    @Test("Nothing names the deleted keeper-path selector (#700 K2-3)")
+    func keeperPathSelectorIsGone() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         // Spelled in parts, so this file's own lines don't match.
-        let exitTest = "processExits" + "With", actorPath = ".actor" + "Path", setter = "$path.withValue(.actor)"
-        var missing: [String] = []
-        let files = FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil)
-        while let file = files?.nextObject() as? URL {
-            guard file.pathExtension == "swift" else { continue }
-            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            // An attribute may span lines: it is read from its `@Suite` / `@Test(` line up to the
-            // declaration it applies to (a type for a suite, a `func` for a test).
-            var suiteIsActor = false, testIsActor = false
-            var readingSuite = false, readingTest = false
-            for (index, line) in lines.enumerated() {
-                let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
-                let trimmed = code.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("@Suite") { readingSuite = true; suiteIsActor = false }
-                if trimmed.hasPrefix("@Test(") { readingTest = true; testIsActor = false }
-                if readingSuite, code.contains(actorPath) { suiteIsActor = true }
-                if readingTest, code.contains(actorPath) { testIsActor = true }
-                if readingSuite, ["struct ", "final class ", "class ", "enum ", "extension "].contains(where: { trimmed.hasPrefix($0) }) { readingSuite = false }
-                if readingTest, trimmed.contains("func ") { readingTest = false }
-                guard code.contains(exitTest), suiteIsActor || testIsActor else { continue }
-                // A comment naming the setter doesn't set the path: only the code before `//` counts.
-                let body = lines[(index + 1)..<min(lines.count, index + 4)].map { line in
-                    line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line
-                }
-                if !body.contains(where: { $0.contains(setter) }) {
-                    missing.append("\(file.lastPathComponent):\(index + 1)")
+        let names = ["LandKeeper" + "Path", "LandKeeperTesting." + "path", "LandKeeperTesting.$" + "path", ".actor" + "Path"]
+        var hits: [String] = []
+        for dir in ["Sources", "Tests"] {
+            let files = FileManager.default.enumerator(at: root.appendingPathComponent(dir), includingPropertiesForKeys: nil)
+            while let file = files?.nextObject() as? URL {
+                guard file.pathExtension == "swift" else { continue }
+                let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
+                for (index, line) in lines.enumerated() where names.contains(where: { line.contains($0) }) {
+                    hits.append("\(file.lastPathComponent):\(index + 1)")
                 }
             }
         }
-        #expect(missing.isEmpty, "exit tests in an .actorPath scope whose child doesn't set the path: \(missing)")
-    }
-
-    /// The reverse (Review r2 on #1074): an exit test whose child sets the actor path, outside an
-    /// `.actorPath` scope, runs on the actor alone with no reason line or table entry. It must
-    /// carry `.actorPath`, or run a child on the core in the same test as well. Each child's
-    /// setter is read in its own first lines (the window `exitTestsInActorPathScopesSetThePath`
-    /// uses), so a `.core` set in the parent doesn't count (Review r3 on #1074).
-    @Test("An exit test whose child sets the actor path is in an .actorPath scope or also runs a core child (4d-5 PR C)")
-    func actorExitTestsAreDeclared() throws {
-        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        var undeclared: [String] = []
-        let files = FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil)
-        while let file = files?.nextObject() as? URL {
-            guard file.pathExtension == "swift" else { continue }
-            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            undeclared += Self.actorOnlyExitTests(lines).map { "\(file.lastPathComponent):\($0)" }
-        }
-        #expect(undeclared.isEmpty, "exit tests that run on the actor alone without .actorPath: \(undeclared)")
-
-        // Fixtures, spelled in parts so this file's own lines don't match.
-        let exitTest = "processExits" + "With", actorSetter = "$path.withValue(.actor" + ")", coreSetter = "$path.withValue(.core" + ")"
-        let onlyParentSetsCore = [
-            "    @Test(\"t\")", "    func t() async {",
-            "        await #expect(\(exitTest): .success) {",
-            "            await LandKeeperTesting.\(actorSetter) {",
-            "            }", "        }",
-            "        await LandKeeperTesting.\(coreSetter) { }",
-            "    }",
-        ]
-        #expect(Self.actorOnlyExitTests(onlyParentSetsCore) == [1], "a .core set in the parent was credited to the child")
-        let bothChildren = onlyParentSetsCore[0..<6] + [
-            "        await #expect(\(exitTest): .success) {",
-            "            await LandKeeperTesting.\(coreSetter) {",
-            "            }", "        }", "    }",
-        ]
-        #expect(Self.actorOnlyExitTests(Array(bothChildren)).isEmpty, "a test with a core child was refused")
-    }
-
-    /// The `@Test` lines (1-based) of exit tests whose children set the actor path, none sets the
-    /// core path, and no `.actorPath` covers them.
-    static func actorOnlyExitTests(_ lines: [String]) -> [Int] {
-        let actorPath = ".actor" + "Path", actorSetter = "$path.withValue(.actor" + ")", coreSetter = "$path.withValue(.core" + ")"
-        let exitTest = "processExits" + "With"
-        var found: [Int] = []
-        var suiteIsActor = false, testIsActor = false, readingSuite = false, readingTest = false
-        var testLine = 0, actorChild = false, coreChild = false
-        func close() {
-            if testLine > 0, actorChild, !coreChild, !(suiteIsActor || testIsActor) { found.append(testLine) }
-            actorChild = false; coreChild = false
-        }
-        let code = lines.map { line in line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? line }
-        for (index, line) in code.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("@Suite") { close(); testLine = 0; readingSuite = true; suiteIsActor = false }
-            if trimmed.hasPrefix("@Test") { close(); testLine = index + 1; readingTest = true; testIsActor = false }
-            if readingSuite, line.contains(actorPath) { suiteIsActor = true }
-            if readingTest, line.contains(actorPath) { testIsActor = true }
-            if readingSuite, ["struct ", "final class ", "class ", "enum ", "extension "].contains(where: { trimmed.hasPrefix($0) }) { readingSuite = false }
-            if readingTest, trimmed.contains("func ") { readingTest = false }
-            guard line.contains(exitTest) else { continue }
-            // The child's own first lines, as the other exit-test lint reads them.
-            let window = code[(index + 1)..<min(code.count, index + 4)]
-            if window.contains(where: { $0.contains(actorSetter) }) { actorChild = true }
-            if window.contains(where: { $0.contains(coreSetter) }) { coreChild = true }
-        }
-        close()
-        return found
+        #expect(hits.isEmpty, "the keeper-path selector is named: \(hits)")
     }
 
     @Test("The machine's inputs and queries split into the routed set (K2-1, K2-2a, K2-2 commits 1 and 4d-4: `.awaitDrained`; 4d-5: `.destroyTimerFired`, `.landFailure`, `.awaitActionJobs`; K2-3: `.takeSequenceWhileLentForTesting`) and the deferred ones, each named, and together every case; since commit 1b none is deferred (#700)")

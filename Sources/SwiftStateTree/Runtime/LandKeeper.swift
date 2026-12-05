@@ -160,10 +160,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// share one default actor's executor.
     package nonisolated let executorHost = LandExecutorHost()
     public nonisolated var unownedExecutor: UnownedSerialExecutor { executorHost.unownedExecutor }
-    /// The turn core that owns this land's state when the keeper is built on the core path
-    /// (#700 K2-2 4d-5, step 3a): nil on the actor path, today's default. Until the switch, only
-    /// a test builds one (`LandKeeperTesting.path == .core`); the entries with a facade twin
-    /// forward to it (`KeeperOwner.swift`).
+    /// The turn core that owns a live land's state (#700 K2-2 4d-5; every live keeper since
+    /// K2-3): nil on a re-evaluation keeper. The entries with a facade twin forward to it
+    /// (`KeeperOwner.swift`).
     nonisolated let liveTurns: LiveLandTurns<State>?
 
     /// Unified pending item for every input kind (`package`: nothing public takes or returns it).
@@ -1417,9 +1416,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // keeper's (the shared boxes: drain flag, collector, mailbox; its own gate box), and
         // borrows this keeper's executor host. It holds the keeper weakly, filled once `self`
         // exists.
-        // The switch (4d-5 PR C): a live keeper is built on the core unless a test asks for the
-        // actor path (`LandKeeperTesting.path == .actor`, the differential's reference).
-        if mode == .live, LandKeeperTesting.path != .actor {
+        // Every live keeper is built on the core (K2-3).
+        if mode == .live {
             // The core's own side, built as the differential's twin builds it: a fresh keeper
             // reference (a failure in a core step must not stage the keeper's actor-path
             // teardown, which would hold the keeper), its own drain handle and gate box. It
@@ -2537,16 +2535,18 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `initialized`: false copies a keeper built under `LandKeeperTesting.defersInitialization`,
     /// before its initialization, so the core runs it (K2-2 commit 1a).
     func coreTwinForTesting(transport twinTransport: (any LandKeeperTransport)? = nil, initialized: Bool = true) async -> (model: KeeperModel<State>, behavior: KeeperBehavior<State>, store: KeeperSideStore, owner: LandKeeper<State>) {
-        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
-        precondition(liveTurns == nil, "coreTwinForTesting reads or writes the actor path's own state")
         precondition(behavior.config.mode == .live, "coreTwinForTesting: a live keeper")
-        precondition(transport == nil, "coreTwinForTesting: the source keeper has no transport (attach one to the twin instead); land \(behavior.config.actualLandID ?? definition.id) has \(transport.map { String(describing: type(of: $0)) } ?? "-")")
-        if initialized {
-            if let task = initializationTask { await task.value }
-            precondition(model.didInitialize || initializationTask != nil, "coreTwinForTesting: an initialized keeper")
-        } else {
-            precondition(!model.didInitialize && initializationTask == nil, "coreTwinForTesting: a keeper whose initialization was deferred and never started")
+        // The source's state: its own core's model and side (K2-3: the source is a core keeper,
+        // driven through its facade before the copy), or the actor's own until the actor goes.
+        guard let liveTurns else { preconditionFailure("coreTwinForTesting: a live keeper has a core") }
+        if initialized { await liveTurns.startOwned(); await liveTurns.awaitInitialization() }
+        let source = await liveTurns.twinSourceForTesting()
+        if !initialized {
+            precondition(!source.model.didInitialize && source.model.initializationPhase == .notStarted, "coreTwinForTesting: a keeper whose initialization was deferred and never started")
         }
+        precondition(!source.hasTransport, "coreTwinForTesting: the source keeper has no transport (attach one to the twin instead); land \(behavior.config.actualLandID ?? definition.id)")
+        let model = source.model
+        if initialized { precondition(model.didInitialize, "coreTwinForTesting: an initialized keeper") }
         precondition(model.initializationFailure == nil, "coreTwinForTesting: the initialization failed")
         // A drain still scheduled would be copied as scheduled, and the core would never run one.
         precondition(!model.inputDrainScheduled, "coreTwinForTesting: an input drain is still scheduled; wait for the keeper's work first")
@@ -2559,11 +2559,18 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // from an empty mailbox, and one source closes at most one twin's gate, so a second twin
         // with a transport can't replace the first one's gate unseen.
         precondition(pendingTransportFailure.failure == nil, "coreTwinForTesting: the source's mailbox holds a failure")
-        precondition(twinTransport == nil || reentryGateForTesting == nil, "coreTwinForTesting: one twin with a transport per source")
-        var model = model
-        model.initializationPhase = initialized ? .done : .notStarted
-        model.hasHeldTransport = twinTransport != nil
-        model.transportRecordsFolds = twinTransport?.recordsInTurnSyncFolds ?? false
+        precondition(twinTransport == nil || behavior.reentrySentinel.twinGateForTesting == nil, "coreTwinForTesting: one twin with a transport per source")
+        var twinModel = model
+        twinModel.pendingItems.append(contentsOf: pendingItemsForTwinForTesting)
+        pendingItemsForTwinForTesting = []
+        for failure in landFailuresForTwinForTesting {
+            twinModel.pendingItems.append(.landFailure(PendingLandFailureItem(
+                sequence: twinModel.sequence.take(), resolvedAtTick: twinModel.lastCommittedTickId, failure: failure)))
+        }
+        landFailuresForTwinForTesting = []
+        twinModel.initializationPhase = initialized ? .done : .notStarted
+        twinModel.hasHeldTransport = twinTransport != nil
+        twinModel.transportRecordsFolds = twinTransport?.recordsInTurnSyncFolds ?? false
         var side = KeeperTurnSide(
             submissions: ReevaluationSubmissionTracker(),
             keeperReference: KeeperReference(),
@@ -2587,19 +2594,28 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // this keeper, the core's owner (K2-2 commit 3a).
         side.attachedSyncsInTurn = twinTransport?.runsSyncPhaseInTurn(of: self) ?? false
         // The players' services live on the side, beside the entries the model copy carries.
-        side.playerServices = turnSide.playerServices
+        side.playerServices = source.playerServices
         // The source's test holds, so a staged start on the core reaches the same hold points.
-        side.holdPoints = turnSide.holdPoints
+        side.holdPoints = source.holdPoints
         // The source's mid-step audit of the action tables (tests turn it on for both paths).
-        side.actions.auditOn = turnSide.actions.auditOn
+        side.actions.auditOn = source.auditOn
         // A guarded entry refused on this keeper while the core steps (they share the sentinel)
         // closes the twin's gate, as the keeper's own refusal closes its transport's.
         // Only a twin with a transport sets the gate, so a later twin without one can't clear it.
-        if twinTransport != nil { reentryGateForTesting = twinTransport }
+        if twinTransport != nil { behavior.reentrySentinel.twinGateForTesting = twinTransport }
         let store = KeeperSideStore(side: side)
         var twin = behavior
         twin.sideStore = store
-        return (model, twin, store, self)
+        return (twinModel, twin, store, self)
+    }
+
+    /// What `coreTwinForTesting` copies from its source keeper.
+    struct TwinSource {
+        var model: KeeperModel<State>
+        var hasTransport: Bool
+        var playerServices: [PlayerID: (generation: Epoch, services: LandServices)]
+        var holdPoints: HoldPoints<LandKeeperHoldPoint>
+        var auditOn: Bool
     }
 
     /// Tests (#700 K2-1's differential): this keeper's model, its action tables' violations, and
@@ -3770,9 +3786,23 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// recorded would be (its `recorded` nil), for a core twin copied after it. The item is
     /// synthetic: its sequence is the caller's, not taken from the allocator.
     package func appendPendingItemForTesting(_ item: PendingItem) {
-        precondition(liveTurns == nil, "appendPendingItemForTesting writes the actor's queue")
+        // On the core, the item waits for the differential's twin, which copies it into its
+        // model's queue (`coreTwinForTesting`): a core's queue is written only in its steps.
+        if liveTurns != nil { pendingItemsForTwinForTesting.append(item); return }
         model.pendingItems.append(item)
     }
+
+    /// Tests: items `appendPendingItemForTesting` queued on a core keeper, for its twin.
+    private var pendingItemsForTwinForTesting: [PendingItem] = []
+
+    /// Tests: queues `failure` for the differential's twin, which copies it into its model's
+    /// queue unapplied, with a sequence and tick taken as `submitLandFailure` takes them.
+    package func queueLandFailureForTwinForTesting(_ failure: LandFailure) {
+        landFailuresForTwinForTesting.append(failure)
+    }
+
+    /// Tests: failures `queueLandFailureForTwinForTesting` queued, for the twin.
+    private var landFailuresForTwinForTesting: [LandFailure] = []
 
     /// Tests: one input turn on `batch` (hand-built items, not taken from the queue), as the
     /// live drain runs one, then the waiters' step that clears the turn's outcomes. Returns the
@@ -9752,17 +9782,4 @@ package enum LandKeeperTesting {
     /// A keeper built under this skips its eager initialization: the first entry that awaits it
     /// starts it, and a core twin copied before then runs it on the core (K2-2 commit 1a).
     @TaskLocal package static var defersInitialization = false
-    /// The path a live keeper built under this takes (#700 K2-2 4d-5): `.actor` for today's
-    /// actor path, `.core` for the turn core behind the facade, nil for the default, which is
-    /// the core since the switch (PR C). The differential and the suites that read the actor
-    /// path's internals keep `.actor` (suite trait `.actorPath`) until K2-3 deletes it. Read
-    /// once, in the keeper's init; `KeeperCensusTests.keeperPathIsTestOnly` checks no source
-    /// sets it.
-    @TaskLocal package static var path: LandKeeperPath? = nil
-}
-
-/// The two paths a live keeper can be built on (`LandKeeperTesting.path`).
-package enum LandKeeperPath: Sendable {
-    case actor
-    case core
 }
