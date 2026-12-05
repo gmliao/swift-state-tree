@@ -268,6 +268,7 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
   - **Probe C (Mac, 3 of 3 runs):** freeze, three actions, three "input-held-frozen", resume, logged `["input-batch-3"]`.
   - **Group B:** green on the Mac and on Linux (cloud1, e1ab9277).
   - **The init-sweep flake:** a trace of each port call and of the attach's edges. In the failing runs the initialization made no port call; with a probe step before the attach, 7 of 8 runs failed; with unique land IDs, still 1 in 20. The cause is the eager start (§ Step 4).
+- **Step 4's both-path rows and exit-test children:** the touched suites on the Mac after the collapse. KeeperCorePath 73 (4 suites), KeeperCoreLoop 11, TicklessActionJob 22, ResolverDeadline 15, IntakeAdmittedMembership 20, InitAndDrainSegment 13, LandKeeperInputTurn 13, TransportRefusal 8, TransportAdapterInTurnSync 9, census 10, all passed. `otherJobsRunBetweenInputTurnsOnTheCore` passed 6 runs of 6. The full debug run after it: 290, 88, 1087, 1599 with 6 known issues, 34, 394, 89, 146, 3; one cell of `SyncTablesByteIdentityTests` failed with a frame count of 119 against 117 (#474's shape; 1 run of 8 alone also failed), the rest passed.
 - **Appendix A is Code-2's rev 2 as committed:** a diff of the appendix against `0b59910b`'s file shows only the demoted headings and the one omitted scratch-file line.
 
 ---
@@ -343,7 +344,7 @@ The list comes from a script: each member's declaration is found and its range t
 |---|---|---|
 | COVERED | 12 | Deleted. A core test already pins the rule. |
 | ACTOR-ONLY | 8 | Deleted. The window doesn't exist on the core (the kick and its leave are one step), or the test is a lint of the `.actorPath` trait itself. |
-| GAP | 28 | A core test first, then deleted. One row moved to #1076. |
+| GAP | 28 | A core test first, then deleted. |
 
 The 28 GAP rows, by seam:
 
@@ -358,7 +359,7 @@ The 28 GAP rows, by seam:
 | `JoinReplacedDuringOnJoinTests.drainWhileTheRejoinWaits` (failure cause) | `failureWhileTheRejoinWaits` | The OnLeave resolver gate. The shutdown cause is `KeeperCoreDifferentialTests.stopWhileTheRejoinWaits`. |
 | Batching: `LandKeeperInputTurnTests.clientEventsInOneDrainGetTheirOwnOutcomes`, `.throwAfterInnocentInputInOneBatch`, `TicklessReplayPassTests.multiInputPassReplaysExactSequences`, `ClosedGatePendingFailureTests.failureItemInTheBatchClosesEveryCaller` | `…OnTheCore` / `…BehindAFreeze` versions | The freeze barrier. A resume releases the held inputs as one batch. |
 | `TicklessPassOrdinalTests.ticklessFailureInsideAPass` | `ticklessFailureInsideAPassBehindAHeldRecord` | An earlier action's `.turnRecord` held, so the action and the failure queue behind it. The freeze can't build this batch: a frozen action has no sequence yet, so a failure submitted meanwhile is appended ahead of it. |
-| `LandKeeperInputTurnTests.otherJobsRunBetweenInputTurns` | **Moved to #1076** | Whether the core yields to other inputs between capped batches is the core's fairness |
+| `LandKeeperInputTurnTests.otherJobsRunBetweenInputTurns` | `otherJobsRunBetweenInputTurnsOnTheCore` | Planned for #1076, but green on main (cloud1, both pools): each batch that applied an input ends its step at the record's handoff (`.awaitRecordTaken`), so a job runs before the next batch. A plain core test on a non-recording land; on a recording land the job and `.recordTaken` race. |
 | Recording-land holds: `DrainTurnTests.drainWaitsForOverlappingTicks`, `InitAndDrainSegmentTests.heldAtInitializeRecord`, `.failedAtInitializeRecordStartsNoLoop`, `ShutdownTurnTests.tickStopGate`, `.shutdownTurnSendsNoFrame`, `IntakeAdmittedMembershipTests.nonDeferringJoinGapFrameCarriesTheGeneration`, `TicklessActionJobTests.leaveBetweenDeliveryAndApply`, `.landFailureBetweenDeliveryAndApply` | Core tests, each naming its row | `.turnRecord` (on the initialization record too, a new seam that mirrors the actor's), `.drainStart` |
 | `ShutdownTurnTests.droppedLeaveArmsNoDestroyTimer` | Open: a seam search (the window is between a leave's `leaveAppend` step and the `.inputDrainDue` that applies its OnLeave) | |
 
