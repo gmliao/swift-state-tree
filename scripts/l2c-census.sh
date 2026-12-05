@@ -32,8 +32,8 @@ symbols=(
   'planBroadcastOnlySyncPhase|'
   'beginSyncLocatedIfRecording|'
   'withSyncState|'
-  'syncNowFromTransport|kept'
-  'syncBroadcastOnlyFromTransport|kept'
+  'syncNowFromTransport|'
+  'syncBroadcastOnlyFromTransport|'
 )
 
 count_at() { # ref pattern

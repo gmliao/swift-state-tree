@@ -43,19 +43,6 @@ private func expectAligned(_ keeper: LandKeeper<HeldFailureState>, _ step: Strin
 
 @Suite("The failure table and the action tables", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct HeldFailureTableTests {
-    // `.actorPath`: plants a core wait on the actor keeper's own side, a violation there; on the core that side is the core's, where the wait is legal
-    @Test("A core's input-turn wait on the keeper's own side is a violation, counted at a check site (#700 K2-1)", .actorPath)
-    func coreInputWaitOnTheKeepersSideIsAViolation() async throws {
-        let keeper = await keeper(tick: false)
-        await expectAligned(keeper, "before")
-        await keeper.putCoreInputWaitForTesting(sequence: 41)
-        let violations = await keeper.actionTableViolationsForTesting()
-        #expect(violations.count == 1 && violations.first?.contains("core input waits [41]") == true, "\(violations)")
-        // A site that checks the tables counts it: a client event's input turn resumes its waiters.
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        _ = try? await keeper.handleClientEvent(AnyClientEvent(HeldFailureEvent(token: 3)), playerID: p1, clientID: c1, sessionID: s1)
-        #expect(await keeper.alignmentViolationsForTesting() > 0)
-    }
 
     @Test("The table holds an unread failure until it is read, and nothing after", arguments: [true, false])
     func failureTableHoldsOnlyWhatIsUnread(tick: Bool) async throws {
@@ -156,16 +143,4 @@ struct HeldFailureTableTests {
         #expect(await keeper.failureTableCountForTesting() == 0)
     }
 
-    // `.actorPath`: trap: writes the actor's queue or outcome table (`setInputTurnResultForTesting` / `appendPendingItemForTesting` / `removePendingItemForTesting`)
-    @Test("The input-turn result setter consumes the failure it displaces", .actorPath)
-    func inputTurnResultSetterConsumesWhatItDisplaces() async throws {
-        let keeper = await keeper(tick: true)
-        await keeper.setInputTurnResultForTesting(900, .failure(HeldFailureError(token: 1)))
-        #expect(await keeper.failureTableCountForTesting() == 1)
-        await keeper.setInputTurnResultForTesting(900, .failure(HeldFailureError(token: 2)))
-        #expect(await keeper.failureTableCountForTesting() == 1, "a failure replaced by a failure")
-        await keeper.setInputTurnResultForTesting(900, nil)
-        #expect(await keeper.failureTableCountForTesting() == 0, "a failure replaced by nil")
-        await expectAligned(keeper, "after the setter")
-    }
 }

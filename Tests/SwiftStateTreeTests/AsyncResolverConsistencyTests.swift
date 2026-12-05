@@ -452,12 +452,9 @@ private func runReevaluation(
     let maxTickId = try await source.getMaxTickId()
 
     let keeper = LandKeeper<AsyncResolverConsistencyTestState>(
-        definition: definition,
+        reevaluating: definition,
         initialState: AsyncResolverConsistencyTestState(),
-        mode: .reevaluation,
-        reevaluationSource: source,
-        autoStartLoops: false
-    )
+        source: source)
 
     var hashes: [Int64: String] = [:]
     for tickId in 0...maxTickId {

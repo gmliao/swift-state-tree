@@ -184,9 +184,8 @@ private final class FirstTurnRecordHold: @unchecked Sendable {
 /// attached to it takes the in-turn path whatever the adapter's mode. Not an actor: its
 /// synchronous calls need no isolation.
 private final class DrainInTurnTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -286,11 +285,10 @@ private func makeLifecycleDrainDefinition() -> LandDefinition<DrainTestState> {
 
 /// Holds the end of the drain (`onLandDestroyed`, after the destroy handlers) on `gate`.
 private final class DestroyHoldTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     let gate = WatermarkGate()
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async { await gate.enterAndWait() }
     /// Opts in (#546 L2d): a live keeper's transport runs its sync phase in turn. Sends nothing.
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
@@ -341,57 +339,11 @@ struct DrainTurnTests {
         #expect(await keeper.transportForTesting is ReleasedLandTransport, "dropped for the placeholder once onLandDestroyed returned")
         // Late keeper work still reaches a transport, the released placeholder, which counts it.
         #expect(await keeper.transportCallsAfterDestruction == 0)
-        await keeper.transportForTesting?.syncNowFromTransport()
         await keeper.transportForTesting?.sendEventToTransport(AnyServerEvent(type: "late", payload: AnyCodable([String: Int]())), to: .all)
+        await keeper.transportForTesting?.sendEventToTransport(AnyServerEvent(type: "later", payload: AnyCodable([String: Int]())), to: .all)
         #expect(await keeper.transportCallsAfterDestruction == 2, "late calls are counted, not dropped silently")
         _ = consume transport
         #expect(weakTransport == nil, "the keeper no longer keeps its transport alive")
-    }
-
-    // `.actorPath`: holds inside the actor's drain turn, a point the core doesn't take through `installHolds`
-    @Test("Tick land: a drain while a tick turn is held at its record waits for that tick", .actorPath)
-    func drainWaitsForTickInFlight() async throws {
-        let hold = FirstTurnRecordHold()
-        let keeper = LandKeeper<DrainTestState>(
-            definition: makeDrainDefinition(tick: true),
-            initialState: DrainTestState(),
-            autoStartLoops: false
-        )
-        let p2 = PlayerID("p2"), c2 = ClientID("c2"), s2 = SessionID("s2")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
-        await keeper.stepTickOnce()
-
-        // The next tick applies p2's OnLeave and runs its handler, then is held at its record.
-        try await keeper.leave(playerID: p2, clientID: c2, sessionID: s2)
-        await hold.install(on: keeper)
-        let tick = Task { await keeper.stepTickOnce() }
-        guard await hold.gate.waitUntilEntered() else { return }
-
-        let signals = KeeperProbeSignals()
-        await keeper.setInTurnProbeForTesting(signals.probe)
-        let shutdown = Task { await keeper.forceShutdown() }
-        // The shutdown has stopped new ticks and waits for the suspended one (#382).
-        guard await signals.wait(for: "shutdown-stop-gate") else { return }
-        #expect(!keeper.isDraining, "the drain flag waits for the shutdown turn")
-        // An action taken meanwhile is queued for the next tick (a tick land's response is
-        // the queue ACK); the shutdown turn drops it, never applied.
-        _ = try await keeper.handleActionEnvelope(
-            ActionEnvelope(typeIdentifier: String(describing: DrainPlainAction.self),
-                           payload: AnyCodable(DrainPlainAction(amount: 1))),
-            playerID: p1, clientID: c1, sessionID: s1
-        )
-        #expect(await keeper.pendingItemSequencesForTesting().count == 1)
-        hold.gate.release()
-        await tick.value
-        await shutdown.value
-        #expect(await keeper.currentState().total == 0, "the queued action is never applied")
-
-        // The tick ran whole before the destroy handler; no tick or input after it.
-        let expected = ["join", "join", "tick", "leave", "tick", "finalize"]
-        #expect(await keeper.currentState().log == expected)
-        await keeper.stepTickOnce()
-        #expect(await keeper.currentState().log == expected)
     }
 
     @Test("Tickless: an action during OnFinalize's resolver is rejected, not applied after finalize", arguments: [false, true])
@@ -539,15 +491,22 @@ struct DrainTurnTests {
         #expect(await keeper.playerCount() == 0)
     }
 
-    // `.actorPath`: holds inside the actor's drain turn, a point the core doesn't take through `installHolds`
-    @Test("Tick land: a drain waits for every overlapping tick, not only the last to start", .actorPath)
-    func drainWaitsForOverlappingTicks() async throws {
+    /// The core's version (K2-3, replacing `drainWaitsForOverlappingTicks`): on a recording land,
+    /// tick A is held at its record (`.turnRecord`, which the core's `.awaitTickRecord` takes),
+    /// still in flight, while tick B starts and ends. The stop commits at its stop gate and waits
+    /// for tick A, not only for the last tick to start: no drain begins until A's record is
+    /// released.
+    @Test("Tick land on the core: a drain waits for every overlapping tick, not only the last to start")
+    func drainWaitsForOverlappingTicksOnTheCore() async throws {
         let hold = FirstTurnRecordHold()
         let keeper = LandKeeper<DrainTestState>(
             definition: makeDrainDefinition(tick: true),
             initialState: DrainTestState(),
-            autoStartLoops: false
+            enableLiveStateHashRecording: true,
+            autoStartLoops: false,
+            landID: "drain-test:\(UUID().uuidString)"
         )
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
         let p2 = PlayerID("p2"), c2 = ClientID("c2"), s2 = SessionID("s2")
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
@@ -557,16 +516,21 @@ struct DrainTurnTests {
         try await keeper.leave(playerID: p2, clientID: c2, sessionID: s2)
         await hold.install(on: keeper)
         let tickA = Task { await keeper.stepTickOnce() }
-        guard await hold.gate.waitUntilEntered() else { return }
-        await keeper.stepTickOnce()
+        guard await hold.gate.waitUntilEntered("tick A's record") else { return }
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.stepTickOnce() }) else {
+            Issue.record("tick B never returned while tick A was held"); return
+        }
 
         let signals = KeeperProbeSignals()
         await keeper.setInTurnProbeForTesting(signals.probe)
         let shutdown = Task { await keeper.forceShutdown() }
         guard await signals.wait(for: "shutdown-stop-gate") else { return }
+        #expect(!keeper.isDraining, "the drain began with tick A still in flight")
         hold.gate.release()
         await tickA.value
-        await shutdown.value
+        guard case .finished = await raceDeadline(.seconds(10), { await shutdown.value }) else {
+            Issue.record("the stop never returned after tick A's record"); return
+        }
 
         let log = await keeper.currentState().log
         #expect(log.last == "finalize")

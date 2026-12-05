@@ -97,9 +97,25 @@ private struct Fixture {
 private struct SyncPlanFault: Error {}
 private struct FirstSyncFault: Error {}
 
+/// A tick handler's one-shot body: armed by a test, run by the next tick, then disarmed.
+private final class TickReentry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+
+    func arm(_ body: @escaping @Sendable () -> Void) { lock.withLock { self.body = body } }
+
+    /// Runs the armed body, if any; true when one ran.
+    func fire() -> Bool {
+        guard let body = lock.withLock({ () -> (@Sendable () -> Void)? in defer { self.body = nil }; return self.body }) else { return false }
+        body()
+        return true
+    }
+}
+
 /// `tick`: a land with an hourly tick and its loops started (periodic sync, stepped by hand);
-/// otherwise tickless with no periodic sync.
-private func makeFixture(tick: Bool, onJoin: Bool = true) async -> Fixture {
+/// otherwise tickless with no periodic sync. `tickReentry`: the tick handler runs its armed body
+/// and then emits an event, so a test sees whether that tick's events went out.
+private func makeFixture(tick: Bool, onJoin: Bool = true, tickReentry: TickReentry? = nil) async -> Fixture {
     let definition: LandDefinition<JoinFlipTestState>
     switch (tick, onJoin) {
     case (true, true):
@@ -111,7 +127,9 @@ private func makeFixture(tick: Bool, onJoin: Bool = true) async -> Fixture {
                 }
             }
             Lifetime {
-                Tick(every: .seconds(3600)) { _, _ in }
+                Tick(every: .seconds(3600)) { _, ctx in
+                    if tickReentry?.fire() == true { ctx.emitEvent(JoinFlipTestEvent(note: "after the re-entry"), to: .all) }
+                }
             }
         }
     case (false, true):
@@ -136,7 +154,7 @@ private func makeFixture(tick: Bool, onJoin: Bool = true) async -> Fixture {
     // Tick lands start their loops (hourly, so they never fire in a test) to have periodic
     // sync; without loops a keeper has none, and its tick turns run the phase for joins.
     // A tick land's fixture returns once its tick loop has written its first deadline, so a
-    // test's `setNextTickDeadlineForTesting` isn't overwritten by the loop's (#335).
+    // test's stepped tick doesn't race the loop's first deadline write (#335).
     let firstTickSleep = FirstTickSleepSignal()
     let keeper = TickLoopClock.$forNewKeepers.withValue(tick ? firstTickSleep.tickLoopClock : .continuous) {
         LandKeeper(
@@ -251,40 +269,6 @@ struct TransportAdapterJoinFlipTests {
         #expect(try #require(s0Last) < (try #require(s1First)))
     }
 
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("No committed sync within the flip timeout: the join fails with timeout", .actorPath)
-    func joinTimesOut() async throws {
-        let fixture = await makeFixture(tick: true)
-        await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .milliseconds(50), budget: nil)
-        let s1 = SessionID("s1")
-        await #expect(throws: JoinFlipError.timeout) {
-            _ = try await joinInTurn(fixture, session: s1, player: PlayerID("p1"))
-        }
-        // It never flips later.
-        await fixture.keeper.stepTickOnce()
-        await fixture.keeper.runSyncLoopIterationForTesting()
-        #expect(await fixture.adapter.waitForOutboundDrain())
-        #expect(await fixture.sent.kinds(for: s1) == [])
-    }
-
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("A newer join of the player supersedes a joining session; the newer one flips", .actorPath)
-    func newerJoinSupersedes() async throws {
-        let fixture = await makeFixture(tick: true)
-        let s1 = SessionID("s1"), s2 = SessionID("s2"), p = PlayerID("p")
-        let first = Task { try await joinInTurn(fixture, session: s1, player: p) }
-        await eventually("s1 registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(s1) }
-        let second = Task { try await joinInTurn(fixture, session: s2, player: p) }
-        await #expect(throws: JoinFlipError.superseded) { _ = try await first.value }
-        await eventually("s2 registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(s2) }
-        await fixture.keeper.stepTickOnce()
-        await fixture.keeper.runSyncLoopIterationForTesting()
-        _ = try await second.value
-        #expect(await fixture.adapter.waitForOutboundDrain())
-        #expect(await fixture.sent.kinds(for: s1) == [])
-        #expect(await fixture.sent.kinds(for: s2) == ["joinResponse", "firstSync"])
-    }
-
     @Test("A disconnect while joining fails the join with disconnected")
     func disconnectWhileJoining() async throws {
         let fixture = await makeFixture(tick: true)
@@ -293,42 +277,6 @@ struct TransportAdapterJoinFlipTests {
         await eventually("s1 registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(s1) }
         await fixture.adapter.onDisconnect(sessionID: s1, clientID: ClientID("c-s1"))
         await #expect(throws: JoinFlipError.disconnected) { _ = try await join.value }
-    }
-
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("Flip budget: ready joins flip first in, first out, at most the budget per commit; the tick's commit is the first", .actorPath)
-    func flipBudgetIsFIFO() async throws {
-        let fixture = await makeFixture(tick: true)
-        await fixture.adapter.setJoinFlipLimitsForTesting(timeout: nil, budget: 2)
-        let sessions = (1...5).map { SessionID("s\($0)") }
-        var joins: [Task<TransportAdapter<JoinFlipTestState>.JoinResult, any Error>] = []
-        for (index, session) in sessions.enumerated() {
-            joins.append(Task { try await joinInTurn(fixture, session: session, player: PlayerID("p\(index)")) })
-            await eventually("\(session) registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(session) }
-        }
-        // The tick consumes all five OnJoin inputs; its sync phase flips the first two. The
-        // leftovers wait for the periodic syncs (stepped here).
-        var flippedPerCommit: [Int] = []
-        let beforeTick = await fixture.adapter.inTurnJoinFlips
-        await fixture.keeper.stepTickOnce()
-        flippedPerCommit.append(await fixture.adapter.inTurnJoinFlips - beforeTick)
-        for _ in 0..<2 {
-            // A commit's frames still in the writer defer the next sync-only turn (back
-            // pressure); a stepped sync after a drain always runs.
-            #expect(await fixture.adapter.waitForOutboundDrain())
-            let before = await fixture.adapter.inTurnJoinFlips
-            await fixture.keeper.runSyncLoopIterationForTesting()
-            flippedPerCommit.append(await fixture.adapter.inTurnJoinFlips - before)
-        }
-        #expect(flippedPerCommit == [2, 2, 1], "flipped per commit: \(flippedPerCommit)")
-        for join in joins { _ = try await join.value }
-        #expect(await fixture.adapter.waitForOutboundDrain())
-        // FIFO: each JoinResponse goes out in admission order.
-        let frames = await fixture.sent.frames
-        let order = sessions.map { session in
-            frames.firstIndex { if case .session(let s) = $0.target { return s == session } else { return false } } ?? -1
-        }
-        #expect(order == order.sorted())
     }
 
     @Test("Tickless land over the budget: leftover joins flip in follow-up sync-only turns")
@@ -368,31 +316,6 @@ struct TransportAdapterJoinFlipTests {
         await #expect(throws: (any Error).self) { _ = try await join.value }
         #expect(fixture.keeper.failure?.kind == .syncPlan)
         #expect(await fixture.keeper.joinSyncTurnsForTesting == 0, "no join-sync retry turn")
-    }
-
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("Not registered with the transport yet: a consumed join doesn't flip until it is; its registration then flips it in a sync-only turn", .actorPath)
-    func flipWaitsForRegistration() async throws {
-        let fixture = await makeFixture(tick: true)
-        let gate = TestGate()
-        await fixture.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
-        let s1 = SessionID("s1")
-        let join = Task { try await joinInTurn(fixture, session: s1, player: PlayerID("p1")) }
-        await eventually("the join at keeperJoinReturned") { gate.arrivalCount == 1 }
-        #expect(await fixture.adapter.admittedNotRegisteredForTesting(s1), "admitted, not registered (#555)")
-        await fixture.keeper.stepTickOnce()
-        await fixture.keeper.runSyncLoopIterationForTesting()
-        #expect(await fixture.adapter.isJoiningInTurn(s1))
-        #expect(await fixture.adapter.waitForOutboundDrain())
-        #expect(await fixture.sent.kinds(for: s1) == [])
-        // No periodic sync or tick runs from here on: the registration requests the sync-only
-        // turn that flips it.
-        gate.open()
-        await fixture.adapter.installHolds(nil)
-        _ = try await join.value
-        #expect(await !fixture.adapter.admittedNotRegisteredForTesting(s1))
-        #expect(await fixture.adapter.waitForOutboundDrain())
-        #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
 
     @Test("At joinSyncRequested an in-turn join is registered and not flipped; its sync-only turn flips it after release (#555)")
@@ -444,117 +367,6 @@ struct TransportAdapterJoinFlipTests {
         await fixture.adapter.endSessionTicketsForTeardown()
         #expect(await !fixture.adapter.ticketIsCurrentForTesting(ticket))
         await fixture.adapter.waitForOutboundIdleForTesting()
-        #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
-    }
-
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("A session-targeted event before the flip is held and follows the joiner's firstSync", .actorPath)
-    func sessionEventBeforeFlipIsHeld() async throws {
-        let fixture = await makeFixture(tick: true)
-        let s1 = SessionID("s1")
-        let join = Task { try await joinInTurn(fixture, session: s1, player: PlayerID("p1")) }
-        await eventually("s1 registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(s1) }
-        await fixture.adapter.sendEvent(AnyServerEvent(JoinFlipTestEvent(note: "early")), to: .session(s1))
-        await fixture.keeper.stepTickOnce()
-        await fixture.keeper.runSyncLoopIterationForTesting()
-        _ = try await join.value
-        #expect(await fixture.adapter.waitForOutboundDrain())
-        #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync", "event"])
-        #expect(await fixture.adapter.eventsDroppedForJoiningSessions == 0)
-        #expect(await fixture.adapter.eventsHeldForJoiningSessions == 1)
-    }
-
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("Periodic land under writer back-pressure: a deferred join sync isn't retried every tick; the next periodic sync flips it", .actorPath)
-    func joinSyncUnderBackPressureWaitsForThePeriodicSync() async throws {
-        let fixture = await makeFixture(tick: true)
-        let s0 = SessionID("s0"), s1 = SessionID("s1"), s2 = SessionID("s2")
-        let first = Task { try await joinInTurn(fixture, session: s0, player: PlayerID("p0")) }
-        await eventually("s0 registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(s0) }
-        await fixture.keeper.stepTickOnce()
-        _ = try await first.value
-        #expect(await fixture.adapter.waitForOutboundDrain())
-
-        let pressured = BackPressureSwitch()
-        pressured.set(true)
-        await fixture.adapter.setWriterBackPressureOverrideForTesting { pressured.isOn }
-        let second = Task { try await joinInTurn(fixture, session: s1, player: PlayerID("p1")) }
-        await eventually("s1 registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(s1) }
-        let deferredBefore = await fixture.keeper.inTurnDeferredTurns
-        // The tick's join sync is deferred: counted once, and the join waits.
-        await fixture.keeper.stepTickOnce()
-        #expect(await fixture.keeper.inTurnDeferredTurns == deferredBefore + 1)
-        #expect(await fixture.keeper.joinSyncWaitsForCommit)
-        #expect(await fixture.adapter.isJoiningInTurn(s1))
-        // Neither later ticks nor another join's registration run a join sync again (each
-        // would be deferred and counted).
-        let third = Task { try await joinInTurn(fixture, session: s2, player: PlayerID("p2")) }
-        await eventually("s2 registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(s2) }
-        await fixture.keeper.stepTickOnce()
-        await fixture.keeper.stepTickOnce()
-        #expect(await fixture.keeper.inTurnDeferredTurns == deferredBefore + 1, "one deferral per back-pressure episode")
-        #expect(await fixture.adapter.isJoiningInTurn(s1))
-        #expect(await fixture.adapter.isJoiningInTurn(s2))
-
-        // The writer drains: the periodic sync commits and flips both, in admission order.
-        pressured.set(false)
-        await fixture.keeper.runSyncLoopIterationForTesting()
-        _ = try await second.value
-        _ = try await third.value
-        #expect(!(await fixture.keeper.joinSyncWaitsForCommit))
-        #expect(await fixture.adapter.waitForOutboundDrain())
-        #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
-        #expect(await fixture.sent.kinds(for: s2) == ["joinResponse", "firstSync"])
-        #expect(await fixture.sent.firstSyncJoins(for: s2) == 3)
-    }
-
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("Periodic land: a registration inside the fold window doesn't run the folded sync ahead of the tick; the tick flips the join", .actorPath)
-    func registrationInFoldWindowWaitsForTheTick() async throws {
-        let fixture = await makeFixture(tick: true)
-        let s0 = SessionID("s0"), s1 = SessionID("s1")
-        let first = Task { try await joinInTurn(fixture, session: s0, player: PlayerID("p0")) }
-        await eventually("s0 registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(s0) }
-        await fixture.keeper.stepTickOnce()
-        _ = try await first.value
-        #expect(await fixture.adapter.waitForOutboundDrain())
-
-        // s1's OnJoin is consumed by a tick while its registration is held.
-        let gate = TestGate()
-        await fixture.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
-        let second = Task { try await joinInTurn(fixture, session: s1, player: PlayerID("p1")) }
-        await eventually("the join at keeperJoinReturned") { gate.arrivalCount == 1 }
-        await fixture.keeper.stepTickOnce()
-        #expect(await fixture.keeper.currentState().joins == 2)
-        #expect(await fixture.adapter.isJoiningInTurn(s1))
-
-        // The sync loop fires inside the coincident window of the next tick: it folds.
-        let now = ContinuousClock.now
-        await fixture.keeper.setNextTickDeadlineForTesting(now + .milliseconds(1))
-        await fixture.keeper.runSyncLoopIterationForTesting(at: now)
-        #expect(await fixture.keeper.foldedSyncs == 1)
-        #expect(await fixture.keeper.inTurnSyncDueForTesting)
-        #expect(await fixture.adapter.waitForOutboundDrain())
-        let beforeRegistration = await fixture.sent.frames.count
-
-        // Registration finishes; its sync-only turn request (made again here, so the check
-        // doesn't depend on when the adapter's own one runs) must not take the folded sync.
-        gate.open()
-        await fixture.adapter.installHolds(nil)
-        await eventually("s1 registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(s1) }
-        await fixture.keeper.requestJoinSyncTurn()
-        #expect(await fixture.keeper.inTurnSyncDueForTesting, "the folded sync still waits for the tick")
-        #expect(await fixture.adapter.isJoiningInTurn(s1))
-        #expect(await fixture.adapter.waitForOutboundDrain())
-        #expect(await fixture.sent.frames.count == beforeRegistration, "no frame ahead of the tick")
-
-        // The tick turn runs the folded (cadence) sync, which flips the join.
-        let joinTicksBefore = await fixture.keeper.joinSyncTicks
-        await fixture.keeper.stepTickOnce()
-        _ = try await second.value
-        #expect(!(await fixture.keeper.inTurnSyncDueForTesting))
-        #expect(await fixture.keeper.joinSyncTicks == joinTicksBefore, "a cadence sync, not a join sync tick")
-        #expect(await fixture.adapter.waitForOutboundDrain())
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
 
@@ -874,6 +686,55 @@ struct JoinFlipAfterNotedFailureTests {
         await f.keeper.waitUntilDrained()
     }
 
+    @Test("a tick handler that calls the facade ends the land before the tick's output step: no event, no phase, the ready join doesn't flip (#1089 r1, MF-1 and MF-2)")
+    func handlerReentryEndsTheLandBeforeTheOutputStep() async throws {
+        let reentry = TickReentry()
+        let f = await makeFixture(tick: true, tickReentry: reentry)
+        // A joined member, which would get the tick's event and diff.
+        let s0 = SessionID("s0"), s1 = SessionID("s1")
+        try await joinOnTickLand(f, session: s0, player: PlayerID("p0"))
+        // A second join, ready to flip in the next phase: its input was consumed in a tick turn
+        // before it registered.
+        await f.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
+        let returned = TestGate(), joinGate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinReturned) { await returned.arrive() }
+            .on(.joinSyncRequested) { await joinGate.arrive() }
+            .hook)
+        let join = Task { try await joinInTurn(f, session: s1, player: PlayerID("p1")) }
+        try #require(await returned.waitForArrivals(1), "the keeper join didn't return")
+        await f.keeper.stepTickOnce()
+        returned.open()
+        try #require(await joinGate.waitForArrivals(1), "the join didn't register")
+        try #require(await f.adapter.hasJoinsAwaitingSyncForTesting(), "a ready, unflipped join")
+
+        // The next tick's handler calls the facade: the step refuses it and closes the gate.
+        let keeper = f.keeper
+        reentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: a tick handler calls the facade during its step, which refuses it
+        let framesBefore = await f.sent.frames.count
+        let flipsBefore = await f.adapter.inTurnJoinFlips
+        let violationsBefore = await f.keeper.reentryViolationsForTesting
+        let lateBefore = await f.keeper.lateReentriesAppliedForTesting
+        await f.keeper.stepTickOnce()
+        #expect(f.keeper.failure?.kind == .keeperReentry, "\(String(describing: f.keeper.failure))")
+        // One refusal, applied before the output step, not by the frame's backstop after it.
+        #expect(await f.keeper.reentryViolationsForTesting - violationsBefore == 1)
+        #expect(await f.keeper.lateReentriesAppliedForTesting == lateBefore)
+        // No phase ran: the ready join didn't flip, and no flip was committed.
+        #expect(await f.adapter.isJoiningInTurn(s1), "the join didn't flip")
+        #expect(await f.adapter.inTurnJoinFlips == flipsBefore, "no flip committed")
+        #expect(await withinHangBound { await f.adapter.waitForOutboundIdleForTesting() })
+        // Neither the tick's event nor a state frame went out, to the member or the joiner.
+        #expect(await f.sent.frames.count == framesBefore, "nothing of that tick went out")
+        #expect(await !f.sent.kinds(for: s1).contains("joinResponse"), "no JoinResponse")
+
+        joinGate.open()
+        await f.adapter.installHolds(nil)
+        let completed = try? await join.value.completedInTurn
+        #expect(completed != true, "the join's waiter isn't resolved as joined")
+        await f.keeper.waitUntilDrained()
+    }
+
     @Test("a rebind to another adapter during the hold doesn't escape the noted failure (#704, plan test 8)")
     func rebindDoesNotEscapeTheNote() async throws {
         let f = await makeFixture(tick: true)
@@ -895,25 +756,4 @@ struct JoinFlipAfterNotedFailureTests {
         await f.keeper.waitUntilDrained()
     }
 
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("a joiner's first sync that fails notes its failure: the next sync turn runs no phase (#704, plan test 9)", .actorPath)
-    func failedFirstSyncNotesItsFailure() async throws {
-        let f = await makeFixture(tick: true)
-        let p1 = PlayerID("p1"), s1 = SessionID("s1")
-        try await joinOnTickLand(f, session: s1, player: p1)
-        await f.adapter.setFirstSyncPlanFaultForTesting { throw FirstSyncFault() }
-        // A phase that ran would fail with its own cause.
-        await f.adapter.setSyncPlanFaultForTesting { throw SyncPlanFault() }
-        let submit = TestGate()
-        await f.adapter.installHolds(HoldRegistry.at(.failureSubmit) { await submit.arrive() })
-        let firstSync = Task { await f.adapter.syncStateForNewPlayer(playerID: p1, sessionID: s1) }
-        try #require(await submit.waitForArrivals(1), "the first sync's failure holds before its submit")
-        await f.keeper.runSyncLoopIterationForTesting()
-        #expect(f.keeper.failure?.detail.contains("FirstSyncFault") == true,
-                "the first sync's failure, not the phase's: \(String(describing: f.keeper.failure))")
-        submit.open()
-        await firstSync.value
-        await f.adapter.installHolds(nil)
-        await f.keeper.waitUntilDrained()
-    }
 }

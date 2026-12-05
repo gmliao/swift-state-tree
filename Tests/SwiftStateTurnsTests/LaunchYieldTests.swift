@@ -26,10 +26,13 @@ struct LaunchYieldTests {
         #expect(await chain.launchYields == expected.yields)
     }
 
-    /// Meaningful on a pool of one thread (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS,
-    /// `taskset -c 0` on Linux): without the yield, the chain holds the only thread, the timer
-    /// never runs, and the chain ends at its cap. On a wider pool the timer has a thread of its
-    /// own and the check holds either way. The chain itself arms the timer at its first committed
+    /// Meaningful on a pool of one thread: without the yield, the chain holds the only thread,
+    /// the timer never runs, and the chain ends at its cap. On a wider pool the timer has a
+    /// thread of its own and the check holds either way, so it can't false-fail. One thread:
+    /// `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS. On Linux, a run of this test alone
+    /// (`--filter`) under `taskset -c 0` is a one-thread witness; in the full suite it isn't
+    /// (corelibs' workqueue monitor adds workers only for blocked threads, so another test's
+    /// block widens the pool, #1077). The chain itself arms the timer at its first committed
     /// step, so the timer's stop can't step before the chain runs.
     @Test("A timer armed by a running chain of never-suspending workers fires and stops it before its cap",
           arguments: [LaunchChainMachine.Via.effect, .followUp])
