@@ -34,6 +34,8 @@ related:
 
 **Prevention.**
 - A fake's condition must clear the way the production one does (after the phase, after one read). Never return `true` from a computed property that the core polls after each step.
-- Run a suite that spins up lands under a one-thread pool (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS, `taskset -c 0` on Linux) when it fails only on small runners. A hang there points to a chain that doesn't suspend, not to a slow test.
+- Run a suite that spins up lands under a one-thread pool when it fails only on small runners. A hang there points to a chain that doesn't suspend, not to a slow test.
+  - macOS: `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`.
+  - Linux: a run of the suite alone (`--filter`) under `taskset -c 0` is a one-thread witness. A full-suite run there isn't: corelibs' workqueue monitor adds workers when a thread blocks, so another test's block widens the pool (#1077 saw 4–23 workers on CPU 0).
 - Kill the run with its whole process group. A plain `timeout` leaks `swiftpm-testing-helper` processes.
 - A test that blocks its thread on a semaphore, or spins actor calls, also needs more than one thread. Such a test is a different finding from a core chain: check it against main.

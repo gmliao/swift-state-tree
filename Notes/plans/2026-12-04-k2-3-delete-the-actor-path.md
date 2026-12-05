@@ -70,19 +70,17 @@ A path that only production traffic reaches, outside these gates, is not proven.
 
 Option (a) of the former Q1.
 - **The actor-against-core comparisons go.** `KeeperCoreDifferentialTests` (167 at the merge head) loses its reference with the actor, and is deleted in step 4.
-- **The NIO differential harness is not one of them, pending the maintainer** (Review on the plan, MF1).
-  - Five suites under `Tests/SwiftStateTreeNIOTests/Differential/` are pinned `.actorPath`: `DifferentialHarnessTests` and `DiffSelfCheckTests` (#555), plus `DiffBackPressureProbeTests` and `DiffLeaveTurnTests`.
-  - The first two compare #555's scenarios × cells (3 encodings × tick/tickless) with the goldens in `Differential/Golden/*.json`, using a property oracle and an expected-differences list. Nothing in them compares two keepers. They are pinned only because the goldens were recorded on the actor.
-  - Main recommends that they stay as a core suite, and has asked the maintainer whether #135 meant to cover them.
-  - Step 1's first build item is the probe: these suites run on the core under one trait. Green, or only listed expected differences: they stay as core suites. A red cell is an actor/core behavior difference. The cells are listed for the maintainer before anything is deleted.
-  - `DiffBackPressureProbeTests` and `DiffLeaveTurnTests` are sorted in the same probe run.
-  - What the harness carries, which the change must keep consistent whichever way it goes:
+- **Decision B covers only the actor-against-core suites. #555's NIO golden harness stays and moves to the core** (the maintainer, 2026-12-05, option (a); Review's MF1 on the plan).
+  - Five suites under `Tests/SwiftStateTreeNIOTests/Differential/` carried `.actorPath`: the `DifferentialHarness` parent, `DifferentialHarnessTests` and `DiffSelfCheckTests` (#555), and `DiffBackPressureProbeTests` (#917, off by default). `DiffLeaveTurnTests` (#676) inherits it from the parent.
+  - These suites compare #555's scenarios × cells (3 encodings × tick/tickless) with the goldens in `Differential/Golden/*.json`, through a property oracle and an expected-differences list. Nothing in them compares two keepers; they were pinned only because the goldens were recorded on the actor.
+  - **K2-3 drops `.actorPath` from them and keeps everything the harness carries:**
     - `.github/workflows/differential-harness.yml` and `differential-paths.yml` (protected paths);
     - `scripts/differential-gate.sh`, whose `SUITES` names both files and fails closed without them;
     - `scripts/record-differential-goldens.sh` and `scripts/classify-golden-changes.py`;
     - the golden directory;
     - the path exclusions in `build-and-test-windows.yml` and `e2e-tests.yml`.
-  - If the maintainer has them deleted after all, the solutions entry's rerun command for the harness is `scripts/differential-gate.sh` in the pinned image (the gate checks the toolchain), not a bare `swift test --filter`.
+  - **The probe** (step 1's first build item, at 3c728337; see Probes) found 12 red cells out of 84. Every one was a harness step waiting on a hold point that only the actor fires. None was a difference between actor and core. With the core's `.join` hold at its facade seam, all 84 cells pass on the core. The bytes are still to be compared on the pinned image (CI's harness job).
+  - The goldens are not re-recorded. A byte difference that the pinned-image job finds goes to the maintainer before any golden or core change.
 - **A case's core half stays only where it asserts something itself.** It is rewritten as a plain core test, against the core's own seams: a core hold point, a barrier park, or a `.control` input. A case whose only check is "the same as the actor" goes with nothing in its place. Step 1 sorts the 166 into "keep as a core test" and "delete", and the PR lists both.
   - **The sort, first pass at 3c728337** (every test body read; each row is checked again when it is rewritten in step 4):
     - 167 cases: **159 keep**, 2 delete and 6 open.
@@ -116,7 +114,7 @@ The trap round can't run while tests still drive live keepers on the actor: ever
 |---|---|---|
 | Per-test `.actorPath` | 104 tests (57 traps on the core, 47 hold points or actor-only shapes) | Delete. A test that pins a behavior with no core-path equivalent gets a core-path test first, written against the core's own seam: a core hold point (`LiveLandTurns.hooks`), a barrier park signal, or a `.control` input. The reason comments in the 4d-5 plan's table say which seam each one used. |
 | Reference suite | `KeeperCoreDifferentialTests` (167) | Its reference keeper is the actor. Decision B: deleted; a case's core half that asserts something itself becomes a plain core test; the comparison stays reproducible at the `actor-reference-final` tag. |
-| NIO differential harness | `DifferentialHarnessTests`, `DiffSelfCheckTests`, `DiffBackPressureProbeTests`, `DiffLeaveTurnTests` | Golden-referenced, not actor-referenced (decision B, MF1): step 1's probe runs them on the core; they stay as core suites unless the maintainer decides otherwise. |
+| NIO differential harness | `DifferentialHarness` and its suites (`DifferentialHarnessTests`, `DiffSelfCheckTests`, `DiffLeaveTurnTests`, `DiffBackPressureProbeTests`) | Referenced by goldens, not by the actor. They stay, and move to the core (the maintainer, option a): `.actorPath` is dropped, and the core's `.join` hold is placed at its facade. |
 | Both-path rows | 61 argument sites (`[LandKeeperPath]`, `CorePathCase`, `AllocationBudgetPath`, `intakeFencePaths`) | Collapse to the core row. Each loses its `path` argument; the path assertion goes with it. |
 | Exit tests' actor children | `TransportRefusalTests` (9), `TransportAdapterInTurnSyncTests` (1) | Drop the actor child; the core child stays. |
 | The `.actorPath` trait and its lints | `KeeperPathTrait.swift` (3 targets), the census's two exit-test lints, the `.actorPath` reason convention | Delete. `LandKeeperTesting.path` goes too, and the census then pins that nothing names it. |
@@ -243,6 +241,23 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
 - **The carried items:** Probes: none new. Each is a review finding on #1074 r4, checked by Review in code; item 1 gets its fixture when it is fixed.
 - **Still to run (step 1, at the merge head):** `incomingCalls` on `M.requestSyncTurnAfterThisTurn`, `retrySyncOnlyTurnAfterWriterDrain` and `scheduleJoinSyncTurn` (Appendix A, e4); `awaitLeaveEnd`'s reach; the trap list's counts again; decision B's sort of the 166 differential cases.
 - **Decision B's tag target exists only after the merge**, so there is nothing to probe now. The check is the post-merge `git show actor-reference-final:Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift` before the push (§ Decision B).
+- **#555's harness on the core** (the MF1 probe, Mac, debug, 3c728337 with `.actorPath` dropped from the four suites; `swift test --skip-build --filter DifferentialHarness`):
+
+  ```
+  ↳ disconnect-during-keeper-join inturn.json.tick threw; the sweep goes on: disconnect-during-keeper-join inturn.json.tick: step 6 (reach keeper.join): keeper.join didn't finish within 30.0 seconds
+  … the same for all 6 cells of disconnect-during-keeper-join and of teardown-during-keeper-join …
+  Differential harness: 84 cell(s) run, 72 compared, 12 threw, 0 replaced, 84 listed
+  ✘ Test "The pinned row keeps the leave's sync in its turn" … step 6 (reach keeper.join): keeper.join didn't finish within 30.0 seconds
+  ```
+
+  Why it failed: `HoldPoint.join` fires only in the actor's join (`LandKeeper.swift`, before the kick check). The core runs J2 and the kick check in one step (`KeeperMachine.swift`, `.holdThenKickCheck`), so the core has no point inside the join to hold at. Like `.leave` (Review r1 on #1074), the core's `.join` goes at the facade, before the call goes in (`KeeperOwner.joinReportingAdmission`). The scenarios check what the adapter sees (no insert yet, the disconnect queued behind the join), and a hold there gives them that. Rerun with that hold:
+
+  ```
+  Differential harness: 84 cell(s) run, 84 compared, 0 threw, 0 replaced, 84 listed
+  ✔ Test run with 20 tests in 5 suites passed after 6.420 seconds.
+  ```
+
+  The Mac compares only decoded views (the goldens were recorded on CI's toolchain). The bytes are compared by the pinned-image harness job.
 - **Appendix A is Code-2's rev 2 as committed:** a diff of the appendix against `0b59910b`'s file shows only the demoted headings and the one omitted scratch-file line.
 
 ---
