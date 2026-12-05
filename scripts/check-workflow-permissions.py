@@ -31,10 +31,11 @@ two spaces deeper than its `permissions:` key, or the block on the
 key's line as `read-all`, `write-all`, `{}` or a one-line `{ scope: level, ... }`; the events
 of `on:` at two spaces (`event:` or `- event`), or on its line (one event or a `[ ... ]` list). A permissions
 line it can't read (an unknown scope or level, another indent, a tab, a duplicate, an empty
-block), a jobs line it doesn't know, a near-miss of a job's `permissions:` or `uses:` key (quoted,
-spaced before the colon, a `?` complex key, a `<<` merge key), a local call outside
-.github/workflows/ or a call cycle is Unreadable (exit 2), never a pass: strict means refusing a
-near-miss, not skipping it.
+block), a jobs line it doesn't know, a near-miss of a job's `permissions:` or `uses:` key (spaced
+before the colon), a job key line starting with a quote, `?`, `<<`, `{`, `[`, `&`, `*` or `!`, a
+`uses` value other than `./.github/workflows/<file>` or `owner/repo/.github/workflows/<file>@ref`
+(quotes allowed) or a call cycle is Unreadable (exit 2), never a pass: strict means refusing a
+near-miss, not skipping it, and every value the reader branches on has an allowlisted shape.
 
 Usage: scripts/check-workflow-permissions.py [--self-test] [--repo-default read|write] [repo root]
 Exit: 0 every call grants enough, 1 a call grants less than a callee asks, 2 unreadable or usage.
@@ -57,6 +58,10 @@ JOB = re.compile(r"  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
 SCOPE_LINE = re.compile(r"([a-z-]+):\s*([a-z]+)\s*(?:#.*)?$")
 FLOW = re.compile(r"\{\s*(.*?)\s*\}")
 LOCAL_CALL = re.compile(r"\./\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)")
+EXTERNAL_CALL = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@[A-Za-z0-9_./-]+")
+# Job key lines that start like this are refused: a complex key, a merge key, a flow mapping or
+# sequence as the job's body, an anchor, alias or tag, a quoted key.
+KEY_REFUSED = ("?", "<<", "{", "[", "&", "*", "!", '"', "'")
 TRAILING_COMMENT = re.compile(r"\s+#.*$")
 NEAR_KEY = re.compile(r"""\s*["']?\s*(?:permissions|uses)\s*["']?\s*:""")
 EVENT = re.compile(r"  (?:- )?([a-z_]+)(?::.*)?")
@@ -199,9 +204,10 @@ def read_workflow(name: str, text: str) -> dict:
         entry = wf["jobs"][job]
         body = line[key_indent:]
         if not (body.startswith("permissions:") or body.startswith("uses:")):
-            # Strict means refusing a near-miss, not skipping it: a quoted or spaced form of either
-            # key, a complex key or a merge key is YAML GitHub reads, and the reader doesn't.
-            if NEAR_KEY.match(body) or body.startswith(("?", "<<")):
+            # Strict means refusing a near-miss, not skipping it: a spaced form of either key, a
+            # quoted key (an escape can spell `uses`), a complex key, a merge key, an anchor, alias
+            # or tag, or a flow mapping as the job's body is YAML GitHub reads, and the reader doesn't.
+            if NEAR_KEY.match(body) or body.startswith(KEY_REFUSED):
                 raise Unreadable(f"{where}: a job key form the reader doesn't read: {body.strip()!r}")
             continue
         if body.startswith("permissions:"):
@@ -218,8 +224,11 @@ def read_workflow(name: str, text: str) -> dict:
             value = TRAILING_COMMENT.sub("", body[len("uses:"):]).strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
                 value = value[1:-1]
-            if not value:
-                raise Unreadable(f"{where}: a uses with no value in job {job}")
+            # Every value the reader branches on has an allowlisted shape: a local or an external
+            # workflow call. Anything else (an anchor, alias or tag, a block scalar, another path)
+            # is refused, never taken as external and skipped.
+            if not (LOCAL_CALL.fullmatch(value) or EXTERNAL_CALL.fullmatch(value)):
+                raise Unreadable(f"{where}: a uses value the reader doesn't know in job {job}: {value!r}")
             entry["uses"] = value
     if block is not None:
         if not block[1]:
@@ -231,13 +240,10 @@ def read_workflow(name: str, text: str) -> dict:
 
 
 def local_target(name: str, job: str, uses):
-    """The called workflow's file name for a local call, None for none or an external one."""
-    if uses is None or not uses.startswith("./"):
-        return None
-    m = LOCAL_CALL.fullmatch(uses)
-    if not m:
-        raise Unreadable(f"{name} job {job}: a local call outside {WORKFLOWS}/: {uses!r}")
-    return m.group(1)
+    """The called workflow's file name for a local call, None for none or an external one (the
+    reader admitted only those two shapes)."""
+    m = LOCAL_CALL.fullmatch(uses) if uses is not None else None
+    return m.group(1) if m else None
 
 
 def capped(own, grant: dict) -> dict:
@@ -476,6 +482,37 @@ def self_test() -> bool:
          {"caller.yml": caller(READ), "callee.yml": callee(job_perms="    <<: *grant")}, "read", "unreadable"),
         ("a complex key in a job",
          {"caller.yml": caller(READ), "callee.yml": callee(job_perms="    ? permissions\n    : write-all")},
+         "read", "unreadable"),
+        # Every uses value has an allowlisted shape; anything else is refused, never taken as an
+        # external call and skipped (#1082 review r2).
+        ("a quoted local call is read",
+         {"caller.yml": caller(READ).replace("    uses: ./.github/workflows/callee.yml", '    uses: "./.github/workflows/callee.yml"'),
+          "callee.yml": callee(job_perms=GATE)}, "read", ["caller.yml job call -> callee.yml job prose-gate"]),
+        ("an anchored uses value",
+         {"caller.yml": caller(READ).replace("    uses: ./", "    uses: &u ./"), "callee.yml": callee(job_perms=GATE)},
+         "read", "unreadable"),
+        ("a tagged uses value",
+         {"caller.yml": caller(READ).replace("    uses: ./", "    uses: !!str ./"), "callee.yml": callee(job_perms=GATE)},
+         "read", "unreadable"),
+        ("an alias as the uses value",
+         {"caller.yml": caller(READ).replace("    uses: ./.github/workflows/callee.yml", "    uses: *u"),
+          "callee.yml": callee(job_perms=GATE)}, "read", "unreadable"),
+        ("a folded uses value",
+         {"caller.yml": caller(READ).replace("    uses: ./.github/workflows/callee.yml",
+                                             "    uses: >-\n      ./.github/workflows/callee.yml"),
+          "callee.yml": callee(job_perms=GATE)}, "read", "unreadable"),
+        ("an external call without a ref",
+         {"caller.yml": caller(READ).replace("./.github/workflows/callee.yml", "owner/repo/.github/workflows/x.yml")},
+         "read", "unreadable"),
+        ("a flow mapping as the job's body",
+         {"caller.yml": "name: A\non:\n  push:\npermissions:\n  contents: read\njobs:\n  call:\n"
+                        "    { uses: ./.github/workflows/callee.yml }\n",
+          "callee.yml": callee(job_perms=GATE)}, "read", "unreadable"),
+        ("an anchored uses key",
+         {"caller.yml": caller(READ).replace("    uses: ./", "    &k uses: ./"), "callee.yml": callee(job_perms=GATE)},
+         "read", "unreadable"),
+        ("another key quoted (an escape could spell uses)",
+         {"caller.yml": caller(READ).replace("    needs: gate", '    "needs": gate'), "callee.yml": callee()},
          "read", "unreadable"),
         ("a call cycle", {"caller.yml": caller(READ), "callee.yml": callee() + "  back:\n    uses: ./.github/workflows/callee.yml\n"},
          "read", "unreadable"),
