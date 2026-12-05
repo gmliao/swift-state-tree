@@ -51,8 +51,9 @@
 #   readers     deep-research didn't change: each deep-research test that reads files outside
 #               deep-research/ runs when one of the paths it reads changed (the table below): the
 #               server env list against Sources (#513), the pipefail-reader check against every
-#               tracked shell script, `bash -n` over every workflow's bash `run:` blocks, the sync-lag defaults against Sources and ws-loadtest, the
-#               state-shape fixtures, and the ignore rules the record paths rely on
+#               tracked shell script, `bash -n` over every workflow's bash `run:` blocks, the
+#               sync-lag defaults against Sources and ws-loadtest, the state-shape fixtures, and
+#               the ignore rules the record paths rely on
 # Not covered (the build-slot verification and the push's own CI): swift build and test (with
 # them the SwiftSyntax lint tests), E2E, generated schemas and codegen, the TypeScript SDK and
 # ws-loadtest tests.

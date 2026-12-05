@@ -2,7 +2,7 @@
 title: "A workflow that parses as YAML can hold a run block that bash can't parse"
 module: .github/workflows
 date: 2026-12-05
-problem_type: tooling_trap
+problem_type: gotcha
 component: ci-workflows
 symptoms:
   - "the workflow file parses, ShellCheck passes, and the step fails with \"syntax error near unexpected token\" when it runs"

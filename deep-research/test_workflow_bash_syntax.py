@@ -16,7 +16,10 @@ dash refuses would pass.
 `${{ ... }}` expressions are left as written: GitHub substitutes them before the shell runs, and
 `bash -n` doesn't expand them, so they parse as text. Known gaps: those of the workflow reader in
 `test_pipefail_readers.py` (YAML anchors, flow collections spanning lines, a `shell:` given as an
-expression), and shell run by an action (`uses:`).
+expression), and shell run by an action (`uses:`). A `runs-on:` given as an expression
+(`${{ matrix.os }}`) isn't read as Windows, so a no-shell step there is checked as bash: a pwsh
+block in such a job most likely fails this test loudly (pwsh is rarely valid bash) instead of
+passing silently, and the fix is an explicit `shell: pwsh` on the step.
 
 Run: python3 test_workflow_bash_syntax.py (standard library only; needs git and bash).
 """
