@@ -43,6 +43,7 @@ actor MailboxActor: TurnActor {
             fixture.openCounted("job")
             atNextJob.take()?()
         }
+        core.onTimerWakeForTesting = { superseded in fixture.openCounted(superseded ? "superseded" : "timer wake") }
         let atNextBoundary = self.atNextBoundary
         core.onEntryBoundaryForTesting = { atNextBoundary.take()?() }
         let records = self.records
@@ -145,6 +146,10 @@ actor MailboxActor: TurnActor {
     var ownJobYields: Int { core.ownJobYieldsForTesting }
     /// The core's own jobs started, per site.
     var ownJobStarts: OwnJobStarts { core.ownJobStartsForTesting }
+    /// Sleeper tasks started.
+    var sleeperStarts: Int { core.sleeperStartsForTesting }
+    /// Sleeper hops dropped as superseded.
+    var supersededWakes: Int { core.supersededWakesForTesting }
     /// Tracked workers with a handle now.
     var workers: Int { core.workersForTesting }
     /// Entries in the core's timer, live or stale.

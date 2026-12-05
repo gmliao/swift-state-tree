@@ -49,6 +49,20 @@ indirect enum MailOp: Sendable {
     /// so on through `through`, whose step emits the note "end `name`". Flat, built one link per
     /// step: a chain nested up front hundreds deep overflows a pool thread's stack (#1076).
     case postChain(String, from: Int, through: Int)
+    /// A timer under `key` at `seconds`, whose step logs "ran `name``from`" and arms the next
+    /// link the same way, through `through`, whose step emits the note "end `name`". Armed
+    /// during a wake, each link isn't due in it: one sleeper lifetime, one hop per link (#1076).
+    case timerChain(String, key: Int, seconds: Int64, from: Int, through: Int)
+    /// A timer under `key` at `100_000 - from` seconds, each link earlier than the last (so the
+    /// arm replaces the sleeper), and, before `through`, an `.afterBatch` follow-up whose step is
+    /// the next link; `through`'s step emits the note "end `name`" instead (#1076).
+    case restartChain(String, key: Int, from: Int, through: Int)
+    /// A timer under `key` at `seconds` whose step, before `through`, arms an `.afterBatch`
+    /// follow-up whose step arms the next link; `through`'s timer step emits "end `name`".
+    case mixedChain(String, key: Int, seconds: Int64, from: Int, through: Int)
+    /// An `.afterBatch` follow-up under `key` (slot `b`), whose step logs "ran `label`", then runs
+    /// `then`.
+    case afterBatchRunning(String, key: Int, then: [MailOp])
     case readNow
 }
 
@@ -269,6 +283,26 @@ struct MailboxMachine: TurnMachine {
             case .postChain(let name, let from, let through):
                 let next: [MailOp] = from < through ? [.postChain(name, from: from + 1, through: through)] : [.note("end \(name)")]
                 turn.emit(.post(MailNote("\(name)\(from)", then: next)), for: 0)
+            case .timerChain(let name, let key, let seconds, let from, let through):
+                let next: [MailOp] = from < through ? [.timerChain(name, key: key, seconds: seconds, from: from + 1, through: through)] : [.note("end \(name)")]
+                turn.timer(at: .seconds(seconds), for: key, .ran("\(name)\(from)", next))
+            case .restartChain(let name, let key, let from, let through):
+                turn.timer(at: .seconds(100_000 - Int64(from)), for: key, .fired("\(name)\(from)"))
+                if from < through {
+                    _ = turn.followUp(.ran("\(name)\(from + 1)", [.restartChain(name, key: key, from: from + 1, through: through)]), .b, of: key, .afterBatch)
+                } else {
+                    turn.emit(.note("end \(name)"), for: 0)
+                }
+            case .mixedChain(let name, let key, let seconds, let from, let through):
+                let next: [MailOp]
+                if from < through {
+                    next = [.afterBatchRunning("\(name)c\(from)", key: key, then: [.mixedChain(name, key: key, seconds: seconds, from: from + 1, through: through)])]
+                } else {
+                    next = [.note("end \(name)")]
+                }
+                turn.timer(at: .seconds(seconds), for: key, .ran("\(name)h\(from)", next))
+            case .afterBatchRunning(let label, let key, let then):
+                _ = turn.followUp(.ran(label, then), .b, of: key, .afterBatch)
             case .readNow:
                 log.append("now \(turn.now.wholeSeconds)")
             }

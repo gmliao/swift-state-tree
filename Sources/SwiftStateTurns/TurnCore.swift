@@ -743,6 +743,8 @@ public final class TurnCore<M: TurnMachine> {
     @usableFromInline package var continuations = 0
     @usableFromInline package var edgeWakes = 0
     @usableFromInline package var remainderWakes = 0
+    /// The sleeper's hops onto the actor (`timerWokeJob`), superseded ones included.
+    @usableFromInline package var timerHops = 0
 
     @inlinable package init() {}
 }

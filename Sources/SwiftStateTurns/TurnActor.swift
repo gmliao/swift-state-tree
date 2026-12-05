@@ -494,6 +494,16 @@ extension TurnActor {
     /// work queued on the actor can run before it. A compaction check runs before the due list
     /// is taken and after it is stepped, never while a due entry is outside the heap, so the
     /// stale count never under-counts.
+    /// The sleeper's hop, one of the core's own jobs (#1076): it takes its charge on the actor
+    /// first and, on every `TurnCore.ownJobYieldBudget`-th one, yields here, on the actor, before
+    /// `timerWoke` reads anything. A hop that a re-arm superseded during the yield is dropped by
+    /// `timerWoke`'s generation check; its charge counts, since the job ran.
+    @inlinable func timerWokeJob(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) async -> TurnInstant? {
+        core.ownJobStartsForTesting.timerHops &+= 1
+        if takesOwnJobYield() { await Task.yield() }
+        return timerWoke(target, generation: generation, incarnation: incarnation)
+    }
+
     @inlinable func timerWoke(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) -> TurnInstant? {
         let core = self.core
         guard core.incarnation == incarnation else {
@@ -672,7 +682,9 @@ extension TurnActor {
     }
 
     /// Starts the core's one sleeping task. It touches no core state: it sleeps, hops to
-    /// `timerWoke` and sleeps until the instant that returns. Held weakly between hops, so it
+    /// `timerWokeJob` and sleeps until the instant that returns. Its start takes no charge, and
+    /// nothing is counted in the task: each hop is one of the core's own jobs, charged on the
+    /// actor (#1076). Held weakly between hops, so it
     /// doesn't keep a released actor alive. Woken early (cancelled) or on time, it still hops,
     /// and the actor drops a superseded wake by its generation. Detached at `.medium`: it serves
     /// every later deadline and timer, so it takes neither the priority nor the task-locals of
@@ -690,7 +702,7 @@ extension TurnActor {
             while true {
                 await clock.sleep(until: target)
                 guard let actor = self else { return }
-                guard let next = await actor.timerWoke(target, generation: generation, incarnation: incarnation) else { return }
+                guard let next = await actor.timerWokeJob(target, generation: generation, incarnation: incarnation) else { return }
                 target = next
             }
         }

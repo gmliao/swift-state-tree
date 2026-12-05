@@ -118,6 +118,127 @@ struct OwnJobCadenceTests {
         #expect(await a.ownJobYields == expected.yields)
     }
 
+    /// The same with a sleeper hop for the 64th charge, so the shared counter takes the hop's
+    /// charge too.
+    @Test("The budget is shared with the sleeper's hops: 63 edge wakes and 1 hop give 1 yield; 62 and 1 give 0",
+          arguments: [(wakes: 63, yields: 1), (wakes: 62, yields: 0)])
+    func hopsShareTheBudget(expected: (wakes: Int, yields: Int)) async {
+        let a = await MailboxActor.started()
+        guard await Self.postOneAtATime(a, expected.wakes) else { return }
+        a.clock.release(through: 1)
+        await a.send(.script([.start(1), .timer("t", key: 1, seconds: 1)]))
+        guard await a.fixture.reach("timer wake #1") else { return }
+        _ = await a.log
+        var starts = OwnJobStarts()
+        starts.edgeWakes = expected.wakes
+        starts.timerHops = 1
+        #expect(await a.ownJobStarts == starts)
+        #expect(await a.ownJobYields == expected.yields)
+    }
+
+    /// The sleeper's hops alone (plan §4, r5 MF-2): one sleeper lifetime, each timer's step arms
+    /// the next at the same instant, which the released clock returns at once. An entry armed
+    /// during a wake isn't due in it, so each hop fires one timer, and no other own job runs.
+    /// The charge is taken on the actor, in `timerWokeJob`: a yield moved into the detached
+    /// sleeper counts none here.
+    @Test("The sleeper's hop is charged on the actor: 127 hops give 1 yield, 128 give 2",
+          arguments: [(hops: 127, yields: 1), (hops: 128, yields: 2)])
+    func hopsYieldPerBudget(expected: (hops: Int, yields: Int)) async {
+        let a = await MailboxActor.started()
+        a.clock.release(through: 1)
+        await a.send(.script([.start(1), .timerChain("h", key: 1, seconds: 1, from: 1, through: expected.hops)]))
+        guard await a.fixture.reach("flushed end h") else { return }
+        _ = await a.log
+        #expect(await a.log.filter { $0.hasPrefix("ran h") }.count == expected.hops)
+        #expect(await a.sleeperStarts == 1)
+        var starts = OwnJobStarts()
+        starts.timerHops = expected.hops
+        #expect(await a.ownJobStarts == starts)
+        #expect(await a.ownJobYields == expected.yields)
+    }
+
+    /// MF-2's pin (plan §4): an actor chain that replaces the sleeper every step. The seed's step
+    /// (a send, not an own job) arms a timer and an `.afterBatch` follow-up; each of the `n`
+    /// continuations arms an earlier timer, which cancels the sleeper and starts another, and,
+    /// before the last, the next follow-up. Every sleep's return is held by its target, which
+    /// cancellation doesn't release, so no hop runs until the test opens it. The starts take no
+    /// charge: `n` continuations give 1 and 2 yields before the release (a charge at the
+    /// sleeper's start gives 3 and 4). Releasing the `n` replaced sleepers makes `n` superseded
+    /// hops, each charged: 2n charges, 3 and 4 yields (a hop without its charge stays at 1 and 2).
+    @Test("A chain that replaces the sleeper every step: its starts take no charge, its superseded hops do",
+          arguments: [(steps: 127, before: 1, after: 3), (steps: 128, before: 2, after: 4)])
+    func replacedSleepersChargeOnlyTheirHops(expected: (steps: Int, before: Int, after: Int)) async {
+        let a = await MailboxActor.started()
+        a.clock.holdEveryReturn()
+        let n = expected.steps
+        // Targets are 100_000 - k for the k-th arm (the seed's is k = 0); the current sleeper's
+        // is the smallest. Its hold is opened at teardown, after the asserts.
+        defer { for k in 0...n { a.fixture.open("return deadline \(100_000 - k)") } }
+        await a.send(.script([.start(1), .restartChain("r", key: 1, from: 0, through: n)]))
+        guard await a.fixture.reach("flushed end r") else { return }
+        _ = await a.log
+        #expect(await a.sleeperStarts == n + 1)
+        var starts = OwnJobStarts()
+        starts.continuations = n
+        #expect(await a.ownJobStarts == starts)
+        #expect(await a.ownJobYields == expected.before)
+        for k in 0..<n { a.fixture.open("return deadline \(100_000 - k)") }
+        guard await a.fixture.reach("superseded #\(n)") else { return }
+        _ = await a.log
+        #expect(await a.supersededWakes == n)
+        #expect(a.fixture.count(of: "timer wake") == 0)
+        starts.timerHops = n
+        #expect(await a.ownJobStarts == starts)
+        #expect(await a.ownJobYields == expected.after)
+    }
+
+    /// A superseded hop that takes charge 64 (plan §4, r5 MF-1): 63 continuations, then one
+    /// replaced sleeper's held hop is released. It yields, fires nothing (the generation check
+    /// drops it), and leaves the current sleeper as it was.
+    @Test("A superseded hop on charge 64 yields once, fires nothing and leaves the current sleeper")
+    func supersededHopOnTheBudgetsCharge() async {
+        let a = await MailboxActor.started()
+        a.clock.holdEveryReturn()
+        defer { for k in 0...63 { a.fixture.open("return deadline \(100_000 - k)") } }
+        await a.send(.script([.start(1), .restartChain("r", key: 1, from: 0, through: 63)]))
+        guard await a.fixture.reach("flushed end r") else { return }
+        _ = await a.log
+        #expect(await a.ownJobYields == 0)
+        let sleepers = await a.sleeperStarts
+        let sleeping = a.clock.sleepingUntil
+        #expect(sleeping.contains(.seconds(100_000 - 63)))
+        a.fixture.open("return deadline 100000")
+        guard await a.fixture.reach("superseded #1") else { return }
+        _ = await a.log
+        var starts = OwnJobStarts()
+        starts.continuations = 63
+        starts.timerHops = 1
+        #expect(await a.ownJobStarts == starts)
+        #expect(await a.ownJobYields == 1)
+        #expect(a.fixture.count(of: "timer wake") == 0)
+        #expect(await a.log.filter { $0.hasPrefix("timer r") }.isEmpty)
+        #expect(await a.sleeperStarts == sleepers)
+        #expect(a.clock.sleepingUntil == sleeping)
+    }
+
+    /// Hops and continuations mixed: each timer's step arms an `.afterBatch` follow-up, whose step
+    /// arms the next timer. `r` rounds run `r` hops and `r - 1` continuations, on one counter:
+    /// 64 rounds are 127 charges (1 yield), 65 are 129 (2).
+    @Test("Hops and continuations share one budget: 64 rounds give 1 yield, 65 give 2",
+          arguments: [(rounds: 64, yields: 1), (rounds: 65, yields: 2)])
+    func hopsAndContinuationsMixed(expected: (rounds: Int, yields: Int)) async {
+        let a = await MailboxActor.started()
+        a.clock.release(through: 1)
+        await a.send(.script([.start(1), .mixedChain("m", key: 1, seconds: 1, from: 1, through: expected.rounds)]))
+        guard await a.fixture.reach("flushed end m") else { return }
+        _ = await a.log
+        var starts = OwnJobStarts()
+        starts.timerHops = expected.rounds
+        starts.continuations = expected.rounds - 1
+        #expect(await a.ownJobStarts == starts)
+        #expect(await a.ownJobYields == expected.yields)
+    }
+
     /// The unit is a job's start, not a return (plan §3.1): 128 workers held in `perform` cost
     /// 128 charges at their starts, and their 128 returns, which step inert results (no mail, no
     /// timers, no follow-ups), cost none. A burst is bounded by the workers in flight, not by the
