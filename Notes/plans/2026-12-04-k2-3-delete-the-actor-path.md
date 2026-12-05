@@ -59,7 +59,7 @@ A path that only production traffic reaches, outside these gates, is not proven.
 - **No deprecation:** there are no external users (the maintainer, 2026-11-18).
 
 **Public API (draft list for the PR body; a source break throughout):**
-- `LandKeeper.init(definition:initialState:…)`: `mode:`, `reevaluationSource:`, `reevaluationSink:`, `reevaluationOutputMode:` and `payloadDecoders:` removed. A caller that passed `.live` or nothing compiles once the label is dropped.
+- `LandKeeper.init(definition:initialState:…)` and `LandKeeper.init(land:resolverServices:initialState:…)`: `mode:`, `reevaluationSource:`, `reevaluationSink:`, `reevaluationOutputMode:` and `payloadDecoders:` removed from both. A caller that passed `.live` or nothing compiles once the label is dropped.
 - `ReevaluationOutputMode.transportAndSink` removed. This is a public enum case, so an exhaustive `switch` over the type breaks. The type is also removed if `.sinkOnly` is left alone.
 - `ReevaluationEngine.run(…)` and the runner's public API are unchanged. The Examples' ReevaluationRunners call `ReevaluationEngine.run` and are unaffected (Probes).
 - `LandKeeperTransport.syncNowFromTransport()` and `syncBroadcastOnlyFromTransport()` (`LandKeeperTransport.swift:55`, `:61`) are public protocol requirements. Their last caller goes in step 5, so the requirements go. Their default implementations (`:404`, `:407`) and the drop-recording stand-in (`:512`, `:513`) go too, and so do `TransportAdapter`'s public witnesses (`TransportAdapter+LandKeeperTransport.swift:18`, `:24`). A conformer outside the repository that implements them still compiles: the methods become plain members.
@@ -302,6 +302,25 @@ The list comes from a script: each member's declaration is found and its range t
 - So the three are live core paths. They are **not** trap candidates and stay in the shared model. Only the actor-side members they stage when `!onCore`, which are (b1)'s `runRetriedSyncOnlyTurn`, `runJoinSyncTurn` and `runPendingSyncTurnAfterTurn`, are traps.
 
 **`awaitLeaveEnd`** (2809): LSP finds one caller, the actor's `joinReportingAdmission` (2240, `.awaitLeave`). On the core a join waits for the leave in the core's barrier (`KeeperMachine`, `turn.wait(... .leaveEnd ...)`). The replay runner's keeper does run the actor's join head (Table A, "Joins"). There, `awaitLeaveEnd` needs a leave in flight, and reevaluation skips OnLeave (Appendix A, e). So it stays where rev 2 put it: a (b3) trap. If the trap fires, it moves to ReplayLegacy with the join head.
+
+## Step 2: done (1b6e5fac, then the sort commit)
+
+- **The `package` init** `LandKeeper(reevaluating:initialState:source:payloadDecoders:sink:services:landID:logger:)` builds the runner's shape: `.reevaluation`, `.sinkOnly`, no transport, no loops, no live state-hash recording. `source` is optional, so a test can build a keeper that replays nothing in order to check what such a keeper refuses. The runner's three sites (`ReevaluationEngine.swift:302`, `ReevaluationRunnerImpl.swift:239`, `:315`) and 30 test sites moved onto it. The full debug run was unchanged (1671 in the SwiftStateTreeTests runner).
+- **The sort (MF2b)**, read test by test:
+  - 48 tests build a re-evaluation keeper. 30 call only the runner's entries and stay.
+  - 18 reach something the runner never does:
+    - **13 deleted:** `ReevaluationDrainTests`' two reevaluation cases, `HandlerServiceMarkerTests.replayDropsAnObserversSink`, `LandRandomStepTests.viewerCanJoinOnReplayIsDetached`, three of `ReevaluationLiveInputTests`, `TransportRefusalTests.reevaluationIsExempt`, `LandKeeperLoopPhaseOffsetTests.reevaluationAppliesNoOffset`, `InitAndDrainSegmentTests.replayAttachDuringOnLandDestroyed`, and the three of `LandKeeperReevaluationOutputModeTests`, whose file goes.
+    - **3 rewritten:**
+      - `RecordPayloadFormatTests`' two initialization probes use `initialize()` instead of a `leave`.
+      - `ShutdownTurnTests.replayShutdownKeepsTheViewers` folds its "the replay land stays open" into `replayStopsAtShutdown`; its viewer part goes.
+    - **1 kept:** `ServerInputTests.refusalsQueueNothing`. A replayed handler can submit through `ctx.serverInputs`, and gets `.refused(.notLive)`.
+    - `ReevaluationLiveInputTests.otherEntriesRefuse` pinned the same refusal, plus an action and an event that no production caller can send to a replay keeper. Its file goes whole.
+  - Result: the SwiftStateTreeTests runner goes from 1671 to 1656 tests and 184 to 182 suites. The other runners are unchanged.
+- **Nothing builds a re-evaluation keeper through a public init** (grep over Sources, Tests and Examples). Step 3 takes the parameters out of both public inits: `init(definition:…)` and `init(land:resolverServices:…)`. Both belong in the Public API list.
+
+**Cloud, at 1c51121d** (carries to this head; the later commits are comments, plan and the steps above):
+- `k23-golden-bytes`: CI's byte gate on Swift 6.4.3 x86_64 gave "84 run, 84 compared, 0 threw, 0 replaced, 84 listed", with bytes compared and the git status clean. There is no byte difference and no golden to re-record.
+- `k23-m-joinhold` (the facade `.join` hold removed) is **killed**. The 12 `*-during-keeper-join` cells and `DiffLeaveTurnTests`' pinned row fail at "step 6 (reach keeper.join)". The golden-index test stays green, and nothing hangs past its bound.
 
 ## Appendix A: the trap list, rev 2 (draft input, at a2770b69)
 
