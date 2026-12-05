@@ -1,6 +1,15 @@
 # Turn core fairness beyond effect workers (#1076)
 
-**Status:** rev 2, plan only, for review. Code starts after K2-3 (#700) merges: `TurnCore` and `TurnActor` are shared with it.
+**Status:** rev 3, plan only, for review. Code starts after K2-3 (#700) merges: `TurnCore` and `TurnActor` are shared with it.
+
+**Rev 3** answers Review r2 (pullrequestreview-6200396152, 4 must-fix, 3 should, 1 nit, and a trade-off now in Q2):
+- **The tripwire's action is one switch** (§3.3). It either ends that core as a terminal failure (Q2 a1) or stops the process (a2). §3.3.1 spells out a1's teardown and its cost, so either answer fits.
+- **MF-1:** the count's lifetime. It is reset where each entry begins, before the mailbox prelude, and carried through the prelude, the segment and nested queries. The check comes before the over-budget step, and the initiating dispatch counts (§3.3).
+- **MF-2:** a replaying core is exempt, with the reason, and the guarantee is narrowed to live entries. D14 keeps #745 open (§3.3, §5).
+- **MF-3:** the probe harness in this PR now carries rev 2's oracle, plus fixtures for E2 and E3. The code PR's tests gate on exact counts and site-isolated mutants, not wall clock, and its exit tests check the budget ±1 (§4, Probes).
+- **MF-4:** D21 added; D10 traces the two re-arms separately (§5).
+- **Shoulds:** S-1, the mail wakes (§3.1, §6); S-2, the sleeper (§3.2, §4); S-3, D11, D12, D16 and D20.
+- **Nit:** the diagnostic names a fixed dispatch kind.
 
 **Rev 2** answers Review r1 (pullrequestreview-6200307373, 8 must-fix, 3 should, 1 nit). The main change: **path E no longer spills** (§3.3, decision F3).
 - Rev 1's segment cap left a core between segments with `core.queued` non-empty, a new state. Every entry would have had to redo its contract for it (MF1–MF3), and so would the cross-core seams (MF4) and replay (MF8).
@@ -60,7 +69,7 @@ The four paths A, B1, B2 and D reschedule through the same kind of job: a `Task`
 | empty-to-non-empty wake (`post`, `postForTesting`) | **off the actor** (`post` is `nonisolated`, TAc:161–165) | **at the job's start, on the actor**: `mailboxWoke` charges first, and when due, `await Task.yield()` before taking mail. The counter is actor-owned, so it can't be charged where the task is created without synchronization | at `mailboxWoke`'s start |
 | sleeper start (`startSleeper`, TAc:658) | on the actor | at creation | in the detached task, before its first `sleep` |
 
-So the empty-to-non-empty wake is charged when it runs, not when it is created. The bound is on charges, not on tasks in existence. **What the bound says:** between two yield attempts there are at most `budget` charged jobs, for any mix of sites. A yield attempt is a scheduling opportunity, not a guaranteed hand-off.
+So the empty-to-non-empty wake is charged when it runs, not when it is created. The bound is on charges, not on tasks in existence. **Several edge wakes can be pending at once** (S-1): a take empties the ring, a `flush` posts again, and that post finds it empty and schedules another wake while the first is still queued. Charges then pile up only as those wakes run, each charged at its start. The edge wake and the remainder wake are tested separately: P4 exercises both, and either alone would mask a mutant at the other. **What the bound says:** between two yield attempts there are at most `budget` charged jobs, for any mix of sites. A yield attempt is a scheduling opportunity, not a guaranteed hand-off.
 
 Why one counter, not one per path: a chain can alternate paths (a worker's completion arms an `.afterBatch` follow-up whose step launches a worker). Per-path counters bound each path but let an alternating chain take up to (number of paths) × N hops between yields; one counter bounds every mix at N. The cost on a path that never chains is the same as today's launches: one increment per job.
 
@@ -73,6 +82,8 @@ The sleeper is a detached task, not a job on the actor. It counts **every** wake
 - Counting every wake costs one yield attempt per `budget` timer wakes, whatever the clock.
 - A sleeper that is **replaced** (an earlier deadline, `startSleeper` again) starts its count at zero, but its start is itself a charged job (§3.1). So a chain that replaces the sleeper each round is bounded by the shared counter.
 - Request, gate and barrier deadlines share the heap and the sleeper (`armDeadline`), so this covers them too.
+- **What changes for a sleeper that slept** (S-2). A periodic timer's sleeper now attempts a yield every 64 wakes, even when it slept through all 64. Other actor work can run between the wake and its dispatch. That work can cancel or replace a timer, or win a barrier timeout race. A superseded wake is already fenced by the sleeper's generation and incarnation (TAc:666–674), and a release that steps first wins, as it can today when another job lands first. The real-sleep cell measures wake-to-dispatch tail latency (p50, p99, max) against base.
+- `hopBudget` and its opt-out (§3.4, step 2) govern the sleeper's counter too: one setting for both counters.
 
 ### 3.3 Path E and the synchronous loops: a tripwire, not a spill (decision F3)
 
@@ -82,13 +93,57 @@ E, E2 and E3 (§2) loop inside **one** segment. A yield can't help there, becaus
 - what a continuation carries, `Turn.now` and quiescence;
 - the synchronous cross-core seams, and replay's ledger.
 
-**F3: a per-segment step tripwire.**
-- `runSegment` counts every step it runs (`enterStep` while `inSegment`): queued sends, answers to in-segment queries, abandonments, releases, due follow-ups and mail.
-- Past `maxStepsPerSegment` (default 1,048,576), the core stops the process: `fatalError("TurnCore: one segment ran N steps: a flush or answer that feeds its own core on every step (#1076)")`.
-- The message names what the last step ran: the input's case (`caseName`, TC:654, which works in release builds) or, for a step with no input, its kind (an abandonment, a wait's end).
-- This is the core's existing stance on misuse (`query` from inside a step, TC:703; a step inside a read, TC:705): a programming error stops the process instead of starving it.
-- The bound is far above any legitimate segment. A release batch is capped at `maxReleasesPerBatch`, mail at the entry's budget, and a flush's own sends are as many as the adopter writes. Step 0 measures the largest segment in `swift test` and in the GameServer E2E and sets the default at 1,000× that or more.
-- It is a witness, not a fairness bound: it makes E, E2 and E3 fail loudly and finitely instead of hanging.
+**F3: a per-entry step tripwire.** It counts every step one actor entry runs, wherever in that entry the step runs, and acts once past the budget.
+- **Where the count resets** (MF-1): in `beginEntry` (TAc:130–137), which every entry calls before its mailbox prelude (`takeMailBeforeStep`, TAc:212–231). Step 4 audits the list of entries: `submit`'s idle path, `query` outside a segment, `complete`, the gate's return, `timerWoke`, the deadline, `mailboxWoke`, `callerCancelled` and `continueBatch` (TAc:118, :197, :288, :313, :328, :352, :431, :439, :522, :590, :694, :702, :755). A `query` made inside a segment skips `beginEntry` (TAc:118), so it carries the count; that is E2's path.
+- **What it carries through:** the prelude's mail steps (`takeMail`, `takeStaged`, each draining its products inline), the segment that follows the prelude, the entry's own step, `runSegment`'s drain, and every nested query answered in place. An E2 loop reached by mail stays in the prelude, and the count, reset only once per entry, sees it.
+- **What counts:** every `enterStep`. That covers the initiating dispatch (an idle `submit`'s admit steps with `inSegment == false` and counts), mail, answers, abandonments, wait ends, releases, due follow-ups and queued sends. A pop that is refused or re-parked runs no machine code and doesn't count. It can't loop by itself, because only a step's products queue more.
+- **Where the check sits:** in `enterStep`, before the step: if the entry has already run `maxStepsPerEntry` steps, the step doesn't run and the tripwire acts. So exactly `budget` steps run, and step `budget + 1` trips. A new entry starts again at zero.
+- **The budget:** `maxStepsPerEntry`, `package`, default 1,048,576 or step 0's figure (1,000× the largest entry measured in `swift test` and the GameServer E2E). A test override sets it small.
+- **The diagnostic** (nit): the tripwire names a fixed dispatch kind (`input`, `query`, `mail`, `abandonment`, `waitEnd`, `release`, `followUp`), passed by each `enterStep` caller. It doesn't call `caseName`: `String(describing:)` can run the adopter's code on the failure path. The text is fixed: `TurnCore: one entry ran <budget> steps; the last was a <kind>: a flush, answer or abandonment that feeds its own core on every step (#1076)`.
+- **Replay is exempt** (MF-2). A replaying core (`core.mailReplay != nil`) doesn't count. `takeStaged` ignores the mail budget ("the record fixed where each one steps", TAc:254–262), and a mail step doesn't take an ordinal. So a record of many small mail-only live wakes replays as one long prelude, which could pass a budget no live entry came near. The record is finite, and a live entry that looped tripped live before its record went on, so exempting replay hides no live loop. The guarantee is therefore narrowed: **a live entry runs at most `budget` steps**. The alternative, counting per live wake in replay, needs the ledger to record wakes, which it doesn't (#756).
+- **What it is:** a witness, not a fairness bound. It makes E, E2 and E3 fail loudly and finitely instead of hanging.
+
+**The action is one switch** (Q2), `TurnCore.overrunAction`, `package`, chosen by the maintainer's answer to Q2 and fixed at `init` with that default:
+
+```swift
+// in enterStep, before the step
+if stepsThisEntry == maxStepsPerEntry { overrun(kind); return }
+stepsThisEntry += 1
+
+// overrun(_:)
+switch overrunAction {
+case .haltCore: halt(.overrun(kind))          // Q2 a1, §3.3.1
+case .stopProcess: fatalError(overrunMessage(kind))  // Q2 a2
+}
+```
+
+Under a2, `enterStep` never returns from the over-budget step. Under a1, every `enterStep` caller has to handle "the step didn't run" (§3.3.1).
+
+**Why a2 is on the table.** It is the core's existing stance on misuse: `query` from inside a step (TC:703) and a step inside a read (TC:705) stop the process. **Why a1** (Review r2): the repository's rule for sync errors is to log and close the affected land, not the process. F3 can also fire on finite, valid work:
+- a large configured release or mail batch;
+- a long finite series of sends from `flush`;
+- an `endAll()` that queues one abandonment per open request.
+
+On a shared host, one land's segment would take every land down. The budget is calibrated against tests and the E2E run, which isn't a supported bound.
+
+#### 3.3.1 The halt path (Q2 a1) and its cost
+
+Under a1, an overrun ends **that core** as a terminal failure. What a halt has to do, and where each piece costs:
+1. **The over-budget step doesn't run**, and the segment stops popping. That moves the core into a new state, *halted*, which every entry checks first: one branch per entry, the same cost class as `rt.ended`'s checks.
+2. **Settle every caller, once.** Each of these is answered `TurnError.closed`, in `InputID` order: callers queued in `core.queued`, parked callers, barrier waiters, and replies staged and not yet published. It is `endAll`'s settling, but with no hook steps: no `handleWaitEnded(.ended)` and no `handleAbandoned`, because a halted machine runs no more code.
+3. **Fence late work.** Requests are abandoned without stepping and their workers cancelled. A late completion is dropped at entry: `complete` checks *halted* before `entryBoundary`. Timers and deadlines are dropped, and the sleeper is cancelled. A pending continuation or mailbox wake does nothing on a halted core.
+4. **Stop control inputs too.** Unlike `endAll`, after which "control inputs … still step" (Turn.swift:101–113), a halted core steps nothing. This is why halt isn't `endAll` plus a flag.
+5. **`query` on a halted core.** `query` returns an `Answer` synchronously and can't be refused. So the machine supplies one: a new requirement `answerWhenHalted(_:) -> Answer`, whose default calls `fatalError` (an adopter that never halts pays nothing). Or `query` traps on a halted core, which keeps a2's behaviour for that one entry. Recommended: the requirement. The keeper's and the adapter's answers each return a "closed" value; their `Answer` types already have one.
+6. **Tell the host.** `onHalt: (TurnHalt) -> Void`, set at `init`, is called once, outside any step, after the settling. Its mapping depends on which core halted:
+   - **The adapter's core** halting is a land failure the keeper can still apply: the hook closes the output gate and notes the failure in the keeper's mailbox (`closeAndNoteOutsideTurn`, then `submitNotedFailure`), and the keeper ends the land in its own turn, as any adapter failure does today.
+   - **The keeper's core** halting can't end the land through a keeper turn, because that core steps nothing any more. Its hook closes the output gate (as the reentry sentinel does), marks the land failed in the host's `LandManager` with a new failure kind, `.coreOverrun` (a public enum case; its Public API section states the switch break), and removes the land outside the core. Removing it the way `LandManager` removes a land whose keeper ended is an assumption that step 4 checks. What a normal end does in keeper turns is then **skipped**: the final record, the leave turns and the destroy hooks.
+7. **Replay.** Exempt, as above.
+
+**Cost summary for the maintainer.**
+- **Code:** a halted state in `TurnCore`, its check at about 13 entries, a settle-without-hooks pass, the `answerWhenHalted` requirement, the `onHalt` hook, and the keeper's and the adapter's mappings.
+- **Tests:** one exit-free test per loop (E, E2, E3) and per settle class (queued, parked, barrier, staged reply), a late completion, a control input after the halt, and `query` after the halt.
+- **Behaviour lost:** a halted keeper's land loses its final record and its leave and destroy hooks.
+- **a2 by comparison:** one `fatalError` line, its exit tests, and no new state.
 
 **Rejected for now: the spill, in the classic shape.** Tokio's coop budget (128 polls per task), Akka's dispatcher `throughput` and Erlang's reductions (about 4,000 per slice) bound a turn's work and put the remainder back at the head of **one** queue, so every other entry stays behind it. For the turn core that means:
 - every entry (above) either drains `core.queued` first or queues behind it, re-checked after the mailbox prelude;
@@ -102,8 +157,8 @@ That is a redesign of the core's entry contract. It belongs with #954's chain AP
 ### 3.4 The policy, the opt-out and the executor
 
 The maintainer's direction: the core fixes the loop, the host sets the policy.
-- **Step 1 (this plan's code):** the mechanism with fixed defaults, `package` constants as `launchYieldBudget` is today: the hop budget 64, the sleeper's 64, the segment tripwire 1,048,576 (or step 0's figure).
-- **Step 2 (a follow-up in this issue):** a public `TurnCore.Fairness` value (`hopBudget`; `nil` for "unconstrained", Tokio's `task::unconstrained`) passed to `TurnCore`'s initializer with the default above, and a host setting on `NIOLandHostConfiguration` that reaches the keeper's core and the adapter's (#546 B1). Its Public API section in the PR names the initializer's new defaulted parameter (source-compatible). The tripwire has no opt-out: it fires only on a bug.
+- **Step 1 (this plan's code):** the mechanism with fixed defaults, `package` constants as `launchYieldBudget` is today: the hop budget 64, the sleeper's 64, the entry tripwire 1,048,576 (or step 0's figure), and the tripwire's action per Q2.
+- **Step 2 (a follow-up in this issue):** a public `TurnCore.Fairness` value (`hopBudget`; `nil` for "unconstrained", Tokio's `task::unconstrained`) passed to `TurnCore`'s initializer with the default above, and a host setting on `NIOLandHostConfiguration` that reaches the keeper's core and the adapter's (#546 B1). Its Public API section in the PR names the initializer's new defaulted parameter (source-compatible). The tripwire has no opt-out: it fires only past a budget no measured entry came near.
 - **A custom `SerialExecutor` that owns the drain policy** (Akka's dispatcher `throughput`): rejected here. An executor sees jobs, not which of them the core scheduled for itself, so it can't tell a self-feeding chain from a busy actor; `LandExecutorHost` stays as it is.
 
 ### 3.5 The source-side choice (D7)
@@ -113,36 +168,46 @@ The maintainer's direction: the core fixes the loop, the host sets the policy.
 ## 4. Order
 
 After K2-3 merges, one pull request, one commit each:
-0. **Measure** the largest segment (steps) across `swift test` and the GameServer E2E, with a debug counter, to set F3's default (§3.3).
-1. The failing-first tests from P1–P5 move into `Tests/SwiftStateTurnsTests` as real tests (red at this commit, each with the plan's link in its doc), with the oracle of §Probes.
+0. **Measure** the largest entry (steps per entry, §3.3's count) across `swift test` and the GameServer E2E, with a debug counter, to set F3's default.
+1. The failing-first tests move into `Tests/SwiftStateTurnsTests` as real tests, red at this commit, each with the plan's link in its doc. They are the seven fixtures of `2026-12-05-core-fairness-probes.swift`, as shipped in this plan's PR: B1, B2, C, D, E, E2, E3. In CI they assert counts, not wall clock (below).
 2. §3.1: the shared counter at the six job sites, charged as its table says.
 3. §3.2: the sleeper's per-wake count.
-4. §3.3: the tripwire.
+4. §3.3: the tripwire, its count's resets and its action per Q2's answer; under a1, the halt path of §3.3.1 in its own commit.
 5. The solutions entry `2026-12-05-never-suspending-effect-chains-hold-a-pool-thread.md` gains the paths beyond workers, and a new entry for the synchronous loops ("a send, query or abandonment that feeds its own core loops inside one segment; no yield helps").
 
 Step 2 of §3.4 is a later pull request in this issue.
 
-**Tests:**
-- the five probes under the revised oracle (§Probes), on macOS with `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` (a one-thread cooperative pool), and on Linux under `taskset -c 0` reported as **one CPU**, not one thread, with the measured worker width beside it;
-- a cadence test per job site with literal counts (127 charges give one yield, 128 give two), as `LaunchYieldTests` does. The two mailbox wakes are tested separately. A mixed chain (worker → continuation → mail → worker) shows one counter across sites;
-- the sleeper: 128 wakes give two yields on a test clock that returns at once, and a sleeper replaced each round is charged at each start;
-- F3: an exit test per loop (E, E2, E3) with a small `maxStepsPerSegment` test override. Each must stop the process, and a segment of exactly the budget must not. Exit tests run on the cloud;
+**Tests** (MF-3): CI gates on **exact counts and site-isolated mutants, not wall clock**. A probe's bystander and stop timing are diagnostics, reported on the cloud, never a CI pass or fail. A run whose observation window was missed (the stopper not ready) is "inconclusive", never green.
+- **Cadence, per job site, with literal counts** (127 charges give one yield, 128 give two), as `LaunchYieldTests` does: continuation, edge wake, remainder wake, sleeper start, sleeper wake. The edge wake and the remainder wake are separate tests (S-1). A mixed chain (worker → continuation → mail → worker) shows one counter across sites.
+- **The site behind each probe** (S-3): P1's and P2's chains each assert that their steps arrived through `continueBatch` (a per-site count), so that both really reach the continuation site.
+- **The sleeper:** 128 wakes give two yield attempts on a test clock that returns at once. A sleeper replaced every round is charged at each start: that is the case that kills the missing-start-charge mutant (S-2), which P3 alone can't.
+- **The tripwire** (F3), with fixtures for E, E2 and E3, a small override budget, and the fixture's own cap above it:
+  - budget − 1 steps and exactly budget steps in one entry don't trip;
+  - budget + 1 trips;
+  - a fresh entry starts again at zero;
+  - E2 reached through the mailbox prelude and E2 reached through the main drain both trip, at the same count;
+  - a replaying core of a recording of many small mail wakes, at a small override, completes without tripping (MF-2).
+
+  Under a2 these are **exit tests on Linux, debug and release**: each asserts the exact diagnostic text and the exit, on the cloud. No crash probes run on the Mac. Under a1 they are ordinary tests that read the halt, the settled callers and `onHalt`'s one call.
+- **The probes** (§Probes), on the cloud: one CPU on Linux (`taskset -c 0`), the strict one-thread pool on a macOS cloud or CI host, and the default pool, each run under `timeout 120`, with the worker width printed. They are evidence for the plan, not CI gates.
 - `swift test` and the turn core's benches unchanged in output.
 
-**Mutants** (cloud):
-- the charge removed at `scheduleContinuation`;
-- at the remainder wake;
-- at `mailboxWoke`'s start;
-- at `startSleeper`;
-- the sleeper's count never reaching the budget;
-- the tripwire's budget at `Int.max` (the exit tests hang to the out-of-process bound);
-- the tripwire counting only queued sends (E2's and E3's exit tests survive the mutant and fail).
+**Mutants** (cloud), each isolated to one site, and the test that kills it:
+- the charge removed at `scheduleContinuation`: the continuation cadence test;
+- at the remainder wake: the remainder-wake test (the edge-wake test passes);
+- at `mailboxWoke`'s start: the edge-wake test (the remainder-wake test passes);
+- at `startSleeper`: the replaced-sleeper test;
+- the sleeper's count never reaching the budget: the sleeper cadence test;
+- the tripwire's budget at `Int.max`: every tripwire case, under the out-of-process bound;
+- the tripwire counting only queued sends: E2's and E3's cases;
+- the count reset in `runSegment` instead of `beginEntry`: the E2-through-the-prelude case;
+- the check after the step instead of before: the budget and budget + 1 cases, which see one step too many.
 
 **Performance** (S2): `TurnsBench` and `TurnsMailboxBench` A/B in instructions, base and change in one container from the pinned image, each cell against the A/A floor. Cells:
 - today's;
 - queued-send bursts of 100 and 10,000 per segment (one compare per step);
 - an active mailbox with wakes;
-- due-now timers and real-sleep timers.
+- due-now timers and real-sleep timers, with the wake-to-dispatch tail latency (p50, p99, max) in the real-sleep cell (S-2).
 
 The added cost is one increment per self-scheduled job, one per sleeper wake and one compare per step. A regression above max(0.5 %, 3 × the A/A spread) stops for the maintainer.
 
@@ -154,23 +219,24 @@ The added cost is one increment per self-scheduled job, one per sleeper wake and
 | D7 | Related, not handled here: the scheduling choice at the source is #954's chain API (§3.5); this is the backstop. |
 | D8 | **Handled:** `continueBatch`, `.afterBatch`, the mailbox's two wakes, the sleeper's wakes and its start are covered by §3.1 and §3.2, not only `launch`/`launchGate`. |
 | D9 | **Handled in two steps:** fixed defaults now; the host policy and the opt-out in §3.4's step 2. The custom executor is rejected with its reason. |
-| D10 | **Covered by path A.** The in-turn sync re-arm is a production worker chain: ready joiners left over a commit's budget → `requestSyncTurnAfterThisTurn` (`applyInTurnSyncResult`, LandKeeper.swift:7855–7883) → a staged follow-up → `turn.request(.syncFollowUp…)` (KM:1911) → `launch`. #1074's budget bounds it, and §3.1 keeps that charge. (#546's P7: `keepsEvents` is false after every commit on main, so that re-arm is unreachable today.) |
-| D11 | **Handled:** each path has a failing-first test and a cadence test with literal counts. The charges stay test-visible (`launchYieldsForTesting` grows into a per-site count). |
-| D12 | **Handled:** one-thread pool on macOS, one CPU on Linux, and the default pool, each reported with its measured worker width. |
+| D10 | **Covered by path A, two re-arms traced separately** (MF-4). Both are production worker chains that end in `turn.request(.syncFollowUp…)` (KM:1911) → `launch`, run by `LiveLandTurns.perform`'s `.syncFollowUp` (LLT:502), so #1074's budget bounds both and §3.1 keeps that charge. (1) **Leftover joins:** ready joiners left over a commit's flip budget → `scheduleJoinSyncTurn(after: .zero)` (LandKeeper.swift:7876) → a `.joinSync` follow-up. It re-arms while the port reports joins awaiting sync, and the stock adapter clears that by flipping them (#1083 D10 (a)). (2) **Retained events:** `keepsEvents` → `requestSyncTurnAfterThisTurn(reason: .keptEvents)` (LandKeeper.swift:7882) → an `.afterTurn` follow-up. With the stock adapter it is unreachable: `keepsEvents` is false after every committed phase (#1083's P7). A custom transport can still reach it, and `KeepsEventsTransport` pins that chain to a bound. |
+| D11 | **Handled:** each path has a failing-first test and a cadence test with literal counts, the site behind P1 and P2 is asserted (S-3), and the charges stay test-visible (`launchYieldsForTesting` grows into a per-site count). |
+| D12 | **Handled:** each probe runs on one CPU on Linux, on the strict one-thread pool on a macOS cloud or CI host, and on the default pool, with the measured worker width. The CI tests assert counts, so they don't depend on the pool. |
 | D13 | Not applicable: no waits. |
-| D14 | **Answered: no step moves.** A yield delays a job whose segment then runs as before. F3 stops the process; it doesn't split a segment. The spill and its ledger boundary (the open #745 limit, `MailReplayTests.swift:169`) are rejected with it (§3.3), so replay's ordinals see the same entries as today. |
+| D14 | **Answered, with #745 kept open.** F3 splits no segment, and a replaying core is exempt from it (§3.3). A yield, though, can move a continuation or a timer's wake relative to another live entry, and the mail ledger doesn't place continuations: that is #745's open limit (`MailReplayTests.swift:169`). The yields add live orderings that fall in that gap for an adopter that records mail and also runs continuations. The keeper's core has no mailbox yet. #745 stays open, and this plan doesn't close it. |
 | D15 | Not applicable. |
-| D16 | **Handled:** every self-rescheduling path in the core yields within a bound (A, B1, B2 and D by the shared hop budget, C by the sleeper's count), and every synchronous loop inside a segment (E, E2, E3) stops at the tripwire. |
+| D16 | **Handled, as measured:** the self-rescheduling paths make a yield attempt within a counted bound (A, B1, B2 and D by the shared hop count; C by the sleeper's wake count), and the synchronous dispatches of one entry are counted and stop at the tripwire (E, E2, E3). A yield attempt is a scheduling opportunity, not a hand-off. |
 | D17 | Not applicable: no port condition. |
 | D18 | **Unchanged and stated:** no new cross-core call. The yields create no pending state (§3.1), so `query`'s "an idle core flushes before return" and `submitSyncStream`'s "steps an idle keeper at once" (KeeperOwner.swift:614) hold as today. The seam's contract is written once, in #1083's §4.2.1, and cited here. |
-| D19 | **Handled as a failure, §3.3:** the tripwire. Bounded fairness inside a segment (the one-queue spill) is left to #954's chain API, with the contract it needs listed. |
-| D20 | Not applicable: no request acts on another actor; the yields are in the core's own jobs. |
+| D19 | **Handled as a failure, §3.3:** the per-entry tripwire, whose action is Q2's (halt the core, or stop the process). Bounded fairness inside a segment (the one-queue spill) is left to #954's chain API, with the contract it needs listed. |
+| D20 | Not applicable: this plan adds no **new** cross-actor request; the yields are in the core's own jobs. The existing writer-drain follow-up is out of scope here (#1084's D20 row). |
+| D21 | Not applicable here: the input-turn and slot waits that #953 excludes belong to #954's flow `Wait` (#1084's D21). This plan parks no wait. |
 
 ## 6. Risks
 
-- **The tripwire stops the process.** A legitimate adopter that runs more than `maxStepsPerSegment` steps in one segment would crash. Step 0's measurement sets the default far above anything observed, and its message names the case. The alternative, a counter with no stop, leaves the loop running and hidden (Q2).
+- **The tripwire can fire on valid work.** Examples: a large configured batch, a long finite run of sends from `flush`, an `endAll` over many open requests. Step 0 sets the default far above anything measured. Under a2 an overrun stops the process; under a1 it ends that core, at §3.3.1's cost. A counter with no action leaves the loop running and hidden (Q2 b).
 - **A yield isn't a hand-off.** The probes measure a bystander's progress; the claim stays "offers the thread back".
-- **The empty-to-non-empty wake is charged at its start,** so a burst of posts from outside creates at most one wake at a time (the mailbox's "was empty" edge), and that wake is charged when it runs. Nothing outside the actor writes the counter.
+- **The empty-to-non-empty wake is charged at its start.** Several such wakes can be pending, one per time the ring went from empty to non-empty (S-1), and each is charged when it runs. Nothing outside the actor writes the counter.
 
 ## Probes
 
@@ -197,22 +263,23 @@ Environment: reading at 3c728337 (`git show`/`grep`, the LSP's `documentSymbol` 
   - B1, B2, C and D hold one CPU to the cap and stop within ~21 ms (D: ~0.2 s) on the default pool.
 
   What it doesn't show: run 1 predates rev 2's oracle. It has no ready latch, no bystander, no worker width and no stopper-start evidence, so a one-CPU `cap` can't yet be told apart from "the stopper never got scheduled". That is the starvation itself on one thread, but not proven so on one CPU. Run 2 uses the oracle below, on macOS with the strict pool and on Linux under `taskset -c 0`.
-- **P1–P5, run 2 (pending, cloud): failing-first, one per path, rev 2's oracle.** `Notes/plans/2026-12-05-core-fairness-probes.swift`, self-contained (nothing from the test target's `Support/`). A chain on a turn core reschedules itself through one path:
+- **P1–P5, run 2 (pending, cloud): failing-first, one per path, rev 2's oracle, shipped in this PR at rev 3** (MF-3: rev 2 changed only the plan; the file still had rev 1's oracle). `Notes/plans/2026-12-05-core-fairness-probes.swift`, self-contained (nothing from the test target's `Support/`). A chain on a turn core reschedules itself through one path:
   - P1: B1 (`.afterBatch`);
   - P2: B2 (`turn.queue` behind its own unheld key);
   - P3: C (a timer at `turn.now`);
   - P4: D (mail its `flush` posts to its own core);
-  - P5: E (a send its `flush` makes to its own core).
+  - P5: E (a send its `flush` makes to its own core), with two more fixtures: E2 (`selfQuery`, an answer whose output makes `flush` query again) and E3 (`abandonLoop`, an abandonment that restarts the key, arms an `.afterWork` follow-up and ends the key). E2 and E3 are expected by reading, and this is their first run.
 
-  The oracle, revised in rev 2 (MF7):
+  The oracle (rev 2, in the file since rev 3):
   - **A ready latch.** The stopper task signals that it is running before the chain starts. A run whose stopper never started is reported as "no evidence", not as starved.
   - **An independent bystander.** A second actor pings itself every 1 ms. Its ping count while the chain runs is the measure, not `.stop` alone.
-  - **Per-site counters.** Steps, and yields at the path's site after the fix.
-  - **The worker width.** `ProcessInfo.activeProcessorCount` and the CPUs allowed (`sched_getaffinity` on Linux), printed beside the result. Under `taskset -c 0` that is one CPU, not one thread: the Linux pool can time-slice more workers on it. macOS `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` is the one-thread run.
+  - **Counts.** Steps, and the bystander's pings during the chain. The per-site yield counts exist only after the fix, in the code PR's tests.
+  - **A verdict per run:** `fair` (stopped), `starved` (capped, zero pings), `capped-with-bystander`, or `inconclusive` (the stopper wasn't ready within 1 s).
+  - **The worker width.** `ProcessInfo.activeProcessorCount`, the CPUs allowed (`Cpus_allowed_list` from `/proc/self/status` on Linux) and `LIBDISPATCH_COOPERATIVE_POOL_STRICT`, printed beside the result. Under `taskset -c 0` that is one CPU, not one thread: the Linux pool can time-slice more workers on it. `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` is the one-thread run, and it needs a macOS host: a macOS CI runner or cloud host, not the Linux cloud worker and not the Mac build slot (nit).
   - **An out-of-process hang bound** (`timeout 120 swift test …`): the start call is `.ignoresCancel`, so `.timeLimit` can't end a stalled chain. The chain's 150,000-step cap stays as the in-process bound.
   - Rev 1's rule "a path that ends `.stop` on one thread before the fix is not a starvation path, and the plan drops its fix" is withdrawn: under one CPU, `.stop` can come from time-slicing. The decision reads the bystander's pings and the per-site counters.
 
-  P5 (E) ends at its cap on every pool before the fix, and stops the process at the tripwire after it. Its post-fix form is an exit test.
+  E, E2 and E3 end at their cap on every pool before the fix. After it they meet the tripwire, whose tests (§4) use a small override, because the default budget is far above these fixtures' caps.
 - **P6 (verified, read): production uses none of B1, B2 (self-fed), C, D, E as a loop.** §2's last column, each cite read:
   - no `.afterBatch` in the three production modules (grep, no hit);
   - `turn.queue` at KM:829, :836, :893 (`if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }`), :1376 and :2316 (`if scheduleInputDrain() { … }`);
@@ -231,7 +298,8 @@ Environment: reading at 3c728337 (`git show`/`grep`, the LSP's `documentSymbol` 
 ## Questions
 
 - **Q1 (maintainer):** one shared hop budget for A, B1, B2 and D (recommended, §3.1), or one per path in `maxFiresPerWake`'s shape?
-- **Q2 (maintainer, re-asked after MF5):** E, E2 and E3 are synchronous loops inside one segment. Options:
-  - (a) the tripwire stops the process (recommended, F3);
-  - (b) a counter and a diagnostic with no stop, which leaves the loop running;
+- **Q2 (maintainer; Main relayed Review r2's trade-off):** E, E2 and E3 are synchronous loops inside one entry. The tripwire's action (§3.3, one switch):
+  - (a1) end that core as a terminal failure, settling its callers and fencing late work: the halt path, at §3.3.1's cost (Main's recommendation);
+  - (a2) stop the process: one line, the core's existing stance on misuse;
+  - (b) a counter and a diagnostic with no action, which leaves the loop running;
   - (c) the one-queue spill now, with the full entry contract (§3.3's rejected list).

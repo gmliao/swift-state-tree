@@ -1,31 +1,45 @@
-// Failing-first probes P1–P5 of Notes/plans/2026-12-05-core-fairness-beyond-workers.md (#1076).
+// Failing-first probes P1–P5 of Notes/plans/2026-12-05-core-fairness-beyond-workers.md (#1076),
+// with rev 2's oracle (Review r1 MF7, r2 MF-3).
 //
-// Each case runs a chain on a turn core that reschedules itself through one of the paths
-// #1074's worker budget doesn't cover, and a detached task that sends `.stop` 20 ms after the
-// chain's first step. A fair core lets the stop step: the chain ends `.stop`. A starved one ends
-// at its cap: the chain ends `.cap`, and the case fails. The cap is the hang bound: the chain
-// stops itself after `cap` steps, so a starved run ends as a failure, not a hang (a starved
-// thread can't run a timer that would end it).
+// Each case runs a chain on a turn core that reschedules itself through one path #1074's worker
+// budget doesn't cover. Beside it:
+//   - a stopper task that opens a ready latch before the chain starts, then sends `.stop` 20 ms
+//     after the chain's first step. A run whose stopper never reported ready within 1 s is
+//     `inconclusive`, not starved;
+//   - an independent bystander actor that pings itself every 1 ms; its pings while the chain runs
+//     are the measure of whether anything else got the thread;
+//   - the worker width: `activeProcessorCount`, the CPUs the process may use (Linux
+//     `Cpus_allowed_list`) and `LIBDISPATCH_COOPERATIVE_POOL_STRICT`, printed with the result.
+//     `taskset -c 0` is one CPU, not one thread; the strict pool on macOS is one thread.
+// A fair core lets the stop step: the chain ends `.stop`. A starved one ends at its cap (`.cap`).
+// The verdict line reads the stop, the cap and the bystander together.
 //
 // Paths (the plan's §2):
 //   .afterBatch  (B1) each step arms its own `.afterBatch` follow-up: a chain of `continueBatch` jobs;
-//   .selfQueue   (B2) each step `turn.queue`s its successor behind the chain's unheld key: released
-//                     up to `maxReleasesPerBatch`, then a continuation; the fix covers it at B1's site;
+//   .selfQueue   (B2) each step `turn.queue`s its successor behind the chain's unheld key;
 //   .dueTimer    (C)  each step arms a timer at `turn.now`: the sleeper's wake loop with no sleep;
 //   .selfMail    (D)  each step's `flush` posts mail to its own core: mailbox wakes;
-//   .selfSend    (E)  each step's `flush` sends to its own core: one segment that never ends.
-// Expected before #1076's fix: under one thread, all five end `.cap`; E ends `.cap` on any pool
-// (the segment holds the actor, whatever the pool). After the fix: all five end `.stop`.
-// The cap (150,000 steps) is each case's hang bound; the suite's one-minute limit is the second.
+//   .selfSend    (E)  each step's `flush` sends to its own core: one segment that never ends;
+//   .selfQuery   (E2) each answer emits an output whose `flush` queries the same core again:
+//                     a loop at constant depth through `drainProducts`, in one segment;
+//   .abandonLoop (E3) each abandonment restarts the key, arms an `.afterWork` follow-up and ends
+//                     the key before its gate launches: the close queues the next abandonment,
+//                     which the same segment pops.
+// Expected before #1076's fix: B1–D end `.cap` on one CPU and `.stop` on the default pool (run 1
+// at 244ba6ed showed this); E, E2 and E3 end `.cap` on every pool. E2 and E3 are expected by
+// reading; this probe is their first run. After the fix (§4 of the plan): B1–D end `.stop`, and
+// E, E2 and E3 stop at the tripwire, which these chains' caps (150,000) are above only when the
+// test override sets a small budget; the code PR's exit tests cover that.
 //
 // Run: copy into Tests/SwiftStateTurnsTests/ on a throwaway probe branch, build once, then each
-// path alone, on one CPU and on the default pool:
-//   taskset -c 0 swift test --skip-build --filter "CoreFairnessProbe/afterBatch"
-//   taskset -c 0 swift test --skip-build --filter "CoreFairnessProbe/selfQueue"
-//   taskset -c 0 swift test --skip-build --filter "CoreFairnessProbe/dueTimer"
-//   taskset -c 0 swift test --skip-build --filter "CoreFairnessProbe/selfMail"
-//   taskset -c 0 swift test --skip-build --filter "CoreFairnessProbe/selfSend"
-// (the same five without `taskset`), 3 runs each. Report every run's `P1076` line.
+// path alone, under an out-of-process bound (a `.ignoresCancel` start can't be ended by
+// `.timeLimit`):
+//   timeout 120 taskset -c 0 swift test --skip-build --filter "CoreFairnessProbe/<path>"
+//   timeout 120 swift test --skip-build --filter "CoreFairnessProbe/<path>"
+// for each of afterBatch, selfQueue, dueTimer, selfMail, selfSend, selfQuery, abandonLoop, 3 runs
+// each. On macOS (not the Mac build slot: a cloud or CI macOS host), the one-thread run is
+//   LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test --skip-build --filter "CoreFairnessProbe/<path>"
+// Report every run's `P1076` line and the exit status (124 = the bound fired).
 // Self-contained: it uses nothing from the target's Support folder. Not part of the repository's tests.
 
 import Foundation
@@ -42,6 +56,8 @@ struct SelfChainMachine: TurnMachine {
         case dueTimer
         case selfMail
         case selfSend
+        case selfQuery
+        case abandonLoop
 
         var description: String {
             switch self {
@@ -50,6 +66,8 @@ struct SelfChainMachine: TurnMachine {
             case .dueTimer: "dueTimer"
             case .selfMail: "selfMail"
             case .selfSend: "selfSend"
+            case .selfQuery: "selfQuery"
+            case .abandonLoop: "abandonLoop"
             }
         }
     }
@@ -60,7 +78,15 @@ struct SelfChainMachine: TurnMachine {
         case stop
     }
 
-    enum Effect: Sendable {}
+    enum Effect: Sendable {
+        /// E3's gate: never launched, because the key ends in the step that armed it.
+        case gate
+    }
+
+    enum Query: Sendable {
+        case step
+    }
+    typealias Answer = Int
 
     @PlainData
     enum StopCause: Sendable, Equatable {
@@ -110,6 +136,18 @@ struct SelfChainMachine: TurnMachine {
         }
     }
 
+    /// E2: one step per answer; its output makes `flush` query again.
+    mutating func answer(_ query: Query, _ turn: inout Turn<SelfChainMachine>) -> Int {
+        advance(&turn)
+        return steps
+    }
+
+    /// E3: the closed follow-up's abandonment is the chain's next step.
+    mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<SelfChainMachine>) {
+        guard via == .abandonLoop else { return }
+        advance(&turn)
+    }
+
     mutating func handleMail(_ mail: Int, _ turn: inout MailTurn<SelfChainMachine>) {
         guard stopped == nil else { return }
         steps += 1
@@ -140,8 +178,14 @@ struct SelfChainMachine: TurnMachine {
             _ = turn.queue(.stepped, behind: Self.chainKey)
         case .dueTimer:
             turn.timer(at: turn.now, for: Self.chainKey, .stepped)
-        case .selfMail, .selfSend:
+        case .selfMail, .selfSend, .selfQuery:
             turn.emit(.next(via), for: Self.chainKey)
+        case .abandonLoop:
+            // Restart the key (ended by the previous step), arm a follow-up on it, and end it in
+            // the same step: the follow-up closes unrun (`handleAbandoned(id, .keyEnded)`, Turn.swift:235).
+            _ = turn.start(Self.chainKey)
+            _ = turn.followUp(.stepped, 0, of: Self.chainKey, .afterWork(.gate, deadline: nil))
+            turn.end(Self.chainKey)
         }
     }
 
@@ -192,7 +236,9 @@ actor SelfChainActor: TurnActor {
     }
 
     @concurrent nonisolated func perform(_ effect: SelfChainMachine.Effect) async -> SelfChainMachine.Input? {
-        switch effect {}
+        switch effect {
+        case .gate: return nil
+        }
     }
 
     func flush(_ outputs: consuming [SelfChainMachine.Out]) {
@@ -204,7 +250,8 @@ actor SelfChainActor: TurnActor {
                 switch via {
                 case .selfMail: _ = post(1)
                 case .selfSend: send(.stepped)
-                case .afterBatch, .selfQueue, .dueTimer: break
+                case .selfQuery: _ = query(.step)
+                case .afterBatch, .selfQueue, .dueTimer, .abandonLoop: break
                 }
             }
         }
@@ -212,6 +259,24 @@ actor SelfChainActor: TurnActor {
 
     var steps: Int { core.read { $0.steps } }
     var stopped: SelfChainMachine.StopCause? { core.read { $0.stopped } }
+}
+
+/// Pings itself every 1 ms while running; the count is the bystander's progress.
+actor SelfChainBystander {
+    private(set) var pings = 0
+    func ping() { pings += 1 }
+}
+
+/// The worker width this process runs with, as a printable line.
+func selfChainWorkerWidth() -> String {
+    let active = ProcessInfo.processInfo.activeProcessorCount
+    var allowed = "n/a"
+    if let status = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8),
+       let line = status.split(separator: "\n").first(where: { $0.hasPrefix("Cpus_allowed_list:") }) {
+        allowed = line.dropFirst("Cpus_allowed_list:".count).trimmingCharacters(in: .whitespaces)
+    }
+    let strict = ProcessInfo.processInfo.environment["LIBDISPATCH_COOPERATIVE_POOL_STRICT"] ?? "unset"
+    return "activeCPUs=\(active) allowedCPUs=\(allowed) strictPool=\(strict)"
 }
 
 @Suite("Probe: core loops that reschedule without a worker give the thread back (#1076)", .timeLimit(.minutes(1)))
@@ -225,24 +290,61 @@ struct CoreFairnessProbe {
     @Test("C: a timer armed at turn.now by each step") func dueTimer() async { await starved(via: .dueTimer) }
     @Test("D: mail a flush posts to its own core") func selfMail() async { await starved(via: .selfMail) }
     @Test("E: a send a flush makes to its own core") func selfSend() async { await starved(via: .selfSend) }
+    @Test("E2: a query a flush makes to its own core, answered with another output") func selfQuery() async { await starved(via: .selfQuery) }
+    @Test("E3: an abandonment that re-arms and closes a follow-up on its own key") func abandonLoop() async { await starved(via: .abandonLoop) }
 
     /// A stop sent 20 ms after the chain starts must step before the chain's cap.
     private func starved(via: SelfChainMachine.Via) async {
         let chain = SelfChainActor()
+        let stopperReady = SelfChainStarted()
         let stopper = Task.detached {
+            stopperReady.open()
             await chain.started.wait()
             // wall-clock: the stopper is the bystander under test; it only has to run while the chain does
             do { try await safeTaskSleep(for: .milliseconds(20)) } catch { return }
             await chain.send(SelfChainMachine.Input.stop)
         }
         defer { stopper.cancel() }
+        let bystander = SelfChainBystander()
+        let pinger = Task.detached {
+            while !Task.isCancelled {
+                await bystander.ping()
+                // wall-clock: the bystander's cadence; its count, not its timing, is read
+                do { try await safeTaskSleep(for: .milliseconds(1)) } catch { return }
+            }
+        }
+        defer { pinger.cancel() }
+        // The ready latch, bounded: a stopper that never ran makes the run inconclusive.
+        let ready = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await stopperReady.wait(); return true }
+            group.addTask {
+                // wall-clock: the latch's bound only
+                try? await safeTaskSleep(for: .seconds(1))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        let pingsBefore = await bystander.pings
         let clock = ContinuousClock()
         let begin = clock.now
         let answered = (try? await chain.sendAndWait(.start(cap: Self.cap, via: via), cancellation: .ignoresCancel)) != nil
         let elapsed = clock.now - begin
+        let pingsDuring = await bystander.pings - pingsBefore
         let steps = await chain.steps
         let stopped = await chain.stopped
-        print("P1076 via=\(via) answered=\(answered) stopped=\(String(describing: stopped)) steps=\(steps) elapsed=\(elapsed)")
+        let verdict: String
+        if !ready {
+            verdict = "inconclusive"
+        } else if stopped == .stop {
+            verdict = "fair"
+        } else if stopped == .cap {
+            verdict = pingsDuring == 0 ? "starved" : "capped-with-bystander"
+        } else {
+            verdict = "inconclusive"
+        }
+        print("P1076 via=\(via) verdict=\(verdict) stopperReady=\(ready) answered=\(answered) stopped=\(String(describing: stopped)) steps=\(steps) bystanderPings=\(pingsDuring) elapsed=\(elapsed) \(selfChainWorkerWidth())")
         #expect(answered, "\(via): the chain's start was never answered")
         #expect(stopped == .stop, "\(via): the chain ran \(steps) steps to its cap; the stop never stepped beside it")
     }
