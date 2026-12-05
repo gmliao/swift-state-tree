@@ -143,7 +143,7 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
         coreWaitsLeft = replies.waits.count + replies.dropped.count + replies.slots.waits.count + replies.slots.ready.count
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
             + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count }
-            + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
+            + model.stopCallersAfterEnd.count
             + model.coreBarrierWaits.actionJobs.count
             + model.testWaitsParked
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count

@@ -208,6 +208,7 @@ enum KeeperCensus {
             "model.drainPhase": .model,
             "model.stopPhase": .model,
             "model.stopAwaitsInitialization": .model,
+            "model.stopCallersAfterEnd": .model,
             "model.endsCoreAfterInitialization": .model,
             "model.drainRequested": .model,
             "model.loopEpoch": .model,

@@ -40,6 +40,16 @@ enum KeeperBarrierKey: Hashable, Sendable {
     /// `.tickRecordTaken` (`runTick` returns after `submitTurnRecord`); on a tickless land (`nil`)
     /// the end of the input drain the tick started (`runTick` awaits `runInputDrain`).
     case tick(Int64?)
+    /// A stop's callers (a `.shutdown`, and a second one that joins it, #953 step 3): released
+    /// by the stop's end (`answerStopCallers`), the drain's or the record's. At the core's end
+    /// they move to `stopCallersAfterEnd` while the stop keeps them (§3.1), else are answered.
+    case drained
+    /// Stops that arrived before the initialization ended (`forceShutdown`'s
+    /// `ensureInitialized`, #953 W2): released at its end (`beginStopAfterInitialization`), each
+    /// then admitted and waited again on `.drained` in the same step. Never answered by a drain
+    /// that ends before it (Review r1 on #969, MF4: a land failure's drain during OnInitialize's
+    /// resolvers).
+    case stopAfterInitialization
 }
 
 /// The test-only waits (`.awaitTest`, #953 W4). Each is answered once its condition holds, at
@@ -112,20 +122,13 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// A freeze's callers, by generation: answered true once the in-flight work is 0 with that
     /// generation still in effect, false at its timeout or its release.
     var freeze: [UInt64: [InputID]] = [:]
-    /// The drain's callers (a `.shutdown`, and a second one that joins it): answered by
-    /// `.drainFinished`'s step (K2-2 commit 1b).
-    var drained: [InputID] = []
-    /// Stops that arrived before the initialization ended (`forceShutdown`'s `ensureInitialized`):
-    /// admitted at its end, never answered by a drain that ends before it (Review r1 on #969,
-    /// MF4: a land failure's drain during OnInitialize's resolvers).
-    var stopsAwaitingInitialization: [InputID] = []
     /// `waitForActionJobs`' callers (`.awaitActionJobs`) in arrival order, each with the jobs
     /// registered when it arrived: answered by the first step after which none of them is in the
     /// job table, or by the core's end (4d-5 PR B, B2).
     var actionJobs: [KeeperActionJobsWait] = []
 
     var isEmpty: Bool {
-        freeze.isEmpty && drained.isEmpty && stopsAwaitingInitialization.isEmpty && actionJobs.isEmpty
+        freeze.isEmpty && actionJobs.isEmpty
     }
 }
 
@@ -1101,7 +1104,7 @@ extension KeeperModel: TurnMachine {
                 for caller in releasePlainWaits(&turn, where: { $0 == .drainEnded }) { turn.reply(to: caller, .success(.done)) }
                 // The land is destroyed: the core ends here (4d-4, the owner's teardown), or at
                 // the initialization's end when the drain overtook it, whose waiters and parked
-                // stops that end answers (`stopsAwaitingInitialization`, Review r1 on #969, MF4).
+                // stops that end answers (`.stopAfterInitialization`, Review r1 on #969, MF4).
                 if didInitialize {
                     endCore(behavior, store, &turn)
                 } else {
@@ -1123,17 +1126,17 @@ extension KeeperModel: TurnMachine {
             // returns with them (Review r2 on #1063, MF3); otherwise it is answered at once.
             guard turn.isLive(.land) else {
                 if let caller = turn.input {
-                    if stopKeepsCallersAfterTheEnd { coreBarrierWaits.drained.append(caller) } else { turn.reply(to: caller, .success(.done)) }
+                    if stopKeepsCallersAfterTheEnd { stopCallersAfterEnd.append(caller) } else { turn.reply(to: caller, .success(.done)) }
                 }
                 break
             }
             guard didInitialize else {
                 if let caller = turn.input {
-                    coreBarrierWaits.stopsAwaitingInitialization.append(caller)
+                    let parked = parkPlainWait(caller, on: .stopAfterInitialization, behavior, store, &turn)
                     // Counted as an initialization waiter, as the actor's `forceShutdown` counts
                     // when it enters `ensureInitialized` behind a started initialization (Review
                     // r2 on #1074); a stop that arrives before the start isn't, on either path.
-                    if initializationPhase != .notStarted { store.testHooks.initializationArrivals += 1 }
+                    if parked && initializationPhase != .notStarted { store.testHooks.initializationArrivals += 1 }
                 }
                 stopAwaitsInitialization = true
                 break
@@ -1484,14 +1487,13 @@ extension KeeperModel: TurnMachine {
         // after the record and the drain (Review r7 on #1004, should 1).
         // Only after a finished drain: an end before it (`.endCoreForTesting`, a teardown) would
         // strand them (Review r8, should 2).
+        // A barrier wait can't outlive `endAll`, so the kept callers move to a plain array
+        // (`stopCallersAfterEnd`, #953 §3.1), in arrival order.
         var done: [InputID] = []
-        if !stopKeepsCallersAfterTheEnd {
-            done = coreBarrierWaits.drained
-            coreBarrierWaits.drained.removeAll()
-        }
+        let stopCallers = releasePlainWaits(&turn, where: { $0 == .drained })
+        if stopKeepsCallersAfterTheEnd { stopCallersAfterEnd += stopCallers } else { done = stopCallers }
         done += releasePlainWaits(&turn, where: { $0 == .drainEnded })
-        done += coreBarrierWaits.stopsAwaitingInitialization
-        coreBarrierWaits.stopsAwaitingInitialization.removeAll()
+        done += releasePlainWaits(&turn, where: { $0 == .stopAfterInitialization })
         stopAwaitsInitialization = false
         // Every job wait is answered here, jobs still running or not: a job's result can still
         // step after `endAll` (`TurnActor`), but nothing waits on it. A caller that arrives later
@@ -1810,7 +1812,7 @@ extension KeeperModel {
         case .refused(_, .cancelled):
             turn.reply(to: caller, .failure(CancellationError()))
         case .refused(_, .ended):
-            turn.reply(to: caller, plainWaitEndAnswer(key, behavior, store))
+            answerEndedPlainWait(caller, key, behavior, store, &turn)
         case .refused(_, .noWaiter):
             break
         case .expired:
@@ -1823,6 +1825,17 @@ extension KeeperModel {
     /// (#953 step 2).
     mutating func releasePlainWaits(_ turn: inout Turn<KeeperModel<State>>, where matches: (KeeperBarrierKey) -> Bool) -> [InputID] {
         turn.release(where: matches).map(\.caller)
+    }
+
+    /// A `.plain` wait the core's end refused or ended: a stop's caller is kept while its stop
+    /// keeps its callers (`stopCallersAfterEnd`, #953 §3.1, the defensive way in), the rest are
+    /// answered as `endCore` answers them.
+    mutating func answerEndedPlainWait(_ caller: InputID, _ key: KeeperBarrierKey, _ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
+        if key == .drained && stopKeepsCallersAfterTheEnd {
+            stopCallersAfterEnd.append(caller)
+            return
+        }
+        turn.reply(to: caller, plainWaitEndAnswer(key, behavior, store))
     }
 
     /// What an ended core answers a `.plain` production wait: the initialization's answer, or
@@ -1856,8 +1869,7 @@ extension KeeperModel {
     mutating func beginStopAfterInitialization(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
         guard stopAwaitsInitialization else { return }
         stopAwaitsInitialization = false
-        let waiting = coreBarrierWaits.stopsAwaitingInitialization
-        coreBarrierWaits.stopsAwaitingInitialization.removeAll()
+        let waiting = releasePlainWaits(&turn, where: { $0 == .stopAfterInitialization })
         for caller in waiting { admitStop(behavior, store, &turn, caller: caller) }
         if waiting.isEmpty { admitStop(behavior, store, &turn, caller: nil) }
     }
@@ -1874,7 +1886,7 @@ extension KeeperModel {
             if let caller { turn.reply(to: caller, .success(.done)) }
             return
         }
-        if let caller { coreBarrierWaits.drained.append(caller) }
+        if let caller { parkPlainWait(caller, on: .drained, behavior, store, &turn) }
         guard stopPhase == .notStarted else { return }
         stopBegin(behavior, store, &turn)
     }
@@ -2375,7 +2387,7 @@ extension KeeperModel {
     /// `shutdownIfIdle(cause: .forceShutdown)` on the core: joins a started drain, or, on an
     /// empty land, sets the drain flag in this step, releases the held inputs, ends the leaves in
     /// flight and the action jobs, and asks the owner to start the drain (M7). Callers wait in
-    /// `coreBarrierWaits.drained`.
+    /// the barrier's `.drained`.
     mutating func stopStartsDrain(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
         stopPhase = .draining
         startDrainIfIdle(behavior, store, &turn, cause: .forceShutdown)
@@ -2452,8 +2464,9 @@ extension KeeperModel {
         case .notStarted, .draining, .ended: break
         }
         if stopPhase == .draining { stopPhase = .ended }
-        let waiting = coreBarrierWaits.drained
-        coreBarrierWaits.drained.removeAll()
+        // After the core's end the barrier holds none: its callers are the kept ones (§3.1).
+        let waiting = stopCallersAfterEnd + releasePlainWaits(&turn, where: { $0 == .drained })
+        stopCallersAfterEnd.removeAll()
         for caller in waiting { turn.reply(to: caller, .success(.done)) }
     }
 
@@ -2902,7 +2915,7 @@ extension KeeperModel {
         let released = turn.release { key in
             switch key {
             case let .leaveEnd(player, generation): inFlight[player] != generation
-            case .test, .initialized, .drainEnded, .tick: false
+            case .test, .initialized, .drainEnded, .tick, .drained, .stopAfterInitialization: false
             }
         }
         guard !released.isEmpty else { return false }
@@ -2939,11 +2952,11 @@ extension KeeperModel {
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         // By key, not payload (#953 §3): `.plain` doesn't tell the waits apart.
         switch ended.key {
-        case .initialized, .drainEnded, .tick:
+        case .initialized, .drainEnded, .tick, .drained, .stopAfterInitialization:
             // The backstop for a wait that slipped past `endCore`'s releases: what `endCore`
             // answers (#953 §3). Their senders are `.ignoresCancel`, so nothing withdraws them.
             switch why {
-            case .ended: turn.reply(to: ended.caller, plainWaitEndAnswer(ended.key, behavior, store))
+            case .ended: answerEndedPlainWait(ended.caller, ended.key, behavior, store, &turn)
             case .withdrawn, .answered: break
             case .timedOut: preconditionFailure("#953: \(ended.key) has no timeout")
             }

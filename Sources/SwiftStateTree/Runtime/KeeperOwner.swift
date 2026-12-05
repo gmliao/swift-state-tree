@@ -547,7 +547,7 @@ extension LiveLandTurns {
     }
 
     /// `LandKeeper.forceShutdown()`: the `.shutdown` call (`.control`). A stop that arrives
-    /// during the initialization begins at its end (`stopsAwaitingInitialization`), as the
+    /// during the initialization begins at its end (the barrier's `.stopAfterInitialization`), as the
     /// keeper's `forceShutdown` awaits `ensureInitialized` first; concurrent stops join one
     /// drain. Non-throwing, as the keeper's.
     func forceShutdown() async {

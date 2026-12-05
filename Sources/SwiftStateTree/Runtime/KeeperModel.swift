@@ -225,6 +225,11 @@ struct KeeperModel<State: StateNodeProtocol> {
     var stopPhase: StopPhase = .notStarted
     /// A `.shutdown` arrived before the initialization ended: the stop begins at its end.
     var stopAwaitsInitialization: Bool = false
+    /// A stop's callers kept past the core's end (#953 §3.1): a barrier wait can't outlive
+    /// `endAll`, so `endCore` moves the `.drained` waiters here while the stop still waits for
+    /// its tick, its shutdown turn or its record (`stopKeepsCallersAfterTheEnd`), and a late
+    /// `.shutdown` after the end joins them. `answerStopCallers` answers them, in arrival order.
+    var stopCallersAfterEnd: [InputID] = []
     /// The drain finished before the initialization ended (a land failure during OnInitialize's
     /// resolvers): the core ends at the initialization's end instead, after its waiters and its
     /// parked stops are answered (`endCore`, 4d-4).

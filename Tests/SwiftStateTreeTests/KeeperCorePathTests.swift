@@ -1488,19 +1488,21 @@ struct KeeperCorePathTests {
         let stop = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
         let recording = await pair.harness.differentialRead().model
-        #expect(recording.stopPhase == .recording && recording.coreBarrierWaits.drained.count == 1, "stop \(recording.stopPhase), waits \(recording.coreBarrierWaits)")
+        let recordingStops = await pair.harness.barrierWaitersForTesting(on: .drained)
+        #expect(recording.stopPhase == .recording && recordingStops == 1, "stop \(recording.stopPhase), waits \(recordingStops)")
         // A drain that overtakes the record (at 4d-5, the empty-room timer's): the flag, then the
         // owner's `.drainStart`.
         await pair.harness.markDraining(cause: .forceShutdown)
         await pair.harness.drive(.drainStart)
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished: \(await pair.harness.differentialRead().model.drainPhase)"); return }
         let ended = await pair.harness.differentialRead().model
-        #expect(ended.coreBarrierWaits.drained.count == 1, "the core's end answered the recording stop: waits \(ended.coreBarrierWaits), stop \(ended.stopPhase)")
+        // A barrier wait can't outlive the end: the kept caller moved to `stopCallersAfterEnd` (#953 §3.1).
+        #expect(ended.stopCallersAfterEnd.count == 1, "the core's end answered the recording stop: kept \(ended.stopCallersAfterEnd), stop \(ended.stopPhase)")
         // A late stop after the end joins the kept one and is answered with it (Review r2 on
         // #1063, MF3).
         let late = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 2) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.count == 2, "the late stop was answered before the record")
+        #expect(await pair.harness.differentialRead().model.stopCallersAfterEnd.count == 2, "the late stop was answered before the record")
         recordHold.release()
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered .done after its record"); return }
         guard case .success(.done)? = await resultWithinHangBound(late) else { Issue.record("the late stop wasn't answered .done after the record"); return }

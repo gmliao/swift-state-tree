@@ -3032,7 +3032,7 @@ extension KeeperCoreDifferentialTests {
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.shutdown) }) else {
             Issue.record("the stop after the failure's drain wasn't answered"); return
         }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 0)
     }
 
     @Test("A tickless [join, shutdown] batch whose join report is refused emits the failure's teardown, not an ordinary drain start (Review r1 on #969, MF3): the teardown runs before the stop goes on, which then joins it")
@@ -3086,7 +3086,8 @@ extension KeeperCoreDifferentialTests {
         let mid = await pair.harness.differentialRead().model
         #expect(!mid.shutdownTurnApplied, "the drain dropped the shutdown item before its turn")
         #expect(mid.stopPhase == .draining, "the stop moved on with the drain before its end: \(mid.stopPhase)")
-        #expect(mid.pendingItems.isEmpty && mid.coreBarrierWaits.drained.count == 1, "\(mid.pendingItems.count), \(mid.coreBarrierWaits)")
+        let midStops = await pair.harness.barrierWaitersForTesting(on: .drained)
+        #expect(mid.pendingItems.isEmpty && midStops == 1, "\(mid.pendingItems.count), \(midStops)")
         notifyHold.release()
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered .done"); return }
         let after = await pair.harness.differentialRead().model
@@ -3337,7 +3338,8 @@ extension KeeperCoreDifferentialTests {
         let stop = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
         let parked = await pair.harness.differentialRead().model
-        #expect(parked.coreBarrierWaits.stopsAwaitingInitialization.count == 1 && parked.coreBarrierWaits.drained.isEmpty, "\(parked.coreBarrierWaits)")
+        let parkedWaits = (await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization), await pair.harness.barrierWaitersForTesting(on: .drained))
+        #expect(parkedWaits == (1, 0), "\(parkedWaits)")
         switch end {
         case .done, .doneStartingLoops:
             gate.release()
@@ -3350,8 +3352,8 @@ extension KeeperCoreDifferentialTests {
             await pair.harness.drive(.drainStart)
             guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
             let held = await pair.harness.differentialRead().model
-            #expect(held.coreBarrierWaits.stopsAwaitingInitialization.count == 1 && held.coreBarrierWaits.drained.isEmpty,
-                    "the stop waits for the initialization, not the drain: \(held.coreBarrierWaits)")
+            let heldWaits = (await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization), await pair.harness.barrierWaitersForTesting(on: .drained))
+            #expect(heldWaits == (1, 0), "the stop waits for the initialization, not the drain: \(heldWaits)")
             #expect(!held.didInitialize, "the initializer is still held")
             gate.release()
         }
@@ -3366,7 +3368,7 @@ extension KeeperCoreDifferentialTests {
         let begun = await pair.harness.differentialRead().model
         // Every end begins the stop (`admitStop`); after a finished drain its arm 1 joins that
         // drain and is answered in the same step.
-        #expect(begun.coreBarrierWaits.stopsAwaitingInitialization.isEmpty, "the stop is still parked: \(begun.coreBarrierWaits)")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization) == 0, "the stop is still parked")
         #expect(begun.stopPhase != .notStarted, "the stop wasn't begun: \(begun.stopPhase)")
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered after the initialization"); return }
         let after = await pair.harness.differentialRead().model
@@ -3467,12 +3469,12 @@ extension KeeperCoreDifferentialTests {
         guard await hold.waitUntilEntered("the drain's start") else { return }
         let second = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 2) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.count == 2, "both stops wait for the one drain")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 2, "both stops wait for the one drain")
         hold.release()
         // `.drainFinished`'s step answers both: read right after it, so a lost answer fails
         // here, not at the hang bound (mutant m6 at db097c23).
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.isEmpty, "the drain's end left its callers waiting")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 0, "the drain's end left its callers waiting")
         for (name, stop) in [("first", first), ("second", second)] {
             guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the \(name) stop wasn't answered .done"); return }
         }
@@ -3481,12 +3483,13 @@ extension KeeperCoreDifferentialTests {
         // right after its step, so a parked stop fails here, not at the hang bound.
         let third = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 3) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.isEmpty, "the late stop was parked")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 0, "the late stop was parked")
         guard case .success(.done)? = await resultWithinHangBound(third) else {
             Issue.record("the stop after the drain wasn't answered"); return
         }
         let after = await pair.harness.differentialRead().model
-        #expect(after.coreBarrierWaits.drained.isEmpty && after.stopPhase == .ended, "\(after.coreBarrierWaits), \(after.stopPhase)")
+        let afterStops = await pair.harness.barrierWaitersForTesting(on: .drained)
+        #expect(afterStops == 0 && after.stopPhase == .ended, "\(afterStops), \(after.stopPhase)")
         #expect(await pair.harness.flushed.filter { if case .drainStarting = $0 { true } else { false } }.count == 1, "one drain")
     }
 
@@ -3504,8 +3507,8 @@ extension KeeperCoreDifferentialTests {
         let coreStop = Task { try await pair.harness.call(.shutdown) }
         guard await coreHold.waitUntilEntered("the core's drain start") else { return }
         let coreHeld = await pair.digest()
-        // The stop's caller waits in `coreBarrierWaits.drained`, answered by `.drainFinished`.
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.count == 1, "the core's stop caller waits for the drain")
+        // The stop's caller waits on the barrier's `.drained`, answered by `.drainFinished`.
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 1, "the core's stop caller waits for the drain")
         #expect(coreHeld.players.isEmpty && coreHeld.pendingSequences.isEmpty && coreHeld.isDraining, "\(coreHeld)")
         let heldLog = coreHeld.log
         #expect(!(await pair.harness.differentialRead().model.destroyHandlersStarted), "the destroy runs after the turn")
@@ -4197,7 +4200,7 @@ extension KeeperCoreDifferentialTests {
         guard await coreGate.waitUntilEntered("the core's OnInitialize resolver") else { return }
         let stop = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.stopsAwaitingInitialization.count == 1)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization) == 1)
         CoreDiffHandlerReentry.register(pair.landID) { [source] in
             source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: OnInitialize's re-entry the sentinel refuses
         }
