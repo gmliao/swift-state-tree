@@ -52,7 +52,7 @@ private func phaseOffsetLand(
 /// A clock that moves only when the test advances it. Each sleep the loop starts is reported in
 /// order (`nextSleep()`), so the test waits for the loop to reach its next sleep (no timing)
 /// and then advances to that deadline, which resumes it.
-private final class ManualTickClock: @unchecked Sendable {
+final class ManualTickClock: @unchecked Sendable {
     private let lock = NSLock()
     private var current: ContinuousClock.Instant
     private var sleepers: [UInt64: (deadline: ContinuousClock.Instant, continuation: CheckedContinuation<Void, Never>)] = [:]

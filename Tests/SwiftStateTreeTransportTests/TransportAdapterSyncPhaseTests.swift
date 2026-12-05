@@ -1216,8 +1216,10 @@ extension SyncPhaseFixture {
     "A late joiner flipped in a turn decodes every frame (#69, #90)"
 )
 struct TransportAdapterSyncPhaseJoinFlipTests {
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
     @Test(
         "A joiner flipped after a broadcast dynamic key was defined decodes every later frame, and so does the member",
+        .actorPath,
         arguments: SyncPhaseEncoding.allCases
     )
     func flippedJoinerDecodesBroadcastKeysDefinedBeforeItJoined(encoding: SyncPhaseEncoding) async throws {
@@ -1238,7 +1240,8 @@ struct TransportAdapterSyncPhaseJoinFlipTests {
         #expect(joiner.view == (try await fixture.serverView(second: true)))
     }
 
-    @Test("path index on (the schema's path table): member and flipped joiner decode every frame")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("path index on (the schema's path table): member and flipped joiner decode every frame", .actorPath)
     func pathIndexMemberAndJoinerDecode() async throws {
         let fixture = try await SyncPhaseFixture.make(encoding: .messagepack, realMessagePack: true, pathIndex: true)
         // Every kind of path: top-level values, map keys, nested map keys, per-player slices.

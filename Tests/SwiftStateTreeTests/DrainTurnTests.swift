@@ -348,7 +348,8 @@ struct DrainTurnTests {
         #expect(weakTransport == nil, "the keeper no longer keeps its transport alive")
     }
 
-    @Test("Tick land: a drain while a tick turn is held at its record waits for that tick")
+    // `.actorPath`: holds inside the actor's drain turn, a point the core doesn't take through `installHolds`
+    @Test("Tick land: a drain while a tick turn is held at its record waits for that tick", .actorPath)
     func drainWaitsForTickInFlight() async throws {
         let hold = FirstTurnRecordHold()
         let keeper = LandKeeper<DrainTestState>(
@@ -538,7 +539,8 @@ struct DrainTurnTests {
         #expect(await keeper.playerCount() == 0)
     }
 
-    @Test("Tick land: a drain waits for every overlapping tick, not only the last to start")
+    // `.actorPath`: holds inside the actor's drain turn, a point the core doesn't take through `installHolds`
+    @Test("Tick land: a drain waits for every overlapping tick, not only the last to start", .actorPath)
     func drainWaitsForOverlappingTicks() async throws {
         let hold = FirstTurnRecordHold()
         let keeper = LandKeeper<DrainTestState>(

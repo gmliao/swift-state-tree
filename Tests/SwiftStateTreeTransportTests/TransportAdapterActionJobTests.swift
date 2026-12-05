@@ -316,7 +316,8 @@ struct TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting().slots == 0)
     }
 
-    @Test("A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read")
+    // `.actorPath`: it holds `.actionSubmitted`, which the core doesn't take.
+    @Test("A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read", .actorPath)
     func disconnectDuringSubmitReturn() async throws {
         let f = await makeFixture()
         try await f.join(s1, c1, as: "p1")
@@ -338,7 +339,8 @@ struct TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1))
     }
 
-    @Test("An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped", arguments: [false, true])
+    // `.actorPath`: it holds `.actionSubmitted`, which the core doesn't take.
+    @Test("An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped", .actorPath, arguments: [false, true])
     func staleIntakeAnswer(unregistered: Bool) async throws {
         let f = await makeFixture()
         try await f.join(s1, c1, as: "p1")

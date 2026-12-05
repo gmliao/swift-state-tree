@@ -81,12 +81,19 @@ enum LandExecutorSource: Sendable {
 final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable {
     private let lock = NSLock()
     private weak var stored: LandKeeper<State>?
-    init(_ keeper: LandKeeper<State>?) { stored = keeper }
+    private var hadKeeper = false
+    init(_ keeper: LandKeeper<State>?) {
+        stored = keeper
+        hadKeeper = keeper != nil
+    }
     /// Set once, at the end of the keeper's init, for a core the keeper builds.
     var keeper: LandKeeper<State>? {
         get { lock.withLock { stored } }
-        set { lock.withLock { stored = newValue } }
+        set { lock.withLock { stored = newValue; if newValue != nil { hadKeeper = true } } }
     }
+    /// Whether the keeper this core was built for has been released. A core with no owner (the
+    /// differential's twin) is never released.
+    var isReleased: Bool { lock.withLock { hadKeeper && stored == nil } }
 }
 
 /// The keeper's test holds, as the core's action-job effect reads them (4d-5 PR B, 3c): set by
@@ -106,12 +113,13 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
         return lock.withLock { stored }
     }
 
-    /// Whether the owner's flush sends `.drainStart` from a task after the `.drainStart` hold.
-    /// Only a test that asks for it (`holdsDrainStart`): a hook for another point leaves the
-    /// unheld order alone (Review r1 on #1063).
-    var holdsDrainStart: Bool {
-        guard installed.load(ordering: .acquiring) else { return false }
-        return lock.withLock { detoursDrainStart }
+    /// The hold points a drain's start takes before `.drainStart`, or nil when it takes none:
+    /// the flag and the hook read under one lock (Review r3 on #1063), at the flush that decides.
+    /// Only a test that asks for it (`holdsDrainStart` at install): a hook for another point
+    /// leaves the unheld order alone (Review r1 on #1063).
+    var drainStartDetour: HoldPoints<LandKeeperHoldPoint>? {
+        guard installed.load(ordering: .acquiring) else { return nil }
+        return lock.withLock { detoursDrainStart ? stored : nil }
     }
 
     /// Installs (or, with nil, removes) the hook.
@@ -192,20 +200,205 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     }
 
     /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills
-    /// the weak box once it exists) and the keeper's executor host. Until 4e's loop drivers, it
-    /// configures no loops: `.startLoops` is answered `.initializeDone` with both flags false.
+    /// the weak box once it exists) and the keeper's executor host. It owns its loops (4e):
+    /// `.startLoops` configures them (`configureLoops`), then sends `.initializeDone`.
     init(owned model: KeeperModel<State>, behavior: KeeperBehavior<State>, store: KeeperSideStore, executorHost: LandExecutorHost) {
         self.init(
             model: model, behavior: behavior, store: store, owner: nil, executorHost: executorHost,
-            startLoops: { turns, _ in
-                turns.sendNoted(.initializeDone(tickLoopConfigured: false, syncLoopConfigured: false))
-            }
+            startLoops: { turns, epoch in turns.configureLoops(epoch: epoch) }
         )
     }
 
     /// The failure teardown's task (`.failureTeardown`), set at most once by the flush that
     /// stages it: kept so a test can await its end (`waitForTeardownTasksForTesting`).
     nonisolated let failureTeardown = KeeperDrainHandle()
+
+    // MARK: The loop drivers (4d-5 PR C, 4e)
+
+    /// The clock the tick loop reads and sleeps on, read once in the init as the keeper's
+    /// (`TickLoopClock.forNewKeepers`: the continuous clock unless a test bound a manual one).
+    private nonisolated let tickLoopClock = TickLoopClock.forNewKeepers
+    private var tickLoop: Task<Void, Never>?
+    private var syncLoop: Task<Void, Never>?
+    /// The tick loop's next deadline, which the sync loop reads for the coincident-sync rule;
+    /// nil from the moment a loop tick starts, as the keeper's.
+    private var nextTickDeadline: ContinuousClock.Instant?
+    /// The running loops' ticket: bumped by every start and cancel, so a loop task that outlives
+    /// its start (cancelled while parked on `ticks`) writes nothing back (Review r1 on #1074). An
+    /// epoch can't tell them apart: a restart may reuse it.
+    private var loopGeneration: UInt64 = 0
+    /// A sync folded into the next tick (`.fold`), handed to that tick's `.tickDue`; a freeze
+    /// drops it (`.dropFold`).
+    private var pendingFold: PendingFold?
+    /// The loops' phase offsets and the tick loop's configuration instant, as the keeper's
+    /// (`LandKeeper.appliedTickPhaseOffset` and the others read them on the core path).
+    private(set) var appliedTickPhaseOffset: Duration?
+    private(set) var tickLoopConfiguredAt: ContinuousClock.Instant?
+    private(set) var appliedSyncPhaseOffset: Duration?
+
+    /// The keeper's `configureLoops`, then `.initializeDone` with the two flags, in one segment.
+    /// A second start (a restart) cancels the old loops before it starts the new ones (S2); the
+    /// old loops' sends carry the old epoch, which the steps drop.
+    func configureLoops(epoch: UInt64) {
+        startLoopTasks(epoch: epoch)
+        sendNoted(.initializeDone(tickLoopConfigured: tickLoop != nil, syncLoopConfigured: syncLoop != nil))
+    }
+
+    /// Starts the loops with `epoch`, after cancelling any running ones: the one place a start
+    /// or a restart creates loop tasks.
+    private func startLoopTasks(epoch: UInt64) {
+        cancelLoops()
+        let generation = loopGeneration
+        let handlers = definition.lifetimeHandlers
+        let tickInterval = handlers.tickInterval
+        if let interval = tickInterval, handlers.tickHandler != nil {
+            startTickLoop(interval: interval, epoch: epoch, generation: generation)
+        }
+        // The sync interval, else the tick interval (the keeper warns at that fallback).
+        if let interval = handlers.syncInterval ?? tickInterval {
+            if handlers.syncInterval == nil {
+                keeperBehavior.logger.warning(
+                    "⚠️ Sync interval not configured for land '\(definition.id)'. Auto-configuring sync to match tick interval (\(interval)). Consider explicitly setting StateSync(every:) in Lifetime block for better control.",
+                    metadata: ["landID": .string(definition.id), "tickInterval": .string("\(interval)"), "autoSyncInterval": .string("\(interval)")]
+                )
+            }
+            startSyncLoop(interval: interval, epoch: epoch)
+        }
+    }
+
+    private func cancelLoops() {
+        loopGeneration &+= 1
+        tickLoop?.cancel()
+        syncLoop?.cancel()
+        tickLoop = nil
+        syncLoop = nil
+        nextTickDeadline = nil
+    }
+
+    /// The keeper's `loopPhaseOffset(interval:)`.
+    private func loopPhaseOffset(interval: Duration) -> Duration {
+        guard keeperBehavior.config.enableLoopPhaseOffset else { return .zero }
+        return LandLoopPhase.offset(landID: keeperBehavior.config.actualLandID ?? definition.id, interval: interval)
+    }
+
+    /// The keeper's tick loop: fixed-rate on `tickLoopClock`, holding the core only for each
+    /// iteration's work, never across its sleep (#910).
+    private func startTickLoop(interval: Duration, epoch: UInt64, generation: UInt64) {
+        let phaseOffset = loopPhaseOffset(interval: interval)
+        let clock = tickLoopClock
+        appliedTickPhaseOffset = phaseOffset
+        tickLoopConfiguredAt = clock.now()
+        let holdBox = keeperHolds
+        tickLoop = Task { [weak self] in
+            if phaseOffset > .zero { await clock.sleepFor(phaseOffset) }
+            var nextTickTime = clock.now() + interval
+            // `if let`, not `guard let`: a guard's binding would hold the core for the whole loop.
+            if let core = self { await core.noteNextTickDeadline(nextTickTime, generation: generation) } else { return }
+            while !Task.isCancelled {
+                if clock.now() < nextTickTime { await clock.sleepUntil(nextTickTime) }
+                await holdBox.holds.at(.tickLoopWake)
+                guard let core = self else { return }
+                // A worker that holds the core (a writer wait, a slow resolver, a record handoff)
+                // keeps `deinit` from cancelling the loops: once the keeper is gone, the loop
+                // stops at its wake, so no tick handler runs on a land nobody owns (Review r1 on
+                // #1074). A core with no owner (the differential's twin) is never released.
+                if core.ownerBox.isReleased { return }
+                await core.loopTick(epoch: epoch, generation: generation)
+                nextTickTime = nextTickTime + interval
+                while nextTickTime <= clock.now() { nextTickTime = nextTickTime + interval }
+                await core.noteNextTickDeadline(nextTickTime, generation: generation)
+            }
+        }
+    }
+
+    /// A stale loop's write is dropped: after a restart, the old loop's last deadline would
+    /// replace the new loop's, and a sync would fold against a tick that won't come.
+    private func noteNextTickDeadline(_ deadline: ContinuousClock.Instant, generation: UInt64) {
+        guard generation == loopGeneration else { return }
+        nextTickDeadline = deadline
+    }
+
+    /// One loop tick: the deadline is cleared (a sync from now on no longer folds into it), and
+    /// the pending fold goes with the tick, read at its start. A call parked on the core barrier
+    /// `ticks` until the tick ended, its record taken, as the keeper's loop awaits `runTick`
+    /// (the maintainer's decision on P-C1, L2 (a)): a tick whose record handoff runs past the
+    /// next deadlines starts no other tick, and the loop then skips to the next deadline. The
+    /// wait ignores the loop's cancel, as `runTick` does: a drain or a restart cancels the loop,
+    /// the tick in flight still ends (or `endCore` answers), and the loop then stops.
+    private func loopTick(epoch: UInt64, generation: UInt64) async {
+        guard !Task.isCancelled, generation == loopGeneration else { return }
+        nextTickDeadline = nil
+        let (fold, foldStart) = takePendingFold()
+        _ = try? await callNoted(.tickDue(fold: fold, foldStart: foldStart, epoch: epoch), cancellation: .ignoresCancel)
+    }
+
+    func takePendingFold() -> (PendingFold?, ContinuousClock.Instant?) {
+        let fold = pendingFold
+        pendingFold = nil
+        return (fold, fold.map { _ in ContinuousClock.now })
+    }
+
+    /// The keeper's sync loop: fixed-rate on the continuous clock, weak across its sleep, as the
+    /// tick loop.
+    private func startSyncLoop(interval: Duration, epoch: UInt64) {
+        let phaseOffset = loopPhaseOffset(interval: interval)
+        appliedSyncPhaseOffset = phaseOffset
+        syncLoop = Task { [weak self] in
+            if phaseOffset > .zero { try? await safeTaskSleep(for: phaseOffset) }
+            var nextSyncTime = ContinuousClock.now + interval
+            while !Task.isCancelled {
+                if ContinuousClock.now < nextSyncTime { try? await safeTaskSleep(until: nextSyncTime) }
+                guard let core = self else { return }
+                // As the tick loop: a released keeper's loop stops at its wake.
+                if core.ownerBox.isReleased { return }
+                await core.loopSync(epoch: epoch)
+                nextSyncTime = nextSyncTime + interval
+                while nextSyncTime <= ContinuousClock.now { nextSyncTime = nextSyncTime + interval }
+            }
+        }
+    }
+
+    /// One loop sync, with the driver's reads made here, as `runSync` makes them.
+    private func loopSync(epoch: UInt64) {
+        guard !Task.isCancelled else { return }
+        // `now` is read in the step, after the sync handler (L4).
+        sendNoted(.syncDue(now: nil, tickDeadline: tickLoop != nil ? nextTickDeadline : nil, foldPending: pendingFold != nil, epoch: epoch))
+    }
+
+    /// Tests: `loopSync` itself, with the tick deadline the tick loop would have noted and the
+    /// current loop epoch, then the same barrier as `driveSyncDueForTesting`: pins the loop's
+    /// own send (its `now` read in the step, L4), not a test's copy of it (Review r2 on #1074).
+    func runLoopSyncForTesting(tickDeadline: ContinuousClock.Instant) async {
+        nextTickDeadline = tickDeadline
+        loopSync(epoch: core.read { $0.loopEpoch })
+        _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
+    }
+
+    /// Tests: one `.syncDue` with fixed readings, as `loopSync` sends it, then a barrier call
+    /// behind it in the core's FIFO (`.awaitActionJobs`, answered at once with no job), so the
+    /// sync's step has run when this returns.
+    func driveSyncDueForTesting(now: ContinuousClock.Instant?, tickDeadline: ContinuousClock.Instant?) async {
+        sendNoted(.syncDue(now: now, tickDeadline: tickDeadline, foldPending: pendingFold != nil, epoch: nil))
+        _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
+    }
+
+    /// Tests: the clock the sync step reads after its handler (`syncNowForTesting`).
+    func setSyncNowForTesting(_ now: (@Sendable () -> ContinuousClock.Instant)?) {
+        bindOwned()
+        store.testHooks.syncNowForTesting = now
+    }
+
+    /// Tests: the tick and sync loops' tasks (4e).
+    func loopTasksForTesting() -> (tick: Task<Void, Never>?, sync: Task<Void, Never>?) { (tickLoop, syncLoop) }
+
+    /// Tests: the tick deadline the sync loop folds against.
+    func nextTickDeadlineForTesting() -> ContinuousClock.Instant? { nextTickDeadline }
+
+    /// Tests: configures the loops again with `epoch`, as a second `.startLoops` would (S2). Its
+    /// `.initializeDone` is not sent: the initialization ended at the first start.
+    func restartLoopsForTesting(epoch: UInt64) {
+        startLoopTasks(epoch: epoch)
+    }
 
     /// Tests: waits until the failure teardown's task, if one was started, has returned. That
     /// task holds the port (so the transport) until it has sent `.drainStart`. The effect
@@ -219,6 +412,10 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     }
 
     deinit {
+        // A keeper dropped without a drain releases its core: its loops end at once instead of
+        // at their next wake.
+        tickLoop?.cancel()
+        syncLoop?.cancel()
         // The core's side holds the armed empty-room timer's ticket: a released core cancels
         // it, as the keeper's deinit cancels its own (Review r2 on #1037), or a long
         // `DestroyWhenEmpty` delay keeps the task asleep until its deadline.
@@ -314,6 +511,15 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
                 await port.waitForWriterDrainForInTurnSync()
             }
             hooks?.noteFollowUpWake(id)
+            // A follow-up's worker holds this core, and a sync-only turn can arm the next one
+            // (events kept by the commit, joins left after it). The keeper's staged Task held
+            // the keeper weakly and ended with it; here the worker stops once the keeper this
+            // core was built for is gone, or the chain would keep the core alive and running
+            // (#700 4d-5 PR C). Nobody can wait on the follow-up's work then, so returning nil
+            // here, which skips `endSyncFollowUp`, leaves no waiter behind. The check runs after
+            // the wait: a custom port whose writer wait never ends keeps the core alive until it
+            // does (the stock ports' waits end with their writers).
+            if ownerBox.isReleased { return nil }
             result = .syncFollowUpDue(id: id)
         case let .awaitRecordTaken(submission, applied, results, endsTickWork):
             if let hooks { await hooks.hold(.recordHandOff) }
@@ -327,7 +533,11 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             // cancels it), runs the resolvers under the job's own abandonment, and its result
             // comes back as `.actionResolved`.
             let resolved = LiveLandTurnsResolved()
+            let holds = keeperHolds.holds
             let task = Task<Void, Never> {
+                // The keeper's `.actionJobStart` hold, at its seam: the job's task started, its
+                // resolvers not yet (the values were built at admission, #769 §3.2).
+                await holds.at(.actionJobStart)
                 do {
                     let ctx = try await ResolverExecutor.executeResolvers(
                         executors: start.executors, resolverContext: start.resolverContext,
@@ -405,6 +615,11 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
             await submission?.taken()
             result = .tickRecordTaken(tickId: tickId)
         case let .shutdownRecord(submission):
+            // The core's record hold, as the other record effects take it (Review r1 on #1074).
+            if let hooks { await hooks.hold(.recordHandOff) }
+            // The keeper's `submitTurnRecord` takes `.turnRecord` for the shutdown turn's record
+            // too: the same seam, so a test can hold a stop at its record on both paths.
+            await keeperHolds.holds.at(.turnRecord)
             await submission?.taken()
             result = .shutdownRecorded
         }
@@ -418,12 +633,24 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         for case let .startLoops(epoch) in outputs {
             startLoops(self, epoch)
         }
+        // The loop driver's fold (4e): held for the next tick, dropped by a freeze.
+        for output in outputs {
+            switch output {
+            case let .fold(fold): pendingFold = fold
+            case .dropFold: pendingFold = nil
+            case .drainStarting: cancelLoops()
+            default: break
+            }
+        }
         for case let .failureTeardown(failure, port) in outputs {
+            // A failing land sends `.drainStart` from this task and emits no `.drainStarting`:
+            // its loops end here (Review r2 on #1037, S6).
+            cancelLoops()
             // The keeper's `runFailureTeardown`: the port hears of the failure, then the drain.
             // Kept, so a test can await it: it holds the port until it returns.
             let wait = hooks?.takeFlushHold(.failureTeardown)
             let holds = keeperHolds.holds
-            let detour = keeperHolds
+            let detour = keeperHolds.drainStartDetour
             failureTeardown.task = Task {
                 if let wait { await wait() }
                 // The keeper's `.landFailedTeardown` hold (4d-5 PR B, from PR C's e5996072): the
@@ -432,7 +659,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
                 await port?.landDidFail(failure)
                 // The keeper's `runFailureTeardown` drains through `drainAfterIdleCheck`, which
                 // takes `.drainStart` too (Review r2 on #1063): the same seam when a test asks.
-                if detour.holdsDrainStart { await detour.holds.at(.drainStart) }
+                if let detour { await detour.at(.drainStart) }
                 await self.sendNoted(.drainStart)
             }
         }
@@ -446,13 +673,12 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
                     await wait()
                     await self.sendNoted(.drainStart)
                 }
-            } else if keeperHolds.holdsDrainStart {
+            } else if let detour = keeperHolds.drainStartDetour {
                 // A live keeper's test hold at `.drainStart` (4d-5 PR B, from PR C's 0da11d62):
                 // the same seam, the drain's start held before `drainBegin`, as the keeper's
                 // `drainAfterIdleCheck`.
-                let holds = keeperHolds.holds
                 Task {
-                    await holds.at(.drainStart)
+                    await detour.at(.drainStart)
                     await self.sendNoted(.drainStart)
                 }
             } else {

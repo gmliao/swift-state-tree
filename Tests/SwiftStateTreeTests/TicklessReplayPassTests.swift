@@ -323,7 +323,8 @@ struct TicklessReplayPassTests {
         #expect(result.serverEventVerification == .passed)
     }
 
-    @Test("A pass that applies several inputs restores its counter; replayed sequences equal live ones")
+    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
+    @Test("A pass that applies several inputs restores its counter; replayed sequences equal live ones", .actorPath)
     func multiInputPassReplaysExactSequences() async throws {
         let keeper = try await makePassKeeper(withPort: true)
         // The join's drain must have ended before the hold goes in: a drain still in its loop
@@ -737,7 +738,8 @@ struct TicklessReplayPassTests {
         #expect(scans <= 4 * (count + 1), "\(scans) queue elements visited for \(count + 1) inputs")
     }
 
-    @Test("Replay doesn't apply an input that left the queue across a pass's await")
+    // `.actorPath`: trap: writes the actor's queue or outcome table (`setInputTurnResultForTesting` / `appendPendingItemForTesting` / `removePendingItemForTesting`)
+    @Test("Replay doesn't apply an input that left the queue across a pass's await", .actorPath)
     func replayRereadsAChangedQueue() async throws {
         let keeper = try await makePassKeeper(withPort: false)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)

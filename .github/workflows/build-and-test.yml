@@ -366,7 +366,8 @@ jobs:
     # keeper's debug-only fields are absent in release (KeeperCensusTests). It also runs the
     # keeper turns' allocation budgets (LandKeeperAllocationBudgetTests), which count only in
     # release on Linux and are disabled in the debug runs. Both budgets must have passed by
-    # name: the other bundles' passing lines would hide a budget suite renamed out of the filter.
+    # name, each on both keeper paths (core and actor, its two test cases): the other bundles'
+    # passing lines would hide a budget suite renamed out of the filter.
     - name: Run the keeper, transport and registration tests in release
       shell: bash
       run: |
@@ -378,7 +379,7 @@ jobs:
                       "A tickless action turn with a writing handler allocates its budget"; do
           # grep reads the file itself: piped into `grep -q` under pipefail, the writer's SIGPIPE
           # would fail a passing check (Notes/solutions/2026-11-08-early-exit-reader-under-pipefail.md).
-          if ! grep -qF "Test \"$budget\" passed" "$log"; then
+          if ! grep -qF "Test \"$budget\" with 2 test cases passed" "$log"; then
             echo "::error title=Allocation budgets::\"$budget\" did not pass in this step (renamed out of the filter, skipped, or failed)"
             exit 1
           fi

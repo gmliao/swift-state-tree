@@ -662,7 +662,8 @@ struct InitializeTwoStageTests {
 
     // Deadlines off: the resolver's init deadline would end the initialization too, which also
     // resumes the watcher with `false`. Only the cancellation may resume it here.
-    @Test("A cancelled wait for initialization waiters returns false, while the initialization is still held", .resolverDeadlinesOff)
+    // `.actorPath`: trap: watches the actor's initialization watcher table (`registered:`)
+    @Test("A cancelled wait for initialization waiters returns false, while the initialization is still held", .actorPath, .resolverDeadlinesOff)
     func cancelledWaiterWaitReturnsFalse() async throws {
         let key = DeliveryGates.freshKey()
         // Released on every exit, a late entry included.

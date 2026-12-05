@@ -874,8 +874,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     enum FollowUp: Sendable, CaseIterable { case none, joinsAwaiting, keptEvents, deferred }
     let trace: CoreDiffTrace
     var followUp: FollowUp = .none
-    /// How many phases answer `followUp` (nil: every one).
-    var followUpPhasesLeft: Int?
+    /// How many phases answer `followUp`, then none. Finite by default: a follow-up answered on
+    /// every phase chains sync-only turns that never suspend (#1074).
+    var followUpPhasesLeft = 1
     /// The writer-drain wait blocks until cancelled (K2-2 commit 3c), logging "drain entered"
     /// and "drain cancelled" in `drainEntered`.
     var drainBlocks = false
@@ -1003,8 +1004,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     /// Joins wait for a sync while set (K2-2 commit 3b's `requestJoinSyncTurn` cases); the next
     /// sync phase completes them and clears it.
     var joinsAwaiting = false
-    /// How many reads of `hasJoinsAwaitingSync` answer `.joinsAwaiting`'s true (nil: every one).
-    var joinsAwaitingReadsLeft: Int?
+    /// How many reads of `hasJoinsAwaitingSync` answer `.joinsAwaiting`'s true. Finite by default:
+    /// a fake that answers true forever chains join-sync turns that never suspend (#1074).
+    var joinsAwaitingReadsLeft = 1
     var hasJoinsAwaitingSync: Bool {
         trace.append("hasJoinsAwaitingSync")
         if let keeper = lock.withLock({ () -> LandKeeper<CoreDiffState>? in
@@ -1020,7 +1022,7 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
         if joinsAwaiting { return true }
         guard followUp == .joinsAwaiting else { return false }
         return lock.withLock {
-            guard let left = joinsAwaitingReadsLeft else { return true }
+            let left = joinsAwaitingReadsLeft
             joinsAwaitingReadsLeft = left - 1
             return left > 0
         }
@@ -1064,7 +1066,7 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
         // The follow-up answers for `followUpPhasesLeft` phases, then none (a case that must
         // not chain follow-ups forever, K2-2 commit 3c).
         let followUp: FollowUp = lock.withLock {
-            guard let left = followUpPhasesLeft else { return self.followUp }
+            let left = followUpPhasesLeft
             guard left > 0 else { return .none }
             followUpPhasesLeft = left - 1
             return self.followUp
@@ -5197,29 +5199,32 @@ extension KeeperCoreDifferentialTests {
     @Test("A resolution of another sequence, while the core's initialization is in .resolving, stops the process: the result step checks the sequence its request left, not only the phase (966 mutant (f))")
     func staleInitializeResolutionStops() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
-            let gate = WatermarkGate()
-            let pair = await CoreDiffPair.make(shape, "init-stale-resolution", initializes: false, before: { CoreDiffInitGates.set($0, gate) })
-            await pair.harness.drive(.initialize)
-            // The core's resolvers are held, so its phase is `.resolving(sequence:)` of this
-            // request; a resolution carrying another sequence is a broken flow.
-            guard await gate.waitUntilEntered("the core's OnInitialize resolver"),
-                  let resolving = pair.harness.initializeResolvingSeen.value else { return }
-            let stale = LandKeeper<CoreDiffState>.InitializeResolving(
-                handler: resolving.handler,
-                ctx: resolving.ctx,
-                sequence: resolving.sequence + 1,
-                sequenceAfterTake: resolving.sequenceAfterTake,
-                executors: resolving.executors,
-                resolverContext: resolving.resolverContext,
-                cancellation: resolving.cancellation
-            )
-            await pair.harness.drive(.initializeResolved(stale, .success(resolving.ctx), initializationTaskCancelled: false))
-            // A waiter queued behind it: answered only if the stale resolution was applied, so
-            // the body doesn't end (and the process exit 0) before the stale input steps. The
-            // harness calls with `.ignoresCancel`: bounded, a lost reply ends the body (exit 0,
-            // the case fails) instead of hanging the child.
-            _ = await replyWithinHangBound(pair, .awaitInitialized)
+            // The child process has no task-local from the suite's trait: set the path here.
+            await LandKeeperTesting.$path.withValue(.actor) {
+                let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
+                let gate = WatermarkGate()
+                let pair = await CoreDiffPair.make(shape, "init-stale-resolution", initializes: false, before: { CoreDiffInitGates.set($0, gate) })
+                await pair.harness.drive(.initialize)
+                // The core's resolvers are held, so its phase is `.resolving(sequence:)` of this
+                // request; a resolution carrying another sequence is a broken flow.
+                guard await gate.waitUntilEntered("the core's OnInitialize resolver"),
+                      let resolving = pair.harness.initializeResolvingSeen.value else { return }
+                let stale = LandKeeper<CoreDiffState>.InitializeResolving(
+                    handler: resolving.handler,
+                    ctx: resolving.ctx,
+                    sequence: resolving.sequence + 1,
+                    sequenceAfterTake: resolving.sequenceAfterTake,
+                    executors: resolving.executors,
+                    resolverContext: resolving.resolverContext,
+                    cancellation: resolving.cancellation
+                )
+                await pair.harness.drive(.initializeResolved(stale, .success(resolving.ctx), initializationTaskCancelled: false))
+                // A waiter queued behind it: answered only if the stale resolution was applied, so
+                // the body doesn't end (and the process exit 0) before the stale input steps. The
+                // harness calls with `.ignoresCancel`: bounded, a lost reply ends the body (exit 0,
+                // the case fails) instead of hanging the child.
+                _ = await replyWithinHangBound(pair, .awaitInitialized)
+            }
         }
         #if DEBUG
         // An optimized build's `preconditionFailure` traps without its message: the message is
@@ -5681,10 +5686,13 @@ struct KeeperCoreSetTransportTests {
     @Test("A live core's attach of a port whose witness rejects the owner stops the process with the keeper's message (MF1)")
     func rejectingWitnessStopsTheProcess() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "attach-rejecting")
-            let port = CoreDiffTraceTransport(CoreDiffTrace())
-            port.witnessAnswer = false
-            await pair.harness.drive(.setTransport(port, owner: pair.harness.owner))
+            // The child process has no task-local from the suite's trait: set the path here.
+            await LandKeeperTesting.$path.withValue(.actor) {
+                let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "attach-rejecting")
+                let port = CoreDiffTraceTransport(CoreDiffTrace())
+                port.witnessAnswer = false
+                await pair.harness.drive(.setTransport(port, owner: pair.harness.owner))
+            }
         }
         let stderr = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
         #expect(stderr.contains("a live keeper's transport must run its sync phase in turn"), "\(stderr)")
@@ -6048,6 +6056,7 @@ extension KeeperCoreDifferentialTests {
         parked.open()
         await core.onSyncWorkWaitParkForTesting { Task { await parked.arrive() } }
         _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        defer { port.releaseDrain() }
         guard await port.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
         #expect(await keeper.hasRequestedSyncWorkForTesting, "the read missed the core's open retry")
         // A caller cancelled before its call sends nothing: no wait parks for it (Review r2).
@@ -6073,6 +6082,12 @@ extension KeeperCoreDifferentialTests {
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(2) }) else {
             Issue.record("the wait didn't park on the core's sync work"); port.releaseDrain(); return
         }
+        // A level, not a crossing (Review r3 on #1063): with one follow-up open, a caller that
+        // waits for at most one returns at once and parks nothing.
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.waitForRequestedSyncTurnsForTesting(atMost: 1) }) else {
+            Issue.record("a wait whose level was already reached parked"); return
+        }
+        #expect(await core.barrierWaitersForTesting() == 1, "the level wait parked")
         port.releaseDrain()
         if case .timedOut = await raceDeadline(.seconds(10), { await waiter.value }) {
             Issue.record("the wait never returned"); return
@@ -6766,6 +6781,25 @@ struct KeeperFacadeSyncEntryTests {
         let trace = tracker.traceForTesting
         #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
                 "the failure's record, then one turn end: \(trace)")
+    }
+
+    /// Review on #1074: `entrySession` answers nil during a step only because the refusal fails
+    /// the land (`keeperReentry`). A soft nil would let the public `registerSession`, which reads
+    /// it, bind the session `.unfenced`. Pinned: a read inside a step answers nil and fails the land.
+    @Test("entrySession during a step is a refusal that fails the land, never a soft nil")
+    func entrySessionDuringAStepFailsTheLand() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-entry-session-in-step", records: true)
+        let turns = pair.harness
+        let calledBack = CoreDiffLatest<String>()
+        await pair.harness.setProbe { name in
+            guard name == "input-drain-end", calledBack.value == nil else { return }
+            turns.assumeIsolated { calledBack.set($0.entrySession(for: PlayerID("p1")) == nil ? "nil" : "entry") } // lint-allow: turns-isolated: a probe's callback reading the facade's entrySession inside a step, which the facade refuses
+        }
+        let failure = await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        }, read: { await pair.harness.differentialRead().failure })
+        #expect(calledBack.value == "nil", "the read inside the step: \(String(describing: calledBack.value))")
+        #expect(failure?.kind == .keeperReentry && failure?.detail == "entrySession was called while a turn body ran", "\(String(describing: failure))")
     }
 
     @Test("A sync query's refused witness on a recording tickless land with nothing bound: the query binds no requester, and the turn record ends after the failure's (Review r2 on #997, should 3)", arguments: SyncQuery.allCases)

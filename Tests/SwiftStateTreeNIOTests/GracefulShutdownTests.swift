@@ -131,6 +131,8 @@ private func poll(_ condition: () async -> Bool) async -> Bool {
     while ContinuousClock.now < deadline {
         if await condition() { return true }
         try? await safeTaskSleep(for: .milliseconds(5))
+        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
+        if Task.isCancelled { break }
     }
     return await condition()
 }
@@ -1891,7 +1893,8 @@ struct FailedLandStopTests {
     /// The land has no tick, so the keeper's join admits the session, schedules the input drain and
     /// returns; OnJoin runs in that drain's turn. The router's `.afterAdmit` comes after the
     /// keeper's join returned, but the drain is its own task: it may not have run yet.
-    @Test("at .afterAdmit OnJoin may not have run yet; the join's input drain applies it (#833)")
+    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps.
+    @Test("at .afterAdmit OnJoin may not have run yet; the join's input drain applies it (#833)", .actorPath)
     func onJoinRunsInTheInputDrainAfterAfterAdmit() async throws {
         let events = Events()
         let f = try await Fixture.make(land: makeLand(events: events))
