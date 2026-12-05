@@ -600,6 +600,14 @@ jobs:
         python3 -I scripts/check-prose-readers.py --self-test
         python3 -I scripts/check-prose-readers.py
 
+    # Every local reusable-workflow call grants what the called workflow's `permissions:` blocks
+    # ask for (#1079): GitHub checks them all when the run starts, `if:` or not, and one asking
+    # more fails the caller's whole run (startup_failure, no jobs), as the Nightly did (#1078).
+    - name: Workflow call permissions
+      run: |
+        python3 -I scripts/check-workflow-permissions.py --self-test
+        python3 -I scripts/check-workflow-permissions.py
+
     # The draft gate's two scripts: the merge verdict (recorded API fixtures, a draft head with
     # every heavy job skipped must not pass) and the open-as-draft guard agent sessions' hook runs.
     - name: Draft gate scripts
