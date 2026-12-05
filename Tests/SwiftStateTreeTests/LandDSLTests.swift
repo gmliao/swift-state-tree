@@ -694,7 +694,9 @@ fileprivate enum TestOnInitializeWithResolverFixtures {
     }
 }
 
-@Test("OnInitialize with resolver loads data before handler executes")
+// The resolver's sleep runs under no deadline: a starved runner can outlast it, and this test
+// isn't about it (#1077).
+@Test("OnInitialize with resolver loads data before handler executes", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 func testOnInitializeWithResolver() async throws {
     let definition = Land(
         "init-resolver-test",
