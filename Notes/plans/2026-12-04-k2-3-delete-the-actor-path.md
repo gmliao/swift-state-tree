@@ -269,6 +269,7 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
   - **Group B:** green on the Mac and on Linux (cloud1, e1ab9277).
   - **The init-sweep flake:** a trace of each port call and of the attach's edges. In the failing runs the initialization made no port call; with a probe step before the attach, 7 of 8 runs failed; with unique land IDs, still 1 in 20. The cause is the eager start (§ Step 4).
 - **Step 4's both-path rows and exit-test children:** the touched suites on the Mac after the collapse. KeeperCorePath 73 (4 suites), KeeperCoreLoop 11, TicklessActionJob 22, ResolverDeadline 15, IntakeAdmittedMembership 20, InitAndDrainSegment 13, LandKeeperInputTurn 13, TransportRefusal 8, TransportAdapterInTurnSync 9, census 10, all passed. `otherJobsRunBetweenInputTurnsOnTheCore` passed 6 runs of 6. The full debug run after it: 290, 88, 1087, 1599 with 6 known issues, 34, 394, 89, 146, 3; one cell of `SyncTablesByteIdentityTests` failed with a frame count of 119 against 117 (#474's shape; 1 run of 8 alone also failed), the rest passed.
+- **E's seam** (cloud, at eb1c8e97, 5 runs of 5): with the failure posted after the "leave" step, the steps were `[awaitInitialized, leave, failLandForTesting, inputDrainDue, drainStart, drainFinished]`, the leave answered `landClosed` and no timer was armed. Without it: `[awaitInitialized, leave, inputDrainDue, recordTaken]`, one timer. The Mac then ran the four cases (in-turn and portless, dropped or not) 10 runs of 10.
 - **Appendix A is Code-2's rev 2 as committed:** a diff of the appendix against `0b59910b`'s file shows only the demoted headings and the one omitted scratch-file line.
 
 ---
@@ -361,11 +362,11 @@ The 28 GAP rows, by seam:
 | `TicklessPassOrdinalTests.ticklessFailureInsideAPass` | `ticklessFailureInsideAPassBehindAHeldRecord` | An earlier action's `.turnRecord` held, so the action and the failure queue behind it. The freeze can't build this batch: a frozen action has no sequence yet, so a failure submitted meanwhile is appended ahead of it. |
 | `LandKeeperInputTurnTests.otherJobsRunBetweenInputTurns` | `otherJobsRunBetweenInputTurnsOnTheCore` | Planned for #1076, but green on main (cloud1, both pools): each batch that applied an input ends its step at the record's handoff (`.awaitRecordTaken`), so a job runs before the next batch. A plain core test on a non-recording land; on a recording land the job and `.recordTaken` race. |
 | Recording-land holds: `DrainTurnTests.drainWaitsForOverlappingTicks`, `InitAndDrainSegmentTests.heldAtInitializeRecord`, `.failedAtInitializeRecordStartsNoLoop`, `ShutdownTurnTests.tickStopGate`, `.shutdownTurnSendsNoFrame`, `IntakeAdmittedMembershipTests.nonDeferringJoinGapFrameCarriesTheGeneration`, `TicklessActionJobTests.leaveBetweenDeliveryAndApply`, `.landFailureBetweenDeliveryAndApply` | Core tests, each naming its row | `.turnRecord` (on the initialization record too, a new seam that mirrors the actor's), `.drainStart` |
-| `ShutdownTurnTests.droppedLeaveArmsNoDestroyTimer` | Open: a seam search (the window is between a leave's `leaveAppend` step and the `.inputDrainDue` that applies its OnLeave) | |
+| `ShutdownTurnTests.droppedLeaveArmsNoDestroyTimer` | The same name, on the core | The post-step hook (`onInputSteppedForTesting`) posts `.failLandForTesting` after the "leave" step; it is stepped before the leave's queued `.inputDrainDue`. Found by a seam search on the cloud (candidate c of three). |
 
 34 of the 48 are deleted here. The other 14:
 - 11 run on the core as they are (the rows above that keep their name).
-- `droppedLeaveArmsNoDestroyTimer` waits for its seam.
+- `droppedLeaveArmsNoDestroyTimer` is rewritten on the core in place (its seam is in the table).
 - The census's two `.actorPath` lints go with the trait.
 
 **The init sweep's race.** A keeper's init starts the initialization eagerly, so a test that attaches its transport afterwards races it. The sweep builds under `defersInitialization` (`Notes/solutions/2026-12-05-eager-initialization-races-a-later-attach.md`).
