@@ -1,6 +1,16 @@
 # The keeper's waits on the turn core's barrier (#953, the finish)
 
-**Status:** plan only, for review. Code starts after K2-3 (#700) merges, from its merge commit.
+**Status:** rev 2, plan only, for review. Code starts after K2-3 (#700) merges, from its merge commit; on the main line #953 comes right after K2-3, before #546.
+
+**Rev 2** answers Review r1 (pullrequestreview-6200265886, 6 must-fix, 5 should, 1 nit):
+- **MF1:** the census adds the core's input-turn waits, its slot waits and the held intakes, each with its owner, its exits and a disposition (§1.1).
+- **MF2:** `endCore` releases a named list of keys, and `.leaveEnd` stays on its hook. `handleWaitEnded` dispatches by key (§3).
+- **MF3:** a late `.shutdown` after the end, and `stopCallersAfterEnd` as one unit with its terminal paths (§3.1).
+- **MF4:** the freeze's timeout runs the step epilogue that `handle` runs, and a positive budget under 1 ns still parks (W7, §2.1).
+- **MF5:** `handleAbandoned` keeps its own release. The test-wait gate is an exact count (§4).
+- **MF6:** D14, D15 and D18–D20 (§7).
+- **Shoulds:** S1 the order within a key (§3); S2 the order inside steps (§6); S3 P4 verified and P5's readers listed; S4 the mutants; S5 the cost check.
+- **Nit:** §1's entries.
 
 **Issue:** #953. Steps 1–3 landed with #959 (241eef12): the design (`2026-11-27-turn-core-barrier-wait.md`), its review, and the barrier in SwiftStateTurns (`Turn.wait`, `release(where:)`, `waiterCount(on:)`, `TurnMachine.handleWaitEnded`). #983 moved the first adopter onto it, the join's wait for a leave in flight. This plan is the finish the maintainer scoped on 2026-12-04 (issuecomment-7405730625):
 1. a census of every hand-listed wait and test-only field in `KeeperMachine` and `LiveLandTurns`;
@@ -21,12 +31,12 @@ Solutions consulted: `2026-11-27-a-waiter-entry-leaves-when-its-waiter-does.md` 
 
 ## 1. The census (step 1)
 
-`KeeperCoreBarrierWaits` (M:81–118) holds the core's own waits as plain arrays, outside the barrier. Its `isEmpty` (M:116–119) lists the fields by hand, and `waitCountParked` isn't in it. Three waits already use the barrier's keys (`KeeperBarrierKey`, M:23): `leaveEnd`, `requestedSyncWork` and `waitCount`.
+`KeeperCoreBarrierWaits` (M:81–118) holds the model's own waits as plain arrays, outside the barrier. Its `isEmpty` (M:116–119) lists the fields by hand, and `waitCountParked` isn't in it. Three waits already use the barrier's keys (`KeeperBarrierKey`, M:23): `leaveEnd`, `requestedSyncWork` and `waitCount`.
 
 | Field | Parked by | Production? | Released by, answer | Other exits | Per-caller data |
 |---|---|---|---|---|---|
 | `freeze` `[UInt64: [InputID]]` | `.freeze(generation:timeout:)` → `freezeStep` (M:1335); `LandKeeper.debugFreeze` is public | yes (debug API) | `answerCoreFreezeWaits` (M:1593) at `debugInFlightWork == 0`, from `endOfStep` (M:1276) and `endTick` (M:2268): `.drained` for the active generation, `.released` for older ones, through `drainOutcome` (closed first) | a timer per caller, on its own key `.freezeWait(caller)` (M:19, M:1339–1340) → `.freezeTimedOut` (M:902–912): `.timedOut`, or `.released` if a newer generation replaced it; the resume (`answerAllCoreFreezeWaits(.released)`, M:1381/1399); the stop (`endDebugFreezeForShutdown`, M:1389, M:2299); `endCore` (M:1468–1475). A zero budget answers `.timedOut` without parking (M:1331) | the generation (the dictionary's key) |
-| `initialized` | `.awaitInitialized` (M:966–980), sent by `ensureInitialized` (O:115) before every facade entry | yes | `answerInitializationWaits` (M:1805) from `.initializeDone` (M:960) or a phase's `.done` (M:1764): `.done` or the initialization's failure | `endCore` (M:1476–1479): the initialization's answer, or `TurnError.closed` if it never ended. A late caller after the end gets `closed` (M:976) | none |
+| `initialized` | `.awaitInitialized` (M:966–980), sent by `ensureInitialized` (O:115) before the facade's entries, except the debug and drain-wait entries (L:430, O:351) | yes | `answerInitializationWaits` (M:1805) from `.initializeDone` (M:960) or a phase's `.done` (M:1764): `.done` or the initialization's failure | `endCore` (M:1476–1479): the initialization's answer, or `TurnError.closed` if it never ended. A late caller has two outcomes, `didInitialize` checked first (M:972–976): the initialization's answer if it ended, else `closed` | none |
 | `drained` | stop callers through `admitStop` (M:1847); a `.shutdown` after the end while `stopKeepsCallersAfterTheEnd` (M:1185); `forceShutdown` is public | yes | `answerStopCallers` (M:2428), skipped while the stop waits for its tick, its shutdown turn or its record; from `.drainFinished` (M:1157), `startDrainIfIdle` (M:2383, M:2394) and `stopStartsDrain` | `endCore` answers them only when `!stopKeepsCallersAfterTheEnd` (M:1486–1489); otherwise they **outlive the core's end** until the record is taken | none |
 | `drainEnded` | `.awaitDrained` (M:1077, public `waitUntilDrained`); `.destroyTimerFired` when its firing drains (M:821) | yes | `.drainFinished`'s step (M:1158–1160): `.done` | `endCore` (M:1485); late callers answered at once (M:803, M:1074) | none |
 | `stopsAwaitingInitialization` | `.shutdown` before `didInitialize` (M:1191) | yes | `beginStopAfterInitialization` (M:1826–1832): each caller goes through `admitStop`, so it **moves to `drained`**, not answered | `endCore` (M:1485, M:1491): `.done` | none |
@@ -38,7 +48,19 @@ Solutions consulted: `2026-11-27-a-waiter-entry-leaves-when-its-waiter-does.md` 
 
 **Cancellation.** Every sender that parks in one of these arrays uses `.ignoresCancel` (O:116, :352, :366, :375, :381, :390, :487, :533). No array reads a cancellation. Only the two test waits already on the barrier use `.cancelsCall` (`.awaitRequestedSyncWork` O:637, `.awaitWaitCount` O:408).
 
-**Who reads emptiness.** `isEmpty` is read once, in `actionTableViolations` (K:6122), behind `!coreReplies.onCore`: an audit of the actor path. `coreWaitsLeft` (S:142–147), the arrays' sum without `waitCountParked`, is read by `KeeperCoreDifferentialTests` only. K2-3 deletes both readers (the actor path, and decision B's differential suites). No production decision reads either.
+**Who reads emptiness.** `isEmpty` is read once, in `actionTableViolations` (K:6122), behind `!coreReplies.onCore`: an audit of the actor path. `coreWaitsLeft` (S:142–143) doesn't count these arrays at all: it sums the side's tables of §1.1 (`replies.waits`, `dropped`, `slots.waits`, `slots.ready`, `jobStarts`, `jobReleases`, `heldWhileFrozen`). It is read by `KeeperCoreDifferentialTests` only (KCDT:1341, :2418, :3619, :4805). K2-3 deletes both readers (the actor path, and decision B's differential suites). No production decision reads either.
+
+### 1.1 The side's waits: excluded, each with its reason (MF1)
+
+Three tables on the core's side (`KeeperCoreInputReplies`, M:505–530) also hold callers. None moves onto the barrier in this plan, for one shared reason: each can **outlive the core's end**, because its answer arrives as data in an input that still steps after `endAll` (completions and control inputs do, Turn.swift:110–113), and a barrier wait can't outlive `endAll` (P3).
+
+| Table | Parked by | Released by, answer | Other exits | At `endCore` | Disposition |
+|---|---|---|---|---|---|
+| `waits` `[Int64: KeeperCoreInputWait]` (M:466–481, M:508): a deferred join (J4), leave (L2), tickless action or client event, the server-input kick | `awaitCoreInputTurn` (M:3012–3026; answered at once, `.none`, when the sequence is neither pending, in flight nor recorded, M:3021–3023); the kick at M:916, :1956, :1976 | the record of its input turn: `.recordTaken` → `resumeInputTurnWaiters` (KeeperModel+Drivers.swift:85) → `answerCoreInputWaits`, with that turn's result | a drop of the pending inputs (`dropPendingInputs`, K:7674–7676) moves it to `dropped`, answered `landClosed` at that step's end (`answerDroppedCoreInputWaits`, M:1268, M:3073–3088) | not answered: a record in flight still steps after the end and answers it | **Excluded.** These are flow continuations keyed by input sequence, and their payload is the rest of the flow (`KeeperContinuation`), not a condition. Proposed owner: #954, D13's flow `Wait`. |
+| `slots.waits` `[Int64: InputID?]` (M:498–501): `awaitActionResult` readers by sequence | `awaitActionResultBody` (K:6856–6876) | the slot's fill (`fillActionSlot`, K:6805–6808) → `slots.ready`, replied by `runCoreJobEffects` at the step's end (M:1274) | none of its own: the caller's cancel cancels the job's box (K:6853–6854), whose end fills the slot | a reader whose slot has no record in flight fails `ActionResultUnavailable` (M:1514–1522); one with a record in flight **keeps waiting** past the end | **Excluded**, same reason: data by sequence, and it outlives the end. Proposed owner: #954 with the table above. |
+| `heldWhileFrozen` `[KeeperHeldIntake]` (M:527): tickless intakes, each with its caller | `holdAtFreezeBarrier` (M:2690–2698), while frozen and not draining | `releaseCoreHeldIntakes` at every step's end (M:1259, M:2703–2717): each intake steps again (`actionStep`/`clientEventStep`), and its own step answers the caller | the drain releases them the same way (`side.isDraining`) | not answered. An end while frozen and not draining would strand them; the production end follows a drain (assumption, checked at step 0: `.endCoreForTesting` is the one path) | **Excluded.** These are inputs held for a re-run, not waits. Their move belongs to the freeze's control (#129). |
+
+So D13 (§7) narrows to the keeper's **condition** waits.
 
 **Test-only items in the production model:**
 - the fields `inFlightWork`, `inputDrainIdle`, `waitCountParked`;
@@ -61,15 +83,96 @@ Solutions consulted: `2026-11-27-a-waiter-entry-leaves-when-its-waiter-does.md` 
 | action jobs | `.actionJobs(through: Int64)` | `.plain` | at `endOfStep`: release each key whose `through` is below every job left in the table (decision W3) |
 | tick callers | `.tick(Int64?)` | `.plain` | `answerTickWaits(through:)`: release `.tick(id)` for the taken record's `tickId`, or `.tick(nil)` at a tickless drain's end |
 
-The payload `.syncWorkWait`, shared today by the two test waits, becomes `.plain` too (W5). The freeze's timer moves onto the barrier: `wait(…, timeout: budget)` replaces `turn.start(.freezeWait(caller))` and the `.freezeTimedOut` input. `handleWaitEnded(.timedOut)` with a `.freeze(generation)` payload answers as `.freezeTimedOut` does today: `.timedOut` while that generation is active, `.released` once a newer one replaced it, through `drainOutcome`. A budget under one nanosecond comes back `.expired`, answered `.timedOut` at once, as M:1331 does. The keeper's key `.freezeWait` and the input `.freezeTimedOut` go.
+The payload `.syncWorkWait`, shared today by the two test waits, becomes `.plain` too (W5).
 
-## 3. The core's end (decision W1)
+### 2.1 The freeze's timeout (decision W7, MF4)
 
-`Turn.endAll()` ends every barrier wait with `.ended` (B:181–184). Four of today's per-field answers at `endCore` aren't the default `TurnError.closed`: the freeze's outcome, the initialization's answer, `.done` for the rest, and the stop callers that **outlive the end** while `stopKeepsCallersAfterTheEnd` (M:1486–1489).
+The freeze's timer moves onto the barrier: `wait(…, timeout: budget)` replaces `turn.start(.freezeWait(caller))` and the `.freezeTimedOut` input. The keeper's key `.freezeWait` and the input go. Three things today's input gets that the barrier's hook doesn't, each kept:
 
-`endCore` keeps doing what it does for `.requestedSyncWork` and `.waitCount` today (M:1507, M:1509): it releases every keeper key **before** `endAll`, in today's order, with today's answers. The exception is the stop callers kept past the end: they leave the barrier into one plain array, `stopCallersAfterEnd: [InputID]`, which `answerStopCallers` answers once the record is taken. Its doc says why it is an array: a barrier wait can't outlive `endAll`. `handleWaitEnded(.ended)` answers per payload, with the same answers, as a backstop for a wait that slipped past `endCore`. A wait refused `.ended` (a caller arriving after the end) keeps today's late-arrival answers, which are checked before the wait (M:976, M:803, M:1074).
+- **The step's epilogue.** `.freezeTimedOut` steps through `KeeperModel.handle` (M:902–912), which runs the following:
+  - `coreRefusal` first;
+  - `endOfStep` (M:1212), which answers the freeze's and the other waits, stages the follow-ups and runs the job effects;
+  - the debug mirror in `handle`'s `defer` (M:755–758);
+  - `onInputSteppedForTesting` (M:1213).
+
+  The barrier's timeout reaches `handleWaitEnded` through `stepWaitEnded` (TurnActor.swift:619) with none of that. So `handle`'s tail becomes one function, `stepEpilogue(behavior, store, &turn, since: baseline, route:)`, with the mirror's update included. `handleWaitEnded(.timedOut)` on a `.freeze` key calls it after its answer, with the route name `freezeTimedOut`, so a test's stepped-input hook still sees that name. `coreRefusal` isn't needed there: a timeout is no routed input.
+- **The answer.** `.timedOut` while the payload's generation is active, `.released` once a newer one replaced it, through `drainOutcome` (closed first), as M:906–910.
+- **A positive budget under 1 ns.**
+  - Today it parks and arms a timer at `now + timeout` (M:1340), due at once. A release stepping before the timer's wake still wins, and the event wins at the same instant.
+  - The barrier returns `.expired` at once for a budget under 1 ns (Barrier.swift:217).
+  - W7 keeps today's behaviour: the step passes `max(timeout, .nanoseconds(1))` for a positive budget, so the wait parks with a timer 1 ns out.
+  - A zero or negative budget keeps today's immediate `.timedOut` (M:1331), before any wait.
+
+Pinned on an injected clock. The keeper's core takes one (`LiveLandTurns.init(clock:)`, L:183), but the facade builds it without (K:1461); step 5 adds a package test seam that passes a `TurnClock` through that construction. Cases:
+- a release against the timeout at the same instant, release first;
+- a superseded generation (`.released`);
+- close precedence (`drainOutcome` on a destroyed land gives `.closed`);
+- a budget of 0.5 ns parks, and a release before the wake answers `.drained`.
+
+Rejected: keeping the keyed timer and the input, with the wait on the barrier without a timeout. The timer's step would then release one caller out of `.freeze`, which needs a per-caller key, and that loses the O(1) gate (`waiterCount(on: .freeze)`).
+
+## 3. The core's end (decision W1, MF2)
+
+`Turn.endAll()` ends every barrier wait with `.ended` (B:181–184). Four of today's per-field answers at `endCore` aren't the default `TurnError.closed`:
+- the freeze's outcome;
+- the initialization's answer;
+- `.done` for the rest;
+- the stop callers that **outlive the end** while `stopKeepsCallersAfterTheEnd` (M:1486–1489).
+
+`endCore` keeps doing what it does for `.requestedSyncWork` and `.waitCount` today (M:1507, M:1509). Before `endAll`, it releases these keys, one `release(where:)` per key, in today's order, with today's answers:
+1. `.freeze`: callers sorted by (generation, `InputID`), each answered by `drainOutcome` (M:1468–1475). This is S1. Today's order is the generation, then arrival within it, and a caller's `InputID` grows with its admission, so the sort keeps it.
+2. `.initialized`: `initializationAnswer`, or `TurnError.closed` if the initialization never ended (M:1476–1479).
+3. `.drained`, when `!stopKeepsCallersAfterTheEnd`: `.done`. Otherwise its callers move to `stopCallersAfterEnd` (§3.1).
+4. `.drainEnded`, then `.stopAfterInitialization`: `.done` (M:1484–1491).
+5. `.actionJobs(…)`, every `through`: `.done` (M:1496).
+6. `.test(.inFlightWorkIdle)`, then `.test(.inputDrainIdle)`: `.done` (M:1498–1501).
+7. `.tick(…)`, every id: `.done` (M:1503).
+8. `.test(.requestedSyncWork)`, then `.test(.waitCount)`: `.done` (M:1507–1509).
+
+That is today's reply order exactly: the freeze, the initialization, then one loop in the order `drained`, `drainEnded`, `stopsAwaitingInitialization`, `actionJobs`, `inFlightWork`, `inputDrainIdle`, `ticks`, `requestedSyncWork`, `waitCount` (M:1484–1511). The namespace is released kind by kind, not at once, to keep it.
+
+**Not released: `.leaveEnd`.** A join parked on a leave ends through `endAll`, and its hook `handleWaitEnded(.ended)` (M:2929–2934) answers `JoinError.landShuttingDown` and ends the join's reservation and arrival token (`finishJoin`). A blanket release would skip that cleanup, so `.leaveEnd` is left to `endAll`, as today.
+
+**`handleWaitEnded` dispatches by key, not by payload** (`ReleasedWait.key`, Barrier.swift:9). `.plain` can't tell an initialization's caller from a `.done` one. On `.ended`, the backstop for a wait that slipped past `endCore` answers what `endCore` would have:
+
+| Key | Answer |
+|---|---|
+| `.freeze` | `drainOutcome` |
+| `.initialized` | the initialization's answer, or `closed` |
+| `.drained` | appended to `stopCallersAfterEnd` while `stopKeepsCallersAfterTheEnd`, else `.done` |
+| every other key | `.done` |
+| `.leaveEnd` | `finishJoin`, as today |
+
+On `.withdrawn` only `.test` keys and `.leaveEnd` are reachable: every production sender is `.ignoresCancel` (P2). On `.timedOut` only `.freeze` is reachable (W7).
+
+**A wait refused `.ended`** (a caller arriving after the end) keeps today's late-arrival answers, checked before the wait:
+- `.awaitInitialized`: M:972–976;
+- `.destroyTimerFired`: M:803;
+- `.awaitDrained`: M:1074;
+- `.awaitActionJobs`: its "answered at once" branch;
+- `.shutdown`: §3.1.
 
 Rejected: (a) every field answered by `handleWaitEnded(.ended)` alone. It would answer after `endAll`, in the hook's own steps, so the order of answers in `endCore` changes, and the kept stop callers still need a place. (b) Keeping the stop callers parked through a request's `reply(after:)`: the record's handoff isn't a request the stop owns.
+
+### 3.1 The stop callers kept past the end (MF3)
+
+`stopCallersAfterEnd: [InputID]` is one plain array on the model. Its doc says why: a barrier wait can't outlive `endAll` (P3).
+
+- **When it fills.** Only while `stopKeepsCallersAfterTheEnd`: the stop waits for its tick, its shutdown turn or its record (`stopPhase` in `.waitingForTick`, `.awaitingShutdownTurn`, `.recording`), and the drain finished (M:2421–2425).
+- **Two ways in.**
+  - At `endCore`, the `.drained` waiters move in, released in `InputID` order, which is their arrival order.
+  - A **late `.shutdown`** after the end appends its caller directly (today's M:1183–1186 appends it to `drained`). On the barrier its `wait` would be refused `.ended`, so the step appends without waiting. Without that flag, the late caller is answered `.done` at once, as today.
+- **Its answer.** `answerStopCallers` (M:2428–2437) answers the array with `.drained`'s release, `.done`, in arrival order. It is reached by the step that moves the stop on, each an input that still steps after `endAll`:
+  - `.tickRecordTaken` → `stopAfterTicks`;
+  - `resumeStopAfterShutdownTurn` at a step's end (M:1266);
+  - `.shutdownRecorded` → `stopStartsDrain` (M:1201–1204), which joins the finished drain and answers (M:2383, M:2394).
+- **The early end.** Before a finished drain (`.endCoreForTesting`, a teardown), nothing would answer later, so `endCore` answers `.drained` at once (M:1486–1489, Review r8 on #1004).
+- **The handoff must return.** The kept callers return only when the record's handoff steps. A handoff that never returns leaves them parked, and no deinit can answer them, because no core step runs. This is today's contract (the keeper returns after the record and the drain), stated here so that a change to the record path keeps it.
+- **Tests.** The two cases that pin this live in `KeeperCoreDifferentialTests`, which K2-3 deletes (decision B):
+  - `drainFinishesWhileTheStopRecords` (KCDT:3526, the late stop after the end at :3546);
+  - `coreEndedBeforeTheDrainAnswersTheRecordingStop` (KCDT:3557).
+
+  Step 3 ports both into a surviving suite (`KeeperCorePathTests`) before it moves the wait, unless step 0 finds K2-3 already did.
 
 ## 4. Test-only waits out of the production model (step 3, decision W4)
 
@@ -84,8 +187,18 @@ enum KeeperTestWait: Hashable, Sendable {
 }
 ```
 
-- Every one is a barrier wait, `.cancelsCall`, so a test's bound cancels it and the core withdraws it. That fixes `waitCountParked`'s stale count after a cancel (M:108–112): the gate becomes `waiterCount` over the namespace's keys, kept by the core. `waitCountParked` goes.
-- `answerTestWaits(&turn)`, one call in `endOfStep`, releases the satisfied ones. Its gate is one model counter, `testWaitsParked`, raised at each registration and recounted from the barrier at each release, the scheme `waitCountParked` uses now, for the four kinds together. Production never parks one, so production pays one integer compare per step, as today.
+- Every one is a barrier wait, `.cancelsCall`, so a test's bound cancels it and the core withdraws it.
+- **The gate is an exact count, not the core's** (MF5). `waiterCount(on:)` answers one exact key, not a namespace, so the gate stays a model counter, `testWaitsParked`, kept exact on every exit:
+  - +1 when `wait` returns `.parked`;
+  - −n when a `release` returns n `.test` waits;
+  - −1 in `handleWaitEnded` for a `.test` key: `.withdrawn` (a cancel steps the hook, Barrier.swift:28–30, so the count is never stale), and `.ended`, which `endCore`'s releases make unreachable but is kept as the backstop;
+  - 0 after `endCore`'s releases.
+
+  `waitCountParked`'s problem today (M:108–112, stale after a cancel) is that it's raised at registration but only recounted at a release, so a cancel leaves it high. The hook's −1 fixes that. `waitCountParked` goes.
+- **Released where today's releases are** (MF5). `answerTestWaits(&turn)` runs from `endOfStep` **and from `handleAbandoned`**, which replaces its own `answerSyncWorkWaits` call (M:1237). No `endOfStep` follows an abandonment, so a rebind that abandons the last writer-drain request has no later input to wake the waiter. Production never parks a test wait, so production pays one integer compare per step, as today.
+- Pinned:
+  - the last test waiter cancelled: the count returns to 0, and a witness of `answerTestWaits`' release calls stops counting;
+  - an abandonment with no later input: a `.requestedSyncWork(atMost: 0)` waiter is answered by the abandonment's own step.
 - `.countLeaveEndWaiters` stays: it's a query (`waiterCount(on:)`), not a wait.
 - `.endCoreForTesting`, `.failLandForTesting` and `.markDrainingForTesting` stay. They drive the machine; they don't wait. Moving them is not this issue.
 - `initializationArrivals` and `freezeArrivals` stay on the side store's test hooks (they are already outside the model). Once the freeze's waits are on the barrier, the freeze count could read `TurnStats.barrierWaits` by key instead, but the stats count all keys together. Not worth a SwiftStateTurns change here.
@@ -95,15 +208,17 @@ Rejected: a debug observer outside the core, which test code installs to watch e
 
 ## 5. Decisions
 
-**W1: the core's end releases before `endAll`; the kept stop callers move to one array.** §3.
+**W1: the core's end releases a named list of keys before `endAll`, `.leaveEnd` excepted; the kept stop callers move to one array.** §3, §3.1.
 
-**W2: the stop that arrived before the initialization waits again on `.drained`.** Today `beginStopAfterInitialization` moves the callers between arrays. On the barrier the step releases `.stopAfterInitialization` and `admitStop` waits each one on `.drained`, in the same step, like `wakeCancelledLeaveWaits` (M:1428–1456). The order of callers is kept: `release(where:)` returns them oldest first by `InputID`, which is their arrival order.
+**W2: the stop that arrived before the initialization waits again on `.drained`.** Today `beginStopAfterInitialization` moves the callers between arrays. On the barrier the step releases `.stopAfterInitialization` and `admitStop` waits each one on `.drained`, in the same step, like `wakeCancelledLeaveWaits` (M:1428–1456). The order of callers is kept: `release(where:)` returns them oldest first by `InputID`, which is their arrival order. The re-wait sits in the step that completes the initialization (`beginStopAfterInitialization`, M:1826–1832), so a drain that already finished is joined there and answered by `answerStopCallers` in that same step (S2).
 
-**W3: the action-job wait is keyed by the newest job at arrival.** Today the caller holds the table's keys at arrival and is answered once none is left. Keyed `.actionJobs(through: max)`, it is answered once no job at or below `max` is left. The two agree if a job inserted after the caller arrived always has a larger sequence. P4 checks that the live core's sequences only grow; if they don't, the fallback is one key `.actionJobs` with the job list as payload, released and re-waited per step (dearer: a re-wait per pending caller per step).
+**W3: the action-job wait is keyed by the newest job at arrival.** Today the caller holds the table's keys at arrival and is answered once none is left. Keyed `.actionJobs(through: max)`, it is answered once no job at or below `max` is left. The two agree if a job inserted after the caller arrived always has a larger sequence, which P4 now verifies (live sequences only grow, and a job is inserted in the segment that takes its sequence). Step 0 re-checks P4 at K2-3's merge, as a gate. If it no longer holds, the fallback is one key `.actionJobs` with the job list as payload, released and re-waited per step. The release's gate is a model count of parked action-job waits (+1 at park, −n at release, 0 at the end), with no table of past `through` values (S5).
 
 **W4: the test waits are one namespace of keys and one input.** §4.
 
 **W5: `.plain` payload.** Waits that carry nothing share one payload case, instead of each test wait reusing `.syncWorkWait`.
+
+**W7: the freeze's timeout is the barrier's, with `handle`'s epilogue and a 1 ns floor.** §2.1.
 
 **W6: releases stay where they are.** Each release moves to `release(where:)` at its current call site. Making the releases level-triggered in `endOfStep`, as the leave wait's are (§4.1 of the barrier plan), is a different change with its own risk, and the census shows four edge-triggered releases (`initialized`, `drainEnded`, `ticks`, the stop) whose conditions are events, not levels.
 
@@ -113,30 +228,35 @@ One pull request after K2-3 merges, one commit per step ("batch small steps, no 
 
 0. **Re-read at K2-3's merge.** The census's pointers, P4, P5, and which suites still pin each wait now that decision B removed the differential suites. The PR body carries the re-read table.
 1. **The test namespace** (§4): `KeeperTestWait`, `.awaitTest`, `answerTestWaits`; delete `inFlightWork`, `inputDrainIdle`, `waitCountParked` and the four inputs. First because it's test-only and proves the namespace.
-2. **`initialized`, `drainEnded`, `ticks`:** no timer, no move between waits.
-3. **`drained` and `stopsAwaitingInitialization`:** W2, and W1's `stopCallersAfterEnd`.
+2. **`initialized`, `drainEnded`, `ticks`:** no timer, no move between waits. The tickless tick's caller waits on `.tick(nil)` **before** `inputDrainStep` runs, which can release it in the same step (M:2508–2509, S2).
+3. **`drained` and `stopsAwaitingInitialization`:** W2, and §3.1's `stopCallersAfterEnd` with the late `.shutdown`. The two kept-stop cases move first, from `KeeperCoreDifferentialTests` to `KeeperCorePathTests` (§3.1).
 4. **`actionJobs`:** W3.
-5. **`freeze`:** the barrier's timeout replaces `.freezeWait` and `.freezeTimedOut`. The held intakes (`heldWhileFrozen`) stay as they are: they are inputs re-run at the resume, not callers.
-6. **Delete `KeeperCoreBarrierWaits`**, `isEmpty` and `coreWaitsLeft` if step 0 found no reader left; otherwise this step says who reads them.
+5. **`freeze`:** W7. The barrier's timeout replaces `.freezeWait` and `.freezeTimedOut`, `handle`'s tail becomes `stepEpilogue`, and the test seam for the core's clock comes in (§2.1). The held intakes stay as they are (§1.1).
+6. **Delete `KeeperCoreBarrierWaits` and its `isEmpty`** if step 0 found no reader left; otherwise this step says who reads them. `coreWaitsLeft` counts §1.1's side tables, not these arrays, so it stays, or goes with K2-3's differential suites, its only reader.
 
 **Tests,** per step: the suites that pin the wait rerun unchanged (named in step 0); one new case per exit the move touches:
 - the release;
 - `endCore`'s answer;
 - a late caller after the end;
 - for the freeze, the timeout, the expired budget, a newer generation replacing an older one before its timer, the resume and the stop;
-- for W2, the stop's callers answered once, after the drain;
-- for W3, a job added after the caller arrived doesn't hold it.
+- for W2, the stop's callers answered once, after the drain, including a drain that finished before the initialization did;
+- for W3, a job added after the caller arrived doesn't hold it;
+- S2's two orders: a tickless tick whose drain ends in the same step answers its caller in that step; a stop parked before the initialization joins a drain that already finished.
 
-Tests count registrations (`TurnStats.barrierWaits`, the park hooks), never the current waiters. Each step's cases also run under `taskset -c 0` on the Linux cloud worker (D12).
+Tests read a **per-kind witness**: a park count and an exit count per key kind, in the side's test hooks (the park hooks there now, plus one exit hook per kind). They never read the current waiters, and never `TurnStats.barrierWaits`, which counts every registration across all keys, W2's re-wait included (S4). Each step's cases also run under `taskset -c 0` on the Linux cloud worker (D12).
 
-**Mutants** (run in the cloud, listed in the PR body):
-- `endCore` skips the `.initialized` release (a caller hangs until the test's bound);
-- the freeze's `.timedOut` answer ignores the generation (the replaced-generation case fails);
-- W3 keys by the oldest job instead of the newest (the added-job case fails);
-- W1 answers the kept stop callers at the end (the record-before-answer case fails);
-- `answerTestWaits` drops its gate recount (a cancelled test wait leaves the gate high; caught by the case that counts gate work after a cancel).
+**Mutants** (run in the cloud, listed in the PR body), each with the case that kills it:
+- `endCore` skips the `.initialized` release. The `.ended` backstop still answers, so a hang check can't kill it. The case asserts the answer's path: the per-kind exit witness counts a release at `endCore`, not a backstop answer, and the answer is the initialization's value (S4).
+- The freeze's `.timedOut` answer ignores the generation: the superseded-generation case fails.
+- W3 keys by the oldest job instead of the newest. The case captures two jobs, a caller arriving after both, and the older job finishing first: the mutant answers early (S4).
+- W1 answers the kept stop callers at the end: the record-before-answer case fails.
+- The late `.shutdown` after the end is answered at once instead of appended: the ported late-stop case fails (§3.1).
+- `handleWaitEnded` drops the −1 for a withdrawn `.test` wait: the cancelled-last-waiter case sees the gate stay high.
+- `handleAbandoned` drops its `answerTestWaits`: the abandonment-with-no-later-input case hangs to its bound.
+- W7's floor removed: the 0.5 ns case answers `.timedOut` instead of `.drained`.
+- `stepEpilogue` not called from the freeze's timeout: the stepped-input hook misses `freezeTimedOut`, and a wait the epilogue answers stays parked.
 
-## 7. #954's checklist (D1–D17, issuecomment-7429672558)
+## 7. #954's checklist (D1–D20)
 
 | Row | This plan |
 |---|---|
@@ -152,30 +272,61 @@ Tests count registrations (`TurnStats.barrierWaits`, the park hooks), never the 
 | D10 | Not applicable: no port re-arm is read. |
 | D11 | **Handled.** §4 designs the test waits with the barrier: one namespace, withdraw on the test's bound, registrations counted, never current waiters. |
 | D12 | **Handled.** Each step's cases run under `taskset -c 0` on the cloud worker (§6). |
-| D13 | **Handled; this is its foundation.** After this plan every keeper wait is a keyed barrier wait except W1's `stopCallersAfterEnd`, so #954's `Wait` builds on the barrier with no hand-rolled list left behind. |
-| D14 | Not applicable here: replay keepers don't run on the core until #612, whose plan adopts these keys. Of the replay owner's 11 entries, `stepTickOnce` and `awaitInitialization` reach the `ticks` and `initialized` waits on the core today only through live keepers. |
-| D15 | **Partly.** The freeze's core waits move onto the barrier. The CLAUDE.md exception for the freeze drain (#129) names the actor's `debugFreeze` re-check, which K2-3 deletes; updating that line is K2-3's. |
+| D13 | **Handled for condition waits.** After this plan every keeper **condition** wait is a keyed barrier wait, with four named exceptions: §3.1's `stopCallersAfterEnd` (it outlives `endAll`); the input-turn waits and the slot waits (§1.1: flow continuations answered by data, which outlive the end; proposed owner #954's flow `Wait`); and the held intakes (§1.1: inputs, not waits; #129). #954's `Wait` builds on the barrier for the first kind and owns the second. |
+| D14 | **Deferred to #612.** Replay keepers don't run on the core until #612, which owns these keys on a replaying core, including how `Turn.wait` behaves there: the mailbox ledger records mail, not barrier registrations (#745, #756). Of the replay owner's 11 entries, `stepTickOnce` and `awaitInitialization` reach the `ticks` and `initialized` waits on the core today only through live keepers. |
+| D15 | **No exception removed or added; owners named.** This plan moves the freeze's core waits but leaves CLAUDE.md's reentrancy exceptions as they are, each with its owner:
+- the join/leave resolvers and the freeze drain's `debugFreeze` re-check (#129): the actor-path re-check goes with K2-3 (#700), which updates the line;
+- re-evaluation keepers' non-turn replay: #612;
+- the reevaluation monitor's tick read: #387;
+- `LandFailureMailbox` standing in for the core's mailbox: #700 (it goes once the keeper is on the core's mailbox);
+- the action frame's keeper bookkeeping (`debugEndWork`, `awaitInputTurn`): the actor path, which K2-3 deletes.
+
+§1.1's held intakes stay with #129. |
 | D16 | **Handled.** Nothing reschedules itself: W2's re-wait happens once per caller in the releasing step, and no release queues an input. |
 | D17 | Not applicable: the releases read model state (`debugInFlightWork`, the job table, the initialization), not a port condition. |
+| D18 | Not applicable: no new cross-core call. Every release and answer is in the keeper's own step, and no wait calls the adapter or another core. The adapter's nested query is #1083's (its §4.2.1). |
+| D19 | Not applicable: no `flush` or answer sends to its own core. W2's re-wait is a `Turn.wait` in the releasing step, not a send. |
+| D20 | **Local bookkeeping: not applicable.** Registering, releasing and answering a wait run in steps, with no `perform`. **The writer-drain follow-up**, an existing request whose `perform` acts on the port (`makeStagedSyncFollowUps`, M:1269), is unchanged here. Whether it re-checks its generation at the act is D20's question for its owner, the sync follow-ups of K2-2 (#700); this plan only keeps its `handleAbandoned` release (§4). |
 
 ## 8. Risks
 
-1. **Per-step cost on a tick land.** `loopTick` parks a tick caller every tick, so the barrier is rarely empty there, and `release(where:)` filters the whole waiter table. The gates stay O(1) by key (`waiterCount(on: .freeze) > 0`, `waiterCount(on: .tick(id)) > 0`, the test counter); W3's release has no single key and is gated by "an action-job wait is parked" (a model count, or the table of `through` values). Check: `ServerLoadTest` A/B in one container from the pinned image, base and change, before the PR leaves draft.
+1. **Per-step cost on a tick land, and with test observers.** `loopTick` parks a tick caller every tick, so the barrier is rarely empty there, and `release(where:)` filters the whole waiter table. The gates stay O(1) by key (`waiterCount(on: .freeze) > 0`, `waiterCount(on: .tick(id)) > 0`, the test counter); W3's release has no single key and is gated by "an action-job wait is parked" (a model count, or the table of `through` values). Check: `ServerLoadTest` A/B in one container from the pinned image, base and change, before the PR leaves draft. Two more cells, each against base (S5): overlapping manual ticks (`stepTickOnce` while `loopTick`'s caller is parked, so two `.tick` keys are live), and an action-job observer parked through a burst of jobs (W3's release on every step).
 2. **The order of answers inside a step changes** where a step answered several arrays: today `endCore` answers in a fixed field order, and the barrier returns by `InputID` across keys. W1 keeps `endCore`'s field order by releasing one key at a time. A test that asserts the order of answers across kinds would show a difference; none is known.
-3. **W3's assumption** (P4).
+3. **W3's assumption** (P4, verified; re-checked at step 0 as a gate).
 4. **K2-3 moves code this plan names.** Step 0 re-reads every pointer; a wait K2-3 deleted drops out of the plan.
 
 ## Probes
 
-Environment: reading at 3c728337 (`git show`/`grep` on `origin/main`, macOS); K2-3's plan read at `origin/plan/700-k2-3` (c41aaf88). No build.
+Environment: reading at 3c728337 (`git show`/`grep` on `origin/main`, macOS); K2-3's plan read at `origin/plan/700-k2-3` (c41aaf88). No build. Rev 2's reads are at 3c728337 too, by grep: another session held the build slot, so no LSP.
 
 - **P1 (verified, read): the census.** §1's table, each line read at the pointer it names. `KeeperCoreBarrierWaits` M:81–118, `isEmpty` M:116–119 (`freeze.isEmpty && initialized.isEmpty && drained.isEmpty && drainEnded.isEmpty && stopsAwaitingInitialization.isEmpty && actionJobs.isEmpty && ticks.isEmpty && inFlightWork.isEmpty && inputDrainIdle.isEmpty`); `KeeperBarrierKey` M:23–36 (`leaveEnd`, `requestedSyncWork`, `waitCount`).
 - **P2 (verified, read): no array sender reads a cancellation.** O:116 `callNoted(.awaitInitialized, cancellation: .ignoresCancel)`; O:352 `.awaitDrained`, O:366 `.tickDue`, O:375 `.awaitActionJobs`, O:381 `.awaitInFlightWork`, O:390 `.awaitInputDrainIdle`, O:487 `.freeze`, O:533 `.shutdown`, all `.ignoresCancel`; O:408 `.awaitWaitCount` and O:637 `.awaitRequestedSyncWork` are `.cancelsCall`. So moving the production waits onto the barrier changes no cancellation behaviour.
 - **P3 (verified, read): a barrier wait can't outlive the core's end.** B:181–184: a wait ends at its release, its timeout, its withdraw, a published reply, "or `endAll()` ends the core"; B:199 `if core.rt.ended { return .refused(payload, .ended) }`. And `endCore` keeps stop callers past the end: M:1486–1489 (`if !stopKeepsCallersAfterTheEnd { done = coreBarrierWaits.drained + done … }`). Hence W1's one array.
-- **P4 (assumption, read in part): live action-job sequences only grow.** The job table is keyed by `item.sequence` (K:6170, K:6185). The one place that sets a sequence back, `restoreSequenceWatermark`, returns unless the keeper is `.reevaluation` (K:4077–4078), which doesn't run on the core. Not yet traced: the allocator of `item.sequence` on the core. Step 0 checks it with the LSP (`findReferences` on the allocator); W3's fallback is in §5.
-- **P5 (pending, at K2-3's merge): readers of `KeeperModel.requestedSyncWork`, `isEmpty` and `coreWaitsLeft`.** At 3c728337: `isEmpty` only at K:6122 (actor-path audit), `coreWaitsLeft` only in `KeeperCoreDifferentialTests`; K2-3 deletes both (its plan: the actor path; decision B, step 4). `requestedSyncWork`'s readers were found by grep of the bare name only. LSP `findReferences` at the merge decides step 6 and §4's last bullet.
+- **P4 (verified, read): a live action job's sequence is larger than every job inserted before it.**
+  - The intake takes the sequence and starts the job in one body, with no await: `let sequence = sequence.take()` (K:6390), then `startActionJob(…)` (K:6405), which inserts `actionJobs[sequence]` (K:6193).
+  - `KeeperSequenceCounter.take()` only grows the counter: `next += 1` on the live path (KeeperModel.swift:538–542).
+  - The one place that sets it, `restoreSequenceWatermark`, returns unless the keeper is `.reevaluation` and only moves forward (`if model.sequence.next <= watermark { model.sequence.next = watermark }`, K:4077–4080).
+
+  Step 0 re-checks this at K2-3's merge, as a gate for W3.
+- **P5 (verified at 3c728337, read; re-checked at K2-3's merge): the readers of `KeeperModel.requestedSyncWork`, `isEmpty` and `coreWaitsLeft`.**
+  - `requestedSyncWork`:
+    - core writers M:1942 (`-= 1`) and K:7818 (`+= 1`);
+    - readers: the test wait (M:990, M:1244–1246), the audit K:6146 (actor path), and `hasRequestedSyncWorkForTesting` (O:642).
+    - The actor's own reads (K:4989–5036) are the actor path, which K2-3 deletes.
+    - So no production decision reads it.
+  - `coreBarrierWaits.isEmpty`: K:6130, the actor-path audit.
+  - `coreWaitsLeft`: `KeeperCoreDifferentialTests` (KCDT:1341, :2418, :3619, :4805).
+  - Found by grep at 3c728337. The Mac slot was held, so no LSP; LSP `findReferences` at the merge decides step 6 and §4's last bullet.
+- **P7 (verified, read): the side tables and the freeze's step (rev 2).**
+  - §1.1's cites, each read at 3c728337: `KeeperCoreInputWait` M:466; `KeeperCoreSlotReplies` M:498; `KeeperCoreInputReplies` M:505; `awaitCoreInputTurn` M:3012; `answerDroppedCoreInputWaits` M:3073; `holdAtFreezeBarrier` M:2690; `releaseCoreHeldIntakes` M:2703; `awaitActionResultBody` K:6856; `fillActionSlot`'s core branch K:6805–6808; the drop K:7674–7676; `endCore`'s stranded slot readers M:1514–1522.
+  - `endAll`'s doc (Turn.swift:101–113): "`run`, `query`, control inputs and the completions of work in flight still step", which is why those tables outlive the end.
+  - `handle`'s tail: `endOfStep` M:1212, `onInputSteppedForTesting` M:1213, the mirror's `defer` M:755–758.
+  - The barrier's expiry: `if timeout < .nanoseconds(1) { return .expired(payload) }` (Barrier.swift:217).
+  - Its timeout path: `core.stepWaitEnded(caller, waiting, .timedOut)` (TurnActor.swift:619).
+  - The late `.shutdown`: `if stopKeepsCallersAfterTheEnd { coreBarrierWaits.drained.append(caller) } else { turn.reply(to: caller, .success(.done)) }` (M:1185).
 - **P6 (verified, read): the existing pattern.** The join's leave wait: `turn.wait(caller, on: .leaveEnd(made.playerID, generation: leavingGeneration), holding: payload)` with no timeout (M:2620–2639), `.refused` arms per refusal, `release(where:)` in `releaseEndedLeaveWaits` (M:2876–2908), re-wait in `wakeCancelledLeaveWaits` (M:1428–1456), and `handleWaitEnded` per payload (M:2913–2938). `endCore` releases `.requestedSyncWork` and `.waitCount` before `endAll` and answers them `.done` (M:1507, M:1509): W1's rule, already in use.
 
 ## Questions
 
 - **Q1 (maintainer):** W4's test namespace keeps the test waits in the production `KeeperBarrierKey` type, though out of the model's fields. Is that "out of the production model" enough, or should they leave the type too (the rejected observer, §4)? Recommended: the namespace.
+- **Q2 (Main or maintainer):** §1.1 proposes #954 (D13's flow `Wait`) as the owner of the input-turn waits and the slot waits, which can't be barrier waits because they outlive the core's end. Confirm, or name another issue.
