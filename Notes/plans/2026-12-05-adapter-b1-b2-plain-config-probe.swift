@@ -17,7 +17,9 @@
 // Run: copy into Tests/SwiftStateTreeTransportTests/ on a throwaway probe branch, then
 //   swift build --build-tests
 //   swift test --skip-build --filter AdapterPlainConfigProbe
-// Expected: it compiles unchanged, and the test prints one line:
+// Run 1 (job 1083-p11) had `decisionsOff = false` here without the type annotation, which
+// @PlainData refuses; run 2 (job 1083-p11b) changed only that line to `decisionsOff: Bool`.
+// This is run 2's file. Expected: it compiles unchanged, and the test prints one line:
 //   P11 policy=closeGrace:2.0 seconds,resyncAfter:3.0 seconds,decisionsOff:false off=true detail=3 snapshot=0.25 seconds
 // If a copy doesn't take the macro, report the compiler's message for it verbatim and which copy;
 // do not fix the copies (that answer is the result: B2 then stores a plain representation).
@@ -39,7 +41,7 @@ public struct P11SyncLagPolicy: Sendable, Equatable {
     public var ackTimeout: Duration
     public var ackFreshness: Duration
     public var closeGrace: Duration
-    package private(set) var decisionsOff = false
+    package private(set) var decisionsOff: Bool = false
 
     public init(
         resyncAfter: Duration = .seconds(3),
