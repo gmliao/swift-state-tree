@@ -76,12 +76,34 @@ private func foldReportLandWithOnJoin() -> LandDefinition<FoldReportState> {
 /// In-turn transport that records the folds it is told about.
 final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
     func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
+    /// The port call of a tick turn that calls back into the keeper, once armed (#700 K1b-5a
+    /// step 2).
+    enum Reentry {
+        case none
+        /// `noteInTurnSyncFold`, at the tick turn's start.
+        case foldNote
+        /// `hasJoinsAwaitingSync`, the tick's join-sync read.
+        case joinsRead
+        /// `noteInTurnJoinSyncTick`, once the tick counted a join sync.
+        case joinSyncTickNote
+        /// The nth port call made during a turn body, whichever it is (`armNthCallInBody`).
+        case nthCallInBody
+        /// `refusesResolvedJoin`, a reporting join's stale-join refusal (#700 K1b-5b J2).
+        case staleRefusal
+    }
+
     private let lock = NSLock()
     private var notes: [InTurnSyncFold] = []
     private var eventSequences: [Int64?] = []
     private var deferNextSyncs = 0
     private var syncPhases: [InTurnSyncResult] = []
     private var phasesRun = 0
+    private var reentry = Reentry.none
+    private var joinsWait = false
+    private var nthTarget = 0
+    private var callsInBody = 0
+    private var reenteredNth = false
+    private weak var keeper: LandKeeper<FoldReportState>?
     private var reentersAtFirstPhaseQuery = false
     private var phaseQueriesToSkip = 0
     let records: Bool
@@ -104,11 +126,70 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
     /// How many sync phases the keeper ran, requested or not.
     var phaseCount: Int { lock.withLock { phasesRun } }
 
-    var hasJoinsAwaitingSync: Bool { false }
-    func noteInTurnJoinSyncTick() {}
-    func noteJoinInputsConsumed(_ results: [JoinInputResult]) {}
+    /// From now on `reentry`'s call re-enters once, and joins wait when `joinsWait` (until the
+    /// next committed phase).
+    func arm(_ reentry: Reentry, keeper: LandKeeper<FoldReportState>, joinsWait: Bool) {
+        lock.withLock {
+            self.reentry = reentry
+            self.keeper = keeper
+            self.joinsWait = joinsWait
+        }
+    }
+
+    /// From now on the `n`th port call made during a turn body re-enters, and joins wait when
+    /// `joinsWait`.
+    func armNthCallInBody(_ n: Int, keeper: LandKeeper<FoldReportState>, joinsWait: Bool) {
+        lock.withLock {
+            reentry = .nthCallInBody
+            self.keeper = keeper
+            self.joinsWait = joinsWait
+            nthTarget = n
+            callsInBody = 0
+        }
+    }
+    /// Whether the armed nth call was made, and re-entered.
+    var reenteredAtNth: Bool { lock.withLock { reenteredNth } }
+
+    /// Counts a port call made during a turn body, and re-enters at the armed one.
+    /// The port method of the call that re-entered, for the loop's pin.
+    var reenteredCall: String? { lock.withLock { reenteredName } }
+    private var reenteredName: String?
+
+    private func noteCall(_ name: String = #function) {
+        guard let keeper = lock.withLock({ reentry == .nthCallInBody ? self.keeper : nil }) else { return }
+        guard keeper.assumeIsolated({ $0.bodyDepthForTesting > 0 }) else { return } // lint-allow: turns-isolated: the fake counts only the calls a body makes
+        let due = lock.withLock {
+            callsInBody += 1
+            if callsInBody == nthTarget { reenteredNth = true; reenteredName = name }
+            return callsInBody == nthTarget
+        }
+        if due { keeper.assumeIsolated { $0.submitSyncStream([]) } } // lint-allow: turns-isolated: the synchronous callback the sentinel refuses
+    }
+
+    /// The synchronous callback the sentinel refuses, if `call` is the armed one (one-shot).
+    private func reenter(at call: Reentry) {
+        let keeper: LandKeeper<FoldReportState>? = lock.withLock {
+            guard reentry == call else { return nil }
+            reentry = .none
+            return self.keeper
+        }
+        keeper?.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the synchronous callback the sentinel refuses
+    }
+
+    var hasJoinsAwaitingSync: Bool {
+        noteCall()
+        reenter(at: .joinsRead)
+        return lock.withLock { joinsWait }
+    }
+    func noteInTurnJoinSyncTick() {
+        noteCall()
+        reenter(at: .joinSyncTickNote)
+    }
+    func noteJoinInputsConsumed(_ results: [JoinInputResult]) { noteCall() }
     func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
-        false
+        noteCall()
+        reenter(at: .staleRefusal)
+        return false
     }
     /// What each sync phase the keeper ran returned.
     var syncResults: [InTurnSyncResult] { lock.withLock { syncPhases } }
@@ -119,6 +200,7 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool {
+        noteCall()
         // The flag first: only an armed fake past the `init`'s query assumes the keeper's actor.
         let armed = lock.withLock { () -> Bool in
             guard reentersAtFirstPhaseQuery else { return false }
@@ -137,7 +219,9 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
     }
     var recordsInTurnSyncFolds: Bool { records }
     func noteInTurnSyncFold(_ fold: InTurnSyncFold) {
+        noteCall()
         lock.withLock { notes.append(fold) }
+        reenter(at: .foldNote)
     }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
         state: S,
@@ -145,6 +229,7 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
         includeSync: Bool,
         recording: InTurnSyncRecording?
     ) -> InTurnSyncOutput {
+        noteCall()
         lock.withLock {
             phasesRun += 1
             eventSequences.append(contentsOf: events.map(\.sequence))
@@ -165,6 +250,9 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
                 result = .deferredBackPressure
             } else {
                 result = .committed(clearDirtyFlags: true)
+                // A committed phase flips the waiting joins, as the adapter's does: a wait that
+                // never cleared would chain join-sync turns that never suspend (#1074).
+                joinsWait = false
             }
             syncPhases.append(result)
             return result
@@ -278,6 +366,172 @@ struct InTurnSyncFoldReportTests {
         try #require(await keeper.appliedTickPhaseOffset != nil, "the keeper's tick loop did not start")
         try #require(await keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
         await signal.waitUntilReached()
+    }
+
+    /// The folded sync, on the core: one `.syncDue` 1 ms before a tick deadline, so the keeper's
+    /// next tick turn carries the fold.
+    private func foldNextTick(_ keeper: LandKeeper<FoldReportState>) async throws {
+        let deadline = ContinuousClock.now + .seconds(1)
+        let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
+        await turns.driveSyncDueForTesting(now: deadline - .milliseconds(1), tickDeadline: deadline)
+    }
+
+    /// The tick turn is a turn body (#700 K1b-5a step 2): its port calls go through `callOut`,
+    /// so a synchronous callback from one ends the land in that tick, with no output step.
+    @Test("a callback from a tick turn's port call ends the land in that tick", arguments: [
+        FoldRecordingTransport.Reentry.foldNote, .joinsRead, .joinSyncTickNote,
+    ])
+    func tickTurnReentryEndsTheLand(_ reentry: FoldRecordingTransport.Reentry) async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let keeper = try await makeKeeper(transport)
+        transport.arm(reentry, keeper: keeper, joinsWait: reentry != .foldNote)
+        if reentry == .foldNote { try await foldNextTick(keeper) }
+        let ticksBefore = await keeper.currentState().ticks
+        let phasesBefore = transport.phaseCount
+        await keeper.stepTickOnce()
+
+        #expect(keeper.failure?.kind == .keeperReentry)
+        #expect(await keeper.reentryViolationsForTesting == 1)
+        #expect(await keeper.bodyDepthForTesting == 0)
+        #expect(transport.phaseCount == phasesBefore, "an output step ran after the refusal")
+        // The fold is reported before the inputs: the land ends there, and the tick handler
+        // doesn't run. The join-sync calls come after the handler.
+        #expect(await keeper.currentState().ticks == ticksBefore + (reentry == .foldNote ? 0 : 1))
+        #expect((keeper.failure?.position.endsInputs == true) == (reentry == .foldNote))
+        #expect(keeper.failure?.position.pass == nil)
+        await keeper.forceShutdown()
+    }
+
+    /// A recorded tick that a port call's re-entry ends (#891 review): the record holds the
+    /// terminal entry, then the tick's own record, and the failure's position says whether the
+    /// tick's inputs ended (the fold report, before the handler) or not (the joins read, after
+    /// it). Replay then runs the handler only where live did: no server-event mismatch.
+    @Test("a recorded tick ended by a port call's re-entry replays as it ran", arguments: [
+        FoldRecordingTransport.Reentry.foldNote, .joinsRead,
+    ])
+    func recordedTickRefusalReplays(_ reentry: FoldRecordingTransport.Reentry) async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("fold-refusal-\(UUID().uuidString).sstr").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let transport = FoldRecordingTransport(records: true)
+        let keeper = try await makeKeeper(transport, definition: foldReportLandEmitting(), recording: true)
+        // One ordinary tick first, so the record has a handler's event to compare.
+        await keeper.stepTickOnce()
+        transport.arm(reentry, keeper: keeper, joinsWait: reentry != .foldNote)
+        if reentry == .foldNote { try await foldNextTick(keeper) }
+        let tracker = await keeper.recorderSubmissionsForTesting
+        tracker.startTraceForTesting()
+        await keeper.stepTickOnce()
+
+        #expect(keeper.failure?.kind == .keeperReentry)
+        #expect((keeper.failure?.position.endsInputs == true) == (reentry == .foldNote))
+        #expect(await keeper.currentState().ticks == (reentry == .foldNote ? 1 : 2))
+        await keeper.waitForRecorderSubmissionsForTesting()
+        // The terminal entry, then the tick's own record (no sync phase ran, so no sync-stream
+        // entry precedes them).
+        #expect(tracker.traceForTesting == ["terminal", "turn-record"], "\(tracker.traceForTesting)")
+
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        try await recorder.save(to: path)
+        await keeper.forceShutdown()
+        let result = try await ReevaluationEngine.run(
+            definition: foldReportLandEmitting(),
+            initialState: FoldReportState(),
+            recordFilePath: path
+        )
+        #expect(result.serverEventMismatches.isEmpty, "\(result.serverEventMismatches.map(\.tickId))")
+        #expect(result.serverEventVerification == .passed)
+    }
+
+    /// A reporting join's stale-join refusal (J2) that re-enters ends the land outside any tick.
+    /// Before the first tick, its terminal entry goes into frame 0, whose handler never ran, so
+    /// the failure must end that tick's inputs; after a committed tick, the frame's handler ran.
+    /// Either way the record replays with the server events verified (#896 round 1).
+    @Test("a recorded stale-join refusal that re-enters replays as it ran, before and after the first tick", arguments: [false, true])
+    func recordedStaleRefusalReplays(afterFirstTick: Bool) async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("stale-refusal-\(UUID().uuidString).sstr").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let transport = FoldRecordingTransport(records: true)
+        let keeper = try await makeKeeper(transport, definition: foldReportLandEmitting(), recording: true)
+        if afterFirstTick { await keeper.stepTickOnce() }
+        transport.arm(.staleRefusal, keeper: keeper, joinsWait: false)
+
+        var refusal: JoinError?
+        do {
+            _ = try await keeper.joinReportingAdmission(
+                session: PlayerSession(playerID: "p2"),
+                clientID: ClientID("c2"),
+                sessionID: SessionID("s2"),
+                services: LandServices(),
+                admitThroughTransport: true
+            )
+        } catch let error as JoinError {
+            refusal = error
+        }
+        guard case .landShuttingDown = refusal else {
+            Issue.record("the join's outcome: \(String(describing: refusal))")
+            return
+        }
+        #expect(keeper.failure?.kind == .keeperReentry)
+        #expect(keeper.failure?.position.endsInputs == (afterFirstTick ? nil : true))
+        #expect(await keeper.currentState().ticks == (afterFirstTick ? 1 : 0))
+
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        try await recorder.save(to: path)
+        await keeper.forceShutdown()
+        let result = try await ReevaluationEngine.run(
+            definition: foldReportLandEmitting(),
+            initialState: FoldReportState(),
+            recordFilePath: path
+        )
+        #expect(result.serverEventMismatches.isEmpty, "\(result.serverEventMismatches.map(\.tickId))")
+        #expect(result.serverEventVerification == .passed)
+    }
+
+    /// Every port call a tick turn's body makes goes through `callOut`: the fake re-enters at the
+    /// nth call it gets during a body, for each n until the body makes no more, and each re-entry
+    /// ends the land in that call; the late backstop applies none. Run on a folded tick, on a
+    /// join-sync tick, and on a tick that applies a join's OnJoin (the join report).
+    enum TickKind: CaseIterable { case folded, joinSync, appliesJoin }
+
+    @Test("a re-entry at any port call of a tick turn ends the land in that call", arguments: TickKind.allCases)
+    func tickTurnReentryAtEveryPortCall(kind: TickKind) async throws {
+        var reentered: [Int] = []
+        var calls: [String] = []
+        var endedInputs: [Bool] = []
+        for n in 1...30 {
+            let transport = FoldRecordingTransport(records: true)
+            // With OnJoin, the setup's join queues its input for the tick below.
+            let keeper = try await makeKeeper(transport, onJoin: kind == .appliesJoin)
+            transport.armNthCallInBody(n, keeper: keeper, joinsWait: kind == .joinSync)
+            if kind == .folded { try await foldNextTick(keeper) }
+            await keeper.stepTickOnce()
+            defer { Task { await keeper.forceShutdown() } }
+            guard transport.reenteredAtNth else {
+                #expect(keeper.failure == nil, "past the last call (\(n))")
+                break
+            }
+            reentered.append(n)
+            calls.append(transport.reenteredCall ?? "?")
+            endedInputs.append(keeper.failure?.position.endsInputs == true)
+            #expect(keeper.failure?.kind == .keeperReentry, "call \(n)")
+            #expect(await keeper.reentryViolationsForTesting == 1, "call \(n)")
+            #expect(await keeper.lateReentriesAppliedForTesting == 0, "call \(n): applied by the backstop, not in the call")
+            #expect(await keeper.reentriesAppliedInCallForTesting == 1, "call \(n): not applied by its call's callOut")
+            #expect(await keeper.bodyDepthForTesting == 0, "call \(n)")
+        }
+        // RE-DERIVE on the core: the actor's counts were folded 2, joinSync 4, appliesJoin 5.
+        let expected: [TickKind: Int] = [.folded: 2, .joinSync: 4, .appliesJoin: 5]
+        #expect(reentered == Array(1...expected[kind]!), "calls that re-entered: \(reentered) \(calls)")
+        if kind == .appliesJoin {
+            #expect(calls.count > 1 && calls[1] == "noteJoinInputsConsumed(_:)", "the tick's join report: \(calls)")
+        }
+        let ended: [TickKind: [Bool]] = [
+            .folded: [true, false],
+            .joinSync: [false, false, false, false],
+            .appliesJoin: [true, true, false, false, false],
+        ]
+        #expect(endedInputs == ended[kind]!, "\(calls)")
     }
 
     /// Review r1 on #1074, L4: a loop's sync step reads `now` after its sync handler, as the
