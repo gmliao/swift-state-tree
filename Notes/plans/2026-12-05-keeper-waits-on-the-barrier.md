@@ -111,7 +111,7 @@ Pinned on an injected clock. The keeper's core takes one (`LiveLandTurns.init(cl
 - a superseded generation (`.released`);
 - close precedence (`drainOutcome` on a destroyed land gives `.closed`);
 - a budget of 0.5 ns parks, and a release before the wake answers `.drained` (passes before and after: it pins the parking, not the deadline);
-- **the change itself**, which only the floor passes: on a clock held at `T`, a 0.5 ns freeze is still parked after a timer wake at `T` and times out once the clock reaches `T + 1 ns` (today it times out at `T`).
+- **the change itself**, which only the floor passes. A wake at `T` must really happen, or "still parked" passes vacuously, so the test arms a second entry due at `T`: a freeze armed at `T − 1 ns` with a 1 ns budget. With the clock moved to `T`, the wake fires that entry, and the test checks it timed out. Then it checks the 0.5 ns freeze armed at `T`: with the floor, it is still parked after that wake, and it times out once the clock reaches `T + 1 ns`; today both time out in the wake at `T`. (Review r3's should.)
 
 Rejected: keeping the keyed timer and the input, with the wait on the barrier without a timeout. The timer's step would then release one caller out of `.freeze`, which needs a per-caller key, and that loses the O(1) gate (`waiterCount(on: .freeze)`).
 
