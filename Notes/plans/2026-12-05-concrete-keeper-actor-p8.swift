@@ -1,4 +1,4 @@
-// Probe P8 of Notes/plans/2026-12-05-concrete-keeper-actor.md (#1097 rev 1). Not part of the build.
+// Probe P8 of Notes/plans/2026-12-05-concrete-keeper-actor.md (#1097 rev 1, extended in rev 2). Not part of the build.
 //
 // Run (Linux, perf; malloc counter as an LD_PRELOAD shim):
 //   swiftc -O 2026-12-05-concrete-keeper-actor-p8.swift -o /tmp/cow
@@ -9,8 +9,12 @@
 //   Shapes: M (concrete state, typed handler: the floor); copy (var s = any as! S; mutate;
 //   any = s); open (the existential opened in place); move (moved out behind a placeholder and
 //   back); class (a final class box); keep (copy with a second reference held: the control);
-//   tM/tcopy/topen/tmove (the same with a throwing handler, as the keeper's are); read (a cast
-//   to a let and three reads).
+//   tM/tcopy/topen/tmove (the same with a throwing handler, as the keeper's are); splitcopy and
+//   splitconsume (rev 2: a throwing prepare on the state as a let, then a non-throwing apply that
+//   copies, or consumes, the value out and back); read (a cast to a let and
+//   three reads).
+//
+//   Builds: -O and -Onone; -DBOXED_STATE adds four Ints, past the existential's inline buffer.
 //
 // mcount.c:
 //   // LD_PRELOAD shim: counts malloc/calloc/realloc calls and prints the count at exit.
@@ -39,6 +43,10 @@ struct BigState: ProbeState {
     var items: [Int] = Array(0 ..< 10_000)
     var dirty: Set<Int> = Set(0 ..< 64)
     var hp = 100
+    #if BOXED_STATE
+    // Past the existential's 3-word inline buffer: the value lives in a heap box.
+    var mp = 50, x = 0, y = 0, z = 0
+    #endif
     init() {}
 }
 
@@ -125,6 +133,40 @@ final class TCore {
         do { return try table[which](&machine.state, x) } catch { return -1 }
     }
 }
+// The split entry (rev 2): a throwing prepare on a read-only view (the payload check and
+// `validate`, the state as a `let`), then a non-throwing apply. The plan crosses as `Any`.
+struct SplitEntry {
+    let prepare: (any ProbeState, Int) throws -> Any
+    let apply: (inout any ProbeState, Int, Any) -> Int
+}
+@inline(never) func splitCopyEntry<S: ProbeState>(
+    _ validate: @escaping (S, Int) throws -> Int, _ apply: @escaping (inout S, Int, Int) -> Int
+) -> SplitEntry {
+    SplitEntry(
+        prepare: { any, x in try validate(any as! S, x) },
+        apply: { any, x, plan in var s = any as! S; let r = apply(&s, x, plan as! Int); any = s; return r }
+    )
+}
+@inline(never) func splitConsumeEntry<S: ProbeState>(
+    _ validate: @escaping (S, Int) throws -> Int, _ apply: @escaping (inout S, Int, Int) -> Int
+) -> SplitEntry {
+    SplitEntry(
+        prepare: { any, x in try validate(any as! S, x) },
+        apply: { any, x, plan in var s = (consume any) as! S; let r = apply(&s, x, plan as! Int); any = s; return r }
+    )
+}
+final class SCore {
+    var machine: Model
+    let table: [SplitEntry]
+    init(_ m: Model, _ t: [SplitEntry]) { machine = m; table = t }
+    @inline(never) func step(_ which: Int, _ x: Int) -> Int {
+        machine.steps &+= 1
+        let e = table[which]
+        let plan: Any
+        do { plan = try e.prepare(machine.state, x) } catch { return -1 }
+        return e.apply(&machine.state, x, plan)
+    }
+}
 final class Box<S> { var s: S; init(_ s: S) { self.s = s } }
 @inline(never) func classEntry<S: ProbeState>(_ h: @escaping (inout S, Int) -> Int) -> (AnyObject, Int) -> Int {
     { obj, x in h(&unsafeDowncast(obj, to: Box<S>.self).s, x) }
@@ -163,6 +205,12 @@ case "tcopy", "topen", "tmove":
     let th: (inout BigState, Int) throws -> Int = { s, x in if x < 0 { throw ProbeError() }; return h(&s, x) }
     let e: TEntry = shape == "tcopy" ? tcopyEntry(th) : shape == "topen" ? topenEntry(th) : tmoveEntry(th)
     let core = TCore(Model(state: BigState()), [e])
+    for i in 0 ..< n { sum &+= core.step(0, i) }
+case "splitcopy", "splitconsume":
+    let validate: (BigState, Int) throws -> Int = { s, x in if s.hp < -1_000_000_000 { throw ProbeError() }; return s.items.count &+ x }
+    let apply: (inout BigState, Int, Int) -> Int = { s, x, plan in h(&s, x) &+ plan }
+    let e = shape == "splitcopy" ? splitCopyEntry(validate, apply) : splitConsumeEntry(validate, apply)
+    let core = SCore(Model(state: BigState()), [e])
     for i in 0 ..< n { sum &+= core.step(0, i) }
 default: fatalError("shape")
 }
