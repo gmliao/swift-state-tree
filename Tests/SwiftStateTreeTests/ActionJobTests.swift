@@ -1231,6 +1231,32 @@ struct ResolverAbandonmentTests {
         try await expectAbandoned(keeper, kind, 0)
     }
 
+    /// The core's version of the per-land cap's kinds (K2-3, replacing the actor-path case): the
+    /// group is abandoned by its deadline, since on the core a cancelled join waits for its
+    /// resolvers and a cancelled leave applies OnLeave.
+    @Test("Kinds are counted apart on the core: a join or leave group abandoned by its deadline doesn't count toward the action cap",
+          arguments: [ResolverAbandonment.Kind.canJoin, .onJoin, .onLeave])
+    func kindsAreSeparateByDeadline(kind: ResolverAbandonment.Kind) async throws {
+        let keeper = await makeKindKeeper("kinds-deadline-\(kind.rawValue)")
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let metrics = ResolverDeadlineMetrics()
+        let gate = try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, deadline: .milliseconds(10), metrics: metrics) {
+            try await abandonOne(keeper, kind)
+        }
+        defer { gate.release() }
+        try await expectAbandoned(keeper, kind, 1)
+        #expect(keeper.abandonmentCounter.count(.action) == 0)
+        let action = ActionJobGates.freshKey()
+        try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, metrics: metrics) {
+            // The cap is 1 and a group of another kind is abandoned: actions still run.
+            let sequence = try await submitPending(keeper, action)
+            ActionJobGates.gate(action).release()
+            #expect(try await keeper.awaitActionResult(sequence: sequence).boundaryValue.base is Void)
+        }
+        gate.release()
+        try await expectAbandoned(keeper, kind, 0)
+    }
+
     @Test("Every abandoned gauge moves exactly once each way: back to 0 after an action and a join end, not below")
     func gaugesMoveOnce() async throws {
         let keeper = await makeKindKeeper("gauges")
