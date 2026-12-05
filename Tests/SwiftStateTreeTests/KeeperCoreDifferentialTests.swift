@@ -2884,6 +2884,31 @@ extension KeeperCoreDifferentialTests {
         await pair.expectClean("after the sub-nanosecond freeze")
     }
 
+    @Test("#953 S-2: the freeze callers are answered by generation, then arrival: an older generation whose caller arrived later is answered first")
+    func freezeAnswersByGenerationThenArrival() async throws {
+        let clock = CoreDiffClock()
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "freeze-order", clock: clock)
+        _ = await coreJoin(pair, "p1", "c1")
+        let recordGate = WatermarkGate()
+        defer { recordGate.release() }
+        pair.harness.armedRecordGate.arm(recordGate)
+        let action = Task { await coreTicklessAction(pair, CoreDiffAction(n: 1, fails: false), "p1", "c1") }
+        guard await recordGate.waitUntilEntered("the core's record") else { return }
+        // Generation 2 parks first (the earlier `InputID`), then generation 1, which becomes the
+        // active one.
+        let newer = Task { await coreDrain(pair, 2, .seconds(3600)) }
+        guard await pair.harness.waitForInputs(named: "freeze", count: 1) else { return }
+        let older = Task { await coreDrain(pair, 1, .seconds(3600)) }
+        guard await pair.harness.waitForInputs(named: "freeze", count: 2) else { return }
+        #expect(await pair.harness.freezeReleaseGenerationsForTesting().isEmpty)
+        recordGate.release()
+        let answers = (await older.value, await newer.value)
+        #expect(answers == (.drained, .released), "\(String(describing: answers))")
+        #expect(await pair.harness.freezeReleaseGenerationsForTesting() == [1, 2], "answered out of generation order")
+        await pair.harness.drive(.resume(generation: 1))
+        _ = await action.value
+    }
+
     @Test("A superseded generation's caller is answered false when the work ends, not at its timeout (Review on #948, MF1)")
     func supersededGenerationAnsweredAtWorkEnd() async throws {
         let clock = CoreDiffClock()
@@ -3400,7 +3425,8 @@ extension KeeperCoreDifferentialTests {
         case .abandonedByDrain: .abandonedByDrain
         }
         #expect(after.initializationPhase == expectedPhase, "\(after.initializationPhase)")
-        #expect(after.coreBarrierWaits.isEmpty && after.drainPhase == .finished, "\(after.coreBarrierWaits), \(after.drainPhase)")
+        let waitsLeft = await pair.harness.barrierWaitersForTesting()
+        #expect(waitsLeft == 0 && after.drainPhase == .finished, "\(waitsLeft), \(after.drainPhase)")
     }
 
     @Test("A failed initialization's drain runs to its end on the core: no destroy handler, the drain finished, and a stop after it answered at once (Review r1 on #969)")
@@ -4239,7 +4265,7 @@ extension KeeperCoreDifferentialTests {
         #expect(teardownAt != nil && detachAt != nil && teardownAt! < detachAt!, "\(flushed.map { "\($0)".prefix(30) })")
         let coreFailure = await pair.harness.differentialRead().failure
         #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting() == 0)
     }
 
     @Test("OnInitialize's late re-entry (the keeper's T11): the backstop fails the land in OnInitialize's step, so the finish starts no loop; the initialization itself ended .done (Review on #966, MF2 (d))")
@@ -4322,7 +4348,7 @@ extension KeeperCoreDifferentialTests {
     func awaitInitializedOpen() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "await-initialized")
         guard case .done = try await pair.harness.call(.awaitInitialized) else { Issue.record("not a done reply"); return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting() == 0)
         await pair.expectClean("after the initialization's barrier")
     }
 

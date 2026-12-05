@@ -195,7 +195,6 @@ enum KeeperCensus {
             "model.actionJobsStarted": .model,
             "model.actionSlots": .model,
             "model.alignmentViolations": .model,
-            "model.coreBarrierWaits": .model,
             "model.debugActiveGeneration": .model,
             "model.debugFrozen": .model,
             "model.debugInFlightWork": .model,

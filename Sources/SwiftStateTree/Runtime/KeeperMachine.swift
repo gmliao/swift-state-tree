@@ -117,15 +117,6 @@ enum KeeperBarrierPayload: Sendable {
     case plain
 }
 
-/// The core's barrier waits (K2-2 plan, commit 2), as plain values: each caller's input ID.
-/// "Barriers, not holds" (K2 §4.2): the core parks no intake behind a key, so a query can't
-/// overtake a parked call. The freeze's barrier holds an intake on the side instead
-/// (`heldWhileFrozen`), released by the step that opens it.
-@PlainData
-struct KeeperCoreBarrierWaits: Sendable, Equatable {
-    var isEmpty: Bool { true }
-}
-
 /// Who an entry speaks for: the three identities every player entry takes, and the membership
 /// the transport admitted the sender under (#1055), which the intake checks. It rides the
 /// input, so a held intake (the freeze's barrier) keeps it until its step runs.
@@ -1359,7 +1350,10 @@ extension KeeperModel: TurnMachine {
             guard case let .freeze(generation) = wait.payload else { preconditionFailure("#953: a .freeze wait holds its generation") }
             return (generation, offset, wait.caller)
         }
-        return keyed.sorted { ($0.generation, $0.offset) < ($1.generation, $1.offset) }.map { ($0.generation, $0.caller) }
+        let ordered = keyed.sorted { ($0.generation, $0.offset) < ($1.generation, $1.offset) }
+        // The order the callers are answered in, for the cross-generation pin (#953 S-2).
+        if let store = turn.behavior.sideStore, !ordered.isEmpty { store.testHooks.freezeReleaseGenerations += ordered.map(\.generation) }
+        return ordered.map { ($0.generation, $0.caller) }
     }
 
     /// `debugResume` as a step: the generation is released; when it is the one in effect, the
@@ -1469,9 +1463,9 @@ extension KeeperModel: TurnMachine {
     /// The owner's teardown of the core (plan §15, 4d-4): `Turn.endAll` closes the intake, so a
     /// later `.normal` call is refused `closed` (the facade answers each entry as the keeper's on
     /// a destroyed land), and ends the core's barrier waits (a rejoin parked on a leave steps
-    /// `handleWaitEnded(.ended)`, b6; a later `wait` is refused `.ended`, b7). `endAll` leaves the
-    /// model's own waits (`coreBarrierWaits`), so each list is answered here first, in this step
-    /// (Review r3 and r4 on #1004): a freeze as its drain ended (`.closed` on a destroyed land),
+    /// `handleWaitEnded(.ended)`, b6; a later `wait` is refused `.ended`, b7). `endAll` would end the
+    /// barrier's waits unanswered, so each kind is released and answered here first, in this
+    /// step, in today's order (Review r3 and r4 on #1004; #953 §3): a freeze as its drain ended (`.closed` on a destroyed land),
     /// an initialization wait with its answer (or `closed` if it never ended), and the stops and
     /// drain waits `.done`.
     mutating func endCore(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {

@@ -204,6 +204,9 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     /// Steps that passed `answerTestWaits`' gate and scanned the barrier (#953 §4): flat once no
     /// test wait is parked, so a gate left high shows here.
     var testWaitReleaseScans = 0
+    /// The generations of the freeze callers each bulk release answered, in answer order
+    /// (`releaseFreezeWaits`, #953 S-2): generation first, then arrival.
+    var freezeReleaseGenerations: [UInt64] = []
     /// `waitForDrainTaskForTesting` about to await the core's failure teardown task (Review r2 on
     /// #1063): a wait that returns without awaiting it never calls this.
     var teardownWaitParked: (@Sendable () -> Void)?

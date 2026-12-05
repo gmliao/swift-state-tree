@@ -254,6 +254,8 @@ extension LiveLandTurns {
     func barrierWaitersForTesting() -> Int { core.barrierWaitersForTesting }
     /// The barrier's waiters on exactly `key` (#953).
     func barrierWaitersForTesting(on key: KeeperBarrierKey) -> Int { core.barrierKeysForTesting.filter { $0 == key }.count }
+    /// The generations each bulk freeze release answered, in order (#953 S-2).
+    func freezeReleaseGenerationsForTesting() -> [UInt64] { store.testHooks.freezeReleaseGenerations }
     /// The freeze callers parked on `generation` (#953 W7; the barrier's payload holds it).
     func freezeWaitsForTesting(generation: UInt64) -> Int {
         core.barrierPayloadsForTesting.filter { if case let .freeze(g) = $0 { g == generation } else { false } }.count
