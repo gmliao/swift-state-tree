@@ -254,6 +254,11 @@ extension LiveLandTurns {
     func barrierWaitersForTesting() -> Int { core.barrierWaitersForTesting }
     /// The barrier's waiters on exactly `key` (#953).
     func barrierWaitersForTesting(on key: KeeperBarrierKey) -> Int { core.barrierKeysForTesting.filter { $0 == key }.count }
+    /// The `through` of each parked `.actionJobs` wait (#953 W3), and the model's gate count.
+    func actionJobWaitsForTesting() -> (through: [Int64], parked: Int) {
+        (core.barrierKeysForTesting.compactMap { if case let .actionJobs(through) = $0 { through } else { nil } },
+         core.read { $0.actionJobWaitsParked })
+    }
 }
 
 extension LiveLandTurns where State == RoutingPinState {
@@ -957,6 +962,58 @@ struct KeeperCorePathTests {
         await keeper.forceShutdown()
     }
 
+    @Test("#953 W3: waitForActionJobs is keyed by the newest job when it arrived: an older job's end doesn't answer it, a job that starts later doesn't hold it")
+    func actionJobWaitIsKeyedByTheNewestJob() async throws {
+        let gates = try ["w3-a", "w3-b", "w3-c"].map { try #require(CorePathGatedResolver.gates[$0]) }
+        for gate in gates { await gate.close() }
+        defer { Task { for gate in gates { await gate.open() } } }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeB2Land(CorePathRunCounter()), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-w3-jobs")
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let core = try #require(keeper.liveTurns)
+        func start(_ path: String) async throws -> Task<Void, any Error>? {
+            let arrivals = try #require(CorePathGatedResolver.arrivals[path])
+            let before = arrivals.arrivalCount
+            let action = Task {
+                _ = try await keeper.handleActionEnvelope(
+                    ActionEnvelope(typeIdentifier: String(describing: CorePathGatedAction.self), payload: AnyCodable(CorePathGatedAction(path: path))),
+                    playerID: p1, clientID: c1, sessionID: s1
+                )
+            }
+            guard await arrivals.waitForArrivals(before + 1) else { Issue.record("\(path)'s resolver never ran"); return nil }
+            return action
+        }
+        // Two jobs held, A older than B; then the caller, keyed by B.
+        guard let actionA = try await start("w3-a"), let actionB = try await start("w3-b") else { return }
+        let jobs = await core.differentialRead().model.actionJobs.keys.sorted()
+        #expect(jobs.count == 2, "\(jobs)")
+        let parked = TestGate()
+        parked.open()
+        await core.onActionJobsWaitParkForTesting { Task { await parked.arrive() } }
+        let waiter = Task { await keeper.waitForActionJobs() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("waitForActionJobs didn't park"); return
+        }
+        #expect(await core.actionJobWaitsForTesting() == (through: [jobs[1]], parked: 1), "keyed by the newest job")
+        // A job that starts after the caller arrived (C, held to the end).
+        guard let actionC = try await start("w3-c") else { return }
+        // A's end: its action returns after the step that removed its job, so that step's
+        // release has run. The caller is still parked (keyed by B, not A).
+        await gates[0].open()
+        _ = try await actionA.value
+        #expect(await core.actionJobWaitsForTesting() == (through: [jobs[1]], parked: 1), "the older job's end answered the caller")
+        // B's end answers it, C still held.
+        await gates[1].open()
+        guard case .finished = await raceDeadline(.seconds(10), { await waiter.value }) else {
+            Issue.record("waitForActionJobs never returned with only a later job held"); return
+        }
+        _ = try await actionB.value
+        #expect(await core.differentialRead().model.actionJobs.count == 1, "C is still held")
+        #expect(await core.actionJobWaitsForTesting() == (through: [], parked: 0))
+        await gates[2].open()
+        _ = try await actionC.value
+        await keeper.forceShutdown()
+    }
+
     @Test("3c: the keeper's .actionComplete hold is reached on both paths, after the resolvers end and before the action applies")
     func actionCompleteHoldReached() async throws {
         // Its own (open) gate: the cases of the suite run in parallel.
@@ -1553,12 +1610,13 @@ struct CorePathGatedResolver: Resolver {
     static let gates: [String: DebugFreezeGate] = [
         "actor": DebugFreezeGate(open: false), "core": DebugFreezeGate(open: false),
         "actor-3c": DebugFreezeGate(open: true), "core-3c": DebugFreezeGate(open: true),
+        "w3-a": DebugFreezeGate(open: false), "w3-b": DebugFreezeGate(open: false), "w3-c": DebugFreezeGate(open: false),
     ]
     let path: String
 
     /// Open gates, so each resolver's arrival is an event a test can wait for.
     static let arrivals: [String: TestGate] = {
-        let gates = ["actor": TestGate(), "core": TestGate()]
+        let gates = ["actor": TestGate(), "core": TestGate(), "w3-a": TestGate(), "w3-b": TestGate(), "w3-c": TestGate()]
         for gate in gates.values { gate.open() }
         return gates
     }()

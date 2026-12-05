@@ -230,6 +230,10 @@ struct KeeperModel<State: StateNodeProtocol> {
     /// its tick, its shutdown turn or its record (`stopKeepsCallersAfterTheEnd`), and a late
     /// `.shutdown` after the end joins them. `answerStopCallers` answers them, in arrival order.
     var stopCallersAfterEnd: [InputID] = []
+    /// The `.actionJobs` waits parked on the barrier (#953 W3): the gate of
+    /// `answerActionJobWaits`, which has no single key. Only ever incremented (a wait parked) or
+    /// decremented (released, or ended in `handleWaitEnded`), never assigned (MF-b's rule).
+    var actionJobWaitsParked: Int = 0
     /// The drain finished before the initialization ended (a land failure during OnInitialize's
     /// resolvers): the core ends at the initialization's end instead, after its waiters and its
     /// parked stops are answered (`endCore`, 4d-4).

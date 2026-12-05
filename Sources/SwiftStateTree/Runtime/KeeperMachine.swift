@@ -50,6 +50,12 @@ enum KeeperBarrierKey: Hashable, Sendable {
     /// that ends before it (Review r1 on #969, MF4: a land failure's drain during OnInitialize's
     /// resolvers).
     case stopAfterInitialization
+    /// `waitForActionJobs`' callers (`.awaitActionJobs`, #953 W3), keyed by the newest job in
+    /// the table when the caller arrived: released by the first step after which no job at or
+    /// below `through` is left, or by the core's end (4d-5 PR B, B2). A job that starts later
+    /// has a larger sequence (the intake takes it and inserts the job in one segment), so it
+    /// doesn't hold the caller.
+    case actionJobs(through: Int64)
 }
 
 /// The test-only waits (`.awaitTest`, #953 W4). Each is answered once its condition holds, at
@@ -106,13 +112,6 @@ enum KeeperBarrierPayload: Sendable {
     case plain
 }
 
-/// One `waitForActionJobs` caller and the jobs registered when it arrived (4d-5 PR B, B2).
-@PlainData
-struct KeeperActionJobsWait: Sendable, Equatable {
-    let caller: InputID
-    let jobs: [Int64]
-}
-
 /// The core's barrier waits (K2-2 plan, commit 2), as plain values: each caller's input ID.
 /// "Barriers, not holds" (K2 §4.2): the core parks no intake behind a key, so a query can't
 /// overtake a parked call. The freeze's barrier holds an intake on the side instead
@@ -122,13 +121,9 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// A freeze's callers, by generation: answered true once the in-flight work is 0 with that
     /// generation still in effect, false at its timeout or its release.
     var freeze: [UInt64: [InputID]] = [:]
-    /// `waitForActionJobs`' callers (`.awaitActionJobs`) in arrival order, each with the jobs
-    /// registered when it arrived: answered by the first step after which none of them is in the
-    /// job table, or by the core's end (4d-5 PR B, B2).
-    var actionJobs: [KeeperActionJobsWait] = []
 
     var isEmpty: Bool {
-        freeze.isEmpty && actionJobs.isEmpty
+        freeze.isEmpty
     }
 }
 
@@ -1005,12 +1000,13 @@ extension KeeperModel: TurnMachine {
         case .awaitActionJobs:
             // The keeper's `waitForActionJobs`: the jobs registered now, answered once all left.
             guard let caller = turn.input else { break }
-            let pending = actionJobs.keys.sorted()
             // One rule with `endCore`: an ended core answers every caller at once, parked or late.
-            if pending.isEmpty || !turn.isLive(.land) {
+            guard let newest = actionJobs.keys.max(), turn.isLive(.land) else {
                 turn.reply(to: caller, .success(.done))
-            } else {
-                coreBarrierWaits.actionJobs.append(KeeperActionJobsWait(caller: caller, jobs: pending))
+                break
+            }
+            if parkPlainWait(caller, on: .actionJobs(through: newest), behavior, store, &turn) {
+                actionJobWaitsParked += 1
                 store.testHooks.actionJobsWaitParked?()
             }
         case .awaitDrained:
@@ -1290,7 +1286,7 @@ extension KeeperModel: TurnMachine {
         runCoreJobEffects(store, &turn)
         // The side is read only when a freeze caller is parked: this runs after every step.
         if !coreBarrierWaits.freeze.isEmpty { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
-        if !coreBarrierWaits.actionJobs.isEmpty { answerActionJobWaits(&turn) }
+        if actionJobWaitsParked > 0 { answerActionJobWaits(&turn) }
         // Test-only, in the order they were answered before (#953 S-e).
         answerTestWaits(store, &turn, kinds: [.waitCount, .inFlightWorkIdle, .inputDrainIdle])
         // The attached gate's copy agrees with the port (plan §14.2): a writer that bypassed
@@ -1498,8 +1494,9 @@ extension KeeperModel: TurnMachine {
         // Every job wait is answered here, jobs still running or not: a job's result can still
         // step after `endAll` (`TurnActor`), but nothing waits on it. A caller that arrives later
         // is answered at once (`.awaitActionJobs`), the same rule.
-        done += coreBarrierWaits.actionJobs.map(\.caller)
-        coreBarrierWaits.actionJobs.removeAll()
+        let jobWaiters = releasePlainWaits(&turn, where: { if case .actionJobs = $0 { true } else { false } })
+        actionJobWaitsParked -= jobWaiters.count
+        done += jobWaiters
         done += endedTestWaits(.inFlightWorkIdle, store, &turn)
         done += endedTestWaits(.inputDrainIdle, store, &turn)
         // An ended core takes no record and ends no drain: its ticks' callers return.
@@ -1568,18 +1565,17 @@ extension KeeperModel: TurnMachine {
     }
 
     /// Answers each `.awaitActionJobs` caller whose jobs have all left the job table, after a
-    /// step (4d-5 PR B, B2), in arrival order.
+    /// step (4d-5 PR B, B2): one release over every eligible key (#953 S-e), so callers come back
+    /// in arrival order across keys. A key is eligible when its `through` is below every job
+    /// left (W3).
     mutating func answerActionJobWaits(_ turn: inout Turn<KeeperModel<State>>) {
-        let jobs = actionJobs
-        var waiting: [KeeperActionJobsWait] = []
-        for wait in coreBarrierWaits.actionJobs {
-            if wait.jobs.allSatisfy({ jobs[$0] == nil }) {
-                turn.reply(to: wait.caller, .success(.done))
-            } else {
-                waiting.append(wait)
-            }
-        }
-        coreBarrierWaits.actionJobs = waiting
+        let oldestLeft = actionJobs.keys.min()
+        let released = releasePlainWaits(&turn, where: { key in
+            guard case let .actionJobs(through) = key else { return false }
+            return oldestLeft.map { through < $0 } ?? true
+        })
+        actionJobWaitsParked -= released.count
+        for caller in released { turn.reply(to: caller, .success(.done)) }
     }
 
     mutating func answerCoreFreezeWaits(_ turn: inout Turn<KeeperModel<State>>, landEnd: DebugDrainLandEnd) {
@@ -2915,7 +2911,7 @@ extension KeeperModel {
         let released = turn.release { key in
             switch key {
             case let .leaveEnd(player, generation): inFlight[player] != generation
-            case .test, .initialized, .drainEnded, .tick, .drained, .stopAfterInitialization: false
+            case .test, .initialized, .drainEnded, .tick, .drained, .stopAfterInitialization, .actionJobs: false
             }
         }
         guard !released.isEmpty else { return false }
@@ -2952,7 +2948,9 @@ extension KeeperModel {
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         // By key, not payload (#953 §3): `.plain` doesn't tell the waits apart.
         switch ended.key {
-        case .initialized, .drainEnded, .tick, .drained, .stopAfterInitialization:
+        case .initialized, .drainEnded, .tick, .drained, .stopAfterInitialization, .actionJobs:
+            // −1 whatever the end (W3's counter, MF-b's rule).
+            if case .actionJobs = ended.key { actionJobWaitsParked -= 1 }
             // The backstop for a wait that slipped past `endCore`'s releases: what `endCore`
             // answers (#953 §3). Their senders are `.ignoresCancel`, so nothing withdraws them.
             switch why {

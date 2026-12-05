@@ -144,7 +144,7 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
             + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count }
             + model.stopCallersAfterEnd.count
-            + model.coreBarrierWaits.actionJobs.count
+            + model.actionJobWaitsParked
             + model.testWaitsParked
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
         holdsDestroyTicket = side.destroyTicket != nil
