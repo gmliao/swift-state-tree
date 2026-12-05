@@ -63,6 +63,12 @@ final class CancelGate: @unchecked Sendable {
 public struct ProbeEffect<Action: Sendable>: Sendable {
     public let ticket: Int
     public let action: Action
+
+    @inlinable
+    public init(ticket: Int, action: Action) {
+        self.ticket = ticket
+        self.action = action
+    }
 }
 
 @PlainData
@@ -229,5 +235,50 @@ public actor ErasedLand: TurnActor {
 
     public func act(_ action: any Sendable) async throws -> any Sendable {
         try await sendAndWait(.action(action), cancellation: .ignoresCancel)
+    }
+}
+
+// MARK: - EI: E with the machine's hot path @inlinable (as an @inlinable KeeperModel would be)
+
+@PlainData
+public struct InlinableProbeMachine<State: ProbeState>: TurnMachine {
+    public enum Input: Sendable {
+        case setup
+        case action(State.Action)
+        case resolved(ticket: Int, State.Action)
+    }
+
+    public typealias Effect = ProbeEffect<State.Action>
+    public typealias Output = Int
+    public typealias Key = Int
+    public typealias Reply = State.Reply
+
+    @usableFromInline var state: State
+    @usableFromInline var callers: [Int: InputID]
+    @usableFromInline var nextTicket: Int
+
+    @inlinable
+    public init() {
+        state = State()
+        callers = [:]
+        nextTicket = 0
+    }
+
+    @inlinable
+    public mutating func handle(_ input: Input, _ turn: inout Turn<InlinableProbeMachine<State>>) {
+        switch input {
+        case .setup:
+            turn.start(0)
+        case .action(let action):
+            guard let caller = turn.input else { return }
+            nextTicket &+= 1
+            callers[nextTicket] = caller
+            turn.request(ProbeEffect(ticket: nextTicket, action: action), for: 0)
+        case .resolved(let ticket, let action):
+            guard let caller = callers.removeValue(forKey: ticket) else { return }
+            let reply = state.apply(action)
+            turn.emit(ticket, for: 0)
+            turn.reply(to: caller, .success(reply))
+        }
     }
 }

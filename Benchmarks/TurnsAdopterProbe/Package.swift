@@ -5,6 +5,7 @@
 //   G: a generic actor<State> in a library module (ProbeLib), used from the app (today's shape);
 //   E: the same actor declared concrete in the app module (as a macro would emit it);
 //   C: a non-generic machine in ProbeLib whose per-State work is a closure table the app builds.
+//   EI: E with the machine's hot path @inlinable (as an @inlinable KeeperModel would be).
 // See run.sh.
 import PackageDescription
 

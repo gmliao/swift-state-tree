@@ -1,8 +1,9 @@
 // The adopter: its own state, action and a wide reply (32 bytes, past an existential's inline
-// buffer). Usage: ProbeApp <G|E|C> [actions]
+// buffer). Usage: ProbeApp <G|E|EI|C> [actions]
 //   G: ProbeLib's generic actor, GenericLand<GameState>.
 //   E: the same actor declared here, concrete (as a macro would emit it).
 //   C: ProbeLib's non-generic ErasedLand, with this module's table.
+//   EI: as E, with the machine's hot path @inlinable (InlinableProbeMachine).
 
 import Foundation
 import ProbeLib
@@ -59,6 +60,24 @@ actor GameLand: TurnActor {
     }
 }
 
+/// EI: as E, with the machine's hot path @inlinable.
+actor GameLandInlinable: TurnActor {
+    let core = TurnCore(InlinableProbeMachine<GameState>(), queueLimit: 1 << 20, maxReleasesPerBatch: 1 << 20, clock: ProbeClock())
+    var flushed = 0
+
+    @concurrent nonisolated func perform(_ effect: ProbeEffect<GameAction>) async -> InlinableProbeMachine<GameState>.Input? {
+        .resolved(ticket: effect.ticket, effect.action)
+    }
+
+    func flush(_ outputs: consuming [Int]) { flushed &+= outputs.count }
+
+    func setUp() { send(.setup) }
+
+    func act(_ action: GameAction) async throws -> GameReply {
+        try await sendAndWait(.action(action), cancellation: .ignoresCancel)
+    }
+}
+
 /// C: the table a registration (or a macro) builds where GameState is concrete.
 let gameOps = ProbeOps(
     makeState: { GameState() },
@@ -88,6 +107,13 @@ case "E":
         let reply = try await land.act(GameAction(delta: i & 3))
         checksum &+= reply.hp &+ reply.y
     }
+case "EI":
+    let land = GameLandInlinable()
+    await land.setUp()
+    for i in 0 ..< n {
+        let reply = try await land.act(GameAction(delta: i & 3))
+        checksum &+= reply.hp &+ reply.y
+    }
 case "C":
     let land = ErasedLand(ops: gameOps)
     await land.setUp()
@@ -96,7 +122,7 @@ case "C":
         checksum &+= reply.hp &+ reply.y
     }
 default:
-    FileHandle.standardError.write(Data("usage: ProbeApp <G|E|C> [actions]\n".utf8))
+    FileHandle.standardError.write(Data("usage: ProbeApp <G|E|EI|C> [actions]\n".utf8))
     exit(2)
 }
 print("arm=\(arm) actions=\(n) checksum=\(checksum)")

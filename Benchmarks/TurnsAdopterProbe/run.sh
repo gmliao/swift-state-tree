@@ -3,16 +3,17 @@
 # release builds), the generic-metadata share of the samples, and whether the core's loop runs
 # specialized. Linux, perf required. Run from this directory: ./run.sh [actions] [outdir]
 # Per action = (I(N) - I(0)) / N, so setup and teardown don't count.
+# SKIP_UPDATE=1 builds offline from already-fetched dependencies.
 set -uo pipefail
 N=${1:-200000}
 OUT=${2:-out}
-ARMS=${ARMS:-G E C}
+ARMS=${ARMS:-G E EI C}
 mkdir -p "$OUT"
 { swift --version; perf --version; } > "$OUT/env.txt" 2>&1
 META='_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable'
 for build in plain cmo; do
   flags=(); [ "$build" = cmo ] && flags=(-Xswiftc -cross-module-optimization)
-  swift build -c release --build-path ".build-$build" "${flags[@]}" 2>&1 | grep -E "error:|Build complete" | tail -3
+  swift build -c release --build-path ".build-$build" ${SKIP_UPDATE:+--skip-update} "${flags[@]}" 2>&1 | grep -E "error:|Build complete" | tail -3
   bin=".build-$build/release/ProbeApp"
   nm "$bin" | awk '{print $NF}' | swift demangle > "$OUT/symbols-$build.txt"
   grep "^generic specialization <" "$OUT/symbols-$build.txt" | grep -E "TurnActor\.(drainProducts|runSegment|sendAndWait|submit|launch|complete)" \
