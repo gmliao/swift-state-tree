@@ -1213,7 +1213,7 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
 /// One case's core: a test core built from a keeper of the land (the twin's source), whose
 /// sentinel and mailbox the core shares. Named a pair until K2-3, when the actor keeper beside it
 /// went (decision B, #135).
-private struct CoreDiffPair {
+struct CoreDiffPair {
     let harness: KeeperCoreHarness<CoreDiffState>
     let landID: String
     /// The twin's source, whose sentinel and mailbox the core shares (nil for a core built by hand).
@@ -2746,7 +2746,7 @@ private func probeEvents(_ name: String) -> (stream: AsyncStream<Void>, probe: @
 /// A task's result, or nil after `testHangBound` (Review r2 on #966): the harness calls with
 /// `.ignoresCancel`, so a lost reply can't be freed by a cancel; the bound is an event the
 /// task's end appends, and the caller fails the case instead of hanging it.
-private func resultWithinHangBound<T: Sendable>(_ task: Task<T, any Error>) async -> Result<T, any Error>? {
+func resultWithinHangBound<T: Sendable>(_ task: Task<T, any Error>) async -> Result<T, any Error>? {
     let ended = EventLog()
     Task {
         _ = await task.result
@@ -3062,53 +3062,6 @@ extension KeeperCoreDifferentialTests {
         let teardown = trace.all.filter { $0.hasPrefix("landDidFail") || $0 == "onLandDestroyed" }
         #expect(teardown.count == 2 && teardown.first?.hasPrefix("landDidFail") == true && teardown.last == "onLandDestroyed", "\(trace.all)")
         #expect(await pair.harness.differentialRead().failure?.kind == .keeperReentry)
-    }
-
-    @Test("A drain that finishes while a tick land's stop waits for its shutdown record leaves the stop's wait to the stop: the core ends (endCore) without answering it, and it is answered .done only once the record is taken (Review r7 on #1004, should 1)")
-    func drainFinishesWhileTheStopRecords() async throws {
-        let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "stop-record-overtaken", records: true)
-        // The recorder's queue is a FIFO: a held submission ahead of the shutdown record keeps it
-        // from being taken (the shutdown record's effect has no hold point of its own). With no
-        // tick in flight, the stop's step stages the record at once.
-        let recordHold = WatermarkGate()
-        defer { recordHold.release() }
-        await pair.harness.recorderSubmissions().submit(label: "held") { await recordHold.enterAndWait() }
-        guard await recordHold.waitUntilEntered("the held submission") else { return }
-        let stop = Task { try await pair.harness.call(.shutdown) }
-        guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
-        let recording = await pair.harness.differentialRead().model
-        #expect(recording.stopPhase == .recording && recording.coreBarrierWaits.drained.count == 1, "stop \(recording.stopPhase), waits \(recording.coreBarrierWaits)")
-        // A drain that overtakes the record (at 4d-5, the empty-room timer's): the flag, then the
-        // owner's `.drainStart`.
-        await pair.harness.markDraining(cause: .forceShutdown)
-        await pair.harness.drive(.drainStart)
-        guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished: \(await pair.harness.differentialRead().model.drainPhase)"); return }
-        let ended = await pair.harness.differentialRead().model
-        #expect(ended.coreBarrierWaits.drained.count == 1, "the core's end answered the recording stop: waits \(ended.coreBarrierWaits), stop \(ended.stopPhase)")
-        // A late stop after the end joins the kept one and is answered with it (Review r2 on
-        // #1063, MF3).
-        let late = Task { try await pair.harness.call(.shutdown) }
-        guard await pair.harness.waitForInputs(named: "shutdown", count: 2) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.count == 2, "the late stop was answered before the record")
-        recordHold.release()
-        guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered .done after its record"); return }
-        guard case .success(.done)? = await resultWithinHangBound(late) else { Issue.record("the late stop wasn't answered .done after the record"); return }
-    }
-
-    @Test("A core ended before its drain finished (.endCoreForTesting; at 4d-5 a teardown) answers a recording tick stop's callers at once: nothing would answer them later (Review r8 on #1004, should 2)")
-    func coreEndedBeforeTheDrainAnswersTheRecordingStop() async throws {
-        let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "stop-record-ended", records: true)
-        let recordHold = WatermarkGate()
-        defer { recordHold.release() }
-        await pair.harness.recorderSubmissions().submit(label: "held") { await recordHold.enterAndWait() }
-        guard await recordHold.waitUntilEntered("the held submission") else { return }
-        let stop = Task { try await pair.harness.call(.shutdown) }
-        guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
-        let recording = await pair.harness.differentialRead().model
-        #expect(recording.stopPhase == .recording && recording.drainPhase == .notStarted, "stop \(recording.stopPhase), drain \(recording.drainPhase)")
-        await pair.harness.drive(.endCoreForTesting)
-        let answered = await resultWithinHangBound(stop)
-        guard case .success(.done)? = answered else { Issue.record("the recording stop wasn't answered when the core ended: \(String(describing: answered))"); return }
     }
 
     @Test("A drain that overtakes a queued tickless shutdown moves the stop on (Review r1 on #969, MF5, m8): the shutdown item is dropped, never applied, and the stop drains with the failure's drain and returns")
