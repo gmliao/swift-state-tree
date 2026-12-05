@@ -284,7 +284,7 @@ struct RecordPayloadFormatTests {
             source: try ReevaluationRecordFile.openSource(filePath: path),
             payloadDecoders: .jsonOnly)
         let failure = try await #require(throws: LandInitializationError.self) {
-            try await keeper.leave(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"))
+            try await keeper.initialize()
         }
         #expect(failure.underlying as? ReevaluationRecordPayloadError == refusal)
     }
@@ -299,7 +299,7 @@ struct RecordPayloadFormatTests {
             source: MetadataFailingSource(base: try ReevaluationRecordFile.openSource(filePath: path)),
             payloadDecoders: .standard)
         let failure = try await #require(throws: LandInitializationError.self) {
-            try await keeper.leave(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"))
+            try await keeper.initialize()
         }
         #expect(failure.underlying is MetadataFailingSource.Unreadable)
     }

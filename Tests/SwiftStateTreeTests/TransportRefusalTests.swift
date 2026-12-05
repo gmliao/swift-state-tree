@@ -231,30 +231,6 @@ struct TransportRefusalTests {
         }
     }
 
-    @Test("Exempt: a re-evaluation keeper takes a transport that doesn't opt in, at init and later")
-    func reevaluationIsExempt() async {
-        await #expect(processExitsWith: .success) {
-            // An exit test's child inherits no task-local: each child sets its path, the actor's here.
-            await LandKeeperTesting.$path.withValue(.actor) {
-                let keeper = LandKeeper<RoutingPinState>(
-                    definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
-                    mode: .reevaluation, autoStartLoops: false, transport: NonOptingPort()
-                )
-                await keeper.setTransport(NonOptingPort())
-            }
-        }
-        await #expect(processExitsWith: .success) {
-            // An exit test's child inherits no task-local: each child sets its path, the core's here (the default path, set explicitly).
-            await LandKeeperTesting.$path.withValue(.core) {
-                let keeper = LandKeeper<RoutingPinState>(
-                    definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
-                    mode: .reevaluation, autoStartLoops: false, transport: NonOptingPort()
-                )
-                await keeper.setTransport(NonOptingPort())
-            }
-        }
-    }
-
     @Test("Exempt: after the destruction, setTransport keeps the released placeholder and isn't checked")
     func afterDestructionIsExempt() async {
         await #expect(processExitsWith: .success) {

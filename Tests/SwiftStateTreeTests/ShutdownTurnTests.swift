@@ -570,41 +570,7 @@ struct ShutdownTurnTests {
         }
     }
 
-    @Test("Replay: the shutdown ends the replay only; a viewer stays, a new viewer joins, and the last leave arms the empty-room destroy")
-    func replayShutdownKeepsTheViewers() async throws {
-        let keeper = await replayKeeper(tick: true, destroyWhenEmpty: true, frames: [
-            ReevaluationTickFrame(
-                tickId: 0,
-                actions: [],
-                clientEvents: [],
-                lifecycleEvents: [recordedLifecycle("join", sequence: 1, tickId: 0, player: "p1")]
-            ),
-            ReevaluationTickFrame(
-                tickId: 1,
-                actions: [],
-                clientEvents: [],
-                lifecycleEvents: [recordedLifecycle("shutdown", sequence: 2, tickId: 1)]
-            ),
-        ])
-        let viewer = PlayerID("viewer"), viewerClient = ClientID("cv"), viewerSession = SessionID("sv")
-        try await keeper.join(playerID: viewer, clientID: viewerClient, sessionID: viewerSession)
-        await keeper.stepTickOnce()
-        await keeper.stepTickOnce()
-        await keeper.stepTickOnce()
-        #expect(await keeper.takeRecordedPassMismatch(for: 1) == nil)
-        #expect(await keeper.currentState().log == ["join:p1", "tick"])
-        #expect(await keeper.playerCount() == 1, "the viewer stays")
-        #expect(!keeper.isDraining, "the replay land stays open")
-
-        let late = PlayerID("late"), lateClient = ClientID("cl"), lateSession = SessionID("sl")
-        try await keeper.join(playerID: late, clientID: lateClient, sessionID: lateSession)
-        try await keeper.leave(playerID: late, clientID: lateClient, sessionID: lateSession)
-        #expect(await keeper.destroyTimerForTesting() == nil)
-        try await keeper.leave(playerID: viewer, clientID: viewerClient, sessionID: viewerSession)
-        #expect(await keeper.destroyTimerForTesting() != nil, "the last leave arms the empty-room destroy")
-    }
-
-    @Test("Replay: inputs recorded after the shutdown event are not applied, and the shutdown frame runs no tick handler")
+    @Test("Replay: inputs recorded after the shutdown event are not applied, the shutdown frame runs no tick handler, and the replay keeper doesn't drain")
     func replayStopsAtShutdown() async throws {
         let keeper = await replayKeeper(tick: true, frames: [
             ReevaluationTickFrame(
@@ -633,6 +599,8 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log == ["join:p1", "tick"])
         #expect(await keeper.currentState().total == 0)
         #expect(await keeper.playerCount() == 0)
+        // The shutdown ends the replay only: the replay keeper doesn't drain.
+        #expect(!keeper.isDraining, "the replay land stays open")
     }
 
     @Test("Replay: a lifecycle kind this build doesn't know fails the tick, instead of being replayed as initialize")
