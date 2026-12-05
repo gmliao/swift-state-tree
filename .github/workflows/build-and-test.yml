@@ -1021,6 +1021,10 @@ jobs:
     # The turn core's wall-clock stop tests (#1076, #1074), each in a process of its own: the
     # parallel suite skips them (`WALL_CLOCK_TESTS`), and beside it CPU-heavy neighbours can
     # starve them. Each invocation keeps its own status; the step fails after both ran.
+    # Under a filter, this toolchain runs every test bundle and prints "Test run with 0 tests in 0
+    # suites" for each bundle the filter leaves empty (job 145717116627), which #975's check reads as
+    # a bundle that found no tests. So the check reads the log without those lines; the grep for
+    # the named test's "with N test cases passed" line is what shows the filtered bundle ran.
     - name: Wall-clock fairness tests
       shell: bash
       env:
@@ -1039,7 +1043,8 @@ jobs:
           echo "::error title=Wall-clock fairness tests::the stop tests did not run their four paths"
           status=1
         fi
-        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Wall-clock fairness tests" || status=$?; }
+        grep -v 'Test run with 0 tests in 0 suites' "$log.clean" > "$log.ran" || true
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log.ran" "Wall-clock fairness tests" || status=$?; }
         [ "$status" = 0 ] || failed=1
         status=0
         log="$RUNNER_TEMP/wall-clock-launch-yield.log"
@@ -1052,7 +1057,8 @@ jobs:
           echo "::error title=Wall-clock fairness tests::the worker chain's stop test did not run its two paths"
           status=1
         fi
-        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Wall-clock fairness tests (launch yield)" || status=$?; }
+        grep -v 'Test run with 0 tests in 0 suites' "$log.clean" > "$log.ran" || true
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log.ran" "Wall-clock fairness tests (launch yield)" || status=$?; }
         [ "$status" = 0 ] || failed=1
         exit "$failed"
       timeout-minutes: 15
