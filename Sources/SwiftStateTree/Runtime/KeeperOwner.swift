@@ -665,6 +665,21 @@ extension LiveLandTurns {
         return core.read { $0.serverInputCapRejections }
     }
 
+    /// Tests (the differential's twin, K2-3): a copy of this core's model and the side fields a
+    /// twin takes from its source, between steps only.
+    func twinSourceForTesting() -> LandKeeper<State>.TwinSource {
+        precondition(!refusesDuringStep("twinSourceForTesting"), "twinSourceForTesting: read from inside a step")
+        bindOwned()
+        return store.withSide { side in
+            core.read { model in
+                LandKeeper<State>.TwinSource(
+                    model: copy model, hasTransport: side.attachedTransport != nil, playerServices: side.playerServices,
+                    holdPoints: side.holdPoints, auditOn: side.actions.auditOn
+                )
+            }
+        }
+    }
+
     /// A test read of the model and the side together (`actionTableViolationsForTesting`,
     /// `playerServiceGenerationsForTesting`), between steps only.
     func modelAndSideForTesting<R>(_ name: String, _ body: (borrowing KeeperModel<State>, borrowing KeeperTurnSide) -> R) -> R {

@@ -1381,7 +1381,7 @@ private func readHoldingFailureTeardown<R>(
 /// twin factory (#700 K2-3's deletion commit) replaces this body, it is the only `$path` use in
 /// this file. Every case drives the twin's core, never the source.
 private func actorTwinSource<R>(_ build: () throws -> R) rethrows -> R {
-    try LandKeeperTesting.$path.withValue(.actor) { try build() }
+    try build()
 }
 
 /// The core's join, through the facade's entry (K2-2 commit 4d-2).
