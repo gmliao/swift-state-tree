@@ -24,7 +24,7 @@ actor NestedProbeHost {}
 
 @PlainData
 struct NestedInnerMachine: TurnMachine {
-    var commits = 0
+    var commits: Int = 0
 
     enum Input: Sendable {
         case done(Int)
@@ -48,7 +48,7 @@ struct NestedInnerMachine: TurnMachine {
     typealias Output = String
     typealias Reply = Int
 
-    func inputPolicy(for input: Input) -> InputPolicy<Key> { .normal() }
+    func inputPolicy(for input: Input) -> InputPolicy<Key> { .normal(waitsFor: nil, belongsTo: nil) }
 
     mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {
         switch input {
@@ -103,7 +103,7 @@ struct NestedOuterBehavior: Sendable {
 
 @PlainData
 struct NestedOuterMachine: TurnMachine {
-    var drives = 0
+    var drives: Int = 0
 
     enum Input: Sendable {
         case drive(Int)
@@ -120,7 +120,7 @@ struct NestedOuterMachine: TurnMachine {
     typealias Reply = Int
     typealias Behavior = NestedOuterBehavior
 
-    func inputPolicy(for input: Input) -> InputPolicy<Key> { .normal() }
+    func inputPolicy(for input: Input) -> InputPolicy<Key> { .normal(waitsFor: nil, belongsTo: nil) }
 
     mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {
         guard case .drive(let n) = input else { return }
