@@ -195,7 +195,7 @@ extension TurnActor {
         case .edgeWake: core.ownJobStartsForTesting.edgeWakes &+= 1
         case .remainderWake: core.ownJobStartsForTesting.remainderWakes &+= 1
         }
-        if takesOwnJobYield() { await Task.yield() }
+        if takesOwnJobYield(core) { await Task.yield() }
         switch kind {
         case .continuation: continueBatch()
         case .edgeWake: mailboxWoke()
@@ -482,6 +482,17 @@ extension TurnActor {
         runSegment()
     }
 
+    /// The sleeper's hop, one of the core's own jobs (#1076): it takes its charge on the actor
+    /// first and, on every `TurnCore.ownJobYieldBudget`-th one, yields here, on the actor, before
+    /// `timerWoke` reads anything. A hop that a re-arm superseded during the yield is dropped by
+    /// `timerWoke`'s generation check; its charge counts, since the job ran.
+    @inlinable func timerWokeJob(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) async -> TurnInstant? {
+        let core = self.core
+        core.ownJobStartsForTesting.timerHops &+= 1
+        if takesOwnJobYield(core) { await Task.yield() }
+        return timerWoke(target, generation: generation, incarnation: incarnation)
+    }
+
     /// The core's timer woke for `target` (#621 item 2, Notes/plans/2026-11-21-turns-shared-
     /// deadline-timer.md §3.4). It steps the entries due at `target`, each as its own entry and
     /// batch, in (instant, arm order), and returns the instant to sleep until next; nil ends the
@@ -494,16 +505,6 @@ extension TurnActor {
     /// work queued on the actor can run before it. A compaction check runs before the due list
     /// is taken and after it is stepped, never while a due entry is outside the heap, so the
     /// stale count never under-counts.
-    /// The sleeper's hop, one of the core's own jobs (#1076): it takes its charge on the actor
-    /// first and, on every `TurnCore.ownJobYieldBudget`-th one, yields here, on the actor, before
-    /// `timerWoke` reads anything. A hop that a re-arm superseded during the yield is dropped by
-    /// `timerWoke`'s generation check; its charge counts, since the job ran.
-    @inlinable func timerWokeJob(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) async -> TurnInstant? {
-        core.ownJobStartsForTesting.timerHops &+= 1
-        if takesOwnJobYield() { await Task.yield() }
-        return timerWoke(target, generation: generation, incarnation: incarnation)
-    }
-
     @inlinable func timerWoke(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) -> TurnInstant? {
         let core = self.core
         guard core.incarnation == incarnation else {
@@ -1119,8 +1120,9 @@ extension TurnActor {
     /// that reschedules itself through any mix of them offers the actor's thread back (#1074,
     /// #1076). Called by the job itself, as its first statement, so the charges are counted in
     /// the order the jobs run.
-    @inlinable func takesOwnJobYield() -> Bool {
-        let core = self.core
+    /// The job passes the core it already read, so a job reads `self.core` (a protocol
+    /// requirement, a witness call where unspecialized) once for its charge.
+    @inlinable func takesOwnJobYield(_ core: TurnCore<M>) -> Bool {
         core.ownJobsSinceYield &+= 1
         guard core.ownJobsSinceYield >= TurnCore<M>.ownJobYieldBudget else { return false }
         core.ownJobsSinceYield = 0
@@ -1138,8 +1140,9 @@ extension TurnActor {
         // The task inherits the actor's isolation, so its first statement, the charge, runs on
         // the actor when the job starts (#1076).
         let worker = Task {
-            self.core.ownJobStartsForTesting.workers &+= 1
-            if self.takesOwnJobYield() { await Task.yield() }
+            let core = self.core
+            core.ownJobStartsForTesting.workers &+= 1
+            if self.takesOwnJobYield(core) { await Task.yield() }
             let input = await self.perform(effect)
             self.complete(id, input, incarnation: incarnation)
         }
@@ -1164,8 +1167,9 @@ extension TurnActor {
         // Held strongly, as an effect's task: a launched gate runs and its return is handled. Its
         // charge is its first statement, on the actor, as a worker's.
         Task {
-            self.core.ownJobStartsForTesting.gates &+= 1
-            if self.takesOwnJobYield() { await Task.yield() }
+            let core = self.core
+            core.ownJobStartsForTesting.gates &+= 1
+            if self.takesOwnJobYield(core) { await Task.yield() }
             let input = await self.perform(effect)
             self.gateReturned(id, input, incarnation: incarnation)
         }

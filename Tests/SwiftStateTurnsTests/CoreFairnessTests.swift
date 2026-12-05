@@ -59,6 +59,31 @@ struct CoreFairnessTests {
         }
         let steps = await chain.steps
         #expect(steps > 0)
+        Self.expectSite(via, await chain.ownJobStarts, steps: steps)
         chain.oracle.verdict("\(via)", stopped: await chain.stopped == .stop, steps: steps, grace: Self.grace)
+    }
+
+    /// The run reached its path's site and no other (plan S-3, D11): the stop is a send, not an
+    /// own job, so every own job the core started belongs to the chain. A follow-up or a hop
+    /// armed by the last step may still start after the stop, so B1's count is `steps - 1` or
+    /// `steps`. `OwnJobCadenceTests.stopPathsReachTheirSites` pins the counts without a clock.
+    static func expectSite(_ via: SelfChainMachine.Via, _ starts: OwnJobStarts, steps: Int) {
+        var others = starts
+        switch via {
+        case .afterBatch:
+            #expect((steps - 1...steps).contains(starts.continuations), "\(via): \(starts)")
+            others.continuations = 0
+        case .selfQueue:
+            #expect(starts.continuations > 0, "\(via): \(starts)")
+            others.continuations = 0
+        case .dueTimer:
+            #expect(starts.timerHops > 0, "\(via): \(starts)")
+            others.timerHops = 0
+        case .selfMail:
+            #expect(starts.edgeWakes + starts.remainderWakes > 0, "\(via): \(starts)")
+            others.edgeWakes = 0
+            others.remainderWakes = 0
+        }
+        #expect(others == OwnJobStarts(), "\(via): only its own site: \(starts)")
     }
 }

@@ -286,15 +286,16 @@ jobs:
     # step fails after all ran. Each fails when it didn't run (a renamed suite or test would
     # otherwise match nothing and pass).
     - name: Run wall-clock tests
-      id: wall_clock
       if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       shell: bash
+      env:
+        WALL_CLOCK_TESTS: "1"
       run: |
         set -o pipefail
         failed=0
         status=0
         log="$RUNNER_TEMP/wall-clock.log"
-        WALL_CLOCK_TESTS=1 swift test --skip-build --no-parallel --filter WallClockCadenceSmokeTests 2>&1 | tee "$log" || status=$?
+        swift test --skip-build --no-parallel --filter WallClockCadenceSmokeTests 2>&1 | tee "$log" || status=$?
         if [ "$status" = 0 ] && ! grep -q '✔ Test "cadence smoke (wall clock)' "$log"; then
           echo "::error::the wall-clock cadence smoke did not run"
           status=1
@@ -304,7 +305,7 @@ jobs:
         [ "$status" = 0 ] || failed=1
         status=0
         log="$RUNNER_TEMP/wall-clock-fairness.log"
-        WALL_CLOCK_TESTS=1 swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log" || status=$?
+        swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log" || status=$?
         # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
         # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
         name="A timer started beside a self-rescheduling chain stops it before the chain's cap"
@@ -318,7 +319,7 @@ jobs:
         [ "$status" = 0 ] || failed=1
         status=0
         log="$RUNNER_TEMP/wall-clock-launch-yield.log"
-        WALL_CLOCK_TESTS=1 swift test --skip-build --no-parallel --filter LaunchYieldTests/timerRunsBesideTheChain 2>&1 | tee "$log" || status=$?
+        swift test --skip-build --no-parallel --filter LaunchYieldTests/timerRunsBesideTheChain 2>&1 | tee "$log" || status=$?
         # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
         # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
         name="A timer armed by a running chain of never-suspending workers fires and stops it before its cap"
@@ -347,7 +348,10 @@ jobs:
       run: |
         row() {
           local result
-          result=$(grep -h 'Test run with' "$RUNNER_TEMP/$3.log" 2>/dev/null | tail -1)
+          # A missing log (the step didn't run, or an earlier invocation failed first) is an
+          # empty closing line, not a failed substitution: under `-eo pipefail` grep's exit 2
+          # would end this step before the later rows.
+          result=$(grep -h 'Test run with' "$RUNNER_TEMP/$3.log" 2>/dev/null | tail -1 || true)
           echo "| $1 | $2 | ${result:-} |"
         }
         # One wall-clock invocation's own status (0: passed), not the shared step's outcome.

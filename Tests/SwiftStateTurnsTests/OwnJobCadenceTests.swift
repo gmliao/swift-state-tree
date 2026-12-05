@@ -18,7 +18,10 @@ struct OwnJobCadenceTests {
         let chain = SelfChainActor()
         let cap = expected.continuations + 1
         let run = Task { (try? await chain.sendAndWait(.start(cap: cap, via: .afterBatch), cancellation: .cancelsCall)) != nil }
-        guard await settled(run) else { return }
+        guard await settled(run) else {
+            Issue.record("the chain's start was refused or never answered")
+            return
+        }
         #expect(await chain.steps == cap)
         var starts = OwnJobStarts()
         starts.continuations = expected.continuations
@@ -66,6 +69,8 @@ struct OwnJobCadenceTests {
     func remainderWakesYieldPerBudget(expected: (perChain: Int, remainders: Int, yields: Int)) async {
         let a = await MailboxActor.started()
         await a.holdRemainderWakes()
+        // Opened on every exit, so a failing run leaves no wake parked at the gate.
+        defer { a.fixture.open("remainder go") }
         await a.send(.script([Self.chain("A", expected.perChain), Self.chain("B", expected.perChain)]))
         // The seed's edge wake runs while the first remainder wake is held at its gate.
         guard await a.fixture.reach("wake #1"), await a.fixture.reach("remainder #1") else { return }
@@ -89,7 +94,10 @@ struct OwnJobCadenceTests {
     func workersYieldPerBudget(via: LaunchChainMachine.Via, expected: (workers: Int, yields: Int)) async {
         let chain = LaunchChainActor()
         let run = Task { (try? await chain.sendAndWait(.start(cap: expected.workers, via: via), cancellation: .cancelsCall)) != nil }
-        guard await settled(run) else { return }
+        guard await settled(run) else {
+            Issue.record("\(via): the chain's start was refused or never answered")
+            return
+        }
         #expect(await chain.steps == expected.workers)
         var starts = OwnJobStarts()
         switch via {
@@ -240,6 +248,71 @@ struct OwnJobCadenceTests {
         starts.continuations = expected.rounds - 1
         #expect(await a.ownJobStarts == starts)
         #expect(await a.ownJobYields == expected.yields)
+        // One sleeper per round: each hop's entry arms the next timer after the sleeper ended.
+        #expect(await a.sleeperStarts == expected.rounds)
+    }
+
+    /// Workers and gates share the budget with the other sites: 63 edge wakes, then one worker
+    /// (`launch`) or one follow-up gate (`launchGate`) takes the 64th charge. A budget of their
+    /// own for workers or for gates would give no yield here.
+    @Test("Workers and gates share the budget: 63 edge wakes and 1 worker or gate give 1 yield; 62 and 1 give 0",
+          arguments: [true, false], [(wakes: 63, yields: 1), (wakes: 62, yields: 0)])
+    func workersShareTheBudget(gate: Bool, expected: (wakes: Int, yields: Int)) async {
+        let a = await MailboxActor.started()
+        defer { a.fixture.open("gate w") }
+        guard await Self.postOneAtATime(a, expected.wakes) else { return }
+        await a.send(.script([.start(1), gate ? .arm("f", key: 1, gate: "w") : .request(gate: "w", key: 1)]))
+        // The worker is in `perform`: its charge, and any yield, came first.
+        guard await a.fixture.reach("at w") else { return }
+        _ = await a.log
+        var starts = OwnJobStarts()
+        starts.edgeWakes = expected.wakes
+        if gate { starts.gates = 1 } else { starts.workers = 1 }
+        #expect(await a.ownJobStarts == starts)
+        #expect(await a.ownJobYields == expected.yields)
+    }
+
+    /// The four stop paths' chains, counted instead of timed (plan S-3, D11): each runs to its
+    /// cap of 200 steps with no stopper, and its own-job starts show which site carried it. The
+    /// wall-clock stop tests (`CoreFairnessTests`) run only with `WALL_CLOCK_TESTS`; this runs in
+    /// the parallel suite.
+    /// - `afterBatch` (B1): one continuation per step after the first, 199; 3 yields.
+    /// - `selfQueue` (B2): the queued successors release 16 per batch (`maxReleasesPerBatch`).
+    ///   The start's segment releases the first 16, and each continuation the next 16 of the
+    ///   183 left: 12 continuations, under the budget.
+    /// - `dueTimer` (C): one sleeper hop per step after the first, 199; 3 yields.
+    /// - `selfMail` (D): one edge wake per self-post, 199 (#1093's redundant wakes); its
+    ///   remainder wakes depend on which job finds the mail first, so only their sites are
+    ///   pinned.
+    @Test("Each stop path's chain reaches its own site: afterBatch and selfQueue continuations, dueTimer hops, selfMail wakes",
+          arguments: [SelfChainMachine.Via.afterBatch, .selfQueue, .dueTimer, .selfMail])
+    func stopPathsReachTheirSites(via: SelfChainMachine.Via) async {
+        let chain = SelfChainActor()
+        let cap = 200
+        let run = Task { (try? await chain.sendAndWait(.start(cap: cap, via: via), cancellation: .cancelsCall)) != nil }
+        guard await settled(run) else {
+            Issue.record("\(via): the chain's start was refused or never answered")
+            return
+        }
+        #expect(await chain.steps == cap)
+        let starts = await chain.ownJobStarts
+        let yields = await chain.ownJobYields
+        var expected = OwnJobStarts()
+        switch via {
+        case .afterBatch:
+            expected.continuations = cap - 1
+            #expect(yields == 3)
+        case .selfQueue:
+            expected.continuations = 12
+            #expect(yields == 0)
+        case .dueTimer:
+            expected.timerHops = cap - 1
+            #expect(yields == 3)
+        case .selfMail:
+            expected.edgeWakes = cap - 1
+            expected.remainderWakes = starts.remainderWakes
+        }
+        #expect(starts == expected, "\(via)")
     }
 
     /// The unit is a job's start, not a return (plan §3.1): 128 workers held in `perform` cost
@@ -250,6 +323,8 @@ struct OwnJobCadenceTests {
     func returnsAreNotCharged() async {
         let a = await MailboxActor.started()
         let labels = (1...128).map { "b\($0)" }
+        // Opened on every exit, so a failing run leaves no worker parked in `perform`.
+        defer { for label in labels { a.fixture.open("gate \(label)") } }
         await a.send(.script(labels.map { .request(gate: $0, key: 0) }))
         // Every worker is inside `perform` before the gates open.
         for label in labels { guard await a.fixture.reach("at \(label)") else { return } }

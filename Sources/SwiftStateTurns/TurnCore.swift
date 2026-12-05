@@ -303,8 +303,9 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onQuiescenceRegistrationForTesting: (() -> Void)?
-    /// Tests: called once at the start of each continuation job, before it takes the due
-    /// follow-ups, in every build configuration; a test sees the job boundaries with it.
+    /// Tests: called once at the start of each continuation job's synchronous entry
+    /// (`continueBatch`), after the job's charge and any yield (`ownJob`, #1076), before it takes
+    /// the due follow-ups, in every build configuration; a test sees the job boundaries with it.
     /// It runs on the actor, between steps, after the job's flag clears and before the job takes
     /// the due follow-ups. Observe-only: a hook that called `send` or `query` would run a nested
     /// segment there, ahead of the capture. It costs one nil check per job, not per segment.
@@ -318,8 +319,10 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var mailBudget = 0
-    /// Set while an epilogue's remainder wake is scheduled and hasn't started, so a flood of
-    /// entries that spend their budget schedules one (a post's own wake isn't coalesced).
+    /// Set while an epilogue's remainder wake is scheduled and its synchronous entry hasn't run,
+    /// so a flood of entries that spend their budget schedules one (a post's own wake isn't
+    /// coalesced). It stays set through the wake's charge and yield (`ownJob`, #1076); the wake's
+    /// entry clears it.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
@@ -330,7 +333,8 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onMailboxCheckForTesting: (() -> Void)?
-    /// Tests: called on the actor at the start of each mailbox wake (`mailboxWoke`), before its mailbox
+    /// Tests: called on the actor at the start of each mailbox wake's synchronous entry
+    /// (`mailboxWoke`), after the job's charge and any yield (`ownJob`, #1076), before its mailbox
     /// take; a test sees the wake boundaries with it. Observe-only.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
