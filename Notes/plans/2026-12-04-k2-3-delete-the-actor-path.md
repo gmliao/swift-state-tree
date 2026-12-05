@@ -262,6 +262,12 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
   The Mac compares only decoded views (the goldens were recorded on CI's toolchain). The bytes are compared by the pinned-image harness job.
 - **Step 2's evidence** (§ Step 2): the full debug run after each of its two commits. SwiftStateTreeTests ran 1671 tests in 184 suites after the conversion and 1656 in 182 after the sort; the other eight runners were unchanged (290, 88, 1103, 34, 395, 89, 146, 3). A grep for `mode: \.reevaluation` over Sources, Tests and Examples finds only `LandKeeper.swift`'s own forwarding. The two cloud results at 1c51121d are quoted in § Step 2.
 - **Step 3's evidence:** the debug build, then a full debug run after the change. All nine runners are unchanged from step 2 (290, 88, 1103, 1656 with 6 known issues, 34, 395, 89, 146, 3). A grep for `ReevaluationOutputMode|reevaluationOutputMode|mode: \.reevaluation|reevaluationSource:` over Sources, Tests, Examples, Tools and docs finds only the designated and `package` inits in `LandKeeper.swift`. GameDemo's EncodingBenchmark is a separate package, so it isn't built here; CI's Examples job builds it.
+- **Step 4's evidence:**
+  - **4a:** a full debug run at eb1c8e97. 290, 88, 1090, 1612 with 6 known issues, 34, 395, 89, 146, 3: 57 fewer than step 3.
+  - **4b:** a full debug run at this head. 290, 88, 1086, 1599 with 6 known issues, 34, 394, 89, 146, 3.
+  - **Probe C (Mac, 3 of 3 runs):** freeze, three actions, three "input-held-frozen", resume, logged `["input-batch-3"]`.
+  - **Group B:** green on the Mac and on Linux (cloud1, e1ab9277).
+  - **The init-sweep flake:** a trace of each port call and of the attach's edges. In the failing runs the initialization made no port call; with a probe step before the attach, 7 of 8 runs failed; with unique land IDs, still 1 in 20. The cause is the eager start (§ Step 4).
 - **Appendix A is Code-2's rev 2 as committed:** a diff of the appendix against `0b59910b`'s file shows only the demoted headings and the one omitted scratch-file line.
 
 ---
@@ -326,6 +332,44 @@ The list comes from a script: each member's declaration is found and its range t
 **Cloud, at 1c51121d** (carries to this head; the later commits are comments, plan and the steps above):
 - `k23-golden-bytes`: CI's byte gate on Swift 6.4.3 x86_64 gave "84 run, 84 compared, 0 threw, 0 replaced, 84 listed", with bytes compared and the git status clean. There is no byte difference and no golden to re-record.
 - `k23-m-joinhold` (the facade `.join` hold removed) is **killed**. The 12 `*-during-keeper-join` cells and `DiffLeaveTurnTests`' pinned row fail at "step 6 (reach keeper.join)". The golden-index test stays green, and nothing hangs past its bound.
+
+## Step 4: the per-test `.actorPath` tests
+
+**4a (6afdf38a, e7e387da):** the 57 tests whose reason was a trap on the core are deleted. On the core they call an actor turn body or `runSyncLoopIterationForTesting` directly, so they test the actor's own mechanics.
+
+**4b: the other 48.** These hold at a point the core doesn't take, or pin an actor-only shape. A read-only audit at 721c0754 checked each against every core test.
+
+| Verdict | Count | What happens |
+|---|---|---|
+| COVERED | 12 | Deleted. A core test already pins the rule. |
+| ACTOR-ONLY | 8 | Deleted. The window doesn't exist on the core (the kick and its leave are one step), or the test is a lint of the `.actorPath` trait itself. |
+| GAP | 28 | A core test first, then deleted. One row moved to #1076. |
+
+The 28 GAP rows, by seam:
+
+| Actor test | Core replacement | Seam |
+|---|---|---|
+| `ActionJobTests.kindsAreSeparate` | `kindsAreSeparateByDeadline` | The group is abandoned by its deadline, not by a cancel |
+| `KeeperSequenceLeaseTests.takeWhileLentIsCounted` | The same test, on the core | `.takeSequenceWhileLentForTesting` (a new control input) |
+| `TransportAdapterActionJobTests.disconnectDuringSubmitReturn`, `.staleIntakeAnswer` | The same tests, on the core | `.actionSubmitted`, which the facade's `submitAction` now fires |
+| `KeeperTurnSkeletonTests`: `reentryEndsTheLandInTheTurn` and the four `…AtEveryPortCall` sweeps, `staleRefusalReentryRefusesTheJoin` | The same tests, on the core | The core's own call lists (input 4, initialization 4, sync-only 3, settle 2, stale refusal 1). The actor mailbox check is dropped, and so is the witness-after-phase case, a read the core doesn't make. |
+| `RejoinHoldsPlaceTests.secondLoginKeepsItsHold` | `secondLoginKeepsItsPlaceAfterTheFirstFails` | The leave-end barrier and the OnLeave resolver gate |
+| `LandManagerSingleFlightTests.joinSuspendedBeforeInsertIsRejected`, `TransportAdapterRegisterSessionTests.registrationWaitsForQueuedJoin` | The same tests, on the core | `.join` at the facade |
+| `JoinReplacedDuringOnJoinTests.drainWhileTheRejoinWaits` (failure cause) | `failureWhileTheRejoinWaits` | The OnLeave resolver gate. The shutdown cause is `KeeperCoreDifferentialTests.stopWhileTheRejoinWaits`. |
+| Batching: `LandKeeperInputTurnTests.clientEventsInOneDrainGetTheirOwnOutcomes`, `.throwAfterInnocentInputInOneBatch`, `TicklessReplayPassTests.multiInputPassReplaysExactSequences`, `ClosedGatePendingFailureTests.failureItemInTheBatchClosesEveryCaller` | `…OnTheCore` / `…BehindAFreeze` versions | The freeze barrier. A resume releases the held inputs as one batch. |
+| `TicklessPassOrdinalTests.ticklessFailureInsideAPass` | `ticklessFailureInsideAPassBehindAHeldRecord` | An earlier action's `.turnRecord` held, so the action and the failure queue behind it. The freeze can't build this batch: a frozen action has no sequence yet, so a failure submitted meanwhile is appended ahead of it. |
+| `LandKeeperInputTurnTests.otherJobsRunBetweenInputTurns` | **Moved to #1076** | Whether the core yields to other inputs between capped batches is the core's fairness |
+| Recording-land holds: `DrainTurnTests.drainWaitsForOverlappingTicks`, `InitAndDrainSegmentTests.heldAtInitializeRecord`, `.failedAtInitializeRecordStartsNoLoop`, `ShutdownTurnTests.tickStopGate`, `.shutdownTurnSendsNoFrame`, `IntakeAdmittedMembershipTests.nonDeferringJoinGapFrameCarriesTheGeneration`, `TicklessActionJobTests.leaveBetweenDeliveryAndApply`, `.landFailureBetweenDeliveryAndApply` | Core tests, each naming its row | `.turnRecord` (on the initialization record too, a new seam that mirrors the actor's), `.drainStart` |
+| `ShutdownTurnTests.droppedLeaveArmsNoDestroyTimer` | Open: a seam search (the window is between a leave's `leaveAppend` step and the `.inputDrainDue` that applies its OnLeave) | |
+
+34 of the 48 are deleted here. The other 14:
+- 11 run on the core as they are (the rows above that keep their name).
+- `droppedLeaveArmsNoDestroyTimer` waits for its seam.
+- The census's two `.actorPath` lints go with the trait.
+
+**The init sweep's race.** A keeper's init starts the initialization eagerly, so a test that attaches its transport afterwards races it. The sweep builds under `defersInitialization` (`Notes/solutions/2026-12-05-eager-initialization-races-a-later-attach.md`).
+
+**A core gap found and fixed here.** A re-entry from `syncTurnNow`'s witness ended the land, but the caller got `.skipped`, where the actor answered `.landFailed`. The `.syncTurnNow` step now answers `.landFailed(failure)` when the witness's refused call failed the land. The sync-only sweep's call 1 pins this. So do the two #997 pins (Review r1 MF1, r2 should 3), which expected `.skipped` before; this is a change to a reviewed answer.
 
 ## Appendix A: the trap list, rev 2 (draft input, at a2770b69)
 
