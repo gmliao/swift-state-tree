@@ -90,6 +90,7 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     case tickLoopWake
     /// The end of `submitAction`, before it returns or throws to its caller: its intake (and
     /// a job's registration) is done.
+    /// On the core it fires at the facade (`KeeperOwner.submitAction`).
     case actionSubmitted
     /// The end of `forceShutdown`, after its flight finished and before it returns to its
     /// caller: a caller that records the destroy as finished does so after this point.
@@ -3571,8 +3572,18 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// while the counter is lent, with the assert off, and returns how many such takes the lease
     /// counted (#914 review).
     package func takeFromSequenceWhileLentForTesting() -> Int {
-        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
-        precondition(liveTurns == nil, "takeFromSequenceWhileLentForTesting reads or writes the actor path's own state")
+        // The core path (K2-3): the same handler step in a core step, stepped before the send
+        // returns, with the lease's assert turned off around it.
+        if let liveTurns {
+            return forwardSync(to: liveTurns) { core in
+                core.bindOwned()
+                let lease = core.store.withSide { $0.sharedSequenceLease }
+                lease.setAssertsOnTakeWhileLentForTesting(false)
+                defer { lease.setAssertsOnTakeWhileLentForTesting(true) }
+                core.sendNoted(.takeSequenceWhileLentForTesting)
+                return lease.takenWhileLentCount
+            }
+        }
         turnSide.sharedSequenceLease.setAssertsOnTakeWhileLentForTesting(false)
         defer { turnSide.sharedSequenceLease.setAssertsOnTakeWhileLentForTesting(true) }
         let ctx = model.makeContext(behavior, turnSide,
@@ -8117,6 +8128,19 @@ extension KeeperModel {
                 landRandom = service.generator
             }
             return try body(&self, bound)
+        }
+    }
+
+    /// Tests only (`.takeSequenceWhileLentForTesting`): a handler step whose body takes from the
+    /// model's own counter while it is lent, which `endLease` counts.
+    mutating func takeSequenceWhileLentForTesting(_ behavior: KeeperBehavior<State>, _ side: KeeperTurnSide) {
+        let ctx = makeContext(behavior, side,
+            playerID: behavior.config.systemPlayerID,
+            clientID: behavior.config.systemClientID,
+            sessionID: behavior.config.systemSessionID
+        )
+        withHandlerStep(behavior, side, ctx) { m, _ in
+            _ = m.sequence.take()
         }
     }
 

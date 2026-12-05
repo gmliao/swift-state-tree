@@ -219,7 +219,18 @@ extension LiveLandTurns {
     /// `LandKeeper.submitAction(…ticket:)`: the intake, with the job caps enforced, checked
     /// against the membership the transport admitted the sender under (#1055).
     func submitAction(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID, ticket: SenderTicket) async throws -> ActionSubmission {
-        try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket), enforcingLimits: true)
+        // The keeper's `.actionSubmitted`, after the intake (and a job's registration) and before
+        // the caller sees the answer or the error, as `.forceShutdownReturn` (K2-3: the adapter's
+        // disconnect-during-return tests on the core).
+        let submission: ActionSubmission
+        do {
+            submission = try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket), enforcingLimits: true)
+        } catch {
+            await keeperHolds.holds.at(.actionSubmitted)
+            throw error
+        }
+        await keeperHolds.holds.at(.actionSubmitted)
+        return submission
     }
 
     /// `LandKeeper.handleActionEnvelope(…)`: the intake without the job caps (an awaiting caller
