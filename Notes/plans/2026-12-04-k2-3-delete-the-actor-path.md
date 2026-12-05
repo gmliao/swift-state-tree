@@ -258,6 +258,7 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
   ```
 
   The Mac compares only decoded views (the goldens were recorded on CI's toolchain). The bytes are compared by the pinned-image harness job.
+- **Step 2's evidence** (§ Step 2): the full debug run after each of its two commits. SwiftStateTreeTests ran 1671 tests in 184 suites after the conversion and 1656 in 182 after the sort; the other eight runners were unchanged (290, 88, 1103, 34, 395, 89, 146, 3). A grep for `mode: \.reevaluation` over Sources, Tests and Examples finds only `LandKeeper.swift`'s own forwarding. The two cloud results at 1c51121d are quoted in § Step 2.
 - **Appendix A is Code-2's rev 2 as committed:** a diff of the appendix against `0b59910b`'s file shows only the demoted headings and the one omitted scratch-file line.
 
 ---
