@@ -3,12 +3,15 @@ import SwiftStateTurns
 
 /// Runs `LaunchChainMachine` on the system clock; its workers return at once. `started` opens at
 /// the chain's first committed step (its output's flush), so a task that waits on it runs only
-/// beside a running chain (Review r6 on #1074).
+/// beside a running chain (Review r6 on #1074). The oracle's deadline is published there too, from
+/// the chain's first committed step (#1076).
 actor LaunchChainActor: TurnActor {
     let core: TurnCore<LaunchChainMachine>
     nonisolated let started = ChainStarted()
+    nonisolated let oracle: ChainOracle
 
-    init() {
+    init(window: Duration = .milliseconds(20)) {
+        oracle = ChainOracle(window: window)
         core = TurnCore(LaunchChainMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: SystemTurnClock())
     }
 
@@ -20,12 +23,22 @@ actor LaunchChainActor: TurnActor {
     }
 
     func flush(_ outputs: consuming [Int]) {
-        if outputs.contains(LaunchChainMachine.firstStep) { started.open() }
+        for output in outputs {
+            switch output {
+            case LaunchChainMachine.firstStep:
+                oracle.publishDeadline()
+                started.open()
+            case LaunchChainMachine.cappedStep: oracle.noteTerminal(capped: true)
+            case LaunchChainMachine.stoppedStep: oracle.noteTerminal(capped: false)
+            default: break
+            }
+        }
     }
 
     var steps: Int { core.read { $0.steps } }
     var stopped: LaunchChainMachine.StopCause? { core.read { $0.stopped } }
-    var launchYields: Int { core.ownJobYieldsForTesting }
+    /// The core's own jobs that yielded at their start (`TurnCore.ownJobYieldBudget`).
+    var ownJobYields: Int { core.ownJobYieldsForTesting }
     /// The core's own jobs started, per site (#1076).
     var ownJobStarts: OwnJobStarts { core.ownJobStartsForTesting }
 }

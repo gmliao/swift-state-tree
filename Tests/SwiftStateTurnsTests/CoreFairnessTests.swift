@@ -56,27 +56,6 @@ struct CoreFairnessTests {
         }
         let steps = await chain.steps
         #expect(steps > 0)
-        Self.verdict(via, stopped: await chain.stopped, steps: steps, chain.oracle.snapshot)
-    }
-
-    /// The verdict (plan §4 step 1, r7 S-1): stopped passes; capped more than `grace` after the
-    /// deadline is starved, told apart by whether the stop was sent; anything closer is
-    /// inconclusive, recorded on its own.
-    static func verdict(_ via: SelfChainMachine.Via, stopped: SelfChainMachine.StopCause?, steps: Int, _ seen: ChainOracle.Snapshot) {
-        guard stopped != .stop else { return }
-        guard let capped = seen.capped, let deadline = seen.deadline else {
-            Issue.record("\(via): the chain ended with \(String(describing: stopped)) and no terminal record: \(seen)")
-            return
-        }
-        let late = capped - deadline
-        guard late > grace else {
-            Issue.record("\(via): inconclusive: the chain capped at \(steps) steps \(late) after the deadline, inside the \(grace) grace")
-            return
-        }
-        if seen.stopSent == nil {
-            Issue.record("\(via): starved: deadline elapsed, no send before the cap (\(steps) steps, capped \(late) after the deadline)")
-        } else {
-            Issue.record("\(via): starved: sent before the cap, not stepped (\(steps) steps, capped \(late) after the deadline)")
-        }
+        chain.oracle.verdict("\(via)", stopped: await chain.stopped == .stop, steps: steps, grace: Self.grace)
     }
 }

@@ -97,7 +97,7 @@ struct OwnJobCadenceTests {
         case .followUp: starts.gates = expected.workers
         }
         #expect(await chain.ownJobStarts == starts)
-        #expect(await chain.launchYields == expected.yields)
+        #expect(await chain.ownJobYields == expected.yields)
     }
 
     /// One counter across sites, not one per site: 63 edge wakes and then one continuation reach

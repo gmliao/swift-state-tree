@@ -170,7 +170,7 @@ actor SelfChainActor: TurnActor {
                 case .afterBatch, .selfQueue, .dueTimer: break
                 }
             case .terminal(let cause):
-                oracle.noteTerminal(cause)
+                oracle.noteTerminal(capped: cause == .cap)
             }
         }
     }
@@ -182,47 +182,4 @@ actor SelfChainActor: TurnActor {
     var ownJobYields: Int { core.ownJobYieldsForTesting }
     /// The core's own jobs started, per site.
     var ownJobStarts: OwnJobStarts { core.ownJobStartsForTesting }
-}
-
-/// The deadline-against-the-cap oracle of #1076's stop tests (plan §4, step 1): four instants on
-/// one clock, under one lock, frozen at the chain's first terminal transition.
-/// - `deadline`: one absolute instant, `window` after the chain's first committed step (its first
-///   output's flush), so it can't expire before the chain starts.
-/// - `stopSent`: just before the stopper's hop to the actor ("send attempted").
-/// - `capped` / `stopStepped`: in the terminal step's flush, whichever ended the chain.
-final class ChainOracle: @unchecked Sendable {
-    struct Snapshot: Sendable {
-        var deadline: ContinuousClock.Instant?
-        var stopSent: ContinuousClock.Instant?
-        var capped: ContinuousClock.Instant?
-        var stopStepped: ContinuousClock.Instant?
-    }
-
-    let window: Duration
-    private let lock = NSLock()
-    private var current = Snapshot()
-    private var terminal = false
-
-    init(window: Duration) { self.window = window }
-
-    var snapshot: Snapshot { lock.withLock { current } }
-
-    func publishDeadline() {
-        lock.withLock { if current.deadline == nil { current.deadline = .now + window } }
-    }
-
-    func noteStopSent() {
-        lock.withLock { if !terminal, current.stopSent == nil { current.stopSent = .now } }
-    }
-
-    func noteTerminal(_ cause: SelfChainMachine.StopCause) {
-        lock.withLock {
-            guard !terminal else { return }
-            terminal = true
-            switch cause {
-            case .cap: current.capped = .now
-            case .stop: current.stopStepped = .now
-            }
-        }
-    }
 }

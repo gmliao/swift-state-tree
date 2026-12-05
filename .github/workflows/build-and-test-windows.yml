@@ -297,20 +297,36 @@ jobs:
         fi
       timeout-minutes: 30
 
-    # The turn core's wall-clock stop tests (#1076), in a process of their own: the parallel
-    # suite skips them (`WALL_CLOCK_TESTS`), and beside it CPU-heavy neighbours can starve them.
+    # The turn core's wall-clock stop tests (#1076, #1074), each in a process of its own: the
+    # parallel suite skips them (`WALL_CLOCK_TESTS`), and beside it CPU-heavy neighbours can
+    # starve them. Each invocation keeps its own status; the step fails after both ran.
     - name: Wall-clock fairness tests
       shell: bash
       env:
         WALL_CLOCK_TESTS: "1"
       run: |
         set -o pipefail
+        failed=0
+        status=0
         log="$RUNNER_TEMP/wall-clock-fairness.log"
-        swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log"
-        grep -qF "✔ Test "A timer started beside a self-rescheduling chain stops it before the chain's cap" with 4 test cases passed" "$log" \
-          || { echo "::error title=Wall-clock fairness tests::the stop tests did not run their four paths"; exit 1; }
-        scripts/check-test-run.sh "$log" "Wall-clock fairness tests"
-      timeout-minutes: 10
+        swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log" || status=$?
+        if [ "$status" = 0 ] && ! grep -qF "✔ Test "A timer started beside a self-rescheduling chain stops it before the chain's cap" with 4 test cases passed" "$log"; then
+          echo "::error title=Wall-clock fairness tests::the stop tests did not run their four paths"
+          status=1
+        fi
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Wall-clock fairness tests" || status=$?; }
+        [ "$status" = 0 ] || failed=1
+        status=0
+        log="$RUNNER_TEMP/wall-clock-launch-yield.log"
+        swift test --skip-build --no-parallel --filter LaunchYieldTests/timerRunsBesideTheChain 2>&1 | tee "$log" || status=$?
+        if [ "$status" = 0 ] && ! grep -qF '✔ Test "A timer armed by a running chain of never-suspending workers fires and stops it before its cap" with 2 test cases passed' "$log"; then
+          echo "::error title=Wall-clock fairness tests::the worker chain's stop test did not run its two paths"
+          status=1
+        fi
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Wall-clock fairness tests (launch yield)" || status=$?; }
+        [ "$status" = 0 ] || failed=1
+        exit "$failed"
+      timeout-minutes: 15
 
     - name: Keep the test log
       if: ${{ failure() }}
@@ -324,6 +340,7 @@ jobs:
           ${{ runner.temp }}/xunit-retry-swift-testing.xml
           ${{ runner.temp }}/retry-filters.txt
           ${{ runner.temp }}/wall-clock-fairness.log
+          ${{ runner.temp }}/wall-clock-launch-yield.log
         retention-days: 3
         if-no-files-found: ignore
 
