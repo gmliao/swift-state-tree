@@ -331,3 +331,129 @@ struct InTurnSyncFoldReportTests {
 
 extension InTurnSyncFoldReportTests {
 }
+
+/// The fold report's exact values on the core (#1090: the actor-driven fold tests, ported). A
+/// loop-less twin is stepped by the harness: `.syncDue` at a fixed reading decides the fold,
+/// and `.tickDue(fold:foldStart:)` starts the tick turn at a fixed instant, so overdue and
+/// lateness don't depend on scheduling. The fold a `.syncDue` flushes goes back in the next
+/// `.tickDue`, as `LiveLandTurns` carries it.
+@Suite("The fold report's values on the core harness (#232, #1090)", .timeLimit(.minutes(1)))
+struct InTurnSyncFoldValueTests {
+    /// A harness on a loop-less twin with `transport` attached and one joined player.
+    private func makeHarness(_ transport: FoldRecordingTransport) async throws -> KeeperCoreHarness<FoldReportState> {
+        let source = LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false)
+        try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session"))
+        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
+        await harness.start()
+        return harness
+    }
+
+    /// The fold `.syncDue` flushed since `before` folds were flushed, if any.
+    private func newFold(_ harness: KeeperCoreHarness<FoldReportState>, after before: Int) async -> PendingFold? {
+        let folds = await harness.flushedFolds
+        return folds.count > before ? folds.last : nil
+    }
+
+    /// One sync loop iteration at `deadline + syncAt`, then the tick turn at `deadline + tickAt`.
+    private func syncThenTick(_ harness: KeeperCoreHarness<FoldReportState>, syncAt: Duration, tickAt: Duration) async {
+        let deadline = ContinuousClock.now
+        let before = await harness.flushedFolds.count
+        await harness.drive(.syncDue(now: deadline + syncAt, tickDeadline: deadline, foldPending: false))
+        let fold = await newFold(harness, after: before)
+        await harness.drive(.tickDue(fold: fold, foldStart: fold.map { _ in deadline + tickAt }))
+    }
+
+    private func counters(_ harness: KeeperCoreHarness<FoldReportState>) async -> (folded: Int, overdue: Int, late: Int) {
+        let model = await harness.differentialRead().model
+        return (model.foldedSyncs, model.overdueFoldedSyncs, model.lateFoldedSyncs)
+    }
+
+    @Test("each folded tick turn is reported once, with overdue at the fold and lateness at the turn's start")
+    func foldsAreReported() async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let harness = try await makeHarness(transport)
+        // (sync at, tick at) relative to the tick deadline; expected overdue, late, lateness.
+        let cases: [(Duration, Duration, Bool, Bool, Duration)] = [
+            (.milliseconds(-1), .zero, false, false, .zero),                         // coincident, on time
+            (.zero, .zero, false, false, .zero),                                       // exactly at the deadline
+            (.milliseconds(1), .milliseconds(1), true, false, .milliseconds(1)),       // overdue by the race only
+            (window, window, true, false, window),                                     // at the window: not late
+            (.milliseconds(-1), .milliseconds(20), false, true, .milliseconds(20)),    // late, not overdue
+            (.milliseconds(20), .milliseconds(20), true, true, .milliseconds(20)),     // overdue and late
+        ]
+        for (syncAt, tickAt, _, _, _) in cases {
+            await syncThenTick(harness, syncAt: syncAt, tickAt: tickAt)
+        }
+        let expected = cases.map {
+            InTurnSyncFold(overdueAtFold: $0.2, tickLateness: $0.4, coincidentWindow: window)
+        }
+        #expect(transport.folds == expected)
+        #expect(transport.folds.map { $0.isLate } == cases.map { $0.3 })
+        let counted = await counters(harness)
+        #expect(counted.folded == 6)
+        #expect(counted.overdue == 3)
+        #expect(counted.late == 2)
+    }
+
+    @Test("a sync-only turn when the tick is far away is not a fold")
+    func noFoldWhenTickFarAway() async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let harness = try await makeHarness(transport)
+        await syncThenTick(harness, syncAt: .seconds(-10), tickAt: .zero)
+        #expect(await harness.flushedFolds.isEmpty)
+        #expect(transport.folds.isEmpty)
+        #expect(await counters(harness).folded == 0)
+    }
+
+    @Test("two sync iterations before one tick turn give one report, on the first fold's deadline")
+    func lateTickCountsOneFold() async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let harness = try await makeHarness(transport)
+        let deadline = ContinuousClock.now
+        // Two sync iterations, 100 ms apart, before the late tick runs: one tick turn, one cycle.
+        await harness.drive(.syncDue(now: deadline + .milliseconds(1), tickDeadline: deadline, foldPending: false))
+        let fold = try #require(await newFold(harness, after: 0), "the first sync folds")
+        await harness.drive(.syncDue(now: deadline + .milliseconds(101), tickDeadline: deadline + .milliseconds(50), foldPending: true))
+        #expect(await harness.flushedFolds.count == 1, "a fold already pending: the second sync doesn't fold again")
+        await harness.drive(.tickDue(fold: fold, foldStart: deadline + .milliseconds(120)))
+        #expect(transport.folds == [
+            InTurnSyncFold(overdueAtFold: true, tickLateness: .milliseconds(120), coincidentWindow: window)
+        ])
+        let counted = await counters(harness)
+        #expect(counted.folded == 1)
+        #expect(counted.overdue == 1)
+        #expect(counted.late == 1)
+        // The next tick turn carries no fold.
+        await harness.drive(.tickDue(fold: nil, foldStart: nil))
+        #expect(transport.folds.count == 1)
+    }
+
+    @Test("a fold is reported at the first tick turn after it, also when that turn's sync phase defers")
+    func reportedAtFirstTurnWhenItsSyncDefers() async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let harness = try await makeHarness(transport)
+        let deadline = ContinuousClock.now
+        await harness.drive(.syncDue(now: deadline - .milliseconds(1), tickDeadline: deadline, foldPending: false))
+        let fold = try #require(await newFold(harness, after: 0))
+        transport.deferNext(1)
+        await harness.drive(.tickDue(fold: fold, foldStart: deadline + .milliseconds(1)))  // on time; sync defers
+        await harness.drive(.tickDue(fold: nil, foldStart: nil))                            // the next tick turn
+        #expect(transport.folds == [
+            InTurnSyncFold(overdueAtFold: false, tickLateness: .milliseconds(1), coincidentWindow: window)
+        ], "back-pressure is not tick lateness: one report, from the first turn, not late")
+        #expect(await counters(harness).late == 0)
+        #expect(transport.syncResults.first == .deferredBackPressure, "the first turn's sync phase deferred")
+    }
+
+    @Test("a transport that doesn't record folds is not called; the keeper's own counters still count")
+    func notCalledWhenNotRecording() async throws {
+        let transport = FoldRecordingTransport(records: false)
+        let harness = try await makeHarness(transport)
+        await syncThenTick(harness, syncAt: .milliseconds(-1), tickAt: .zero)
+        await syncThenTick(harness, syncAt: .milliseconds(20), tickAt: .milliseconds(20))
+        #expect(transport.folds.isEmpty)
+        let counted = await counters(harness)
+        #expect(counted.folded == 2)
+        #expect(counted.late == 1)
+    }
+}
