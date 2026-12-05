@@ -147,8 +147,10 @@ struct OwnJobCadenceTests {
     /// The sleeper's hops alone (plan §4, r5 MF-2): one sleeper lifetime, each timer's step arms
     /// the next at the same instant, which the released clock returns at once. An entry armed
     /// during a wake isn't due in it, so each hop fires one timer, and no other own job runs.
-    /// The charge is taken on the actor, in `timerWokeJob`: a yield moved into the detached
-    /// sleeper counts none here.
+    /// The charge is taken on the actor, in `timerWokeJob`: the charge and the yield moved into
+    /// the detached sleeper together count none here (killed). The yield moved there alone, with
+    /// the charge kept on the actor, counts the same as the real one: no count sees it, only a
+    /// one-CPU stop run does.
     @Test("The sleeper's hop is charged on the actor: 127 hops give 1 yield, 128 give 2",
           arguments: [(hops: 127, yields: 1), (hops: 128, yields: 2)])
     func hopsYieldPerBudget(expected: (hops: Int, yields: Int)) async {
@@ -281,9 +283,8 @@ struct OwnJobCadenceTests {
     ///   The start's segment releases the first 16, and each continuation the next 16 of the
     ///   183 left: 12 continuations, under the budget.
     /// - `dueTimer` (C): one sleeper hop per step after the first, 199; 3 yields.
-    /// - `selfMail` (D): one edge wake per self-post, 199 (#1093's redundant wakes); its
-    ///   remainder wakes depend on which job finds the mail first, so only their sites are
-    ///   pinned.
+    /// - `selfMail` (D): its wakes (199 edge wakes in the probe runs, #1093's redundant ones)
+    ///   can still be queued when the cap's reply returns, so only their sites are pinned.
     @Test("Each stop path's chain reaches its own site: afterBatch and selfQueue continuations, dueTimer hops, selfMail wakes",
           arguments: [SelfChainMachine.Via.afterBatch, .selfQueue, .dueTimer, .selfMail])
     func stopPathsReachTheirSites(via: SelfChainMachine.Via) async {
@@ -309,7 +310,10 @@ struct OwnJobCadenceTests {
             expected.timerHops = cap - 1
             #expect(yields == 3)
         case .selfMail:
-            expected.edgeWakes = cap - 1
+            // The chain's redundant edge wakes (#1093) may still be queued when the cap's reply
+            // returns, so only the sites are pinned: wakes ran, and nothing else did.
+            #expect(starts.edgeWakes + starts.remainderWakes > 0, "\(via): \(starts)")
+            expected.edgeWakes = starts.edgeWakes
             expected.remainderWakes = starts.remainderWakes
         }
         #expect(starts == expected, "\(via)")

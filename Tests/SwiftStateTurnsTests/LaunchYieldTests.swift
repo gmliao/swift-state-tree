@@ -54,7 +54,9 @@ struct LaunchYieldTests {
             chain.oracle.noteStopSent()
             await chain.send(LaunchChainMachine.Input.stop)
         }
-        // The stopper ends on every exit: a failing run doesn't leave it parked or sending.
+        // The stopper is cancelled on every exit, so a failing run doesn't leave it parked in its
+        // sleep. A stopper already past its sleep can still send; that send arrives after the
+        // terminal step and changes nothing.
         defer { stopper.cancel() }
         guard await settled(run) else {
             Issue.record("the chain's start was refused or never answered")

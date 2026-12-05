@@ -51,7 +51,9 @@ struct CoreFairnessTests {
             chain.oracle.noteStopSent()
             await chain.send(SelfChainMachine.Input.stop)
         }
-        // The stopper ends on every exit: a failing run doesn't leave it parked or sending.
+        // The stopper is cancelled on every exit, so a failing run doesn't leave it parked in its
+        // sleep. A stopper already past its sleep can still send; that send arrives after the
+        // terminal step and changes nothing.
         defer { stopper.cancel() }
         guard await settled(run) else {
             Issue.record("\(via): the chain's start was refused or never answered")
@@ -59,28 +61,24 @@ struct CoreFairnessTests {
         }
         let steps = await chain.steps
         #expect(steps > 0)
-        Self.expectSite(via, await chain.ownJobStarts, steps: steps)
+        Self.expectSite(via, await chain.ownJobStarts)
         chain.oracle.verdict("\(via)", stopped: await chain.stopped == .stop, steps: steps, grace: Self.grace)
     }
 
-    /// The run reached its path's site and no other (plan S-3, D11): the stop is a send, not an
-    /// own job, so every own job the core started belongs to the chain. A follow-up or a hop
-    /// armed by the last step may still start after the stop, so B1's count is `steps - 1` or
-    /// `steps`. `OwnJobCadenceTests.stopPathsReachTheirSites` pins the counts without a clock.
-    static func expectSite(_ via: SelfChainMachine.Via, _ starts: OwnJobStarts, steps: Int) {
+    /// The run used no site but its path's (plan S-3, D11): the stop is a send, not an own job,
+    /// so every own job the core started belongs to the chain. It doesn't require the path's
+    /// site to have run: on a loaded runner the stopper can reach the actor before the chain's
+    /// first own job starts, and the chain then stops correctly with none.
+    /// `OwnJobCadenceTests.stopPathsReachTheirSites` shows each path reaches its site, without a
+    /// clock.
+    static func expectSite(_ via: SelfChainMachine.Via, _ starts: OwnJobStarts) {
         var others = starts
         switch via {
-        case .afterBatch:
-            #expect((steps - 1...steps).contains(starts.continuations), "\(via): \(starts)")
-            others.continuations = 0
-        case .selfQueue:
-            #expect(starts.continuations > 0, "\(via): \(starts)")
+        case .afterBatch, .selfQueue:
             others.continuations = 0
         case .dueTimer:
-            #expect(starts.timerHops > 0, "\(via): \(starts)")
             others.timerHops = 0
         case .selfMail:
-            #expect(starts.edgeWakes + starts.remainderWakes > 0, "\(via): \(starts)")
             others.edgeWakes = 0
             others.remainderWakes = 0
         }
