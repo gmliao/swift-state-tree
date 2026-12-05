@@ -1,6 +1,6 @@
 # Turn core mailbox: no edge wake for a post the running segment will take (#1093)
 
-Rev 1, plan only. Issue #1093. Builds on #1094 (#1076's fix, in review), which moves the edge wake into `ownJob(.edgeWake)`. This plan changes when that wake is scheduled, not how it runs. Both touch the mailbox's wake paths, so this plan stays on its branch until #1094 has a verdict.
+Rev 1.1, plan only. Issue #1093. Rev 1.1: P2 and P3 ran (§ Probes); § 5's counts come from P2; the cost check runs after the merge (§ 7), with a pre-merge exception asked as Q3. Builds on #1094 (#1076's fix, in review), which moves the edge wake into `ownJob(.edgeWake)`. This plan changes when that wake is scheduled, not how it runs. Both touch the mailbox's wake paths, so this plan stays on its branch until #1094 has a verdict.
 
 ## 1. Problem
 
@@ -101,7 +101,11 @@ What the tests must show (§ 5):
 One pull request after #1094 merges (or rebased onto it), one commit each:
 
 1. **Failing-first.**
-   - **Count test** (parallel suite). A chain of self-posted mail (`MailOp.postChain`, from #1094's fixtures), started by one send, on a mailbox of capacity 8. Its `n` mails step in segments of 8. Today: `n` edge wakes minus the ones that found mail, and `emptyMailboxWakes` close to `n`. Planned literal counts: `emptyMailboxWakes == 0`, edge wakes `== 0` (the chain starts from a send, inside a segment), and remainder wakes `== ceil(n / 8) - 1`. Red today on the empty-wake count. The red run gets quoted in the PR.
+   - **Count test** (parallel suite). A chain of self-posted mail (`MailOp.postChain`, from #1094's fixtures), started by one send, on a mailbox of capacity 8.
+     - Today (P2, verified): `n = 64` gives 64 edge wakes, 58 of them empty, and 1 remainder wake. The 6 edge wakes that found mail beat the remainder wake to the actor at a budget boundary, so the remainder wake coalesced the rest.
+     - Planned literal counts, for `n` = 64 and 65: `emptyMailboxWakes == 0` and edge wakes `== 0`, since the chain starts from a send, inside a segment. Every mail is then taken by a segment of 8: the send's segment, then one remainder wake per spent budget, so remainder wakes `== ceil(n / 8) - 1`: 7 and 8.
+     - P2's run is that red: the expectations failed on all three counts.
+     - Under the change, each remainder wake is one of #1094's charged own jobs. The test reads after the chain's last segment, `flushed end c`, and so needs no wait for stray wakes.
    - **Stop test D on the strict pool** (the acceptance, § 6): `CoreFairnessTests.stopStepsBesideTheChain(.selfMail)` under `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS, and `taskset -c 0` on a Linux cloud worker. Red today (P1).
 2. **The change** (§ 3): `checking`, `needsWake`, `closeCheck`, the epilogue's condition, and the debug tripwire.
 3. **The lost-wakeup tests**, each forced with a hold right after the point under test (`postForTesting`'s `afterAppend`, `onMailboxCheckForTesting`), never timing:
@@ -123,7 +127,7 @@ One pull request after #1094 merges (or rebased onto it), one commit each:
 - D green on the strict pool: macOS `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`, 3 runs, and Linux `taskset -c 0` on the cloud, 3 runs. The other three paths stay green on both pools.
 - The count test's literal counts.
 - `swift test` green, with the mail-replay suites unchanged apart from the three tests in step 4. E2E green in CI.
-- The cost check (§ 7) shows no regression past its threshold.
+- The cost check (§ 7) runs after the merge and doesn't gate it (Q3 asks about an exception).
 
 ## 7. Cost: the #1087 cells
 
@@ -142,14 +146,15 @@ The measurement, per the host brief rules (never the Mac, never debug):
 - **Method:** instructions and wall time, base and change in one container from the pinned image, each cell against the A/A floor.
 - **Expected:** a gain in the self-posting cell, neutral elsewhere.
 - **Thresholds:**
-  - a regression above max(0.5 %, 3 × the A/A spread) in any cell stops for the maintainer;
+  - a regression above max(0.5 %, 3 × the A/A spread) in any cell gets an issue;
   - the external-poster cell is the one that could show a cost (the `checking` read in `append`), and must stay within its A/A floor.
-- **When:** after the draft builds, on the 7600X or the cloud. It gates this PR because it changes the hot post path, unlike #1094's post-merge A/B.
+- **When:** after the merge, on the merged SHA, on the 7600X or the cloud. This is the standing rule since 2026-11-26: an A/B never gates a merge, and a regression gets an issue. Q3 asks whether this change's hot post path warrants an exception.
 
 ## 8. Open questions
 
-- Q1: should `takeMailBeforeStep`'s take set `checking` at all? Leaving it out loses the optimization for a post made by a mail's own step during an entry's prelude, which is the first mail of D's chain in each entry. Plan: set it; the `runSegment` that follows always closes it (§ 3.2). Count test P2 checks it.
+- Q1: should `takeMailBeforeStep`'s take set `checking` at all? Leaving it out loses the optimization for a post made by a mail's own step during an entry's prelude, which is the first mail of D's chain in each entry. Plan: set it; the `runSegment` that follows always closes it (§ 3.2). The count test checks it: a chain of mail-posting-mail runs mostly in remainder wakes' preludes.
 - Q2: the debug tripwire's placement (the end of each entry kind, or one assertion in `entryBoundary` plus the wake and continuation entries). Settled in code by test (d).
+- **Q3, for the maintainer: a pre-merge A/B for this change?** The rule is post-merge (§ 7). The case for an exception is that `append`, which every `post` runs, gains one read inside its critical section, and an adopter that posts from many threads onto an idle actor takes that path on every post. The case against: the read is one `Bool` beside `count` in a section that already exists, and the change removes a task, an enqueue and a hop per redundant wake. The plan follows the rule unless the maintainer decides otherwise.
 
 ## Probes
 
@@ -170,14 +175,38 @@ The measurement, per the host brief rules (never the Mac, never debug):
   - Priorities equal.
 - At #1094's head, D stayed red in 6 of 6 strict-pool runs ("starved: sent before the cap, not stepped"), and was green on the default pool in 4 of 4.
 
-**P2 (planned, needs the slot): the count test's red run.** The failing-first count test of step 1 at #1094's head. Its quoted `✘` line goes into rev 2 of this plan, or into the PR, before the change. Settles the exact counts (edge and empty wakes per segment of 8), which § 5's literal counts assume.
+**P2 (verified): the count test's red run today.**
+- Environment: macOS, Apple Swift 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1), debug. `wip/1076-recut` at #1094's head (35448461), with a throwaway test file, now deleted.
+- The probe is § 5's count test with diagnostics: `MailboxActor.started()` (capacity 8), one `send(.script([.postChain("c", from: 1, through: n)]))`, reach "flushed end c", then a 200 ms sleep so that wakes still queued run before the read. The sleep is for the probe only; the committed test needs none (§ 5).
+- Quoted output:
+  ```text
+  P2 n=65 mails=65 edgeWakes=65 remainderWakes=1 emptyMailboxWakes=58 wakeHooks=66
+  P2 n=64 mails=64 edgeWakes=64 remainderWakes=1 emptyMailboxWakes=58 wakeHooks=65
+  stats.emptyMailboxWakes == 0
+  starts.edgeWakes == 0
+  starts.remainderWakes == (n + 7) / 8 - 1
+  ✘ Test "P2: self-post chain wake counts" with 2 test cases failed after 0.217 seconds with 6 issues.
+  ```
+- Reading: every self-post made an edge wake (64 of 64). 58 found the mailbox empty. 6 took mail at a budget boundary, ahead of the remainder wake, which then ran once. § 5's planned counts (0 edge, 0 empty, 7 and 8 remainder wakes) are this test's expectations after the change.
 
-**P3 (planned, needs the slot): wakes take no ordinal.** A test on a recording `MailboxActor`:
-- post one mail from outside, so its edge wake takes it, then one from a step, so the segment takes it and its wake is empty;
-- read the record's keys and the core's next ordinal before and after each wake: an empty wake leaves both unchanged, and a wake that takes mail keys it `before(nextOrdinal, …)` without advancing the ordinal.
+**P3 (verified): a wake takes no ordinal.** Same environment and file as P2. On a recording `MailboxActor` (`onMailTaken`), with the core's next ordinal read through `nextOrdinalForTesting`:
+- post M1 from outside, whose edge wake takes it, and read the ordinal and the record;
+- then send a script whose step posts M2, which the send's segment takes, and whose own wake finds the mailbox empty; read both again.
 
-That settles § 4's first claim, which is a reading of `mailboxWoke` (`beginEntry`, no `entryBoundary`) until then. Then the mail-replay suites run at the change's head (step 4), as § 4's second claim requires.
+Quoted output:
+```text
+P3 o0=2 after external wake o1=2 records=["before(2, 0) [\"M1\"]"]
+P3 after send o2=4 after its empty wake o3=4 empty=1 records=["before(2, 0) [\"M1\"]", "before(4, 0) [\"M2\"]"]
+```
+Reading:
+- The wake that took M1 keyed it `before(2, 0)` and left the next ordinal at 2.
+- The empty wake left it at 4, and added no record.
 
-**P4 (planned, cloud): the strict-pool acceptance.** D under `taskset -c 0` on Linux, at #1094's head (expected red, or green, since Linux's one CPU can time-slice a second worker: the run says which) and at the change's head (green). If D is already green on Linux at #1094's head, the acceptance is the macOS strict pool only, and the plan says so.
+So § 4's first claim (a wake takes no ordinal, and an empty wake changes no record) is verified on this code. § 4's second claim (the mail-replay suites pass unchanged, apart from step 4's three tests) is verified when step 4 runs at the change's head.
+
+**P4 (running, cloud): the strict-pool acceptance on Linux.**
+- cloud3's gate for #1094 runs the fairness tests under `taskset -c 0` at #1094's head, 3 times. Its D lines go here when the report lands.
+- It may come back red or green: Linux's one CPU can time-slice a second worker, and the run says which.
+- At the change's head, the same run is the acceptance. If D is already green on Linux at #1094's head, the acceptance is the macOS strict pool only, and the plan says so.
 
 **References in § 2** (Akka `Mailbox.setAsScheduled` / `setAsIdle` / `registerForExecution`, Tokio `transition_to_notified_by_val` / `transition_to_idle` → `OkNotified`) are cited from reading those projects. No design choice here depends on their exact names. The shape (an idle state changed atomically with the emptiness check) is the load-bearing part, and P2 and the lost-wakeup tests (a) and (b) verify it in this code.
