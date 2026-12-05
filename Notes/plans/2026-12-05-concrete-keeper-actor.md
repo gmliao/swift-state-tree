@@ -1,6 +1,6 @@
 # Specialize the keeper's action path: where E ends and C begins (#1097)
 
-Rev 0, 2026-12-05. Plan only, for Review. Base: main 3c728337. The code was read at #1089's head (66e5b60f, K2-3, which deletes the keeper's actor path). This plan lands after #1089 and before #954's code.
+Rev 1, 2026-12-05. Plan only, for Review. Rev 1 adds §4.4 and P8 (Main's point: a type-erased handler entry must not copy the state out of its existential, or every copy-on-write buffer the handler mutates is copied in full), and names D24 in §9. Base: main 3c728337. The code was read at #1089's head (66e5b60f, K2-3, which deletes the keeper's actor path). This plan lands after #1089 and before #954's code.
 
 ## 1. Summary
 
@@ -138,6 +138,43 @@ The handler entries wrap the user's typed closure: decode `Any` to the action ty
 
 P4's result: **CL ≈ C**: plain 21.1 k against 20.9 k (+0.8 %), equal under CMO, 0 % metadata in both. The table is built in `SwiftStateTree` from the `LandDefinition<State>`, and the DSL is unchanged.
 
+### 4.4 How an entry mutates the state: in place, never copied out (P8)
+
+The model holds the state in an existential (`any StateNodeProtocol`). A mutating entry (an action, event or server-input handler, a lifecycle handler, `clearDirty`) must reach the concrete value **in place**. The obvious adapter is wrong:
+
+```swift
+var s = state as! S; try handler(&s, …); state = s
+```
+
+It copies the value out while the existential's box still holds it. Every copy-on-write buffer the handler then mutates sees a second reference and is copied in full. That cost is O(state size) per call, and the probes' small states hide it.
+
+P8 measures each shape on a state with a 10k-element array that the handler appends to. The state sits in a model field of a class-held core and is reached through a table, as on the keeper:
+- **Copy-out with a non-throwing handler:** the optimizer turns the copy into a move, so there's no copy. That's luck, not a guarantee.
+- **Copy-out with a throwing handler:** the keeper's handlers throw (`(inout State, Any, LandContext) throws -> …`). On a throw, the existential must keep its old value, so the copy stays. P8 shows 1 malloc per call: the array's full copy, or the dirty set's on the `clearDirty`-like entry.
+
+The rule for every mutating entry: **open the existential in place**. A protocol-extension method on `StateNodeProtocol`, called on `inout any StateNodeProtocol` (Swift opens the existential in place), rebinds `self` to the land's concrete type and runs the typed handler on it:
+
+```swift
+extension StateNodeProtocol {
+    mutating func withConcrete<T: StateNodeProtocol, R>(as: T.Type, _ body: (inout T) throws -> R) rethrows -> R
+}
+```
+
+The rebinding is `withUnsafeMutablePointer(to: &self)` + `withMemoryRebound(to: T.self)`, behind a precondition that `Self.self == T.self`. It costs 0 mallocs per call. Its mutation semantics on a throw are today's: the mutations made before the throw stay, as with `try handler(&m.state, …)` on the concrete state.
+
+Other shapes P8 measured:
+- **Moving the value out and back** (swap in a placeholder, cast, mutate, move back in a `defer`): no copy, but more instructions than opening it in place.
+- **A final class box:** no copy, but the model can't hold one, because `@PlainData` refuses a class.
+
+The read-only entries (`stateHashAndSnapshot`, the facade's `currentState()`) cast to a `let`: P8's read shape costs 0 mallocs and copies no buffer, because nothing is mutated. `clearDirty` is a mutating entry and opens in place like the handlers.
+
+Step 2's PR pins this with a test:
+- a state with a large array;
+- a throwing action handler that appends;
+- the assertion that the array's buffer identity (`withUnsafeBufferPointer`'s base address) is unchanged across the action.
+
+The test fails on the copy-out adapter.
+
 ## 5. `TransportAdapter<State>` (#546)
 
 The adapter is a generic actor over `State` (7.5 k lines). It reaches the keeper through `LandKeeper<State>`'s facade.
@@ -175,13 +212,14 @@ Each PR runs `swift package diagnose-api-breaking-changes` against main and quot
 
 ## 9. #954's design inputs: rows this plan changes
 
-#954 lists D1–D23 (no D24 exists as of this revision):
+#954 lists D1–D24. D24 (#954 issuecomment-7438184858) is #1097 itself: #954's plan answers it against this plan before code starts. This plan changes these rows:
 
 | Row | Change |
 |---|---|
 | D1 | A link's effect and its result input are cases of `KeeperEffect`/`KeeperInput`, which become non-generic. A link carries no `State`; the state it reads is the model's `any StateNodeProtocol` through `LandOps` |
 | D11 | "a single step run by name against a given state": the test support takes a typed `State` and erases it into the model, as `LandKeeper<State>`'s init does |
 | D14 | The reevaluation keeper shares the non-generic model and table (§6). The replay owner's 11 keeper entries keep their number; their types lose `<State>` |
+| D24 | Answered by this plan: the types D24 names lose `<State>` (§3.3, §4.1); `LandKeeper<State>` stays as the public facade. #954's plan answers D24 against this table |
 | D22 | (a) a link's cost is measured on the non-generic machine; (b) the hot paths #1087 found (the generic step path and the generic `handle`) are removed by this plan; (c) the per-step budget run is §8's `KeeperStepBench` |
 
 No other row changes. A design input for #546 (§5): the adapter's machine is non-generic from B1.
@@ -191,7 +229,7 @@ No other row changes. A design input for #546 (§5): the adapter's machine is no
 Each step is one PR, after #1089:
 
 1. **Hoist the nested types.** `LandKeeper<State>`'s nested types move to the top level as non-generic `Keeper…` types, with typealiases for the public ones. A pure move; the existing tests are the proof.
-2. **`LandOps`.** The per-land table, built from `LandDefinition<State>` at the keeper's init. `KeeperBehavior` holds it, and the handler, hash, dirty and sync sites call through it. The model is still generic in this step.
+2. **`LandOps`.** The per-land table, built from `LandDefinition<State>` at the keeper's init. `KeeperBehavior` holds it, and the handler, hash, dirty and sync sites call through it. The model is still generic in this step. Mutating entries open the existential in place (§4.4), with the buffer-identity test.
 3. **The non-generic machine.**
    - `KeeperModel.state` becomes `any StateNodeProtocol`; `KeeperModel`, its inputs, effects, replies and answers, `LiveLandTurns` and `KeeperOwner` lose `<State>`.
    - `LandKeeper<State>` erases on the way in and casts at the edge.
@@ -222,3 +260,22 @@ Environment for the runs, unless a line says otherwise: Swift 6.4.3 (`swift:6.4.
   - one for the types nested in `actor LandKeeper` (35 results), each body read for a `State`-typed field.
   Only the four lifecycle types of §3.1 have one. The `&m.state` invocation sites were counted by grep: 9 in `LandKeeper.swift`, 2 in `LandKeeper+ReplayLegacy.swift`.
 - **P7, a `PlainData` machine holding the state existentially.** P3's arm C compiles a `@PlainData` machine with `var state: any ProbeStateBase` (`ProbeStateBase: PlainData`) and mutates it in place through `mutate(as:)`. `StateNodeProtocol` refines `PlainData` (`StateNodeProtocol.swift:36`), so `KeeperModel` can hold `any StateNodeProtocol` under `@PlainData`.
+- **P8, how an erased entry mutates a large state (rev 1).** A one-file `swiftc -O` program, `2026-12-05-concrete-keeper-actor-p8.swift` (next to this plan; the run recipe and the malloc shim are in its header), with an `LD_PRELOAD` malloc counter, in `swift:6.4.3-noble` with perf. It reports instructions:u and mallocs per call = (X(20k) − X(0)) / 20k.
+  - The state: `BigState`, with a 10k-element `[Int]` (append and remove-first per call), a 64-element `Set<Int>` and an `Int`.
+  - The storage: the state is a `Model` field of a class-held core; the entries sit in a table and are built generically from a typed handler.
+  - Instructions undercount a bulk copy (`rep movsb` counts once), so the malloc count is the signal.
+
+  Results (instructions per call / mallocs per call):
+
+  | shape | handler | `clearDirty`-like (Set) |
+  |---|---|---|
+  | M: concrete state | 171 / 0 | 852 / 0 |
+  | copy-out, non-throwing | 697 / 0 (moved by the optimizer) | 1,333 / 0 |
+  | **copy-out, throwing** | **1,609 / 1** | **3,132 / 1** |
+  | open in place, throwing | 620 / 0 | 1,234 / 0 |
+  | move out and back, throwing | 1,015 / 0 | 1,666 / 0 |
+  | final class box | 370 / 0 | 1,190 / 0 |
+  | control: a second reference held | 1,615 / 1 | 3,179 / 1 |
+  | read (cast to a `let`) | 579 / 0 | n/a |
+
+  The control's malloc shows the counter catches a full copy, and throwing copy-out matches the control. The throwing concrete floor is 142 / 717.
