@@ -413,6 +413,32 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
+    /// On the core (#1090; the actor drove its drain body under its `.inputDrain` hold): the
+    /// empty-room timer's firing starts the drain, and a forced shutdown called once the land is
+    /// draining joins that drain. The cause stays the empty-room timeout, and the shutdown's
+    /// input never applies.
+    @Test("Tickless: an empty-room drain that starts before the shutdown turn drops its input; forceShutdown waits for that drain")
+    func emptyRoomDrainBeforeTheTurn() async throws {
+        let keeper = try await makeKeeper(.inTurn, destroyWhenEmpty: true)
+        try await join(keeper, .inTurn, [(p1, c1, s1)])
+        try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
+        #expect(await keeper.playerCount() == 0)
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+
+        let fire = Task { await core.destroyTimerFired(ticket) }
+        var draining = false
+        for _ in 0..<10_000 where !draining {
+            draining = keeper.isDraining
+            if !draining { await Task.yield() }
+        }
+        try #require(draining, "the firing never started the drain")
+        guard try await withinDeadline("forceShutdown returns after that drain", { await keeper.forceShutdown() }) != nil else { return }
+        await fire.value
+        #expect(keeper.destructionCause == .emptyTimeout)
+        #expect(await keeper.currentState().log == ["join:p1", "leave:p1", "finalize"])
+    }
+
     /// The core's version (K2-3): the core takes no `.inputDrain` hold, so the failure is posted
     /// from the hook after the leave's own step (`onInputSteppedForTesting`, step "leave"). It
     /// is stepped before the leave's queued `.inputDrainDue`, which would apply its OnLeave.

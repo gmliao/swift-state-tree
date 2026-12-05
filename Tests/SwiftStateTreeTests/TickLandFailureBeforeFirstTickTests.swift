@@ -63,13 +63,13 @@ struct TickLandFailureBeforeFirstTickTests {
     }
 
     /// Where the land fails, outside any tick turn (#1090: the actor's sites, on the core). The
-    /// actor's fifth site, a body's re-entry outside any call out applied by the frame's backstop,
-    /// needs a body the test runs; on the core it is KCD's `lateReentryBackstop` (no replay).
+    /// actor's sync-only turn made two port calls (the in-turn witness, then the phase); the
+    /// core's makes one, the phase, because it reads the witness once at the attach. The actor's
+    /// fifth site, a body's re-entry outside any call out applied by the frame's backstop, needs
+    /// a body the test runs; on the core it is KCD's `lateReentryBackstop` (no replay).
     enum Site: String, CaseIterable {
-        /// A sync-only turn's re-entry at its first port call.
-        case syncOnlyFirstCall
-        /// A sync-only turn's re-entry at its second port call.
-        case syncOnlySecondCall
+        /// A sync-only turn's re-entry at its only port call, the phase.
+        case syncOnlyPhase
         /// A failure a transport noted outside a turn, applied by the next sync-only turn.
         case mailbox
         /// A settle's re-entry at its first call out.
@@ -83,10 +83,10 @@ struct TickLandFailureBeforeFirstTickTests {
         if afterFirstTick { await keeper.stepTickOnce() }
         let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
         switch site {
-        case .syncOnlyFirstCall, .syncOnlySecondCall:
-            transport.armNthCallInBody(site == .syncOnlyFirstCall ? 1 : 2, keeper: keeper, joinsWait: false)
+        case .syncOnlyPhase:
+            transport.armNthCallInBody(1, keeper: keeper, joinsWait: false)
             await turns.driveSyncDueForTesting(now: nil, tickDeadline: nil)
-            #expect(transport.reenteredAtNth, "the sync-only turn made fewer port calls: \(String(describing: transport.reenteredCall))")
+            #expect(transport.reenteredCall == "runSyncPhaseInTurn(state:events:includeSync:recording:)", "\(String(describing: transport.reenteredCall))")
         case .mailbox:
             keeper.notePendingFailure(Self.failure)
             await turns.driveSyncDueForTesting(now: nil, tickDeadline: nil)

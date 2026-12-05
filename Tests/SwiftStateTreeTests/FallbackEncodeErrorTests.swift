@@ -73,7 +73,8 @@ private func unrecordedAction(sequence: Int64, n: Int) -> LandKeeper<FallbackEnc
         clientID: ClientID("c1"),
         sessionID: SessionID("s1"),
         heldResolverOutputs: [:],
-        resolvedAtTick: 0
+        // A tickless land drains the items resolved before its next tick id (0).
+        resolvedAtTick: -1
     ))
 }
 

@@ -1053,21 +1053,27 @@ struct KeeperTurnFrameTests {
 /// the queued failure and applies them in one drain).
 @Suite("The turn skeleton on the core twin (#1090)", .timeLimit(.minutes(1)))
 struct KeeperTurnSkeletonTwinTests {
-    @Test("A queued failure in the batch stays the cause when the join report re-enters", arguments: [1, 2])
-    func queuedFailureOutranksAJoinReportReentry(at call: Int) async throws {
+    @Test("A queued failure in the batch stays the cause when the join report re-enters")
+    func queuedFailureOutranksAJoinReportReentry() async throws {
         let source = makeKeeper(recording: true, onJoin: true)
         await source.awaitInitialization()
         let transport = TurnSkeletonReenteringTransport(reenter: .nthCallInBody, joinsWait: false)
         transport.attach(source)
-        // The report's witness (1) or the report (2), as on the actor; the core may make fewer.
-        transport.armNthCallInBody(call)
+        // The join report is the drain's only port call: the actor read the in-turn witness
+        // before it too (its call 1 of 2); the core reads the witness once, at the attach.
+        transport.armNthCallInBody(1)
         await source.appendPendingItemForTesting(.lifecycle(LandKeeper<TurnSkeletonState>.PendingLifecycleItem(
             sequence: 1_000, kind: .join, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"),
-            deviceID: nil, isGuest: nil, metadata: [:], resolverOutputs: [:], resolvedAtTick: 0
+            deviceID: nil, isGuest: nil, metadata: [:], resolverOutputs: [:], resolvedAtTick: -1
         )))
-        await source.queueLandFailureForTwinForTesting(TurnSkeletonFailingPhaseTransport.failure)
+        // The failure queued behind the join, as one submitted after it (`queueLandFailureForTwinForTesting`
+        // would number it from the allocator, ahead of the synthetic join).
+        await source.appendPendingItemForTesting(.landFailure(LandKeeper<TurnSkeletonState>.PendingLandFailureItem(
+            sequence: 1_001, resolvedAtTick: -1, failure: TurnSkeletonFailingPhaseTransport.failure
+        )))
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
         await harness.start()
+        #expect(await harness.differentialRead().model.readyPendingItemsInOrder().map(\.sequence) == [1_000, 1_001])
         let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
 
         await harness.drive(.inputDrainDue)
@@ -1080,3 +1086,4 @@ struct KeeperTurnSkeletonTwinTests {
         #expect(read.model.state.value == 1, "the OnJoin applied before the failure item")
     }
 }
+
