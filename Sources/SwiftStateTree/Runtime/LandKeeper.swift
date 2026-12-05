@@ -3875,6 +3875,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
 
         if shouldSyncBroadcastOnly {
+            if transport != nil { k23Trap("processPendingActions.broadcastOnlyBridge") }
             await transport?.syncBroadcastOnlyFromTransport()
         }
     }
@@ -4421,6 +4422,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 ])
             }
         } else if await replayRecordedPasses(replayPasses, tickId: tickId) {
+            if transport != nil { k23Trap("runTick.replayedPassBroadcastOnlyBridge") }
             await transport?.syncBroadcastOnlyFromTransport()
         }
         // Replay of a tick land whose recorded failure ended this tick's inputs ends it the same way.
@@ -5364,6 +5366,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         } else if behavior.config.mode == .reevaluation {
             // A re-evaluation keeper with a transport: the runner's keeper has none and runs no
             // loops (K2-3, decision A). The trap round decides this branch.
+            if transport != nil { k23Trap("runSync.reevaluationSyncNow") }
             await transport?.syncNowFromTransport()
         }
         // A live keeper without a port has nothing to sync through: its transport runs its sync
