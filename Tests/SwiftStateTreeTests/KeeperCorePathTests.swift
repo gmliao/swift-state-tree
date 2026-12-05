@@ -254,6 +254,10 @@ extension LiveLandTurns {
     func barrierWaitersForTesting() -> Int { core.barrierWaitersForTesting }
     /// The barrier's waiters on exactly `key` (#953).
     func barrierWaitersForTesting(on key: KeeperBarrierKey) -> Int { core.barrierKeysForTesting.filter { $0 == key }.count }
+    /// The freeze callers parked on `generation` (#953 W7; the barrier's payload holds it).
+    func freezeWaitsForTesting(generation: UInt64) -> Int {
+        core.barrierPayloadsForTesting.filter { if case let .freeze(g) = $0 { g == generation } else { false } }.count
+    }
     /// The `through` of each parked `.actionJobs` wait (#953 W3), and the model's gate count.
     func actionJobWaitsForTesting() -> (through: [Int64], parked: Int) {
         (core.barrierKeysForTesting.compactMap { if case let .actionJobs(through) = $0 { through } else { nil } },

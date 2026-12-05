@@ -8,15 +8,12 @@ import SwiftStateTurns
 
 /// The keys the machine's work belongs to (plan §4.1). The ids are today's: an entry is named by
 /// its player and its generation (the `Epoch` in `entryGenerations`), a sync binding by its
-/// `GenerationTable` ticket, and a freeze caller's wait by its input ID.
+/// `GenerationTable` ticket.
 enum KeeperKey: Hashable, Sendable {
     case land
     case initialization
     case entry(PlayerID, Epoch)
     case syncBinding(SyncTurnTicket)
-    /// One freeze caller's wait: each caller gets its own deadline, as `debugFreeze` gives each
-    /// call its own timer (Review on #948).
-    case freezeWait(InputID)
 }
 
 /// What a caller waits on in the core's barrier (#953, `Turn.wait`).
@@ -56,6 +53,12 @@ enum KeeperBarrierKey: Hashable, Sendable {
     /// has a larger sequence (the intake takes it and inserts the job in one segment), so it
     /// doesn't hold the caller.
     case actionJobs(through: Int64)
+    /// A freeze's callers (`.freeze`, #953 W7), each with its own timeout (the barrier's), as
+    /// `debugFreeze` gives each call its own deadline (Review on #948). The payload holds the
+    /// generation: released at work 0 (`.drained` for the active one, `.released` for older
+    /// ones), by the resume and the stop (`.released`), or by its timeout (`.timedOut`, or
+    /// `.released` once a newer one replaced it); closed first throughout.
+    case freeze
 }
 
 /// The test-only waits (`.awaitTest`, #953 W4). Each is answered once its condition holds, at
@@ -107,6 +110,8 @@ enum KeeperWaitCount: Hashable, Sendable {
 enum KeeperBarrierPayload: Sendable {
     /// A join waiting for a leave in flight: J2c runs with it when the leave ends.
     case joinAfterLeave(KeeperJoinDecided, leavingGeneration: Epoch)
+    /// A freeze caller's generation (`.freeze`).
+    case freeze(generation: UInt64)
     /// A caller with nothing to carry (#953 W5): the test waits, and the waits its key says all
     /// of (`.initialized`, `.drainEnded`, `.tick`).
     case plain
@@ -118,13 +123,7 @@ enum KeeperBarrierPayload: Sendable {
 /// (`heldWhileFrozen`), released by the step that opens it.
 @PlainData
 struct KeeperCoreBarrierWaits: Sendable, Equatable {
-    /// A freeze's callers, by generation: answered true once the in-flight work is 0 with that
-    /// generation still in effect, false at its timeout or its release.
-    var freeze: [UInt64: [InputID]] = [:]
-
-    var isEmpty: Bool {
-        freeze.isEmpty
-    }
+    var isEmpty: Bool { true }
 }
 
 /// Who an entry speaks for: the three identities every player entry takes, and the membership
@@ -306,10 +305,6 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// The owner starts `.land` at initialization, which a step's outputs for it need (K2-1: the
     /// test harness's start; K2-2: the core's initialization).
     case startLand
-    /// One freeze caller's timeout (the core timer on `.freezeWait(caller)`): that caller is
-    /// answered `.timedOut`, or `.released` when a newer freeze replaced its generation, closed
-    /// first.
-    case freezeTimedOut(generation: UInt64, caller: InputID)
 }
 
 /// Which inputs `handle` routes (K2-1, then K2-2a), and where each of the rest is routed (Review,
@@ -319,7 +314,7 @@ enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
         .tickDue, .syncDue, .recordTaken, .inputDrainDue, .join, .joinStepped, .leave, .leaveStepped, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
-        .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .freezeTimedOut,
+        .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled,
         .syncStreamDraft,
         .initialize, .initializeResolved, .initializeRecorded, .initializeDone,
         .shutdown, .drainStart, .destroyHandlerResolved, .afterFinalizeReturned, .drainFinished,
@@ -371,7 +366,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting
 }
 
 extension KeeperInput {
@@ -407,7 +402,6 @@ extension KeeperInput {
         case .inputDrainDue: .inputDrainDue
         case .drainFinished: .drainFinished
         case .startLand: .startLand
-        case .freezeTimedOut: .freezeTimedOut
         case .drainStart: .drainStart
         case .afterFinalizeReturned: .afterFinalizeReturned
         case .tickRecordTaken: .tickRecordTaken
@@ -747,16 +741,11 @@ extension KeeperModel: TurnMachine {
         // The step's own baseline, for `endOfStep`'s backstop (Review r1 on #997, MF1): step-local,
         // so it is no model state (r2, S1).
         let stepBaseline = behavior.reentrySentinel.reentryViolations
-        // The facade's in-step debug reads answer from this copy (Review r4 on #1004).
-        defer {
-            store.debugMirror.debugFrozen = debugFrozen
-            store.debugMirror.lastCommittedTickId = lastCommittedTickId
-            store.debugMirror.syncsInTurn = store.withSide { $0.syncsInTurn(behavior) }
-        }
         if let kind = coreRefusal(behavior, hasTransport: store.withSide({ side in side.holdsLivePort }), input) {
             store.withSide { side in side.coreInputReplies.refusals.append("\(input.routeName): \(kind.message)") }
             if let caller = turn.input { turn.reply(to: caller, .failure(KeeperCoreRefusal(kind: kind))) }
             store.withSide { side in side.onInputSteppedForTesting?(input.routeName) }
+            updateDebugMirror(behavior, store)
             return
         }
         switch input {
@@ -890,22 +879,10 @@ extension KeeperModel: TurnMachine {
         case let .actionJobReleased(sequence):
             step(behavior, store) { m, side, outputs in m.releaseCompletedActionJobBody(behavior, &side, &outputs, sequence) }
         case let .freeze(generation, timeout):
-            let parkedBefore = coreBarrierWaits.freeze[generation]?.count ?? 0
-            freezeStep(&turn, generation: generation, timeout: timeout, assertsOnUnstartedLandKey: store.assertsOnUnstartedLandKey, landEnd: store.debugDrainLandEnd)
+            let parked = freezeStep(&turn, generation: generation, timeout: timeout, assertsOnUnstartedLandKey: store.assertsOnUnstartedLandKey, landEnd: store.debugDrainLandEnd)
             // A registered freeze wait, counted for `.awaitWaitCount(.freezeRegistrations)` here,
             // outside the step's hold.
-            if (coreBarrierWaits.freeze[generation]?.count ?? 0) > parkedBefore { store.testHooks.freezeArrivals += 1 }
-        case let .freezeTimedOut(generation, caller):
-            // Only this caller's wait ends; the generation's other callers keep their own deadline.
-            // A newer freeze replaced the generation: released, as the keeper's deadline resolver
-            // (`debugWakeDrainWaiter`) decides it (Review on #987, MF1).
-            if var waits = coreBarrierWaits.freeze[generation], let index = waits.firstIndex(of: caller) {
-                waits.remove(at: index)
-                coreBarrierWaits.freeze[generation] = waits.isEmpty ? nil : waits
-                let base: DebugDrainOutcome = debugActiveGeneration == generation ? .timedOut : .released
-                turn.reply(to: caller, .success(.frozen(drainOutcome(base, store.debugDrainLandEnd))))
-            }
-            turn.end(.freezeWait(caller))
+            if parked { store.testHooks.freezeArrivals += 1 }
         case let .resume(generation):
             if let kick = resumeStep(behavior, &turn, generation: generation, landEnd: store.debugDrainLandEnd) {
                 // The resume's kick wait (see `resumeStep`), on the side through the step frame.
@@ -1149,8 +1126,23 @@ extension KeeperModel: TurnMachine {
             // `KeeperInputRoutes.deferred` names where each of these is routed.
             preconditionFailure("K2-1: \(input.routeName) is routed in \(KeeperInputRoutes.deferred[input.route] ?? "an unnamed PR")")
         }
+        stepEpilogue(behavior, store, &turn, since: stepBaseline, route: input.routeName)
+    }
+
+    /// A step's tail (#953 W7, §2.1): `endOfStep`, the stepped-input hook, then the debug
+    /// mirror, in that order. Every input's step ends here (`handle`), and so does a freeze
+    /// caller's timeout, which the barrier steps outside `handle` (`handleWaitEnded`).
+    mutating func stepEpilogue(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>, since stepBaseline: Int, route: String) {
         endOfStep(behavior, store, &turn, since: stepBaseline)
-        store.withSide { side in side.onInputSteppedForTesting?(input.routeName) }
+        store.withSide { side in side.onInputSteppedForTesting?(route) }
+        updateDebugMirror(behavior, store)
+    }
+
+    /// The facade's in-step debug reads answer from this copy (Review r4 on #1004).
+    func updateDebugMirror(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore) {
+        store.debugMirror.debugFrozen = debugFrozen
+        store.debugMirror.lastCommittedTickId = lastCommittedTickId
+        store.debugMirror.syncsInTurn = store.withSide { $0.syncsInTurn(behavior) }
     }
 
     /// What every step does at its end, an input's (`handle`) and a query's (`answer`) alike
@@ -1285,7 +1277,7 @@ extension KeeperModel: TurnMachine {
         answerTestWaits(store, &turn, kinds: [.requestedSyncWork])
         runCoreJobEffects(store, &turn)
         // The side is read only when a freeze caller is parked: this runs after every step.
-        if !coreBarrierWaits.freeze.isEmpty { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
+        if turn.waiterCount(on: .freeze) > 0 { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
         if actionJobWaitsParked > 0 { answerActionJobWaits(&turn) }
         // Test-only, in the order they were answered before (#953 S-e).
         answerTestWaits(store, &turn, kinds: [.waitCount, .inFlightWorkIdle, .inputDrainIdle])
@@ -1299,25 +1291,27 @@ extension KeeperModel: TurnMachine {
     /// `debugDrain`'s decision as a step (K2-2 plan, commit 2): a released generation answers
     /// `.released`; otherwise the land freezes, the driver's fold drops, and the caller gets
     /// `.drained` at once when no work is in flight, or waits for the step that ends the last of
-    /// it (`answerCoreFreezeWaits`), its timeout (`.freezeTimedOut`) or the resume. Each answer
+    /// it (`answerCoreFreezeWaits`), its timeout (the barrier's, `handleWaitEnded`) or the resume.
+    /// Returns whether the caller waits. Each answer
     /// goes through the closed-first rule (`drainOutcome`). The
     /// generation's re-check after each await (#129) is gone: the step reads it.
+    @discardableResult
     mutating func freezeStep(
         _ turn: inout Turn<KeeperModel<State>>,
         generation: UInt64,
         timeout: Duration,
         assertsOnUnstartedLandKey: Bool,
         landEnd: DebugDrainLandEnd
-    ) {
+    ) -> Bool {
         let caller = turn.input
         // A closing land isn't frozen again: refused before any state changes (Review r1 on #987).
         if let closed = debugDrainClosed(failure: landEnd.failure, draining: landEnd.draining) {
             if let caller { turn.reply(to: caller, .success(.frozen(closed))) }
-            return
+            return false
         }
         guard generation > debugReleasedGeneration else {
             if let caller { turn.reply(to: caller, .success(.frozen(drainOutcome(.released, landEnd)))) }
-            return
+            return false
         }
         debugFrozen = true
         debugActiveGeneration = generation
@@ -1326,25 +1320,46 @@ extension KeeperModel: TurnMachine {
         turn.emit(.dropFold, for: .land)
         guard debugInFlightWork > 0 else {
             if let caller { turn.reply(to: caller, .success(.frozen(drainOutcome(.drained, landEnd)))) }
-            return
+            return false
         }
-        guard let caller else { return }
+        guard let caller else { return false }
         // An expired budget with work in flight: `debugFreeze` returns false without waiting.
         guard timeout > .zero else {
             turn.reply(to: caller, .success(.frozen(drainOutcome(.timedOut, landEnd))))
-            return
+            return false
         }
-        coreBarrierWaits.freeze[generation, default: []].append(caller)
-        // The keeper numbers each drain wait (`debugFreeze`'s waiter ID): the same count here.
-        debugNextWaiterID &+= 1
-        // One timer per caller, as `debugFreeze` gives each call its own deadline.
-        _ = turn.start(.freezeWait(caller))
-        turn.timer(at: Self.freezeDeadline(turn.now, timeout), for: .freezeWait(caller), .freezeTimedOut(generation: generation, caller: caller))
+        // One timeout per caller, the barrier's (W7), as `debugFreeze` gives each call its own
+        // deadline. A positive budget under 1 ns still parks: the barrier expires one at once,
+        // so it is floored to 1 ns, and a release that steps first still wins (§2.1, MF-a).
+        switch turn.wait(caller, on: .freeze, holding: .freeze(generation: generation), timeout: max(timeout, .nanoseconds(1))) {
+        case .waiting:
+            // The keeper numbers each drain wait (`debugFreeze`'s waiter ID): the same count here.
+            debugNextWaiterID &+= 1
+            return true
+        case .refused(_, .cancelled):
+            turn.reply(to: caller, .failure(CancellationError()))
+        case .refused(_, .ended):
+            // Unreachable: an ended core finished its drain, which `debugDrainClosed` refuses above.
+            turn.reply(to: caller, .success(.frozen(drainOutcome(.released, landEnd))))
+        case .refused(_, .noWaiter):
+            break
+        case .expired:
+            // Unreachable under the floor; the barrier's answer for an expired budget.
+            turn.reply(to: caller, .success(.frozen(drainOutcome(.timedOut, landEnd))))
+        }
+        return false
     }
 
-    /// `now + timeout`, saturating at the range's end (`TurnInstant`'s `+` saturates, #791).
-    static func freezeDeadline(_ now: TurnInstant, _ timeout: Duration) -> TurnInstant {
-        now + timeout
+    /// Releases every freeze caller, sorted by generation, then arrival (#953 S-f, S-2): one
+    /// order at every bulk exit (the work's end, the resume, the stop and `endCore`), today's.
+    /// `InputID` isn't `Comparable`, so arrival is the release's order (`InputID` order).
+    mutating func releaseFreezeWaits(_ turn: inout Turn<KeeperModel<State>>) -> [(generation: UInt64, caller: InputID)] {
+        let released = turn.release(where: { $0 == .freeze })
+        let keyed: [(generation: UInt64, offset: Int, caller: InputID)] = released.enumerated().map { offset, wait in
+            guard case let .freeze(generation) = wait.payload else { preconditionFailure("#953: a .freeze wait holds its generation") }
+            return (generation, offset, wait.caller)
+        }
+        return keyed.sorted { ($0.generation, $0.offset) < ($1.generation, $1.offset) }.map { ($0.generation, $0.caller) }
     }
 
     /// `debugResume` as a step: the generation is released; when it is the one in effect, the
@@ -1399,15 +1414,9 @@ extension KeeperModel: TurnMachine {
 
     /// Answers every parked freeze caller, `base` through the closed-first rule.
     mutating func answerAllCoreFreezeWaits(_ turn: inout Turn<KeeperModel<State>>, _ landEnd: DebugDrainLandEnd, _ base: DebugDrainOutcome) {
-        let waits = coreBarrierWaits.freeze
-        coreBarrierWaits.freeze.removeAll()
+        guard turn.waiterCount(on: .freeze) > 0 else { return }
         let outcome = drainOutcome(base, landEnd)
-        for (_, callers) in waits.sorted(by: { $0.key < $1.key }) {
-            for caller in callers {
-                turn.reply(to: caller, .success(.frozen(outcome)))
-                turn.end(.freezeWait(caller))
-            }
-        }
+        for wait in releaseFreezeWaits(&turn) { turn.reply(to: wait.caller, .success(.frozen(outcome))) }
     }
 
     /// The keeper's closed-first rule (`KeeperModel.debugDrainOutcome`), with the land's end the
@@ -1431,7 +1440,7 @@ extension KeeperModel: TurnMachine {
         let released = turn.release { key in if case .leaveEnd = key { true } else { false } }
         for wait in released {
             switch wait.payload {
-            case .plain:
+            case .plain, .freeze:
                 preconditionFailure("K2-2: only leave waits are released here")
             case let .joinAfterLeave(decided, _) where wait.cancelled || decided.call.callerCancelled:
                 // As the release's check (`releaseEndedLeaveWaits`): the flag, or a raw
@@ -1448,7 +1457,7 @@ extension KeeperModel: TurnMachine {
                     finishJoin(behavior, store, &turn, .failure(JoinError.landShuttingDown), decided: decided, caller: wait.caller)
                 case let .refused(.joinAfterLeave(decided, _), .noWaiter):
                     finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: nil)
-                case .refused(.plain, _):
+                case .refused(.plain, _), .refused(.freeze, _):
                     preconditionFailure("K2-2: a leave wait waits again with its own payload")
                 case .expired:
                     preconditionFailure("K2-2: a join's leave wait has no timeout")
@@ -1467,14 +1476,10 @@ extension KeeperModel: TurnMachine {
     /// drain waits `.done`.
     mutating func endCore(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
         let landEnd = store.debugDrainLandEnd
-        for (generation, callers) in coreBarrierWaits.freeze.sorted(by: { $0.key < $1.key }) {
-            let outcome = drainOutcome(generation == debugActiveGeneration ? .drained : .released, landEnd)
-            for caller in callers {
-                turn.reply(to: caller, .success(.frozen(outcome)))
-                turn.end(.freezeWait(caller))
-            }
+        for wait in releaseFreezeWaits(&turn) {
+            let outcome = drainOutcome(wait.generation == debugActiveGeneration ? .drained : .released, landEnd)
+            turn.reply(to: wait.caller, .success(.frozen(outcome)))
         }
-        coreBarrierWaits.freeze.removeAll()
         let initialized = releasePlainWaits(&turn, where: { $0 == .initialized })
         let initializedAnswer: Result<KeeperReply<State>, any Error> = didInitialize ? initializationAnswer(behavior, store) : .failure(TurnError.closed)
         for caller in initialized { turn.reply(to: caller, initializedAnswer) }
@@ -1579,15 +1584,10 @@ extension KeeperModel: TurnMachine {
     }
 
     mutating func answerCoreFreezeWaits(_ turn: inout Turn<KeeperModel<State>>, landEnd: DebugDrainLandEnd) {
-        guard debugInFlightWork == 0, !coreBarrierWaits.freeze.isEmpty else { return }
-        let waits = coreBarrierWaits.freeze
-        coreBarrierWaits.freeze.removeAll()
-        for (generation, callers) in waits.sorted(by: { $0.key < $1.key }) {
-            let outcome = drainOutcome(generation == debugActiveGeneration ? .drained : .released, landEnd)
-            for caller in callers {
-                turn.reply(to: caller, .success(.frozen(outcome)))
-                turn.end(.freezeWait(caller))
-            }
+        guard debugInFlightWork == 0, turn.waiterCount(on: .freeze) > 0 else { return }
+        for wait in releaseFreezeWaits(&turn) {
+            let outcome = drainOutcome(wait.generation == debugActiveGeneration ? .drained : .released, landEnd)
+            turn.reply(to: wait.caller, .success(.frozen(outcome)))
         }
     }
 
@@ -2294,7 +2294,7 @@ extension KeeperModel {
         // Plan §13.1's order: the freeze's work wait is answered at the count's zero, before the
         // drain or the stop goes on in this step (Review r1 on #969). The side is read only when
         // a freeze caller is parked.
-        if !coreBarrierWaits.freeze.isEmpty { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
+        if turn.waiterCount(on: .freeze) > 0 { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
         if idle, drainPhase == .waitingForTick {
             let request = step(behavior, store) { m, side, outputs in m.drainAfterTicks(behavior, &side, &outputs) }
             drainDrive(behavior, store, &turn, request)
@@ -2911,13 +2911,13 @@ extension KeeperModel {
         let released = turn.release { key in
             switch key {
             case let .leaveEnd(player, generation): inFlight[player] != generation
-            case .test, .initialized, .drainEnded, .tick, .drained, .stopAfterInitialization, .actionJobs: false
+            case .test, .initialized, .drainEnded, .tick, .drained, .stopAfterInitialization, .actionJobs, .freeze: false
             }
         }
         guard !released.isEmpty else { return false }
         for wait in released {
             switch wait.payload {
-            case .plain:
+            case .plain, .freeze:
                 preconditionFailure("K2-2: only leave waits are released here")
             case let .joinAfterLeave(decided, leavingGeneration):
                 // Barrier plan §4.1's invariant: no step ends a player's leave and starts a newer
@@ -2959,6 +2959,9 @@ extension KeeperModel {
             case .timedOut: preconditionFailure("#953: \(ended.key) has no timeout")
             }
             return
+        case .freeze:
+            handleFreezeWaitEnded(ended, why, behavior, store, &turn)
+            return
         case .leaveEnd, .test:
             break
         }
@@ -2976,8 +2979,8 @@ extension KeeperModel {
             return
         }
         switch ended.payload {
-        case .plain:
-            preconditionFailure("#953: a plain wait is dispatched by its key above")
+        case .plain, .freeze:
+            preconditionFailure("#953: a plain or freeze wait is dispatched by its key above")
         case let .joinAfterLeave(decided, _):
             switch why {
             case .withdrawn, .answered:
@@ -2990,6 +2993,28 @@ extension KeeperModel {
             case .timedOut:
                 preconditionFailure("K2-2: a join's leave wait has no timeout")
             }
+        }
+    }
+
+    /// A freeze caller's wait that ended without a release (#953 W7). Its timeout is a step of its
+    /// own, as `.freezeTimedOut` was: answered `.timedOut`, or `.released` when a newer freeze
+    /// replaced its generation (the keeper's `debugWakeDrainWaiter`, Review on #987, MF1), closed
+    /// first; then `handle`'s epilogue under the route name `freezeTimedOut` (§2.1). The other
+    /// generation's callers keep their own deadline. An end answers as `endCore` does.
+    mutating func handleFreezeWaitEnded(_ ended: ReleasedWait<KeeperModel<State>>, _ why: WaitEnd, _ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>) {
+        guard case let .freeze(generation) = ended.payload else { preconditionFailure("#953: a .freeze wait holds its generation") }
+        switch why {
+        case .timedOut:
+            // The step's own baseline, as `handle` takes it on entry.
+            let stepBaseline = behavior.reentrySentinel.reentryViolations
+            let base: DebugDrainOutcome = debugActiveGeneration == generation ? .timedOut : .released
+            turn.reply(to: ended.caller, .success(.frozen(drainOutcome(base, store.debugDrainLandEnd))))
+            stepEpilogue(behavior, store, &turn, since: stepBaseline, route: "freezeTimedOut")
+        case .ended:
+            let base: DebugDrainOutcome = debugActiveGeneration == generation ? .drained : .released
+            turn.reply(to: ended.caller, .success(.frozen(drainOutcome(base, store.debugDrainLandEnd))))
+        case .withdrawn, .answered:
+            break
         }
     }
 

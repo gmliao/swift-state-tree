@@ -317,6 +317,10 @@ extension TurnCore {
     package var barrierKeysForTesting: [M.BarrierKey] {
         rt.barrierWaiters.sorted { $0.key.raw < $1.key.raw }.map(\.value.key)
     }
+    /// Tests: each barrier waiter's payload, in admission (`InputID`) order.
+    package var barrierPayloadsForTesting: [M.BarrierPayload] {
+        rt.barrierWaiters.sorted { $0.key.raw < $1.key.raw }.map(\.value.payload)
+    }
     package var cancelledCallersForTesting: Int { cancelledCallers?.count ?? 0 }
     /// Tests: the instant the core's timer sleeps until, if it sleeps.
     package var sleeperTargetForTesting: TurnInstant? { sleeperTarget }
