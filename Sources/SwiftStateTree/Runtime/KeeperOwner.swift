@@ -398,19 +398,21 @@ extension LiveLandTurns {
         _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
     }
 
-    /// `LandKeeper.waitForInFlightWorkForTesting()`: the `.awaitInFlightWork` call, answered once
-    /// the core's work in flight is 0 (Review r1 on #1074, MF2).
+    /// `LandKeeper.waitForInFlightWorkForTesting()`: the `.awaitTest(.inFlightWorkIdle)` call,
+    /// answered once the core's work in flight is 0 (Review r1 on #1074, MF2). A cancelled
+    /// caller is withdrawn and returns (#953 W4).
     func waitForInFlightWorkForTesting() async {
-        _ = try? await callNoted(.awaitInFlightWork, cancellation: .ignoresCancel)
+        _ = try? await callNoted(.awaitTest(.inFlightWorkIdle), cancellation: .cancelsCall)
     }
 
-    /// `LandKeeper.waitForInputDrainIdleForTesting()`: the `.awaitInputDrainIdle` call, answered
-    /// once the core has no input drain scheduled (Review r2 on #1074).
+    /// `LandKeeper.waitForInputDrainIdleForTesting()`: the `.awaitTest(.inputDrainIdle)` call,
+    /// answered once the core has no input drain scheduled (Review r2 on #1074). A cancelled
+    /// caller is withdrawn and returns (#953 W4).
     func waitForInputDrainIdleForTesting() async {
         // Bound first: a deferred-initialization keeper's first entry has an unbound store, which
         // the step's side borrow traps on (Review r3 on #1074), as `waitForWaitCountForTesting`.
         bindOwned()
-        _ = try? await callNoted(.awaitInputDrainIdle, cancellation: .ignoresCancel)
+        _ = try? await callNoted(.awaitTest(.inputDrainIdle), cancellation: .cancelsCall)
     }
 
     /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in
@@ -423,18 +425,18 @@ extension LiveLandTurns {
         return n
     }
 
-    /// The keeper's waiter-count test waits (`.awaitWaitCount`, Review r1 on #1074): returns
+    /// The keeper's waiter-count test waits (`.awaitTest(.waitCount)`, Review r1 on #1074): returns
     /// once `kind`'s count is at least `count`, or when the core ended, `bound` ran out or the
     /// caller was cancelled. A cancelled or timed-out call is withdrawn from the core's barrier.
     func waitForWaitCountForTesting(_ kind: KeeperWaitCount, atLeast count: Int, within bound: Duration? = nil) async {
         bindOwned()
-        let call = Task { _ = try? await self.callNoted(.awaitWaitCount(kind, atLeast: count), cancellation: .cancelsCall) }
+        let call = Task { _ = try? await self.callNoted(.awaitTest(.waitCount(kind, atLeast: count)), cancellation: .cancelsCall) }
         let timer = bound.map { bound in Task { try? await safeTaskSleep(for: bound); call.cancel() } }
         defer { timer?.cancel() }
         await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() }
     }
 
-    /// The `.awaitWaitCount` counters (`KeeperWaitCount`): arrivals since the start.
+    /// The `.awaitTest(.waitCount)` counters (`KeeperWaitCount`): arrivals since the start.
     func waitArrivalsForTesting() -> (initialization: Int, freezes: Int) {
         (store.testHooks.initializationArrivals, store.testHooks.freezeArrivals)
     }
@@ -652,12 +654,12 @@ extension LiveLandTurns {
         return core.read { $0.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) } }
     }
 
-    /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitRequestedSyncWork`
+    /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitTest(.requestedSyncWork)`
     /// call. A cancelled caller returns, as the keeper's waiter does: the core's barrier
     /// withdraws it, whether it was cancelled before its wait (the wait is refused) or while
     /// parked, and leaves no entry (Review r2 and r3 on #1063: a pre-check here was equivalent).
     func waitForRequestedSyncWorkForTesting(atMost count: Int) async {
-        _ = try? await callNoted(.awaitRequestedSyncWork(atMost: count), cancellation: .cancelsCall)
+        _ = try? await callNoted(.awaitTest(.requestedSyncWork(atMost: count)), cancellation: .cancelsCall)
     }
 
     /// `LandKeeper.hasRequestedSyncWorkForTesting`: the core's count, read between steps.

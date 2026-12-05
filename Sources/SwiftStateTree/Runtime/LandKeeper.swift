@@ -1422,7 +1422,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         registered: (@Sendable () -> Void)? = nil
     ) async -> Bool {
         if let liveTurns {
-            // The core counts its own parked initialization waiters (`.awaitWaitCount`). The
+            // The core counts its own parked initialization waiters (`.awaitTest(.waitCount)`). The
             // watcher's own registration seam is the actor's: a crash on the core, not a skip.
             precondition(registered == nil, "waitForInitializationWaitersForTesting(registered:) watches the actor's watcher table")
             await liveTurns.waitForWaitCountForTesting(.initialization, atLeast: count)

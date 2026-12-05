@@ -196,7 +196,7 @@ extension LiveLandTurns {
         }
         return stream
     }
-    /// Calls `hook` in each step that parks a waiter-count test wait (`.awaitWaitCount`).
+    /// Calls `hook` in each step that parks a waiter-count test wait (`.awaitTest(.waitCount)`).
     func onWaitCountWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.waitCountWaitParked = hook
     }
@@ -204,9 +204,18 @@ extension LiveLandTurns {
     func onInFlightWorkWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.inFlightWorkWaitParked = hook
     }
-    /// The parked `.awaitInFlightWork` and `.awaitInputDrainIdle` callers, read between steps.
+    /// The parked `.inFlightWorkIdle` and `.inputDrainIdle` test waits, from the per-kind
+    /// witness (parks minus exits), read between steps (#953 §6).
     func parkedIdleWaitsForTesting() -> (inFlightWork: Int, inputDrainIdle: Int) {
-        core.read { ($0.coreBarrierWaits.inFlightWork.count, $0.coreBarrierWaits.inputDrainIdle.count) }
+        let hooks = store.testHooks
+        func parked(_ kind: KeeperTestWaitKind) -> Int { hooks.testWaitParks[kind, default: 0] - hooks.testWaitExits[kind, default: 0] }
+        return (parked(.inFlightWorkIdle), parked(.inputDrainIdle))
+    }
+    /// The model's test-wait gate (`testWaitsParked`), read between steps (#953 §4).
+    func testWaitsParkedForTesting() -> Int { core.read { $0.testWaitsParked } }
+    /// The per-kind witness: test waits of `kind` parked and ended since the start.
+    func testWaitWitnessForTesting(_ kind: KeeperTestWaitKind) -> (parks: Int, exits: Int) {
+        (store.testHooks.testWaitParks[kind, default: 0], store.testHooks.testWaitExits[kind, default: 0])
     }
     /// Calls `hook` in each step that parks a `waitForInputDrainIdleForTesting` caller.
     func onInputDrainIdleWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {

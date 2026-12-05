@@ -161,6 +161,13 @@ struct KeeperModel<State: StateNodeProtocol> {
     /// Follow-ups armed and not yet run or retired: the writer-drain retry, the join-sync turn
     /// and a pending requested turn.
     var requestedSyncWork: Int = 0
+    /// The test waits (`KeeperBarrierKey.test`) in the barrier, at most: the gate that lets a
+    /// step skip `answerTestWaits` (#953 W4). Only incremented or decremented, never assigned:
+    /// +1 when a wait parks, −1 when one leaves (a release, `endCore`'s, or `handleWaitEnded`
+    /// for any end). Exact wherever no ended wait's hook is still queued (an input's step, a read
+    /// between steps); between a removal and its hook it can be high, never low. Always 0 in
+    /// production.
+    var testWaitsParked: Int = 0
     /// The destruction made its last call to the transport (`notifyTransportDestroyedAndRelease`).
     var destructionFinished: Bool = false
     /// `transport?.recordsInTurnSyncFolds`, read when the transport is attached.

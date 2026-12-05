@@ -144,7 +144,7 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
             + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count } + model.coreBarrierWaits.initialized.count
             + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.drainEnded.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
             + model.coreBarrierWaits.actionJobs.count + model.coreBarrierWaits.ticks.count
-            + model.coreBarrierWaits.inFlightWork.count + model.coreBarrierWaits.inputDrainIdle.count
+            + model.testWaitsParked
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
         holdsDestroyTicket = side.destroyTicket != nil
         lastDestroyTicket = side.lastDestroyTicketForTesting
@@ -179,7 +179,7 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     /// A `waitForInputDrainIdleForTesting` caller parked in the core barrier (Review r2 on #1074).
     var inputDrainIdleWaitParked: (@Sendable () -> Void)?
     /// The callers that parked on a running initialization, and on a freeze's drain, since the
-    /// start (`KeeperWaitCount`, `.awaitWaitCount`). Counters on the core's executor only; kept
+    /// start (`KeeperWaitCount`, `.awaitTest(.waitCount)`). Counters on the core's executor only; kept
     /// out of the model, so the differential's digest doesn't see a count the actor path never
     /// keeps (Review r1 on #1074).
     var initializationArrivals = 0
@@ -195,8 +195,12 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     var syncWorkWaitParked: (@Sendable () -> Void)?
     /// A `waitForInFlightWorkForTesting` caller parked in the core (Review r1 on #1074, MF2).
     var inFlightWorkWaitParked: (@Sendable () -> Void)?
-    /// A waiter-count test wait (`.awaitWaitCount`) parked in the core's barrier.
+    /// A waiter-count test wait (`.awaitTest(.waitCount)`) parked in the core's barrier.
     var waitCountWaitParked: (@Sendable () -> Void)?
+    /// The per-kind witness of the test waits (#953 §6): parks, and exits (released, withdrawn
+    /// or ended), since the start. Tests read these, never the current waiters.
+    var testWaitParks: [KeeperTestWaitKind: Int] = [:]
+    var testWaitExits: [KeeperTestWaitKind: Int] = [:]
     /// `waitForDrainTaskForTesting` about to await the core's failure teardown task (Review r2 on
     /// #1063): a wait that returns without awaiting it never calls this.
     var teardownWaitParked: (@Sendable () -> Void)?
