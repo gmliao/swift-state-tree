@@ -74,18 +74,46 @@ private final class DestroyGatedTransport: LandKeeperTransport, @unchecked Senda
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-/// An in-turn port that always reports joins waiting for a committed sync phase.
+/// An in-turn port whose joins wait for a committed sync phase once armed, as the adapter's
+/// ready joins do: the next committed phase flips them and the wait clears. A port that answered
+/// true forever would make every sync turn arm another join-sync follow-up, a chain that never
+/// suspends and pins a cooperative thread (#1074 on a 3-CPU runner).
 private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Sendable {
+    /// Reads answered true before the fake gives up: a phase that never clears the wait is
+    /// reported (`overRead`) instead of chaining join-sync turns until the test's time limit.
+    static let readBound = 100
+    private let lock = NSLock()
+    private var joinsWait = false
+    private var readsWhileWaiting = 0
+    private var overReadFlag = false
+    /// Joins wait from now until the next committed phase.
+    func arm() { lock.withLock { joinsWait = true; readsWhileWaiting = 0 } }
+    /// Whether the wait was read true `readBound` times without a committed phase clearing it.
+    var overRead: Bool { lock.withLock { overReadFlag } }
+
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func syncNowFromTransport() async {}
     func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
-    var hasJoinsAwaitingSync: Bool { true }
+    var hasJoinsAwaitingSync: Bool {
+        lock.withLock {
+            guard joinsWait else { return false }
+            readsWhileWaiting += 1
+            guard readsWhileWaiting <= Self.readBound else {
+                overReadFlag = true
+                joinsWait = false
+                return false
+            }
+            return true
+        }
+    }
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
         state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
     ) -> InTurnSyncOutput {
-        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+        guard includeSync else { return InTurnSyncOutput(.notRequested) }
+        lock.withLock { joinsWait = false }
+        return InTurnSyncOutput(.committed(clearDirtyFlags: true))
     }
     func waitForWriterDrainForInTurnSync() async {}
 }
@@ -471,8 +499,10 @@ struct KeeperCorePathTests {
         let core = try #require(keeper.liveTurns)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await core.joinSyncRequestTurnsForTesting() == 0)
+        transport.arm()
         await keeper.requestJoinSyncTurn()
         #expect(await core.joinSyncRequestTurnsForTesting() == 1, "the core ran no join sync turn")
+        #expect(!transport.overRead, "the join sync turn's phase didn't clear the wait: join-sync turns chained")
         await keeper.forceShutdown()
     }
 
@@ -2193,12 +2223,18 @@ private final class ReleaseSignal: @unchecked Sendable {
     }
 }
 
-/// A port whose every committed phase keeps its events: each sync-only turn then asks for the
-/// next one (`requestSyncTurnAfterThisTurn`, `.keptEvents`), a chain with no end of its own.
+/// A port whose committed phases keep their events: each sync-only turn then asks for the next
+/// one (`requestSyncTurnAfterThisTurn`, `.keptEvents`), a chain with no end of its own, up to
+/// `phaseBound` phases. The chain's effects never suspend, so on a one-thread pool it holds the
+/// thread and the test never gets to drop the keeper; the bound ends the chain there, and
+/// `hitBound` reports it, instead of a hang to the time limit (#1074).
 private final class KeepsEventsTransport: LandKeeperTransport, @unchecked Sendable {
+    static let phaseBound = 10_000
     private let signal: ReleaseSignal
     private let lock = NSLock()
     private var phases = 0
+    /// Whether the chain ran `phaseBound` phases and was ended by the fake.
+    var hitBound: Bool { lock.withLock { phases >= Self.phaseBound } }
     private var phaseWaiter: (count: Int, continuation: CheckedContinuation<Void, Never>)?
     init(signal: ReleaseSignal) { self.signal = signal }
     deinit { signal.fire() }
@@ -2223,14 +2259,15 @@ private final class KeepsEventsTransport: LandKeeperTransport, @unchecked Sendab
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
         state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
     ) -> InTurnSyncOutput {
-        let resumed = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+        let (resumed, keeps) = lock.withLock { () -> (CheckedContinuation<Void, Never>?, Bool) in
             phases += 1
-            guard let waiter = phaseWaiter, phases >= waiter.count else { return nil }
+            let keeps = phases < Self.phaseBound
+            guard let waiter = phaseWaiter, phases >= waiter.count else { return (nil, keeps) }
             phaseWaiter = nil
-            return waiter.continuation
+            return (waiter.continuation, keeps)
         }
         resumed?.resume()
-        return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: [], keepsEvents: true)
+        return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: [], keepsEvents: keeps)
     }
     func waitForWriterDrainForInTurnSync() async {}
 }
@@ -2259,6 +2296,11 @@ struct KeeperCoreOwnerGoneTests {
             // follow-ups. Without them the release below would prove nothing.
             guard case .finished = await raceDeadline(.seconds(10), { await transport.waitForPhases(3) }) else {
                 Issue.record("the follow-up chain never ran"); return
+            }
+            // The chain ended itself at the fake's bound before the test ran again: it held the
+            // pool's thread, and the drop below would prove nothing.
+            guard !transport.hitBound else {
+                Issue.record("the follow-up chain ran \(KeepsEventsTransport.phaseBound) phases without yielding to the test"); return
             }
         }
         // The keeper is gone (no drain: the drain would detach the transport and end the chain

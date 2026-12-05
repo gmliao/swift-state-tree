@@ -125,7 +125,8 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
     /// How many sync phases the keeper ran, requested or not.
     var phaseCount: Int { lock.withLock { phasesRun } }
 
-    /// From now on `reentry`'s call re-enters once, and joins wait when `joinsWait`.
+    /// From now on `reentry`'s call re-enters once, and joins wait when `joinsWait` (until the
+    /// next committed phase).
     func arm(_ reentry: Reentry, keeper: LandKeeper<FoldReportState>, joinsWait: Bool) {
         lock.withLock {
             self.reentry = reentry
@@ -250,6 +251,9 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
                 result = .deferredBackPressure
             } else {
                 result = .committed(clearDirtyFlags: true)
+                // A committed phase flips the waiting joins, as the adapter's does: a wait that
+                // never cleared would chain join-sync turns that never suspend (#1074).
+                joinsWait = false
             }
             syncPhases.append(result)
             return result
