@@ -434,12 +434,10 @@ struct ReplaySequenceWatermarkTests {
         let source = JSONReevaluationSource(metadata: watermarkMetadata(), frames: [frame])
         let sink = CollectingSink()
         let keeper = LandKeeper<WatermarkTestState>(
-            definition: makeWatermarkTestDefinition(),
+            reevaluating: makeWatermarkTestDefinition(),
             initialState: WatermarkTestState(),
-            mode: .reevaluation,
-            reevaluationSource: source,
-            reevaluationSink: sink,
-            autoStartLoops: false,
+            source: source,
+            sink: sink,
             landID: watermarkLandID
         )
 

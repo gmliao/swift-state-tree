@@ -246,11 +246,9 @@ private func replayKeeper(tick: Bool, destroyWhenEmpty: Bool = false, frames: [R
         version: ReevaluationRecordVersion.current
     )
     let keeper = LandKeeper<ShutdownTurnState>(
-        definition: makeShutdownDefinition(tick: tick, destroyWhenEmpty: destroyWhenEmpty),
+        reevaluating: makeShutdownDefinition(tick: tick, destroyWhenEmpty: destroyWhenEmpty),
         initialState: ShutdownTurnState(),
-        mode: .reevaluation,
-        reevaluationSource: JSONReevaluationSource(metadata: metadata, frames: frames),
-        autoStartLoops: false,
+        source: JSONReevaluationSource(metadata: metadata, frames: frames),
         landID: "shutdown-turn:replay"
     )
     return keeper

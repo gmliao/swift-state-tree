@@ -276,12 +276,10 @@ private func makePassReplayKeeper(_ path: String, sink: PassReplaySink) async th
     let source = try ReevaluationRecordFile.openSource(filePath: path)
     let recordLandID = try await source.getMetadata().landID
     let keeper = LandKeeper<PassOrderState>(
-        definition: makePassDefinition(),
+        reevaluating: makePassDefinition(),
         initialState: PassOrderState(),
-        mode: .reevaluation,
-        reevaluationSource: source,
-        reevaluationSink: sink,
-        autoStartLoops: false,
+        source: source,
+        sink: sink,
         landID: recordLandID
     )
     await keeper.awaitInitialization()

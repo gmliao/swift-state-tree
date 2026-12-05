@@ -156,10 +156,9 @@ struct HandlerServiceMarkerTests {
 
         let replayStats = MarkerStats()
         let replay = LandKeeper<MarkerState>(
-            definition: markerLand(), initialState: MarkerState(), mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            services: markerServices(replayStats), autoStartLoops: false
-        )
+            reevaluating: markerLand(), initialState: MarkerState(),
+            source: try ReevaluationRecordFile.openSource(filePath: path),
+            services: markerServices(replayStats))
         await replay.stepTickOnce()
         await replay.stepTickOnce()
         let replayed = await replay.currentState()
@@ -180,10 +179,9 @@ struct HandlerServiceMarkerTests {
         landServices.register(MarkerPrice(value: 3), as: MarkerPrice.self)
         landServices.register(MarkerBoth(value: 5), as: MarkerBoth.self)
         let replay = LandKeeper<MarkerState>(
-            definition: markerLand(), initialState: MarkerState(), mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            services: landServices, autoStartLoops: false
-        )
+            reevaluating: markerLand(), initialState: MarkerState(),
+            source: try ReevaluationRecordFile.openSource(filePath: path),
+            services: landServices)
         await replay.awaitInitialization()
         // An observer under the recorded player's ID: a reevaluation keeper runs its CanJoin with
         // the join services as the override, adds it to the players without OnJoin, and the
@@ -263,10 +261,9 @@ struct SinkRegisteredTypeTests {
 
         let replaySink = MarkerPureSub()
         let replay = LandKeeper<MarkerState>(
-            definition: markerLand(), initialState: MarkerState(), mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            services: markerServices(MarkerStats(), baseSink: replaySink), autoStartLoops: false
-        )
+            reevaluating: markerLand(), initialState: MarkerState(),
+            source: try ReevaluationRecordFile.openSource(filePath: path),
+            services: markerServices(MarkerStats(), baseSink: replaySink))
         await replay.stepTickOnce()
         await replay.stepTickOnce()
 

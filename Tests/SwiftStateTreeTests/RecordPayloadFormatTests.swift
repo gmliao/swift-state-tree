@@ -279,13 +279,10 @@ struct RecordPayloadFormatTests {
 
         // A keeper built directly on the source refuses at its initialization, before any input.
         let keeper = LandKeeper<PayloadFormatState>(
-            definition: makePayloadFormatLand(),
+            reevaluating: makePayloadFormatLand(),
             initialState: PayloadFormatState(),
-            mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            payloadDecoders: .jsonOnly,
-            autoStartLoops: false
-        )
+            source: try ReevaluationRecordFile.openSource(filePath: path),
+            payloadDecoders: .jsonOnly)
         let failure = try await #require(throws: LandInitializationError.self) {
             try await keeper.leave(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"))
         }
@@ -297,13 +294,10 @@ struct RecordPayloadFormatTests {
         let path = try jsonRecord(version: ReevaluationRecordVersion.current, payloadJSON: "\"\(Data(#"{"label":"x"}"#.utf8).base64EncodedString())\"")
         defer { try? FileManager.default.removeItem(atPath: path) }
         let keeper = LandKeeper<PayloadFormatState>(
-            definition: makePayloadFormatLand(),
+            reevaluating: makePayloadFormatLand(),
             initialState: PayloadFormatState(),
-            mode: .reevaluation,
-            reevaluationSource: MetadataFailingSource(base: try ReevaluationRecordFile.openSource(filePath: path)),
-            payloadDecoders: .standard,
-            autoStartLoops: false
-        )
+            source: MetadataFailingSource(base: try ReevaluationRecordFile.openSource(filePath: path)),
+            payloadDecoders: .standard)
         let failure = try await #require(throws: LandInitializationError.self) {
             try await keeper.leave(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"))
         }

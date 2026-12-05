@@ -6,9 +6,7 @@ import Testing
 
 private func makeReevaluationKeeper(tick: Bool) -> LandKeeper<RoutingPinState> {
     LandKeeper<RoutingPinState>(
-        definition: makeRoutingPinLand(tick: tick), initialState: RoutingPinState(),
-        mode: .reevaluation, autoStartLoops: false
-    )
+        reevaluating: makeRoutingPinLand(tick: tick), initialState: RoutingPinState(), source: nil)
 }
 
 private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")

@@ -186,11 +186,9 @@ private func makeReevalKeeper(
         ),
     ]
     let keeper = LandKeeper<ReevalDrainState>(
-        definition: definition,
+        reevaluating: definition,
         initialState: ReevalDrainState(),
-        mode: .reevaluation,
-        reevaluationSource: JSONReevaluationSource(metadata: metadata, frames: frames),
-        autoStartLoops: false,
+        source: JSONReevaluationSource(metadata: metadata, frames: frames),
         landID: "reeval-drain:replay"
     )
     await keeper.setTransport(transport)

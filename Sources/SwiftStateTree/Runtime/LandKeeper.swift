@@ -1238,6 +1238,41 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         )
     }
 
+    /// A re-evaluation keeper, the shape the replay runner builds (`ReevaluationEngine`,
+    /// `ReevaluationRunnerImpl`): it replays `source` through the land's handlers and writes its
+    /// outputs to `sink`; with no source it replays nothing (a test of what a reevaluation
+    /// keeper refuses). It has no transport and runs no loops; the runner steps it. Only the
+    /// runner builds one (K2-3, decision A), so a test of replay builds this shape and nothing
+    /// a production replay can't reach.
+    package init(
+        reevaluating definition: LandDefinition<State>,
+        initialState: State,
+        source: (any ReevaluationSource)?,
+        payloadDecoders: RecordPayloadDecoders = .jsonOnly,
+        sink: (any ReevaluationSink)? = nil,
+        services: LandServices = LandServices(),
+        landID: String? = nil,
+        logger: Logger? = nil
+    ) {
+        self.init(
+            definition: definition,
+            resolverServices: nil,
+            initialState: initialState,
+            mode: .reevaluation,
+            reevaluationSource: source,
+            payloadDecoders: payloadDecoders,
+            reevaluationSink: sink,
+            reevaluationOutputMode: .sinkOnly,
+            services: services,
+            enableLiveStateHashRecording: false,
+            autoStartLoops: false,
+            enableLoopPhaseOffset: LandLoopPhase.isEnabled(),
+            landID: landID,
+            transport: nil,
+            logger: logger
+        )
+    }
+
     /// A live keeper for a land that declares services (`Land(_:using:services:)`, #769 §3.4):
     /// its resolvers get `resolverServices`. A keeper built from such a land's `.definition` with
     /// `init(definition:…)` has no services value, and fails its initialization with the

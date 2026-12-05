@@ -1339,12 +1339,9 @@ struct CacheHitActionReplayTests {
         try await recorder.save(to: path)
 
         let replay = LandKeeper<ActionJobTestState>(
-            definition: makeDefinition(tick: true),
+            reevaluating: makeDefinition(tick: true),
             initialState: ActionJobTestState(),
-            mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            autoStartLoops: false
-        )
+            source: try ReevaluationRecordFile.openSource(filePath: path))
         await replay.stepTickOnce()
         let replayedFirst = await replay.currentState()
         #expect(replayedFirst.total == liveFirst.total)
@@ -1408,12 +1405,9 @@ struct CacheHitActionReplayTests {
 
         // A tickless record's passes replay in tick 0, in the live order.
         let replay = LandKeeper<ActionJobTestState>(
-            definition: makeDefinition(tick: false),
+            reevaluating: makeDefinition(tick: false),
             initialState: ActionJobTestState(),
-            mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            autoStartLoops: false
-        )
+            source: try ReevaluationRecordFile.openSource(filePath: path))
         await replay.stepTickOnce()
         let replayed = await replay.currentState()
         #expect(replayed.total == state.total)

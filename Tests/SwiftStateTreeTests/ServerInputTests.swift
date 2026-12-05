@@ -589,11 +589,9 @@ struct ServerInputTests {
         #expect(await keeper.currentState().log.isEmpty)
 
         let replay = LandKeeper<ServerInputTestState>(
-            definition: makeDefinition(ticking: true),
+            reevaluating: makeDefinition(ticking: true),
             initialState: ServerInputTestState(),
-            mode: .reevaluation,
-            autoStartLoops: false
-        )
+            source: nil)
         #expect(await replay.submitServerInput(SIProgress(tag: "r")) == .refused(.notLive))
 
         await keeper.forceShutdown()

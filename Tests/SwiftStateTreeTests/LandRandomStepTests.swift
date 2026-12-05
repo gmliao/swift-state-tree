@@ -445,12 +445,9 @@ struct LandRandomStepTests {
         var replayServices = LandServices()
         replayServices.register(DeterministicRngService(seed: liveSeed), as: DeterministicRngService.self)
         let replay = LandKeeper<LandRandomState>(
-            definition: makeLand(), initialState: LandRandomState(),
-            mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            services: replayServices,
-            autoStartLoops: false
-        )
+            reevaluating: makeLand(), initialState: LandRandomState(),
+            source: try ReevaluationRecordFile.openSource(filePath: path),
+            services: replayServices)
         await replay.awaitInitialization()
         await replay.stepTickOnce()
         let before = await replay.landRandomForTesting
