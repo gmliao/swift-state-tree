@@ -2214,7 +2214,7 @@ private final class ReleaseSignal: @unchecked Sendable {
     /// Whether the transport was released after its chain ran to the fake's bound: the chain
     /// ended by itself, not at the owner check (Review r5 on #1074).
     var hitBound: Bool { lock.withLock { releasedAtBound } }
-    func fire(hitBound: Bool = false) {
+    func fire(hitBound: Bool) {
         let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
             released = true
             releasedAtBound = hitBound

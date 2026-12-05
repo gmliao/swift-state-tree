@@ -3,7 +3,8 @@ import SwiftStateTurns
 /// A machine whose every step launches the next worker: a chain with no suspension of its own
 /// (a worker that returns at once), until `.stop` or `cap` steps. The chain runs on effect
 /// workers (`turn.run`, the actor's `launch`) or on `.afterWork` follow-up gates
-/// (`launchGate`). `.start`'s caller is answered with the step count when the chain ends.
+/// (`launchGate`). `.start`'s caller is answered with the step count when the chain ends. The
+/// first step emits `firstStep`.
 @PlainData
 struct LaunchChainMachine: TurnMachine {
     @PlainData
@@ -37,6 +38,8 @@ struct LaunchChainMachine: TurnMachine {
     typealias FollowUpSlot = Int
 
     static let chainKey = "chain"
+    /// The output of the chain's first step.
+    static let firstStep = 1
 
     var steps: Int = 0
     var cap: Int = 0
@@ -54,11 +57,14 @@ struct LaunchChainMachine: TurnMachine {
             starter = turn.input
             // A `.stop` that stepped first ends the chain before it starts.
             if let stopped { end(stopped, &turn); return }
-            if via == .followUp { _ = turn.start(Self.chainKey) }
+            // The key is live on both paths: the first step's output and the follow-ups.
+            _ = turn.start(Self.chainKey)
             next(&turn)
         case .stepped:
             guard stopped == nil else { return }
             steps += 1
+            // The chain's first committed step: the actor's `flush` opens `started` on it.
+            if steps == 1 { turn.emit(Self.firstStep, for: Self.chainKey) }
             guard steps < cap else {
                 end(.cap, &turn)
                 return

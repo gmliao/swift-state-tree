@@ -29,21 +29,23 @@ struct LaunchYieldTests {
     /// Meaningful on a pool of one thread (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS,
     /// `taskset -c 0` on Linux): without the yield, the chain holds the only thread, the timer
     /// never runs, and the chain ends at its cap. On a wider pool the timer has a thread of its
-    /// own and the check holds either way. The chain itself arms the timer at its first worker,
-    /// so the timer's stop can't step before the chain runs.
+    /// own and the check holds either way. The chain itself arms the timer at its first committed
+    /// step, so the timer's stop can't step before the chain runs.
     @Test("A timer armed by a running chain of never-suspending workers fires and stops it before its cap",
           arguments: [LaunchChainMachine.Via.effect, .followUp])
     func timerRunsBesideTheChain(via: LaunchChainMachine.Via) async {
         let chain = LaunchChainActor()
         let run = Task { await Self.run(chain, cap: Self.cap, via: via) }
         let timer = Task.detached {
-            await chain.started.wait()
+            guard await chain.started.wait() else { return }
             // wall-clock: the timer is the task under test; it only has to fire while the chain runs
-            try? await safeTaskSleep(for: .milliseconds(20))
+            do { try await safeTaskSleep(for: .milliseconds(20)) } catch { return }
             await chain.send(LaunchChainMachine.Input.stop)
         }
+        // The timer ends on every exit: a failing run doesn't leave it parked or sending.
+        defer { timer.cancel() }
         guard await settled(run) else {
-            timer.cancel()
+            Issue.record("the chain's start was refused or never answered")
             return
         }
         let steps = await chain.steps
