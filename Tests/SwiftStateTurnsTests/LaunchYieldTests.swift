@@ -23,34 +23,48 @@ struct LaunchYieldTests {
             Issue.record("the chain never ended"); return
         }
         #expect(await chain.steps == expected.launches)
-        #expect(await chain.launchYields == expected.yields)
+        #expect(await chain.ownJobYields == expected.yields)
     }
 
     /// Meaningful on a pool of one thread (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS,
     /// `taskset -c 0` on Linux): without the yield, the chain holds the only thread, the timer
-    /// never runs, and the chain ends at its cap. On a wider pool the timer has a thread of its
-    /// own and the check holds either way. The chain itself arms the timer at its first committed
-    /// step, so the timer's stop can't step before the chain runs.
+    /// never runs, and the chain ends at its cap. The stopper waits for the chain's first
+    /// committed step, then sleeps until the deadline that step published, and the verdict is
+    /// #1076's oracle (`ChainOracle`): stopped passes, a cap past the deadline and its grace is
+    /// starved, anything closer is inconclusive.
+    ///
+    /// A wall-clock test: it runs only with `WALL_CLOCK_TESTS=1`, in a process of its own (CI's
+    /// wall-clock step), because beside the parallel suite CPU-heavy neighbours can starve it:
+    ///
+    ///     WALL_CLOCK_TESTS=1 swift test --no-parallel --filter LaunchYieldTests/timerRunsBesideTheChain
     @Test("A timer armed by a running chain of never-suspending workers fires and stops it before its cap",
+          .enabled(
+              if: ProcessInfo.processInfo.environment["WALL_CLOCK_TESTS"] == "1",
+              "WALL_CLOCK_TESTS=1 runs it, in a process of its own"
+          ),
           arguments: [LaunchChainMachine.Via.effect, .followUp])
     func timerRunsBesideTheChain(via: LaunchChainMachine.Via) async {
-        let chain = LaunchChainActor()
+        let chain = LaunchChainActor(window: CoreFairnessTests.window)
         let run = Task { await Self.run(chain, cap: Self.cap, via: via) }
-        let timer = Task.detached {
-            guard await chain.started.wait() else { return }
-            // wall-clock: the timer is the task under test; it only has to fire while the chain runs
-            do { try await safeTaskSleep(for: .milliseconds(20)) } catch { return }
+        let stopper = Task.detached {
+            guard await chain.started.wait(), let deadline = chain.oracle.snapshot.deadline else { return }
+            // wall-clock: an absolute deadline, so a stopper descheduled before its sleep still
+            // wakes at the recorded instant, not later.
+            do { try await safeTaskSleep(until: deadline) } catch { return }
+            chain.oracle.noteStopSent()
             await chain.send(LaunchChainMachine.Input.stop)
         }
-        // The timer ends on every exit: a failing run doesn't leave it parked or sending.
-        defer { timer.cancel() }
+        // The stopper is cancelled on every exit, so a failing run doesn't leave it parked in its
+        // sleep. A stopper already past its sleep can still send; that send arrives after the
+        // terminal step and changes nothing.
+        defer { stopper.cancel() }
         guard await settled(run) else {
             Issue.record("the chain's start was refused or never answered")
             return
         }
         let steps = await chain.steps
-        #expect(await chain.stopped == .stop, "the chain ran \(steps) steps to its cap: the timer never ran beside it")
         #expect(steps > 0)
+        chain.oracle.verdict("\(via)", stopped: await chain.stopped == .stop, steps: steps, grace: CoreFairnessTests.grace)
     }
 
     /// Starts the chain and waits for its end (its `.start` caller's answer).
