@@ -6593,7 +6593,7 @@ struct KeeperFacadeSyncEntryTests {
         var testDescription: String { rawValue }
     }
 
-    @Test("Called back from a sync query's own witness, an entry is refused and the query's step fails the land: the witness is asked through callOut, so the query answers nil or skipped and binds and syncs nothing (Review r1 on #997, MF1)", arguments: SyncQuery.allCases, Gate.allCases)
+    @Test("Called back from a sync query's own witness, an entry is refused and the query's step fails the land: the witness is asked through callOut, so the query answers nil or the land's failure and binds and syncs nothing (Review r1 on #997, MF1; K2-3)", arguments: SyncQuery.allCases, Gate.allCases)
     func entryRefusedFromASyncQueryWitness(_ query: SyncQuery, _ gate: Gate) async throws {
         let (pair, _, corePort) = await Self.frozenPair("facade-witness-\(query.rawValue)-\(gate.rawValue)", gate)
         let source = try #require(pair.source)
@@ -6618,7 +6618,9 @@ struct KeeperFacadeSyncEntryTests {
 
         #expect(calledBack.value == "-", "the callback ran: \(String(describing: calledBack.value))")
         #expect(await pair.harness.steppedCount("setTransport") == attachesBefore, "no .setTransport stepped")
-        #expect(answer == (query == .syncTurnTicket ? "nil" : "skipped"), "the query's answer: \(answer)")
+        // `syncTurnNow` answers the failure its witness's refusal caused, as a refusal in the
+        // phase does (K2-3; before, it answered `.skipped`).
+        #expect(query == .syncTurnTicket ? answer == "nil" : answer.hasPrefix("landFailed"), "the query's answer: \(answer)")
         if query == .syncTurnNow {
             let syncs = await pair.harness.differentialRead().model.requestedSyncTurnsForTesting[.syncNow, default: 0]
             #expect(syncs - syncsBefore == 1, "the query stepped once: \(syncs - syncsBefore)")
@@ -6824,7 +6826,9 @@ struct KeeperFacadeSyncEntryTests {
             }
         }, read: { (await pair.harness.differentialRead().failure, await pair.harness.hasBoundRequester(), tracker.traceForTesting) })
         #expect(calledBack.value == "-")
-        #expect(answer == (query == .syncTurnTicket ? "nil" : "skipped"), "the query's answer: \(answer)")
+        // `syncTurnNow` answers the failure its witness's refusal caused, as a refusal in the
+        // phase does (K2-3; before, it answered `.skipped`).
+        #expect(query == .syncTurnTicket ? answer == "nil" : answer.hasPrefix("landFailed"), "the query's answer: \(answer)")
         #expect(failure?.kind == .keeperReentry, "\(String(describing: failure))")
         #expect(!boundAfter, "the refused query bound no requester")
         #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,

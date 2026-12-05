@@ -1708,7 +1708,15 @@ extension KeeperModel: TurnMachine {
             let stateAccepts = acceptsSyncTurnState(behavior, store)
             return .syncTurn(step(behavior, store) { m, side, outputs in
                 m.requestedSyncTurnsForTesting[reason, default: 0] += 1
-                guard stateAccepts, m.syncWitness(behavior, &side, &outputs, port, owner), m.bindSyncRequester(side, port) else { return .skipped }
+                guard stateAccepts else { return .skipped }
+                guard m.syncWitness(behavior, &side, &outputs, port, owner) else {
+                    // A re-entry from the witness ended the land in this call (`callOut`): its
+                    // caller gets the failure, as a re-entry from the phase answers, not a skip
+                    // (K2-3; the land accepted the turn, so any failure now is this call's).
+                    if let failure = side.failure { return .landFailed(failure) }
+                    return .skipped
+                }
+                guard m.bindSyncRequester(side, port) else { return .skipped }
                 if let ticket, !m.syncBinding.isCurrent(ticket) { return .skipped }
                 // The keeper's consume (K2-2 commit 3c): an `.afterTurn` slot armed through this
                 // port is taken before the phase, which may arm the next; the slot owns its work,
