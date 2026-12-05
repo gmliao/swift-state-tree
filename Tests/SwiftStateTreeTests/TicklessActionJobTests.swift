@@ -139,8 +139,6 @@ private func makeDefinition() -> LandDefinition<TicklessJobState> {
 /// Reports in-turn sync for every keeper, so a keeper attached to it takes the input-drain path.
 private final class TicklessJobInTurnTransport: LandKeeperTransport, @unchecked Sendable {
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(

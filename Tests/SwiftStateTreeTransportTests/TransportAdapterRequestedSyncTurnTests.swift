@@ -94,21 +94,6 @@ private struct RequestedSyncTurnFixture {
 struct TransportAdapterRequestedSyncTurnTests {
     // MARK: The binding
 
-    @Test("the keeper's broadcast-only bridge on an in-turn adapter is one requested turn")
-    func broadcastOnlyBridgeIsARequestedTurn() async throws {
-        let f = try await RequestedSyncTurnFixture.make(attached: true)
-        try await f.set(1)
-        let before = await f.keeper.requestedSyncTurnsForTesting[.broadcastOnly, default: 0]
-        await f.adapter.syncBroadcastOnlyFromTransport()
-        #expect(await f.keeper.requestedSyncTurnsForTesting[.broadcastOnly, default: 0] == before + 1)
-        let outbound = f.adapter
-        #expect(await withinHangBound { await outbound.waitForOutboundIdleForTesting() })
-        #expect(
-            f.transport.frames(for: f.session).contains { String(decoding: $0, as: UTF8.self).contains(#"stamp","value":1"#) },
-            "the requested turn's full phase delivered the change"
-        )
-    }
-
     @Test("a keeper never attached syncs through its first requester only")
     func firstRequesterBindsAnUnattachedKeeper() async throws {
         let f = try await RequestedSyncTurnFixture.make(attached: false)

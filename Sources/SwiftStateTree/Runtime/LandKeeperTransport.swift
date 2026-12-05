@@ -47,19 +47,6 @@ public protocol LandKeeperTransport: Sendable {
     ///   - target: The target recipients (session, player, broadcast, etc.).
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async
     
-    /// Trigger immediate state synchronization to all connected players.
-    ///
-    /// No live keeper calls it (it syncs in its turns, #546 L2d). Only a re-evaluation keeper
-    /// with a transport would, which no public init builds since K2-3; K2-3 removes it.
-    /// The default does nothing.
-    func syncNowFromTransport() async
-    
-    /// Sync only broadcast changes (optimized for player leaving).
-    ///
-    /// No live keeper calls it (a leave's sync runs in its turn, #546 L2d); a re-evaluation
-    /// keeper with a transport does after a replayed leave, until #612. The default does nothing.
-    func syncBroadcastOnlyFromTransport() async
-    
     /// Notify transport that the land has been destroyed.
     ///
     /// Called after all destroy handlers (OnFinalize, AfterFinalize) have completed.
@@ -363,9 +350,6 @@ package enum SyncTurnReason: Hashable, Sendable {
     case behindCommitRepair
     /// The freeze's resume, for the syncs it deferred.
     case resume
-    /// The keeper's broadcast-only bridge (`syncBroadcastOnlyFromTransport`) on an in-turn
-    /// adapter: a full sync-only phase covers broadcast-only changes (#546 L2b).
-    case broadcastOnly
     /// The debug freeze settle (`LandKeeper.settleTurn(via:fence:)`, #546 L2d-1).
     case settle
 }
@@ -400,12 +384,6 @@ public enum InTurnSyncResult: Sendable, Equatable {
 }
 
 extension LandKeeperTransport {
-    /// Default: nothing; only a re-evaluation keeper's sync loop calls it (until #612).
-    public func syncNowFromTransport() async {}
-
-    /// Default: nothing; only a re-evaluation keeper's replayed leave calls it (until #612).
-    public func syncBroadcastOnlyFromTransport() async {}
-
     /// Default: nothing; the keeper still tears the land down.
     public func landDidFail(_ failure: LandFailure) async {}
 
@@ -509,8 +487,6 @@ final class ReleasedLandTransport: LandKeeperTransport, @unchecked Sendable {
     }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async { drop("sendEvent") }
-    func syncNowFromTransport() async { drop("syncNow") }
-    func syncBroadcastOnlyFromTransport() async { drop("syncBroadcastOnly") }
     func onLandDestroyed() async { drop("onLandDestroyed") }
     func landDidFail(_ failure: LandFailure) async { drop("landDidFail") }
     /// No keeper runs a phase through it: it serves none (the attach check exempts it).

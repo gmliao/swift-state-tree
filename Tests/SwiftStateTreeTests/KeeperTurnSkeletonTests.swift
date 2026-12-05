@@ -275,8 +275,6 @@ final class TurnSkeletonReenteringTransport: LandKeeperSettlePort, @unchecked Se
     }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     /// Read before the phase too (`inTurnSyncRecording`); re-enters only once the phase returned.
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool {
@@ -362,8 +360,6 @@ final class TurnSkeletonFailingPhaseTransport: LandKeeperTransport, @unchecked S
     var hasJoinsAwaitingSync: Bool { false }
     func closeOutputs(for failure: LandFailure) {}
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -392,8 +388,6 @@ final class TurnSkeletonAttachingTransport: LandKeeperTransport, @unchecked Send
     var hasJoinsAwaitingSync: Bool { false }
     nonisolated func closeOutputs(for failure: LandFailure) { lock.withLock { closes += 1 } }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(

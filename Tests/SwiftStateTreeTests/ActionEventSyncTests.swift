@@ -116,8 +116,6 @@ final class MockLandKeeperTransport: LandKeeperTransport, @unchecked Sendable {
     let syncLog = EventLog()
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: CoreEventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
 
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }

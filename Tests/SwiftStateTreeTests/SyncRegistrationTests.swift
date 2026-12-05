@@ -111,8 +111,6 @@ private final class RegistrationDestroyFlag: LandKeeperTransport, @unchecked Sen
     private var destroyed = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {
         let resumed = lock.withLock {
             destroyed = true

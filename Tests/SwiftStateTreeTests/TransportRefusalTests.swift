@@ -7,8 +7,6 @@ import Testing
 /// Doesn't opt in: `runsSyncPhaseInTurn` answers false (it has no default since #546 L2d-3).
 private actor NonOptingPort: LandKeeperTransport {
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     nonisolated func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { false }
     nonisolated func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -29,8 +27,6 @@ private final class OneKeeperPort: LandKeeperTransport, @unchecked Sendable {
         set { lock.withLock { ownerObject = newValue } }
     }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { keeper === owner }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(

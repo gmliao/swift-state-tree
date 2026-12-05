@@ -162,8 +162,6 @@ private final class InitStageTransport: LandKeeperTransport, @unchecked Sendable
     }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async { lock.withLock { sent += 1 } }
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {
         let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
             destroyedFlag = true

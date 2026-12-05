@@ -137,8 +137,6 @@ private final class DestroyFlag: LandKeeperTransport, @unchecked Sendable {
     var destroyed: Bool { lock.withLock { flag } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async { lock.withLock { flag = true } }
     /// Opts in (#546 L2d): a live keeper's transport runs its sync phase in turn. Sends nothing.
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }

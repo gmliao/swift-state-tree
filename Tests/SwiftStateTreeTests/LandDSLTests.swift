@@ -378,8 +378,6 @@ func testCtxEmitEventQueuesAndFlushes() async throws {
         private var received: [AnyServerEvent] = []
         var events: [AnyServerEvent] { lock.withLock { received } }
         func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-        func syncNowFromTransport() async {}
-        func syncBroadcastOnlyFromTransport() async {}
         func onLandDestroyed() async {}
         func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
         func runSyncPhaseInTurn<S: StateNodeProtocol>(

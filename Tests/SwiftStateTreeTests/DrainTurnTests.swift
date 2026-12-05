@@ -185,8 +185,6 @@ private final class FirstTurnRecordHold: @unchecked Sendable {
 /// synchronous calls need no isolation.
 private final class DrainInTurnTransport: LandKeeperTransport, @unchecked Sendable {
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -289,8 +287,6 @@ private final class DestroyHoldTransport: LandKeeperTransport, @unchecked Sendab
     let gate = WatermarkGate()
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async { await gate.enterAndWait() }
     /// Opts in (#546 L2d): a live keeper's transport runs its sync phase in turn. Sends nothing.
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
@@ -341,8 +337,8 @@ struct DrainTurnTests {
         #expect(await keeper.transportForTesting is ReleasedLandTransport, "dropped for the placeholder once onLandDestroyed returned")
         // Late keeper work still reaches a transport, the released placeholder, which counts it.
         #expect(await keeper.transportCallsAfterDestruction == 0)
-        await keeper.transportForTesting?.syncNowFromTransport()
         await keeper.transportForTesting?.sendEventToTransport(AnyServerEvent(type: "late", payload: AnyCodable([String: Int]())), to: .all)
+        await keeper.transportForTesting?.sendEventToTransport(AnyServerEvent(type: "later", payload: AnyCodable([String: Int]())), to: .all)
         #expect(await keeper.transportCallsAfterDestruction == 2, "late calls are counted, not dropped silently")
         _ = consume transport
         #expect(weakTransport == nil, "the keeper no longer keeps its transport alive")

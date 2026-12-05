@@ -193,8 +193,6 @@ private final class DestroyRecorder: LandKeeperTransport, @unchecked Sendable {
     }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {
         let toResume = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             flag = true

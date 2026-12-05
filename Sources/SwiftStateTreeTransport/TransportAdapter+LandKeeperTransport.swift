@@ -12,19 +12,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         await self.sendEvent(event, to: target)
     }
     
-    /// One requested sync-only turn. No keeper calls it on this adapter: a live keeper syncs in its
-    /// turns, and `TransportAdapter.init` takes only a live keeper, so no re-evaluation keeper
-    /// holds one. K2-3 removes it with the protocol requirement.
-    public func syncNowFromTransport() async {
-        await self.syncNow()
-    }
-
-    /// One requested broadcast-only sync turn. No keeper calls it on this adapter (see
-    /// `syncNowFromTransport()`); it stays as the witness until #612.
-    public func syncBroadcastOnlyFromTransport() async {
-        await self._syncBroadcastOnlyImpl()
-    }
-
     /// `true` only for this adapter's own keeper, whose executor it shares (`unownedExecutor`).
     public nonisolated func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool {
         isAttached(to: keeper)

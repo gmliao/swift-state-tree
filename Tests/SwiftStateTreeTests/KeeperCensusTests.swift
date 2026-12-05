@@ -80,7 +80,8 @@ enum KeeperCensus {
             "actor.nextFreezeWatcherForTesting": .replaced(by: "K2"),
             "actor.holds": .testHook,
             "actor.inTurnYieldForTesting": .testHook,
-            "actor.reentryGateForTesting": .testHook,
+            "actor.landFailuresForTwinForTesting": .testHook,
+            "actor.pendingItemsForTwinForTesting": .testHook,
             "actor.initializationTask": .replaced(by: "K5"),
             "actor.initializationWaitWatchers": .replaced(by: "K2"),
             "actor.initializationWaits": .replaced(by: "K2"),
@@ -137,6 +138,7 @@ enum KeeperCensus {
             "behavior.reentrySentinel.reentryFailure": .outside(.reentrySentinel),
             "behavior.reentrySentinel.reentryGateClosed": .outside(.reentrySentinel),
             "behavior.reentrySentinel.reentryViolations": .outside(.reentrySentinel),
+            "behavior.reentrySentinel.twinGateForTesting": .outside(.reentrySentinel),
             // The turn side and its action tables (#700 K1b-5 rev 2.3 D11): moved paths, homes
             // unchanged.
             "turnSide.submissions": .outside(.recorder),

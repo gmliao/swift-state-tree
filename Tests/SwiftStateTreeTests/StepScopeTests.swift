@@ -29,8 +29,6 @@ private final class SentEvents: LandKeeperTransport {
         guard let notice = event.wireForm as? StepScopeNotice else { return }
         sent.withLock { $0.append(notice.n) }
     }
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
