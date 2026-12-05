@@ -81,7 +81,7 @@ Option (a) of the former Q1.
     - the path exclusions in `build-and-test-windows.yml` and `e2e-tests.yml`.
   - **The probe** (step 1's first build item, at 3c728337; see Probes) found 12 red cells out of 84. Every one was a harness step waiting on a hold point that only the actor fires. None was a difference between actor and core. With the core's `.join` hold at its facade seam, all 84 cells pass on the core. The bytes are still to be compared on the pinned image (CI's harness job).
   - The goldens are not re-recorded. A byte difference that the pinned-image job finds goes to the maintainer before any golden or core change.
-- **A case's core half stays only where it asserts something itself.** It is rewritten as a plain core test, against the core's own seams: a core hold point, a barrier park, or a `.control` input. A case whose only check is "the same as the actor" goes with nothing in its place. Step 1 sorts the 166 into "keep as a core test" and "delete", and the PR lists both.
+- **A case's core half stays only where it asserts something itself.** It is rewritten as a plain core test, against the core's own seams: a core hold point, a barrier park, or a `.control` input. A case whose only check is "the same as the actor" goes with nothing in its place. Step 1 sorts the 167 (first pass below) into "keep as a core test" and "delete", and the PR lists both.
   - **The sort, first pass at 3c728337** (every test body read; each row is checked again when it is rewritten in step 4):
     - 167 cases: **159 keep**, 2 delete and 6 open.
     - **Delete:** `freezeWatcherCountsEndedRegistration` runs on the actor only and has no core half. `joinShapesMatchTheKeeper` checks only "equal to the keeper".
@@ -186,7 +186,7 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
 | ID | K2-3's answer |
 |---|---|
 | D5 | **Deferred to #954.** #954's join prototype runs against the hand-written join on the core (`KeeperMachine`), not the actor. K2-3 removes the actor harness; the core's interleaving tests (#943 rejoin, #940/#860 ordering, T6/Tk/T8) stay where they run on the core. |
-| D6 | **Handled here.** The differential cases that pin the join's cancel contract (MF2 on #1004) are kept as plain core tests (decision B):<br>• before the insert, void: `joinCancelledDuringCanJoinIsVoid`, `rejoinCancelledInTheBarrierIsVoid`, `joinCancelledThenCanJoinResolverThrowsIsCancelled`, `joinCancelledThenKickResolverThrowsIsCancelled`, `facadeRejoinCancelledAsTheLeaveEndsIsVoid`, `joinCancelledBeforeItStepsIsVoid`;<br>• after the insert, completes: `joinCancelledDuringOnJoinCompletes`;<br>• the flipped divergences: `joinCancelledBeforeJ…`, `joinCancelledDuringTheKickDiverges`, `joinCancelledDuringOnJoinDiverges`, whose core half is the contract above;<br>• `joinCallerCancelledReparksTheOthers`.<br>The kept tests get a mutant for the cloud: the core's before-insert cancel check removed must fail them. |
+| D6 | **Handled here.** The differential cases that pin the join's cancel contract (MF2 on #1004) are kept as plain core tests (decision B):<br>• before the insert, void: `joinCancelledDuringCanJoinIsVoid`, `rejoinCancelledInTheBarrierIsVoid`, `joinCancelledThenCanJoinResolverThrowsIsCancelled`, `joinCancelledThenKickResolverThrowsIsCancelled`, `facadeRejoinCancelledAsTheLeaveEndsIsVoid`, `joinCancelledBeforeItStepsIsVoid`;<br>• after the insert, completes: `joinCancelledDuringOnJoinCompletes`;<br>• the flipped divergences: `joinCancelledBeforeJ2bDiverges`, `joinCancelledDuringTheKickDiverges`, `joinCancelledDuringOnJoinDiverges`, whose core half is the contract above;<br>• `joinCallerCancelledReparksTheOthers`.<br>The kept tests get a mutant for the cloud: the core's before-insert cancel check removed must fail them. |
 | D12 | **Not applicable for flows; deferred to #954 and #1077.** K2-3 adds no flow. The one-CPU failures on main are #1077; PR C's budget cleared 36 of main's 37. The core tests that K2-3 writes (the kept differential halves and the replacements for deleted actor-path tests) still go through the one-CPU cloud run once, as PR C's did. |
 | D14 | **Deferred to #954 and #612; K2-3 supplies the input.** Designing replay on the flows is #954's and #612's. K2-3 produces the inventory: the replay owner's 11 entries in `LandKeeper+ReplayLegacy.swift` (Appendix A, c). |
 | D15 | **Deferred to #954.** K2-3 deletes the actor's live join and leave, but the CLAUDE.md exceptions name the keeper's resolvers, the freeze drain (#129) and `LandFailureMailbox` (#732), and these stay until flows replace them. K2-3 only rewords a line in that section if a named path is gone. |
@@ -239,7 +239,7 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
 - **`package` access already used in the file:** `LandKeeper.swift:262` and `:311` (`package init(` on the nested items). So a `package` init on `LandKeeper` needs no new language mode.
 - **The actor-path inventory:** the 4d-5 plan's "PR C round 3" table (104 per-test, 57 traps; three reference suites), generated from the reason comments.
 - **The carried items:** Probes: none new. Each is a review finding on #1074 r4, checked by Review in code; item 1 gets its fixture when it is fixed.
-- **Still to run (step 1, at the merge head):** `incomingCalls` on `M.requestSyncTurnAfterThisTurn`, `retrySyncOnlyTurnAfterWriterDrain` and `scheduleJoinSyncTurn` (Appendix A, e4); `awaitLeaveEnd`'s reach; the trap list's counts again; decision B's sort of the 166 differential cases.
+- **Still to run (step 1, at the merge head):** `incomingCalls` on `M.requestSyncTurnAfterThisTurn`, `retrySyncOnlyTurnAfterWriterDrain` and `scheduleJoinSyncTurn` (Appendix A, e4); `awaitLeaveEnd`'s reach; the trap list's counts again; decision B's sort of the 167 differential cases (first pass done: § Decision B).
 - **Decision B's tag target exists only after the merge**, so there is nothing to probe now. The check is the post-merge `git show actor-reference-final:Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift` before the push (§ Decision B).
 - **#555's harness on the core** (the MF1 probe, Mac, debug, 3c728337 with `.actorPath` dropped from the four suites; `swift test --skip-build --filter DifferentialHarness`):
 
@@ -250,7 +250,7 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
   ✘ Test "The pinned row keeps the leave's sync in its turn" … step 6 (reach keeper.join): keeper.join didn't finish within 30.0 seconds
   ```
 
-  Why it failed: `HoldPoint.join` fires only in the actor's join (`LandKeeper.swift`, before the kick check). The core runs J2 and the kick check in one step (`KeeperMachine.swift`, `.holdThenKickCheck`), so the core has no point inside the join to hold at. Like `.leave` (Review r1 on #1074), the core's `.join` goes at the facade, before the call goes in (`KeeperOwner.joinReportingAdmission`). The scenarios check what the adapter sees (no insert yet, the disconnect queued behind the join), and a hold there gives them that. Rerun with that hold:
+  Why it failed: `HoldPoint.join` fires only in the actor's join (`LandKeeper.swift`, before the kick check). The core's steps are synchronous, so no hold can sit between a join's checks and its insert. A join's resolvers and a parked rejoin do cross effect boundaries, but J2 and the kick check run in the same step (`KeeperMachine.swift`, `.holdThenKickCheck`). Like `.leave` (Review r1 on #1074), the core's `.join` goes at the facade, before the call goes in (`KeeperOwner.joinReportingAdmission`). The scenarios check what the adapter sees (no insert yet, the disconnect queued behind the join), and a hold there gives them that. Rerun with that hold:
 
   ```
   Differential harness: 84 cell(s) run, 84 compared, 0 threw, 0 replaced, 84 listed
@@ -261,6 +261,47 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
 - **Appendix A is Code-2's rev 2 as committed:** a diff of the appendix against `0b59910b`'s file shows only the demoted headings and the one omitted scratch-file line.
 
 ---
+
+## Step 1: the refresh at 3c728337 (main after PR C)
+
+**Whole members, (a) and (b1).** Every member's body is byte-identical to a2770b69's. Only the lines moved: `LandKeeper.swift` grew from 9,541 to 9,741 lines. The current ranges:
+
+| Member | Lines at 3c728337 |
+|---|---|
+| `debugHeldInputCount` | **gone**: PR C deleted it. (a) is 6 members, 18 lines |
+| `ensureTickIdForTicklessLand` | 3604-3610 |
+| `recordsInputs` | 523 |
+| `countsPasses` | 4542 |
+| `makeResolverContext(_:)` (actor) | 3524-3526 |
+| `detachedRandom()` (actor) | 3595-3597 |
+| `debugBeginWork()` (actor) | 2068-2070 |
+| `runTickTurn`, `finishTickTurn` | 4487-4500, 4506-4508 |
+| `runInputDrain`, `scheduleInputDrain` | 5187-5207, 5174-5180 |
+| `awaitInputTurn` | 5160-5171 |
+| `rejectIfAppendedInputDropped`, `debugWaitWhileFrozen` | 5152-5158, 2058-2065 |
+| `kickServerInputTurn`, `startServerInputKick` | 3474-3478, 3482-3489 |
+| `completeAction`, `releaseCompletedActionJob` | 2672-2680, 2686-2690 |
+| `resumeSlotWatchers` | 2973-2979 |
+| `runSyncOnlyTurn`, `runSyncOnlyTurnIfInTurn` | 4829-4836, 4839-4842 |
+| `runRetriedSyncOnlyTurn`, `runJoinSyncTurn`, `runPendingSyncTurnAfterTurn` | 4845-4850, 4854-4862, 4955-4961 |
+| `runFollowUpSyncOnlyTurn`, `acceptsSyncTurn(through:)`, `endRequestedSyncWork` | 4907-4910, 4896-4905, 4980-4989 |
+| `bindSyncRequester` | 4886-4888 |
+| `periodicJoinSyncAllowed` (actor) | 2440-2442 |
+| `runOnJoinResolvers` (actor) | 2140-2156 |
+| `endDebugFreezeForShutdown`, `applyShutdownTurnBetweenTicks` | 3202-3214, 3219-3225 |
+| `runFailureTeardown` | 5407-5411 |
+
+The list comes from a script: each member's declaration is found and its range taken by brace matching, then its body is compared with a2770b69's. Where a name has a second match, it is the `KeeperModel` member of the same name, and that member stays.
+
+**The hosts of (b2) and (b3).** Three of the members holding trap branches changed: `submit`, `handleClientEvent` and `joinReportingAdmission`. In all three, the change threads #1055's sender ticket (`ticket: SenderTicket`, `entryGeneration`). No guard line moved relative to its branch, so the guards Appendix A names hold. The other hosts are byte-identical. The branch line numbers inside them are retaken in step 6, where each trap is placed by reading.
+
+**(e4) `incomingCalls` on the three `KeeperModel` sync follow-up stagings** (LSP, 3c728337):
+- `requestSyncTurnAfterThisTurn` (7910), `retrySyncOnlyTurnAfterWriterDrain` (7939) and `scheduleJoinSyncTurn` (7976) have one caller each, `KeeperModel.applyInTurnSyncResult` (7855).
+- `applyInTurnSyncResult` is called by `runTurnOutputs` (8006) and `syncOnlyTurnBody` (`KeeperModel+Drivers.swift:132`).
+- `syncOnlyTurnBody` is called from `KeeperMachine` (`answerQuery`, `requestJoinSyncTurnBody`, `syncDueStep`, `syncFollowUpDueBody`) and from the actor's `runSyncOnlyTurn`.
+- So the three are live core paths. They are **not** trap candidates and stay in the shared model. Only the actor-side members they stage when `!onCore`, which are (b1)'s `runRetriedSyncOnlyTurn`, `runJoinSyncTurn` and `runPendingSyncTurnAfterTurn`, are traps.
+
+**`awaitLeaveEnd`** (2809): LSP finds one caller, the actor's `joinReportingAdmission` (2240, `.awaitLeave`). On the core a join waits for the leave in the core's barrier (`KeeperMachine`, `turn.wait(... .leaveEnd ...)`). The replay runner's keeper does run the actor's join head (Table A, "Joins"). There, `awaitLeaveEnd` needs a leave in flight, and reevaluation skips OnLeave (Appendix A, e). So it stays where rev 2 put it: a (b3) trap. If the trap fires, it moves to ReplayLegacy with the join head.
 
 ## Appendix A: the trap list, rev 2 (draft input, at a2770b69)
 
