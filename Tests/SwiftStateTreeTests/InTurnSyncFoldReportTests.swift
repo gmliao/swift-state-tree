@@ -520,16 +520,24 @@ struct InTurnSyncFoldReportTests {
             #expect(await keeper.reentriesAppliedInCallForTesting == 1, "call \(n): not applied by its call's callOut")
             #expect(await keeper.bodyDepthForTesting == 0, "call \(n)")
         }
-        // RE-DERIVE on the core: the actor's counts were folded 2, joinSync 4, appliesJoin 5.
-        let expected: [TickKind: Int] = [.folded: 2, .joinSync: 4, .appliesJoin: 5]
-        #expect(reentered == Array(1...expected[kind]!), "calls that re-entered: \(reentered) \(calls)")
-        if kind == .appliesJoin {
-            #expect(calls.count > 1 && calls[1] == "noteJoinInputsConsumed(_:)", "the tick's join report: \(calls)")
-        }
+        // On the core, by name. Folded: the fold report, then the phase. Join sync: the joins read,
+        // the join-sync count note, the phase. Applies a join: the join report, the joins read,
+        // the phase, which syncs the join. The actor read the in-turn witness
+        // (`runsSyncPhaseInTurn`) before the join report and the joins read too (4 and 5 calls);
+        // the core reads it once, at the attach. With no recorder, the recording reads no port.
+        let expected: [TickKind: [String]] = [
+            .folded: ["noteInTurnSyncFold(_:)", "runSyncPhaseInTurn(state:events:includeSync:recording:)"],
+            .joinSync: ["hasJoinsAwaitingSync", "noteInTurnJoinSyncTick()", "runSyncPhaseInTurn(state:events:includeSync:recording:)"],
+            .appliesJoin: ["noteJoinInputsConsumed(_:)", "hasJoinsAwaitingSync", "runSyncPhaseInTurn(state:events:includeSync:recording:)"],
+        ]
+        #expect(reentered == Array(1...expected[kind]!.count), "calls that re-entered: \(reentered) \(calls)")
+        #expect(calls == expected[kind]!, "\(calls)")
+        // A refusal before the handler (the fold report, the join report) ended the tick's
+        // inputs, so replay skips the handler as live did; the ones after the handler didn't.
         let ended: [TickKind: [Bool]] = [
             .folded: [true, false],
-            .joinSync: [false, false, false, false],
-            .appliesJoin: [true, true, false, false, false],
+            .joinSync: [false, false, false],
+            .appliesJoin: [true, false, false],
         ]
         #expect(endedInputs == ended[kind]!, "\(calls)")
     }

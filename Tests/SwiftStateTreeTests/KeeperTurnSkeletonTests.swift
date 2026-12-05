@@ -999,3 +999,50 @@ struct KeeperTurnSkeletonTests {
     }
 
 }
+
+/// The turn frame on its own (#1090: the actor's `runTestBodyForTesting` cases, ported to the
+/// frame both the keeper and a core step run). The flush here records what it was handed; the
+/// side's flush, which applies staged effects in staging order, isn't the frame's.
+@Suite("The turn frame: depth, flush and backstop around a body (#865, #1090)")
+struct KeeperTurnFrameTests {
+    @Test("A throwing body flushes once, after the body, with what it staged; the depth is back at zero")
+    func throwingBodyFlushes() throws {
+        let sentinel = KeeperReentrySentinel()
+        let order = OrderLog()
+        var depthInside = -1
+        var flushedNonEmpty: [Bool] = []
+        #expect(throws: BodyError.self) {
+            try KeeperTurnFrame.run(sentinel, flush: { outputs in
+                order.add("flush")
+                flushedNonEmpty.append(!outputs.isEmpty)
+            }, lateReentry: { _ in order.add("backstop") }) { outputs in
+                depthInside = sentinel.bodyDepth
+                outputs.stage { order.add("effect") }
+                order.add("body end")
+                throw BodyError()
+            }
+        }
+        #expect(depthInside == 1, "the body ran at depth 1")
+        #expect(sentinel.bodyDepth == 0)
+        #expect(flushedNonEmpty == [true], "flushed once, with the staged effect")
+        #expect(order.entries == ["body end", "flush", "backstop"], "\(order.entries)")
+    }
+
+    @Test("A body's staged effects wait for the flush; the backstop gets the refusal count from before the body")
+    func stagedEffectsWaitForTheFlush() {
+        let sentinel = KeeperReentrySentinel()
+        sentinel.reentryViolations = 3
+        let order = OrderLog()
+        var backstopBaseline: Int?
+        KeeperTurnFrame.run(sentinel, flush: { outputs in
+            order.add("flush \(outputs.isEmpty ? "empty" : "staged")")
+        }, lateReentry: { before in backstopBaseline = before }) { outputs in
+            for index in 0..<3 { outputs.stage { order.add("effect-\(index)") } }
+            // A refusal counted during the body: the backstop compares against the count before.
+            sentinel.reentryViolations += 1
+            order.add("body end")
+        }
+        #expect(order.entries == ["body end", "flush staged"], "no effect ran before the flush: \(order.entries)")
+        #expect(backstopBaseline == 3)
+    }
+}
