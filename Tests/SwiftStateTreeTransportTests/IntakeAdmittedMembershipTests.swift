@@ -209,14 +209,15 @@ private struct IntakeFenceFixture {
     let client = ClientID("c1")
     let session = SessionID("s1")
 
-    init(_ path: LandKeeperPath = .actor, land: IntakeFenceLand = .tickless) async {
+    /// `recording`: the keeper records (the core's record effects then take `.turnRecord`).
+    init(_ path: LandKeeperPath = .actor, land: IntakeFenceLand = .tickless, recording: Bool = false) async {
         self.path = path
         let landID = "intake-fence-\(UUID().uuidString)"
         self.landID = landID
         transport = IntakeFenceTransport()
         let definition = makeIntakeFenceLand(land, id: landID)
         keeper = LandKeeperTesting.$path.withValue(path) {
-            LandKeeper(definition: definition, initialState: IntakeFenceState(), autoStartLoops: false, landID: landID)
+            LandKeeper(definition: definition, initialState: IntakeFenceState(), enableLiveStateHashRecording: recording, autoStartLoops: false, landID: landID)
         }
         adapter = TransportAdapter<IntakeFenceState>(keeper: keeper, transport: transport, landID: landID)
         FixtureKeepers.register(keeper)
@@ -529,6 +530,34 @@ struct IntakeAdmittedMembershipTests {
         await sender.value
     }
 
+    /// The core's version of T4b (K2-3, replacing `nonDeferringJoinGapFrameCarriesTheGeneration`):
+    /// the core has no `.inputDrain` hold, so the join is held at its OnJoin input turn's record
+    /// (`.turnRecord`, on a recording land): the admission has bound the session, the OnJoin turn
+    /// has stepped, and the join hasn't returned, since it returns once that record is taken.
+    @Test("T4b on the core: a frame sent while a non-deferring join waits for its OnJoin input turn's record carries the inserted entry's generation")
+    func nonDeferringJoinGapFrameCarriesTheGenerationOnTheCore() async throws {
+        let f = await IntakeFenceFixture(.core, recording: true)
+        // The initialization's record takes `.turnRecord` too: it is over before the hold goes in.
+        await f.keeper.awaitInitialization()
+        let record = TestGate()
+        defer { record.open() }
+        let arrivals = IntakeFenceArrivals()
+        await f.keeper.installHolds { point in
+            guard point == .turnRecord, arrivals.next() == 1 else { return }
+            await record.arrive()
+        }
+        let join = Task { try await f.libraryJoin() }
+        #expect(await record.waitForArrivals(1), "control: the join waits for its OnJoin input turn's record")
+        let generation = try #require(await f.generation)
+        let sender = try f.send(.action, amount: 7)
+        #expect(await f.waitForIntake(), "control: the frame reached the intake")
+
+        #expect(f.intakeTickets == ["\(SenderTicket.entry(generation))"], "the admission published the generation, not the join's return")
+        record.open()
+        try await join.value
+        await sender.value
+    }
+
     /// One row of the differential: a ticket against the keeper's state when it is sent.
     enum TicketRow: String, Sendable, CaseIterable, CustomTestStringConvertible {
         /// The current entry's generation.
@@ -825,4 +854,11 @@ struct MembershipSenderTicketTests {
         }
         #expect(membership.admittedTicket(for: s) == nil)
     }
+}
+
+/// Counts arrivals at a hold point, from any task.
+private final class IntakeFenceArrivals: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
 }

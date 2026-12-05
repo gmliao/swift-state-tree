@@ -802,6 +802,83 @@ struct TicklessActionJobTests {
         #expect(await keeper.debugInFlightWorkForTesting() == 0)
     }
 
+    /// The core's window between a job's delivery and its apply (K2-3): the core has no
+    /// `.inputDrain` hold, but a drain whose earlier batch is held at its record (`.turnRecord`)
+    /// stays scheduled, so a job delivered then (`.actionResolved`) queues no drain of its own
+    /// and waits in the queue until the record is taken. Holds plain action B's record, then
+    /// delivers A; `waitForActionJobsForTesting` returns once A left the job table (delivered).
+    /// Returns A's sequence, or nil after recording why. The caller releases `recordHold`.
+    private func deliverBehindAHeldRecord(
+        _ keeper: LandKeeper<TicklessJobState>, recordHold: WatermarkGate, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws -> (sequence: Int64, plain: Task<Void, any Error>)? {
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        let k = TicklessJobGates.freshKey()
+        let sequence = try await submitPending(keeper, key: k, tag: "A")
+        guard await TicklessJobGates.gate(k).waitUntilEntered() else { return nil }
+        let held = TicklessJobFlag()
+        await keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>.at(.turnRecord) {
+            if held.setOnce() { await recordHold.enterAndWait() }
+        })
+        let plainB = Task { _ = try await keeper.handleActionEnvelope(plain("B"), playerID: p1, clientID: c1, sessionID: s1) }
+        guard await recordHold.waitUntilEntered("B's record") else { return nil }
+        TicklessJobGates.gate(k).release()
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.waitForActionJobsForTesting() }) else {
+            Issue.record("A was never delivered", sourceLocation: sourceLocation); return nil
+        }
+        #expect(await keeper.pendingItemSequencesForTesting().contains(sequence), "A is delivered and queued", sourceLocation: sourceLocation)
+        #expect(await keeper.currentState().log == ["join:p1", "B"], "A is delivered, not applied", sourceLocation: sourceLocation)
+        #expect(await !keeper.actionSlotIsFilledForTesting(sequence), sourceLocation: sourceLocation)
+        return (sequence, plainB)
+    }
+
+    /// The core's version (K2-3, replacing `leaveBetweenDeliveryAndApply`): the window is a
+    /// drain held at an earlier batch's record (`deliverBehindAHeldRecord`), not the actor's
+    /// `.inputDrain` hold.
+    @Test("On the core, a leave between a job's delivery and its apply doesn't reject it: it applies and answers once", arguments: [true, false])
+    func leaveBetweenDeliveryAndApplyOnTheCore(withPort: Bool) async throws {
+        let keeper = try await makeKeeper(withPort: withPort)
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
+        let recordHold = WatermarkGate()
+        defer { recordHold.release() }
+        guard let delivered = try await deliverBehindAHeldRecord(keeper, recordHold: recordHold) else { return }
+        let (sequence, plainB) = delivered
+        // p1 leaves in that window.
+        let leave = Task { try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1) }
+        guard case .finished = await raceDeadline(.seconds(10), { try await leave.value }) else {
+            Issue.record("the leave never returned in the window"); return
+        }
+        #expect(await !keeper.actionSlotIsFilledForTesting(sequence), "the leave rejected a delivered job")
+        recordHold.release()
+        let result = try await readResult(keeper, sequence)
+        #expect(ack(try #require(try result?.get()))?.entry == "A")
+        _ = await plainB.result
+        await keeper.waitForInFlightWorkForTesting()
+        #expect(await keeper.currentState().log == ["join:p1", "B", "A"], "applied once")
+        #expect(await keeper.debugInFlightWorkForTesting() == 0)
+    }
+
+    /// The core's version (K2-3, replacing `landFailureBetweenDeliveryAndApply`): a land failure
+    /// in the same window drops the delivered A and answers its slot with landClosed.
+    @Test("On the core, a land failure between a job's delivery and its apply answers the job with landClosed", arguments: [true, false])
+    func landFailureBetweenDeliveryAndApplyOnTheCore(withPort: Bool) async throws {
+        let keeper = try await makeKeeper(withPort: withPort)
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
+        let recordHold = WatermarkGate()
+        defer { recordHold.release() }
+        guard let delivered = try await deliverBehindAHeldRecord(keeper, recordHold: recordHold) else { return }
+        let (sequence, plainB) = delivered
+        // The land fails in that window: A is dropped and its slot answered.
+        await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase)))
+        #expect(await keeper.actionSlotIsFilledForTesting(sequence), "the failure answered the delivered job")
+        recordHold.release()
+        let result = try await readResult(keeper, sequence)
+        #expect(throws: LandInputRejection.landClosed) { try result?.get() }
+        _ = await plainB.result
+        await keeper.waitForInFlightWorkForTesting()
+        #expect(await keeper.currentState().log == ["join:p1", "B"], "A was never applied")
+        #expect(await keeper.debugInFlightWorkForTesting() == 0)
+    }
+
     @Test("A resolver failure answers with its error and ends the job's work", arguments: [true, false])
     func resolverFailureEndsTheWork(withPort: Bool) async throws {
         let keeper = try await makeKeeper(withPort: withPort)

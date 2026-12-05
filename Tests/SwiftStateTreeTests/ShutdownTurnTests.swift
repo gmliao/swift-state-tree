@@ -372,6 +372,45 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
+    /// The core's version (K2-3, replacing `tickStopGate`): on a recording tick land the core's
+    /// `.awaitTickRecord` takes `.turnRecord`, so the tick in flight is held there. The stop
+    /// commits at its stop gate while the tick is in flight; a tick asked for then doesn't start,
+    /// and no drain begins until the held tick's record is taken.
+    @Test("Tick land on the core: no tick starts between the wait for the tick in flight and the shutdown turn")
+    func tickStopGateOnTheCore() async throws {
+        let keeper = try await makeKeeper(.tick, recording: true, transport: ShutdownInTurnTransport())
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
+        try await join(keeper, .tick, [(p1, c1, s1)])
+        let ticksBefore = await keeper.currentState().log.filter { $0 == "tick" }.count
+
+        let gate = WatermarkGate()
+        let arrivals = ArrivalCount()
+        await keeper.installHolds { point in
+            if point == .turnRecord, await arrivals.next() == 1 { await gate.enterAndWait() }
+        }
+        let signals = KeeperProbeSignals()
+        await keeper.setInTurnProbeForTesting(signals.probe)
+        let tickInFlight = Task { await keeper.stepTickOnce() }
+        guard await gate.waitUntilEntered("the tick holds at its record") else { return }
+
+        let shutdown = Task { await keeper.forceShutdown() }
+        guard await signals.wait(for: "shutdown-stop-gate") else { return }
+        // A tick asked for now doesn't start, and the call doesn't park.
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.stepTickOnce() }) else {
+            Issue.record("a tick asked for after the stop gate parked"); return
+        }
+        #expect(await keeper.currentState().log.filter { $0 == "tick" }.count == ticksBefore + 1)
+        #expect(!keeper.isDraining)
+
+        gate.release()
+        await tickInFlight.value
+        guard case .finished = await raceDeadline(.seconds(10), { await shutdown.value }) else {
+            Issue.record("the stop never returned after the tick's record"); return
+        }
+        #expect(await keeper.currentState().log.filter { $0 == "tick" }.count == ticksBefore + 1)
+        #expect(await keeper.currentState().log.last == "finalize")
+    }
+
     // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
     @Test("Concurrent forceShutdown calls queue one shutdown input and all return", .actorPath)
     func concurrentCallsShareOneShutdown() async throws {
@@ -445,6 +484,35 @@ struct ShutdownTurnTests {
         #expect(transport.outputs == before)
         gate.release()
         await shutdown.value
+    }
+
+    /// The core's version (K2-3, replacing `shutdownTurnSendsNoFrame`): the core has no
+    /// `.shutdownTurnApplied` hold, so the test holds the drain's start (`.drainStart`), which
+    /// comes right after the shutdown turn on a tickless land: the turn has applied (its item
+    /// left the queue) and no destroy handler has run. Nothing was sent by then.
+    @Test("The shutdown turn on the core sends nothing: no sync phase with the sync, no server event")
+    func shutdownTurnSendsNoFrameOnTheCore() async throws {
+        let transport = ShutdownInTurnTransport()
+        let keeper = try await makeKeeper(.inTurn, transport: transport)
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
+        try await join(keeper, .inTurn, [(p1, c1, s1)])
+        await keeper.waitForInFlightWorkForTesting()
+
+        let gate = WatermarkGate()
+        await keeper.installHolds(holdsDrainStart: true) { point in
+            if point == .drainStart { await gate.enterAndWait() }
+        }
+        let before = transport.outputs
+        let shutdown = Task { await keeper.forceShutdown() }
+        guard await gate.waitUntilEntered("the drain after the shutdown turn starts") else { return }
+        #expect(await keeper.pendingItemSequencesForTesting().isEmpty, "control: the shutdown turn applied its item")
+        #expect(!(await keeper.currentState().log.contains("finalize")), "control: no destroy handler ran yet")
+        #expect(transport.outputs == before)
+        gate.release()
+        guard case .finished = await raceDeadline(.seconds(10), { await shutdown.value }) else {
+            Issue.record("the stop never returned"); return
+        }
+        #expect(await keeper.currentState().log.last == "finalize")
     }
 
     // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
