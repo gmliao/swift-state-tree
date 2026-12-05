@@ -1,6 +1,6 @@
 # Turn core mailbox: no edge wake for a post the running segment will take (#1093)
 
-Rev 1.1, plan only. Issue #1093. Rev 1.1: P2 and P3 ran (§ Probes); § 5's counts come from P2; the cost check runs after the merge (§ 7), with a pre-merge exception asked as Q3. Builds on #1094 (#1076's fix, in review), which moves the edge wake into `ownJob(.edgeWake)`. This plan changes when that wake is scheduled, not how it runs. Both touch the mailbox's wake paths, so this plan stays on its branch until #1094 has a verdict.
+Rev 1.2, plan only. Issue #1093. Rev 1.1: P2 and P3 ran (§ Probes); § 5's counts come from P2; the cost check runs after the merge (§ 7), with a pre-merge exception asked as Q3. Rev 1.2: P4 ran. D is green under `taskset -c 0` on Linux at #1094's head, so the acceptance is macOS's strict pool, with the Linux run kept as a regression check (§ 6). Builds on #1094 (#1076's fix, in review), which moves the edge wake into `ownJob(.edgeWake)`. This plan changes when that wake is scheduled, not how it runs. Both touch the mailbox's wake paths, so this plan stays on its branch until #1094 has a verdict.
 
 ## 1. Problem
 
@@ -106,7 +106,7 @@ One pull request after #1094 merges (or rebased onto it), one commit each:
      - Planned literal counts, for `n` = 64 and 65: `emptyMailboxWakes == 0` and edge wakes `== 0`, since the chain starts from a send, inside a segment. Every mail is then taken by a segment of 8: the send's segment, then one remainder wake per spent budget, so remainder wakes `== ceil(n / 8) - 1`: 7 and 8.
      - P2's run is that red: the expectations failed on all three counts.
      - Under the change, each remainder wake is one of #1094's charged own jobs. The test reads after the chain's last segment, `flushed end c`, and so needs no wait for stray wakes.
-   - **Stop test D on the strict pool** (the acceptance, § 6): `CoreFairnessTests.stopStepsBesideTheChain(.selfMail)` under `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS, and `taskset -c 0` on a Linux cloud worker. Red today (P1).
+   - **Stop test D on the strict pool** (the acceptance, § 6): `CoreFairnessTests.stopStepsBesideTheChain(.selfMail)` under `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS. Red there today (P1). Under `taskset -c 0` on Linux it is already green (P4), so that run only guards against a regression.
 2. **The change** (§ 3): `checking`, `needsWake`, `closeCheck`, the epilogue's condition, and the debug tripwire.
 3. **The lost-wakeup tests**, each forced with a hold right after the point under test (`postForTesting`'s `afterAppend`, `onMailboxCheckForTesting`), never timing:
    - **(a) A post that lands while `checking` is true, after the segment's last check.** Hold the post after its append, which returned `needsWake == false`; let the segment end; `closeCheck` must find the mail and schedule a wake. The mail steps without any further entry.
@@ -124,7 +124,7 @@ One pull request after #1094 merges (or rebased onto it), one commit each:
 
 ## 6. Acceptance
 
-- D green on the strict pool: macOS `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`, 3 runs, and Linux `taskset -c 0` on the cloud, 3 runs. The other three paths stay green on both pools.
+- D green on macOS's strict pool (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`), 3 runs, where it is red today. Linux `taskset -c 0` on the cloud, 3 runs, stays green, as it is at #1094's head (P4). The other three paths stay green on both pools.
 - The count test's literal counts.
 - `swift test` green, with the mail-replay suites unchanged apart from the three tests in step 4. E2E green in CI.
 - The cost check (§ 7) runs after the merge and doesn't gate it (Q3 asks about an exception).
@@ -204,9 +204,8 @@ Reading:
 
 So § 4's first claim (a wake takes no ordinal, and an empty wake changes no record) is verified on this code. § 4's second claim (the mail-replay suites pass unchanged, apart from step 4's three tests) is verified when step 4 runs at the change's head.
 
-**P4 (running, cloud): the strict-pool acceptance on Linux.**
-- cloud3's gate for #1094 runs the fairness tests under `taskset -c 0` at #1094's head, 3 times. Its D lines go here when the report lands.
-- It may come back red or green: Linux's one CPU can time-slice a second worker, and the run says which.
-- At the change's head, the same run is the acceptance. If D is already green on Linux at #1094's head, the acceptance is the macOS strict pool only, and the plan says so.
+**P4 (verified, cloud): D on Linux's one CPU at #1094's head.** Job 1094-gate on cloud3: #1094 at 35448461, Linux, Swift 6.4.3, 4 CPUs, `WALL_CLOCK_TESTS=1`, filter `CoreFairnessTests|LaunchYieldTests`.
+- Under `taskset -c 0`, 3 runs: "all passed (0.118 s, 0.119 s, 0.115 s)". The stop test's 4 cases, D included, passed in every run, and no verdict line was printed. The default pool passed 3 of 3 too.
+- So the redundant edge wakes don't starve the stop on Linux's single CPU: its scheduler time-slices the stopper's thread beside the chain's, and macOS's strict pool doesn't. The acceptance (§ 6) is macOS's strict pool, and the Linux run stays as a regression check.
 
 **References in § 2** (Akka `Mailbox.setAsScheduled` / `setAsIdle` / `registerForExecution`, Tokio `transition_to_notified_by_val` / `transition_to_idle` → `OkNotified`) are cited from reading those projects. No design choice here depends on their exact names. The shape (an idle state changed atomically with the emptiness check) is the load-bearing part, and P2 and the lost-wakeup tests (a) and (b) verify it in this code.
