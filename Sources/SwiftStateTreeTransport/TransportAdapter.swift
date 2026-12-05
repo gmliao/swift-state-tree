@@ -104,9 +104,29 @@ package enum SessionPerPlayerPolicy: Sendable, Equatable {
 }
 
 /// Adapts Transport events to LandKeeper calls.
-package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
+package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate, TurnActor {
 
     private let keeper: LandKeeper<State>
+
+    // MARK: The turn core (#546 B1)
+
+    package typealias M = AdapterMachine<State>
+    /// The adapter's turn core (plan `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md`
+    /// §3). Its machine is empty in B1, so nothing steps it; B2 moves sync and lag into it. It
+    /// has no mailbox (`Mail` is `Never`), and its limits are the keeper core's.
+    package let core: TurnCore<AdapterMachine<State>>
+
+    /// No effects in B1.
+    @concurrent package nonisolated func perform(_ effect: AdapterMachine<State>.Effect) async -> AdapterMachine<State>.Input? {
+        switch effect {}
+    }
+
+    /// No outputs in B1.
+    package func flush(_ outputs: consuming [AdapterMachine<State>.Output]) {
+        for output in outputs {
+            switch output {}
+        }
+    }
 
     /// How this adapter plans its syncs, for the record header (`ReevaluationSyncConfig`).
     public nonisolated var syncConfigForRecord: ReevaluationSyncConfig {
@@ -1019,11 +1039,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         suppressMissingPathHashesWarning: Bool = false,
         logger: Logger? = nil,
         joinsThroughRouter: Bool,
-        eventEncodeCountsForTesting: EventEncodeCountsForTesting? = nil
+        eventEncodeCountsForTesting: EventEncodeCountsForTesting? = nil,
+        clock: any TurnClock = SystemTurnClock()
     ) {
         // A replay runs in a headless reevaluation keeper; no adapter serves one (#612).
         precondition(keeper.isLive, "TransportAdapter binds only a live LandKeeper")
         self.keeper = keeper
+        // The keeper core's limits (`LiveLandTurns`). The clock is the production one unless a
+        // test passes its own; the B1 core reads none (its machine is empty).
+        self.core = TurnCore(machine: AdapterMachine<State>(), behavior: (), queueLimit: 1024, maxReleasesPerBatch: 64, clock: clock)
         self.authenticatesPlayers = authenticatesPlayers
         self.transport = transport
         _ = transportSendQueue
