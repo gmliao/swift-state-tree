@@ -175,6 +175,12 @@ The maintainer's direction: the core fixes the loop, the host sets the policy.
 
 #1076's last comment asks every follow-up to say when it runs (`.now`, `.nextTick`, `.after(delay)`), with deferral as the default for re-checks. That belongs to #954's chain API (D7). This plan is the backstop that holds when a source gets it wrong.
 
+### 3.6 Implementation notes
+
+- **The tripwire's default:** step 0 has no figure yet, so `maxStepsPerEntry` defaults to 1,048,576 until it gives one.
+- **The diagnostic's kind:** the template reads "an input" for that kind. Steps outside the seven kinds take the nearest one: a completion, a timer's fire and a stale result count as `input`, and a gate's return as `followUp`.
+- **Counting the sleeper's yields:** the detached sleeper can't write core state, so `timerWoke` gains a `yielded:` argument and the yields are counted on the actor.
+
 ## 4. Order
 
 After K2-3 merges, one pull request, one commit each:
@@ -205,7 +211,12 @@ Step 2 of §3.4 is a later pull request in this issue.
 
   Test first, at step 1 (written on `feat/1076-core-fairness-tests`: `LandKeeperInputTurnTests.otherJobsRunBetweenInputTurnsOnTheCore`). A freeze holds 74 inputs. The resume queues them in one step, and one drain takes them as a batch of 64 and a batch of 10. The first batch's step starts a job that reads the queue when it runs: if it finds 10 inputs left, it ran between the batches; if it finds 0, it ran after both. On a land that doesn't record, the job finds 0 at this commit.
   - **No recording variant.** On a recording land the first batch ends at its record effect. Whether the job or `.recordTaken` steps first is then a race between two hops, so a test there would be flaky, not red.
-  - **If it is red, the fix goes in this pull request.** The drain continues to its next batch through a job on the actor instead of looping in the step: a continuation charged to §3.1's counter, not `turn.queue(.inputDrainDue, behind: .land)`, because a queued input steps in the same segment. The fix gets a cadence test of its own.
+  - **If it is red, the fix goes in this pull request.** The drain continues to its next batch through a job on the actor instead of looping in the step. It is not `turn.queue(.inputDrainDue, behind: .land)`, because a queued input steps in the same segment. The fix gets a cadence test of its own.
+  - **The job is a worker hop.** A batch whose record is empty ends the drain's step with `turn.run(.continueInputDrain)`. Its `perform` returns `.inputDrainDue` at once, and that input runs the next batch.
+    - **Why a worker, not the core's continuation job:** a machine reaches `scheduleContinuation` only through an `.afterBatch` follow-up or a release past the cap, and the keeper has neither (its `FollowUpSlot` is `Never`). A new `Turn` call that queues an input for the next `continueBatch` would be new core state carried between segments, which §3.1 rules out. The keeper already uses this pattern: `.syncFollowUpDue`'s `.afterTurn` is a later job as a Task hop.
+    - **Charge site:** the worker's `launch`, already one of §3.1's sites, so the hop is on the one counter and needs no new site.
+    - **No second drain:** `inputDrainScheduled` stays set across the hop, so no other path schedules a drain meanwhile. A land that ends during the hop finds no batch, and the drain ends as it does today.
+    - **Cost:** two hops per extra batch (to the pool for `perform`, then back to the actor), where the loop had none. Only a drain longer than `inputTurnBatchLimit` inputs pays it.
 - **The probes** (§Probes), on the cloud: one CPU on Linux (`taskset -c 0`), the strict one-thread pool on a macOS cloud or CI host, and the default pool, each run under `timeout 120`, with the worker width printed. They are evidence for the plan, not CI gates.
 - `swift test` and the turn core's benches unchanged in output.
 
