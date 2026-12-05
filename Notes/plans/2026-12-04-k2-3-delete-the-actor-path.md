@@ -33,7 +33,11 @@ This replaces the K2 plan's §6 rule ("one commit per path proven unreachable").
 1. **Paths with no caller left are deleted in bulk.** The compiler is the proof: a compile error names whoever still uses one. Appendix A (a) lists 7 members (19 lines). More appear once the tests in § Tests go.
 2. **Paths that still have a caller but should be unreachable at runtime are trapped, then deleted.**
    - Every candidate gets `preconditionFailure("K2-3: unreachable <name>")` at once: Appendix A (b1), (b2) and (b3), about 1,130 lines plus the transport branches.
-   - Then one round on Linux runs the gate set below. All green: delete them all. A trap fires: keep that path, whose stack trace names it and its caller, and delete the rest.
+   - Then one round on Linux runs the gate set below. All green: delete them all.
+   - A trap fires: read its stack trace for the caller.
+     - A production caller (the replay runner, the core, Examples, Tools): keep the path, and name the caller in the PR.
+     - A test only: the path still goes, and so does that test's case. If its rule matters for replay, rewrite it on the runner's keeper shape (Review on the plan, MF2c).
+     - Delete the rest.
    - One round, two at most. No per-path loop and no bisection.
 3. **Commits may be grouped by module** for review. The proof is the trap round, not how the commits are split.
 
@@ -48,6 +52,7 @@ A path that only production traffic reaches, outside these gates, is not proven.
 
 - **The public `LandKeeper` init builds live keepers only.** The `mode:`, `reevaluationSource:`, `reevaluationSink:`, `reevaluationOutputMode:` and `payloadDecoders:` parameters leave it.
 - **Only the replay runner builds a `.reevaluation` keeper**, through a non-public init. The runner sits in two modules: `ReevaluationEngine` in `SwiftStateTree`, and `ReevaluationRunnerImpl` in `SwiftStateTreeReevaluationMonitor`. So the init is `package`, not `internal`. `LandKeeper.swift` already uses `package init` for its nested items (Probes).
+- **The `package` init has the runner's shape and no more** (Review on the plan, MF2a). It takes only what the runner's three construction sites pass. There is no transport parameter, and no loops: `autoStartLoops` is absent and fixed to false. So no keeper, a test's included, can reach a (b3) path that the runner's keeper can't.
 - **`ReevaluationOutputMode.transportAndSink` goes.** No Source constructs it. Its only users are `LandKeeperReevaluationOutputModeTests`' two tests, which build a `.reevaluation` keeper through the public init with a transport. Those tests go with it.
   - If `.sinkOnly` is then the only case, the type and its parameter go too. The runner always passes the default.
 - **The ~560 lines a public-init `.reevaluation` keeper could reach** (viewer join and leave, the loops, the destroy timer, the debug freeze, `setTransport`, the re-entry and sync entries) become trap candidates: Appendix A (b3).
@@ -57,13 +62,38 @@ A path that only production traffic reaches, outside these gates, is not proven.
 - `LandKeeper.init(definition:initialState:…)`: `mode:`, `reevaluationSource:`, `reevaluationSink:`, `reevaluationOutputMode:` and `payloadDecoders:` removed. A caller that passed `.live` or nothing compiles once the label is dropped.
 - `ReevaluationOutputMode.transportAndSink` removed. This is a public enum case, so an exhaustive `switch` over the type breaks. The type is also removed if `.sinkOnly` is left alone.
 - `ReevaluationEngine.run(…)` and the runner's public API are unchanged. The Examples' ReevaluationRunners call `ReevaluationEngine.run` and are unaffected (Probes).
+- `LandKeeperTransport.syncNowFromTransport()` and `syncBroadcastOnlyFromTransport()` (`LandKeeperTransport.swift:55`, `:61`) are public protocol requirements. Their last caller goes in step 5, so the requirements go. Their default implementations (`:404`, `:407`) and the drop-recording stand-in (`:512`, `:513`) go too, and so do `TransportAdapter`'s public witnesses (`TransportAdapter+LandKeeperTransport.swift:18`, `:24`). A conformer outside the repository that implements them still compiles: the methods become plain members.
+- `public enum LandMode` (`LandKeeper.swift:33`) loses its only public use when `mode:` leaves the public init. It narrows to `package`, which the runner and the `package` init need.
 - Whatever the trap round deletes that was `public` (to be listed at the merge head; Appendix A's candidates are almost all `private`).
 
 ## Decision B: the differential suites (the maintainer, #135, 2026-12-05)
 
 Option (a) of the former Q1.
-- **The actor-against-core comparisons go.** `KeeperCoreDifferentialTests` (166 at round 3), `DiffSelfCheckTests` (16) and `DifferentialHarnessTests` (2) lose their reference with the actor, and are deleted in step 4.
+- **The actor-against-core comparisons go.** `KeeperCoreDifferentialTests` (167 at the merge head) loses its reference with the actor, and is deleted in step 4.
+- **The NIO differential harness is not one of them, pending the maintainer** (Review on the plan, MF1).
+  - Five suites under `Tests/SwiftStateTreeNIOTests/Differential/` are pinned `.actorPath`: `DifferentialHarnessTests` and `DiffSelfCheckTests` (#555), plus `DiffBackPressureProbeTests` and `DiffLeaveTurnTests`.
+  - The first two compare #555's scenarios × cells (3 encodings × tick/tickless) with the goldens in `Differential/Golden/*.json`, using a property oracle and an expected-differences list. Nothing in them compares two keepers. They are pinned only because the goldens were recorded on the actor.
+  - Main recommends that they stay as a core suite, and has asked the maintainer whether #135 meant to cover them.
+  - Step 1's first build item is the probe: these suites run on the core under one trait. Green, or only listed expected differences: they stay as core suites. A red cell is an actor/core behavior difference. The cells are listed for the maintainer before anything is deleted.
+  - `DiffBackPressureProbeTests` and `DiffLeaveTurnTests` are sorted in the same probe run.
+  - What the harness carries, which the change must keep consistent whichever way it goes:
+    - `.github/workflows/differential-harness.yml` and `differential-paths.yml` (protected paths);
+    - `scripts/differential-gate.sh`, whose `SUITES` names both files and fails closed without them;
+    - `scripts/record-differential-goldens.sh` and `scripts/classify-golden-changes.py`;
+    - the golden directory;
+    - the path exclusions in `build-and-test-windows.yml` and `e2e-tests.yml`.
+  - If the maintainer has them deleted after all, the solutions entry's rerun command for the harness is `scripts/differential-gate.sh` in the pinned image (the gate checks the toolchain), not a bare `swift test --filter`.
 - **A case's core half stays only where it asserts something itself.** It is rewritten as a plain core test, against the core's own seams: a core hold point, a barrier park, or a `.control` input. A case whose only check is "the same as the actor" goes with nothing in its place. Step 1 sorts the 166 into "keep as a core test" and "delete", and the PR lists both.
+  - **The sort, first pass at 3c728337** (every test body read; each row is checked again when it is rewritten in step 4):
+    - 167 cases: **159 keep**, 2 delete and 6 open.
+    - **Delete:** `freezeWatcherCountsEndedRegistration` runs on the actor only and has no core half. `joinShapesMatchTheKeeper` checks only "equal to the keeper".
+    - **Open:** `joinThenLeave` and `tickLandClientEvent` (their core values are trivial), `refusalReasonsAreNamed` (possibly obsolete on its own), `orderedTraceOnAnEventfulTick` (weak core checks), `heldIntakeReleasedOnFailure` (it needs a concrete expected answer), and `syncStreamDraft` (frame equality only; leaning delete).
+    - So the suite mostly stays, as a core suite. The work is to strip the actor halves:
+      - Setup through `bothJoin`, `CoreDiffPair.make`, `pair.keeper.…` and `heldActionOnBothPaths` becomes core-only.
+      - `expectSame`'s core-side checks become a core-only helper: no violations, no waits left, an empty barrier, no deferred inputs.
+      - `expectInitializationCauses`, `expectNotFrozenAgain` and `expectSameTrace(failed:)` lose their keeper half.
+      - The two exit tests (`staleInitializeResolutionStops`, `rejectingWitnessStopsTheProcess`) drop the `$path.withValue(.actor)` in their child.
+      - Step 4 keeps the file's name, or renames it to a core name; the rename is listed in the PR.
   - Keep, at least: the join's cancel contract (MF2 on #1004, #954's D6). Cancelled before the insert, the join is void: `CancellationError`, no insert, no OnJoin. Cancelled after the insert, it completes. #954 builds on that rule.
 - **The comparison stays reproducible by a tag, not by code.** There is no `#if` and no moved copy.
   - `actor-reference-final` is an annotated tag on main's commit right before the actor implementation is deleted: the parent of K2-3's squash commit on main.
@@ -74,7 +104,6 @@ Option (a) of the former Q1.
   ```bash
   git checkout actor-reference-final
   swift test --filter KeeperCoreDifferentialTests
-  swift test --filter "DiffSelfCheckTests|DifferentialHarnessTests"   # the NIO harness suites
   ```
 
   The entry is titled along the lines of "Rerun the actor-against-core differential at a tag after the actor is deleted". It names the tag, the commands and the toolchain the suites last passed on (CI's pinned image at the tag), and why a tag replaced the code (decision B).
@@ -86,7 +115,8 @@ The trap round can't run while tests still drive live keepers on the actor: ever
 | Group | Count | What happens |
 |---|---|---|
 | Per-test `.actorPath` | 104 tests (57 traps on the core, 47 hold points or actor-only shapes) | Delete. A test that pins a behavior with no core-path equivalent gets a core-path test first, written against the core's own seam: a core hold point (`LiveLandTurns.hooks`), a barrier park signal, or a `.control` input. The reason comments in the 4d-5 plan's table say which seam each one used. |
-| Reference suites | `KeeperCoreDifferentialTests` (166), `DiffSelfCheckTests` (16), `DifferentialHarnessTests` (2) | Their reference keeper is the actor. Decision B: deleted; a case's core half that asserts something itself becomes a plain core test; the comparison stays reproducible at the `actor-reference-final` tag. |
+| Reference suite | `KeeperCoreDifferentialTests` (167) | Its reference keeper is the actor. Decision B: deleted; a case's core half that asserts something itself becomes a plain core test; the comparison stays reproducible at the `actor-reference-final` tag. |
+| NIO differential harness | `DifferentialHarnessTests`, `DiffSelfCheckTests`, `DiffBackPressureProbeTests`, `DiffLeaveTurnTests` | Golden-referenced, not actor-referenced (decision B, MF1): step 1's probe runs them on the core; they stay as core suites unless the maintainer decides otherwise. |
 | Both-path rows | 61 argument sites (`[LandKeeperPath]`, `CorePathCase`, `AllocationBudgetPath`, `intakeFencePaths`) | Collapse to the core row. Each loses its `path` argument; the path assertion goes with it. |
 | Exit tests' actor children | `TransportRefusalTests` (9), `TransportAdapterInTurnSyncTests` (1) | Drop the actor child; the core child stays. |
 | The `.actorPath` trait and its lints | `KeeperPathTrait.swift` (3 targets), the census's two exit-test lints, the `.actorPath` reason convention | Delete. `LandKeeperTesting.path` goes too, and the census then pins that nothing names it. |
@@ -118,7 +148,10 @@ After the live-only deletions, every actor-side body the replay runner's keeper 
 
 All of this is one PR. A trap round needs the tests gone on the same head, so it can't be split into stacked PRs (their tests would overlap). Its commits:
 1. Refresh Appendix A at PR C's merge head (counts, lines, the (e4) `incomingCalls` checks).
-2. Split the `.reevaluation` tests out of the mixed suites; add the `package` init and move every `.reevaluation` construction (runner and tests) onto it.
+2. Split the `.reevaluation` tests out of the mixed suites; add the `package` init (the runner's shape: no transport, no loops) and move every `.reevaluation` construction onto it, the runner's and the tests'. Sort each reevaluation test by what it reaches (Review on the plan, MF2b):
+   - Only the runner's 11 entries: it stays.
+   - A (b3) path, such as a transport, `forceShutdown`'s non-live branch, viewer joins and leaves, or the empty-room destroy: it is deleted, or rewritten on the runner's shape when its rule matters for replay. Example: `ReevaluationDrainTests.reevaluationDrainRunsNoLandCode` builds a keeper with a transport and calls `forceShutdown()`. Its rule ("a drain runs no land code") can be asserted through `stepTickOnce` and the replay's end.
+   - The PR counts each group.
 3. Decision A: the public init loses its reevaluation parameters; `.transportAndSink` and its two tests go.
 4. Delete or convert the actor-path live tests (§ Tests), by module; add a core-path test wherever a deleted one pinned something nothing else does.
 5. Bulk-delete Appendix A (a) and whatever the compiler now names as unused.
@@ -155,9 +188,9 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
 | ID | K2-3's answer |
 |---|---|
 | D5 | **Deferred to #954.** #954's join prototype runs against the hand-written join on the core (`KeeperMachine`), not the actor. K2-3 removes the actor harness; the core's interleaving tests (#943 rejoin, #940/#860 ordering, T6/Tk/T8) stay where they run on the core. |
-| D6 | **Handled here.** The join's cancel contract is kept as a plain core test when the differential goes (decision B). |
-| D12 | **Deferred to #954 and #1077.** K2-3 adds no flow. The one-CPU failures on main are #1077. PR C's budget cleared 36 of main's 37. |
-| D14 | **Handled here, input to #954.** The replay owner's 11 entries move to `LandKeeper+ReplayLegacy.swift` (Appendix A, c). That file is the list #954 and #612 work from. |
+| D6 | **Handled here.** The differential cases that pin the join's cancel contract (MF2 on #1004) are kept as plain core tests (decision B):<br>• before the insert, void: `joinCancelledDuringCanJoinIsVoid`, `rejoinCancelledInTheBarrierIsVoid`, `joinCancelledThenCanJoinResolverThrowsIsCancelled`, `joinCancelledThenKickResolverThrowsIsCancelled`, `facadeRejoinCancelledAsTheLeaveEndsIsVoid`, `joinCancelledBeforeItStepsIsVoid`;<br>• after the insert, completes: `joinCancelledDuringOnJoinCompletes`;<br>• the flipped divergences: `joinCancelledBeforeJ…`, `joinCancelledDuringTheKickDiverges`, `joinCancelledDuringOnJoinDiverges`, whose core half is the contract above;<br>• `joinCallerCancelledReparksTheOthers`.<br>The kept tests get a mutant for the cloud: the core's before-insert cancel check removed must fail them. |
+| D12 | **Not applicable for flows; deferred to #954 and #1077.** K2-3 adds no flow. The one-CPU failures on main are #1077; PR C's budget cleared 36 of main's 37. The core tests that K2-3 writes (the kept differential halves and the replacements for deleted actor-path tests) still go through the one-CPU cloud run once, as PR C's did. |
+| D14 | **Deferred to #954 and #612; K2-3 supplies the input.** Designing replay on the flows is #954's and #612's. K2-3 produces the inventory: the replay owner's 11 entries in `LandKeeper+ReplayLegacy.swift` (Appendix A, c). |
 | D15 | **Deferred to #954.** K2-3 deletes the actor's live join and leave, but the CLAUDE.md exceptions name the keeper's resolvers, the freeze drain (#129) and `LandFailureMailbox` (#732), and these stay until flows replace them. K2-3 only rewords a line in that section if a named path is gone. |
 | D17 | **Handled here.** The fakes that stay already clear the way the adapter does (PR C round 5). A kept core half from the differential that uses `CoreDiffTraceTransport` keeps its finite limits. |
 | D1–D4, D7–D11, D13, D16 | **Not applicable.** These rows are about #954's flows, the turn core's scheduling and the budget (#1076). K2-3 deletes code and changes none of them. |
