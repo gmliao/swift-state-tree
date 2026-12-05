@@ -1,6 +1,22 @@
 # Turn core fairness beyond effect workers (#1076)
 
-**Status:** rev 5.1, plan only, for review. Code starts after K2-3 (#700) merges: `TurnCore` and `TurnActor` are shared with it.
+**Status:** rev 5.2, plan only, for review. Code starts after K2-3 (#700) merges: `TurnCore` and `TurnActor` are shared with it.
+
+**Rev 5.2** answers Review r5 (pullrequestreview-6201660323: 3 must-fix, 6 should, 5 nits). The counter's design stands; the fixes are in the test oracles, the CI step and the unit's wording. Each point was read at 3c728337:
+- **MF-1:** MF-2's pin gates every sleep's return, the cancelled ones included, until its snapshot, because a replaced sleeper still hops once (both clocks return on cancellation, and the loop doesn't check it, TAc:666–671). A second case puts a superseded hop on charge 64 (§4, Tests).
+- **MF-2:** the sleeper's cadence fixture is hop-only. It is one sleeper lifetime whose timer step arms the next timer, with no continuation. A mixed fixture keeps hops plus continuations (§4, Tests).
+- **MF-3:**
+  - The wall-clock step runs two invocations, one log each, with their case counts checked (4 and 2), in the Linux variants job, the macOS job and the Windows workflow. So #1074's moved case keeps its three OSes.
+  - The `armed` flag gives way to a deadline-against-cap oracle, which applies to both tests.
+  - Step 1's "counts, not wall clock" line is corrected.
+- **Shoulds:**
+  - S-a: the unit is own-job **starts**. A worker's return is a resumption, not a start, so it is uncharged, and actor entries between yields are at most 2 × `budget`. A gated burst pins this.
+  - S-b: overtaking at the yield is allowed. The pending flags stay set across it. `ownJob` takes a job kind, not a closure. `quiescenceWaiterCancelled` is caller-driven.
+  - S-c: replay's claim is narrowed.
+  - S-d: start counts are kept per site; the remainder fixture's ring stays non-empty; `launch` and `launchGate` each get a mutant.
+  - S-e: B2's admission order.
+  - S-f: the historical probe's real bound.
+- **Nits:** all five are folded. The new D22 row says the hot-path entries are generic-free and `@inlinable` (Main's note from #1087's profile).
 
 **Rev 5.1** folds Review r4's follow-up (issuecomment on 04a0ec2d: 1 must-fix, 3 should, 3 nits), each point read at 3c728337:
 - **MF-2: count and yield per execution context** (§3.1, §3.2, decision F1 revised).
@@ -102,19 +118,22 @@ Rev 5 charged at creation and yielded in the selected job. Its `budget`-th charg
 |---|---|---|---|
 | effect worker (`launch`, TAc:1095) | on the actor | at the task's first statement. The task is created inside an actor method and inherits its isolation, so that statement runs on the actor (today's `if yields { await Task.yield() }`, TAc:1102, moves from creation to here) | the task's body, before `perform` |
 | gate worker (`launchGate`, TAc:1118) | on the actor | the same | the task's body, before `perform` |
-| continuation (`scheduleContinuation`, TAc:712) | on the actor | at its start: the task calls a new async actor entry, `ownJob { continueBatch() }`, which charges and, when due, yields before `continueBatch` | `ownJob` |
-| remainder wake (TAc:931–938) | on the actor | at its start, through `ownJob` | `ownJob { mailboxWoke(remainder: true) }` |
-| edge wake (`post`, `postForTesting`, TAc:161–184) | off the actor (`post` is `nonisolated`) | at its start on the actor, through `ownJob` | `ownJob { mailboxWoke() }` |
+| continuation (`scheduleContinuation`, TAc:712) | on the actor | at its start: the task calls a new async actor entry, `ownJob(.continuation)`, which charges and, when due, yields before `continueBatch` | `ownJob(.continuation)` |
+| remainder wake (TAc:931–938) | on the actor | at its start, through `ownJob` | `ownJob(.remainderWake)` → `mailboxWoke(remainder: true)` |
+| edge wake (`post`, `postForTesting`, TAc:161–184) | off the actor (`post` is `nonisolated`) | at its start on the actor, through `ownJob` | `ownJob(.edgeWake)` → `mailboxWoke()` |
+
+`ownJob` takes a **job kind**, not a closure (r5 S-b). A closure made in `post`, which is `nonisolated`, can't call the actor's synchronous entries unless it takes an `isolated Self` parameter. A kind is a plain enum that `ownJob` switches on after its charge, so no closure crosses to the actor.
 | sleeper's hop (`startSleeper`'s loop, TAc:658–674) | the detached sleeper, off the actor | at the hop's start on the actor. The sleeper awaits a new async actor entry, `timerWokeJob`, which charges and, when due, yields **on the actor** before the synchronous `timerWoke` (TAc:475) | `timerWokeJob` |
 
 What that settles:
-- **The charge and the yield are in the same job** (S-a, MF-2). So the bound reads: **between two executed yield attempts on the actor, at most `budget` of its own jobs start**, for any mix of sites, the sleeper's hops included. Charges are counted in the order the jobs run on the actor, not the order they were created, so a segment that creates more than 64 jobs doesn't move the bound.
+- **The charge and the yield are in the same job** (S-a, MF-2). So the bound reads: **between two executed yield attempts on the actor, at most `budget` of its own jobs start**, for any mix of sites, the sleeper's hops included.
+- **The unit is a job's start, not a resumption** (r5 S-a). A worker's task enters the actor twice: at its start (charged), and when `perform` returns and `complete` / `gateReturned` step (TAc:413, :742), which is the same task resuming, not a new job, and isn't charged. Each return needs a charged start, so between two yields at most `budget` starts and at most `budget` returns run, which is **at most 2 × `budget` actor entries**. Rejected: charging the returns too. It would change #1074's literal counts (every worker would cost two charges) for a burst that the starts already bound. The test that pins the unit holds 128 workers in `perform` past the last yield, then releases them: 128 returns step, and the yield count doesn't move. Charges are counted in the order the jobs run on the actor, not the order they were created, so a segment that creates more than 64 jobs doesn't move the bound.
 - **No job is charged twice** (S-i). The remainder wake is charged at its start, like the edge wake. Rev 5's row 4 charged it at creation and row 5 charged `mailboxWoke` at its start, which needed a "when `!remainder`" carve-out. Every wake is now charged once, when it runs, whichever path created it.
 - **The sleeper's start isn't a charge any more**, and its per-lifetime count (rev 5's §3.2) goes. A sleeper is a detached task that never runs the actor's work itself: each of its wakes is an actor job, charged at `timerWokeJob`. Lifetimes don't matter, so S-b's bound of about 2,016 wakes is gone.
-- **What stays off the actor** doesn't loop by itself. A worker's `perform` runs once per job. The sleeper's `sleep` runs between two hops, and each hop is charged. Nothing off the actor feeds the next step without passing through a charged actor job. So no off-actor counter is needed. The cancellation hop (`callerCancelled`) is created from a caller's task, isn't a self-scheduled job, and isn't charged.
-- **Replay.** A replaying core's wakes are charged the same way. The yield moves only when a job runs, not which ledger entry it takes. Whether a yield reorders a continuation or a timer's wake against a recorded entry is #745's and #756's limit (D14).
+- **What stays off the actor** doesn't loop by itself. A worker's `perform` runs once per job. The sleeper's `sleep` runs between two hops, and each hop is charged. Nothing off the actor feeds the next step without passing through a charged actor job. So no off-actor counter is needed. The cancellation hops (`callerCancelled`, TAc:99–102, and `quiescenceWaiterCancelled`, TAc:811, :834) are created from a caller's task, aren't self-scheduled jobs, and aren't charged.
+- **Replay** (r5 S-c). A replaying core's jobs are charged the same way, and a yield takes no ordinal. But the live run and the replay don't charge the same jobs. A physical replay wake returns before `beginEntry` and takes no ordinal, yet it is a job start and can take charge 64. So which later dispatch yields can differ between the two runs. What that can reorder is a continuation or a timer's wake against another live entry, which #745 and #756 already leave open (D14). The plan claims no more than that: no recorded ordinal moves.
 
-**The yield's boundaries** (S-e):
+**The yield's boundaries** (S-e, r5 S-b). **Overtaking at the yield is allowed:** while an own job is suspended at its yield, other submits run. They can add follow-ups before `continueBatch` captures its due list, or drain the ring before an edge wake checks it. That is the same as a job that hasn't started yet. Each pending flag stays set across the yield and is cleared only by its owner: `continuationScheduled` by `continueBatch` (TAc:684), `mailboxWakeScheduled` by the remainder wake (`mailboxWoke(remainder: true)`, TAc:191). So no second continuation or remainder wake is scheduled meanwhile.
 - **Edge and remainder wake:** the yield is `ownJob`'s first statement, before `mailboxWoke` reads the ring or clears its pending flags. The charge applies even when another entry emptied the ring meanwhile: that wake still ran as a job (`emptyMailboxWakes`, TAc:192).
 - **Continuation, workers:** the yield is the job's first statement on the actor.
 - **Sleeper:** the yield is `timerWokeJob`'s first statement. The sleeper's weak owner lookup (`guard let actor = self`, TAc:670) stays where it is, before the hop: a sleeper whose actor is gone returns without a hop and without a charge. The sleeper's generation and incarnation are checked by `timerWoke` after the yield, as today (TAc:666–674), so a wake that became superseded during the yield is dropped. Its charge counts: the job ran.
@@ -139,7 +158,7 @@ E, E2 and E3 (§2) loop inside **one** segment, so no yield can help. The mainta
 ### 3.4 The policy, the opt-out and the executor
 
 The maintainer's direction: the core fixes the loop, the host sets the policy.
-- **Step 1 (this plan's code):** the mechanism with fixed defaults, `package` constants as `launchYieldBudget` is today: the hop budget 64 and the sleeper's 64.
+- **Step 1 (this plan's code):** the mechanism with fixed defaults, `package` constants as `launchYieldBudget` is today: the one hop budget, 64.
 - **Step 2 (a follow-up in this issue):** a public `TurnCore.Fairness` value (`hopBudget`; `nil` for "unconstrained", Tokio's `task::unconstrained`) passed to `TurnCore`'s initializer with the default above, and a host setting on `NIOLandHostConfiguration` that reaches the keeper's core and the adapter's (#546 B1). Its Public API section in the PR names the initializer's new defaulted parameter (source-compatible).
 - **A custom `SerialExecutor` that owns the drain policy** (Akka's dispatcher `throughput`): rejected here. An executor sees jobs, not which of them the core scheduled for itself, so it can't tell a self-feeding chain from a busy actor; `LandExecutorHost` stays as it is.
 
@@ -149,12 +168,13 @@ The maintainer's direction: the core fixes the loop, the host sets the policy.
 
 ### 3.6 Implementation notes
 
-- **The two async entries** (`ownJob`, `timerWokeJob`) are actor-isolated and `@inlinable`, and each wraps one existing synchronous entry. They are the only new suspension points, and each is a job's first statement. The yields are counted on the actor (`ownJobYieldsForTesting`, renaming `launchYieldsForTesting`), with a per-site charge count beside them.
+- **The two async entries** (`ownJob(_:)`, `timerWokeJob`) are actor-isolated and `@inlinable`, and each wraps existing synchronous entries. They are the only new suspension points, and each is a job's first statement. The yields are counted on the actor (`ownJobYieldsForTesting`, renaming `launchYieldsForTesting`). Beside them is a per-site count of **job starts**, taken at the start, not at scheduling (r5 S-d: `continuationJobs` counts at scheduling).
+- **The hot path stays specialized** (D22). #1087's profile puts the cutover's cost on unspecialized SwiftStateTurns generics. So the per-job hooks this plan adds are `@inlinable` actor methods on the generic actor, like `launch` and `takesLaunchYield` today. The job kind is a non-generic enum, and no closure, existential or protocol witness sits on the per-job path. The charge is an increment and a compare on `TurnCore`'s stored counter. §4's instruction A/B is the check.
 
 ## 4. Order
 
 After K2-3 merges, one pull request, one commit each:
-1. The failing-first tests move into `Tests/SwiftStateTurnsTests` as real tests, red at this commit, each with the plan's link in its doc. They are four of the seven fixtures of `2026-12-05-core-fairness-probes.swift`, as shipped in this plan's PR: B1, B2, C and D. The other three (E, E2, E3) stay in the probe file for #1088. In CI they assert counts, not wall clock (below).
+1. The failing-first tests move into `Tests/SwiftStateTurnsTests` as real tests, red at this commit, each with the plan's link in its doc. They are four of the seven fixtures of `2026-12-05-core-fairness-probes.swift`, as shipped in this plan's PR: B1, B2, C and D. The other three (E, E2, E3) stay in the probe file for #1088. In CI these four are wall-clock tests and run in the wall-clock step, outside the parallel suite (below); the parallel suite's new tests assert counts.
    - **B1, B2, C and D stop through a timer, in the probe's shape.** A task that waits for the chain's first step sleeps 20 ms, then sends `.stop`, as `LaunchYieldTests.timerRunsBesideTheChain` does. The test expects the chain to end stopped, not at its cap.
      - A stopper that sends `.stop` the moment it runs (1076-red's harness, the table in Probes) was green on main under `taskset -c 0` (12 of 12 case runs), while the 20 ms timer ended at the cap 12 of 12 (1076-red2).
      - Likely reason (not verified): the immediate stopper is woken by the chain's first flush, so it is queued while the chain is still between its first job and its next. A timer fires 20 ms in, once the chain's jobs follow each other on the thread it already holds.
@@ -162,19 +182,27 @@ After K2-3 merges, one pull request, one commit each:
      - **With the fix, all four are green on both pools** (`1076-fix-run` at c976770e, cloud): `CoreFairnessTests`, `SelfHopCadenceTests` and `LaunchYieldTests` (9 tests) passed 3 runs of 3 on the default pool and 3 of 3 under `taskset -c 0`. `SwiftStateTurnsTests` passed 297 tests, and the full run exited 0 (1671 tests, 6 known issues). So the yield also turns the default-pool reds green.
      - **Why they were red on the default pool: open** (S-d). A spare thread runs the timer's task, so a held thread doesn't explain it. The code supports several delays between the stopper's send and `.stop`'s step:
        - the stopper must enter the chain's actor, behind the chain's jobs;
-       - B2's continuation releases up to `maxReleasesPerBatch` (16) parked successors and schedules another `continueBatch`. `.stop` is a `.normal` input with `waitsFor: nil`, so it doesn't overtake them;
+       - B2: `.stop` has `waitsFor: nil`, so it bypasses the held-key branch, and once admitted it steps ahead of the parked successors (r5 S-e). What it still waits for is its entry onto the actor, behind the chain's queued jobs, and any mailbox prelude;
        - D's `beginEntry` can take up to eight mails before it admits `.stop`.
 
        Job priority is still a candidate: an actor runs its highest-priority job first, and the chain's jobs could outrank the detached stopper. The green fix-run shows the yield's effect in those cells. It doesn't rule priority out as a cause, and it doesn't explain why `afterBatch` stayed green while `selfQueue` and `selfMail` didn't. The plan needs neither answer.
    - **Where these four tests run** (MF-1). They gate CI, but **outside the parallel suite**:
      - Each is `.enabled(if: WALL_CLOCK_TESTS == "1")`, so plain `swift test` skips them.
-     - CI's existing wall-clock step (`build-and-test.yml:285–297`) gains a second command, `WALL_CLOCK_TESTS=1 swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain`. It runs in a process of its own, with the same did-it-run check (`grep -q` for the test's `✔` line) and `scripts/check-test-run.sh`. That step exists because "beside the parallel suite, CPU-heavy neighbours can starve it", which is this test's risk too.
+     - **Two invocations, one log each** (r5 MF-3): `WALL_CLOCK_TESTS=1 swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain`, and the same with `--filter LaunchYieldTests/timerRunsBesideTheChain`. Each runs in a process of its own. Each log goes through `scripts/check-test-run.sh`, and each is checked for its parameterized count with `grep -qF` on the log file, as `build-and-test.yml:382` does: `Test "<name>" with 4 test cases passed` for the four paths, and `with 2 test cases passed` for #1074's (`.effect`, `.followUp`). A bare `grep -q` for the name would pass on a partial run.
+     - **Where it runs.** Today the wall-clock step (`build-and-test.yml:285–297`) is only in the Linux variants job (`build`, ubuntu-22.04), and #1074's case runs in the parallel suite on Linux, macOS (`build-and-test.yml:896`, `macos-26`) and Windows (`build-and-test-windows.yml`). So the two invocations go into all three, as a step after each job's test step. #1074's case loses no OS. That step exists because "beside the parallel suite, CPU-heavy neighbours can starve it", which is this test's risk too.
      - **Precedent:** `LaunchYieldTests.timerRunsBesideTheChain` (#1074) has the same shape and runs in the parallel suite. Its CI record is short: #1074's heads that carry it (debd8ea9 among them) and main's 3c728337, each green on Linux (ubuntu-22.04), macOS (arm64, 3 CPUs) and Windows. #1074's one failed run, at 5edba908, failed on other wall-clock tests (`LandKeeperLoopPhaseOffsetTests`' real-clock smoke, `ActionJobTests`), not this one. That record is too short to show its load behaviour on the 3-CPU macOS runner, so the same commit moves it into the wall-clock step too, under the same flag.
-   - **Armed, or inconclusive** (MF-1).
-     - The stopper sets a lock-protected `armed` flag right before its 20 ms sleep, and the chain's last step reads the flag.
-     - A run that ended at the cap with `armed` set is red: "starved".
-     - A run that ended at the cap with `armed` unset is **inconclusive**: the timer never ran beside the chain. It records an issue with its own message ("inconclusive: the stopper never armed its timer while the chain ran"). It doesn't pass, and it isn't counted as starved.
-     - The shipped probe's ready latch opened before the stopper waited for the chain's first step, so it showed that the stopper ran, not that its sleep was armed during the chain. The test's flag replaces it.
+   - **The oracle: the deadline against the cap** (MF-1, r5 MF-3). Rev 5's `armed` flag showed that the stopper reached the line before `sleep`, not that 20 ms passed while the chain ran. A stopper descheduled before its sleep, or a chain that caps before the deadline, would make healthy code fail as "starved". So the test records, each with a `ContinuousClock` instant under one lock:
+     - `deadline`: the stopper's sleep start plus 20 ms, set right before the sleep;
+     - `capped`: when the chain's step reached its cap (nil if it stopped);
+     - `stopSent`: when the stopper sent `.stop`;
+     - `stopStepped`: when `.stop`'s step ran.
+
+     The verdict:
+     - **pass:** the chain ended at `.stop`;
+     - **red, "starved":** it ended at the cap with `deadline` set and `capped >= deadline`. The 20 ms passed during the chain and the stop didn't step. The message gives `stopSent`, so a stop sent and not stepped is told apart from a stopper that never ran;
+     - **inconclusive**, `Issue.record` with its own message: it ended at the cap with `deadline` unset or `capped < deadline`, so the chain finished before the window opened. It fails the run, and it isn't counted as starved.
+
+     The same oracle replaces `timerRunsBesideTheChain`'s check when it moves. The shipped probe's ready latch opened before the stopper waited for the chain's first step, so it showed that the stopper ran, nothing more.
 2. §3.1: the per-actor counter, charged at each own job's start on the actor, through `ownJob`, `timerWokeJob` and the workers' task bodies, as its table says.
 3. §3.2: the sleeper's hop through `timerWokeJob`, with no count in the detached task.
 4. The solutions entry `2026-12-05-never-suspending-effect-chains-hold-a-pool-thread.md` gains the paths beyond workers. The entry for the synchronous loops is #1088's.
@@ -183,15 +211,24 @@ Step 2 of §3.4 is a later pull request in this issue.
 
 **Tests** (MF-3, MF-1): the **parallel suite gates on exact counts and site-isolated mutants, not wall clock**. The four 20 ms stop tests of step 1, and #1074's `timerRunsBesideTheChain`, gate in CI's wall-clock step, in a process of their own, with "inconclusive" recorded as an issue (step 1). A probe's bystander and stop timing are diagnostics, reported on the cloud, never a CI pass or fail. A probe run whose observation window was missed (the stopper not ready) is "inconclusive", never green.
 - **Cadence, per job site, with literal counts** (127 charges give one yield, 128 give two), as `LaunchYieldTests` does: continuation, edge wake, remainder wake, worker, sleeper hop. The edge wake and the remainder wake are separate tests (S-1). **Each fixture asserts that it reached its site** (S-g):
-  - the continuation case counts `continuationJobs`;
+  - each counts its site's **job starts** (§3.6), not `continuationJobs`, which counts at scheduling (r5 S-d);
   - the edge case counts the wakes, with `emptyMailboxWakes == 0` and no remainder;
-  - the remainder case counts remainder wakes, plus exactly one edge wake (the seed's);
-  - the sleeper cases count the hops (`timerWokeJob` entries) and `sleeperStartsForTesting`.
+  - the remainder case counts remainder wakes, plus exactly one edge wake (the seed's). Its chain keeps the ring non-empty after the seed's edge wake (each step posts its successor before the batch takes the last mail), because a self-post that finds the ring empty makes another edge wake even while the remainder chain runs (r5 S-d);
+  - the sleeper cases count the hops (`timerWokeJob` entries) and `sleeperStartsForTesting`;
+  - the worker cases run `launch` and `launchGate` each on its own (r5 S-d).
 - **One counter across sites** (S-g): 63 edge wakes plus 1 sleeper hop give one yield, and 62 plus 1 give none. Every site stays under 64 while the total crosses it, so a per-site counter gives no yield there.
-- **MF-2's pin, an actor chain that restarts the sleeper every step.** Each step arms a deadline earlier than the sleeper's target, so `armDeadline` cancels the sleeper and starts another (TAc:646–648), and arms an `.afterBatch` follow-up, so the chain runs on continuations. 127 continuations give one yield and 128 give two, on the actor, with `sleeperStartsForTesting` equal to the steps and no hop (the deadlines never come due on the test clock). Rev 5's charge-at-creation gives a different count, and a design whose yield runs in the sleeper gives none on the actor.
+- **MF-2's pin, an actor chain that restarts the sleeper every step.** Each step arms a deadline earlier than the sleeper's target, so `armDeadline` cancels the sleeper and starts another (TAc:646–648). Each step also arms an `.afterBatch` follow-up, so the chain runs on continuations.
+  - **Every sleep's return is gated** (r5 MF-1). A cancelled sleeper still hops once, because both `SystemTurnClock.sleep` and the test clock return on cancellation, and the loop doesn't check `Task.isCancelled` before the hop (TAc:666–671). That hop is a job start and is charged. So the test clock holds every sleep's return, cancelled ones included, behind a test gate.
+  - At the snapshot after the chain, with no sleep released, it asserts: starts equal the steps, continuations 127 → one yield and 128 → two, and **zero hops**. Then it releases the gate and drains. The superseded hops drop at the generation check (`supersededWakesForTesting` equals the replaced sleepers), and the yields grow only by those hops' charges.
+  - Rev 5's charge-at-creation gives a different count, and a design whose yield runs in the sleeper gives none on the actor.
+- **A superseded hop on charge 64** (r5 MF-1). 63 continuation starts, then one replaced sleeper's gated hop is released. It takes charge 64: one yield attempt, zero fires (the generation check drops it), and the replacement sleeper is unchanged (same generation, same target).
 - **The literal counts move from the draft fix** (`wip/1076-fix` at c976770e, local and unbuilt). The replaced-sleeper test expected one yield per 64 starts; now starts cost nothing, and it becomes MF-2's pin. The cross-site test's sleeper start becomes a sleeper hop. The draft is re-cut once this plan is GO.
 - **The site behind each probe** (S-3): P1's and P2's chains each assert that their steps arrived through `continueBatch` (a per-site count), so that both really reach the continuation site.
-- **The sleeper:** 128 hops give two yield attempts on a test clock that returns at once, across sleeper lifetimes of one wake each (each round's step arms the next timer from an `.afterBatch` follow-up, after the heap emptied). The count matches one counter whatever the lifetimes.
+- **The sleeper, hop-only** (r5 MF-2). Rev 5.1's fixture re-armed from an `.afterBatch` follow-up, which is itself a charged continuation: 128 hops cost about 255 charges, so it couldn't tell the timer site's mutant apart at 127 and 128.
+  - The fixture is now **one sleeper lifetime with no other charged job**. Each timer's step arms the next timer at `turn.now`. While the sleeper is awake an arm only pushes (`armDeadline`, TAc:638–647). An entry armed during a wake isn't due in that wake, because the due list is taken first (`timerWoke`). So each hop fires one timer, and the next hop fires the next.
+  - On a test clock that returns at once, 127 hops give one yield attempt and 128 give two. `sleeperStartsForTesting` is 1, and the continuation starts are 0.
+- **Mixed, hops and continuations:** the old shape (each round re-arms from an `.afterBatch` follow-up) is kept for lifetimes. It asserts hops plus continuation starts, summed against the yields.
+- **A completion burst** (r5 S-a): 128 workers held in `perform` past the last yield, then released. The 128 returns step, and `ownJobYieldsForTesting` doesn't move. This pins the unit (§3.1).
 - **The input cap yields to other inputs between batches: holds on main, no fix here** (from K2-3: the actor test `LandKeeperInputTurnTests.otherJobsRunBetweenInputTurns`, at LandKeeperInputTurnTests.swift:366, deleted with the actor path; recorded on #1076). Input turn batches stop at `inputTurnBatchLimit`. On the actor, other actor jobs ran between two batches. On the core, a job that a batch's step starts reaches the core only after that step, so it depends on how the next batch is reached:
   - **The exact predicate** (S-f) is `!outcome.record.isEmpty` in the tickless core drain (KM:2545). A batch refused or skipped before `appliedOrder` (a late re-entry outside the frame, KM:2541, which `continue`s) has an empty record and drains the next batch inline, in the same step.
   - **A batch that applied or rejected an input** has a non-empty record whether or not the land records, **because of one coupling** (S-h). On a non-recording land `makeTurnRecord` returns an empty record for actions and client events (LK:8300, :8354, :8718: their entries are built only `if behavior.recordsInputs`). The record turns non-empty only because `inputTurnBody` then sets `record.passes` whenever `appliedOrder` isn't empty (LK:9416–9420), and that assignment isn't guarded by `recordsInputs`. So the batch ends its step at `.awaitRecordTaken`, a worker, and the next batch runs after `.recordTaken`, in a later job. That worker is one of §3.1's charged jobs. **A future change that skips `passes` when nothing records would remove this hop**, and with it the yield between batches. K2-3's test (below) is the guard: it fails if that happens.
@@ -207,7 +244,8 @@ Step 2 of §3.4 is a later pull request in this issue.
 - the charge removed at `scheduleContinuation`: the continuation cadence test;
 - at the remainder wake: the remainder-wake test (the edge-wake test passes);
 - at the edge wake's `ownJob`: the edge-wake test. In the remainder-wake test (S-g, units), the case with **127 remainder wakes** fails too: with the seed's edge wake that is 128 charges, so 2 yields, and the mutant gives 1. The case with **126 remainder wakes** (127 charges) gives one yield attempt either way, so it can't see this mutant;
-- at `timerWokeJob`: the sleeper cadence test;
+- at `timerWokeJob`: the hop-only sleeper test (127 hops give one attempt instead of the mutant's none, 128 give two instead of none);
+- at `launch` and at `launchGate`, each on its own: that site's worker cadence test (r5 S-d);
 - a charge put back at `startSleeper` (rev 5's design): MF-2's pin;
 - the yield moved into the detached sleeper (the shape MF-2 rejects): MF-2's pin, whose actor-side yield count drops;
 - the shared counter split per site: the cross-site test;
@@ -218,7 +256,7 @@ Step 2 of §3.4 is a later pull request in this issue.
 - an active mailbox with wakes;
 - due-now timers and real-sleep timers, with the wake-to-dispatch tail latency (p50, p99, max) in the real-sleep cell (S-2).
 
-The added cost is one increment per self-scheduled job and one per sleeper wake. A regression above max(0.5 %, 3 × the A/A spread) stops for the maintainer.
+The added cost is one increment and one compare per own job's start, the sleeper's hops included. A regression above max(0.5 %, 3 × the A/A spread) stops for the maintainer.
 
 ## 5. #954's checklist
 
@@ -226,10 +264,10 @@ The added cost is one increment per self-scheduled job and one per sleeper wake.
 |---|---|
 | D1–D6 | Not applicable: no flow, no join path. |
 | D7 | Related, not handled here: the scheduling choice at the source is #954's chain API (§3.5); this is the backstop. |
-| D8 | **Handled:** `continueBatch`, `.afterBatch`, the mailbox's two wakes, the sleeper's wakes and its start are covered by §3.1 and §3.2, not only `launch`/`launchGate`. |
+| D8 | **Handled:** `continueBatch`, `.afterBatch`, the mailbox's two wakes and the sleeper's hops are covered by §3.1 and §3.2, not only `launch`/`launchGate`. A sleeper's start isn't a job on the actor and isn't charged. |
 | D9 | **Handled in two steps:** fixed defaults now; the host policy and the opt-out in §3.4's step 2. The custom executor is rejected with its reason. |
 | D10 | **Covered by path A, two re-arms traced separately** (MF-4). Both are production worker chains that end in `turn.request(.syncFollowUp…)` (KM:1911) → `launch`, run by `LiveLandTurns.perform`'s `.syncFollowUp` (LLT:502), so #1074's budget bounds both and §3.1 keeps that charge. (1) **Leftover joins:** ready joiners left over a commit's flip budget → `scheduleJoinSyncTurn(after: .zero)` (LandKeeper.swift:7876) → a `.joinSync` follow-up. It re-arms while the port reports joins awaiting sync, and the stock adapter clears that by flipping them (#1083 D10 (a)). (2) **Retained events:** `keepsEvents` → `requestSyncTurnAfterThisTurn(reason: .keptEvents)` (LandKeeper.swift:7882) → an `.afterTurn` follow-up. With the stock adapter it is unreachable: `keepsEvents` is false after every committed phase (#1083's P7). A custom transport can still reach it, and `KeepsEventsTransport` pins that chain to a bound. |
-| D11 | **Handled:** each path has a failing-first test and a cadence test with literal counts, the site behind P1 and P2 is asserted (S-3), and the charges stay test-visible (`launchYieldsForTesting` becomes `ownJobYieldsForTesting`, a count of executed yields, with a per-site charge count beside it). |
+| D11 | **Handled:** each path has a failing-first test and a cadence test with literal counts, the site behind P1 and P2 is asserted (S-3), and the charges stay test-visible (`launchYieldsForTesting` becomes `ownJobYieldsForTesting`, a count of executed yield attempts, with a per-site count of job starts beside it). |
 | D12 | **Partly handled** (S-g). Each probe ran on one CPU on Linux (`taskset -c 0`) and on the default pool. **The strict one-thread macOS cell is still pending**: no macOS host has been free. The Linux width fields report CPU availability (`activeProcessorCount`, `Cpus_allowed_list`), not the number of worker threads, so a one-CPU Linux run isn't a one-thread run. The parallel suite's tests assert counts, so they don't depend on the pool; the wall-clock step's tests run on CI's default pools. |
 | D13 | Not applicable: no waits. |
 | D14 | **Answered, with #745 kept open.** This plan splits no segment. A yield, though, can move a continuation or a timer's wake relative to another live entry, and the mail ledger doesn't place continuations: that is #745's open limit (`MailReplayTests.swift:169`). Timer wakes grouped in replay are #756's (TAc:507), which the yields touch the same way. The yields add live orderings that fall in that gap for an adopter that records mail and also runs continuations. The keeper's core has no mailbox yet. #745 stays open, and this plan doesn't close it. |
@@ -240,6 +278,7 @@ The added cost is one increment per self-scheduled job and one per sleeper wake.
 | D19 | **Moved to #1088** (§3.3): the per-entry tripwire and its action. Bounded fairness inside a segment (the one-queue spill) stays with #954's chain API, with the contract rev 3 listed. |
 | D20 | Not applicable: this plan adds no **new** cross-actor request; the yields are in the core's own jobs. The existing writer-drain follow-up is out of scope here (#1084's D20 row). |
 | D21 | Not applicable here: the input-turn and slot waits that #953 excludes belong to #954's flow `Wait` (#1084's D21). This plan parks no wait. |
+| D22 | **Handled** (§3.6): the per-job hooks are `@inlinable` methods on the generic actor, with a non-generic job kind and no closure or existential on the path, so they specialize with their adopter (#1087's profile: the cutover's cost is unspecialized generics). The instruction A/B checks it. |
 
 ## 6. Risks
 
@@ -294,7 +333,7 @@ Run 2's default-pool `fair` and 1076-red2's default-pool reds (`selfQueue`, `sel
   - **A ready latch.** The stopper task signals that it is running before the chain starts. A run whose stopper never started is reported as "no evidence", not as starved.
   - **An independent bystander.** A second actor pings itself every 1 ms. Its ping count while the chain runs is the measure, not `.stop` alone.
   - **Counts.** Steps, and the bystander's pings during the chain. The per-site yield counts exist only after the fix, in the code PR's tests.
-  - **A verdict per run:** `fair` (stopped), `starved` (capped, zero pings), `capped-with-bystander`, or `inconclusive` (the stopper wasn't ready within 1 s).
+  - **A verdict per run:** `fair` (stopped), `starved` (capped, zero pings), `capped-with-bystander`, or `inconclusive` (the stopper wasn't ready within 1 s). That 1 s isn't the real bound (r5 S-f): `SelfChainStarted.wait()` ignores cancellation, so the task group's timer child can't end the latch child, and the group waits for it. The process timeout below is the backstop.
   - **The worker width.** `ProcessInfo.activeProcessorCount`, the CPUs allowed (`Cpus_allowed_list` from `/proc/self/status` on Linux) and `LIBDISPATCH_COOPERATIVE_POOL_STRICT`, printed beside the result. Under `taskset -c 0` that is one CPU, not one thread: the Linux pool can time-slice more workers on it. `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` is the one-thread run, and it needs a macOS host: a macOS CI runner or cloud host, not the Linux cloud worker and not the Mac build slot (nit).
   - **An out-of-process hang bound** (`timeout 120 swift test …`): the start call is `.ignoresCancel`, so `.timeLimit` can't end a stalled chain. The chain's 150,000-step cap stays as the in-process bound.
   - Rev 1's rule "a path that ends `.stop` on one thread before the fix is not a starvation path, and the plan drops its fix" is withdrawn: under one CPU, `.stop` can come from time-slicing. The decision reads the bystander's pings and the per-site counters.
@@ -325,5 +364,5 @@ Run 2's default-pool `fair` and 1076-red2's default-pool reds (`selfQueue`, `sel
 
 ## Questions
 
-- **Q1 (maintainer):** one shared hop budget for A, B1, B2 and D (recommended, §3.1), or one per path in `maxFiresPerWake`'s shape?
+- **Q1 (maintainer):** one hop budget per actor for A, B1, B2, C and D (recommended, §3.1), or one per path in `maxFiresPerWake`'s shape?
 - **Q2:** moved to #1088 with path E (maintainer, 2026-12-05).
