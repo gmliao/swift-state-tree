@@ -148,6 +148,10 @@ extension LiveLandTurns {
         } catch {
             throw JoinError.landShuttingDown
         }
+        // The keeper's `.join`. The core runs a join's checks and its insert in one step, so the
+        // facade holds before the call goes in, as `.leave` does: the join hasn't inserted, and
+        // anything behind it in the adapter's queue waits (#555's harness on the core, K2-3).
+        await keeperHolds.holds.at(.join)
         let cancellation = KeeperCallerCancellation()
         let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation)
         let reply: KeeperReply<State>
