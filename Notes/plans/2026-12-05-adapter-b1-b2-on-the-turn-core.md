@@ -146,7 +146,7 @@ Rev 13 §3.2's hold list, minus the legacy driver's: `failedPlanFollowUp` and `s
 
 ## 7. Order and overlap
 
-- **K2-3 (#700) first.** It collapses the path rows in the adapter's sync test files B2 rewrites, deletes the `.transportAndSink` witnesses in LKT (`syncNowFromTransport`, `syncBroadcastOnlyFromTransport`, step 5), and moves the golden harness onto the core (the maintainer, 2026-12-05). B1 touches only TA and a new file, but its gate needs the harness on the core, so B1 lands after K2-3 too, unless Main schedules it earlier against the actor-path harness.
+- **K2-3 (#700) first.** It collapses the path rows in the adapter's sync test files B2 rewrites, deletes the `.transportAndSink` witnesses in LKT (`syncNowFromTransport`, `syncBroadcastOnlyFromTransport`, step 5), and moves the golden harness onto the core (the maintainer, 2026-12-05). B1 lands after K2-3 too (decided 2026-12-05): it touches the same adapter files, its gate needs the harness on the core, and the flow keeps no stacked chains.
 - **#1040** (keyed state re-read after an await) is B3's: its sites are membership, join and inbound. No overlap with B1/B2 (comment on #1040, 2026-12-05).
 - **#387** (server-originated inputs) isn't needed: the adapter's results come back as its own core's inputs.
 - **Rev 13's B3–B6 outlines** read B2 as written there. B3's plan is checked against this one (the repair's key, the lag view, the nested-query rule for membership queries).
@@ -167,8 +167,8 @@ Environment: reading at 3c728337 (`git show`/`grep` on `origin/main`, macOS). No
 - **P4 (verified, existing code):** a generic actor with a borrowed executor conforms to `TurnActor` with a `@concurrent nonisolated perform`: `LiveLandTurns<State: StateNodeProtocol>: TurnActor` (`LiveLandTurns.swift:149`, :165), compiled and tested on main.
 - **P5 (verified, read):** the sync and lag state inventory in §4.1 and the timers in §4.5, read at 3c728337 and spot-checked: TA:205 `var syncSkips = SyncSkipCounts()`, :208 `var backgroundSyncTasks: [UInt64: Task<Void, Never>] = [:]`, :389 `private var syncLag: [SessionID: SyncLagSession] = [:]`, :413 `private var syncEngine = SyncEngine(for: State.self)`, :685 `private var syncPhaseCommits: UInt64 = 0`, :3532–3537 the lag timer's `while !Task.isCancelled { try? await safeTaskSleep(for: interval) … }`, :3389–3395 the repair's ticket before its sleep. Open from the read: whether the plan-time `mutating` `SyncEngine` calls write engine storage or only stage into the plan (`SyncEngine.swift:786`, :1032, :1119, :1347, :1385); B2's code settles it, and either way they run inside the answer.
 - **P6 (verified, read):** `syncBroadcastOnly` has no public entry; `_syncBroadcastOnlyImpl` (TA:5330) is reached only from `syncBroadcastOnlyFromTransport` (LKT:24), which LKT:14–25 says no keeper calls on this adapter.
-- **P7 (pending, needs a build):** D10 (b): on main, an event kept across commits on a land without periodic sync. A test counts the keeper's `.keptEvents` turns while one event stays queued; bounded or not decides D10's row.
+- **P7 (pending, needs a build):** D10 (b): `Notes/plans/2026-12-05-adapter-b1-b2-kept-events-probe.swift`. With the real adapter on a tickless land, five shapes of out-of-phase event (to the joined player, to all, to an absent player, to a connected session that never joined, and with a state change in the same sync) × three encodings (`json`, `opcode`, `messagepack`): one `syncNowReportingOutcome()`, then whether the keeper's requested turns settle within the hang bound and how many `.keptEvents` turns the sync asked for. Not run yet; D10's row stays "pending P7" until it is.
 
 ## Questions
 
-- Does B1 wait for K2-3 too (§7), or go first against the actor-path harness? Recommended: wait; B1 is small and its gate is the harness.
+None open. (B1's order was asked in the first draft and is decided in §7.)
