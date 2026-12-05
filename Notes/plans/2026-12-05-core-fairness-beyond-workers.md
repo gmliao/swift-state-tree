@@ -139,7 +139,7 @@ Step 2 of §3.4 is a later pull request in this issue.
 **Mutants** (cloud), each isolated to one site, and the test that kills it:
 - the charge removed at `scheduleContinuation`: the continuation cadence test;
 - at the remainder wake: the remainder-wake test (the edge-wake test passes);
-- at `mailboxWoke`'s start: the edge-wake test (the remainder-wake test passes);
+- at `mailboxWoke`'s start: the edge-wake test. The remainder-wake test's 127 case also fails, because its chain has one edge wake (the seed's) among its charges; its 126 case passes.
 - at `startSleeper`: the replaced-sleeper test;
 - the sleeper's count never reaching the budget: the sleeper cadence test;
 
