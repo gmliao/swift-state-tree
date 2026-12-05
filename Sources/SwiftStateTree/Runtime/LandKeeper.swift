@@ -7954,3 +7954,20 @@ package enum LandKeeperTesting {
     /// starts it, and a core twin copied before then runs it on the core (K2-2 commit 1a).
     @TaskLocal package static var defersInitialization = false
 }
+
+// #1087 CMO probe, NOT FOR MERGE. Cross-module optimization serializes only what this module's
+// public entries reach. `submitAction(…ticket:)` is `package` and called only from other modules
+// (the transport adapter), so it stays unserialized, and a client outside the package runs the
+// whole action path generic. This public caller makes it reachable, to measure what CMO
+// specialization of the turn path is worth. `handleClientEvent(…ticket:)` needs no probe: the
+// public `handleClientEvent(_:playerID:clientID:sessionID:)` already calls it.
+extension LandKeeper {
+    public func _cmoProbeSubmitAction(
+        _ envelope: ActionEnvelope,
+        playerID: PlayerID,
+        clientID: ClientID,
+        sessionID: SessionID
+    ) async throws {
+        _ = try await submitAction(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced)
+    }
+}
