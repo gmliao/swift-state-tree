@@ -203,7 +203,9 @@ Step 2 of §3.4 is a later pull request in this issue.
   - a batch whose record isn't empty continues after `.recordTaken`;
   - a batch whose record is empty loops in the same step (`inputDrainStep`'s `while true`).
 
-  Test first, at step 1: queue more than one batch of inputs, have the first batch's step start a job, and assert the job's input steps before the second batch's first input. Run it with a recording land and with a non-recording one. If it is red, the fix goes in this pull request: the drain continues through a charged job (`.inputDrainDue` queued, §3.1's counter) instead of looping in the step, and the fix gets a cadence test of its own.
+  Test first, at step 1 (written on `feat/1076-core-fairness-tests`: `LandKeeperInputTurnTests.otherJobsRunBetweenInputTurnsOnTheCore`). A freeze holds 74 inputs. The resume queues them in one step, and one drain takes them as a batch of 64 and a batch of 10. The first batch's step starts a job that reads the queue when it runs: if it finds 10 inputs left, it ran between the batches; if it finds 0, it ran after both. On a land that doesn't record, the job finds 0 at this commit.
+  - **No recording variant.** On a recording land the first batch ends at its record effect. Whether the job or `.recordTaken` steps first is then a race between two hops, so a test there would be flaky, not red.
+  - **If it is red, the fix goes in this pull request.** The drain continues to its next batch through a job on the actor instead of looping in the step: a continuation charged to §3.1's counter, not `turn.queue(.inputDrainDue, behind: .land)`, because a queued input steps in the same segment. The fix gets a cadence test of its own.
 - **The probes** (§Probes), on the cloud: one CPU on Linux (`taskset -c 0`), the strict one-thread pool on a macOS cloud or CI host, and the default pool, each run under `timeout 120`, with the worker width printed. They are evidence for the plan, not CI gates.
 - `swift test` and the turn core's benches unchanged in output.
 
