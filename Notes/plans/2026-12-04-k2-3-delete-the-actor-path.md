@@ -261,6 +261,7 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
 
   The Mac compares only decoded views (the goldens were recorded on CI's toolchain). The bytes are compared by the pinned-image harness job.
 - **Step 2's evidence** (§ Step 2): the full debug run after each of its two commits. SwiftStateTreeTests ran 1671 tests in 184 suites after the conversion and 1656 in 182 after the sort; the other eight runners were unchanged (290, 88, 1103, 34, 395, 89, 146, 3). A grep for `mode: \.reevaluation` over Sources, Tests and Examples finds only `LandKeeper.swift`'s own forwarding. The two cloud results at 1c51121d are quoted in § Step 2.
+- **Step 3's evidence:** the debug build, then a full debug run after the change. All nine runners are unchanged from step 2 (290, 88, 1103, 1656 with 6 known issues, 34, 395, 89, 146, 3). A grep for `ReevaluationOutputMode|reevaluationOutputMode|mode: \.reevaluation|reevaluationSource:` over Sources, Tests, Examples, Tools and docs finds only the designated and `package` inits in `LandKeeper.swift`. GameDemo's EncodingBenchmark is a separate package, so it isn't built here; CI's Examples job builds it.
 - **Appendix A is Code-2's rev 2 as committed:** a diff of the appendix against `0b59910b`'s file shows only the demoted headings and the one omitted scratch-file line.
 
 ---
