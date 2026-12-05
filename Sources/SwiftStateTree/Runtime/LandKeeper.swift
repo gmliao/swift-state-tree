@@ -65,7 +65,11 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     /// The start of a failed land's teardown task (#535), before it tells the transport: the
     /// failing segment has already cleared the players and installed `drainTask`.
     case landFailedTeardown
-    /// Both `join` variants, after their checks and before the player insert.
+    /// A join, before its call goes in. On the core (every live keeper) it fires at the facade,
+    /// before the join's checks: a join that will be denied arrives here too, and nothing is
+    /// reserved yet. The core's steps are synchronous, so no hold can sit between a join's checks
+    /// and its insert. The actor's join, until K2-3 removes it, fires it after its checks and
+    /// before the insert.
     case join
     /// The start of `leave(playerID:clientID:sessionID:)`.
     case leave
