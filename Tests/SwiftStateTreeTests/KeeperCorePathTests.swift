@@ -1,11 +1,10 @@
 // Tests/SwiftStateTreeTests/KeeperCorePathTests.swift
 //
 // #700 K2-2 4d-5 step 3a (plan `Notes/plans/2026-12-03-k2-2-4d-5-cutover.md`): a live keeper
-// built under `LandKeeperTesting.path == .core` owns its state through a turn core it builds in
-// its init, and its entries with a facade twin forward to that core. The default stays the
-// actor path until the switch. And the transport cycle (Review S1 on #1017): an attached
-// transport that holds its keeper, as the adapter does (`TransportAdapter.keeper`), is released
-// with the keeper on every exit that drains, on both paths.
+// owns its state through a turn core it builds in its init, and its entries with a facade twin
+// forward to that core. And the transport cycle (Review S1 on #1017): an attached transport
+// that holds its keeper, as the adapter does (`TransportAdapter.keeper`), is released with the
+// keeper on every exit that drains.
 
 import Foundation
 import Testing
@@ -278,29 +277,17 @@ private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
 /// OnInitialize's validate throws it: a synchronous initialization failure.
 private struct SyncInitFailure: Error {}
 
-/// The path a case builds its keeper on.
-enum CorePathCase: String, CaseIterable, Sendable {
-    case actor, core
-    var path: LandKeeperPath { self == .actor ? .actor : .core }
-}
-
 @Suite("A live keeper on the core path (#700 K2-2 4d-5 step 3a)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct KeeperCorePathTests {
-    @Test("By default a live keeper builds a core since the switch (PR C); `.actor` builds the actor path")
-    func defaultIsCorePath() {
+    @Test("A live keeper builds a core")
+    func liveKeeperBuildsACore() {
         let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         #expect(keeper.liveTurns != nil)
-        let actorKeeper = LandKeeperTesting.$path.withValue(.actor) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-        }
-        #expect(actorKeeper.liveTurns == nil)
     }
 
     @Test("Under .core, a live keeper builds its core, which runs OnInitialize, the join and the leave; the keeper's own model is not touched")
     func coreAnswersTheEntries() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         let core = try #require(keeper.liveTurns)
         #expect(core.ownerKeeper === keeper, "the core's weak owner is filled at the keeper's init")
         guard case let .host(host) = core.executorSource else { Issue.record("a host source"); return }
@@ -316,28 +303,19 @@ struct KeeperCorePathTests {
         #expect(await keeper.differentialReadForTesting().model.didInitialize == false)
     }
 
-    @Test("An entry that doesn't initialize on the actor path doesn't initialize on the core either: a setTransport sends no .initialize", arguments: CorePathCase.allCases)
-    func setTransportDoesNotInitialize(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-            }
+    @Test("An entry that doesn't initialize doesn't initialize on the core: a setTransport sends no .initialize")
+    func setTransportDoesNotInitialize() async throws {
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         }
         let transport = CycleTransport()
         await keeper.setTransport(transport)
         #expect(await keeper.isDebugFrozen() == false)
-        switch path {
-        case .actor:
-            #expect(await keeper.differentialReadForTesting().model.didInitialize == false)
-        case .core:
-            let core = try #require(keeper.liveTurns)
-            #expect(await core.logForTesting().isEmpty, "the setTransport and the read ran no OnInitialize")
-        }
+        let core = try #require(keeper.liveTurns)
+        #expect(await core.logForTesting().isEmpty, "the setTransport and the read ran no OnInitialize")
         // The first initializing entry initializes, after the transport.
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        if case .core = path {
-            #expect(await keeper.liveTurns?.logForTesting() == ["initialize", "join:p1"])
-        }
+        #expect(await keeper.liveTurns?.logForTesting() == ["initialize", "join:p1"])
         await keeper.forceShutdown()
     }
 
@@ -345,13 +323,11 @@ struct KeeperCorePathTests {
     func initTransportWitnessReentryIsRefused() async throws {
         let transport = ReenteringWitnessTransport()
         // Deferred, so no eager start binds the core before the witness is armed.
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<RoutingPinState>(
-                    definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
-                    transport: transport
-                )
-            }
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<RoutingPinState>(
+                definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
+                transport: transport
+            )
         }
         transport.arm()
         // The step's guard refuses the re-entry and fails the land (`keeperReentry`), as the
@@ -372,13 +348,11 @@ struct KeeperCorePathTests {
         weak var weakTransport: ReenteringWitnessTransport?
         do {
             let transport = ReenteringWitnessTransport()
-            let keeper = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeperTesting.$defersInitialization.withValue(true) {
-                    LandKeeper<RoutingPinState>(
-                        definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
-                        transport: transport
-                    )
-                }
+            let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<RoutingPinState>(
+                    definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
+                    transport: transport
+                )
             }
             transport.arm()
             await #expect(throws: JoinError.self) {
@@ -401,16 +375,14 @@ struct KeeperCorePathTests {
         #expect(weakTransport == nil, "the transport is released")
     }
 
-    @Test("A failed initialization tells the transport given at init that the land is destroyed", arguments: CorePathCase.allCases)
-    func failedInitializationNotifiesTheInitTransport(_ path: CorePathCase) async throws {
+    @Test("A failed initialization tells the transport given at init that the land is destroyed")
+    func failedInitializationNotifiesTheInitTransport() async throws {
         let transport = CycleTransport()
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<DeadlineTestState>(
-                    definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
-                    landID: "init-failure:throw:notify-\(path.rawValue)", transport: transport
-                )
-            }
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<DeadlineTestState>(
+                definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                landID: "init-failure:throw:notify-core", transport: transport
+            )
         }
         await #expect(throws: JoinError.self) {
             try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
@@ -426,9 +398,7 @@ struct KeeperCorePathTests {
     /// keeper's own model, which would answer if the forward were gone, stays untouched.
     @Test("Under .core, the input entries forward: join(session:), the action entries, the client event and the server input reach the core")
     func inputEntriesForward() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         let core = try #require(keeper.liveTurns)
         _ = try await keeper.join(session: PlayerSession(playerID: p1.rawValue), clientID: c1, sessionID: s1, services: LandServices())
         let action = ActionEnvelope(typeIdentifier: String(describing: RoutingPinAction.self), payload: AnyCodable(RoutingPinAction(tag: "a")))
@@ -447,9 +417,7 @@ struct KeeperCorePathTests {
 
     @Test("Under .core, the debug entries forward: a freeze is the core's, its drain and resume too")
     func debugEntriesForward() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         let core = try #require(keeper.liveTurns)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
@@ -468,9 +436,7 @@ struct KeeperCorePathTests {
     @Test("Under .core, the sync queries forward: the core's attached port gets a ticket and a sync turn, which the keeper's model, with no port, would refuse")
     func syncQueriesForward() async throws {
         let transport = CycleTransport()
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await keeper.syncTurnTicket(via: transport) != nil)
         // The core runs the phase for the port it holds; the keeper's model, with no port bound,
@@ -482,9 +448,7 @@ struct KeeperCorePathTests {
 
     @Test("Under .core, settleTurn forwards: a freeze the core holds settles through a settle port; the keeper's own model, never frozen, would refuse it (P-B3)")
     func settleTurnForwards() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         await keeper.awaitInitialization()
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
         let port = CoreSettlePort()
@@ -499,9 +463,7 @@ struct KeeperCorePathTests {
     @Test("Under .core, requestJoinSyncTurn forwards: the core's attached port has joins waiting, so the core runs one join sync turn; the keeper's own model, with no port, runs none (P-B3)")
     func requestJoinSyncTurnForwards() async throws {
         let transport = JoinsAwaitingTransport()
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
         let core = try #require(keeper.liveTurns)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await core.joinSyncRequestTurnsForTesting() == 0)
@@ -521,9 +483,7 @@ struct KeeperCorePathTests {
         first.open()
         defer { gate.open() }
         let transport = GatedDestroyTransport(gate: gate, order: order)
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
         let core = try #require(keeper.liveTurns)
         await core.onAwaitDrainedParkForTesting { firsts.append("parked"); Task { await first.arrive() } }
         let stopping = Task { await keeper.forceShutdown() }
@@ -550,10 +510,8 @@ struct KeeperCorePathTests {
 
     @Test("Under .core, awaitInitialization() initializes the core, not the keeper's own model")
     func awaitInitializationForwards() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-            }
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         }
         // Bounded: the call ignores cancellation, so a forward that parks it must fail by name.
         guard case .finished = await raceDeadline(.seconds(10), { await keeper.awaitInitialization() }) else {
@@ -566,10 +524,8 @@ struct KeeperCorePathTests {
 
     @Test("Under .core, forceShutdown() stops the core: a later join is refused, and the keeper's own model neither initialized nor drained")
     func forceShutdownForwards() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-            }
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         }
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         await keeper.forceShutdown()
@@ -583,10 +539,8 @@ struct KeeperCorePathTests {
 
     @Test("Under .core, initialize() is the core's: it runs OnInitialize on the core, and a failed one throws its LandInitializationError")
     func initializeForwards() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-            }
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         }
         // Bounded, as `awaitInitializationForwards`.
         guard case let .finished(result) = await raceDeadline(.seconds(10), { try await keeper.initialize() }) else {
@@ -597,13 +551,11 @@ struct KeeperCorePathTests {
         #expect(await keeper.differentialReadForTesting().model.didInitialize == false, "the keeper's model didn't initialize")
         await keeper.forceShutdown()
 
-        let failing = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<DeadlineTestState>(
-                    definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
-                    landID: "init-failure:throw:initialize-forward"
-                )
-            }
+        let failing = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<DeadlineTestState>(
+                definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                landID: "init-failure:throw:initialize-forward"
+            )
         }
         await #expect(throws: LandInitializationError.self) { try await failing.initialize() }
         await failing.waitUntilDrained()
@@ -611,15 +563,13 @@ struct KeeperCorePathTests {
 
     /// Review r1 on #1074: the `.leave` hold comes after the initialization wait on both paths,
     /// so a leave on a land whose initialization failed throws without reaching it.
-    @Test("A leave on a land whose initialization failed throws before the .leave hold", arguments: CorePathCase.allCases)
-    func leaveHoldAfterInitialization(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<DeadlineTestState>(
-                    definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
-                    landID: "init-failure:throw:leave-hold-\(path.rawValue)"
-                )
-            }
+    @Test("A leave on a land whose initialization failed throws before the .leave hold")
+    func leaveHoldAfterInitialization() async throws {
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<DeadlineTestState>(
+                definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                landID: "init-failure:throw:leave-hold-core"
+            )
         }
         let arrivals = CorePathRunCounter()
         await keeper.installHolds { point in
@@ -639,15 +589,12 @@ struct KeeperCorePathTests {
 
     /// Review r2 on #1074: the control for the case above. A leave on a land whose
     /// initialization succeeded reaches `.leave` once, so removing the hold fails here.
-    @Test("A leave on an initialized land reaches the .leave hold once", arguments: CorePathCase.allCases)
-    func leaveHoldAfterASuccessfulInitialization(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<DeadlineTestState>(
-                definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
-                landID: "init-failure:ok:leave-hold-\(path.rawValue)"
-            )
-        }
-        #expect((keeper.liveTurns != nil) == (path == .core))
+    @Test("A leave on an initialized land reaches the .leave hold once")
+    func leaveHoldAfterASuccessfulInitialization() async throws {
+        let keeper = LandKeeper<DeadlineTestState>(
+            definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+            landID: "init-failure:ok:leave-hold-core"
+        )
         guard try await withinDeadline("the join", { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }) != nil else { return }
         let arrivals = CorePathRunCounter()
         await keeper.installHolds { point in
@@ -662,18 +609,16 @@ struct KeeperCorePathTests {
     /// attaches one must not let a synchronous initialization failure drain first (before
     /// d043fec9 the forward sent `.initialize` ahead of `.setTransport`, so the drain read no
     /// port and the transport never heard of the destruction).
-    @Test("A synchronous initialization failure after a first setTransport notifies that transport", arguments: CorePathCase.allCases)
-    func syncInitFailureAfterSetTransportNotifies(_ path: CorePathCase) async throws {
+    @Test("A synchronous initialization failure after a first setTransport notifies that transport")
+    func syncInitFailureAfterSetTransportNotifies() async throws {
         let definition = Land("core-path-sync-init-failure", using: RoutingPinState.self) {
             Rules {}
             Lifetime {
                 OnInitialize(validate: { _, _ in throw SyncInitFailure() }, apply: { _, _ in })
             }
         }
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<RoutingPinState>(definition: definition, initialState: RoutingPinState(), autoStartLoops: false)
-            }
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<RoutingPinState>(definition: definition, initialState: RoutingPinState(), autoStartLoops: false)
         }
         let transport = CycleTransport()
         await keeper.setTransport(transport)
@@ -692,9 +637,7 @@ struct KeeperCorePathTests {
         weak var weakKeeper: LandKeeper<RoutingPinState>?
         let core: LiveLandTurns<RoutingPinState>
         do {
-            let keeper = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-            }
+            let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
             weakKeeper = keeper
             core = try #require(keeper.liveTurns)
             await keeper.awaitInitialization()
@@ -705,15 +648,13 @@ struct KeeperCorePathTests {
 
     // The transport cycle (S1): the transport holds its keeper; the drain detaches it.
 
-    @Test("Attached transport that holds its keeper: without a drain the cycle holds (the case can see a leak)", arguments: CorePathCase.allCases)
-    func cycleHoldsWithoutADrain(_ path: CorePathCase) async throws {
+    @Test("Attached transport that holds its keeper: without a drain the cycle holds (the case can see a leak)")
+    func cycleHoldsWithoutADrain() async throws {
         weak var weakKeeper: LandKeeper<RoutingPinState>?
         weak var weakTransport: CycleTransport?
         do {
             let transport = CycleTransport()
-            let keeper = LandKeeperTesting.$path.withValue(path.path) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-            }
+            let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
             transport.hold(keeper)
             await keeper.setTransport(transport)
             try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
@@ -725,18 +666,16 @@ struct KeeperCorePathTests {
         await weakKeeper?.forceShutdown()
     }
 
-    @Test("Attached transport that holds its keeper: forceShutdown detaches it, and both are released", arguments: CorePathCase.allCases)
-    func forceShutdownReleasesTheCycle(_ path: CorePathCase) async throws {
+    @Test("Attached transport that holds its keeper: forceShutdown detaches it, and both are released")
+    func forceShutdownReleasesTheCycle() async throws {
         weak var weakKeeper: LandKeeper<RoutingPinState>?
         weak var weakTransport: CycleTransport?
         do {
             let transport = CycleTransport()
             // Deferred: the initialization runs in the join, which the case awaits, not in the
             // keeper's eager task, which holds the keeper until it returns.
-            let keeper = LandKeeperTesting.$path.withValue(path.path) {
-                LandKeeperTesting.$defersInitialization.withValue(true) {
-                    LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-                }
+            let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
             }
             transport.hold(keeper)
             await keeper.setTransport(transport)
@@ -750,8 +689,8 @@ struct KeeperCorePathTests {
         #expect(weakTransport == nil, "the transport is released")
     }
 
-    @Test("Attached transport that holds its keeper: a failed initialization tears the land down, detaches it, and both are released", arguments: CorePathCase.allCases)
-    func failedInitializationReleasesTheCycle(_ path: CorePathCase) async throws {
+    @Test("Attached transport that holds its keeper: a failed initialization tears the land down, detaches it, and both are released")
+    func failedInitializationReleasesTheCycle() async throws {
         weak var weakKeeper: LandKeeper<DeadlineTestState>?
         weak var weakTransport: CycleTransport?
         do {
@@ -759,13 +698,11 @@ struct KeeperCorePathTests {
             // Deferred: the initialization runs in the join's call, which the case awaits, not in
             // the keeper's eager task, which holds the keeper until it returns and can outlive the
             // drain (a release flake under load).
-            let keeper = LandKeeperTesting.$path.withValue(path.path) {
-                LandKeeperTesting.$defersInitialization.withValue(true) {
-                    LandKeeper<DeadlineTestState>(
-                        definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
-                        landID: "init-failure:throw:\(path.rawValue)", transport: transport
-                    )
-                }
+            let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<DeadlineTestState>(
+                    definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                    landID: "init-failure:throw:core", transport: transport
+                )
             }
             transport.hold(keeper)
             await #expect(throws: JoinError.self) {
@@ -788,41 +725,39 @@ struct KeeperCorePathTests {
     // PR B, B1 (#700 K2-2 4d-5 step 3b): reads of the state and the players answer from the
     // land's owner on both paths.
 
-    private func joinedKeeper(_ path: CorePathCase) async throws -> LandKeeper<RoutingPinState> {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b1")
-        }
+    private func joinedKeeper() async throws -> LandKeeper<RoutingPinState> {
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b1")
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         return keeper
     }
 
-    @Test("B1: currentState() answers the owner's state", arguments: CorePathCase.allCases)
-    func currentStateAnswersFromTheOwner(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("B1: currentState() answers the owner's state")
+    func currentStateAnswersFromTheOwner() async throws {
+        let keeper = try await joinedKeeper()
         #expect(await keeper.currentState().log == ["initialize", "join:p1"])
     }
 
-    @Test("B1: currentStateLocated() answers the owner's state and its read position", arguments: CorePathCase.allCases)
-    func currentStateLocatedAnswersFromTheOwner(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("B1: currentStateLocated() answers the owner's state and its read position")
+    func currentStateLocatedAnswersFromTheOwner() async throws {
+        let keeper = try await joinedKeeper()
         let located = await keeper.currentStateLocated()
         #expect(located.state.log == ["initialize", "join:p1"])
         #expect(located.position.observedTickId == -1)
         #expect(located.recordsSyncStream == false, "no recorder")
     }
 
-    @Test("B1: playerCount() and entrySession(for:) answer the owner's players", arguments: CorePathCase.allCases)
-    func playersAnswerFromTheOwner(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("B1: playerCount() and entrySession(for:) answer the owner's players")
+    func playersAnswerFromTheOwner() async throws {
+        let keeper = try await joinedKeeper()
         #expect(await keeper.playerCount() == 1)
         let entry = await keeper.entrySession(for: p1)
         #expect(entry?.clientID == c1 && entry?.sessionID == s1)
         #expect(await keeper.entrySession(for: PlayerID("nobody")) == nil)
     }
 
-    @Test("B1: the seed, the mode and the in-turn sync flag are the same on both paths", arguments: CorePathCase.allCases)
-    func configReadsMatch(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("B1: the seed, the mode and the in-turn sync flag are the same")
+    func configReadsMatch() async throws {
+        let keeper = try await joinedKeeper()
         #expect(await keeper.getRngSeed() == DeterministicSeed.fromLandID("core-path-b1"))
         #expect(await keeper.getMode() == .live)
         #expect(await keeper.isUsingInTurnSync() == false, "no transport attached")
@@ -832,12 +767,10 @@ struct KeeperCorePathTests {
 
     /// Each counter is driven above zero on the owner, so a forward deleted reads the keeper's
     /// own model's zero and fails (Review r1 on #1063: both sides read zero before).
-    @Test("B1: the counters answer the owner's model", arguments: CorePathCase.allCases)
-    func countersAnswerFromTheOwner(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false,
-                                        landID: "core-path-b1-cap-\(path.rawValue)")
-        }
+    @Test("B1: the counters answer the owner's model")
+    func countersAnswerFromTheOwner() async throws {
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false,
+                                    landID: "core-path-b1-cap-core")
         await keeper.awaitInitialization()
         await keeper.setServerInputMaxInFlightForTesting(1)
         _ = await keeper.submitServerInput(RoutingPinInput(tag: "1"))
@@ -845,29 +778,25 @@ struct KeeperCorePathTests {
         #expect(await keeper.serverInputCapRejections == 1)
         await keeper.forceShutdown()
 
-        let unhashable = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<UnhashableTickState>(
-                definition: Land("core-path-b1-unhashable", using: UnhashableTickState.self) {
-                    Rules {}
-                    Lifetime { Tick(every: .seconds(3600)) { state, _ in state.ticks += 1 } }
-                },
-                initialState: UnhashableTickState(), enableLiveStateHashRecording: true, autoStartLoops: false,
-                landID: "core-path-b1-unhashable-\(path.rawValue)-\(UUID().uuidString)"
-            )
-        }
+        let unhashable = LandKeeper<UnhashableTickState>(
+            definition: Land("core-path-b1-unhashable", using: UnhashableTickState.self) {
+                Rules {}
+                Lifetime { Tick(every: .seconds(3600)) { state, _ in state.ticks += 1 } }
+            },
+            initialState: UnhashableTickState(), enableLiveStateHashRecording: true, autoStartLoops: false,
+            landID: "core-path-b1-unhashable-core-\(UUID().uuidString)"
+        )
         await unhashable.stepTickOnce()
         #expect(await unhashable.stateHashUnavailableCount >= 1)
         await unhashable.forceShutdown()
     }
 
-    @Test("B4: the nonisolated reads (shared boxes) follow the owner: a failed initialization drains the land, and the keeper's reads show it", arguments: CorePathCase.allCases)
-    func nonisolatedReadsFollowTheOwner(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<DeadlineTestState>(
-                definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
-                landID: "init-failure:throw:b4-\(path.rawValue)"
-            )
-        }
+    @Test("B4: the nonisolated reads (shared boxes) follow the owner: a failed initialization drains the land, and the keeper's reads show it")
+    func nonisolatedReadsFollowTheOwner() async throws {
+        let keeper = LandKeeper<DeadlineTestState>(
+            definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+            landID: "init-failure:throw:b4-core"
+        )
         #expect(keeper.isLive && keeper.definition.id == "core-path-init-failure")
         #expect(!keeper.hasPeriodicSync)
         await #expect(throws: JoinError.self) {
@@ -881,12 +810,10 @@ struct KeeperCorePathTests {
         #expect(keeper.destructionCause != nil, "the destruction cause is readable on the keeper")
     }
 
-    @Test("B3: recordsSyncStream answers the owner's binding: a recording land records once a transport that syncs in turn is attached", arguments: CorePathCase.allCases)
-    func recordsSyncStreamFollowsTheOwner(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
-                                        enableLiveStateHashRecording: true, autoStartLoops: false, landID: "core-path-b3")
-        }
+    @Test("B3: recordsSyncStream answers the owner's binding: a recording land records once a transport that syncs in turn is attached")
+    func recordsSyncStreamFollowsTheOwner() async throws {
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
+                                    enableLiveStateHashRecording: true, autoStartLoops: false, landID: "core-path-b3")
         await keeper.awaitInitialization()
         #expect(await keeper.recordsSyncStream == false, "no transport")
         let transport = CycleTransport()
@@ -895,14 +822,12 @@ struct KeeperCorePathTests {
         await keeper.forceShutdown()
     }
 
-    @Test("B3: submitLandFailure fails the owner's land (core gap: the core had no input for it), and the keeper's failure read shows it", arguments: CorePathCase.allCases)
-    func submitLandFailureFailsTheOwnersLand(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("B3: submitLandFailure fails the owner's land (core gap: the core had no input for it), and the keeper's failure read shows it")
+    func submitLandFailureFailsTheOwnersLand() async throws {
+        let keeper = try await joinedKeeper()
         let failure = LandFailure(kind: .syncPlan, detail: "core-path", position: LandFailurePosition(stage: .syncPhase))
         await keeper.submitLandFailure(failure)
-        // The actor path applies it in its kick's turn, after the submit returns: wait for it
-        // there. The core path steps `.landFailure` and its input turn before the submit returns.
-        if path == .actor { #expect(await keeper.waitForFailureForTesting()) }
+        // The core steps `.landFailure` and its input turn before the submit returns.
         await keeper.waitUntilDrained()
         #expect(keeper.isDraining)
         #expect(keeper.failure?.detail == "core-path", "\(String(describing: keeper.failure))")
@@ -911,12 +836,10 @@ struct KeeperCorePathTests {
         #expect(keeper.failure?.detail == "core-path")
     }
 
-    @Test("B3: getReevaluationRecorder is the same recorder on both paths (the shared behavior)", arguments: CorePathCase.allCases)
-    func recorderIsTheBehaviorsOnBothPaths(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
-                                        enableLiveStateHashRecording: true, autoStartLoops: false, landID: "core-path-b3-recorder")
-        }
+    @Test("B3: getReevaluationRecorder is the same recorder on both paths (the shared behavior)")
+    func recorderIsTheBehaviors() async throws {
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
+                                    enableLiveStateHashRecording: true, autoStartLoops: false, landID: "core-path-b3-recorder")
         let recorder = try #require(await keeper.getReevaluationRecorder())
         if let core = keeper.liveTurns {
             #expect(core.keeperBehavior.reevaluationRecorder === recorder, "the core's behavior holds the same recorder")
@@ -924,9 +847,9 @@ struct KeeperCorePathTests {
         await keeper.forceShutdown()
     }
 
-    @Test("B3: transport calls after the destruction are counted on the owner's released stand-in", arguments: CorePathCase.allCases)
-    func lateCallsCountedOnTheOwner(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("B3: transport calls after the destruction are counted on the owner's released stand-in")
+    func lateCallsCountedOnTheOwner() async throws {
+        let keeper = try await joinedKeeper()
         await keeper.setTransport(CycleTransport())
         await keeper.forceShutdown()
         #expect(await keeper.transportCallsAfterDestruction == 0)
@@ -942,12 +865,10 @@ struct KeeperCorePathTests {
         #expect(await keeper.transportCallsAfterDestruction == 2, "late calls are counted, not dropped silently")
     }
 
-    @Test("B5: a body's server-input submitter reaches the land's owner: the input is applied on the core path too", arguments: CorePathCase.allCases)
-    func bodyServerInputReachesTheOwner(_ path: CorePathCase) async throws {
+    @Test("B5: a body's server-input submitter reaches the land's owner: the input is applied on the core path too")
+    func bodyServerInputReachesTheOwner() async throws {
         let box = SISubmitterBox()
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeSubmitterLand(box), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b5")
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeSubmitterLand(box), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b5")
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let submitter = try #require(box.value)
         let outcome = await submitter.submit(RoutingPinInput(tag: "from-body"))
@@ -959,48 +880,42 @@ struct KeeperCorePathTests {
         #expect(log.contains("input:from-body"), "\(log)")
     }
 
-    @Test("B2: initialize() runs OnInitialize once, on the land's owner, and throws a failed one's error on both paths", arguments: CorePathCase.allCases)
-    func initializeRunsOnTheOwner(_ path: CorePathCase) async throws {
+    @Test("B2: initialize() runs OnInitialize once, on the land's owner, and throws a failed one's error")
+    func initializeRunsOnTheOwner() async throws {
         let counter = CorePathRunCounter()
         // Not deferred: on the core path the core starts its initialization at once, so a keeper
         // that ran its own as well would count two runs.
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeB2Land(counter), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b2-init")
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeB2Land(counter), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b2-init")
         try await keeper.initialize()
         try await keeper.initialize()
         // The stop waits for the owner's initialization to end before it drains.
         await keeper.forceShutdown()
         #expect(counter.value == 1, "OnInitialize ran \(counter.value) times")
 
-        let failing = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<DeadlineTestState>(definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false, landID: "init-failure:throw:b2:\(path.rawValue)")
-            }
+        let failing = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<DeadlineTestState>(definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false, landID: "init-failure:throw:b2:core")
         }
         await #expect(throws: LandInitializationError.self) { try await failing.initialize() }
         await failing.waitUntilDrained()
     }
 
-    @Test("B2: waitForActionJobs waits for the owner's jobs: it returns after the gated resolver ended and its action applied", arguments: CorePathCase.allCases)
-    func waitForActionJobsWaitsOnTheOwner(_ path: CorePathCase) async throws {
-        let gate = try #require(CorePathGatedResolver.gates[path.rawValue])
+    @Test("B2: waitForActionJobs waits for the owner's jobs: it returns after the gated resolver ended and its action applied")
+    func waitForActionJobsWaitsOnTheOwner() async throws {
+        let gate = try #require(CorePathGatedResolver.gates["core"])
         await gate.close()
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeB2Land(CorePathRunCounter()), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b2-jobs")
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeB2Land(CorePathRunCounter()), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b2-jobs")
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        // The resolver stays held until the wait has parked (the core's park signal; the actor's
-        // wait has none and is checked by order only), so the forward can't pass by a race
+        // The resolver stays held until the wait has parked (the core's park signal), so the
+        // forward can't pass by a race
         // (Review r1 on #1063).
         let order = OrderLog(), parked = TestGate()
         parked.open()
-        if let core = keeper.liveTurns { await core.onActionJobsWaitParkForTesting { order.append("parked"); Task { await parked.arrive() } } }
-        let arrivals = try #require(CorePathGatedResolver.arrivals[path.rawValue])
+        await try #require(keeper.liveTurns).onActionJobsWaitParkForTesting { order.append("parked"); Task { await parked.arrive() } }
+        let arrivals = try #require(CorePathGatedResolver.arrivals["core"])
         let arrivedBefore = arrivals.arrivalCount
         let action = Task {
             try await keeper.handleActionEnvelope(
-                ActionEnvelope(typeIdentifier: String(describing: CorePathGatedAction.self), payload: AnyCodable(CorePathGatedAction(path: path.rawValue))),
+                ActionEnvelope(typeIdentifier: String(describing: CorePathGatedAction.self), payload: AnyCodable(CorePathGatedAction(path: "core"))),
                 playerID: p1, clientID: c1, sessionID: s1
             )
         }
@@ -1009,10 +924,8 @@ struct KeeperCorePathTests {
             await keeper.waitForActionJobs()
             order.append("returned")
         }
-        if path == .core {
-            guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
-                Issue.record("waitForActionJobs didn't park on the core's jobs: \(order.entries)"); await gate.open(); return
-            }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
+            Issue.record("waitForActionJobs didn't park on the core's jobs: \(order.entries)"); await gate.open(); return
         }
         #expect(!order.entries.contains("returned"), "the wait returned with the job held")
         order.append("released")
@@ -1032,18 +945,16 @@ struct KeeperCorePathTests {
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(30)))
         await keeper.debugResume(generation: 1)
         let log = await keeper.currentState().log
-        #expect(log.contains("gated:\(path.rawValue)"), "the action applied: \(log)")
+        #expect(log.contains("gated:core"), "the action applied: \(log)")
         _ = try await action.value
         await keeper.forceShutdown()
     }
 
-    @Test("3c: the keeper's .actionComplete hold is reached on both paths, after the resolvers end and before the action applies", arguments: CorePathCase.allCases)
-    func actionCompleteHoldReachedOnBothPaths(_ path: CorePathCase) async throws {
+    @Test("3c: the keeper's .actionComplete hold is reached on both paths, after the resolvers end and before the action applies")
+    func actionCompleteHoldReached() async throws {
         // Its own (open) gate: the cases of the suite run in parallel.
-        let key = "\(path.rawValue)-3c"
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeB2Land(CorePathRunCounter()), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-3c-complete")
-        }
+        let key = "core-3c"
+        let keeper = LandKeeper<RoutingPinState>(definition: makeB2Land(CorePathRunCounter()), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-3c-complete")
         let reached = CorePathRunCounter()
         await keeper.installHolds { point in
             if point == .actionComplete { reached.increment() }
@@ -1057,11 +968,9 @@ struct KeeperCorePathTests {
         await keeper.forceShutdown()
     }
 
-    @Test("B2: stepTickOnce steps the land's owner: the committed tick goes from -1 to 0", arguments: CorePathCase.allCases)
-    func stepTickOnceStepsTheOwner(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b2-tick")
-        }
+    @Test("B2: stepTickOnce steps the land's owner: the committed tick goes from -1 to 0")
+    func stepTickOnceStepsTheOwner() async throws {
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-b2-tick")
         await keeper.awaitInitialization()
         #expect(await keeper.debugLastCommittedTickId() == -1)
         await keeper.stepTickOnce()
@@ -1073,13 +982,11 @@ struct KeeperCorePathTests {
     /// `runTick` returns after `submitTurnRecord`, not after the tick's step. The record's handoff
     /// is held at `.turnRecord`; the call returns only after the release. On the core the caller
     /// also parks in the barrier `ticks` (a send never parks, so its mutant fails at once).
-    @Test("MF1: stepTickOnce on a recording tick land returns after the record's handoff, not after the step", arguments: CorePathCase.allCases)
-    func stepTickOnceReturnsAfterTheRecord(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
-                                        enableLiveStateHashRecording: true, autoStartLoops: false,
-                                        landID: "core-path-mf1-\(path.rawValue)-\(UUID().uuidString)")
-        }
+    @Test("MF1: stepTickOnce on a recording tick land returns after the record's handoff, not after the step")
+    func stepTickOnceReturnsAfterTheRecord() async throws {
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
+                                    enableLiveStateHashRecording: true, autoStartLoops: false,
+                                    landID: "core-path-mf1-core-\(UUID().uuidString)")
         await keeper.awaitInitialization()
         let order = OrderLog()
         let record = TestGate()
@@ -1088,7 +995,7 @@ struct KeeperCorePathTests {
             guard point == .turnRecord else { return }
             await record.arrive()
         }
-        if path == .core { await try #require(keeper.liveTurns).onTickWaitParkForTesting { order.append("parked") } }
+        await try #require(keeper.liveTurns).onTickWaitParkForTesting { order.append("parked") }
         let stepper = Task {
             await keeper.stepTickOnce()
             order.append("returned")
@@ -1099,7 +1006,7 @@ struct KeeperCorePathTests {
         record.open()
         let ended = await raceDeadline(.seconds(10)) { await stepper.value }
         guard case .finished = ended else { Issue.record("stepTickOnce never returned"); return }
-        #expect(order.entries == (path == .core ? ["parked", "released", "returned"] : ["released", "returned"]))
+        #expect(order.entries == ["parked", "released", "returned"])
         await keeper.forceShutdown()
     }
 
@@ -1108,11 +1015,9 @@ struct KeeperCorePathTests {
     /// is still held: that answers tick 1's caller only; tick 0's caller still waits for tick 0.
     @Test("MF1: overlapping ticks' records taken out of order answer each caller at its own tick")
     func outOfOrderRecordsAnswerTheirOwnCaller() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
-                                        enableLiveStateHashRecording: true, autoStartLoops: false,
-                                        landID: "core-path-mf1-order-\(UUID().uuidString)")
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
+                                    enableLiveStateHashRecording: true, autoStartLoops: false,
+                                    landID: "core-path-mf1-order-\(UUID().uuidString)")
         await keeper.awaitInitialization()
         let core = try #require(keeper.liveTurns)
         let first = TestGate(), second = TestGate(), arrivals = TestGate()
@@ -1144,10 +1049,8 @@ struct KeeperCorePathTests {
     /// tick; a draining one starts none. Each call returns with no tick and no parked wait.
     @Test("MF1: stepTickOnce on a frozen or draining tick land returns at once, no tick, no parked wait", arguments: ["frozen", "draining"])
     func refusedTickAnswersAtOnce(_ refusal: String) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false,
-                                        landID: "core-path-mf1-refused-\(refusal)-\(UUID().uuidString)")
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false,
+                                    landID: "core-path-mf1-refused-\(refusal)-\(UUID().uuidString)")
         await keeper.awaitInitialization()
         let core = try #require(keeper.liveTurns)
         let parks = SequenceCounter()
@@ -1186,11 +1089,9 @@ struct KeeperCorePathTests {
     /// none and answers at once.
     @Test("MF1: a tickless stepTickOnce whose own drain ends in its step, or that finds a drain already scheduled, returns without parking")
     func ticklessTickBranches() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
-                                        enableLiveStateHashRecording: true, autoStartLoops: false,
-                                        landID: "core-path-mf1-tickless-\(UUID().uuidString)")
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
+                                    enableLiveStateHashRecording: true, autoStartLoops: false,
+                                    landID: "core-path-mf1-tickless-\(UUID().uuidString)")
         await keeper.awaitInitialization()
         let core = try #require(keeper.liveTurns)
         let order = OrderLog()
@@ -1216,9 +1117,9 @@ struct KeeperCorePathTests {
     /// Review r2 on #1063: a failing land's drain takes `.drainStart` on both paths, after the
     /// teardown told the transport, as the keeper's `runFailureTeardown` drains through
     /// `drainAfterIdleCheck`.
-    @Test("A land failure's drain takes the .drainStart hold on both paths", arguments: CorePathCase.allCases)
-    func failureDrainTakesTheDrainStartHold(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("A land failure's drain takes the .drainStart hold")
+    func failureDrainTakesTheDrainStartHold() async throws {
+        let keeper = try await joinedKeeper()
         let drainHold = TestGate()
         defer { drainHold.open() }
         await keeper.installHolds(holdsDrainStart: true) { point in
@@ -1237,9 +1138,9 @@ struct KeeperCorePathTests {
     /// goes on, as the keeper's `SingleFlight.value` lets it go. The drain is held at its start:
     /// the cancelled second caller returns while the first still waits, and the first returns
     /// once the drain is let go.
-    @Test("A cancelled forceShutdown caller returns while the shared stop goes on, on both paths", arguments: CorePathCase.allCases)
-    func cancelledStopCallerReturns(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("A cancelled forceShutdown caller returns while the shared stop goes on,")
+    func cancelledStopCallerReturns() async throws {
+        let keeper = try await joinedKeeper()
         let drainHold = TestGate()
         defer { drainHold.open() }
         await keeper.installHolds(holdsDrainStart: true) { point in
@@ -1262,12 +1163,10 @@ struct KeeperCorePathTests {
     }
 
     /// MF1: a cancelled caller steps no tick, as `runTick`'s first check.
-    @Test("MF1: stepTickOnce from a cancelled task steps no tick", arguments: CorePathCase.allCases)
-    func cancelledStepTickOnceStepsNothing(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false,
-                                        landID: "core-path-mf1-cancel-\(path.rawValue)")
-        }
+    @Test("MF1: stepTickOnce from a cancelled task steps no tick")
+    func cancelledStepTickOnceStepsNothing() async throws {
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false,
+                                    landID: "core-path-mf1-cancel-core")
         await keeper.awaitInitialization()
         let stepper = Task {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -1278,18 +1177,16 @@ struct KeeperCorePathTests {
         await keeper.forceShutdown()
     }
 
-    @Test("3c twin: waitForFailureForTesting parked before the failure is resumed by it on both paths", arguments: CorePathCase.allCases)
-    func failureWaiterResumedOnBothPaths(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("3c twin: waitForFailureForTesting parked before the failure is resumed by it")
+    func failureWaiterResumed() async throws {
+        let keeper = try await joinedKeeper()
         let parked = TestGate()
         parked.open()
         keeper.onDrainFlagWaiterParkedForTesting { Task { await parked.arrive() } }
         let waiter = Task { await keeper.waitForFailureForTesting(hangBound: .seconds(3)) }
-        if path == .core {
-            let didPark = await raceDeadline(.seconds(10)) { await parked.waitForArrivals(1) }
-            guard case .finished(.success(true)) = didPark else {
-                Issue.record("the waiter didn't park on the shared flag"); waiter.cancel(); return
-            }
+        let didPark = await raceDeadline(.seconds(10)) { await parked.waitForArrivals(1) }
+        guard case .finished(.success(true)) = didPark else {
+            Issue.record("the waiter didn't park on the shared flag"); waiter.cancel(); return
         }
         await keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "3c", position: LandFailurePosition(stage: .syncPhase)))
         guard case let .finished(.success(resumed)) = await raceDeadline(.seconds(10), { await waiter.value }) else {
@@ -1300,20 +1197,18 @@ struct KeeperCorePathTests {
         await keeper.waitUntilDrained()
     }
 
-    @Test("3c twin: waitUntilDrainStartedForTesting parked before the drain is resumed by its start on both paths", arguments: CorePathCase.allCases)
-    func drainStartedWaiterResumedOnBothPaths(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("3c twin: waitUntilDrainStartedForTesting parked before the drain is resumed by its start")
+    func drainStartedWaiterResumed() async throws {
+        let keeper = try await joinedKeeper()
         let parkedGate = TestGate()
         parkedGate.open()
         keeper.onDrainFlagWaiterParkedForTesting { Task { await parkedGate.arrive() } }
         let waiter = Task { await keeper.waitUntilDrainStartedForTesting() }
-        if path == .core {
-            let parked: Bool
-            if case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parkedGate.waitForArrivals(1) }) { parked = true } else { parked = false }
-            #expect(parked, "the waiter parks on the shared flag")
-            // Without the twin the waiter parks on the keeper, which no core drain resumes.
-            if !parked { waiter.cancel() }
-        }
+        let parked: Bool
+        if case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parkedGate.waitForArrivals(1) }) { parked = true } else { parked = false }
+        #expect(parked, "the waiter parks on the shared flag")
+        // Without the twin the waiter parks on the keeper, which no core drain resumes.
+        if !parked { waiter.cancel() }
         await keeper.forceShutdown()
         if case .timedOut = await raceDeadline(.seconds(10), { await waiter.value }) {
             Issue.record("the drain-start waiter never returned"); return
@@ -1321,9 +1216,9 @@ struct KeeperCorePathTests {
         #expect(keeper.drainFlagWaitersForTesting.drainStarted == 0)
     }
 
-    @Test("3c twin: failLandForTesting fails the owner's land before it returns, on both paths", arguments: CorePathCase.allCases)
-    func failLandFailsTheOwner(_ path: CorePathCase) async throws {
-        let keeper = try await joinedKeeper(path)
+    @Test("3c twin: failLandForTesting fails the owner's land before it returns,")
+    func failLandFailsTheOwner() async throws {
+        let keeper = try await joinedKeeper()
         await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "3c-fail", position: LandFailurePosition(stage: .syncPhase)))
         #expect(keeper.failure?.detail == "3c-fail")
         if let core = keeper.liveTurns {
@@ -1337,7 +1232,7 @@ struct KeeperCorePathTests {
     /// teardown task, held at `.landFailedTeardown` before the transport hears.
     @Test("P-B4: waitForDrainTaskForTesting returns only after the core's held failure teardown")
     func drainTaskWaitWaitsForTheTeardown() async throws {
-        let keeper = try await joinedKeeper(.core)
+        let keeper = try await joinedKeeper()
         let teardown = TestGate()
         defer { teardown.open() }
         await keeper.installHolds { point in
@@ -1382,10 +1277,8 @@ struct KeeperCorePathTests {
         // reaches the orphaned core only while the teardown holds it, after the failure.
         let submitterBox = SISubmitterBox()
         do {
-            let keeper = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeper<RoutingPinState>(definition: makeSubmitterLand(submitterBox), initialState: RoutingPinState(), autoStartLoops: false,
-                                            landID: "core-path-pb5-\(UUID().uuidString)")
-            }
+            let keeper = LandKeeper<RoutingPinState>(definition: makeSubmitterLand(submitterBox), initialState: RoutingPinState(), autoStartLoops: false,
+                                        landID: "core-path-pb5-\(UUID().uuidString)")
             try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
             await keeper.installHolds { point in
                 guard point == .landFailedTeardown else { return }
@@ -1413,13 +1306,11 @@ struct KeeperCorePathTests {
 
     /// P-B7 (#1004 r1): the failure path closes the attached transport's output gate once, for
     /// that failure, on both paths (`failLand`'s close, `LandKeeper.swift` `closeOutputs`).
-    @Test("P-B7: a land failure closes the attached transport's gate once, on both paths", arguments: CorePathCase.allCases)
-    func landFailureClosesTheGateOnce(_ path: CorePathCase) async throws {
+    @Test("P-B7: a land failure closes the attached transport's gate once,")
+    func landFailureClosesTheGateOnce() async throws {
         let transport = WitnessCountingTransport()
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
-                                        landID: "core-path-pb7-\(path.rawValue)", transport: transport)
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
+                                    landID: "core-path-pb7-core", transport: transport)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "p-b7", position: LandFailurePosition(stage: .syncPhase)))
         #expect(transport.closedFor == ["p-b7"], "closes: \(transport.closedFor)")
@@ -1431,10 +1322,8 @@ struct KeeperCorePathTests {
     /// park leaves its caller parked: nothing answers a barrier again. Each call is bounded.
     @Test("An ended core answers awaitInitialized and a stop that arrive before an initialization it never ran")
     func endedCoreAnswersTheInitializationWaits() async throws {
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-            }
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         }
         let core = try #require(keeper.liveTurns)
         // Bound, not started: the side is borrowed by the step, the initialization never runs.
@@ -1453,9 +1342,7 @@ struct KeeperCorePathTests {
         let gate = TestGate()
         defer { gate.open() }
         let transport = GatedDestroyTransport(gate: gate, order: OrderLog())
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
         let core = try #require(keeper.liveTurns)
         let stopping = Task { await keeper.forceShutdown() }
         guard await gate.waitForArrivals(1) else { Issue.record("the drain never reached the transport's notice"); return }
@@ -1469,12 +1356,10 @@ struct KeeperCorePathTests {
 
     /// MF2 (Review r1 on #1063): on a tick land before its first tick, the hook's failure is
     /// applied before it returns, not queued for the next tick (`autoStartLoops: false` steps none).
-    @Test("MF2: failLandForTesting fails a tick land before its first tick, on both paths", arguments: CorePathCase.allCases)
-    func failLandOnATickLandBeforeItsTick(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false,
-                                        landID: "core-path-mf2-tick-\(path.rawValue)")
-        }
+    @Test("MF2: failLandForTesting fails a tick land before its first tick,")
+    func failLandOnATickLandBeforeItsTick() async throws {
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(), autoStartLoops: false,
+                                    landID: "core-path-mf2-tick-core")
         await keeper.awaitInitialization()
         await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "mf2-tick", position: LandFailurePosition(stage: .syncPhase)))
         #expect(keeper.failure?.detail == "mf2-tick", "the failure waited for a tick")
@@ -1484,13 +1369,11 @@ struct KeeperCorePathTests {
 
     /// MF2: on a tickless land whose input drain is held at its record's handoff, the failure is
     /// applied before the hook returns, not queued behind the drain.
-    @Test("MF2: failLandForTesting fails a tickless land whose drain is held at its record, on both paths", arguments: CorePathCase.allCases)
-    func failLandWhileTheDrainIsHeld(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
-                                        enableLiveStateHashRecording: true, autoStartLoops: false,
-                                        landID: "core-path-mf2-tickless-\(path.rawValue)-\(UUID().uuidString)")
-        }
+    @Test("MF2: failLandForTesting fails a tickless land whose drain is held at its record,")
+    func failLandWhileTheDrainIsHeld() async throws {
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
+                                    enableLiveStateHashRecording: true, autoStartLoops: false,
+                                    landID: "core-path-mf2-tickless-core-\(UUID().uuidString)")
         await keeper.awaitInitialization()
         let record = TestGate()
         defer { record.open() }
@@ -1649,9 +1532,7 @@ struct KeeperCoreDestroyTimerTests {
         let definition = Land(name, using: DemoLandState.self) {
             Lifetime { DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in } }
         }
-        return LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
-        }
+        return LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
     }
 
     /// The core side's keeper reference is empty by design, so a timer staged through it would
@@ -1696,9 +1577,7 @@ struct KeeperCoreDestroyTimerTests {
         let definition = Land("core-destroy-timer-order", using: DemoLandState.self) {
             Lifetime { DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in } }
         }
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false, transport: transport)
-        }
+        let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false, transport: transport)
         let holds = CoreDestroyTimerHolds()
         await keeper.installHolds { point in
             guard point == .destroyTimerFired else { return }
@@ -1737,9 +1616,7 @@ struct KeeperCoreDestroyTimerTests {
             let definition = Land("core-destroy-timer-long", using: DemoLandState.self) {
                 Lifetime { DestroyWhenEmpty(after: .seconds(3600)) { _, _ in } }
             }
-            let keeper = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
-            }
+            let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
             let playerID = PlayerID("p1"), clientID = ClientID("c1")
             try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
             try await keeper.leave(playerID: playerID, clientID: clientID)
@@ -1757,9 +1634,7 @@ struct KeeperCoreDestroyTimerTests {
         let definition = Land("core-destroy-timer-rejoin", using: DemoLandState.self) {
             Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
         }
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
-        }
+        let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
         let playerID = PlayerID("p1"), clientID = ClientID("c1")
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
@@ -1783,9 +1658,7 @@ struct KeeperCoreDestroyTimerTests {
         let definition = Land("core-destroy-timer-closed-intake", using: DemoLandState.self) {
             Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
         }
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
-        }
+        let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
         let playerID = PlayerID("p1"), clientID = ClientID("c1")
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
@@ -1807,9 +1680,7 @@ struct KeeperCoreDestroyTimerTests {
         let definition = Land("core-destroy-timer-ended", using: DemoLandState.self) {
             Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
         }
-        let keeper = LandKeeperTesting.$path.withValue(.core) {
-            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
-        }
+        let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
         let playerID = PlayerID("p1"), clientID = ClientID("c1")
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
@@ -1880,24 +1751,20 @@ private func boundedWait(_ what: String, sourceLocation: SourceLocation = #_sour
 /// its deadline. The sync loop sleeps on the continuous clock (the land's hour), as the keeper's.
 @Suite("The loops of a live keeper on the core path (#700 K2-2 4d-5 PR C, 4e)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct KeeperCoreLoopTests {
-    private func looping(_ path: CorePathCase, _ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
+    private func looping(_ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
         TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
-            LandKeeperTesting.$path.withValue(path.path) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
-                                            enableLoopPhaseOffset: false, landID: "core-loops-\(name)")
-            }
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
+                                        enableLoopPhaseOffset: false, landID: "core-loops-\(name)")
         }
     }
 
     /// `looping`, with the live state-hash recording on, so each tick submits a record and its
     /// handoff takes `.turnRecord` on both paths.
-    private func loopingRecorded(_ path: CorePathCase, _ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
+    private func loopingRecorded(_ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
         TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
-            LandKeeperTesting.$path.withValue(path.path) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
-                                            enableLiveStateHashRecording: true, enableLoopPhaseOffset: false,
-                                            landID: "core-loops-\(name)-\(UUID().uuidString)")
-            }
+            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
+                                        enableLiveStateHashRecording: true, enableLoopPhaseOffset: false,
+                                        landID: "core-loops-\(name)-\(UUID().uuidString)")
         }
     }
 
@@ -1919,10 +1786,10 @@ struct KeeperCoreLoopTests {
         _ = try #require(await clock.nextSleep(), "no deadline after the last tick")
     }
 
-    @Test("4e: the owner's tick loop ticks on its clock: five deadlines, ticks 0 to 4", arguments: CorePathCase.allCases)
-    func loopTicks(_ path: CorePathCase) async throws {
+    @Test("4e: the owner's tick loop ticks on its clock: five deadlines, ticks 0 to 4")
+    func loopTicks() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        let keeper = looping(path, clock, "ticks-\(path.rawValue)")
+        let keeper = looping(clock, "ticks-core")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         try await tick(clock, 5)
         #expect(await keeper.debugLastCommittedTickId() == 4)
@@ -1932,7 +1799,7 @@ struct KeeperCoreLoopTests {
     @Test("4e: the drain ends the core's loops: their tasks end, and no tick runs after it")
     func drainEndsTheLoops() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        let keeper = looping(.core, clock, "drain")
+        let keeper = looping(clock, "drain")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         try await tick(clock, 2)
         let core = try #require(keeper.liveTurns)
@@ -1949,7 +1816,7 @@ struct KeeperCoreLoopTests {
     @Test("4e S2: a second start cancels the old loops first: the old tasks end, and one tick runs per deadline")
     func restartCancelsTheOldLoops() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        let keeper = looping(.core, clock, "restart")
+        let keeper = looping(clock, "restart")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let core = try #require(keeper.liveTurns)
         let (oldTick, oldSync) = await core.loopTasksForTesting()
@@ -1974,7 +1841,7 @@ struct KeeperCoreLoopTests {
     @Test("4e S2: an old tick loop released after a restart doesn't overwrite the new loop's deadline")
     func oldLoopKeepsOffTheNewDeadline() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        let keeper = loopingRecorded(.core, clock, "restart-deadline")
+        let keeper = loopingRecorded(clock, "restart-deadline")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let core = try #require(keeper.liveTurns)
         let recordHold = TestGate()
@@ -2010,7 +1877,7 @@ struct KeeperCoreLoopTests {
         weak var weakKeeper: LandKeeper<RoutingPinState>?
         var core: LiveLandTurns<RoutingPinState>?
         do {
-            let keeper = looping(.core, clock, "orphan")
+            let keeper = looping(clock, "orphan")
             await boundedWait("the initialization") { await keeper.awaitInitialization() }
             core = keeper.liveTurns
             weakKeeper = keeper
@@ -2032,10 +1899,10 @@ struct KeeperCoreLoopTests {
     /// Review r3 on #1063: a cancelled stop caller returns while the shutdown turn's record is
     /// held, on both paths: the keeper's second caller leaves its `SingleFlight` wait, and the
     /// first returns once the record is taken. Both paths take `.turnRecord` for that record.
-    @Test("A cancelled stop caller returns while the shutdown record is held, and the first returns after it, on both paths", arguments: CorePathCase.allCases)
-    func cancelledStopWhileTheShutdownRecordIsHeld(_ path: CorePathCase) async throws {
+    @Test("A cancelled stop caller returns while the shutdown record is held, and the first returns after it,")
+    func cancelledStopWhileTheShutdownRecordIsHeld() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        let keeper = loopingRecorded(path, clock, "stop-record-\(path.rawValue)")
+        let keeper = loopingRecorded(clock, "stop-record-core")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let recordHold = TestGate()
         defer { recordHold.open() }
@@ -2059,10 +1926,10 @@ struct KeeperCoreLoopTests {
         #expect(recordHold.arrivalCount == 1, "records held: \(recordHold.arrivalCount)")
     }
 
-    @Test("4e L2: a tick whose record handoff is held across three deadlines starts no other tick; the loop skips to the next deadline", arguments: CorePathCase.allCases)
-    func tickOverrunWithAHeldRecord(_ path: CorePathCase) async throws {
+    @Test("4e L2: a tick whose record handoff is held across three deadlines starts no other tick; the loop skips to the next deadline")
+    func tickOverrunWithAHeldRecord() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        let keeper = loopingRecorded(path, clock, "overrun-\(path.rawValue)")
+        let keeper = loopingRecorded(clock, "overrun-core")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let recordHold = TestGate()
         defer { recordHold.open() }
@@ -2080,19 +1947,15 @@ struct KeeperCoreLoopTests {
         // the advance could skip straight to the next deadline with one wake, and pass.
         let parked = TestGate()
         parked.open()
-        if path == .core {
-            let core = try #require(keeper.liveTurns)
-            await core.onTickWaitParkForTesting { Task { await parked.arrive() } }
-        }
+        let core = try #require(keeper.liveTurns)
+        await core.onTickWaitParkForTesting { Task { await parked.arrive() } }
         let first = try #require(await clock.nextSleep(), "no first deadline")
         clock.advance(to: first)
         guard await recordHold.waitForArrivals(1) else {
             Issue.record("tick 0's record never reached its handoff"); return
         }
-        if path == .core {
-            guard await parked.waitForArrivals(1) else {
-                Issue.record("the core's loop never parked on tick 0 while its record was held"); return
-            }
+        guard await parked.waitForArrivals(1) else {
+            Issue.record("the core's loop never parked on tick 0 while its record was held"); return
         }
         // Three more deadlines pass while tick 0's record is held.
         let interval = Duration.seconds(3600)
@@ -2107,7 +1970,7 @@ struct KeeperCoreLoopTests {
         #expect(deadline == late + interval, "the loop didn't settle on the next deadline: \(String(describing: deadline))")
         let committed = await keeper.debugLastCommittedTickId()
         #expect(recordHold.arrivalCount == 1 && committed == 0, "a tick started while tick 0's record was held: handoffs \(recordHold.arrivalCount), last tick \(committed)")
-        #expect(wakes.value == (path == .core ? 1 : 0), "the loop woke during the held record: \(wakes.value) wakes")
+        #expect(wakes.value == 1, "the loop woke during the held record: \(wakes.value) wakes")
         await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
 
@@ -2117,7 +1980,7 @@ struct KeeperCoreLoopTests {
     @Test("4e L8: a tick loop held after its wake, released after the drain started, adds no tick to the drain's own")
     func wokenLoopAfterTheDrainTicksNothing() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        let keeper = looping(.core, clock, "woken-\(UUID().uuidString)")
+        let keeper = looping(clock, "woken-\(UUID().uuidString)")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let port = DestroyGatedTransport()
         defer { port.gate.open() }
@@ -2148,10 +2011,10 @@ struct KeeperCoreLoopTests {
 
     /// L8's baseline (P-C4): with the loop asleep, the drain itself commits one final tick on both
     /// paths, the forced shutdown's turn (`shutdownTurnBetweenTicksBody`).
-    @Test("4e L8 baseline: a drain with the loop asleep commits its own final tick, one", arguments: CorePathCase.allCases)
-    func drainAloneTicks(_ path: CorePathCase) async throws {
+    @Test("4e L8 baseline: a drain with the loop asleep commits its own final tick, one")
+    func drainAloneTicks() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        let keeper = looping(path, clock, "control-\(UUID().uuidString)")
+        let keeper = looping(clock, "control-\(UUID().uuidString)")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         _ = try #require(await clock.nextSleep(), "no first deadline")
         let before = await keeper.debugLastCommittedTickId()
@@ -2165,7 +2028,7 @@ struct KeeperCoreLoopTests {
     @Test("4e L10: a land failure ends both loops before its teardown's drain starts")
     func landFailureEndsTheLoops() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        let keeper = looping(.core, clock, "failure-\(UUID().uuidString)")
+        let keeper = looping(clock, "failure-\(UUID().uuidString)")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let teardown = TestGate()
         defer { teardown.open() }
@@ -2190,7 +2053,7 @@ struct KeeperCoreLoopTests {
         weak var weakCore: LiveLandTurns<RoutingPinState>?
         var loops: (tick: Task<Void, Never>?, sync: Task<Void, Never>?) = (nil, nil)
         do {
-            let keeper = looping(.core, clock, "dropped")
+            let keeper = looping(clock, "dropped")
             await boundedWait("the initialization") { await keeper.awaitInitialization() }
             _ = try #require(await clock.nextSleep(), "the tick loop never slept")
             let core = try #require(keeper.liveTurns)
@@ -2295,12 +2158,10 @@ struct KeeperCoreOwnerGoneTests {
         let signal = ReleaseSignal()
         do {
             let transport = KeepsEventsTransport(signal: signal)
-            let keeper = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeper<RoutingPinState>(
-                    definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
-                    transport: transport
-                )
-            }
+            let keeper = LandKeeper<RoutingPinState>(
+                definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
+                transport: transport
+            )
             #expect(keeper.liveTurns != nil)
             // The join's turn runs a phase (OnJoin requests a sync), which keeps its events: the
             // chain starts, and runs on its own.

@@ -240,7 +240,7 @@ private func saveRecord(_ keeper: LandKeeper<TicklessJobState>, name: String) as
 struct TicklessActionJobTests {
     @Test("Under .core, awaitActionResult forwards: the core's slot answers the job; the keeper's own model has no slot and would throw (P-B3)")
     func awaitActionResultForwardsOnCore() async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        let keeper = try await makeKeeper(withPort: true)
         #expect(keeper.liveTurns != nil)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let key = TicklessJobGates.freshKey()
@@ -254,9 +254,9 @@ struct TicklessActionJobTests {
     /// P-B8 (Review r1 on #1063): after the land ended, the keeper's read answers from the slot
     /// the drain filled (`landClosed`) and throws `ActionResultUnavailable` for a sequence with
     /// none. The core's ended intake must give the same, not `TurnError.closed`.
-    @Test("P-B8: awaitActionResult after the land ended answers the drain's slot, on both paths", arguments: CorePathCase.allCases)
-    func awaitActionResultAfterTheEnd(_ path: CorePathCase) async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(path.path) { try await makeKeeper(withPort: true) }
+    @Test("P-B8: awaitActionResult after the land ended answers the drain's slot, on both paths")
+    func awaitActionResultAfterTheEnd() async throws {
+        let keeper = try await makeKeeper(withPort: true)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let key = TicklessJobGates.freshKey()
         // Every wait below is bounded, and the gate opens on every exit (Review r3 on #1063).
@@ -284,9 +284,9 @@ struct TicklessActionJobTests {
     /// failure finishes the destruction. A read after the end parks on the still-empty slot, and
     /// the record's handoff, which still steps after the end, fills the slot and answers it with
     /// the action's response, on both paths. A second read finds the slot taken.
-    @Test("A read after the end waits for a slot its record still fills, on both paths", arguments: CorePathCase.allCases)
-    func readAfterTheEndWaitsForItsSlot(_ path: CorePathCase) async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(path.path) { try await makeKeeper(withPort: true) }
+    @Test("A read after the end waits for a slot its record still fills, on both paths")
+    func readAfterTheEndWaitsForItsSlot() async throws {
+        let keeper = try await makeKeeper(withPort: true)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let record = TestGate()
         defer { record.open() }
@@ -333,7 +333,7 @@ struct TicklessActionJobTests {
     /// whose record is held is work in flight: the wait parks, and returns once it is taken.
     @Test("On the core path, waitForInFlightWorkForTesting waits for the core's work in flight")
     func inFlightWorkWaitFollowsTheCore() async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        let keeper = try await makeKeeper(withPort: true)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let core = try #require(keeper.liveTurns)
         let record = TestGate()
@@ -371,7 +371,7 @@ struct TicklessActionJobTests {
     /// so the reader gets the action's result, not `ActionResultUnavailable`.
     @Test("An early end leaves a reader whose record is in flight waiting; the record's handoff fills its slot")
     func readerWithItsRecordInFlightSurvivesTheEnd() async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        let keeper = try await makeKeeper(withPort: true)
         guard try await withinDeadline("the join", { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }) != nil else { return }
         let core = try #require(keeper.liveTurns)
         let record = TestGate()
@@ -407,7 +407,7 @@ struct TicklessActionJobTests {
     /// the record is taken and the drain ends.
     @Test("On the core path, waitForInputDrainIdleForTesting waits for the core's input drain")
     func inputDrainIdleWaitFollowsTheCore() async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        let keeper = try await makeKeeper(withPort: true)
         guard try await withinDeadline("the join", { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }) != nil else { return }
         let core = try #require(keeper.liveTurns)
         let record = TestGate()
@@ -443,7 +443,7 @@ struct TicklessActionJobTests {
     /// once a freeze caller parks on the work in flight (a held record).
     @Test("On the core path, waitUntilFreezeRegistrationsForTesting waits for a freeze caller the core parks")
     func freezeRegistrationWaitFollowsTheCore() async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        let keeper = try await makeKeeper(withPort: true)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let core = try #require(keeper.liveTurns)
         let record = TestGate()
@@ -478,7 +478,7 @@ struct TicklessActionJobTests {
     /// after the end is answered at once, as `endCore` answers a parked one, with the job held.
     @Test("An ended core answers waitForActionJobs at once while a job is held")
     func endedCoreAnswersTheJobWait() async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        let keeper = try await makeKeeper(withPort: true)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let key = TicklessJobGates.freshKey()
         defer { TicklessJobGates.gate(key).release() }
@@ -496,7 +496,7 @@ struct TicklessActionJobTests {
     /// flight: the job's result, released after the end, is not applied.
     @Test("An ended core answers a read on an empty slot with no record in flight at once")
     func emptySlotWithNoRecordAnswersAtOnce() async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        let keeper = try await makeKeeper(withPort: true)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let key = TicklessJobGates.freshKey()
         defer { TicklessJobGates.gate(key).release() }
@@ -518,7 +518,7 @@ struct TicklessActionJobTests {
     /// applied, so no fill reaches it).
     @Test("An early end answers a reader parked on an empty slot with no record in flight")
     func readerParkedBeforeTheEndIsAnswered() async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        let keeper = try await makeKeeper(withPort: true)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let key = TicklessJobGates.freshKey()
         defer { TicklessJobGates.gate(key).release() }
@@ -542,7 +542,7 @@ struct TicklessActionJobTests {
     /// P-B8: a slot filled before an early end (`endCoreForTesting`) still answers its ACK.
     @Test("P-B8: an ended core answers a slot filled before its end")
     func filledSlotAnswersAfterEndCore() async throws {
-        let keeper = try await LandKeeperTesting.$path.withValue(.core) { try await makeKeeper(withPort: true) }
+        let keeper = try await makeKeeper(withPort: true)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let key = TicklessJobGates.freshKey()
         TicklessJobGates.gate(key).release()

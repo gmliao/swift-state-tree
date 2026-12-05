@@ -465,11 +465,9 @@ struct ResolverDeadlineTests {
     /// P-B1 (Review r4 on #1037): an OnLeave resolver that fails after the drain started must not
     /// arm the empty-room timer, as its success branch doesn't (`guard !side.isDraining`). The
     /// drain is held right after `isDraining` is set; the resolver fails inside that window.
-    @Test("An OnLeave resolver that fails after the drain started arms no destroy timer", arguments: CorePathCase.allCases)
-    func leaveFailureAfterDrainArmsNoTimer(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<DeadlineTestState>(definition: makeLongTimerDeadlineDefinition(), initialState: DeadlineTestState(), autoStartLoops: false)
-        }
+    @Test("An OnLeave resolver that fails after the drain started arms no destroy timer")
+    func leaveFailureAfterDrainArmsNoTimer() async throws {
+        let keeper = LandKeeper<DeadlineTestState>(definition: makeLongTimerDeadlineDefinition(), initialState: DeadlineTestState(), autoStartLoops: false)
         let metrics = ResolverDeadlineMetrics()
         let key = DeliveryGates.freshKey()
         let gate = DeliveryGates.gate(key)
@@ -511,11 +509,9 @@ struct ResolverDeadlineTests {
 
     /// P-B1's complement (Review r1 on #1063): with no drain, a failed OnLeave still arms the
     /// empty-room timer. A guard turned into an unconditional return fails here.
-    @Test("An OnLeave resolver that fails with no drain arms the destroy timer", arguments: CorePathCase.allCases)
-    func leaveFailureWithoutDrainArmsTheTimer(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<DeadlineTestState>(definition: makeLongTimerDeadlineDefinition(), initialState: DeadlineTestState(), autoStartLoops: false)
-        }
+    @Test("An OnLeave resolver that fails with no drain arms the destroy timer")
+    func leaveFailureWithoutDrainArmsTheTimer() async throws {
+        let keeper = LandKeeper<DeadlineTestState>(definition: makeLongTimerDeadlineDefinition(), initialState: DeadlineTestState(), autoStartLoops: false)
         let metrics = ResolverDeadlineMetrics()
         let key = DeliveryGates.freshKey()
         let gate = DeliveryGates.gate(key)
@@ -535,13 +531,11 @@ struct ResolverDeadlineTests {
     /// Review r1 on #1063: a tickless leave's L3 arm, after its input turn's record, finds a drain
     /// that started while the record was held: no timer is armed. The record's handoff is held
     /// at `.turnRecord`; a land failure starts the drain meanwhile (`isDraining` at once).
-    @Test("A tickless leave whose record was held across the drain's start arms no destroy timer", arguments: CorePathCase.allCases)
-    func leaveRecordHeldAcrossTheDrainArmsNoTimer(_ path: CorePathCase) async throws {
-        let keeper = LandKeeperTesting.$path.withValue(path.path) {
-            LandKeeper<DeadlineTestState>(definition: makeLongTimerDeadlineDefinition(), initialState: DeadlineTestState(),
-                                          enableLiveStateHashRecording: true, autoStartLoops: false,
-                                          landID: "leave-l3-\(path.rawValue)-\(UUID().uuidString)")
-        }
+    @Test("A tickless leave whose record was held across the drain's start arms no destroy timer")
+    func leaveRecordHeldAcrossTheDrainArmsNoTimer() async throws {
+        let keeper = LandKeeper<DeadlineTestState>(definition: makeLongTimerDeadlineDefinition(), initialState: DeadlineTestState(),
+                                      enableLiveStateHashRecording: true, autoStartLoops: false,
+                                      landID: "leave-l3-core-\(UUID().uuidString)")
         let metrics = ResolverDeadlineMetrics()
         let key = DeliveryGates.freshKey()
         DeliveryGates.gate(key).release()
