@@ -249,18 +249,26 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var gateLaunchesForTesting = 0
-    /// Workers launched since one last yielded (`launchYieldBudget`).
+    /// Jobs the core scheduled for itself since one last yielded (`selfHopYieldBudget`): effect
+    /// and gate workers, continuations, mailbox wakes and sleeper starts, one counter for every
+    /// mix of them (#1076, plan §3.1).
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
-    @usableFromInline var launchesSinceYield = 0
-    /// Tests: how many workers were chosen to yield before their effect (`launchYieldBudget`).
-    /// Counted in every build configuration on purpose, so a release-build test run checks the
-    /// cadence too; one write per budget's launches.
+    @usableFromInline var selfHopsSinceYield = 0
+    /// Tests: how many of the core's own jobs were chosen to yield before their work
+    /// (`selfHopYieldBudget`). Counted in every build configuration on purpose, so a
+    /// release-build test run checks the cadence too; one write per budget's jobs.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
-    @usableFromInline package var launchYieldsForTesting = 0
+    @usableFromInline package var selfHopYieldsForTesting = 0
+    /// Tests: how many sleeper wakes yielded before their hop (`sleeperYieldBudget`), counted
+    /// on the actor when the wake arrives (`timerWoke(yielded:)`).
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var sleeperYieldsForTesting = 0
     /// Follow-ups taken by the current continuation job at its start, to step in this batch.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
@@ -481,17 +489,23 @@ public final class TurnCore<M: TurnMachine> {
     /// A compaction needs at least this many stale entries, and at least half the heap stale.
     @inlinable static var compactionFloor: Int { 64 }
 
-    /// Every this many launched workers (effects and follow-up gates), one yields before its
-    /// effect. A chain of effect workers whose effects never suspend (a result whose step
-    /// launches the next worker) runs on the actor's executor job after job and never gives its
-    /// thread back, so on a pool of one or two threads it starves every other task, timers
-    /// included (#1074). The yield offers the thread back once per budget, as Tokio's coop budget
-    /// and Erlang's reductions do. `Task.yield` is a scheduling opportunity, not a guaranteed
-    /// hand-off; a strict-pool probe with N = 64 kept an unrelated actor and a 200 ms timer
-    /// running at about 63 % of the unyielding chain's rate. This covers worker chains only:
-    /// `continueBatch`, a due-now timer wake and self-fed mail can also reschedule without a
-    /// worker, and they are #1076's, with a host setting for the budget.
-    @inlinable package static var launchYieldBudget: Int { 64 }
+    /// Every this many jobs the core schedules for itself (effect and gate workers,
+    /// continuations, the remainder wake, the mailbox's edge wake, sleeper starts), one yields
+    /// before its work. A chain of such jobs that never suspends (a result whose step launches the
+    /// next worker, a continuation whose step arms the next, mail a flush posts back) runs on the
+    /// actor's executor job after job and never gives its thread back, so on a pool of one or two
+    /// threads it starves every other task, timers included (#1074, #1076). The yield offers the
+    /// thread back once per budget, as Tokio's coop budget and Erlang's reductions do.
+    /// `Task.yield` is a scheduling opportunity, not a guaranteed hand-off; a strict-pool probe
+    /// with N = 64 kept an unrelated actor and a 200 ms timer running at about 63 % of the
+    /// unyielding worker chain's rate. One counter for every site, so a chain that alternates
+    /// sites is bounded at N too. A loop inside one entry never reaches these jobs (#1088).
+    @inlinable package static var selfHopYieldBudget: Int { 64 }
+
+    /// Every this many wakes, the sleeper yields before its hop to the actor, slept or not: a
+    /// due-now timer re-armed by its own step otherwise wakes without ever giving its thread back
+    /// (#1076, plan §3.2).
+    @inlinable package static var sleeperYieldBudget: Int { 64 }
 
     /// Whether `entry`'s request is open, its follow-up's gate deadline still pending, or its
     /// timer still its key's current one.

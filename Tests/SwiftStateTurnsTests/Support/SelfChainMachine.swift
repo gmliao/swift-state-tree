@@ -202,4 +202,7 @@ actor SelfChainActor: TurnActor {
 
     var steps: Int { core.read { $0.steps } }
     var stopped: SelfChainMachine.StopCause? { core.read { $0.stopped } }
+    var selfHopYields: Int { core.selfHopYieldsForTesting }
+    var sleeperYields: Int { core.sleeperYieldsForTesting }
+    var continuationJobs: Int { core.stats.continuationJobs }
 }

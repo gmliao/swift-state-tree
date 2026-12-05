@@ -3,21 +3,14 @@ import SwiftStateTree
 import SwiftStateTurns
 import Testing
 
-/// #1076's failing-first tests (plan `Notes/plans/2026-12-05-core-fairness-beyond-workers.md`,
-/// § Order step 1). Red at this commit, by design: the core has no yield on these paths yet, and
-/// no step tripwire. The fix (§3.1–§3.3) turns them green; it waits for the plan's GO.
+/// #1076's tests (plan `Notes/plans/2026-12-05-core-fairness-beyond-workers.md`, § Order): the
+/// paths B1 to D give the thread back, and each job site yields on its cadence. The loops inside
+/// one entry (E, E2, E3) are #1088's.
 @Suite("Turn core: loops that reschedule themselves without a worker give the thread back (#1076)", .timeLimit(.minutes(1)))
 struct CoreFairnessTests {
     /// Ends a chain that the stop never reached, so a starved run ends in bounded time instead of
     /// holding its thread for good. Small enough for a debug build to reach well inside the limit.
     static let cap = 150_000
-
-    /// The per-entry step budget the plan sets as F3's default (§3.3, `maxStepsPerEntry`), unless
-    /// step 0's measurement raises it. A literal, not the core's constant: the core has none yet.
-    static let entryBudget = 1_048_576
-
-    /// A chain cap above the budget: a core without the tripwire runs the loop to it.
-    static let pastTheBudget = entryBudget + 51_424
 
     /// Meaningful on a pool of one thread (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS,
     /// `taskset -c 0` on Linux, where one CPU can still time-slice a second worker; plan § Probes,
@@ -50,22 +43,35 @@ struct CoreFairnessTests {
         #expect(steps > 0)
     }
 
-    /// E, E2 and E3 loop inside one actor entry: no yield can help, and before the tripwire
-    /// nothing ends them but the fixture's own cap. The rule (§3.3): a live entry runs at most
-    /// the budget's steps. Red here: the loop runs past the budget to `pastTheBudget`.
-    ///
-    /// The tripwire's action is Q2's (halt the core, or stop the process), behind one switch.
-    /// Under a1 (halt) this test reads the halt as it stands: the chain stops at the budget.
-    /// Under a2 (stop the process) it moves to an exit test on Linux, debug and release, with
-    /// the diagnostic's text, when the fix lands.
-    @Test("A loop inside one entry stops at the per-entry step budget",
-          arguments: [SelfChainMachine.Via.selfSend, .selfQuery, .abandonLoop])
-    func loopInsideOneEntryStopsAtTheBudget(via: SelfChainMachine.Via) async {
+    /// The continuation's cadence (plan §3.1), on B1's chain: each step arms an `.afterBatch`
+    /// follow-up, so a chain of `cap` steps runs `cap - 1` continuation jobs and no other charged
+    /// job. 127 charges give one yield and 128 give two. Literal counts, as `LaunchYieldTests`.
+    @Test("One in every 64 continuations yields: 127 give 1 yield, 128 give 2",
+          arguments: [(cap: 128, yields: 1), (cap: 129, yields: 2)])
+    func continuationsYieldPerBudget(expected: (cap: Int, yields: Int)) async {
         let chain = SelfChainActor()
-        // Answered either way: with the chain's steps, or (a halted core) with an error.
-        let run = Task { _ = try? await chain.sendAndWait(.start(cap: Self.pastTheBudget, via: via), cancellation: .cancelsCall); return true }
-        guard await settled(run) else { return }
-        let steps = await chain.steps
-        #expect(steps <= Self.entryBudget, "\(via): one entry ran \(steps) steps, past the budget of \(Self.entryBudget)")
+        guard await bounded({ (try? await chain.sendAndWait(.start(cap: expected.cap, via: .afterBatch), cancellation: .cancelsCall)) != nil }) else {
+            Issue.record("the chain never ended"); return
+        }
+        #expect(await chain.steps == expected.cap)
+        // The site behind the chain (S-3): its steps arrived through `continueBatch`.
+        #expect(await chain.continuationJobs == expected.cap - 1)
+        #expect(await chain.selfHopYields == expected.yields)
+    }
+
+    /// The sleeper's cadence (plan §3.2), on C's chain: each step arms a timer at `turn.now`, so a
+    /// chain of `cap` steps makes `cap - 1` wakes, none of which sleeps. 127 wakes give one yield
+    /// and 128 give two. The sleeper's start is charged to the shared counter once, which yields
+    /// nothing.
+    @Test("One in every 64 sleeper wakes yields, slept or not: 127 give 1 yield, 128 give 2",
+          arguments: [(cap: 128, yields: 1), (cap: 129, yields: 2)])
+    func sleeperWakesYieldPerBudget(expected: (cap: Int, yields: Int)) async {
+        let chain = SelfChainActor()
+        guard await bounded({ (try? await chain.sendAndWait(.start(cap: expected.cap, via: .dueTimer), cancellation: .cancelsCall)) != nil }) else {
+            Issue.record("the chain never ended"); return
+        }
+        #expect(await chain.steps == expected.cap)
+        #expect(await chain.sleeperYields == expected.yields)
+        #expect(await chain.selfHopYields == 0)
     }
 }
