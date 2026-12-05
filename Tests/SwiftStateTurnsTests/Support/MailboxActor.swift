@@ -141,6 +141,10 @@ actor MailboxActor: TurnActor {
 
     var log: [String] { core.read { $0.log } }
     var stats: TurnStats { core.stats }
+    /// The core's own jobs chosen to yield (`TurnCore.selfHopYieldBudget`, #1076).
+    var selfHopYields: Int { core.selfHopYieldsForTesting }
+    /// Sleeper tasks started.
+    var sleeperStarts: Int { core.sleeperStartsForTesting }
     /// Tracked workers with a handle now.
     var workers: Int { core.workersForTesting }
     /// Entries in the core's timer, live or stale.
