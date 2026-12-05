@@ -53,6 +53,8 @@ private func timeoutPoll(_ condition: () async -> Bool) async -> Bool {
     while ContinuousClock.now < deadline {
         if await condition() { return true }
         try? await safeTaskSleep(for: .milliseconds(5))
+        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
+        if Task.isCancelled { break }
     }
     return await condition()
 }

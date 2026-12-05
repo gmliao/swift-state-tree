@@ -57,18 +57,69 @@ private final class CycleTransport: LandKeeperTransport, @unchecked Sendable {
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-/// An in-turn port that always reports joins waiting for a committed sync phase.
-private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Sendable {
+/// A port whose `onLandDestroyed` waits at `gate` (closed until opened), so a drain stays at its
+/// notice with the core's intake open (L8).
+private final class DestroyGatedTransport: LandKeeperTransport, @unchecked Sendable {
+    let gate = TestGate()
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func syncNowFromTransport() async {}
     func syncBroadcastOnlyFromTransport() async {}
-    func onLandDestroyed() async {}
-    var hasJoinsAwaitingSync: Bool { true }
+    func onLandDestroyed() async { await gate.arrive() }
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
         state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
     ) -> InTurnSyncOutput {
         InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
+/// An in-turn port whose joins wait for a committed sync phase once armed, as the adapter's
+/// ready joins do: the next committed phase flips them and the wait clears. A port that answered
+/// true forever would make every sync turn arm another join-sync follow-up, a chain that never
+/// suspends and pins a cooperative thread (#1074 on a 3-CPU runner).
+private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Sendable {
+    /// Reads answered true before the fake gives up: a phase that never clears the wait ends the
+    /// chain there instead of at the test's time limit.
+    static let readBound = 100
+    private let lock = NSLock()
+    private var joinsWait = false
+    private var readsWhileWaiting = 0
+    private var cleared = 0
+    /// Joins wait from now until the next committed phase.
+    func arm() { lock.withLock { joinsWait = true; readsWhileWaiting = 0 } }
+    /// Committed phases that found the wait armed and cleared it.
+    var clearingPhases: Int { lock.withLock { cleared } }
+    /// Whether joins wait now.
+    var joinsWaiting: Bool { lock.withLock { joinsWait } }
+
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func syncNowFromTransport() async {}
+    func syncBroadcastOnlyFromTransport() async {}
+    func onLandDestroyed() async {}
+    var hasJoinsAwaitingSync: Bool {
+        lock.withLock {
+            guard joinsWait else { return false }
+            readsWhileWaiting += 1
+            // The backstop against a hang: a phase that never clears the wait ends the chain
+            // here, and `clearingPhases` stays 0.
+            guard readsWhileWaiting <= Self.readBound else {
+                joinsWait = false
+                return false
+            }
+            return true
+        }
+    }
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        guard includeSync else { return InTurnSyncOutput(.notRequested) }
+        lock.withLock {
+            if joinsWait { cleared += 1 }
+            joinsWait = false
+        }
+        return InTurnSyncOutput(.committed(clearDirtyFlags: true))
     }
     func waitForWriterDrainForInTurnSync() async {}
 }
@@ -128,13 +179,6 @@ private final class ReenteringWitnessTransport: LandKeeperTransport, @unchecked 
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-/// An exit test of the loop refusal must stop on the refusal itself, not on another crash such
-/// as the eager start's debug `initializeDone` assert (Review r4 on #1037).
-private func expectLoopRefusal(_ result: ExitTest.Result?, sourceLocation: SourceLocation = #_sourceLocation) {
-    let text = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
-    #expect(text.contains("the core path builds no loops until 4e"), sourceLocation: sourceLocation)
-}
-
 extension LiveLandTurns {
     /// Whether the core's side holds an empty keeper reference (tests): the core reaches its
     /// keeper only through the owner box, never through the side's actor-path stagings.
@@ -142,6 +186,38 @@ extension LiveLandTurns {
     /// Calls `hook` in each step that parks a requested-sync-work caller.
     func onSyncWorkWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.syncWorkWaitParked = hook
+    }
+    /// A stream that yields once a caller waits on the slot of `sequence` on the core's side
+    /// (tests), or at once if one already does: the core-path twin of the keeper's
+    /// `watchActionSlotForTesting(_:waiter: true)`, woken by `awaitActionResultBody`.
+    func watchSlotWaiterForTesting(_ sequence: Int64) -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        store.withSide { side in
+            if side.coreInputReplies.slots.waits[sequence] != nil {
+                continuation.yield()
+                continuation.finish()
+            } else {
+                side.actions.slotWatchers[KeeperSlotWatchKey(waiter: true, sequence: sequence), default: []]
+                    .append((id: UUID(), continuation: continuation))
+            }
+        }
+        return stream
+    }
+    /// Calls `hook` in each step that parks a waiter-count test wait (`.awaitWaitCount`).
+    func onWaitCountWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
+        store.testHooks.waitCountWaitParked = hook
+    }
+    /// Calls `hook` in each step that parks a `waitForInFlightWorkForTesting` caller.
+    func onInFlightWorkWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
+        store.testHooks.inFlightWorkWaitParked = hook
+    }
+    /// The parked `.awaitInFlightWork` and `.awaitInputDrainIdle` callers, read between steps.
+    func parkedIdleWaitsForTesting() -> (inFlightWork: Int, inputDrainIdle: Int) {
+        core.read { ($0.coreBarrierWaits.inFlightWork.count, $0.coreBarrierWaits.inputDrainIdle.count) }
+    }
+    /// Calls `hook` in each step that parks a `waitForInputDrainIdleForTesting` caller.
+    func onInputDrainIdleWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
+        store.testHooks.inputDrainIdleWaitParked = hook
     }
     /// Calls `hook` when `waitForDrainTaskForTesting` is about to await the teardown task.
     func onTeardownWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
@@ -210,10 +286,10 @@ enum CorePathCase: String, CaseIterable, Sendable {
 
 @Suite("A live keeper on the core path (#700 K2-2 4d-5 step 3a)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct KeeperCorePathTests {
-    @Test("By default a live keeper builds no core: the actor path, until the switch")
-    func defaultIsActorPath() {
+    @Test("By default a live keeper builds a core since the switch (PR C); `.actor` builds the actor path")
+    func defaultIsCorePath() {
         let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
-        #expect(keeper.liveTurns == nil)
+        #expect(keeper.liveTurns != nil)
         let actorKeeper = LandKeeperTesting.$path.withValue(.actor) {
             LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         }
@@ -341,7 +417,8 @@ struct KeeperCorePathTests {
         }
         await keeper.waitUntilDrained()
         await keeper.waitForDrainTaskForTesting()
-        await keeper.waitForFailedInitializationTeardownForTesting()
+        // The actor variant only: the hook reads the actor's teardown task (Review r3 on #1074).
+        if keeper.liveTurns == nil { await keeper.waitForFailedInitializationTeardownForTesting() }
         #expect(transport.destroyedCount == 1)
     }
 
@@ -428,8 +505,11 @@ struct KeeperCorePathTests {
         let core = try #require(keeper.liveTurns)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await core.joinSyncRequestTurnsForTesting() == 0)
+        transport.arm()
         await keeper.requestJoinSyncTurn()
         #expect(await core.joinSyncRequestTurnsForTesting() == 1, "the core ran no join sync turn")
+        #expect(transport.clearingPhases == 1, "the join sync turn's phase didn't clear the wait once: \(transport.clearingPhases)")
+        #expect(!transport.joinsWaiting, "joins still wait after the join sync turn")
         await keeper.forceShutdown()
     }
 
@@ -529,34 +609,53 @@ struct KeeperCorePathTests {
         await failing.waitUntilDrained()
     }
 
-    /// Runs on the cloud worker (an exit test). The child has no task-local of the parent, so
-    /// it sets the path itself.
-    @Test("Until 4e, a core-path keeper of a land with a tick loop refuses autoStartLoops: true")
-    func coreRefusesAutoStartLoops() async {
-        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            _ = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState())
-            }
-        }
-        expectLoopRefusal(result)
-    }
-
-    /// Runs on the cloud worker (an exit test): the sync interval alone is refused too (Review
-    /// r3 on #1037, mutant #18).
-    @Test("Until 4e, a core-path keeper of a land with only a sync loop refuses autoStartLoops: true")
-    func coreRefusesAutoStartSyncLoop() async {
-        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            _ = LandKeeperTesting.$path.withValue(.core) {
-                LandKeeper<RoutingPinState>(
-                    definition: Land("core-path-sync-only", using: RoutingPinState.self) {
-                        Rules {}
-                        Lifetime { StateSync(every: .seconds(3600)) { _, _ in } }
-                    },
-                    initialState: RoutingPinState()
+    /// Review r1 on #1074: the `.leave` hold comes after the initialization wait on both paths,
+    /// so a leave on a land whose initialization failed throws without reaching it.
+    @Test("A leave on a land whose initialization failed throws before the .leave hold", arguments: CorePathCase.allCases)
+    func leaveHoldAfterInitialization(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<DeadlineTestState>(
+                    definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                    landID: "init-failure:throw:leave-hold-\(path.rawValue)"
                 )
             }
         }
-        expectLoopRefusal(result)
+        let arrivals = CorePathRunCounter()
+        await keeper.installHolds { point in
+            if point == .leave { arrivals.increment() }
+        }
+        // The leave starts the initialization, which fails. Bounded (Review r2 on #1074): a leave
+        // held at `.leave` with no release would otherwise hang the case.
+        guard case let .finished(.success(result)) = await raceDeadline(.seconds(10), { () async -> Result<Void, any Error> in
+            do { return .success(try await keeper.leave(playerID: p1, clientID: c1)) } catch { return .failure(error) }
+        }) else {
+            Issue.record("the leave never returned"); return
+        }
+        if case .success = result { Issue.record("the leave succeeded on a land whose initialization failed") }
+        #expect(arrivals.value == 0, "the leave reached .leave on a land whose initialization failed")
+        await boundedWait("the drain") { await keeper.waitUntilDrained() }
+    }
+
+    /// Review r2 on #1074: the control for the case above. A leave on a land whose
+    /// initialization succeeded reaches `.leave` once, so removing the hold fails here.
+    @Test("A leave on an initialized land reaches the .leave hold once", arguments: CorePathCase.allCases)
+    func leaveHoldAfterASuccessfulInitialization(_ path: CorePathCase) async throws {
+        let keeper = LandKeeperTesting.$path.withValue(path.path) {
+            LandKeeper<DeadlineTestState>(
+                definition: makeFailingInitLand(), initialState: DeadlineTestState(), autoStartLoops: false,
+                landID: "init-failure:ok:leave-hold-\(path.rawValue)"
+            )
+        }
+        #expect((keeper.liveTurns != nil) == (path == .core))
+        guard try await withinDeadline("the join", { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }) != nil else { return }
+        let arrivals = CorePathRunCounter()
+        await keeper.installHolds { point in
+            if point == .leave { arrivals.increment() }
+        }
+        guard try await withinDeadline("the leave", { try await keeper.leave(playerID: p1, clientID: c1) }) != nil else { return }
+        #expect(arrivals.value == 1, "the leave reached .leave \(arrivals.value) times")
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
 
     /// Review r1/r2 on #1037, MF1's second half: with no init transport, a first entry that
@@ -583,7 +682,8 @@ struct KeeperCorePathTests {
         }
         await keeper.waitUntilDrained()
         // The actor path's failed initialization tears down in a task of its own (Review r4).
-        await keeper.waitForFailedInitializationTeardownForTesting()
+        // The actor variant only: the hook reads the actor's teardown task (Review r3 on #1074).
+        if keeper.liveTurns == nil { await keeper.waitForFailedInitializationTeardownForTesting() }
         #expect(transport.destroyedCount == 1)
     }
 
@@ -676,7 +776,8 @@ struct KeeperCorePathTests {
             // the actor path's failed-initialization teardown task that ran it (it holds the
             // keeper until it returns, after the drain).
             await keeper.waitForDrainTaskForTesting()
-            await keeper.waitForFailedInitializationTeardownForTesting()
+            // The actor variant only: the hook reads the actor's teardown task (Review r3 on #1074).
+            if keeper.liveTurns == nil { await keeper.waitForFailedInitializationTeardownForTesting() }
             weakKeeper = keeper
             weakTransport = transport
         }
@@ -1068,7 +1169,7 @@ struct KeeperCorePathTests {
         let before = await keeper.debugLastCommittedTickId()
         guard case .finished = await raceDeadline(.seconds(10), { await keeper.stepTickOnce() }) else { Issue.record("stepTickOnce parked on a \(refusal) land"); return }
         #expect(await keeper.debugLastCommittedTickId() == before, "a \(refusal) land ticked")
-        #expect(parks.next() == 0, "a refused tick parked its caller")
+        #expect(parks.current == 0, "a refused tick parked its caller")
         #expect(await core.tickWaitsForTesting().isEmpty)
         if refusal == "frozen" {
             await keeper.debugResume(generation: 1)
@@ -1130,6 +1231,34 @@ struct KeeperCorePathTests {
         }
         drainHold.open()
         await keeper.waitUntilDrained()
+    }
+
+    /// Review r3 on #1063: a cancelled `forceShutdown` caller stops waiting while the shared stop
+    /// goes on, as the keeper's `SingleFlight.value` lets it go. The drain is held at its start:
+    /// the cancelled second caller returns while the first still waits, and the first returns
+    /// once the drain is let go.
+    @Test("A cancelled forceShutdown caller returns while the shared stop goes on, on both paths", arguments: CorePathCase.allCases)
+    func cancelledStopCallerReturns(_ path: CorePathCase) async throws {
+        let keeper = try await joinedKeeper(path)
+        let drainHold = TestGate()
+        defer { drainHold.open() }
+        await keeper.installHolds(holdsDrainStart: true) { point in
+            guard point == .drainStart else { return }
+            await drainHold.arrive()
+        }
+        let first = Task { await keeper.forceShutdown() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await drainHold.waitForArrivals(1) }) else {
+            Issue.record("the stop's drain never reached its start"); return
+        }
+        let second = Task { await keeper.forceShutdown() }
+        second.cancel()
+        guard case .finished = await raceDeadline(.seconds(10), { await second.value }) else {
+            Issue.record("a cancelled stop caller waited for the shared stop"); return
+        }
+        drainHold.open()
+        guard case .finished = await raceDeadline(.seconds(10), { await first.value }) else {
+            Issue.record("the first stop never returned"); return
+        }
     }
 
     /// MF1: a cancelled caller steps no tick, as `runTick`'s first check.
@@ -1482,6 +1611,8 @@ private final class SequenceCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
     func next() -> Int { lock.withLock { defer { value += 1 }; return value } }
+    /// The count so far, without moving it.
+    var current: Int { lock.withLock { value } }
 }
 
 private final class OrderLog: @unchecked Sendable {
@@ -1734,5 +1865,463 @@ struct KeeperCoreDestroyTimerTests {
         if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
             Issue.record("the drain never ended")
         }
+    }
+}
+/// A wait bounded at 10 s, recorded as a failure instead of a hang (Review r1 on #1074, nit):
+/// a suite's time limit doesn't interrupt a test blocked on a task's value.
+private func boundedWait(_ what: String, sourceLocation: SourceLocation = #_sourceLocation, _ body: @escaping @Sendable () async -> Void) async {
+    if case .timedOut = await raceDeadline(.seconds(10), { await body() }) {
+        Issue.record("\(what) never returned", sourceLocation: sourceLocation)
+    }
+}
+
+/// The loop drivers on the core (#700 K2-2 4d-5 PR C, 4e): a tick land with the loops started,
+/// on a manual tick clock (`ManualTickClock`): the loop reports each sleep, the case advances to
+/// its deadline. The sync loop sleeps on the continuous clock (the land's hour), as the keeper's.
+@Suite("The loops of a live keeper on the core path (#700 K2-2 4d-5 PR C, 4e)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct KeeperCoreLoopTests {
+    private func looping(_ path: CorePathCase, _ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
+        TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
+            LandKeeperTesting.$path.withValue(path.path) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
+                                            enableLoopPhaseOffset: false, landID: "core-loops-\(name)")
+            }
+        }
+    }
+
+    /// `looping`, with the live state-hash recording on, so each tick submits a record and its
+    /// handoff takes `.turnRecord` on both paths.
+    private func loopingRecorded(_ path: CorePathCase, _ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
+        TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
+            LandKeeperTesting.$path.withValue(path.path) {
+                LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
+                                            enableLiveStateHashRecording: true, enableLoopPhaseOffset: false,
+                                            landID: "core-loops-\(name)-\(UUID().uuidString)")
+            }
+        }
+    }
+
+    /// Whether `task` ends within the bound: a loop that never ends is a recorded failure, not a
+    /// hang (a suite's time limit doesn't interrupt a test blocked on a task's value).
+    private func ends(_ task: Task<Void, Never>?) async -> Bool {
+        guard let task else { return true }
+        if case .finished = await raceDeadline(.seconds(10), { await task.value }) { return true }
+        return false
+    }
+
+    /// Advances through `count` tick deadlines, each after the loop reached its sleep.
+    private func tick(_ clock: ManualTickClock, _ count: Int) async throws {
+        for k in 0..<count {
+            let deadline = try #require(await clock.nextSleep(), "no deadline before tick \(k)")
+            clock.advance(to: deadline)
+        }
+        // The last tick ran once the loop reached its next sleep.
+        _ = try #require(await clock.nextSleep(), "no deadline after the last tick")
+    }
+
+    @Test("4e: the owner's tick loop ticks on its clock: five deadlines, ticks 0 to 4", arguments: CorePathCase.allCases)
+    func loopTicks(_ path: CorePathCase) async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(path, clock, "ticks-\(path.rawValue)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        try await tick(clock, 5)
+        #expect(await keeper.debugLastCommittedTickId() == 4)
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
+    @Test("4e: the drain ends the core's loops: their tasks end, and no tick runs after it")
+    func drainEndsTheLoops() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "drain")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        try await tick(clock, 2)
+        let core = try #require(keeper.liveTurns)
+        let (tickLoop, syncLoop) = await core.loopTasksForTesting()
+        #expect(tickLoop != nil && syncLoop != nil, "both loops run")
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+        #expect(await ends(tickLoop), "the tick loop ends at the drain")
+        #expect(await ends(syncLoop), "the sync loop ends at the drain")
+        let committed = await keeper.debugLastCommittedTickId()
+        clock.advance(to: clock.now + .seconds(36_000))
+        #expect(await keeper.debugLastCommittedTickId() == committed)
+    }
+
+    @Test("4e S2: a second start cancels the old loops first: the old tasks end, and one tick runs per deadline")
+    func restartCancelsTheOldLoops() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "restart")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let core = try #require(keeper.liveTurns)
+        let (oldTick, oldSync) = await core.loopTasksForTesting()
+        #expect(oldTick != nil && oldSync != nil, "both loops run")
+        // The first loop's first sleep, then the restart's: the same epoch, so only the task differs.
+        _ = try #require(await clock.nextSleep(), "the first loop never slept")
+        await core.restartLoopsForTesting(epoch: await core.differentialRead().model.loopEpoch)
+        #expect(oldTick?.isCancelled == true && oldSync?.isCancelled == true, "the restart cancelled the old loops")
+        #expect(await ends(oldTick), "the old tick loop ends")
+        #expect(await ends(oldSync), "the old sync loop ends")
+        let (newTick, newSync) = await core.loopTasksForTesting()
+        #expect(newTick != nil && newSync != nil && newTick != oldTick && newSync != oldSync, "new loops run")
+        let before = await keeper.debugLastCommittedTickId()
+        try await tick(clock, 3)
+        #expect(await keeper.debugLastCommittedTickId() == before + 3, "one tick per deadline")
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
+    /// Review r1 on #1074 (the deadline fence): a loop cancelled by a restart while its tick is
+    /// parked on `ticks` (the record held) resumes after the restart; its last deadline write is
+    /// dropped, so the new loop's deadline stands.
+    @Test("4e S2: an old tick loop released after a restart doesn't overwrite the new loop's deadline")
+    func oldLoopKeepsOffTheNewDeadline() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = loopingRecorded(.core, clock, "restart-deadline")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let core = try #require(keeper.liveTurns)
+        let recordHold = TestGate()
+        defer { recordHold.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await recordHold.arrive()
+        }
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        guard await recordHold.waitForArrivals(1) else {
+            Issue.record("tick 0's record never reached its handoff"); return
+        }
+        // The old loop is parked on `ticks`. Move the clock, so the new loop's deadline differs
+        // from the one the old loop would write, then restart.
+        clock.advance(to: first + .seconds(1))
+        let (oldTick, _) = await core.loopTasksForTesting()
+        await core.restartLoopsForTesting(epoch: await core.differentialRead().model.loopEpoch)
+        let newDeadline = try #require(await clock.nextSleep(), "the new loop never slept")
+        #expect(await core.nextTickDeadlineForTesting() == newDeadline)
+        recordHold.open()
+        #expect(await ends(oldTick), "the old tick loop ends")
+        #expect(await core.nextTickDeadlineForTesting() == newDeadline, "the old loop overwrote the new loop's deadline")
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
+    /// Review r1 on #1074 (the orphaned core): a worker that holds the core keeps its `deinit`
+    /// from cancelling the loops. Here the case holds it. Once the keeper is gone, the tick loop
+    /// stops at its next wake: no tick runs on a land nobody owns.
+    @Test("4e: a core whose keeper is released while something holds it runs no tick at the loop's next wake")
+    func orphanedCoreRunsNoTick() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        weak var weakKeeper: LandKeeper<RoutingPinState>?
+        var core: LiveLandTurns<RoutingPinState>?
+        do {
+            let keeper = looping(.core, clock, "orphan")
+            await boundedWait("the initialization") { await keeper.awaitInitialization() }
+            core = keeper.liveTurns
+            weakKeeper = keeper
+        }
+        #expect(weakKeeper == nil, "the keeper is released")
+        let held = try #require(core)
+        let (tickLoop, _) = await held.loopTasksForTesting()
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        #expect(await ends(tickLoop), "the tick loop stops at its wake")
+        #expect(await held.differentialRead().model.lastCommittedTickId == -1, "a tick ran on the orphaned core")
+        core = nil
+    }
+
+    /// L2 (P-C1, decided (a)): the actor's tick loop awaits `runTick`, its record's handoff
+    /// included, before it computes the next deadline, so an overrun skips. The core's loop parks
+    /// on the `ticks` barrier for the same rule; before, it only sent, and a second tick started
+    /// while the first one's record was held (two handoffs, last committed tick 1).
+    /// Review r3 on #1063: a cancelled stop caller returns while the shutdown turn's record is
+    /// held, on both paths: the keeper's second caller leaves its `SingleFlight` wait, and the
+    /// first returns once the record is taken. Both paths take `.turnRecord` for that record.
+    @Test("A cancelled stop caller returns while the shutdown record is held, and the first returns after it, on both paths", arguments: CorePathCase.allCases)
+    func cancelledStopWhileTheShutdownRecordIsHeld(_ path: CorePathCase) async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = loopingRecorded(path, clock, "stop-record-\(path.rawValue)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let recordHold = TestGate()
+        defer { recordHold.open() }
+        await keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            await recordHold.arrive()
+        }
+        let first = Task { await keeper.forceShutdown() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await recordHold.waitForArrivals(1) }) else {
+            Issue.record("the shutdown turn's record never reached .turnRecord"); return
+        }
+        let second = Task { await keeper.forceShutdown() }
+        second.cancel()
+        guard case .finished = await raceDeadline(.seconds(10), { await second.value }) else {
+            Issue.record("a cancelled stop caller waited for the held record"); return
+        }
+        recordHold.open()
+        guard case .finished = await raceDeadline(.seconds(10), { await first.value }) else {
+            Issue.record("the first stop never returned after its record"); return
+        }
+        #expect(recordHold.arrivalCount == 1, "records held: \(recordHold.arrivalCount)")
+    }
+
+    @Test("4e L2: a tick whose record handoff is held across three deadlines starts no other tick; the loop skips to the next deadline", arguments: CorePathCase.allCases)
+    func tickOverrunWithAHeldRecord(_ path: CorePathCase) async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = loopingRecorded(path, clock, "overrun-\(path.rawValue)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let recordHold = TestGate()
+        defer { recordHold.open() }
+        // Review r1 on #1074 (P-C1): the loop's wakes, counted. Parked on `ticks`, the core's loop
+        // wakes once for tick 0 and not again until the record is taken; a loop that only sent
+        // would wake again during the hold. The actor's loop takes no `.tickLoopWake`.
+        let wakes = CorePathRunCounter()
+        await keeper.installHolds { point in
+            if point == .tickLoopWake { wakes.increment() }
+            guard point == .turnRecord else { return }
+            await recordHold.arrive()
+        }
+        // Review r2 on #1074: on the core, the loop's park on `ticks` while the record is held,
+        // signalled, before the clock moves. Without it a send-only loop that resumes after
+        // the advance could skip straight to the next deadline with one wake, and pass.
+        let parked = TestGate()
+        parked.open()
+        if path == .core {
+            let core = try #require(keeper.liveTurns)
+            await core.onTickWaitParkForTesting { Task { await parked.arrive() } }
+        }
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        guard await recordHold.waitForArrivals(1) else {
+            Issue.record("tick 0's record never reached its handoff"); return
+        }
+        if path == .core {
+            guard await parked.waitForArrivals(1) else {
+                Issue.record("the core's loop never parked on tick 0 while its record was held"); return
+            }
+        }
+        // Three more deadlines pass while tick 0's record is held.
+        let interval = Duration.seconds(3600)
+        let late = first + interval * 3
+        clock.advance(to: late)
+        recordHold.open()
+        // Settled: the loop sleeps toward the first deadline after `late`.
+        var deadline: ContinuousClock.Instant?
+        repeat {
+            deadline = await clock.nextSleep()
+        } while deadline != nil && deadline! <= late
+        #expect(deadline == late + interval, "the loop didn't settle on the next deadline: \(String(describing: deadline))")
+        let committed = await keeper.debugLastCommittedTickId()
+        #expect(recordHold.arrivalCount == 1 && committed == 0, "a tick started while tick 0's record was held: handoffs \(recordHold.arrivalCount), last tick \(committed)")
+        #expect(wakes.value == (path == .core ? 1 : 0), "the loop woke during the held record: \(wakes.value) wakes")
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
+    /// L8 (P-C4): the old tick loop, woken before a drain and released while the drain
+    /// waits on the transport's notice (the drain's start stepped, its own final tick taken, the
+    /// intake still open), adds no tick.
+    @Test("4e L8: a tick loop held after its wake, released after the drain started, adds no tick to the drain's own")
+    func wokenLoopAfterTheDrainTicksNothing() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "woken-\(UUID().uuidString)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let port = DestroyGatedTransport()
+        defer { port.gate.open() }
+        await keeper.setTransport(port)
+        let wake = TestGate()
+        defer { wake.open() }
+        await keeper.installHolds { point in
+            guard point == .tickLoopWake else { return }
+            await wake.arrive()
+        }
+        let core = try #require(keeper.liveTurns)
+        let (tickLoop, _) = await core.loopTasksForTesting()
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await wake.waitForArrivals(1) }) else { Issue.record("the loop never woke"); return }
+        let before = await keeper.debugLastCommittedTickId()
+        let shutdown = Task { await keeper.forceShutdown() }
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await port.gate.waitForArrivals(1) }) else { Issue.record("the drain never notified"); return }
+        let atNotice = await keeper.debugLastCommittedTickId()
+        wake.open()
+        #expect(await ends(tickLoop), "the old loop ends")
+        let afterRelease = await keeper.debugLastCommittedTickId()
+        port.gate.open()
+        await boundedWait("the shutdown") { await shutdown.value }
+        #expect(atNotice == before + 1, "the drain's own final tick: \(before) -> \(atNotice)")
+        #expect(afterRelease == atNotice, "the old loop's send ticked: \(atNotice) -> \(afterRelease)")
+    }
+
+    /// L8's baseline (P-C4): with the loop asleep, the drain itself commits one final tick on both
+    /// paths, the forced shutdown's turn (`shutdownTurnBetweenTicksBody`).
+    @Test("4e L8 baseline: a drain with the loop asleep commits its own final tick, one", arguments: CorePathCase.allCases)
+    func drainAloneTicks(_ path: CorePathCase) async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(path, clock, "control-\(UUID().uuidString)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        _ = try #require(await clock.nextSleep(), "no first deadline")
+        let before = await keeper.debugLastCommittedTickId()
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+        let after = await keeper.debugLastCommittedTickId()
+        #expect(after == before + 1, "the drain commits its own final tick, one: \(before) -> \(after)")
+    }
+
+    /// L10 (P-C5): a failing land emits no `.drainStarting`; its failure teardown ends the
+    /// loops in the flush, before the transport hears (held at `.landFailedTeardown`).
+    @Test("4e L10: a land failure ends both loops before its teardown's drain starts")
+    func landFailureEndsTheLoops() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        let keeper = looping(.core, clock, "failure-\(UUID().uuidString)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        let core = try #require(keeper.liveTurns)
+        let (tickLoop, syncLoop) = await core.loopTasksForTesting()
+        #expect(tickLoop != nil && syncLoop != nil, "both loops run")
+        await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "l10", position: LandFailurePosition(stage: .syncPhase)))
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await teardown.waitForArrivals(1) }) else { Issue.record("the teardown never started"); return }
+        #expect(await ends(tickLoop), "the tick loop runs on after the failure")
+        #expect(await ends(syncLoop), "the sync loop runs on after the failure")
+        teardown.open()
+        await boundedWait("the drain") { await keeper.waitUntilDrained() }
+    }
+
+    @Test("4e S2: a keeper dropped without a drain releases its core while both loops sleep, and the loops end")
+    func droppedKeeperReleasesTheCore() async throws {
+        let clock = ManualTickClock(start: ContinuousClock.now)
+        weak var weakCore: LiveLandTurns<RoutingPinState>?
+        var loops: (tick: Task<Void, Never>?, sync: Task<Void, Never>?) = (nil, nil)
+        do {
+            let keeper = looping(.core, clock, "dropped")
+            await boundedWait("the initialization") { await keeper.awaitInitialization() }
+            _ = try #require(await clock.nextSleep(), "the tick loop never slept")
+            let core = try #require(keeper.liveTurns)
+            loops = await core.loopTasksForTesting()
+            weakCore = core
+        }
+        #expect(loops.tick != nil && loops.sync != nil, "both loops ran")
+        #expect(await ends(loops.tick), "the tick loop ends once the core is released")
+        #expect(await ends(loops.sync), "the sync loop ends once the core is released (the deinit's cancel: its sleep is an hour)")
+        #expect(weakCore == nil, "the core is released")
+    }
+}
+
+
+/// Released when the transport deinits: the core's side is its last holder.
+private final class ReleaseSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var released = false
+    private var releasedAtBound = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    /// Whether the transport was released after its chain ran to the fake's bound: the chain
+    /// ended by itself, not at the owner check (Review r5 on #1074).
+    var hitBound: Bool { lock.withLock { releasedAtBound } }
+    func fire(hitBound: Bool) {
+        let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            releasedAtBound = hitBound
+            defer { self.waiter = nil }
+            return self.waiter
+        }
+        waiter?.resume()
+    }
+    func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let done = lock.withLock { () -> Bool in
+                if released { return true }
+                waiter = continuation
+                return false
+            }
+            if done { continuation.resume() }
+        }
+    }
+}
+
+/// A port whose committed phases keep their events: each sync-only turn then asks for the next
+/// one (`requestSyncTurnAfterThisTurn`, `.keptEvents`), a chain with no end of its own, up to
+/// `phaseBound` phases. The chain's effects never suspend, so on a one-thread pool it holds the
+/// thread and the test never gets to drop the keeper; the bound ends the chain there, and
+/// `hitBound` reports it, instead of a hang to the time limit (#1074).
+private final class KeepsEventsTransport: LandKeeperTransport, @unchecked Sendable {
+    static let phaseBound = 10_000
+    private let signal: ReleaseSignal
+    private let lock = NSLock()
+    private var phases = 0
+    /// Whether the chain ran `phaseBound` phases and was ended by the fake.
+    var hitBound: Bool { lock.withLock { phases >= Self.phaseBound } }
+    private var phaseWaiter: (count: Int, continuation: CheckedContinuation<Void, Never>)?
+    init(signal: ReleaseSignal) { self.signal = signal }
+    // The bound's outcome outlives the transport: a chain that ran to the bound releases it too.
+    deinit { signal.fire(hitBound: phases >= Self.phaseBound) }
+
+    /// Waits until `count` phases ran.
+    func waitForPhases(_ count: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let done = lock.withLock { () -> Bool in
+                if phases >= count { return true }
+                phaseWaiter = (count, continuation)
+                return false
+            }
+            if done { continuation.resume() }
+        }
+    }
+
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func syncNowFromTransport() async {}
+    func syncBroadcastOnlyFromTransport() async {}
+    func onLandDestroyed() async {}
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        let (resumed, keeps) = lock.withLock { () -> (CheckedContinuation<Void, Never>?, Bool) in
+            phases += 1
+            let keeps = phases < Self.phaseBound
+            guard let waiter = phaseWaiter, phases >= waiter.count else { return (nil, keeps) }
+            phaseWaiter = nil
+            return (waiter.continuation, keeps)
+        }
+        resumed?.resume()
+        return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: [], keepsEvents: keeps)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
+@Suite("A core whose keeper is gone stops its follow-ups (#700 4d-5 PR C)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct KeeperCoreOwnerGoneTests {
+    /// The keeper's staged follow-up Task held the keeper weakly, so a chain of follow-ups ended
+    /// with it. The core's follow-up worker holds the core: without a stop, a dropped keeper's
+    /// core keeps running sync-only turns, and holds its transport, forever.
+    @Test("A keeper dropped while its follow-up chain runs: the core's worker stops, and the core and its transport are released")
+    func droppedKeeperStopsTheChain() async throws {
+        let signal = ReleaseSignal()
+        do {
+            let transport = KeepsEventsTransport(signal: signal)
+            let keeper = LandKeeperTesting.$path.withValue(.core) {
+                LandKeeper<RoutingPinState>(
+                    definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
+                    transport: transport
+                )
+            }
+            #expect(keeper.liveTurns != nil)
+            // The join's turn runs a phase (OnJoin requests a sync), which keeps its events: the
+            // chain starts, and runs on its own.
+            try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+            // The chain runs before the drop (Review r1 on #1074): the join's phase and two
+            // follow-ups. Without them the release below would prove nothing.
+            guard case .finished = await raceDeadline(.seconds(10), { await transport.waitForPhases(3) }) else {
+                Issue.record("the follow-up chain never ran"); return
+            }
+            // The chain ended itself at the fake's bound before the test ran again: it held the
+            // pool's thread, and the drop below would prove nothing.
+            guard !transport.hitBound else {
+                Issue.record("the follow-up chain ran \(KeepsEventsTransport.phaseBound) phases without yielding to the test"); return
+            }
+        }
+        // The keeper is gone (no drain: the drain would detach the transport and end the chain
+        // another way). The core's side is the transport's last holder.
+        if case .timedOut = await raceDeadline(.seconds(10), { await signal.wait() }) {
+            Issue.record("the dropped keeper's core kept its follow-up chain, and its transport, alive")
+            return
+        }
+        #expect(!signal.hitBound, "the chain ended at the fake's bound after the drop, not at the owner check")
     }
 }

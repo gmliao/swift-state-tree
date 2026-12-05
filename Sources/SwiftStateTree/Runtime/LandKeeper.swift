@@ -89,6 +89,9 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     /// The start of an action job's task, before its resolvers run. The values were built in
     /// the intake segment (#769 §3.2); a test changes the State here and checks they don't see it.
     case actionJobStart
+    /// The core's tick loop, woken from its sleep, before it takes the core for its tick (4e,
+    /// L8). The actor path's loop has no such seam.
+    case tickLoopWake
     /// The end of `submitAction`, before it returns or throws to its caller: its intake (and
     /// a job's registration) is done.
     case actionSubmitted
@@ -462,17 +465,34 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.serverInputCapRejections() } }
         return model.serverInputCapRejections
     }
-    var foldedSyncs: Int { model.foldedSyncs }
-    var overdueFoldedSyncs: Int { model.overdueFoldedSyncs }
-    var lateFoldedSyncs: Int { model.lateFoldedSyncs }
-    var inTurnDeferredTurns: Int { model.inTurnDeferredTurns }
-    var inputsSkippedAfterDestroy: Int { model.inputsSkippedAfterDestroy }
-    var joinSyncTicks: Int { model.joinSyncTicks }
-    var supersededSenderRejections: Int { model.supersededSenderRejections }
-    var joinSyncWaitsForCommit: Bool { model.joinSyncWaitsForCommit }
-    package var joinSyncRequestTurnsForTesting: Int { model.joinSyncRequestTurnsForTesting }
-    var joinSyncTurnsForTesting: Int { model.joinSyncTurnsForTesting }
-    var requestedSyncTurnsForTesting: [SyncTurnReason: Int] { model.requestedSyncTurnsForTesting }
+    // On the core path these read the core's model (4d-5 PR C); the keeper's own model is
+    // never stepped there.
+    var foldedSyncs: Int { modelCounter("foldedSyncs", refused: 0) { $0.foldedSyncs } }
+    var overdueFoldedSyncs: Int { modelCounter("overdueFoldedSyncs", refused: 0) { $0.overdueFoldedSyncs } }
+    var lateFoldedSyncs: Int { modelCounter("lateFoldedSyncs", refused: 0) { $0.lateFoldedSyncs } }
+    var inTurnDeferredTurns: Int { modelCounter("inTurnDeferredTurns", refused: 0) { $0.inTurnDeferredTurns } }
+    var inputsSkippedAfterDestroy: Int { modelCounter("inputsSkippedAfterDestroy", refused: 0) { $0.inputsSkippedAfterDestroy } }
+    var joinSyncTicks: Int { modelCounter("joinSyncTicks", refused: 0) { $0.joinSyncTicks } }
+    var supersededSenderRejections: Int { modelCounter("supersededSenderRejections", refused: 0) { $0.supersededSenderRejections } }
+    var joinSyncWaitsForCommit: Bool { modelCounter("joinSyncWaitsForCommit", refused: false) { $0.joinSyncWaitsForCommit } }
+
+    /// A test read of the model on either path, with no refused value: a read from inside a step
+    /// is a test bug, a crash.
+    private func modelOrTrap<R: Sendable>(_ name: String, _ body: @escaping @Sendable (borrowing KeeperModel<State>) -> R) -> R {
+        let value: R?? = modelCounter(name, refused: R??.none) { .some(.some(body($0))) }
+        guard case let .some(.some(read)) = value else { preconditionFailure("\(name): read from inside a step") }
+        return read
+    }
+
+    /// One of the model's plain counters, from the core's model on the core path; `refused`
+    /// when read from inside a step.
+    private func modelCounter<R: Sendable>(_ name: String, refused: R, _ body: @escaping @Sendable (borrowing KeeperModel<State>) -> R) -> R {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.modelCounter(name, refused: refused, body) } }
+        return body(model)
+    }
+    package var joinSyncRequestTurnsForTesting: Int { modelCounter("joinSyncRequestTurnsForTesting", refused: 0) { $0.joinSyncRequestTurnsForTesting } }
+    var joinSyncTurnsForTesting: Int { modelCounter("joinSyncTurnsForTesting", refused: 0) { $0.joinSyncTurnsForTesting } }
+    var requestedSyncTurnsForTesting: [SyncTurnReason: Int] { modelCounter("requestedSyncTurnsForTesting", refused: [:]) { $0.requestedSyncTurnsForTesting } }
 
     /// What the keeper is fixed with at init: the definition and its own configuration.
     nonisolated let behavior: KeeperBehavior<State>
@@ -592,6 +612,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Called synchronously while one of the keeper's turn bodies runs (a callback during a port
     /// call), it is refused and changes nothing, and the land ends with
     /// `LandFailure.Kind.keeperReentry` (#700 K1b-5a), as the other adapter-facing entries are.
+    /// On the core path (every live keeper) the refusal covers the whole step that runs the turn,
+    /// not only its body: a callback from any part of the step is refused the same way.
     public func setTransport(_ transport: LandKeeperTransport?) {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.setTransport(transport) } }
@@ -645,10 +667,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: the transport attached now (after the destruction, the released placeholder,
     /// `ReleasedLandTransport`, #346).
-    var transportForTesting: LandKeeperTransport? { transport }
+    var transportForTesting: LandKeeperTransport? {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.attachedTransportForTesting() } }
+        return transport
+    }
 
     /// Tests: the land's generator now.
-    var landRandomForTesting: DeterministicRng { model.landRandom }
+    var landRandomForTesting: DeterministicRng { modelOrTrap("landRandomForTesting") { $0.landRandom } }
 
     /// The seed the land's generator started from, for the record header: a caller-registered
     /// `DeterministicRngService`'s seed, else the one derived from the land ID. Never `nil`.
@@ -669,6 +694,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests: waits until the failed initialization's teardown task, if one was started, has
     /// returned (it holds the keeper until then).
     package func waitForFailedInitializationTeardownForTesting() async {
+        // Actor-only: the actor's teardown task; the core's is `waitForDrainTaskForTesting`'s
+        // (Review r3 on #1074).
+        precondition(liveTurns == nil, "waitForFailedInitializationTeardownForTesting waits on the actor path's teardown task")
         await failedInitializationTeardown.task?.value
     }
 
@@ -801,6 +829,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: `HoldPoints.installResumed` on the keeper's own hold points (not the side's).
     func installResumedHoldsForTesting(_ hook: (@Sendable (LandKeeperHoldPoint, isolated (any Actor)?) -> Void)?) {
+        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
+        precondition(liveTurns == nil, "installResumedHoldsForTesting reads or writes the actor path's own state")
         holds.installResumed(hook)
     }
     private var initializationTask: Task<Void, Never>?
@@ -949,28 +979,36 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Installs the side's probe (tests only).
     func setInTurnProbeForTesting(_ probe: (@Sendable (String) -> Void)?) {
+        // The core path: the core side's probe, which its steps fire (Review r1 on #1074, MF1).
+        if let liveTurns { forwardSync(to: liveTurns) { $0.setInTurnProbeForTesting(probe) }; return }
         turnSide.probe = probe
     }
 
     /// Keeps the last destroy ticket after a cancel (tests only; #700 K2-1's differential).
     func keepLastDestroyTicketForTesting() {
+        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
+        precondition(liveTurns == nil, "keepLastDestroyTicketForTesting reads or writes the actor path's own state")
         turnSide.keepsLastDestroyTicketForTesting = true
     }
 
     /// Installs the side's flush trace (tests only; #700 K2-1's ordered trace).
     func setFlushTraceForTesting(_ trace: (@Sendable (String) -> Void)?) {
+        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
+        precondition(liveTurns == nil, "setFlushTraceForTesting reads or writes the actor path's own state")
         turnSide.flushTraceForTesting = trace
     }
 
     /// Tests only: a job on this keeper's executor that records `label`.
     func recordInTurnProbeForTesting(_ label: String) {
+        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
+        precondition(liveTurns == nil, "recordInTurnProbeForTesting reads or writes the actor path's own state")
         turnSide.probe?(label)
     }
 
 
     /// Tests only: the ticks with sync requests still in the output collector.
     func syncRequestTicksForTesting() -> [Int64] {
-        model.syncRequestsByTick.keys.sorted()
+        modelCounter("syncRequestTicksForTesting", refused: []) { $0.syncRequestsByTick.keys.sorted() }
     }
 
     /// Tests only: the ticks of the events still in the output collector, one entry per event.
@@ -979,8 +1017,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
 
-    /// Tickless intake callers held by a freeze (tests only).
-    var debugHeldInputCount: Int { turnSide.debugHeldInputs.count }
 
     /// The empty-room destroy timer, if one is armed (tests only): awaiting its value waits for
     /// the timer and the destruction it starts, or returns at once once it was cancelled.
@@ -996,16 +1032,20 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Whether the tick loop has been started (tests only).
     func hasTickLoopForTesting() -> Bool {
-        tickTask != nil
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.hasLoopsForTesting().tick } }
+        return tickTask != nil
     }
 
     /// Whether the sync loop has been started (tests only).
     func hasSyncLoopForTesting() -> Bool {
-        syncTask != nil
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.hasLoopsForTesting().sync } }
+        return syncTask != nil
     }
 
     /// Installs `inTurnYieldForTesting` (tests only).
     func setInTurnYieldForTesting(_ enabled: Bool) {
+        // Actor-only: the actor's tick turn reads it (Review r3 on #1074).
+        precondition(liveTurns == nil, "setInTurnYieldForTesting sets the actor path's tick turn flag")
         inTurnYieldForTesting = enabled
     }
 
@@ -1014,28 +1054,37 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         body()
     }
 
-    /// Tests only: sets the tick loop's next deadline (the coincident-sync rule's input).
     /// Whether a sync is folded into the next tick turn (tests only).
-    var inTurnSyncDueForTesting: Bool { model.inTurnSyncDue }
+    var inTurnSyncDueForTesting: Bool { modelCounter("inTurnSyncDueForTesting", refused: false) { $0.inTurnSyncDue } }
 
+    /// Tests only: sets the tick loop's next deadline (the coincident-sync rule's input).
     func setNextTickDeadlineForTesting(_ deadline: ContinuousClock.Instant?) {
+        // Actor-only: the actor's tick loop deadline; the core's is `LiveLandTurns`' (Review r3 on
+        // #1074).
+        precondition(liveTurns == nil, "setNextTickDeadlineForTesting sets the actor path's tick deadline")
         nextTickDeadline = deadline
     }
 
     /// Tests only: the cadence diagnostics in one call, without copying the state (a sampler's
     /// probe on the keeper's executor stays small).
     func cadenceCountersForTesting() -> (deferredTurns: Int, foldedSyncs: Int, overdueFoldedSyncs: Int, lateFoldedSyncs: Int, ticksStarted: Int64) {
-        (model.inTurnDeferredTurns, model.foldedSyncs, model.overdueFoldedSyncs, model.lateFoldedSyncs, model.nextTickId)
+        modelCounter("cadenceCountersForTesting", refused: (0, 0, 0, 0, 0)) {
+            ($0.inTurnDeferredTurns, $0.foldedSyncs, $0.overdueFoldedSyncs, $0.lateFoldedSyncs, $0.nextTickId)
+        }
     }
 
     /// Tests only: one sync loop iteration (`runSync`), as the loop runs it.
     func runSyncLoopIterationForTesting() async {
+        // The actor's `runSync` only: on the core the sync loop is the core's (a crash, not a
+        // skip, so a default-path test that reaches it fails loudly; Review r1 on #1074).
+        precondition(liveTurns == nil, "runSyncLoopIterationForTesting runs the actor's sync loop body")
         await runSync()
     }
 
     /// Tests only: one sync loop iteration that reads `now` as its clock for the coincident-sync
     /// check, so a test decides fold and overdue without depending on scheduling.
     func runSyncLoopIterationForTesting(at now: ContinuousClock.Instant) async {
+        precondition(liveTurns == nil, "runSyncLoopIterationForTesting(at:) runs the actor's sync loop body")
         syncClockForTesting = now
         defer { syncClockForTesting = nil }
         await runSync()
@@ -1047,6 +1096,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests only: one `stepTickOnce` whose tick turn reads `now` as its start, for the folded
     /// sync's lateness (#232).
     func stepTickOnceForTesting(at now: ContinuousClock.Instant) async {
+        // The core's tick takes no injected clock: `at` would be ignored there (Review r1 on
+        // #1074, nit). A crash, not a skip.
+        precondition(liveTurns == nil, "stepTickOnceForTesting(at:) sets the actor's tick clock")
         tickClockForTesting = now
         defer { tickClockForTesting = nil }
         await stepTickOnce()
@@ -1057,7 +1109,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: the sequences of the queued inputs, in queue order.
     func pendingItemSequencesForTesting() -> [Int64] {
-        model.pendingItems.map(\.sequence)
+        modelCounter("pendingItemSequencesForTesting", refused: []) { $0.pendingItems.map(\.sequence) }
     }
 
     /// Tests only (#700 K2-1b): the initialization's and the drain's flags, read while a test
@@ -1080,26 +1132,31 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: see `LifecycleFlagsForTesting`.
     func lifecycleFlagsForTesting() -> LifecycleFlagsForTesting {
-        LifecycleFlagsForTesting(
-            didInitialize: model.didInitialize,
-            initializationApplied: model.initializationApplied,
-            initializationFailed: model.initializationFailure != nil,
-            destroyHandlersStarted: model.destroyHandlersStarted,
-            destructionFinished: model.destructionFinished,
-            pendingInputs: model.pendingItems.count,
-            tickLoopConfigured: tickLoopConfiguredAt != nil,
-            hasBoundRequester: boundRequester.object != nil
-        )
+        // The core path reads the core's model and loop driver (Review r1 on #1074).
+        let tickLoopConfigured = liveTurns.map { core in forwardSync(to: core) { $0.tickLoopConfiguredAt != nil } } ?? (actorTickLoopConfiguredAt != nil)
+        let hasBoundRequester = boundRequester.object != nil
+        return modelOrTrap("lifecycleFlagsForTesting") { m in
+            LifecycleFlagsForTesting(
+                didInitialize: m.didInitialize,
+                initializationApplied: m.initializationApplied,
+                initializationFailed: m.initializationFailure != nil,
+                destroyHandlersStarted: m.destroyHandlersStarted,
+                destructionFinished: m.destructionFinished,
+                pendingInputs: m.pendingItems.count,
+                tickLoopConfigured: tickLoopConfigured,
+                hasBoundRequester: hasBoundRequester
+            )
+        }
     }
 
     /// Tests only: the queued inputs, in queue order (#700 K1a: whether each holds its bytes).
     func pendingItemsForTesting() -> [PendingItem] {
-        model.pendingItems
+        modelCounter("pendingItemsForTesting", refused: []) { $0.pendingItems }
     }
 
     /// Tests only: how many input-turn outcomes are kept for callers (`inputTurnResults`).
     func inputTurnResultCountForTesting() -> Int {
-        model.inputTurnResults.count
+        modelCounter("inputTurnResultCountForTesting", refused: 0) { $0.inputTurnResults.count }
     }
 
     /// Whether this keeper runs its sync phases in its turns (tests and diagnostics).
@@ -1356,15 +1413,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // keeper's (the shared boxes: drain flag, collector, mailbox; its own gate box), and
         // borrows this keeper's executor host. It holds the keeper weakly, filled once `self`
         // exists.
-        if mode == .live, LandKeeperTesting.path == .core {
-            // Until 4e's loop drivers, the core answers `.startLoops` with no loop configured, so
-            // a land with a tick or sync loop would trip `initializeDone`'s assert (debug) or run
-            // with no ticks (release). Refused here instead (Review on #1037), with `fatalError`
-            // so the message prints in every build.
-            let loopHandlers = definition.lifetimeHandlers
-            guard !autoStartLoops || (loopHandlers.tickInterval == nil && loopHandlers.syncInterval == nil) else {
-                fatalError("LandKeeper: the core path builds no loops until 4e: pass autoStartLoops: false for a land with a tick or sync interval")
-            }
+        // The switch (4d-5 PR C): a live keeper is built on the core unless a test asks for the
+        // actor path (`LandKeeperTesting.path == .actor`, the differential's reference).
+        if mode == .live, LandKeeperTesting.path != .actor {
             // The core's own side, built as the differential's twin builds it: a fresh keeper
             // reference (a failure in a core step must not stage the keeper's actor-path
             // teardown, which would hold the keeper), its own drain handle and gate box. It
@@ -1506,10 +1557,22 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// initialization ends first or the waiting task is cancelled, so a wrong count fails its
     /// test instead of hanging it (#447). True when `count` calls waited.
     /// `registered` runs once the watcher is in place, so a test can cancel a registered one.
+    /// On the core path the count is the core's: each `.awaitInitialized` and each stop that
+    /// parks behind a started initialization (Review r2 on #1074). One difference remains: under
+    /// `defersInitialization`, the actor doesn't count the entry that starts the initialization,
+    /// while the core counts that entry's `.awaitInitialized` if it parks, and a first
+    /// `forceShutdown`'s `.shutdown`, which starts the initialization and then parks counted.
     package func waitForInitializationWaitersForTesting(
         _ count: Int,
         registered: (@Sendable () -> Void)? = nil
     ) async -> Bool {
+        if let liveTurns {
+            // The core counts its own parked initialization waiters (`.awaitWaitCount`). The
+            // watcher's own registration seam is the actor's: a crash on the core, not a skip.
+            precondition(registered == nil, "waitForInitializationWaitersForTesting(registered:) watches the actor's watcher table")
+            await liveTurns.waitForWaitCountForTesting(.initialization, atLeast: count)
+            return initializationWaitsForTesting() >= count
+        }
         if initializationWaits >= count { return true }
         if model.didInitialize { return false }
         let id = UUID()
@@ -1530,7 +1593,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: how many calls have waited on a running initialization so far.
     package func initializationWaitsForTesting() -> Int {
-        initializationWaits
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.waitArrivalsForTesting().initialization } }
+        return initializationWaits
     }
 
     private func cancelInitializationWaitWatcher(_ id: UUID) {
@@ -1707,7 +1771,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             case .startLoops:
                 // In the segment the request came from: no await since its drain check.
                 configureLoops()
-                let tickLoopConfigured = tickLoopConfiguredAt != nil, syncLoopConfigured = syncTask != nil
+                let tickLoopConfigured = actorTickLoopConfiguredAt != nil, syncLoopConfigured = syncTask != nil
                 withTurn { m, side, outputs in
                     m.initializeDone(behavior, &side, &outputs, tickLoopConfigured: tickLoopConfigured, syncLoopConfigured: syncLoopConfigured)
                 }
@@ -2441,12 +2505,21 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Runs the check after a completed pair, logging and counting what it found, when a test
     /// turned it on. In production it reads one flag and returns.
 
-    package func failureTableCountForTesting() -> Int { turnSide.failures.count }
-    package func failureTableMissesForTesting() -> Int { model.failureTableMisses }
-    package func alignmentViolationsForTesting() -> Int { model.alignmentViolations }
+    package func failureTableCountForTesting() -> Int {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.modelAndSideForTesting("failureTableCountForTesting") { $1.failures.count } } }
+        return turnSide.failures.count
+    }
+    package func failureTableMissesForTesting() -> Int { modelCounter("failureTableMissesForTesting", refused: 0) { $0.failureTableMisses } }
+    package func alignmentViolationsForTesting() -> Int { modelCounter("alignmentViolationsForTesting", refused: 0) { $0.alignmentViolations } }
     /// Turns the alignment check at the call sites on or off (off by default).
-    package func setActionTableAuditForTesting(_ enabled: Bool) { turnSide.actions.auditOn = enabled }
-    package func actionTableViolationsForTesting() -> [String] { model.actionTableViolations(turnSide) }
+    package func setActionTableAuditForTesting(_ enabled: Bool) {
+        if let liveTurns { forwardSync(to: liveTurns) { $0.setActionTableAuditForTesting(enabled) }; return }
+        turnSide.actions.auditOn = enabled
+    }
+    package func actionTableViolationsForTesting() -> [String] {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.modelAndSideForTesting("actionTableViolationsForTesting") { $0.actionTableViolations($1) } } }
+        return model.actionTableViolations(turnSide)
+    }
 
     /// Tests (#700 K2-1's differential): a test core's machine and behavior, from this keeper's
     /// model and behavior, with a fresh side of the core's own boxed in a `KeeperSideStore`. A
@@ -2460,6 +2533,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `initialized`: false copies a keeper built under `LandKeeperTesting.defersInitialization`,
     /// before its initialization, so the core runs it (K2-2 commit 1a).
     func coreTwinForTesting(transport twinTransport: (any LandKeeperTransport)? = nil, initialized: Bool = true) async -> (model: KeeperModel<State>, behavior: KeeperBehavior<State>, store: KeeperSideStore, owner: LandKeeper<State>) {
+        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
+        precondition(liveTurns == nil, "coreTwinForTesting reads or writes the actor path's own state")
         precondition(behavior.config.mode == .live, "coreTwinForTesting: a live keeper")
         precondition(transport == nil, "coreTwinForTesting: the source keeper has no transport (attach one to the twin instead); land \(behavior.config.actualLandID ?? definition.id) has \(transport.map { String(describing: type(of: $0)) } ?? "-")")
         if initialized {
@@ -2524,7 +2599,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests (#700 K2-1's differential): this keeper's model, its action tables' violations, and
-    /// its side's per-player service generations.
+    /// its side's per-player service generations. Always the actor's own model and side, on
+    /// either path: a core-path case calls it on purpose, to show the actor stayed idle (Review
+    /// r3 on #1074); a core's read is the test harness's `differentialRead()`.
     func differentialReadForTesting() -> KeeperDifferentialRead<State> {
         KeeperDifferentialRead(model: model, side: turnSide)
     }
@@ -2532,6 +2609,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests: puts a core's input-turn wait on this keeper's own side, where the audit reports it
     /// (#700 K2-1); its `checkActionTables` sites count it.
     package func putCoreInputWaitForTesting(sequence: Int64) {
+        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
+        precondition(liveTurns == nil, "putCoreInputWaitForTesting reads or writes the actor path's own state")
         turnSide.coreInputReplies.waits[sequence] = .leave(.reply(nil))
     }
 
@@ -2539,7 +2618,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// The player-services table's generations, and the player table's (tests: they must match).
     package func playerServiceGenerationsForTesting() -> (services: [PlayerID: Epoch], players: [PlayerID: Epoch]) {
-        (turnSide.playerServices.mapValues(\.generation), model.players.mapValues(\.generation))
+        if let liveTurns {
+            return forwardSync(to: liveTurns) {
+                $0.modelAndSideForTesting("playerServiceGenerationsForTesting") { ($1.playerServices.mapValues(\.generation), $0.players.mapValues(\.generation)) }
+            }
+        }
+        return (turnSide.playerServices.mapValues(\.generation), model.players.mapValues(\.generation))
     }
 
     /// The stored labels of the keeper and of each container it holds, by storage path, for the
@@ -2560,6 +2644,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         ]
     }
     package func setInputTurnResultForTesting(_ sequence: Int64, _ result: Result<InputOutcome, any Error>?) {
+        precondition(liveTurns == nil, "setInputTurnResultForTesting writes the actor's outcome table")
         model.setInputTurnResult(&turnSide, sequence, result)
     }
     /// This land's abandoned resolver groups still running, per kind (#364). Shared by its
@@ -2660,39 +2745,45 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Test hook: the jobs still running and the slots not yet read.
     package func actionJobCountsForTesting() -> (jobs: Int, slots: Int, started: Int) {
-        (model.actionJobs.count, model.actionSlots.count, model.actionJobsStarted)
+        modelCounter("actionJobCountsForTesting", refused: (0, 0, 0)) { ($0.actionJobs.count, $0.actionSlots.count, $0.actionJobsStarted) }
     }
 
     /// Test hook: the players with a join attempt in flight, by their latest arrival token.
     package func latestJoinArrivalsForTesting() -> [PlayerID: Epoch] {
-        model.latestJoinArrivals
+        modelCounter("latestJoinArrivalsForTesting", refused: [:]) { $0.latestJoinArrivals }
     }
 
     /// Test hook: the players with a leave in flight, by the leaving entry's generation (#943).
     package func leavesInFlightForTesting() -> [PlayerID: Epoch] {
-        model.leavesInFlight
+        modelCounter("leavesInFlightForTesting", refused: [:]) { $0.leavesInFlight }
     }
 
     /// Test hook: ends `player`'s leave in flight as the segment that closes a window does, for
     /// the leave of the entry with `generation`: a marker of another generation stays (#943).
     package func endLeaveInFlightForTesting(_ player: PlayerID, generation: Epoch) {
+        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
+        precondition(liveTurns == nil, "endLeaveInFlightForTesting reads or writes the actor path's own state")
         withTurn { m, side, _ in m.endLeaveInFlight(&side, of: player, generation: generation) }
     }
 
     /// Test hook: the places `player`'s join attempts hold, one per attempt.
     package func rejoinReservationCountForTesting(_ player: PlayerID) -> Int {
-        model.rejoinReservations[player]?.count ?? 0
+        modelCounter("rejoinReservationCountForTesting", refused: 0) { $0.rejoinReservations[player]?.count ?? 0 }
     }
 
     /// Test hook: the joins waiting for `player`'s leave in flight.
-    package func leaveEndWaiterCountForTesting(_ player: PlayerID) -> Int {
-        turnSide.leaveEnds.count(player)
+    package func leaveEndWaiterCountForTesting(_ player: PlayerID) async -> Int {
+        // The core path: the joins parked in the core's barrier (Review r2 on #1074).
+        if let liveTurns { return await liveTurns.leaveEndWaiterCountForTesting(player) }
+        return turnSide.leaveEnds.count(player)
     }
 
     /// Test hook: returns once `count` joins wait for `player`'s leave in flight, or when its
     /// task is cancelled (a test bounds it with `withinHangBound`).
     package func waitForLeaveEndWaitersForTesting(_ player: PlayerID, count: Int) async {
-        guard leaveEndWaiterCountForTesting(player) < count else { return }
+        // The core path: the joins parked on the player's leave in the core's barrier.
+        if let liveTurns { return await liveTurns.waitForWaitCountForTesting(.leaveEnd(player), atLeast: count) }
+        guard turnSide.leaveEnds.count(player) < count else { return }
         let id = turnSide.leaveEnds.makeID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -2751,17 +2842,19 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Test hook: the waiters' cancels so far (#943): those that removed and resumed their
     /// waiter, and those that found it already resumed by its leave's end.
     package func leaveEndWaiterCancelsForTesting() -> (removed: Int, foundGone: Int) {
-        turnSide.leaveEndWaiterCancelsForTesting
+        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
+        precondition(liveTurns == nil, "leaveEndWaiterCancelsForTesting reads or writes the actor path's own state")
+        return turnSide.leaveEndWaiterCancelsForTesting
     }
 
     /// Test hook: whether the slot of `sequence` holds its outcome, unread.
     package func actionSlotIsFilledForTesting(_ sequence: Int64) -> Bool {
-        model.actionSlots[sequence]?.result != nil
+        modelCounter("actionSlotIsFilledForTesting", refused: false) { $0.actionSlots[sequence]?.result != nil }
     }
 
     /// Test hook: the in-flight work count `debugFreeze` waits on.
     package func debugInFlightWorkForTesting() -> Int {
-        model.debugInFlightWork
+        modelCounter("debugInFlightWorkForTesting", refused: 0) { $0.debugInFlightWork }
     }
 
     /// Test hook: whether the land is frozen.
@@ -2781,6 +2874,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// nothing; it only ends a wait that correct code never reaches.
     @discardableResult
     package func waitUntilFreezeRegistrationsForTesting(_ count: Int, within bound: Duration = .seconds(30)) async -> Bool {
+        // The core path: the freeze callers parked on a drain wait in the core.
+        if let liveTurns {
+            await liveTurns.waitForWaitCountForTesting(.freezeRegistrations, atLeast: count, within: bound)
+            return forwardSync(to: liveTurns) { $0.waitArrivalsForTesting().freezes } >= count
+        }
         guard freezeRegistrationsForTesting < count else { return true }
         nextFreezeWatcherForTesting += 1
         let id = nextFreezeWatcherForTesting
@@ -2806,12 +2904,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     private var freezeWaitWatchersForTesting: [Int: (count: Int, continuation: CheckedContinuation<Bool, Never>)] = [:]
 
     package func debugIsFrozenForTesting() -> Bool {
-        model.debugFrozen
+        modelCounter("debugIsFrozenForTesting", refused: false) { $0.debugFrozen }
     }
 
     /// Test hook: whether an input drain is scheduled or running (`runInputDrain`).
     package func inputDrainScheduledForTesting() -> Bool {
-        model.inputDrainScheduled
+        modelCounter("inputDrainScheduledForTesting", refused: false) { $0.inputDrainScheduled }
     }
 
     /// Callers of `waitForInputDrainIdleForTesting`, resumed when the drain ends.
@@ -2820,13 +2918,23 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Test hook: returns once no input drain is scheduled or running, so the next input starts
     /// a drain of its own (and passes its `.inputDrain` hold).
     package func waitForInputDrainIdleForTesting() async {
+        // The core path: the core's input drain (Review r2 on #1074).
+        if let liveTurns { return await liveTurns.waitForInputDrainIdleForTesting() }
         guard model.inputDrainScheduled else { return }
         await withCheckedContinuation { inputDrainIdleWaitersForTesting.append($0) }
     }
 
     /// Test hook: whether a caller waits on the slot of `sequence`.
     package func actionResultHasWaiterForTesting(_ sequence: Int64) -> Bool {
-        turnSide.actions.slotWaiters[sequence] != nil
+        // The core path: a caller parked on the core's slot (`coreInputReplies.slots`).
+        if let liveTurns {
+            return forwardSync(to: liveTurns) {
+                $0.modelAndSideForTesting("actionResultHasWaiterForTesting") { _, side in
+                    side.actions.slotWaiters[sequence] != nil || side.coreInputReplies.slots.waits[sequence] != nil
+                }
+            }
+        }
+        return turnSide.actions.slotWaiters[sequence] != nil
     }
 
     /// Test hook, observation only: registers a watcher on the slot of `sequence` in this call,
@@ -2836,6 +2944,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// first. A consumer that is cancelled ends its iteration, and the watcher is removed
     /// (`onTermination`), so a bound that cancels the consumer can't leave it behind.
     package func watchActionSlotForTesting(_ sequence: Int64, waiter: Bool) -> AsyncStream<Void> {
+        // The core path: the same watchers on the core side, fired by the shared model bodies.
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.watchActionSlotForTesting(sequence, waiter: waiter) } }
         let key = KeeperSlotWatchKey(waiter: waiter, sequence: sequence)
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         let already = waiter
@@ -2943,8 +3053,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// entry records a session, the leave applies only to that session. Client IDs are short and
     /// can collide, so a client's leave can't remove another client's entry that shares its ID.
     public func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?) async throws {
-        // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.leave(playerID: playerID, clientID: clientID, sessionID: sessionID) }
+        // The core path (4d-5 step 3a): the facade twin answers, and takes `.leave` after its
+        // initialization wait, as the actor path below does (Review r1 on #1074).
+        if let liveTurns {
+            await liveTurns.startOwned()
+            return try await liveTurns.leave(playerID: playerID, clientID: clientID, sessionID: sessionID)
+        }
         try await leave(playerID: playerID, clientID: clientID, sessionID: sessionID, entryGeneration: nil)
     }
 
@@ -3077,6 +3191,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: what the empty-room timer runs when it fires.
     func runEmptyRoomShutdownForTesting() async {
+        precondition(liveTurns == nil, "runEmptyRoomShutdownForTesting runs the actor's empty-room shutdown")
         await shutdownIfIdle(cause: .emptyTimeout)
     }
 
@@ -3324,7 +3439,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// In one synchronous segment it checks the land can take it, takes the input's sequence from
     /// the counter actions and client events use, and queues it; the keeper applies it in a turn
     /// of its own, in `(resolvedAtTick, sequence)` order with the land's other inputs, with the
-    /// system identity, and records it. It returns without waiting for that turn.
+    /// system identity, and records it. It doesn't wait for that turn, but doesn't promise to
+    /// return before it either: on a tickless land with no input drain running, the turn may
+    /// run in the submitting call, before it returns. Don't rely on either order.
     ///
     /// - Returns: `.accepted(sequence:)`, or `.refused(_)` with nothing queued: the keeper isn't
     ///   live, the land declares no `HandleServerInput` for `I`, it is draining, the input has no
@@ -3396,7 +3513,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: server inputs submitted and not yet applied.
     package func serverInputsInFlightForTesting() -> Int {
-        model.serverInputsInFlight
+        modelCounter("serverInputsInFlightForTesting", refused: 0) { $0.serverInputsInFlight }
     }
 
 
@@ -3451,6 +3568,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// while the counter is lent, with the assert off, and returns how many such takes the lease
     /// counted (#914 review).
     package func takeFromSequenceWhileLentForTesting() -> Int {
+        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
+        precondition(liveTurns == nil, "takeFromSequenceWhileLentForTesting reads or writes the actor path's own state")
         turnSide.sharedSequenceLease.setAssertsOnTakeWhileLentForTesting(false)
         defer { turnSide.sharedSequenceLease.setAssertsOnTakeWhileLentForTesting(true) }
         let ctx = model.makeContext(behavior, turnSide,
@@ -3466,6 +3585,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: lets a late output be dropped and counted without stopping a debug build.
     func setLateStepOutputAssertsForTesting(_ asserts: Bool) {
+        // The core path: the core side's flag, which its steps' scopes read (Review r1 on #1074).
+        if let liveTurns { forwardSync(to: liveTurns) { $0.setLateStepOutputAssertsForTesting(asserts) }; return }
         turnSide.lateStepOutputAssertsForTesting = asserts
     }
 
@@ -3489,12 +3610,31 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Offsets the tick and sync loops captured when they were configured (nil: not started).
-    private(set) var appliedTickPhaseOffset: Duration?
+    private(set) var actorTickPhaseOffset: Duration?
 
     /// When the tick loop was last configured: the reference its phase offset and first
     /// interval are measured from (tests).
-    private(set) var tickLoopConfiguredAt: ContinuousClock.Instant?
-    private(set) var appliedSyncPhaseOffset: Duration?
+    private(set) var actorTickLoopConfiguredAt: ContinuousClock.Instant?
+    private(set) var actorSyncPhaseOffset: Duration?
+
+    /// The tick loop's phase offset, as applied when it was configured (nil: not started). On the
+    /// core path the core's loops (4d-5 PR C, 4e); else this keeper's.
+    var appliedTickPhaseOffset: Duration? {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.appliedTickPhaseOffset } }
+        return actorTickPhaseOffset
+    }
+
+    /// When the tick loop was last configured (tests), on the path that owns the loops.
+    var tickLoopConfiguredAt: ContinuousClock.Instant? {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.tickLoopConfiguredAt } }
+        return actorTickLoopConfiguredAt
+    }
+
+    /// The sync loop's phase offset, as applied (nil: not started), on the path that owns it.
+    var appliedSyncPhaseOffset: Duration? {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.appliedSyncPhaseOffset } }
+        return actorSyncPhaseOffset
+    }
 
     /// Delay before the first iteration of a loop with `interval`: `LandLoopPhase.offset` of
     /// this land's instance ID, or `.zero` when disabled. A keeper created without `landID:`
@@ -3512,8 +3652,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         tickTask?.cancel()
         let phaseOffset = loopPhaseOffset(interval: interval)
         let clock = tickLoopClock
-        appliedTickPhaseOffset = phaseOffset
-        tickLoopConfiguredAt = clock.now()
+        actorTickPhaseOffset = phaseOffset
+        actorTickLoopConfiguredAt = clock.now()
         // The loop holds the keeper only for each iteration's work, never across its sleep: a
         // keeper dropped without a drain then ends its loop and is released, with its recorder
         // and the recorder's spool file (#910). The deinit's cancel can't run while a strong
@@ -3616,6 +3756,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// recorded would be (its `recorded` nil), for a core twin copied after it. The item is
     /// synthetic: its sequence is the caller's, not taken from the allocator.
     package func appendPendingItemForTesting(_ item: PendingItem) {
+        precondition(liveTurns == nil, "appendPendingItemForTesting writes the actor's queue")
         model.pendingItems.append(item)
     }
 
@@ -3623,6 +3764,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// live drain runs one, then the waiters' step that clears the turn's outcomes. Returns the
     /// turn's recorded actions.
     package func runInputTurnForTesting(_ batch: [PendingItem]) -> [ReevaluationRecordedAction] {
+        // The actor's turn body on hand-built items: on the core, a crash, not a skip.
+        precondition(liveTurns == nil, "runInputTurnForTesting runs the actor's input turn body")
         let outcome = runInputTurn(batch, removingFromQueue: false)
         model.resumeInputTurnWaiters(behavior, &turnSide, for: outcome.appliedItems)
         return outcome.record.actions
@@ -3631,6 +3774,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests: runs the real `applyPendingItem` on one item, outside a turn, into a fresh
     /// `AppliedInputs` at the last committed tick.
     package func applyPendingItemForTesting(_ item: PendingItem) throws -> AppliedItemForTesting {
+        precondition(liveTurns == nil, "applyPendingItemForTesting runs the actor's apply path")
         var applied = AppliedInputs(executingTickId: max(model.lastCommittedTickId, 0))
         let outcome = try model.applyPendingItem(behavior, &turnSide, item, executingTickId: applied.executingTickId, into: &applied)
         if case .skipped = outcome {
@@ -3645,11 +3789,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: `pendingItemScans` so far.
     func pendingItemScansForTesting() -> Int {
-        model.pendingItemScans
+        modelCounter("pendingItemScansForTesting", refused: 0) { $0.pendingItemScans }
     }
 
     /// Tests only: removes the queued input with `sequence` (a queue changed across an await).
     func removePendingItemForTesting(sequence: Int64) {
+        precondition(liveTurns == nil, "removePendingItemForTesting writes the actor's queue")
         model.pendingItems.removeAll { $0.sequence == sequence }
     }
 
@@ -4517,7 +4662,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         observe: (_ bodyDepth: Int) -> Void = { _ in },
         throwing error: (any Error)? = nil
     ) throws -> Bool {
-        try withTurn { m, side, outputs in
+        precondition(liveTurns == nil, "runTestBodyForTesting runs a body in the actor's turn frame")
+        return try withTurn { m, side, outputs in
             for index in 0..<count { outputs.stage { effect(index) } }
             var refused = false
             if let callingOut, case .refused = m.callOut(behavior, &side, &outputs, { _, _ in callingOut() }) { refused = true }
@@ -4529,10 +4675,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: join sync turns scheduled, counted where they are scheduled (before the turn's own
     /// guards could retire it).
-    package var joinSyncTurnsScheduledForTesting: Int { model.joinSyncTurnsScheduledForTesting }
+    package var joinSyncTurnsScheduledForTesting: Int { modelCounter("joinSyncTurnsScheduledForTesting", refused: 0) { $0.joinSyncTurnsScheduledForTesting } }
 
     /// Tests: `submitTurnRecord` on an empty record of `tickId`.
     package func submitTurnRecordForTesting(tickId: Int64) async {
+        // Actor-only: the keeper's own record path, which the core never runs: the core stages its
+        // records in a step effect (Review r3 on #1074).
+        precondition(liveTurns == nil, "submitTurnRecordForTesting runs the actor path's record submission")
         await submitTurnRecord(ReevaluationTickRecord(tickId: tickId))
     }
 
@@ -4541,6 +4690,15 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `players`, the player services and the rejoin reservations, so no test reaches a state
     /// production can't (Review on #966: the OnJoin append's drain branch asserts the clears).
     package func markDrainingForTesting(cause: LandDestructionCause) {
+        // The core path: the same body in a core step, stepped before the send returns, as
+        // `failLandForTesting` (Review r2 on #1074).
+        if let liveTurns {
+            forwardSync(to: liveTurns) { core in
+                core.bindOwned()
+                core.sendNoted(.markDrainingForTesting(cause))
+            }
+            return
+        }
         withTurn { m, side, _ in
             side.sharedDrainFlag.set(cause: cause)
             m.players.removeAll()
@@ -4603,6 +4761,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Tests only: waits until no tickless input task is in flight (`debugBeginWork`, counted
     /// before the call that started it returned), then until its recorder submissions are in.
     func waitForInFlightWorkForTesting() async {
+        // The core path: the core's own count (Review r1 on #1074, MF2); the keeper's model is
+        // idle there. The recorder's tracker is the one the core submits through.
+        if let liveTurns {
+            await liveTurns.bindOwned()
+            await liveTurns.waitForInFlightWorkForTesting()
+            await recorderSubmissions.waitForAll()
+            return
+        }
         while model.debugInFlightWork > 0 {
             // Its own ID space, counting down from the top: a test's wait leaves the model's
             // `debugNextWaiterID` alone, so the differential cases' digests don't depend on
@@ -4618,7 +4784,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests only: the next sync-stream position (how many entries were numbered).
     func syncStreamCounterForTesting() -> UInt64 {
-        model.syncStreamCounter
+        modelCounter("syncStreamCounterForTesting", refused: 0) { $0.syncStreamCounter }
     }
 
     /// Submits `record` after every earlier submission (turn order) and returns once it is
@@ -4795,8 +4961,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests: the binding a pending writer-drain retry was armed under, and the current binding.
-    package var inTurnDrainRetryBindingForTesting: SyncTurnTicket? { model.inTurnDrainRetryBinding }
-    package var syncBindingForTesting: SyncTurnTicket { model.syncBinding.current }
+    package var inTurnDrainRetryBindingForTesting: SyncTurnTicket? { modelCounter("inTurnDrainRetryBindingForTesting", refused: nil) { $0.inTurnDrainRetryBinding } }
+    package var syncBindingForTesting: SyncTurnTicket {
+        let current: SyncTurnTicket? = modelCounter("syncBindingForTesting", refused: nil) { $0.syncBinding.current }
+        guard let current else { preconditionFailure("syncBindingForTesting: read from inside a step") }
+        return current
+    }
 
 
     // MARK: Requested sync work, for the test wait
@@ -5071,7 +5241,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     private func configureSyncLoop(interval: Duration) {
         syncTask?.cancel()
         let phaseOffset = loopPhaseOffset(interval: interval)
-        appliedSyncPhaseOffset = phaseOffset
+        actorSyncPhaseOffset = phaseOffset
         // Weak across the sleep, as the tick loop (#910).
         syncTask = Task { [weak self] in
             if phaseOffset > .zero {
@@ -9028,7 +9198,7 @@ extension KeeperModel {
     /// I4: the initialization is done. Runs after the driver configured the loops, so
     /// `didInitialize` follows the loops, and it is set before the initialization's task ends,
     /// so a waiter that resumes before the starter sees it (#934). The two flags say whether
-    /// the tick and sync loops are configured (`tickLoopConfiguredAt`, `syncTask`: actor
+    /// the tick and sync loops are configured (`actorTickLoopConfiguredAt`, `syncTask`: actor
     /// fields).
     mutating func initializeDone(
         _ behavior: KeeperBehavior<State>,
@@ -9556,10 +9726,11 @@ package enum LandKeeperTesting {
     /// starts it, and a core twin copied before then runs it on the core (K2-2 commit 1a).
     @TaskLocal package static var defersInitialization = false
     /// The path a live keeper built under this takes (#700 K2-2 4d-5): `.actor` for today's
-    /// actor path, `.core` for the turn core behind the facade, nil for the default. The
-    /// differential keeps the actor path as its reference until K2-3 deletes it (suite trait
-    /// `.actorPath`); until the switch, `.core` builds a live keeper on the core. Read once, in
-    /// the keeper's init; `KeeperCensusTests.keeperPathIsTestOnly` checks no source sets it.
+    /// actor path, `.core` for the turn core behind the facade, nil for the default, which is
+    /// the core since the switch (PR C). The differential and the suites that read the actor
+    /// path's internals keep `.actor` (suite trait `.actorPath`) until K2-3 deletes it. Read
+    /// once, in the keeper's init; `KeeperCensusTests.keeperPathIsTestOnly` checks no source
+    /// sets it.
     @TaskLocal package static var path: LandKeeperPath? = nil
 }
 

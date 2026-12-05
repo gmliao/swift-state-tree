@@ -247,7 +247,8 @@ struct LiveRoutingPinTests {
         #expect(keeper.failure?.detail == noted.detail)
     }
 
-    @Test("No port: a sync loop iteration sets no due sync and runs no turn", arguments: [false, true])
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("No port: a sync loop iteration sets no due sync and runs no turn", .actorPath, arguments: [false, true])
     func syncLoopWithoutPort(tick: Bool) async throws {
         let keeper = await makePortlessKeeper(tick: tick)
         let probe = RoutingPinProbe()

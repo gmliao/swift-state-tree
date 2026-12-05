@@ -12,10 +12,10 @@
 // valloc, pvalloc, reallocarray and glibc's internal allocations, other threads, and anything
 // after "turn-end" (the record hand-off, the caller's result bookkeeping).
 //
-// The budgets are of the keeper's current turn path. When the keeper moves onto the turn core
-// (#700 K2-2's 4d-5), these turns run on the core's path, which fires its own "turn-begin" and
-// "turn-end" (KeeperMachine, KeeperModel+Drivers), and the budgets move. That is intended: it
-// shows the cutover's allocation cost. 4d-5 updates the budgets and names the new allocations.
+// The budgets are per keeper path. Since #700 K2-2's 4d-5 a live keeper runs its turns on the
+// turn core, which fires its own "turn-begin" and "turn-end" (KeeperMachine, KeeperModel+Drivers):
+// the core's budgets are the production ones. The actor path's budgets stay as the reference the
+// cutover's cost is read against, until K2-3 deletes that path.
 //
 // Release on Linux (glibc) only: the A/B measures release, debug counts differ, and the counter
 // replaces glibc's allocation functions. There the suite runs and requires the counter, so a
@@ -95,6 +95,12 @@ private final class TurnAllocationLog: @unchecked Sendable {
     var errors: [String] { lock.withLock { pairingErrors } }
 }
 
+/// The keeper path a budget test runs on: the core (production) or the actor (reference).
+enum AllocationBudgetPath: String, CaseIterable, Sendable {
+    case core, actor
+    var path: LandKeeperPath { self == .actor ? .actor : .core }
+}
+
 @Suite("Keeper turn allocation budgets", .enabled(if: budgetsRequired, "release build on Linux (glibc) only"))
 struct LandKeeperAllocationBudgetTests {
     /// Turns run before counting: first-turn growth (tables, buffers) is not a turn's cost.
@@ -108,8 +114,15 @@ struct LandKeeperAllocationBudgetTests {
     /// - `openStepScope`'s `StepScope`, its `NSLock`, and the lock's mutex storage: 3.
     static let handlerCallBudget: Int64 = 7
 
-    /// An empty tick turn is one handler call and nothing else (Swift 6.4.3, Linux x86_64).
+    /// An empty tick turn on the actor path is one handler call and nothing else (Swift 6.4.3,
+    /// Linux x86_64).
     static let emptyTickTurnBudget: Int64 = handlerCallBudget
+
+    /// The core path's budgets (Review r1 on #1074, MF1): equal to the actor's, measured in a
+    /// release build on Linux x86_64 with Swift 6.4.3 at 6ffa8a00 (empty tick turn 7, tickless
+    /// action turn 10, every counted turn on both paths).
+    static let coreEmptyTickTurnBudget: Int64 = emptyTickTurnBudget
+    static let coreTicklessActionTurnBudget: Int64 = ticklessActionTurnBudget
 
     /// A tickless action turn: the handler call, plus the action's apply path in
     /// `inputTurnBody` (`applyInputs`, inlined): 3. Removing the executed item from the pending
@@ -151,8 +164,12 @@ struct LandKeeperAllocationBudgetTests {
         #expect(allocation_counter_disarm() == -1, "a second disarm")
     }
 
-    @Test("A tick turn with an empty tick handler, no inputs and no transport allocates its budget")
-    func emptyTickTurn() async throws {
+    @Test("A tick turn with an empty tick handler, no inputs and no transport allocates its budget", arguments: AllocationBudgetPath.allCases)
+    func emptyTickTurn(_ path: AllocationBudgetPath) async throws {
+        try await LandKeeperTesting.$path.withValue(path.path) { try await emptyTickTurnBody(path) }
+    }
+
+    private func emptyTickTurnBody(_ path: AllocationBudgetPath) async throws {
         try #require(allocation_counter_is_available() == 1, "the allocation functions are not replaced: the budgets would measure nothing")
         let land = Land("allocation-budget-tick", using: AllocationBudgetState.self) {
             Lifetime {
@@ -163,16 +180,26 @@ struct LandKeeperAllocationBudgetTests {
             definition: land, initialState: AllocationBudgetState(),
             autoStartLoops: false, landID: "allocation-budget-tick:1"
         )
+        // The row's path, asserted: the two budgets are equal, so a row that built the other path
+        // would pass without it (Review r2 on #1074).
+        #expect((keeper.liveTurns != nil) == (path == .core))
         let log = TurnAllocationLog()
         await keeper.setInTurnProbeForTesting { log.probe($0) }
         let counted = try await Self.countTurns(log) { _ in
             await keeper.stepTickOnce()
         }
-        #expect(counted == [Int64](repeating: Self.emptyTickTurnBudget, count: Self.countedTurns), "\(counted)")
+        let budget = path == .core ? Self.coreEmptyTickTurnBudget : Self.emptyTickTurnBudget
+        // Logged on a pass too, so a measurement run reads the counts without a failure.
+        print("allocation budget: empty tick turn, \(path): \(counted)")
+        #expect(counted == [Int64](repeating: budget, count: Self.countedTurns), "\(path): \(counted)")
     }
 
-    @Test("A tickless action turn with a writing handler allocates its budget")
-    func ticklessActionTurn() async throws {
+    @Test("A tickless action turn with a writing handler allocates its budget", arguments: AllocationBudgetPath.allCases)
+    func ticklessActionTurn(_ path: AllocationBudgetPath) async throws {
+        try await LandKeeperTesting.$path.withValue(path.path) { try await ticklessActionTurnBody(path) }
+    }
+
+    private func ticklessActionTurnBody(_ path: AllocationBudgetPath) async throws {
         try #require(allocation_counter_is_available() == 1, "the allocation functions are not replaced: the budgets would measure nothing")
         let land = Land("allocation-budget-action", using: AllocationBudgetState.self) {
             Rules {
@@ -186,6 +213,9 @@ struct LandKeeperAllocationBudgetTests {
             definition: land, initialState: AllocationBudgetState(),
             autoStartLoops: false, landID: "allocation-budget-action:1"
         )
+        // The row's path, asserted: the two budgets are equal, so a row that built the other path
+        // would pass without it (Review r2 on #1074).
+        #expect((keeper.liveTurns != nil) == (path == .core))
         let player = PlayerID("p1"), client = ClientID("c1"), session = SessionID("s1")
         try await keeper.join(playerID: player, clientID: client, sessionID: session)
         let log = TurnAllocationLog()
@@ -197,6 +227,9 @@ struct LandKeeperAllocationBudgetTests {
                 playerID: player, clientID: client, sessionID: session
             )
         }
-        #expect(counted == [Int64](repeating: Self.ticklessActionTurnBudget, count: Self.countedTurns), "\(counted)")
+        let budget = path == .core ? Self.coreTicklessActionTurnBudget : Self.ticklessActionTurnBudget
+        // Logged on a pass too, so a measurement run reads the counts without a failure.
+        print("allocation budget: tickless action turn, \(path): \(counted)")
+        #expect(counted == [Int64](repeating: budget, count: Self.countedTurns), "\(path): \(counted)")
     }
 }

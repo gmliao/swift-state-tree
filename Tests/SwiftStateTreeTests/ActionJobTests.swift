@@ -393,6 +393,9 @@ struct ActionJobTests {
         let keeper = await makeKeeper()
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         await keeper.markDrainingForTesting(cause: .forceShutdown)
+        // The hook's clears ran on the path's own model: the core's on the default path, where
+        // only the shared drain flag moved before (Review r2 on #1074).
+        #expect(await keeper.playerCount() == 0, "the drain start's clears didn't run")
         await #expect(throws: LandInputRejection.landClosed) {
             _ = try await keeper.submitAction(plain(5), playerID: p1, clientID: c1, sessionID: s1)
         }
@@ -444,7 +447,8 @@ struct ActionJobTests {
         #expect(await counts(keeper) == [0, 0])
     }
 
-    @Test("The drain rejects every pending job with landClosed, while their resolvers still hold")
+    // `.actorPath`: an ended core answers `waitForActionJobs` at once while a job still runs (PR B, B2); this settles on the actor's wait
+    @Test("The drain rejects every pending job with landClosed, while their resolvers still hold", .actorPath)
     func drainCancelsAllJobs() async throws {
         let keeper = await makeKeeper()
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
@@ -1201,7 +1205,8 @@ struct ResolverAbandonmentTests {
         #expect(String(describing: ActionLimitRejection.landAbandonedResolverLimit(limit: 2)).hasPrefix("action rejected: abandoned-resolver limit reached"))
     }
 
-    @Test("Kinds are counted apart: an abandoned join or leave group doesn't count toward the action cap", arguments: [ResolverAbandonment.Kind.canJoin, .onJoin, .onLeave])
+    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
+    @Test("Kinds are counted apart: an abandoned join or leave group doesn't count toward the action cap", .actorPath, arguments: [ResolverAbandonment.Kind.canJoin, .onJoin, .onLeave])
     func kindsAreSeparate(kind: ResolverAbandonment.Kind) async throws {
         let keeper = await makeKindKeeper("kinds-\(kind.rawValue)")
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)

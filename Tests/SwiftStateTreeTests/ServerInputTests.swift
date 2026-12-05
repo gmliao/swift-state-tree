@@ -651,7 +651,8 @@ struct ServerInputTests {
         #expect(recorded.first?.resolvedAtTick == tickBefore)
     }
 
-    @Test("Frozen, a tickless land holds a server input it accepts until the resume, even from a turn already running", arguments: [false, true])
+    // `.actorPath`: holds the server input kick, an actor-side hold point
+    @Test("Frozen, a tickless land holds a server input it accepts until the resume, even from a turn already running", .actorPath, arguments: [false, true])
     func frozenTicklessLandQueues(inTurn: Bool) async throws {
         let keeper = try await makeKeeper(ticking: false, transport: inTurn ? SIInTurnTransport() : nil)
         // A's turn (in-turn: its drain; legacy: its pass) is held before it applies anything.

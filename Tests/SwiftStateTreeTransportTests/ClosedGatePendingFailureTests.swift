@@ -272,7 +272,8 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    @Test("a sync-only turn after a noted failure ends the land before its phase (#704)")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("a sync-only turn after a noted failure ends the land before its phase (#704)", .actorPath)
     func syncOnlyTurnAfterTheNoteRunsNoPhase() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateTickLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
@@ -408,7 +409,8 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    @Test("a batch [A, a failure item, B]: A applied but gets landClosed, B is dropped with landClosed (#704)")
+    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps.
+    @Test("a batch [A, a failure item, B]: A applied but gets landClosed, B is dropped with landClosed (#704)", .actorPath)
     func failureItemInTheBatchClosesEveryCaller() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()

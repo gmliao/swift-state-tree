@@ -53,7 +53,8 @@ struct KeeperSequenceLeaseTests {
         #expect(lease.unlentCount == 0)
     }
 
-    @Test("A take from the model's own counter while it is lent is counted (the assert turned off)")
+    // `.actorPath`: the lease is the model's; this runs a handler step on the actor keeper's own model (`takeFromSequenceWhileLentForTesting` traps on the core), and the core runs the same model code
+    @Test("A take from the model's own counter while it is lent is counted (the assert turned off)", .actorPath)
     func takeWhileLentIsCounted() async {
         let land = Land("sequence-lease", using: SequenceLeaseState.self) { Rules {} }
         let keeper = LandKeeper<SequenceLeaseState>(definition: land, initialState: SequenceLeaseState(), autoStartLoops: false)

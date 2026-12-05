@@ -136,13 +136,15 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
         // Every core table a step can leave a caller or an effect in: the input-turn waits, the
         // dropped ones, the job slots' waits and ready replies, the job lane, the held intakes,
         // and the model's barrier waits (the freeze's and the initialization's: Review on #966;
-        // the stop's two lists: Review r2 on #969; `waitUntilDrained`'s, 4d-4).
+        // the stop's two lists: Review r2 on #969; `waitUntilDrained`'s, 4d-4; the in-flight work
+        // and input-drain idle waits: Review r3 on #1074).
         let replies = side.coreInputReplies
         coreWaitsLeft = replies.waits.count + replies.dropped.count + replies.slots.waits.count + replies.slots.ready.count
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
             + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count } + model.coreBarrierWaits.initialized.count
             + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.drainEnded.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
             + model.coreBarrierWaits.actionJobs.count + model.coreBarrierWaits.ticks.count
+            + model.coreBarrierWaits.inFlightWork.count + model.coreBarrierWaits.inputDrainIdle.count
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
         holdsDestroyTicket = side.destroyTicket != nil
         lastDestroyTicket = side.lastDestroyTicketForTesting
@@ -171,6 +173,17 @@ final class KeeperReleasedStandInBox: @unchecked Sendable {
 }
 
 final class KeeperStoreTestHooks: @unchecked Sendable {
+    /// The clock a loop's sync step reads after its sync handler (`.syncDue` with no `now`), when
+    /// set: lets a case tell a read before the handler from one after it (Review r1 on #1074, L4).
+    var syncNowForTesting: (@Sendable () -> ContinuousClock.Instant)?
+    /// A `waitForInputDrainIdleForTesting` caller parked in the core barrier (Review r2 on #1074).
+    var inputDrainIdleWaitParked: (@Sendable () -> Void)?
+    /// The callers that parked on a running initialization, and on a freeze's drain, since the
+    /// start (`KeeperWaitCount`, `.awaitWaitCount`). Counters on the core's executor only; kept
+    /// out of the model, so the differential's digest doesn't see a count the actor path never
+    /// keeps (Review r1 on #1074).
+    var initializationArrivals = 0
+    var freezeArrivals = 0
     /// Called in the step that parks a `waitUntilDrained` caller on the drain's end, so a case
     /// can tell a waiter the core holds from one that returned without reaching it.
     var awaitDrainedParked: (@Sendable () -> Void)?
@@ -180,6 +193,10 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     var actionJobsWaitParked: (@Sendable () -> Void)?
     /// A requested-sync-work caller parked in the core's barrier (Review r1 on #1063).
     var syncWorkWaitParked: (@Sendable () -> Void)?
+    /// A `waitForInFlightWorkForTesting` caller parked in the core (Review r1 on #1074, MF2).
+    var inFlightWorkWaitParked: (@Sendable () -> Void)?
+    /// A waiter-count test wait (`.awaitWaitCount`) parked in the core's barrier.
+    var waitCountWaitParked: (@Sendable () -> Void)?
     /// `waitForDrainTaskForTesting` about to await the core's failure teardown task (Review r2 on
     /// #1063): a wait that returns without awaiting it never calls this.
     var teardownWaitParked: (@Sendable () -> Void)?
