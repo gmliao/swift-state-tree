@@ -33,8 +33,8 @@ Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift helper-poll 22
 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift poll-helper 5
 Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift clock-poll 2
-Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift helper-poll 8
-Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift sleep-poll 5
+Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift helper-poll 4
+Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift sleep-poll 4
 Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift helper-poll 8
 Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift yield-poll 3
@@ -66,9 +66,8 @@ Tests/SwiftStateTreeTransportTests/TransportAdapterCrossLandBroadcastTests.swift
 Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift helper-poll 6
 Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift yield-poll 1
-Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift clock-poll 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift helper-poll 3
-Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift sleep-poll 3
+Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift sleep-poll 2
 Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncEncodingTests.swift helper-poll 7
 Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncStaleReadTests.swift helper-poll 3
 Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift helper-poll 11

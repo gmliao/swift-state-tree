@@ -348,52 +348,6 @@ struct DrainTurnTests {
         #expect(weakTransport == nil, "the keeper no longer keeps its transport alive")
     }
 
-    // `.actorPath`: holds inside the actor's drain turn, a point the core doesn't take through `installHolds`
-    @Test("Tick land: a drain while a tick turn is held at its record waits for that tick", .actorPath)
-    func drainWaitsForTickInFlight() async throws {
-        let hold = FirstTurnRecordHold()
-        let keeper = LandKeeper<DrainTestState>(
-            definition: makeDrainDefinition(tick: true),
-            initialState: DrainTestState(),
-            autoStartLoops: false
-        )
-        let p2 = PlayerID("p2"), c2 = ClientID("c2"), s2 = SessionID("s2")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
-        await keeper.stepTickOnce()
-
-        // The next tick applies p2's OnLeave and runs its handler, then is held at its record.
-        try await keeper.leave(playerID: p2, clientID: c2, sessionID: s2)
-        await hold.install(on: keeper)
-        let tick = Task { await keeper.stepTickOnce() }
-        guard await hold.gate.waitUntilEntered() else { return }
-
-        let signals = KeeperProbeSignals()
-        await keeper.setInTurnProbeForTesting(signals.probe)
-        let shutdown = Task { await keeper.forceShutdown() }
-        // The shutdown has stopped new ticks and waits for the suspended one (#382).
-        guard await signals.wait(for: "shutdown-stop-gate") else { return }
-        #expect(!keeper.isDraining, "the drain flag waits for the shutdown turn")
-        // An action taken meanwhile is queued for the next tick (a tick land's response is
-        // the queue ACK); the shutdown turn drops it, never applied.
-        _ = try await keeper.handleActionEnvelope(
-            ActionEnvelope(typeIdentifier: String(describing: DrainPlainAction.self),
-                           payload: AnyCodable(DrainPlainAction(amount: 1))),
-            playerID: p1, clientID: c1, sessionID: s1
-        )
-        #expect(await keeper.pendingItemSequencesForTesting().count == 1)
-        hold.gate.release()
-        await tick.value
-        await shutdown.value
-        #expect(await keeper.currentState().total == 0, "the queued action is never applied")
-
-        // The tick ran whole before the destroy handler; no tick or input after it.
-        let expected = ["join", "join", "tick", "leave", "tick", "finalize"]
-        #expect(await keeper.currentState().log == expected)
-        await keeper.stepTickOnce()
-        #expect(await keeper.currentState().log == expected)
-    }
-
     @Test("Tickless: an action during OnFinalize's resolver is rejected, not applied after finalize", arguments: [false, true])
     func actionDuringFinalizeResolverIsRejected(inTurn: Bool) async throws {
         let gateKey = DeliveryGates.freshKey()
@@ -537,41 +491,6 @@ struct DrainTurnTests {
         #expect(await keeper.currentState().log == ["finalize"])
         #expect(await keeper.inputsSkippedAfterDestroy == 0)
         #expect(await keeper.playerCount() == 0)
-    }
-
-    // `.actorPath`: holds inside the actor's drain turn, a point the core doesn't take through `installHolds`
-    @Test("Tick land: a drain waits for every overlapping tick, not only the last to start", .actorPath)
-    func drainWaitsForOverlappingTicks() async throws {
-        let hold = FirstTurnRecordHold()
-        let keeper = LandKeeper<DrainTestState>(
-            definition: makeDrainDefinition(tick: true),
-            initialState: DrainTestState(),
-            autoStartLoops: false
-        )
-        let p2 = PlayerID("p2"), c2 = ClientID("c2"), s2 = SessionID("s2")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
-        await keeper.stepTickOnce()
-
-        // Tick A (p2's OnLeave) is held at its record; tick B starts and ends meanwhile.
-        try await keeper.leave(playerID: p2, clientID: c2, sessionID: s2)
-        await hold.install(on: keeper)
-        let tickA = Task { await keeper.stepTickOnce() }
-        guard await hold.gate.waitUntilEntered() else { return }
-        await keeper.stepTickOnce()
-
-        let signals = KeeperProbeSignals()
-        await keeper.setInTurnProbeForTesting(signals.probe)
-        let shutdown = Task { await keeper.forceShutdown() }
-        guard await signals.wait(for: "shutdown-stop-gate") else { return }
-        hold.gate.release()
-        await tickA.value
-        await shutdown.value
-
-        let log = await keeper.currentState().log
-        #expect(log.last == "finalize")
-        #expect(log.filter { $0 == "tick" }.count == 3)
-        #expect(log.filter { $0 == "finalize" }.count == 1)
     }
 
     /// The core's version (K2-3, replacing `drainWaitsForOverlappingTicks`): on a recording land,

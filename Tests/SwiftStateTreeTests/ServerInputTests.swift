@@ -649,41 +649,6 @@ struct ServerInputTests {
         #expect(recorded.first?.resolvedAtTick == tickBefore)
     }
 
-    // `.actorPath`: holds the server input kick, an actor-side hold point
-    @Test("Frozen, a tickless land holds a server input it accepts until the resume, even from a turn already running", .actorPath, arguments: [false, true])
-    func frozenTicklessLandQueues(inTurn: Bool) async throws {
-        let keeper = try await makeKeeper(ticking: false, transport: inTurn ? SIInTurnTransport() : nil)
-        // A's turn (in-turn: its drain; legacy: its pass) is held before it applies anything.
-        let kickHold = WatermarkGate()
-        await keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.serverInputKick, arrival: 1) {
-            await kickHold.enterAndWait()
-        }.hook)
-        let a = try accepted(await keeper.submitServerInput(SIProgress(tag: "a")))
-        guard await kickHold.waitUntilEntered() else { return }
-
-        // The freeze waits for A's turn, which is in flight; B is accepted meanwhile.
-        let freeze = Task { await keeper.debugFreeze(generation: 1, timeout: freezeWithoutDeadline) }
-        await keeper.waitUntilFreezeWaitsForTesting()
-        #expect(await keeper.debugIsFrozenForTesting())
-        let tickBefore = await keeper.debugLastCommittedTickId()
-        let b = try accepted(await keeper.submitServerInput(SIProgress(tag: "b")))
-
-        // A's turn runs during the freeze: it applies A, never B.
-        kickHold.release()
-        #expect(await freeze.value, "the freeze drained A's turn")
-        let system = LandContext.systemPlayerID.rawValue
-        #expect(await keeper.currentState().log == ["server:a:\(system)"], "B waits for the resume")
-        #expect(await keeper.serverInputsInFlightForTesting() == 1)
-
-        await keeper.debugResume(generation: 1)
-        await keeper.waitForInFlightWorkForTesting()
-        #expect(await keeper.currentState().log == ["server:a:\(system)", "server:b:\(system)"], "B applied once after the resume")
-        #expect(await keeper.serverInputsInFlightForTesting() == 0)
-        let recorded = try await allRecordedServerInputs(keeper)
-        #expect(recorded.map(\.sequence) == [a, b])
-        #expect(recorded.last?.resolvedAtTick == tickBefore)
-    }
-
     @Test("Frozen, a tickless land applies a join before a held server input; the record keeps that order and replays", arguments: [false, true])
     func joinDuringFreezeAppliesBeforeHeldInput(inTurn: Bool) async throws {
         let keeper = try await makeKeeper(ticking: false, transport: inTurn ? SIInTurnTransport() : nil)

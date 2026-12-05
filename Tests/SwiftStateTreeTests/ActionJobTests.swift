@@ -447,24 +447,6 @@ struct ActionJobTests {
         #expect(await counts(keeper) == [0, 0])
     }
 
-    // `.actorPath`: an ended core answers `waitForActionJobs` at once while a job still runs (PR B, B2); this settles on the actor's wait
-    @Test("The drain rejects every pending job with landClosed, while their resolvers still hold", .actorPath)
-    func drainCancelsAllJobs() async throws {
-        let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        let amount = ActionJobGates.freshKey()
-        let sequence = try await submitPending(keeper, amount)
-        guard await ActionJobGates.gate(amount).waitUntilEntered() else { return }
-
-        let shutdown = Task { await keeper.forceShutdown() }
-        try await expectRejection(.landClosed) { try await keeper.awaitActionResult(sequence: sequence).boundaryValue }
-        await shutdown.value
-
-        ActionJobGates.gate(amount).release()
-        try await settle(keeper)
-        #expect(await counts(keeper) == [0, 0])
-    }
-
     @Test("Cancelling the caller cancels its job, which ends with the cancellation")
     func callerCancellationCancelsJob() async throws {
         let keeper = await makeKeeper()
@@ -1203,32 +1185,6 @@ struct ResolverAbandonmentTests {
         }
         ActionJobGates.gate(refused).release()
         #expect(String(describing: ActionLimitRejection.landAbandonedResolverLimit(limit: 2)).hasPrefix("action rejected: abandoned-resolver limit reached"))
-    }
-
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
-    @Test("Kinds are counted apart: an abandoned join or leave group doesn't count toward the action cap", .actorPath, arguments: [ResolverAbandonment.Kind.canJoin, .onJoin, .onLeave])
-    func kindsAreSeparate(kind: ResolverAbandonment.Kind) async throws {
-        let keeper = await makeKindKeeper("kinds-\(kind.rawValue)")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        let metrics = ResolverDeadlineMetrics()
-        let action = ActionJobGates.freshKey()
-        // No wall-clock deadline: the group is abandoned by cancellation once its resolver
-        // enters the gate, so the kind-under-test group is always the one abandoned.
-        let gate = try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, metrics: metrics) {
-            try await abandonOneByGate(keeper, kind)
-        }
-        defer { gate?.release() }
-        try await expectAbandoned(keeper, kind, 1)
-        #expect(metrics.snapshot.timeouts == 0)
-        #expect(keeper.abandonmentCounter.count(.action) == 0)
-        try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, metrics: metrics) {
-            // The cap is 1 and a group of another kind is abandoned: actions still run.
-            let sequence = try await submitPending(keeper, action)
-            ActionJobGates.gate(action).release()
-            #expect(try await keeper.awaitActionResult(sequence: sequence).boundaryValue.base is Void)
-        }
-        gate?.release()
-        try await expectAbandoned(keeper, kind, 0)
     }
 
     /// The core's version of the per-land cap's kinds (K2-3, replacing the actor-path case): the

@@ -741,67 +741,6 @@ struct TicklessActionJobTests {
         #expect(await keeper.debugInFlightWorkForTesting() == 0)
     }
 
-    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
-    @Test("A leave between a job's delivery and its apply doesn't reject it: it applies and answers once", .actorPath, arguments: [true, false])
-    func leaveBetweenDeliveryAndApply(withPort: Bool) async throws {
-        let keeper = try await makeKeeper(withPort: withPort)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        let k = TicklessJobGates.freshKey()
-        let sequence = try await submitPending(keeper, key: k, tag: "A")
-        guard await TicklessJobGates.gate(k).waitUntilEntered() else { return }
-        // The completion delivers A; the input drain that would apply it is held before it
-        // applies anything (#546 L2d: every live keeper's completion starts a drain).
-        let applyHold = WatermarkGate()
-        let held = TicklessJobFlag()
-        await keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>.at(.inputDrain) {
-            if held.setOnce() { await applyHold.enterAndWait() }
-        })
-        TicklessJobGates.gate(k).release()
-        guard await applyHold.waitUntilEntered() else { return }
-        #expect(await keeper.currentState().log == ["join:p1"], "A is delivered, not applied")
-        #expect(await !keeper.actionSlotIsFilledForTesting(sequence))
-        // p1 leaves in that window.
-        try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
-        #expect(await !keeper.actionSlotIsFilledForTesting(sequence), "the leave rejected a delivered job")
-        applyHold.release()
-        let result = try await readResult(keeper, sequence)
-        #expect(ack(try #require(try result?.get()))?.entry == "A")
-        await keeper.waitForInFlightWorkForTesting()
-        #expect(await keeper.currentState().log == ["join:p1", "A"], "applied once")
-        #expect(await keeper.debugInFlightWorkForTesting() == 0)
-    }
-
-    /// `failLand` drops the pending inputs while it holds the keeper's model (#700 K1b-5a), so
-    /// the slot fill for a delivered job runs inside that hold: this path traps if it reaches
-    /// `self.model`.
-    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
-    @Test("A land failure between a job's delivery and its apply answers the job with landClosed", .actorPath, arguments: [true, false])
-    func landFailureBetweenDeliveryAndApply(withPort: Bool) async throws {
-        let keeper = try await makeKeeper(withPort: withPort)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        let k = TicklessJobGates.freshKey()
-        let sequence = try await submitPending(keeper, key: k, tag: "A")
-        guard await TicklessJobGates.gate(k).waitUntilEntered() else { return }
-        // The completion delivers A; the input drain that would apply it is held first.
-        let applyHold = WatermarkGate()
-        let held = TicklessJobFlag()
-        await keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>.at(.inputDrain) {
-            if held.setOnce() { await applyHold.enterAndWait() }
-        })
-        TicklessJobGates.gate(k).release()
-        guard await applyHold.waitUntilEntered() else { return }
-        #expect(await !keeper.actionSlotIsFilledForTesting(sequence))
-        // The land fails in that window: A is dropped and its slot answered.
-        await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase)))
-        #expect(await keeper.actionSlotIsFilledForTesting(sequence), "the failure answered the delivered job")
-        applyHold.release()
-        let result = try await readResult(keeper, sequence)
-        #expect(throws: LandInputRejection.landClosed) { try result?.get() }
-        await keeper.waitForInFlightWorkForTesting()
-        #expect(await keeper.currentState().log == ["join:p1"], "A was never applied")
-        #expect(await keeper.debugInFlightWorkForTesting() == 0)
-    }
-
     /// The core's window between a job's delivery and its apply (K2-3): the core has no
     /// `.inputDrain` hold, but a drain whose earlier batch is held at its record (`.turnRecord`)
     /// stays scheduled, so a job delivered then (`.actionResolved`) queues no drain of its own

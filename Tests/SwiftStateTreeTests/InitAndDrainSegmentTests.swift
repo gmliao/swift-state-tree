@@ -351,66 +351,6 @@ struct InitAndDrainSegmentTests {
         }
     }
 
-    // `.actorPath`: holds at the initialization's record handoff, which the core doesn't take through `installHolds`
-    @Test("T2: held at the initialization's record, OnInitialize is applied, didInitialize is false and no loop is configured yet", .actorPath, arguments: [false, true])
-    func heldAtInitializeRecord(tick: Bool) async throws {
-        let (keeper, holds) = await keeperHeldAtInitializeRecord(tick: tick)
-        guard let holds else { return }
-        defer { holds.release() }
-
-        #expect(await keeper.currentState().log == ["init:1"])
-        let held = await keeper.lifecycleFlagsForTesting()
-        #expect(held.didInitialize == false)
-        #expect(held.initializationApplied, "OnInitialize applied before the record")
-        #expect(held.tickLoopConfigured == false, "the loops start after the record")
-
-        holds.gate.release()
-        await keeper.awaitInitialization()
-        let done = await keeper.lifecycleFlagsForTesting()
-        #expect(done.didInitialize)
-        #expect(done.tickLoopConfigured == tick, "a tick land's loop is configured after the record")
-        await keeper.forceShutdown()
-    }
-
-    // `.actorPath`: holds at the initialization's record handoff, which the core doesn't take through `installHolds`
-    @Test("T2b: a land that fails while its initialization is held at the record configures no loop, and its drain, finished while the record is still held, runs the destroy handlers: OnInitialize had applied (Review on #966)", .actorPath)
-    func failedAtInitializeRecordStartsNoLoop() async throws {
-        let (keeper, holds) = await keeperHeldAtInitializeRecord(tick: true)
-        guard let holds else { return }
-        defer { holds.release() }
-        // Held at the record: `applied` is true and `didInitialize` false (so in `.finishing` and
-        // `.startingLoops`), and the drain's `stateIsSetUp` reads `applied`.
-        let held = await keeper.lifecycleFlagsForTesting()
-        #expect(held.initializationApplied && !held.didInitialize, "held at the record: \(held)")
-
-        await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase)))
-        #expect(keeper.isDraining)
-        // The failure's staged teardown starts the drain; the test starts none of its own. The
-        // drain doesn't wait for the initialization (#946): it finishes while the record is
-        // still held. `waitUntilDrained` awaits the drain's task, which ignores cancellation:
-        // bound it on an event its end appends, as T12 does.
-        #expect(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the failure's teardown never started")
-        let drained = EventLog()
-        Task {
-            await keeper.waitUntilDrained()
-            drained.append("drained")
-        }
-        guard await drained.waitFor("drained") else {
-            Issue.record("the drain didn't finish while the initialization was held at the record")
-            return
-        }
-        #expect(await keeper.lifecycleFlagsForTesting().destructionFinished, "the failure's teardown ended")
-        // OnInitialize applied before the record's hold: the state is set up, so the drain ran
-        // the destroy handlers on it (#946's `initializationApplied`, read in `.recording`).
-        let log = await keeper.currentState().log
-        #expect(log.contains { $0.hasPrefix("init:") }, "log \(log)")
-        #expect(log.contains { $0.hasPrefix("finalize:") }, "the drain skipped the destroy handlers of a land held at its record: \(log)")
-
-        holds.gate.release()
-        await keeper.awaitInitialization()
-        #expect(await keeper.lifecycleFlagsForTesting().tickLoopConfigured == false, "the drain began during the record: no loop")
-    }
-
     /// The core's version of T2 (K2-3, replacing `heldAtInitializeRecord`, in part): the
     /// initialization's record is held at `.turnRecord`, which the core's `.initializeRecord`
     /// effect takes once it has a submission. What T2 reads there: OnInitialize applied,
@@ -478,58 +418,6 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.lifecycleFlagsForTesting().tickLoopConfigured == false, "the drain began during the record: no loop")
     }
 
-    // `.actorPath`: resumes at the initialization's `.turnRecord` with `installResumedHoldsForTesting`, which traps on the core (the core's record is a step effect, with no resumed segment)
-    @Test("T2c: the initialization waits for the recorder to take its record: with a submission held ahead of it in the recorder's queue, the segment that resumes after the record's hold ends with the initialization still at the record, and it ends only after the queue moves (966 mutant (a), Review r3 should 1)", .actorPath)
-    func initializationWaitsForTheRecorder() async throws {
-        let (landID, resolverGate) = segmentLandID("init")
-        defer { resolverGate.release() }
-        let keeper = makeSegmentKeeper(tick: false, landID: landID, recording: true, autoStartLoops: true)
-        guard await resolverGate.waitUntilEntered("OnInitialize's resolver") else { return }
-        // The recorder's queue applies in submit order (a FIFO): a held submission ahead of the
-        // initialization's record keeps the record from being taken.
-        let queueHold = WatermarkGate()
-        defer { queueHold.release() }
-        let log = EventLog()
-        await keeper.recorderSubmissionsForTesting.submit(label: "held") {
-            await queueHold.enterAndWait()
-            log.append("queue moved")
-        }
-        // The read is forced after the segment that resumes at the record's hold: the resumed
-        // hook runs in that segment, and the task it starts on the keeper runs only once the
-        // segment ends, at the keeper's next suspension. The keeper suspends there on the
-        // record's hand-off; a keeper that doesn't await it runs the initialization to its end
-        // first.
-        let afterSegment = SegmentLatestFlags()
-        await keeper.installResumedHoldsForTesting { point, actor in
-            guard point == .turnRecord else { return }
-            Task {
-                // Captures the isolated parameter, so the task starts on the keeper's executor.
-                actor?.assertIsolated("the read's task runs on the keeper")
-                afterSegment.set(await keeper.lifecycleFlagsForTesting())
-                log.append("read")
-            }
-        }
-        let initialized = Task {
-            await keeper.awaitInitialization()
-            log.append("initialized")
-        }
-        resolverGate.release()
-        guard await log.waitFor("read") else { Issue.record("the read after the record's hold never ran"); return }
-        let held = try #require(afterSegment.value)
-        #expect(held.initializationApplied && !held.didInitialize, "after the segment that resumed at the record's hold: \(held)")
-        #expect(log.events == ["read"], "the initialization ended before the recorder took its record: \(log.events)")
-
-        queueHold.release()
-        guard await valueWithinHangBound(initialized) != nil else {
-            Issue.record("the initialization didn't end after the recorder's queue moved")
-            return
-        }
-        #expect(log.events == ["read", "queue moved", "initialized"], "\(log.events)")
-        #expect(await keeper.lifecycleFlagsForTesting().didInitialize)
-        await keeper.installResumedHoldsForTesting(nil)
-        await keeper.forceShutdown()
-    }
-
     @Test("T3: OnInitialize's resolver throws (.failLand) after the hold: the initialization fails and the waiting join gets landShuttingDown", arguments: [false, true])
     func initializeResolverFailsAfterTheHold(tick: Bool) async throws {
         let (landID, gate) = segmentLandID("initfail")
@@ -562,37 +450,6 @@ struct InitAndDrainSegmentTests {
         #expect(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the failure's teardown never started")
         await keeper.waitUntilDrained()
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished, "the teardown ended")
-    }
-
-    // `.actorPath`: holds at the initialization's record handoff, which the core doesn't take through `installHolds`
-    @Test("T9: a waiter the initialization resumes sees it done and the tick loop configured, before the starter resumes (#934); so does a join right after", .actorPath)
-    func initializationWaiterSeesTheLoop() async throws {
-        let (keeper, holds) = await keeperHeldAtInitializeRecord(tick: true, holdingStarter: true)
-        guard let holds else { return }
-        defer { holds.release() }
-
-        let waiter = Task { () -> LandKeeper<SegmentState>.LifecycleFlagsForTesting in
-            await keeper.awaitInitialization()
-            return await keeper.lifecycleFlagsForTesting()
-        }
-        #expect(await keeper.waitForInitializationWaitersForTesting(1))
-        holds.gate.release()
-
-        // The starter is held after the task ended, so the waiter reads the flags first. The
-        // initialization's own last segment set `didInitialize`, after the loops (#934: the
-        // starter used to set it after its wake, so a waiter that resumed first read false).
-        guard await holds.starter.waitUntilEntered("the initialization's starter") else { return }
-        let seen = await waiter.value
-        #expect(seen.didInitialize, "a waiter sees the initialization done (#934)")
-        #expect(seen.tickLoopConfigured, "the waiter wakes after the loops are configured")
-        // A join while the starter is still held, its task still set, takes the `didInitialize`
-        // fast path: it doesn't wait on the initialization.
-        let waits = await keeper.initializationWaitsForTesting()
-        try await keeper.join(playerID: segP1, clientID: segC1, sessionID: segS1)
-        #expect(await keeper.initializationWaitsForTesting() == waits, "the join waited on the initialization")
-        #expect(await keeper.lifecycleFlagsForTesting().tickLoopConfigured)
-        holds.starter.release()
-        await keeper.forceShutdown()
     }
 
     @Test("T10: a land failure submitted while OnInitialize's resolver is held takes a number and doesn't trap; the land fails and ends", arguments: [false, true])

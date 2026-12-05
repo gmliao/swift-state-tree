@@ -287,29 +287,6 @@ private func recordedAdd(_ amount: Int, sequence: Int64, tickId: Int64, player: 
 
 @Suite("Forced shutdown as a turn (#382)", .timeLimit(.minutes(1)))
 struct ShutdownTurnTests {
-    // `.actorPath`: holds at `.shutdownTurnApplied`, which the core doesn't take
-    @Test("The clear, the drop and the drain flag are seen together right after the shutdown turn, before the destroy", .actorPath, arguments: ShutdownPath.allCases)
-    func oneTurn(path: ShutdownPath) async throws {
-        let keeper = try await makeKeeper(path)
-        try await join(keeper, path, [(p1, c1, s1), (p2, c2, s2)])
-        #expect(await keeper.playerCount() == 2)
-
-        let gate = WatermarkGate()
-        await keeper.installHolds(HoldRegistry.at(.shutdownTurnApplied) { await gate.enterAndWait() })
-        let shutdown = Task { await keeper.forceShutdown() }
-        guard await gate.waitUntilEntered("the shutdown turn applies") else { return }
-
-        #expect(await keeper.playerCount() == 0, "the players are cleared in the turn")
-        #expect(await keeper.pendingItemSequencesForTesting().isEmpty, "nothing is left queued")
-        #expect(keeper.isDraining, "the drain flag is set in the turn")
-        #expect(keeper.destructionCause == .forceShutdown)
-        #expect(await !keeper.currentState().log.contains("finalize"), "the destroy runs after the turn")
-        #expect(await !keeper.currentState().log.contains { $0.hasPrefix("leave:") }, "no OnLeave runs")
-
-        gate.release()
-        await shutdown.value
-        #expect(await keeper.currentState().log.last == "finalize")
-    }
 
     @Test("A frozen land's forceShutdown ends the freeze and returns; the intake it held is rejected", arguments: ShutdownPath.allCases)
     func frozenLand(path: ShutdownPath) async throws {
@@ -337,38 +314,6 @@ struct ShutdownTurnTests {
             #expect(result.failureRejection == .landClosed)
         }
         #expect(await keeper.currentState().total == 0)
-        #expect(await keeper.currentState().log.last == "finalize")
-    }
-
-    // `.actorPath`: holds a tick's `.turnRecord` on a land that records nothing; the core takes that hold only when it hands a recorder submission off, so with no recorder it never arrives
-    @Test("Tick land: no tick starts between the wait for the tick in flight and the shutdown turn", .actorPath)
-    func tickStopGate() async throws {
-        // In-turn tick land: a tick holds at its record, still in flight.
-        let keeper = try await makeKeeper(.tick, transport: ShutdownInTurnTransport())
-        try await join(keeper, .tick, [(p1, c1, s1)])
-        let ticksBefore = await keeper.currentState().log.filter { $0 == "tick" }.count
-
-        let gate = WatermarkGate()
-        let arrivals = ArrivalCount()
-        await keeper.installHolds { point in
-            if point == .turnRecord, await arrivals.next() == 1 { await gate.enterAndWait() }
-        }
-        let signals = KeeperProbeSignals()
-        await keeper.setInTurnProbeForTesting(signals.probe)
-        let tickInFlight = Task { await keeper.stepTickOnce() }
-        guard await gate.waitUntilEntered("the tick holds at its record") else { return }
-
-        let shutdown = Task { await keeper.forceShutdown() }
-        guard await signals.wait(for: "shutdown-stop-gate") else { return }
-        // A tick asked for now doesn't start.
-        await keeper.stepTickOnce()
-        #expect(await keeper.currentState().log.filter { $0 == "tick" }.count == ticksBefore + 1)
-        #expect(!keeper.isDraining)
-
-        gate.release()
-        await tickInFlight.value
-        await shutdown.value
-        #expect(await keeper.currentState().log.filter { $0 == "tick" }.count == ticksBefore + 1)
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
@@ -411,34 +356,6 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
-    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
-    @Test("Concurrent forceShutdown calls queue one shutdown input and all return", .actorPath)
-    func concurrentCallsShareOneShutdown() async throws {
-        let keeper = try await makeKeeper(.inTurn)
-        let signals = KeeperProbeSignals()
-        await keeper.setInTurnProbeForTesting(signals.probe)
-        try await join(keeper, .inTurn, [(p1, c1, s1)])
-        // The join's drain has ended, so the shutdown's drain starts at the hold.
-        guard await signals.waitForInputDrainIdle(keeper) else { return }
-
-        let gate = WatermarkGate()
-        await keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.enterAndWait() })
-        let first = Task { await keeper.forceShutdown() }
-        let second = Task { await keeper.forceShutdown() }
-        // Both calls have joined the flight, and the shutdown's drain holds.
-        guard await signals.wait(for: "force-shutdown-joined", count: 2) else { return }
-        guard await gate.waitUntilEntered("the shutdown's input drain holds") else { return }
-        #expect(await keeper.pendingItemSequencesForTesting().count == 1)
-
-        await keeper.installHolds(nil)
-        gate.release()
-        guard try await withinDeadline("both calls return", { () async -> Void in
-            await first.value
-            await second.value
-        }) != nil else { return }
-        #expect(await keeper.currentState().log == ["join:p1", "finalize"])
-    }
-
     @Test("Tickless: a leave queued before the shutdown runs its OnLeave; a join after it is rejected", arguments: [ShutdownPath.inTurn, .portless])
     func arrivalOrder(path: ShutdownPath) async throws {
         let keeper = try await makeKeeper(path)
@@ -466,24 +383,6 @@ struct ShutdownTurnTests {
                 return
             }
         }
-    }
-
-    // `.actorPath`: holds at `.shutdownTurnApplied`, which the core doesn't take
-    @Test("The shutdown turn sends nothing: no sync phase with the sync, no server event", .actorPath)
-    func shutdownTurnSendsNoFrame() async throws {
-        let transport = ShutdownInTurnTransport()
-        let keeper = try await makeKeeper(.inTurn, transport: transport)
-        try await join(keeper, .inTurn, [(p1, c1, s1)])
-        await keeper.waitForInFlightWorkForTesting()
-
-        let gate = WatermarkGate()
-        await keeper.installHolds(HoldRegistry.at(.shutdownTurnApplied) { await gate.enterAndWait() })
-        let before = transport.outputs
-        let shutdown = Task { await keeper.forceShutdown() }
-        guard await gate.waitUntilEntered("the shutdown turn applies") else { return }
-        #expect(transport.outputs == before)
-        gate.release()
-        await shutdown.value
     }
 
     /// The core's version (K2-3, replacing `shutdownTurnSendsNoFrame`): the core has no
