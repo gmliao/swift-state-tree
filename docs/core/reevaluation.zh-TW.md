@@ -49,7 +49,7 @@ let keeper = LandKeeper(
 
 Replay 經由 `ReevaluationEngine.run`（下例）或 monitor 的 `ConcreteReevaluationRunner` 執行：公開 API 不能建立 re-evaluation keeper。runner 會把錄製的 land ID 與 RNG seed 交給 keeper。keeper 只讀取所註冊 service 的 seed：用它啟動 land 的產生器，並從它建立的 context 中移除這個 service，因此 handler 透過 `ctx.random` 抽取，resolver 則碰不到它。
 
-玩家自己的 join services 不會被錄製。replay 時，handler 看到的是以該玩家 ID 加入 replaying keeper 的那一方的 services，或者沒有。只屬於某位玩家的值請在 resolver 讀取：它的輸出會被錄製。
+玩家自己的 join services 不會被錄製。replay 時，handler 看不到任何 join services：沒有人能加入 replay keeper。只屬於某位玩家的值請在 resolver 讀取：它的輸出會被錄製。
 
 Input 在其 handler 執行前就被錄製，因此 `validate` 拋出錯誤的 input 也會依序出現在錄製中，並列為 rejected（[被拒絕的 input](#被拒絕的-input35)）。Replay 會再執行它的 `validate`，因此 `validate` 必須具決定性，並檢查拒絕的是相同的 input。
 

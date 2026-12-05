@@ -49,7 +49,7 @@ In Reevaluation mode, `LandKeeper`:
 
 A replay runs through `ReevaluationEngine.run` (below) or the monitor's `ConcreteReevaluationRunner`: no public API builds a re-evaluation keeper. The runner gives the keeper the record's land ID and RNG seed. The keeper reads only the registered service's seed: it starts the land's generator from it and removes the service from the contexts it builds, so handlers draw through `ctx.random` and resolvers don't reach it.
 
-A player's own join services aren't recorded. On replay, a handler sees the services of whoever joined the replaying keeper under that player's ID, or none. Read a value specific to one player in a resolver: its output is recorded.
+A player's own join services aren't recorded. On replay, a handler sees no join services: nobody can join a replay keeper. Read a value specific to one player in a resolver: its output is recorded.
 
 Inputs are recorded before their handler runs, so an input whose `validate` throws is in the record too, in order, and is listed as rejected ([Rejected Inputs](#rejected-inputs-35)). Replay runs its `validate` again, which must therefore be deterministic, and checks that it refuses the same inputs.
 
