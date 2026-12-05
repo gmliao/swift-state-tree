@@ -34,7 +34,10 @@ struct CoreFairnessTests {
     /// until the deadline that step published, as in the probe. Without a yield on the path, on a
     /// pool of one thread (`taskset -c 0` on Linux, `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on
     /// macOS) the chain holds the only thread and ends at its cap; on the default pool B2 and D
-    /// were red too (plan §4, `1076-red2`).
+    /// were red too (plan §4, `1076-red2`). With the per-core budget, D (`selfMail`) still fails
+    /// on macOS's strict pool: the stop waits behind the redundant edge wakes the chain's own
+    /// posts schedule, which #1093 owns. CI runs these tests on the default pool, where all four
+    /// pass.
     @Test("A timer started beside a self-rescheduling chain stops it before the chain's cap",
           arguments: [SelfChainMachine.Via.afterBatch, .selfQueue, .dueTimer, .selfMail])
     func stopStepsBesideTheChain(via: SelfChainMachine.Via) async {

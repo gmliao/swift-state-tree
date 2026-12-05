@@ -310,7 +310,11 @@ jobs:
         status=0
         log="$RUNNER_TEMP/wall-clock-fairness.log"
         swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log" || status=$?
-        if [ "$status" = 0 ] && ! grep -qF "✔ Test "A timer started beside a self-rescheduling chain stops it before the chain's cap" with 4 test cases passed" "$log"; then
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer started beside a self-rescheduling chain stops it before the chain's cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 4 test cases passed" "$log.clean"; then
           echo "::error title=Wall-clock fairness tests::the stop tests did not run their four paths"
           status=1
         fi
@@ -319,7 +323,11 @@ jobs:
         status=0
         log="$RUNNER_TEMP/wall-clock-launch-yield.log"
         swift test --skip-build --no-parallel --filter LaunchYieldTests/timerRunsBesideTheChain 2>&1 | tee "$log" || status=$?
-        if [ "$status" = 0 ] && ! grep -qF '✔ Test "A timer armed by a running chain of never-suspending workers fires and stops it before its cap" with 2 test cases passed' "$log"; then
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer armed by a running chain of never-suspending workers fires and stops it before its cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 2 test cases passed" "$log.clean"; then
           echo "::error title=Wall-clock fairness tests::the worker chain's stop test did not run its two paths"
           status=1
         fi

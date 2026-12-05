@@ -205,6 +205,9 @@ struct OwnJobCadenceTests {
         _ = await a.log
         #expect(await a.ownJobYields == 0)
         let sleepers = await a.sleeperStarts
+        // The last sleeper registers its sleep in its own detached task: wait for it before
+        // the snapshot, or the snapshot can miss it.
+        guard await a.fixture.reach("sleeping deadline \(100_000 - 63) #1") else { return }
         let sleeping = a.clock.sleepingUntil
         #expect(sleeping.contains(.seconds(100_000 - 63)))
         a.fixture.open("return deadline 100000")
