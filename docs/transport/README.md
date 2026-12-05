@@ -81,7 +81,9 @@ A live keeper checks this at the attach, and at `init(transport:)` when a transp
 
 Limit: no transport (`nil`) is allowed; the keeper then records its outputs and delivers none. A re-evaluation keeper isn't checked, and neither is an attach after the land was destroyed.
 
-A transport of your own implements five requirements of `LandKeeperTransport` itself, because they have no default: `sendEventToTransport(_:to:)`, `onLandDestroyed()`, `runsSyncPhaseInTurn(of:)`, `runSyncPhaseInTurn` (the turn's output step) and `waitForWriterDrainForInTurnSync()` (what the keeper waits on before it retries a sync phase the transport deferred for back-pressure). A transport that leaves one out doesn't compile. The other requirements have defaults that suit a transport that runs in turn.
+A transport of your own implements six requirements of `LandKeeperTransport` itself, because they have no default: `sendEventToTransport(_:to:)`, `onLandDestroyed()`, `runsSyncPhaseInTurn(of:)`, `runSyncPhaseInTurn` (the turn's output step), `waitForWriterDrainForInTurnSync()` (what the keeper waits on before it retries a sync phase the transport deferred for back-pressure) and `admitJoiningSessionInStep` (a join's admission inside the keeper's step; a transport that doesn't admit joins there returns `InStepJoinAdmission(.notAdmitted)`). A transport that leaves one out doesn't compile. The other requirements have defaults that suit a transport that runs in turn.
+
+Migrating from `admitJoiningSession`, which was removed: a transport that relied on its default returns `InStepJoinAdmission(.notAdmitted)` from `admitJoiningSessionInStep`; a transport that implemented `admitJoiningSession` itself moves that body into `admitJoiningSessionInStep`, or its admissions silently stop.
 
 ### Broadcast vs Per-Player Updates
 

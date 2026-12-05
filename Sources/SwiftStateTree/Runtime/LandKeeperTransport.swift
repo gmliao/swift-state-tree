@@ -36,9 +36,11 @@ public struct InTurnSyncFold: Sendable, Equatable {
 ///
 /// A live keeper hands its output to the transport inside its turns (`runSyncPhaseInTurn`), so a
 /// transport implements the in-turn requirements itself: `runsSyncPhaseInTurn(of:)`,
-/// `runSyncPhaseInTurn` and `waitForWriterDrainForInTurnSync()` have no default (#546 L2d-3).
-/// The other requirements' defaults are right for a transport that runs in turn but never
-/// admits joins in its turn and doesn't profile folds.
+/// `runSyncPhaseInTurn`, `waitForWriterDrainForInTurnSync()` (#546 L2d-3) and
+/// `admitJoiningSessionInStep` have no default; neither do `sendEventToTransport(_:to:)` and
+/// `onLandDestroyed()`. A transport that admits no joins in the keeper's step returns
+/// `InStepJoinAdmission(.notAdmitted)` from `admitJoiningSessionInStep`. The other requirements'
+/// defaults are right for such a transport when it doesn't profile folds.
 public protocol LandKeeperTransport: Sendable {
     /// Send a server event to clients.
     ///
@@ -124,8 +126,9 @@ public protocol LandKeeperTransport: Sendable {
     ///   are wanted.
     ///
     /// Required, with no default (K2-3 removed `admitJoiningSession`, which only the deleted
-    /// actor path called): a conformer that admitted nothing returns
-    /// `InStepJoinAdmission(.notAdmitted)`.
+    /// actor path called). Migration: a conformer that relied on the default returns
+    /// `InStepJoinAdmission(.notAdmitted)`; a conformer that implemented `admitJoiningSession`
+    /// itself moves that body here, or its admissions silently stop.
     func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission
 
     /// Whether the transport refuses this join for `playerID`, the player CanJoin resolved: a

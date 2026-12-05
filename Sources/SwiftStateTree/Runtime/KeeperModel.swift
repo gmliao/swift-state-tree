@@ -231,7 +231,7 @@ struct KeeperModel<State: StateNodeProtocol> {
     /// no-op (plan §13.1).
     var loopEpoch: UInt64 = 0
     /// Tests: requests that passed `requestJoinSyncTurn`'s own guards (counted before
-    /// `runSyncOnlyTurn`, whose guards may still skip the phase).
+    /// the sync-only turn, whose guards may still skip the phase).
     var joinSyncRequestTurnsForTesting: Int = 0
     /// Sync-only turns run for waiting joins (tests).
     var joinSyncTurnsForTesting: Int = 0
