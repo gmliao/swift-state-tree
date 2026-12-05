@@ -1,5 +1,5 @@
 ---
-title: "A chain of effects that never suspends holds a pool thread; a fake that never clears makes one"
+title: "A chain of effect workers that never suspends holds a pool thread; a fake that never clears makes one"
 module: SwiftStateTurns
 date: 2026-12-05
 problem_type: bug_class
@@ -30,7 +30,7 @@ related:
 
 **Fix.**
 - The fakes now behave like the real adapter: a joins wait clears on the next committed phase, and a chain that is meant to be endless has a bound that the test reports.
-- The core yields: one in every `TurnCore.launchYieldBudget` (64) launched workers yields before its effect. That is the shape of Tokio's coop budget and Erlang's reductions. A host setting is #1076.
+- The core yields on worker chains: one in every `TurnCore.launchYieldBudget` (64) workers launched through `launch` or `launchGate` yields before its effect. That is the shape of Tokio's coop budget and Erlang's reductions. `Task.yield` only offers the thread back: it is a scheduling opportunity, and the evidence that it works is a strict-pool probe. Three other core loops can reschedule with no worker: `continueBatch`, a due-now timer wake and self-fed mail. Those loops are not covered; they belong to #1076, together with a host setting.
 
 **Prevention.**
 - A fake's condition must clear the way the production one does (after the phase, after one read). Never return `true` from a computed property that the core polls after each step.
