@@ -17,14 +17,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         isAttached(to: keeper)
     }
 
-    /// Called by the keeper inside its join, on the shared executor. `assumeIsolated` traps off
-    /// that executor.
-    public nonisolated func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch) -> JoinAdmission {
-        assumeIsolated { adapter in
-            adapter.admitJoiningSessionIsolated(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration)
-        }
-    }
-
     /// Called by a turn core in its join's step, on the shared executor: the admission, with the
     /// superseded sessions' clears returned instead of submitted (the keeper isn't called).
     public nonisolated func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {

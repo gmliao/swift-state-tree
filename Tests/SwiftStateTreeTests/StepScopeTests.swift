@@ -23,6 +23,7 @@ struct StepScopeNotice: ServerEventPayload {
 
 /// Events a transport was handed, by their payload's `n`.
 private final class SentEvents: LandKeeperTransport {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let sent = Mutex<[Int]>([])
     var values: [Int] { sent.withLock { $0 } }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {
@@ -103,6 +104,44 @@ struct StepScopeTests {
         #expect(keeper.lateStepOutputs.count == 3)
         #expect(await keeper.emittedEventTicksForTesting() == eventsBefore, "the late emit reached no list")
         #expect(await keeper.syncRequestTicksForTesting() == syncsBefore, "the late sync requests reached no table")
+    }
+
+    @Test("The sync handler's outputs are dropped and counted in the call (K2-E2), and late once kept past it")
+    func syncHandlerContextIsScoped() async throws {
+        let kept = KeptContexts()
+        let definition = Land("step-scope-sync", using: StepScopeState.self) {
+            ServerEvents { Register(StepScopeNotice.self) }
+            Lifetime {
+                Tick(every: .seconds(3600)) { state, _ in state.ticks += 1 }
+                StateSync(every: .seconds(3600)) { _, ctx in
+                    kept.keep(ctx)
+                    ctx.emitEvent(StepScopeNotice(n: 1), to: .all)
+                    ctx.requestSyncNow()
+                }
+            }
+        }
+        let keeper = LandKeeper<StepScopeState>(definition: definition, initialState: StepScopeState(), landID: "step-scope:sync")
+        await keeper.awaitInitialization()
+        await keeper.setLateStepOutputAssertsForTesting(false)
+        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        await keeper.stepTickOnce()
+        let eventsBefore = await keeper.emittedEventTicksForTesting()
+        let syncsBefore = await keeper.syncRequestTicksForTesting()
+        await try #require(keeper.liveTurns).driveSyncDueForTesting(now: nil, tickDeadline: nil)
+        #expect(keeper.lateStepOutputs.count == 0)
+        // In the call, its outputs are dropped and counted (#700 K2-E2): no turn would take them.
+        #expect(keeper.readOnlyHandlerOutputsDropped.count == 2)
+        let eventsInCall = await keeper.emittedEventTicksForTesting()
+        let syncsInCall = await keeper.syncRequestTicksForTesting()
+        #expect(eventsInCall == eventsBefore, "the in-call emit reached no list")
+        #expect(syncsInCall == syncsBefore, "the in-call sync request reached no table")
+
+        let ctx = try #require(kept.last)
+        ctx.emitEvent(StepScopeNotice(n: -1), to: .all)
+        ctx.requestSyncNow()
+        #expect(keeper.lateStepOutputs.count == 2, "the sync handler's scope closed when it returned")
+        #expect(await keeper.emittedEventTicksForTesting() == eventsInCall)
+        #expect(await keeper.syncRequestTicksForTesting() == syncsInCall)
     }
 
     /// The destroy handlers have no outputs (#893): the land is ending, and no tick, sync or

@@ -34,6 +34,7 @@ private func requestedSyncTurnKeeperLand(periodic: Bool) -> LandDefinition<Reque
 
 /// In-turn transport whose first `keptPhases` committed phases report events still queued.
 private final class KeptEventsReportingTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var keptLeft: Int
     private var phases = 0

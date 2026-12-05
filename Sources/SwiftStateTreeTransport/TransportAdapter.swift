@@ -2081,7 +2081,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         return staleJoinAttempt(attempt, sessionID: sessionID, playerID: playerID)
     }
 
-    /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSession`), on the
+    /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSessionInStep`), on the
     /// keeper's executor. Admits only a join `performJoinQueued` is waiting for.
     /// The session's input is bound to `entryGeneration`, the inserted entry's, in this segment
     /// (#1055): frames it sends while the join still runs carry it.
@@ -2362,7 +2362,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         attemptEnd?.markKeeperJoinStarted()
 
         // Attempt to join (updates keeper.players). On the in-turn path the keeper admits the
-        // session inside the join, in the segment of its state change (`admitJoiningSession`);
+        // session inside the join, in the step of its state change (`admitJoiningSessionInStep`);
         // otherwise it is admitted below, right after the join returns, before any await.
         expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline, joinAttempt: joinAttempt, attemptEnd: attemptEnd)
         defer { expectedAdmissions.removeValue(forKey: sessionID) }

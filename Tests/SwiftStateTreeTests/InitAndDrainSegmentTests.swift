@@ -217,6 +217,7 @@ private func makeSegmentKeeper(
 /// A transport that commits every in-turn sync phase and sends nothing. With a gate, its
 /// `onLandDestroyed` waits on it. Counts its `onLandDestroyed` calls.
 private final class SegmentTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     let gate: WatermarkGate?
     private let lock = NSLock()
     private var destroyed = 0

@@ -271,6 +271,7 @@ private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
 /// input turns (`syncsInTurn`) whatever the adapter's mode. Counts the server events each
 /// path delivered: in a turn's sync phase, or through the legacy send.
 private final class SIInTurnTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var inTurn = 0
     private var legacy = 0

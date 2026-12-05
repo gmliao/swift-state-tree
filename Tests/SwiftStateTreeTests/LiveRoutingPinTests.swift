@@ -116,6 +116,7 @@ private final class RoutingPinProbe: @unchecked Sendable {
 
 /// Opts in, and records the events each turn hands it (by their `entry`) and its sync phases.
 final class RoutingPinPort: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var entries: [String] = []
     private var phases = 0

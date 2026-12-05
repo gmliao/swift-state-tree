@@ -70,6 +70,7 @@ extension LandKeeper {
     /// Runs the initialization once; every caller waits for it. Throws `LandInitializationError`
     /// if it failed (#104), to this caller and every later one.
     func ensureInitialized() async throws {
+        assert(liveTurns == nil, "LandKeeper: a live keeper runs on its turn core, never through ReplayLegacy (K2-3)")
         try throwIfInitializationFailed()
         if model.didInitialize { return }
         if let task = initializationTask {
@@ -241,8 +242,8 @@ extension LandKeeper {
     }
 
     /// A re-evaluation tick's inputs (`runTick`): applies the pending inputs that are ready, in
-    /// order (`applyInputs`), then records them and runs the broadcast-only sync a leave asks for.
-    /// The tick flushes the outputs after its handler, so they include its state changes. A live
+    /// order (`applyInputs`), then records them. A re-evaluation keeper has no transport (decision
+    /// A), so a leave's broadcast-only sync request has nothing to run. The tick flushes the outputs after its handler, so they include its state changes. A live
     /// keeper applies inputs only in turns (#546 L2d); this is the re-evaluation keeper's legacy
     /// tick path until #612.
     ///
@@ -288,7 +289,8 @@ extension LandKeeper {
     /// Re-evaluation only: replays a tickless frame's inputs pass by pass, in recorded order,
     /// each pass as an input turn (`runInputTurn`, the live drain's turn) with its inputs in
     /// listed order, right after restoring the pass's sequence watermark (#325, #321). Returns
-    /// whether a leave asks for a broadcast-only sync.
+    /// whether a leave asked for a broadcast-only sync; with no transport (decision A) the only
+    /// caller discards it, until #612 removes this path.
     ///
     /// Linear in the frame's inputs (a tickless frame holds the whole session): they are indexed
     /// by sequence once, each pass takes its batch from the index, and the turns leave the queue
@@ -511,6 +513,7 @@ extension LandKeeper {
     }
 
     func runTick(allowWhenNoTickTask: Bool) async {
+        assert(liveTurns == nil, "LandKeeper: a live keeper runs on its turn core, never through ReplayLegacy (K2-3)")
         // Check if task was cancelled before executing tick
         // This prevents ticks from running after shutdown has started
         guard !Task.isCancelled else { return }
@@ -843,7 +846,8 @@ extension LandKeeper {
     /// of the side, so no access to `turnSide` is held while its actions run.
     @discardableResult
     func withTurn<R>(_ body: (inout KeeperModel<State>, inout KeeperTurnSide, inout TurnOutputs) throws -> R) rethrows -> R {
-        try KeeperTurnFrame.run(
+        assert(liveTurns == nil, "LandKeeper: a live keeper runs on its turn core, never through ReplayLegacy (K2-3)")
+        return try KeeperTurnFrame.run(
             sentinel,
             flush: { outputs in flushOutsideTurn(&outputs) },
             lateReentry: { applyLateReentry(since: $0) }

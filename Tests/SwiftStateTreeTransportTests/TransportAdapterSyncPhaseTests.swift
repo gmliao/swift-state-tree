@@ -1182,32 +1182,19 @@ private let syncPhaseJoinResponse: @Sendable (PlayerID, Int32) -> Data? = { play
 }
 
 extension SyncPhaseFixture {
-    /// Joins `session2` / `player2` through the in-turn path (#69): the join flips in a committed
-    /// sync phase, which a stepped sync loop iteration runs once the keeper consumed its inputs.
+    /// Joins `session2` / `player2` through the in-turn path (#69): the join flips in the
+    /// sync-only turn its registration requests on the keeper's core (the land has no tick).
     func joinSecondInTurnAndFlip() async throws {
         await keeper.setTransport(adapter)
         await adapter.onConnect(sessionID: session2, clientID: client2)
-        let adapter = self.adapter
-        let session2 = self.session2, client2 = self.client2, player2 = self.player2
-        let join = Task {
-            try await adapter.performJoin(
-                playerSession: PlayerSession(playerID: player2.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: client2,
-                sessionID: session2,
-                authInfo: nil,
-                joinResponse: syncPhaseJoinResponse
-            )
-        }
-        var awaiting = false
-        for _ in 0..<2000 {
-            awaiting = await adapter.hasJoinsAwaitingSyncForTesting()
-            if awaiting { break }
-            try? await safeTaskSleep(for: .milliseconds(1))
-        }
-        #expect(awaiting, "the join never became ready to flip")
-        await keeper.runSyncLoopIterationForTesting()
-        let result = try #require(try await join.value)
-        #expect(result.completedInTurn)
+        let result = try #require(try await adapter.performJoin(
+            playerSession: PlayerSession(playerID: player2.rawValue, deviceID: "dev", metadata: [:]),
+            clientID: client2,
+            sessionID: session2,
+            authInfo: nil,
+            joinResponse: syncPhaseJoinResponse
+        ))
+        #expect(result.completedInTurn, "the join flipped in a turn")
         #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
     }
 }
@@ -1216,5 +1203,59 @@ extension SyncPhaseFixture {
     "A late joiner flipped in a turn decodes every frame (#69, #90)"
 )
 struct TransportAdapterSyncPhaseJoinFlipTests {
+    @Test(
+        "A joiner flipped after a broadcast dynamic key was defined decodes every later frame, and so does the member",
+        arguments: SyncPhaseEncoding.allCases
+    )
+    func flippedJoinerDecodesBroadcastKeysDefinedBeforeItJoined(encoding: SyncPhaseEncoding) async throws {
+        let fixture = try await SyncPhaseFixture.make(encoding: encoding, realMessagePack: true)
+        try await fixture.set("item:x", 1)
+        await fixture.sync()
 
+        try await fixture.joinSecondInTurnAndFlip()
+        try await fixture.set("item:x", 2)
+        try await fixture.set("item:y", 3, second: true)
+        await fixture.sync()
+
+        let member = await fixture.clientState()
+        let joiner = await fixture.clientState(second: true)
+        #expect(member.decodeErrors.isEmpty, "member: \(member.decodeErrors), types \(member.updateTypes)")
+        #expect(joiner.decodeErrors.isEmpty, "joiner: \(joiner.decodeErrors), types \(joiner.updateTypes)")
+        #expect(member.view == (try await fixture.serverView()))
+        #expect(joiner.view == (try await fixture.serverView(second: true)))
+    }
+
+    @Test("path index on (the schema's path table): member and flipped joiner decode every frame")
+    func pathIndexMemberAndJoinerDecode() async throws {
+        let fixture = try await SyncPhaseFixture.make(encoding: .messagepack, realMessagePack: true, pathIndex: true)
+        // Every kind of path: top-level values, map keys, nested map keys, per-player slices.
+        try await fixture.set("item:x", 1)
+        try await fixture.set("fragileval", 4)
+        try await fixture.set("pfragile", 5)
+        try await fixture.set("bag:k1", 6)
+        try await fixture.set("ratio:r", 7)
+        await fixture.sync()
+        try await fixture.joinSecondInTurnAndFlip()
+        try await fixture.set("item:x", 2)
+        try await fixture.set("fragileval", 8)
+        try await fixture.set("pfragile", 9, second: true)
+        try await fixture.set("bag:k2", 10, second: true)
+        await fixture.sync()
+
+        let member = await fixture.clientState()
+        let joiner = await fixture.clientState(second: true)
+        #expect(member.decodeErrors.isEmpty, "member: \(member.decodeErrors), types \(member.updateTypes)")
+        #expect(joiner.decodeErrors.isEmpty, "joiner: \(joiner.decodeErrors), types \(joiner.updateTypes)")
+        #expect(member.view == (try await fixture.serverView()))
+        #expect(joiner.view == (try await fixture.serverView(second: true)))
+        #expect(member.value(at: "/fragile") == .int(8))
+        #expect(joiner.value(at: "/pfragiles/\(fixture.player2.rawValue)") == .int(9))
+        // The hand-written hash table has exactly the schema's patterns; this keeps it so.
+        #expect(Set(fixture.pathIndex?.pathHashes.keys ?? [:].keys) == Set(syncPhasePathPatterns))
+        #expect(await fixture.adapter.unmappedPathPatches == 0)
+        // The ids on the wire are path indices: the hash-table client can't read them.
+        var asHashes = SyncPhaseClient(encoding: .messagepack)
+        asHashes.receive(await fixture.transport.messages(for: fixture.session))
+        #expect(!asHashes.decodeErrors.isEmpty, "a hash-form client decodes index frames: \(asHashes.view)")
+    }
 }

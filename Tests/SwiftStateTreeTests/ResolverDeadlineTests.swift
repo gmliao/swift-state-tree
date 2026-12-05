@@ -174,6 +174,7 @@ private func makeInitKeeper(gateKey: Int, transport: DestroyRecorder) -> LandKee
 
 /// Records the end of the land's destruction.
 private final class DestroyRecorder: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var flag = false
     private var waiters: [CheckedContinuation<Void, Never>] = []

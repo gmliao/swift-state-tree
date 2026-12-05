@@ -274,9 +274,35 @@ None open. Q1 (the differential suites) is decided: see decision B (#135).
 - **Step 9 (2026-12-05):** the K2 plan row and the plan index row updated; the decision B entry is `Notes/solutions/2026-12-05-rerun-the-actor-differential-at-a-tag.md` (the tag, its rerun command, the toolchain). Probes: none needed, prose only.
 - **Step 8 (2026-12-05):** the replay-only actor members move to `LandKeeper+ReplayLegacy.swift` (987 lines, one `extension LandKeeper`). `currentState`, `awaitInitialization` and `stepTickOnce` stay in `LandKeeper.swift`: each forwards to the core first, so a live caller reaches them, and their actor tail is one call into the moved code. The computed and stored properties stay. The private members the moved code reads are widened to internal (listed in the PR). Mac: build, then the full debug test; one #474 byte-identity flake, which passed 3 of 3 alone.
 - **Trap round result (2026-12-05):** none of the 43 sites fired. The cloud run used one process per suite (439 of 440 suites; the one red was a pre-existing test race, fixed as `rebindAbandonsTheOlderBindingsRetry`), plus `test-e2e-ci.sh` (all encodings), `test-e2e-game.sh` with `ENABLE_REEVALUATION=true`, Demo (8) and GameDemo (186). The reevaluation, replay and monitor suites, 38 in all, ran again for the three bridge traps, with none firing. The bulk delete removes all 43 sites, the two `LandKeeperTransport` requirements, and `SyncTurnReason.broadcastOnly` with the adapter's `_syncBroadcastOnlyImpl`. Mac full debug test after the delete: 9 targets green, 0 failures.
+- **Review r1 round (2026-12-05, Mac, debug):** MF-2's adapter case and KCD's backstop case show the refusal applied before the output step: `reentryViolations` +1, `lateReentriesApplied` +0, no flip, no frame. `lateReentryBackstop` (no transport) still applies the refusal by the frame's backstop, once. S-2's single failing pass gave `round == 11` (the earlier action and A applied, B dropped), and it passed 10 runs of 10 together with the join-flip suites. The touched suites: 351 tests in 29 suites, 60 in 7, 25 in 3, all passed. The full debug run is quoted in the PR's round comment. The 4a audit was a read-only pass over the 57 tests at a3dd2546 (no build); its "to decide" rows are probed in #1090.
 - **Trap round, the legacy sync bridge (2026-12-05):** the three `syncNowFromTransport`/`syncBroadcastOnlyFromTransport` calls (processPendingActions, runTick's replayed passes, runSync's reevaluation branch) are trapped when the keeper holds a transport. The requirements go in step 5 only if no trap fires. Probes: the trap round's cloud runs (full test, E2E with reevaluation, Examples).
 
 ---
+
+## Review r1 on #1089 (2026-12-05)
+
+- **MF-1, the maintainer's choice (b):** a refusal during a step ends the land before that step's output step; no mailbox is involved. `runTurnOutputs` applies the sentinel's stored failure at its start, so the sync phase, its join flips and its sync lag don't run on a refused tick. This matches when the removed actor keeper's mailbox applied it. K2-2 plan §14.2 carries the line. Entry: `Notes/solutions/2026-12-05-a-failure-found-in-a-step-ends-the-land-before-its-output-commit.md`.
+- **MF-2:** the adapter-level case `handlerReentryEndsTheLandBeforeTheOutputStep`, plus the KCD backstop case with the same expectations.
+- **MF-3, decision A held by construction:** the designated init is private, and its precondition says a re-evaluation keeper has no transport and runs no loops; `setTransport`'s actor tail asserts the same. The (b3) members a re-evaluation keeper still compiles wait for #612.
+- **The `admitJoiningSession` requirement (Main, 2026-12-05):** only the actor's join called it, and the re-evaluation keeper's join never could (no transport). It is removed with the actor's `admitJoiningInTurn`; `admitJoiningSessionInStep` is now required, with no default. Migration: a conformer that relied on the default implements `admitJoiningSessionInStep` and returns `InStepJoinAdmission(.notAdmitted)`. The two tests of the forwarding default go with it.
+
+### Step 4a's deleted tests: the audit
+
+All 57 tests deleted in 6afdf38a (44) and e7e387da (13) were audited one by one: 15 covered by a surviving test (4 partly), 32 portable onto a core driver, 4 actor-only, 6 to decide. Most used the actor only as a driver: `runSyncLoopIterationForTesting` becomes `liveTurns.driveSyncDueForTesting(now:tickDeadline:)`, and `stepTickOnceForTesting(at:)` becomes `stepTickOnce()` with lateness checked by inequality.
+
+| group | tests | decision |
+|---|---|---|
+| The sync handler's outputs, scope and RNG | `ReadOnlyHandlerOutputsTests` (3), `StepScopeTests.syncHandlerContextIsScoped`, `LandRandomStepTests.canJoinAndSyncAreDetached` | **ported in this PR** (driver swap only) |
+| #69/#90 late-joiner decode | `flippedJoinerDecodesBroadcastKeysDefinedBeforeItJoined` (3 encodings), `pathIndexMemberAndJoinerDecode` | **ported in this PR**: the join flips in the sync-only turn its registration requests |
+| Tick-turn re-entry | `tickTurnReentryAtEveryPortCall`, `tickTurnReentryEndsTheLand` | #1090: the expected call counts per tick kind have to be re-derived on the core |
+| Failed-tick replays | `failureOutsideATickReplays`, `failureInsideTheFirstTickReplays`, `recordedTickRefusalReplays`, `recordedStaleRefusalReplays` | #1090: each needs a recording core keeper replayed through `ReevaluationEngine.run` |
+| Fold reporting | `foldsAreReported`, `noFoldWhenTickFarAway`, `lateTickCountsOneFold`, `foldEndsWithAPortlessTickTurn`, `reportedAtFirstTurnWhenItsSyncDefers`, `notCalledWhenNotRecording`, `coincidentSyncFolds`, `cadenceKeepsSyncLoopInterval` | #1090: exact values need the harness's `.syncDue`/`.tickDue(fold:foldStart:)` |
+| The join-flip set | `flipBudgetIsFIFO`, `joinSyncUnderBackPressureWaitsForThePeriodicSync`, `registrationInFoldWindowWaitsForTheTick`, `failedFirstSyncNotesItsFailure`, `syncOnlyTurnAfterTheNoteRunsNoPhase` | #1090, same driver swap |
+| ActionHandlerIndex edges | `outOfRangeIndexIsSkipped`, `itemWithoutAnIndexRunsTheValueTypesHandler` | out of range: #1090, through the core twin. No index: nothing builds a nil index, so the branch and its test are a #612 question |
+| Actor-only | `inputTurnResultSetterConsumesWhatItDisplaces`, `loopStartDeadlineOrder`, `cancelledWaiterWaitReturnsFalse`, `turnRecordAwaitsItsOwnSubmission` | stay deleted: the behavior has no counterpart on the core |
+| To decide | `drainHeldOnTickInFlight`, `emptyRoomDrainBeforeTheTurn`, `callOutFlushesFirst`, `reentryInTheFlushSkipsTheCall`, `replayRereadsAChangedQueue` | #1090: the two drain races are probed on the core first; the two `callOut` cases become `KeeperTurnFrame.run` unit tests; the replay one runs on a re-evaluation keeper |
+
+The dead leftovers the audit found are deleted in this round: the actor-only hooks with no caller (S-6), `syncThenTick`, `runSyncOnlyTurn`, `Site`, `TickKind`, `HeldLoopStartClock` and the unused `ActionHandlerIndexTests` fixtures.
 
 ## Step 1: the refresh at 3c728337 (main after PR C)
 

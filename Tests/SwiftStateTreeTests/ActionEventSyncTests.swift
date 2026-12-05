@@ -95,6 +95,7 @@ extension LandKeeper {
 /// A transport that records what each of its keeper's turns hands over (#546 L2d: a live
 /// keeper's transport runs its sync phase in turn).
 final class MockLandKeeperTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     typealias CoreEventTarget = SwiftStateTree.EventTarget
 
     private let lock = NSLock()

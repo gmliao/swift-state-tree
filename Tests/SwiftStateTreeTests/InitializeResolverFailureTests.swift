@@ -132,6 +132,7 @@ private func makeDefinition(_ policy: InitializeResolverFailure?) -> LandDefinit
 }
 
 private final class DestroyFlag: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var flag = false
     var destroyed: Bool { lock.withLock { flag } }

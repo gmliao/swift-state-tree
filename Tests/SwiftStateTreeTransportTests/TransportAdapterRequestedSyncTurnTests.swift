@@ -165,6 +165,8 @@ struct TransportAdapterRequestedSyncTurnTests {
         #expect(await f.keeper.inTurnDrainRetryBindingForTesting == bindingB, "B's retry is armed")
 
         // B's writer drains while A's is still held: B's retry runs, delivers stamp 2 and retires.
+        // The count starts above zero, so the wait below sees B's retry retire, not an empty start.
+        #expect(await f.keeper.hasRequestedSyncWorkForTesting, "B's retry is open before the drain")
         await b.setWriterBackPressureOverrideForTesting(nil)
         let bRetired = await withinHangBound { await keeper.waitForRequestedSyncTurnsForTesting(atMost: 0) }
         #expect(bRetired, "B's retry never retired")

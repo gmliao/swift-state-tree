@@ -146,6 +146,7 @@ private func perSequenceRules() -> LandRules<PerSequenceTestState, NoServices> {
 /// attached to it takes the in-turn path whatever the adapter's mode. Not an actor: its
 /// synchronous calls need no isolation.
 private final class PerSequenceInTurnTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
@@ -170,6 +171,7 @@ private final class PerSequenceInTurnTransport: LandKeeperTransport, @unchecked 
 
 /// In-turn transport that counts the turns whose output step included the sync phase.
 private final class InTurnSyncSpyTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var syncs = 0
     var syncPhases: Int { lock.withLock { syncs } }
@@ -200,6 +202,7 @@ private final class InTurnSyncSpyTransport: LandKeeperTransport, @unchecked Send
 
 /// Counts the sync phases its keeper's turns run (a leave asks for one).
 private final class BroadcastSpyTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var phases = 0
     var syncPhases: Int { lock.withLock { phases } }

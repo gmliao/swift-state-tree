@@ -88,16 +88,17 @@ public protocol LandKeeperTransport: Sendable {
     /// default: a transport answers for itself (#546 L2d-3).
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool
 
-    /// Admits `sessionID` as joining `playerID`, in the keeper's join (#69).
+    /// Admits `sessionID` as joining `playerID`, in the join's step on the keeper's turn core
+    /// (#69; #700 K2-2 commit 4): the admission, with the sync-stream entries it made (a
+    /// superseded session's clear) returned instead of submitted. The core records them in the
+    /// step, right after this call and before the join's seed.
     ///
-    /// Called by the keeper inside its actor turn, in the same synchronous segment as the
-    /// player's insert or, for a first join with an OnJoin handler, as the append of its OnJoin
-    /// input, and only for a join that asked for it (`joinReportingAdmission`) when
-    /// `runsSyncPhaseInTurn(of:)` is `true` for the caller. Being synchronous, the join cannot
-    /// suspend between that state change and the admission. Returns whether the transport
-    /// admitted the session; `false` leaves the admission to the join's caller after the join
-    /// returns. An implementation that is an actor enters its own isolation with
-    /// `assumeIsolated`.
+    /// Called in the same step as the player's insert or, for a first join with an OnJoin
+    /// handler, as the append of its OnJoin input, and only for a join that asked for it
+    /// (`joinReportingAdmission`) when `runsSyncPhaseInTurn(of:)` is `true` for the keeper. The
+    /// join can't suspend between that state change and the admission. `.notAdmitted` leaves
+    /// the admission to the join's caller after the join returns. An implementation that is an
+    /// actor enters its own isolation with `assumeIsolated`.
     ///
     /// `joinSequence` is the sequence of the join's OnJoin input, `nil` when the join has none
     /// (its insert is the whole join). The keeper reports it again when a turn consumes it
@@ -112,15 +113,7 @@ public protocol LandKeeperTransport: Sendable {
     ///
     /// A transport that returns `.admittedCompletesInTurn` must also implement
     /// `noteJoinInputsConsumed` and `hasJoinsAwaitingSync`: with their defaults the join is never
-    /// completed. The default (`.notAdmitted`) needs neither. Only the package's in-turn join
-    /// (`joinReportingAdmission(admitThroughTransport: true)`) asks; the public `join` doesn't.
-    func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch) -> JoinAdmission
-
-    /// The admission a turn core makes inside its join's step (#700 K2-2 commit 4):
-    /// `admitJoiningSession`'s answer, with the sync-stream entries the admission made (a
-    /// superseded session's clear) returned instead of submitted. The core records them in the
-    /// step, right after this call and before the join's seed, the place where the keeper
-    /// records what its admission submits.
+    /// completed. `.notAdmitted` (`InStepJoinAdmission(.notAdmitted)`) needs neither.
     ///
     /// The call runs inside the core's step, so during it:
     /// - don't call the keeper: a call is a re-entry, and the land fails with
@@ -130,16 +123,15 @@ public protocol LandKeeperTransport: Sendable {
     ///   `recordsSyncStream` says whether the keeper records its sync stream, so whether entries
     ///   are wanted.
     ///
-    /// The default forwards to `admitJoiningSession` and returns no entries. A conformer whose
-    /// admission supersedes and records must implement this; the default records nothing. A
-    /// conformer that defers its clear to a `Task` orders it the same on both paths, but outside
-    /// the step, where nothing ties it to the admission.
+    /// Required, with no default (K2-3 removed `admitJoiningSession`, which only the deleted
+    /// actor path called): a conformer that admitted nothing returns
+    /// `InStepJoinAdmission(.notAdmitted)`.
     func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission
 
     /// Whether the transport refuses this join for `playerID`, the player CanJoin resolved: a
     /// stale join attempt that would supersede a newer session of that player (#234).
     ///
-    /// Called by the keeper under the same conditions as `admitJoiningSession`, in the segment
+    /// Called by the keeper under the same conditions as `admitJoiningSessionInStep`, in the segment
     /// of the CanJoin decision, before anything acts on the player (the player limit, the kick
     /// of its old session, the insert). `true` ends the join with nothing changed. An
     /// implementation that is an actor enters its own isolation with `assumeIsolated`.
@@ -390,12 +382,6 @@ extension LandKeeperTransport {
     /// Default: nothing is blocked.
     public nonisolated func closeOutputs(for failure: LandFailure) {}
 
-    /// Default: nothing is admitted; the join's caller admits after the join returns.
-    public func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch) -> JoinAdmission { .notAdmitted }
-    /// Default: `admitJoiningSession`'s answer, with no sync-stream entries.
-    public func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
-        InStepJoinAdmission(admitJoiningSession(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration))
-    }
     /// No join is refused.
     public func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool { false }
 
@@ -415,7 +401,7 @@ extension LandKeeperTransport {
     public func noteInTurnJoinSyncTick() {}
 }
 
-/// What `LandKeeperTransport.admitJoiningSession` did.
+/// What `LandKeeperTransport.admitJoiningSessionInStep` did.
 public enum JoinAdmission: Sendable, Equatable {
     /// Not admitted: the join's caller admits after the join returns.
     case notAdmitted
@@ -449,7 +435,7 @@ public struct InStepJoinAdmission: Sendable {
 /// A join input (OnJoin) a keeper turn applied (`LandKeeperTransport.noteJoinInputsConsumed`).
 /// OnJoin can't throw (#586), so an applied join always completed.
 public struct JoinInputResult: Sendable, Equatable {
-    /// The input's sequence, as passed to `admitJoiningSession(joinSequence:)`.
+    /// The input's sequence, as passed to `admitJoiningSessionInStep(joinSequence:)`.
     public let sequence: Int64
 
     public init(sequence: Int64) {
@@ -461,6 +447,7 @@ public struct JoinInputResult: Sendable, Equatable {
 /// so the land is released, and a count of the calls late keeper work still makes (logged
 /// once), so they are not dropped silently.
 final class ReleasedLandTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var count = 0
     private let landID: String

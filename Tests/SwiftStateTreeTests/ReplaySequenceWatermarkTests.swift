@@ -364,6 +364,7 @@ private actor CollectingSink: ReevaluationSink {
 /// Records the events each turn hands over, in emit order (#546 L2d: a live keeper's transport
 /// runs its sync phase in turn).
 private final class RecordingTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var entries: [String] = []
     var sent: [String] { lock.withLock { entries } }

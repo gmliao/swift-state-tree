@@ -184,6 +184,7 @@ private final class FirstTurnRecordHold: @unchecked Sendable {
 /// attached to it takes the in-turn path whatever the adapter's mode. Not an actor: its
 /// synchronous calls need no isolation.
 private final class DrainInTurnTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
@@ -284,6 +285,7 @@ private func makeLifecycleDrainDefinition() -> LandDefinition<DrainTestState> {
 
 /// Holds the end of the drain (`onLandDestroyed`, after the destroy handlers) on `gate`.
 private final class DestroyHoldTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     let gate = WatermarkGate()
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}

@@ -417,17 +417,16 @@ struct LandKeeperInputTurnTests {
     }
 
     /// The 64-input cap on the core (K2-3; it replaces the actor's `otherJobsRunBetweenInputTurns`,
-    /// which held `.inputDrain`). A job that a batch's step starts runs before the next batch:
-    /// the keeper builds a turn record on every land, so a batch that applied an input ends its
-    /// step at `.awaitRecordTaken`, and the next batch comes in a later step, after
-    /// `.recordTaken`. The job reads the queue when it runs: 10 inputs left means it ran
-    /// between the two batches; 0 means after them.
+    /// which held `.inputDrain`). A batch that applied an input ends its step at
+    /// `.awaitRecordTaken`, and the next batch comes in a later step, after `.recordTaken`: other
+    /// work reaches the core between the two batches. The first batch's record is held at
+    /// `.turnRecord` (its effect, off the core); a read of the queue then runs and sees the 10
+    /// inputs of the second batch still queued, and the hold is released (#1089 r1, S-3: no
+    /// sleep or busy wait inside a step).
     ///
     /// The freeze holds all the inputs, so the resume puts them in the queue in one step and one
-    /// drain takes them as a batch of 64 and a batch of 10. The probe that starts the job blocks
-    /// until the job's task started and gives it 5 ms to reach the core, as the actor's test did.
-    /// The land doesn't record: on a recording land the job and `.recordTaken` race.
-    @Test("the 64-input cap on the core: a job a batch's step starts runs before the next batch, without a recorder")
+    /// drain takes them as a batch of 64 and a batch of 10.
+    @Test("the 64-input cap on the core: work reaches the core between a batch's step and the next batch")
     func otherJobsRunBetweenInputTurnsOnTheCore() async throws {
         let f = try await InputTurnFixture.make()
         let keeper = f.keeper
@@ -436,25 +435,19 @@ struct LandKeeperInputTurnTests {
         let limit = LandKeeper<InputTurnTestState>.inputTurnBatchLimit
         let count = limit + 10
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(30)))
-        let spawned = InputTurnSwitch()
-        let started = InputTurnSwitch()
-        let seen = InputTurnCount()
+        let firstBatch = InputTurnSwitch()
         let allHeld = InputTurnLatch()
-        let jobRan = InputTurnLatch()
         let held = InputTurnCount()
         await keeper.setInTurnProbeForTesting { label in
             log.append(label)
             if label == "input-held-frozen", held.increment() == count { allHeld.open() }
-            guard label == "input-batch-\(limit)", !spawned.isOn else { return }
-            spawned.set(true)
-            Task {
-                started.set(true)
-                seen.set(await keeper.pendingItemSequencesForTesting().count)
-                jobRan.open()
-            }
-            blockUntil { started.isOn }
-            usleep(5_000)
+            if label == "input-batch-\(limit)" { firstBatch.set(true) }
         }
+        // The first record after the first batch's step: that batch's.
+        let record = TestGate(), first = FirstArrivalOnly()
+        await keeper.installHolds(HoldRegistry.at(.turnRecord) {
+            if firstBatch.isOn, first.isFirst() { await record.arrive() }
+        })
         let actions = Task {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 for _ in 0..<count {
@@ -468,13 +461,16 @@ struct LandKeeperInputTurnTests {
             Issue.record("the freeze never held all \(count) inputs: \(held.value ?? 0)"); return
         }
         await keeper.debugResume(generation: 1)
-        try await actions.value
-        guard await withinHangBound({ await jobRan.wait() }) else {
-            Issue.record("the job started in the first batch never ran"); return
+        guard await record.waitForArrivals(1) else {
+            Issue.record("the first batch's record never reached its hold"); record.open(); return
         }
+        let seen = await keeper.pendingItemSequencesForTesting().count
+        record.open()
+        try await actions.value
+        await keeper.installHolds(nil)
 
         #expect(log.batchSizes.suffix(2) == [limit, count - limit], "control: one drain, a batch of \(limit) then \(count - limit): \(log.batchSizes)")
-        #expect(seen.value == count - limit, "the job ran between the two batches (it saw \(count - limit) inputs queued), not after both (it saw \(seen.value.map(String.init) ?? "nothing"))")
+        #expect(seen == count - limit, "the read ran between the two batches (it saw \(count - limit) inputs queued), not after both (it saw \(seen))")
         #expect(await keeper.currentState().total == count)
     }
 

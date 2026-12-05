@@ -171,6 +171,7 @@ private func makePassDefinition(initializeWithResolver: Bool = false) -> LandDef
 /// over, in order: `sync` when the turn runs a sync phase, then `event:<entry>` per `PassLogged`
 /// event.
 private final class PassInTurnTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var entries: [String] = []
     var log: [String] { lock.withLock { entries } }

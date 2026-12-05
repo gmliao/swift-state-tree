@@ -1086,16 +1086,26 @@ private func joinThroughCanJoin(_ keeper: LandKeeper<ActionJobTestState>, player
     )
 }
 
-/// Abandons one group of `kind` on `keeper` at its deadline; returns the gate holding it.
-private func abandonOne(_ keeper: LandKeeper<ActionJobTestState>, _ kind: ResolverAbandonment.Kind) async throws -> WatermarkGate {
+/// Joins the player whose leave `abandonOne(_:_:joinedKey:)` abandons, outside any deadline
+/// scope, so its ungated resolvers (CanJoin, OnJoin) can't be abandoned in its place.
+private func joinForAbandonedLeave(_ keeper: LandKeeper<ActionJobTestState>) async throws -> Int {
     let key = KindGates.freshKey()
+    try await joinThroughCanJoin(keeper, player: "k\(key)", session: "\(ResolverAbandonment.Kind.onLeave.rawValue)-\(key)")
+    return key
+}
+
+/// Abandons one group of `kind` on `keeper` at its deadline; returns the gate holding it.
+/// `joinedKey`: for `.onLeave`, the key of a player `joinForAbandonedLeave` already joined;
+/// without one the setup join runs here, inside the caller's deadline scope.
+private func abandonOne(_ keeper: LandKeeper<ActionJobTestState>, _ kind: ResolverAbandonment.Kind, joinedKey: Int? = nil) async throws -> WatermarkGate {
+    let key = joinedKey ?? KindGates.freshKey()
     let session = "\(kind.rawValue)-\(key)"
     switch kind {
     case .canJoin, .onJoin:
         // The join times out in its resolvers: it throws, and the group is abandoned.
         await #expect(throws: (any Error).self) { try await joinThroughCanJoin(keeper, player: "k\(key)", session: session) }
     case .onLeave:
-        try await joinThroughCanJoin(keeper, player: "k\(key)", session: session)
+        if joinedKey == nil { try await joinThroughCanJoin(keeper, player: "k\(key)", session: session) }
         // The leave's OnLeave resolvers time out: it throws, and its OnLeave is dropped.
         await #expect(throws: (any Error).self) {
             try await keeper.leave(playerID: PlayerID("k\(key)"), clientID: ClientID("c-k\(key)"), sessionID: SessionID(session))
@@ -1196,8 +1206,11 @@ struct ResolverAbandonmentTests {
         let keeper = await makeKindKeeper("kinds-deadline-\(kind.rawValue)")
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let metrics = ResolverDeadlineMetrics()
+        // The leave's setup join runs outside the 10 ms scope: under load its ungated resolvers
+        // could miss that deadline and be abandoned as another kind (#1089 r1, S-5).
+        let joinedKey = kind == .onLeave ? try await joinForAbandonedLeave(keeper) : nil
         let gate = try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, deadline: .milliseconds(10), metrics: metrics) {
-            try await abandonOne(keeper, kind)
+            try await abandonOne(keeper, kind, joinedKey: joinedKey)
         }
         defer { gate.release() }
         try await expectAbandoned(keeper, kind, 1)

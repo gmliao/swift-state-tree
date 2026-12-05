@@ -33,7 +33,6 @@ Re-evaluation（重評估）是**在固定的世界條件下重新執行狀態�
 let keeper = LandKeeper(
     definition: myLand,
     initialState: MyState(),
-    mode: .live,
     enableLiveStateHashRecording: true  // 錄製 input、server event 與每 tick hash
 )
 ```

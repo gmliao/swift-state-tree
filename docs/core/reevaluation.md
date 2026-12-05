@@ -33,7 +33,6 @@ In Live mode, `LandKeeper` records only when `enableLiveStateHashRecording` is `
 let keeper = LandKeeper(
     definition: myLand,
     initialState: MyState(),
-    mode: .live,
     enableLiveStateHashRecording: true  // Record inputs, server events and per-tick hashes
 )
 ```

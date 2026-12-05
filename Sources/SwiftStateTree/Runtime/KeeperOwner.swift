@@ -37,10 +37,12 @@ extension LiveLandTurns {
     /// its call `.refused` and fails the land in that step. Every port call a core step makes
     /// goes through `callOut`, the two sync queries' witnesses included (Review r1 on #997,
     /// MF1). A callback from user code outside any frame (the sync handler, a payload's
-    /// `encode(to:)` for the fallback record) is applied right after that call, and the step's
-    /// own backstop applies any other one in the same step: `endOfStep`, from the count when
-    /// `handle` or `answer` began. `handleAbandoned` and `handleWaitEnded` take no baseline; their
-    /// port calls are all inside frames.
+    /// `encode(to:)` for the fallback record) is applied right after that call. A callback from
+    /// a handler (a tick or an input's body) is applied at the start of the turn's output step
+    /// (`runTurnOutputs`), before anything of that step goes out (#1089 r1, MF-1). The step's own backstop
+    /// applies any other one in the same step: `endOfStep`, from the count when `handle` or
+    /// `answer` began. `handleAbandoned` and `handleWaitEnded` take no baseline; their port calls
+    /// are all inside frames.
     func refusesDuringStep(_ entry: String) -> Bool {
         // A body running on this sentinel is this core's in production. In tests the
         // differential's twin shares its source's sentinel, so a call back into the source

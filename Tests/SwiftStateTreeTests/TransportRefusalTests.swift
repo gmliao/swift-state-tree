@@ -6,6 +6,7 @@ import Testing
 
 /// Doesn't opt in: `runsSyncPhaseInTurn` answers false (it has no default since #546 L2d-3).
 private actor NonOptingPort: LandKeeperTransport {
+    nonisolated func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func onLandDestroyed() async {}
     nonisolated func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { false }
@@ -20,6 +21,7 @@ private actor NonOptingPort: LandKeeperTransport {
 /// Opts in for one keeper only, as the adapter does (identity): attached to any other keeper it
 /// answers false. The adapter's own twin is in TransportAdapterInTurnSyncTests.
 private final class OneKeeperPort: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private weak var ownerObject: AnyObject?
     var owner: AnyObject? {

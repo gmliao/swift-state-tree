@@ -140,6 +140,7 @@ private func makeReplayDefinition(voidForm: Bool = false, tickless: Bool = false
 /// Notes `onLandDestroyed` (and wakes `waitUntilDestroyed()`), and counts the events the keeper
 /// sends in turn.
 private final class InitStageTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var destroyedFlag = false
     private var destroyWaiters: [CheckedContinuation<Void, Never>] = []

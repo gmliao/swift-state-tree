@@ -394,28 +394,42 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    /// The core's version of `failureItemInTheBatchClosesEveryCaller` (K2-3): A is held at a
-    /// freeze, the failure is submitted, then B. On the core B may be refused at its admission
-    /// instead of queued behind the failure item (`submitLandFailure`'s note); either way both
-    /// callers get landClosed and nothing of the failing batch goes out.
-    @Test("A failure submitted between two held actions closes both callers, and no frame goes out (core)")
-    func failureBetweenHeldActionsClosesEveryCaller() async throws {
+    /// The core's version of `failureItemInTheBatchClosesEveryCaller` (K2-3): one pass holds A,
+    /// the failure and B, in that order. An earlier action's turn is held at its record, so the
+    /// drain stays scheduled and A queues behind it with its sequence (a freeze can't build this
+    /// batch on the core: a frozen action has no sequence yet). Then the failure is submitted,
+    /// then B: B queues behind the failure item or is refused at its admission. The next pass
+    /// applies A and ends at the failure, so B never applies; both callers get landClosed, and
+    /// nothing of the failing pass goes out (#1089 r1, S-2).
+    @Test("A failure queued between two actions applies the first, drops the second, and closes both callers; no frame goes out (core)")
+    func failureBetweenQueuedActionsClosesEveryCaller() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
-        let held = ClosedGateProbeCounter(label: "input-held-frozen")
-        await land.keeper.setInTurnProbeForTesting(held.probe)
-        #expect(await land.keeper.debugFreeze(generation: 1, timeout: .seconds(2)))
-        let a = Task { try await land.okActionThroughKeeper(amount: 1) }
-        try #require(await withinHangBound { await held.wait(count: 1) }, "A is held by the freeze")
+        let queued = ClosedGateProbeCounter(label: "action-queued")
+        await land.keeper.setInTurnProbeForTesting(queued.probe)
+        // Only the first record to arrive is held: the earlier action's.
+        let record = TestGate(), first = FirstArrivalOnly()
+        defer { record.open() }
+        await land.keeper.installHolds(HoldRegistry.at(.turnRecord) { if first.isFirst() { await record.arrive() } })
+        let earlier = Task { try await land.okActionThroughKeeper(amount: 1) }
+        try #require(await record.waitForArrivals(1), "the earlier action's record is held")
+        let a = Task { try await land.okActionThroughKeeper(amount: 10) }
+        try #require(await withinHangBound { await queued.wait(count: 2) }, "A is queued behind the held turn")
         let sentBefore = await land.transport.sends
         await land.keeper.submitLandFailure(LandFailure(
             kind: .responseEncode, detail: "test", position: LandFailurePosition(stage: .actionResponse)))
-        let b = Task { try await land.okActionThroughKeeper(amount: 2) }
-        await land.keeper.debugResume(generation: 1)
+        let b = Task { try await land.okActionThroughKeeper(amount: 100) }
+        await land.keeper.setInTurnProbeForTesting(nil)
+        record.open()
+        _ = try await earlier.value
         await #expect(throws: LandInputRejection.landClosed) { _ = try await a.value }
         await #expect(throws: LandInputRejection.landClosed) { _ = try await b.value }
         #expect(land.keeper.failure?.kind == .responseEncode)
+        await land.keeper.installHolds(nil)
         await land.keeper.waitUntilDrained()
-        #expect(await land.transport.sends == sentBefore, "no frame of the failing batch goes out")
+        // The earlier action and A applied; B, behind the failure, didn't.
+        let round = await land.keeper.currentState().round
+        #expect(round == 11, "the earlier action and A applied, B didn't: \(round)")
+        #expect(await land.transport.sends == sentBefore, "no frame of the failing pass goes out")
     }
 }

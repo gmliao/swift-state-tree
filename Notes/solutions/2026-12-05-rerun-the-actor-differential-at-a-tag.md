@@ -47,7 +47,7 @@ git checkout actor-reference-final
 swift test --filter KeeperCoreDifferentialTests
 ```
 
-The suites last passed at the tag on CI's pinned toolchain (`swift:6.4.3-noble`). Run them in a container from that image for a like-for-like result. A newer toolchain may need source changes, which belong on a scratch branch, never on main.
+The suites are meant to pass at the tag on CI's pinned toolchain (`swift:6.4.3-noble`): the tagged commit is main's last CI-green head before K2-3's squash. Confirm that run before relying on it. Run them in a container from that image for a like-for-like result. A newer toolchain may need source changes, which belong on a scratch branch, never on main.
 
 ## Prevention
 

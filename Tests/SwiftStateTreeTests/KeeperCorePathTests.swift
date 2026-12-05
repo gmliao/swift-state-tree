@@ -15,6 +15,7 @@ import SwiftStateTreeTestSupport
 /// until the keeper detaches it. Opts in to the in-turn sync phase and sends nothing.
 /// Counts the attach witness's questions (P-B5).
 private final class WitnessCountingTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var asked = 0
     var askedCount: Int { lock.withLock { asked } }
@@ -34,6 +35,7 @@ private final class WitnessCountingTransport: LandKeeperTransport, @unchecked Se
 }
 
 private final class CycleTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var held: AnyObject?
     func hold(_ keeper: AnyObject) { lock.withLock { held = keeper } }
@@ -55,6 +57,7 @@ private final class CycleTransport: LandKeeperTransport, @unchecked Sendable {
 /// A port whose `onLandDestroyed` waits at `gate` (closed until opened), so a drain stays at its
 /// notice with the core's intake open (L8).
 private final class DestroyGatedTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     let gate = TestGate()
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func onLandDestroyed() async { await gate.arrive() }
@@ -72,6 +75,7 @@ private final class DestroyGatedTransport: LandKeeperTransport, @unchecked Senda
 /// true forever would make every sync turn arm another join-sync follow-up, a chain that never
 /// suspends and pins a cooperative thread (#1074 on a 3-CPU runner).
 private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     /// Reads answered true before the fake gives up: a phase that never clears the wait ends the
     /// chain there instead of at the test's time limit.
     static let readBound = 100
@@ -117,6 +121,7 @@ private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Send
 
 /// A settle port, as `SettleFenceBindingTests`' fake.
 private final class CoreSettlePort: LandKeeperSettlePort, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
@@ -140,6 +145,7 @@ private final class CoreSettlePort: LandKeeperSettlePort, @unchecked Sendable {
 /// refuses it. `syncTurnTicket` is package-level and a real witness is an identity check, so
 /// only this test double re-enters.
 private final class ReenteringWitnessTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var answers: [Bool] = []
     private var armed = false
@@ -1495,6 +1501,7 @@ private final class OrderLog: @unchecked Sendable {
 
 /// A transport whose `onLandDestroyed` waits at a gate, then logs "notified".
 private final class GatedDestroyTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     let gate: TestGate
     let order: OrderLog
     init(gate: TestGate, order: OrderLog) { self.gate = gate; self.order = order }
@@ -2090,6 +2097,7 @@ private final class ReleaseSignal: @unchecked Sendable {
 /// thread and the test never gets to drop the keeper; the bound ends the chain there, and
 /// `hitBound` reports it, instead of a hang to the time limit (#1074).
 private final class KeepsEventsTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     static let phaseBound = 10_000
     private let signal: ReleaseSignal
     private let lock = NSLock()

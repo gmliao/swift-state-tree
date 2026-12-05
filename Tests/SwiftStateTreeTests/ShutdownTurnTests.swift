@@ -131,6 +131,7 @@ private func makeShutdownDefinition(tick: Bool, destroyWhenEmpty: Bool = false) 
 /// In-turn sync for every keeper; counts what would reach a client: sync phases that include
 /// the sync, and server events. Not an actor: its synchronous calls need no isolation.
 private final class ShutdownInTurnTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var syncs = 0
     private var events = 0
@@ -569,7 +570,7 @@ private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns<ShutdownTurnSt
     core.store.withSide { side in
         side.onInputSteppedForTesting = { [unowned core] name in
             guard name == "leave", fired.take() else { return }
-            core.assumeIsolated { $0.sendNoted(.failLandForTesting(failure)) } // lint-allow: turns-isolated: the post-step hook runs on the core, after the leave's step ended; it posts the failure as the next input
+            core.assumeIsolated { $0.sendNoted(.failLandForTesting(failure)) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the leave's step; it posts the failure as the next input
         }
     }
 }

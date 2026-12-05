@@ -95,6 +95,7 @@ private func makeFailureDefinition(_ finalized: SeenCauses) -> LandDefinition<La
 /// A custom in-turn transport that keeps the protocol's default `landDidFail`; its sync phase
 /// reports `.landFailed` once `failing` is set.
 private final class FailingInTurnTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var failingStorage = false
     private var destroyedStorage = 0

@@ -97,9 +97,25 @@ private struct Fixture {
 private struct SyncPlanFault: Error {}
 private struct FirstSyncFault: Error {}
 
+/// A tick handler's one-shot body: armed by a test, run by the next tick, then disarmed.
+private final class TickReentry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+
+    func arm(_ body: @escaping @Sendable () -> Void) { lock.withLock { self.body = body } }
+
+    /// Runs the armed body, if any; true when one ran.
+    func fire() -> Bool {
+        guard let body = lock.withLock({ () -> (@Sendable () -> Void)? in defer { self.body = nil }; return self.body }) else { return false }
+        body()
+        return true
+    }
+}
+
 /// `tick`: a land with an hourly tick and its loops started (periodic sync, stepped by hand);
-/// otherwise tickless with no periodic sync.
-private func makeFixture(tick: Bool, onJoin: Bool = true) async -> Fixture {
+/// otherwise tickless with no periodic sync. `tickReentry`: the tick handler runs its armed body
+/// and then emits an event, so a test sees whether that tick's events went out.
+private func makeFixture(tick: Bool, onJoin: Bool = true, tickReentry: TickReentry? = nil) async -> Fixture {
     let definition: LandDefinition<JoinFlipTestState>
     switch (tick, onJoin) {
     case (true, true):
@@ -111,7 +127,9 @@ private func makeFixture(tick: Bool, onJoin: Bool = true) async -> Fixture {
                 }
             }
             Lifetime {
-                Tick(every: .seconds(3600)) { _, _ in }
+                Tick(every: .seconds(3600)) { _, ctx in
+                    if tickReentry?.fire() == true { ctx.emitEvent(JoinFlipTestEvent(note: "after the re-entry"), to: .all) }
+                }
             }
         }
     case (false, true):
@@ -136,7 +154,7 @@ private func makeFixture(tick: Bool, onJoin: Bool = true) async -> Fixture {
     // Tick lands start their loops (hourly, so they never fire in a test) to have periodic
     // sync; without loops a keeper has none, and its tick turns run the phase for joins.
     // A tick land's fixture returns once its tick loop has written its first deadline, so a
-    // test's `setNextTickDeadlineForTesting` isn't overwritten by the loop's (#335).
+    // test's stepped tick doesn't race the loop's first deadline write (#335).
     let firstTickSleep = FirstTickSleepSignal()
     let keeper = TickLoopClock.$forNewKeepers.withValue(tick ? firstTickSleep.tickLoopClock : .continuous) {
         LandKeeper(
@@ -661,6 +679,55 @@ struct JoinFlipAfterNotedFailureTests {
 
         submit.open()
         await failing.value
+        joinGate.open()
+        await f.adapter.installHolds(nil)
+        let completed = try? await join.value.completedInTurn
+        #expect(completed != true, "the join's waiter isn't resolved as joined")
+        await f.keeper.waitUntilDrained()
+    }
+
+    @Test("a tick handler that calls the facade ends the land before the tick's output step: no event, no phase, the ready join doesn't flip (#1089 r1, MF-1 and MF-2)")
+    func handlerReentryEndsTheLandBeforeTheOutputStep() async throws {
+        let reentry = TickReentry()
+        let f = await makeFixture(tick: true, tickReentry: reentry)
+        // A joined member, which would get the tick's event and diff.
+        let s0 = SessionID("s0"), s1 = SessionID("s1")
+        try await joinOnTickLand(f, session: s0, player: PlayerID("p0"))
+        // A second join, ready to flip in the next phase: its input was consumed in a tick turn
+        // before it registered.
+        await f.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
+        let returned = TestGate(), joinGate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinReturned) { await returned.arrive() }
+            .on(.joinSyncRequested) { await joinGate.arrive() }
+            .hook)
+        let join = Task { try await joinInTurn(f, session: s1, player: PlayerID("p1")) }
+        try #require(await returned.waitForArrivals(1), "the keeper join didn't return")
+        await f.keeper.stepTickOnce()
+        returned.open()
+        try #require(await joinGate.waitForArrivals(1), "the join didn't register")
+        try #require(await f.adapter.hasJoinsAwaitingSyncForTesting(), "a ready, unflipped join")
+
+        // The next tick's handler calls the facade: the step refuses it and closes the gate.
+        let keeper = f.keeper
+        reentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: a tick handler calls the facade during its step, which refuses it
+        let framesBefore = await f.sent.frames.count
+        let flipsBefore = await f.adapter.inTurnJoinFlips
+        let violationsBefore = await f.keeper.reentryViolationsForTesting
+        let lateBefore = await f.keeper.lateReentriesAppliedForTesting
+        await f.keeper.stepTickOnce()
+        #expect(f.keeper.failure?.kind == .keeperReentry, "\(String(describing: f.keeper.failure))")
+        // One refusal, applied before the output step, not by the frame's backstop after it.
+        #expect(await f.keeper.reentryViolationsForTesting - violationsBefore == 1)
+        #expect(await f.keeper.lateReentriesAppliedForTesting == lateBefore)
+        // No phase ran: the ready join didn't flip, and no flip was committed.
+        #expect(await f.adapter.isJoiningInTurn(s1), "the join didn't flip")
+        #expect(await f.adapter.inTurnJoinFlips == flipsBefore, "no flip committed")
+        #expect(await withinHangBound { await f.adapter.waitForOutboundIdleForTesting() })
+        // Neither the tick's event nor a state frame went out, to the member or the joiner.
+        #expect(await f.sent.frames.count == framesBefore, "nothing of that tick went out")
+        #expect(await !f.sent.kinds(for: s1).contains("joinResponse"), "no JoinResponse")
+
         joinGate.open()
         await f.adapter.installHolds(nil)
         let completed = try? await join.value.completedInTurn

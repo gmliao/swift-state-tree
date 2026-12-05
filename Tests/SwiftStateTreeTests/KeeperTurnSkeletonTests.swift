@@ -119,6 +119,7 @@ let turnSkeletonSettleFence = LandKeeper<TurnSkeletonState>.SettleFence(
 )
 
 final class TurnSkeletonReenteringTransport: LandKeeperSettlePort, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     enum Where {
         case nowhere
         /// `submitSyncStream` from the sync phase.
@@ -347,6 +348,7 @@ final class TurnSkeletonReenteringTransport: LandKeeperSettlePort, @unchecked Se
 /// failure, as no production adapter does (its failing plan returns before it records), so the
 /// record order of a failing phase can be pinned.
 final class TurnSkeletonFailingPhaseTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     static let failure = LandFailure(kind: .syncPlan, detail: "the stub's failing plan", position: LandFailurePosition(stage: .syncPhase))
     /// `.landFailed(failure)` by default; `.failed` reports a thrown plan without its failure.
     let result: InTurnSyncResult
@@ -377,6 +379,7 @@ final class TurnSkeletonFailingPhaseTransport: LandKeeperTransport, @unchecked S
 /// tries to attach another transport synchronously, as a misbehaving callback could. The attach
 /// is refused too, as the other adapter-facing entries are during a body.
 final class TurnSkeletonAttachingTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private weak var keeper: LandKeeper<TurnSkeletonState>?
     private var closes = 0
