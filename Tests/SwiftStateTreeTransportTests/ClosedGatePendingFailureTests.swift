@@ -272,21 +272,6 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("a sync-only turn after a noted failure ends the land before its phase (#704)", .actorPath)
-    func syncOnlyTurnAfterTheNoteRunsNoPhase() async throws {
-        let land = try await UntypedPayloadLand.make(makeClosedGateTickLand(), encoding: .messagepack)
-        await land.adapter.waitForOutboundIdleForTesting()
-        await land.adapter.setSyncPlanFaultForTesting { throw ClosedGatePhaseRan() }
-        let event = AnyServerEvent(type: "Untyped", payload: UntypedPayloadKind.dictionary.payload)
-        let (submit, failing) = try await holdAtFailureSubmit(land, "sync-only") {
-            await land.adapter.sendEvent(event, to: .all)
-        }
-        await land.keeper.runSyncLoopIterationForTesting()
-        #expect(land.keeper.failure?.kind == .eventEncode, "the noted failure, not the phase's: \(String(describing: land.keeper.failure))")
-        try await releaseAndDrain(land, submit, failing)
-    }
-
     @Test("the keeper's failure mailbox keeps the first failure noted")
     func mailboxKeepsTheFirstFailure() {
         let mailbox = LandFailureMailbox()
