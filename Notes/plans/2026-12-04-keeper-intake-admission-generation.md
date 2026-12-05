@@ -189,7 +189,7 @@ The drops come before the check. A v2 of the probe labelled each outcome by flip
 
 The read that explains the zero (Review on #1067): on an initialized land, the facade's `.awaitInitialized` steps inside `sendAndWait`'s continuation closure (`TurnActor.swift:59-62`), with `submit` stepping inline (`:352-361`). So the facade gives up no executor between the adapter's check and the intake. A probe alone can't show that a window is absent; the read and the probe together do.
 
-Outside the debug freeze, an adapter leave doesn't reach the gap. (A tickless freeze parks the frame after the check, and an adapter disconnect can end the entry while it is parked: `onDisconnect` → the membership queue's `handleDisconnectQueued`, which invalidates the stamp and unbinds the session, then awaits `keeper.leave`. The fix refuses the parked frame as `left`; T1d runs that path, where T1 ends the entry with a direct keeper call.) The windows that remain are keeper-only changes: a kick (Tk), a host's direct `keeper.leave` across the route call (T4c), and the debug freeze (T1, T2, T2k, T6).
+Outside the debug freeze, an adapter leave doesn't reach the gap. (A tickless freeze parks the frame after the check, and an adapter disconnect can end the entry while it is parked: `onDisconnect` → the membership queue's `handleDisconnectQueued`, which invalidates the stamp and unbinds the session, then awaits `keeper.leave`. The fix refuses the parked frame as `left`; T1d runs that path, where T1 ends the entry with a direct keeper call.) Through NIO this window doesn't open: `WebSocketSessionHandler` runs a session's connect, message batches and disconnect on one `InboundTaskChain` (`InboundTaskChain.swift:14-25`, each operation starts after the previous one returned), so a socket close waits for the parked frame's `onMessage`. T1d calls `adapter.onDisconnect` directly while `onMessage` is suspended, as a delegate caller with no per-session order can (a direct host call, another `Transport`, `LandRouter.onDisconnect`): it guards the adapter's contract, since `TransportDelegate` promises no per-session order, not a NIO-reachable path. The windows that remain are keeper-only changes: a kick (Tk), a host's direct `keeper.leave` across the route call (T4c), and the debug freeze (T1, T1d, T2, T2k, T6).
 
 ## Design
 
@@ -273,7 +273,7 @@ Each test is in one class. "Both paths" means the actor path and `LandKeeperTest
 | T6 | Actor only until PR C. A host join (`registerSession`); T1's window. | Not applied; `left`. |
 | T6r | T6 with a keeper rejoin and a re-registration in the window, then a new frame. | Only the new frame is applied (100, not 107). |
 
-**Red under m1** (the intake treats `.entry` as `.unfenced`, main's check), shown on this branch instead of on main: T4c and T1d were written after the fix (T4c's control is the route-call gate); Tk's control waits for the intake's probe label, which main doesn't have. m1's run on Tk covers both paths (rev 5).
+**Red under m1** (the intake treats `.entry` as `.unfenced`, main's check), shown on this branch instead of on main: T4c and T1d were written after the fix (T4c's control is the route-call gate); Tk's control waits for the intake's probe label, which main doesn't have. m1's run on Tk covers both paths (rev 5). T1d's red is by reading for now (m1 lets the parked frame through, so all three assertions fail); its m1 run is pending, and its result replaces this sentence when it lands.
 
 | Test | What it runs | Expected on the fix |
 |---|---|---|
