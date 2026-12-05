@@ -25,11 +25,13 @@
 //   .abandonLoop (E3) each abandonment restarts the key, arms an `.afterWork` follow-up and ends
 //                     the key before its gate launches: the close queues the next abandonment,
 //                     which the same segment pops.
-// Expected before #1076's fix: B1–D end `.cap` on one CPU and `.stop` on the default pool (run 1
-// at 244ba6ed showed this); E, E2 and E3 end `.cap` on every pool. E2 and E3 are expected by
-// reading; this probe is their first run. After the fix (§4 of the plan): B1–D end `.stop`, and
-// E, E2 and E3 stop at the tripwire, which these chains' caps (150,000) are above only when the
-// test override sets a small budget; the code PR's exit tests cover that.
+// History (plan rev 5, Probes: the stopper variant per run). Runs 1 (244ba6ed) and 2 (4629cb5e)
+// of this probe, before #1076's fix: B1–D ended `.cap` on one CPU and `.stop` on the default
+// pool; E, E2 and E3 ended `.cap` on every pool. This harness's default-pool `.stop` doesn't hold
+// for `CoreFairnessTests`' harness (1076-red2: `selfQueue` and `selfMail` red there), and its
+// ready latch shows that the stopper ran, not that its 20 ms sleep was armed while the chain ran.
+// Its `#expect` is a diagnostic: the verdict line is the result. After the fix, B1–D are gated
+// by the code PR's tests (plan §4). E, E2 and E3 are #1088's; this plan adds no tripwire.
 //
 // Run: copy into Tests/SwiftStateTurnsTests/ on a throwaway probe branch, build once, then each
 // path alone, under an out-of-process bound (a `.ignoresCancel` start can't be ended by
