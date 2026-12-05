@@ -7,7 +7,7 @@
 set -uo pipefail
 N=${1:-200000}
 OUT=${2:-out}
-ARMS=${ARMS:-G E EI C}
+ARMS=${ARMS:-G E EI C CL}
 mkdir -p "$OUT"
 { swift --version; perf --version; } > "$OUT/env.txt" 2>&1
 META='_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable'

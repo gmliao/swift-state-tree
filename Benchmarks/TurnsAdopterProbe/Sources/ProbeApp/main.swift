@@ -1,9 +1,10 @@
 // The adopter: its own state, action and a wide reply (32 bytes, past an existential's inline
-// buffer). Usage: ProbeApp <G|E|EI|C> [actions]
+// buffer). Usage: ProbeApp <G|E|EI|C|CL> [actions]
 //   G: ProbeLib's generic actor, GenericLand<GameState>.
 //   E: the same actor declared here, concrete (as a macro would emit it).
 //   C: ProbeLib's non-generic ErasedLand, with this module's table.
 //   EI: as E, with the machine's hot path @inlinable (InlinableProbeMachine).
+//   CL: as C, with the table built in ProbeLib generically (ProbeOps.libraryBuilt).
 
 import Foundation
 import ProbeLib
@@ -121,8 +122,15 @@ case "C":
         let reply = try await land.act(GameAction(delta: i & 3)) as! GameReply
         checksum &+= reply.hp &+ reply.y
     }
+case "CL":
+    let land = ErasedLand(ops: .libraryBuilt(for: GameState.self))
+    await land.setUp()
+    for i in 0 ..< n {
+        let reply = try await land.act(GameAction(delta: i & 3)) as! GameReply
+        checksum &+= reply.hp &+ reply.y
+    }
 default:
-    FileHandle.standardError.write(Data("usage: ProbeApp <G|E|EI|C> [actions]\n".utf8))
+    FileHandle.standardError.write(Data("usage: ProbeApp <G|E|EI|C|CL> [actions]\n".utf8))
     exit(2)
 }
 print("arm=\(arm) actions=\(n) checksum=\(checksum)")

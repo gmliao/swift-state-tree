@@ -282,3 +282,20 @@ public struct InlinableProbeMachine<State: ProbeState>: TurnMachine {
         }
     }
 }
+
+// MARK: - CL: C with the table built in the library, generically (not inlinable)
+
+extension ProbeOps {
+    /// The table for `State`, built here in the library from the State's own operations: its
+    /// closures are generic code in this module, so they run unspecialized (arm CL). The app-built
+    /// table (arm C) is what an `@inlinable` builder or a macro would emit in the adopter's module.
+    public static func libraryBuilt<State: ProbeState & ProbeStateBase>(for type: State.Type) -> ProbeOps {
+        ProbeOps(
+            makeState: { State() },
+            apply: { state, payload in
+                let action = payload as! State.Action
+                return state.mutate(as: State.self) { $0.apply(action) }
+            }
+        )
+    }
+}
