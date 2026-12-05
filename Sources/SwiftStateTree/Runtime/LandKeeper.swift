@@ -513,11 +513,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Recorder for deterministic re-evaluation (only in .live mode). Written once, in `init`, so
     /// the behavior holds it (#700 K1b-5 rev 2.3 D12).
     private var reevaluationRecorder: ReevaluationRecorder? { behavior.reevaluationRecorder }
-    /// Whether anything reads the applied inputs' records: a recorder, or a reevaluation run.
-    /// Without either, an action or client event isn't recorded, and its payload's tree is never
-    /// built from a MessagePack source (#521).
-    private var recordsInputs: Bool { behavior.recordsInputs }
-
     /// The record's bytes for an item that holds none, which only an item queued before the land
     /// recorded can be: the value's canonical JSON, the bytes of a typed value with no source
     /// (K1-Q8 (a)).
@@ -2066,11 +2061,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
     }
 
-    /// `debugBeginWork(_:)` for a caller outside a turn body.
-    private func debugBeginWork() {
-        model.debugBeginWork()
-    }
-
 
     /// `debugEndWork(_:)` for a caller outside a turn body.
     private func debugEndWork() {
@@ -3532,12 +3522,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     // MARK: - Helpers
 
-    /// The context a resolver group runs with: the land's services value for `Resolver` values
-    /// (#769), and today's fields for the `ContextResolver`s of CanJoin, OnJoin and OnLeave.
-    private func makeResolverContext(_ ctx: LandContext) -> ResolverContext {
-        model.makeResolverContext(behavior, ctx)
-    }
-
 
     /// Where a handler call's `ctx.random` draws from.
     enum HandlerRandom {
@@ -3613,24 +3597,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         turnSide.lateStepOutputAssertsForTesting = asserts
     }
 
-    /// A service for a handler that replay doesn't repeat: a copy of the land's generator,
-    /// never written back.
-    private func detachedRandom() -> DeterministicRngService {
-        model.detachedRandom(behavior)
-    }
-
 
     // MARK: - Tick & Lifetime
-
-    /// Ensure tick ID is advanced for tickless lands (no tick handler)
-    /// This prevents all records from ending up with tickId = -1
-    private func ensureTickIdForTicklessLand() {
-        // Advance tick counter to ensure records use a valid tick ID
-        // Use max(lastCommittedTickId+1, 0) to ensure non-negative tick IDs
-        if model.nextTickId <= model.lastCommittedTickId {
-            model.nextTickId = max(model.lastCommittedTickId + 1, 0)
-        }
-    }
 
     /// Offsets the tick and sync loops captured when they were configured (nil: not started).
     private(set) var actorTickPhaseOffset: Duration?
@@ -4559,10 +4527,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
 
-
-    /// Whether passes are numbered: a tickless land that records (live, with a recorder) or
-    /// replays. Without a recorder nothing reads the ordinal, so the default path doesn't count.
-    private var countsPasses: Bool { behavior.countsPasses }
 
 
     // MARK: - Turn bodies: the side, the staged outputs, calls out (#700 K1b-5a)
