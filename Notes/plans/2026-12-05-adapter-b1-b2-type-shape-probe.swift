@@ -31,49 +31,49 @@ struct TypeShapeProbeState: StateNodeProtocol {
 }
 
 /// Stands in for `CommitTools`: a non-`Sendable` class that travels in the query value only.
-final class ProbeCommitTools {
+package final class ProbeCommitTools {
     var written: [String] = []
 }
 
 @PlainData
-struct ProbeLagPolicy: Sendable, Equatable {
+package struct ProbeLagPolicy: Sendable, Equatable {
     var closeAfterMillis: Int = 0
 }
 
 @PlainData
-struct ProbeAdapterMachine<State: StateNodeProtocol>: TurnMachine {
+package struct ProbeAdapterMachine<State: StateNodeProtocol>: TurnMachine {
     var commits: Int = 0
     var lagPolicy: ProbeLagPolicy = ProbeLagPolicy()
 
-    enum Input: Sendable {
+    package enum Input: Sendable {
         case noop
     }
 
-    enum Effect: Sendable {}
+    package enum Effect: Sendable {}
 
     @PlainData
-    enum Key: Hashable, Sendable {
+    package enum Key: Hashable, Sendable {
         case land
     }
 
-    enum Query {
+    package enum Query {
         case syncPhase(state: State, diff: SyncTableBroadcastDiff<State>?, tools: ProbeCommitTools)
         case setLagPolicy(ProbeLagPolicy)
     }
 
-    struct Answer {
-        let committed: Int
-        let stamp: Int?
+    package struct Answer {
+        package let committed: Int
+        package let stamp: Int?
     }
 
-    typealias Output = String
-    typealias Reply = Int
+    package typealias Output = String
+    package typealias Reply = Int
 
-    func inputPolicy(for input: Input) -> InputPolicy<Key> { .normal(waitsFor: nil, belongsTo: nil) }
+    package func inputPolicy(for input: Input) -> InputPolicy<Key> { .normal(waitsFor: nil, belongsTo: nil) }
 
-    mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {}
+    package mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {}
 
-    mutating func answer(_ query: Query, _ turn: inout Turn<Self>) -> Answer {
+    package mutating func answer(_ query: Query, _ turn: inout Turn<Self>) -> Answer {
         switch query {
         case let .syncPhase(state, _, tools):
             if !turn.isLive(.land) { _ = turn.start(.land) }
@@ -92,7 +92,7 @@ struct ProbeAdapterMachine<State: StateNodeProtocol>: TurnMachine {
 actor TypeShapeProbeHost {}
 
 package actor ProbeAdapter<State: StateNodeProtocol>: TurnActor {
-    let core: TurnCore<ProbeAdapterMachine<State>>
+    package let core: TurnCore<ProbeAdapterMachine<State>>
     nonisolated let host: TypeShapeProbeHost
     private(set) var flushed: [String] = []
 
@@ -103,9 +103,9 @@ package actor ProbeAdapter<State: StateNodeProtocol>: TurnActor {
         self.core = TurnCore(ProbeAdapterMachine<State>(), queueLimit: 64, maxReleasesPerBatch: 8, clock: SystemTurnClock())
     }
 
-    @concurrent nonisolated func perform(_ effect: ProbeAdapterMachine<State>.Effect) async -> ProbeAdapterMachine<State>.Input? {}
+    @concurrent package nonisolated func perform(_ effect: ProbeAdapterMachine<State>.Effect) async -> ProbeAdapterMachine<State>.Input? {}
 
-    func flush(_ outputs: consuming [String]) {
+    package func flush(_ outputs: consuming [String]) {
         for output in outputs { flushed.append(output) }
     }
 
