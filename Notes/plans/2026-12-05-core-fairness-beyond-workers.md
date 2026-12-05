@@ -174,9 +174,30 @@ The added cost is one increment per self-scheduled job, one per sleeper wake and
 
 ## Probes
 
-Environment: reading at 3c728337 (`git show`/`grep`, the LSP's `documentSymbol` on TAc, macOS). Rev 2's reads are at 3c728337 by grep: another session held the build slot, so no LSP. P1–P5 run on the Linux cloud worker (job 1076-p1p5 at 244ba6ed, still running at this revision, with Main asking for raw lines, thread counts and the stopper's start).
+Environment: reading at 3c728337 (`git show`/`grep`, the LSP's `documentSymbol` on TAc, macOS). Rev 2's reads are at 3c728337 by grep: another session held the build slot, so no LSP. P1–P5 run 1 ran on the Linux cloud worker (job 1076-p1p5 at 244ba6ed); run 2 is pending.
 
-- **P1–P5 (pending, cloud): failing-first, one per path.** `Notes/plans/2026-12-05-core-fairness-probes.swift`, self-contained (nothing from the test target's `Support/`). A chain on a turn core reschedules itself through one path:
+- **P1–P5, run 1 (done, cloud, rev 1's oracle): every path behaves as §2 predicts.** Job 1076-p1p5 at 244ba6ed, Swift 6.4.3, x86_64 Linux, debug. The probe compiled unchanged. 30 runs, each `swift test --skip-build --filter "CoreFairnessProbe/<path>"` in its own process group with a 300 s group kill. None reached the kill, and every run answered its start.
+
+  | Path | `taskset -c 0` (one CPU) | Default pool |
+  |---|---|---|
+  | B1 `afterBatch` | `cap` 3/3, 150,000 steps, 1.56–1.66 s | `stop` 3/3, 1,226–1,866 steps, ~21 ms |
+  | B2 `selfQueue` | `cap` 3/3, 0.91–1.07 s | `stop` 3/3, 2,097–3,281 steps, ~21 ms |
+  | C `dueTimer` | `cap` 3/3, 1.65–1.78 s | `stop` 3/3, 1,704–1,791 steps, ~21 ms |
+  | D `selfMail` | `cap` 3/3, 1.23–1.28 s | `stop` 3/3, 7,833–8,177 steps, 0.18–0.21 s |
+  | E `selfSend` | `cap` 3/3, 0.78–0.88 s | **`cap` 3/3**, 0.78–0.81 s |
+
+  Raw lines, one per cell kind (all 30 are in the job's report):
+  ```
+  P1076 via=afterBatch answered=true stopped=Optional(SwiftStateTurnsTests.SelfChainMachine.StopCause.cap) steps=150000 elapsed=1.555830198 seconds
+  P1076 via=afterBatch answered=true stopped=Optional(SwiftStateTurnsTests.SelfChainMachine.StopCause.stop) steps=1226 elapsed=0.021538709 seconds
+  P1076 via=selfSend answered=true stopped=Optional(SwiftStateTurnsTests.SelfChainMachine.StopCause.cap) steps=150000 elapsed=0.776739756 seconds
+  ```
+  What it shows:
+  - E loops on **any** pool. The default pool's `cap` matches "the actor's job never ends", so the case for §3.3 doesn't depend on the pool's width.
+  - B1, B2, C and D hold one CPU to the cap and stop within ~21 ms (D: ~0.2 s) on the default pool.
+
+  What it doesn't show: run 1 predates rev 2's oracle. It has no ready latch, no bystander, no worker width and no stopper-start evidence, so a one-CPU `cap` can't yet be told apart from "the stopper never got scheduled". That is the starvation itself on one thread, but not proven so on one CPU. Run 2 uses the oracle below, on macOS with the strict pool and on Linux under `taskset -c 0`.
+- **P1–P5, run 2 (pending, cloud): failing-first, one per path, rev 2's oracle.** `Notes/plans/2026-12-05-core-fairness-probes.swift`, self-contained (nothing from the test target's `Support/`). A chain on a turn core reschedules itself through one path:
   - P1: B1 (`.afterBatch`);
   - P2: B2 (`turn.queue` behind its own unheld key);
   - P3: C (a timer at `turn.now`);
