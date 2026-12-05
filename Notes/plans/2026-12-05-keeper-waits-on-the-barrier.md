@@ -240,7 +240,7 @@ enum KeeperTestWait: Hashable, Sendable {
   - **When it is exact.** The driver removes a wait's entry before it runs that wait's queued hook. Between the two, other steps can run: `runSegment` steps abandonments before the queued `waitsEnded` hooks, and with two hooks queued, the first hook is itself a step before the second (TurnActor.swift:868–879). So between a removal and its hook the counter can be **high, never low**. It is exact only where `core.rt.waitsEnded` is empty. A high count only costs one more scan in `answerTestWaits`.
   - **Where it is checked (MF-2).**
     - At each debit, a debug assertion checks `>= 0`.
-    - Exactness is checked only at a boundary where `waitsEnded` is empty: the entry of a step admitted from the queue. `runSegment` admits a queued input only after `abandoned` and `waitsEnded` are both empty (TurnActor.swift:868–879).
+    - Exactness is checked only at a boundary where `waitsEnded` is empty: at `KeeperModel.handle`'s entry, for an input admitted from the queue (`admit`). `runSegment` admits a queued input only after `abandoned` and `waitsEnded` are both empty (TurnActor.swift:868–879). A mail step doesn't qualify: the segment's prelude takes mail before it looks at `abandoned` and `waitsEnded`, so a mail step can see `waitsEnded` non-empty (Review r4's nit).
     - The tests read the counter through a query, which is such a step.
     - The end: once `endCore`'s releases and the `.ended` hooks they leave have settled, the next queued step reads 0. The check is an invariant, not a write, so a missed key can't underflow it. It is not checked "at the next step", which can be one of those hooks.
 
