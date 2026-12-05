@@ -388,6 +388,7 @@ Environment: reading at 3c728337 (`git show`/`grep` on `origin/main`, macOS); K2
   - Its timeout path: `core.stepWaitEnded(caller, waiting, .timedOut)` (TurnActor.swift:619).
   - The late `.shutdown`: `if stopKeepsCallersAfterTheEnd { coreBarrierWaits.drained.append(caller) } else { turn.reply(to: caller, .success(.done)) }` (M:1185).
 - **P6 (verified, read): the existing pattern.** The join's leave wait: `turn.wait(caller, on: .leaveEnd(made.playerID, generation: leavingGeneration), holding: payload)` with no timeout (M:2620–2639), `.refused` arms per refusal, `release(where:)` in `releaseEndedLeaveWaits` (M:2876–2908), re-wait in `wakeCancelledLeaveWaits` (M:1428–1456), and `handleWaitEnded` per payload (M:2913–2938). `endCore` releases `.requestedSyncWork` and `.waitCount` before `endAll` and answers them `.done` (M:1507, M:1509): W1's rule, already in use.
+- **537f7b4d (the counter's check site, named at `KeeperModel.handle`'s entry):** no new probe. It renames where rev 2.2's check runs; the reading it relies on is the same as rev 2.2's: `runSegment` admits a queued input only after `abandoned` and `waitsEnded` are both empty (TurnActor.swift:868–879 at 3c728337). Step 4's counter test checks it in code.
 
 ## Questions
 
