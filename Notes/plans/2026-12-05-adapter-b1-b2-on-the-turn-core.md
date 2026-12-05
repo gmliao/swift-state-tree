@@ -66,7 +66,7 @@ B1 gets no A/B: it adds a core that no per-message path reads (P4, P8 for the sh
 - Its `Input`, `Effect`, `Output`, `Key` and `Query` are empty in B1 except `Key.land`, which the machine's first step starts (B2's first query) and B5 ends.
 - `perform` and `flush` are empty. No call site changes.
 - **SwiftStateTurns, additive:** a public read of whether a core is inside a segment, `TurnCore.isInSegment` (today `inSegment` is `@usableFromInline` internal, TC:146), with a core test. §4.2's guard needs it from another module.
-- **Access:** the conformance is on a `package` actor (E, #673), so the machine and its witnesses stay `package`. No public API besides the read above.
+- **Access:** the conformance is on a `package` actor (E, #673), so the machine and its witnesses stay `package`: every `TurnMachine`/`TurnActor` requirement and every type they mention (P8). No public API besides the read above.
 - **Gate:** §2; the goldens pass unchanged. A test pins that the core exists and is idle after a join, a sync and a leave (`pendingWork([.followUps, .requests, .timers]) == 0`; `TurnWork`'s options, `Values.swift:125–129`).
 
 ## 4. B2: sync and lag move to the machine
@@ -259,7 +259,7 @@ Rev 13 §3.2's hold list, minus the legacy driver's: `failedPlanFollowUp` and `s
 
 ## Probes
 
-Environment: reading at 3c728337 (`git show`/`grep` on `origin/main`, macOS). P3 and P7 ran on the Linux cloud worker (Swift 6.4.3), each probe file copied into its test target on a throwaway branch: P3 at bd42da8f, P7 at ea54964f. P8 goes to the cloud with this revision.
+Environment: reading at 3c728337 (`git show`/`grep` on `origin/main`, macOS). P3, P7 and P8 ran on the Linux cloud worker (Swift 6.4.3), each probe file copied into its test target on a throwaway branch: P3 at bd42da8f, P7 at ea54964f, P8 at cfb9b04f.
 
 - **P1 (verified, read):** the keeper's turn calls the adapter's phase inside its core step. `KD:160–162`: `m.callOut(behavior, &side, &outputs, { m, side in transport.runSyncPhaseInTurn(state: m.state, events: [], includeSync: true, recording: recording) })`; LK:8036 the same for the tick turn; LKT:104 `assumeIsolated { adapter in adapter.runSyncPhaseInTurnIsolated(…) }`; TA:127–131 `public nonisolated var unownedExecutor: UnownedSerialExecutor { keeper.unownedExecutor }`.
 - **P2 (verified, read):** the core's re-entry guards are per core. TC:703–705: `if borrows < 0 { fatalError("TurnCore: query was called from inside a step") }`, where `borrows` is the queried core's own field; TC:639–640 for a step. Nothing global or task-local records "inside some core's step": a grep of `Sources/SwiftStateTurns` for `@TaskLocal` finds nothing, and its `static var`s are computed constants (TC:90, :93, :477–494; `Barrier.swift:273`). And `inSegment` is `@usableFromInline var inSegment = false` (TC:146), not public: B1's read (§3).
@@ -276,7 +276,12 @@ Environment: reading at 3c728337 (`git show`/`grep` on `origin/main`, macOS). P3
   - A committed merged phase consumes every event queued before its plan. The merged broadcast frame takes every broadcast event (TA:4866), and a phase with no recipient takes every event of both kinds (TA:4855–4858). The recipients' per-player frames take every targeted event (TA:4987–4989), whichever session it names: one with no recipient in the plan (absent, not joined, joining) is dropped and counted, not kept.
   - Nothing queues between the plan and the read. `runSyncPhaseInTurnResult` queues the turn's events first (TA:3054–3056), plans and commits, and `keepsEvents` reads the queue right after (TA:3043), all in one synchronous call inside the keeper's step.
   So `keepsEvents` is always false after a committed phase on main. A phase that isn't committed (`.skipped`, `.deferredBackPressure`) leaves the queue as it is and sets no `keepsEvents`.
-- **P8 (pending, cloud):** the machine's type shape, `Notes/plans/2026-12-05-adapter-b1-b2-type-shape-probe.swift`: a generic `@PlainData` `ProbeAdapterMachine<State>` with a `Query` carrying `State`, `SyncTableBroadcastDiff<State>?` and a non-`Sendable` tools class; a lag policy set after init by a query (N3's shape); a `package` generic actor with a borrowed executor, whose method queries in place and returns what the answer and the flush produced. Not run yet; §3's generic shape is an assumption until it is.
+- **P8 (verified, cloud, Swift 6.4.3 on Linux, job 1083-p8 at cfb9b04f):** the machine's type shape, `Notes/plans/2026-12-05-adapter-b1-b2-type-shape-probe.swift`. Shapes exercised:
+  - a generic `@PlainData` `ProbeAdapterMachine<State>` with a `Query` carrying `State`, `SyncTableBroadcastDiff<State>?` and a non-`Sendable` tools class, which drew no `Sendable` requirement;
+  - a lag policy set after init by a query (N3's shape), read back as 500;
+  - a `package` generic actor on a borrowed executor, whose method queries in place, and the tools stayed in the segment.
+
+  Output line: `P8 answer=1 stamp=Optional(7) flushedNow=1 tools=["commit 1"] policy=500`. The fixes before it ran were access levels in the probe only. They give B1 a rule: when the actor is `package`, every `TurnMachine`/`TurnActor` requirement (`Input`, `Effect`, `Key`, `Query`, `Answer`, `Output`, `Reply`, `handle`, `answer`, `inputPolicy`, `core`, `perform`, `flush`) and every type they mention (the tools class, the lag policy) is `package` too (§3, Access). Not exercised: a non-nil diff value, and `isInSegment`, which B1 adds.
 - **P9 (verified, read): the cross-core calls of §4.2.1.** The keeper calls on B2's paths at 3c728337, by `grep -n 'keeper[.?]'` over TA:2900–5560 and the failure helpers: TA:3322 and :3375 (`syncTurnNow`, `syncNow`'s path, unchanged), :3391/:3395 and :3701/:3706 (the workers' `syncTurnTicket`/`syncTurnNow`), :3675 and :5488 (`hasPeriodicSync`), :4013, :4041, :4179 (the three `assumeIsolated`), :5444 (`currentStateLocated`, the initial sync's read, actor code before the query), and `closeAndNoteOutsideTurn`'s `keeper.notePendingFailure` (TA:5890) under `failOutsideTurn` (TA:5879–5882), reached from TA:2934 and :5508. `submitSyncStream` steps now when nothing runs (KO:610–617: "the `.syncStreamDraft` input, which steps now when no step or batch runs").
 
 ## Questions
