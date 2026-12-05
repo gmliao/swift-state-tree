@@ -199,6 +199,11 @@ Step 2 of §3.4 is a later pull request in this issue.
   - a replaying core of a recording of many small mail wakes, at a small override, completes without tripping (MF-2).
 
   Under a2 these are **exit tests on Linux, debug and release**: each asserts the exact diagnostic text and the exit, on the cloud. No crash probes run on the Mac. Under a1 they are ordinary tests that read the halt, the settled callers and `onHalt`'s one call.
+- **The input cap yields to other inputs between batches** (from K2-3: the actor test `LandKeeperInputTurnTests.otherJobsRunBetweenInputTurns`, at LandKeeperInputTurnTests.swift:366, deleted with the actor path; recorded on #1076). Input turn batches stop at `inputTurnBatchLimit`. On the actor, other actor jobs ran between two batches. On the core, a job that a batch's step starts (a worker's result, a mail post) reaches the core only after that step. So whether it runs before the next batch depends on how the next batch is reached, and that is this plan's fairness question:
+  - a batch whose record isn't empty continues after `.recordTaken`;
+  - a batch whose record is empty loops in the same step (`inputDrainStep`'s `while true`).
+
+  Test first, at step 1: queue more than one batch of inputs, have the first batch's step start a job, and assert the job's input steps before the second batch's first input. Run it with a recording land and with a non-recording one. If it is red, the fix goes in this pull request: the drain continues through a charged job (`.inputDrainDue` queued, §3.1's counter) instead of looping in the step, and the fix gets a cadence test of its own.
 - **The probes** (§Probes), on the cloud: one CPU on Linux (`taskset -c 0`), the strict one-thread pool on a macOS cloud or CI host, and the default pool, each run under `timeout 120`, with the worker width printed. They are evidence for the plan, not CI gates.
 - `swift test` and the turn core's benches unchanged in output.
 
@@ -273,7 +278,7 @@ Environment: reading at 3c728337 (`git show`/`grep`, the LSP's `documentSymbol` 
   - B1, B2, C and D hold one CPU to the cap and stop within ~21 ms (D: ~0.2 s) on the default pool.
 
   What it doesn't show: run 1 predates rev 2's oracle. It has no ready latch, no bystander, no worker width and no stopper-start evidence, so a one-CPU `cap` can't yet be told apart from "the stopper never got scheduled". That is the starvation itself on one thread, but not proven so on one CPU. Run 2 uses the oracle below, on macOS with the strict pool and on Linux under `taskset -c 0`.
-- **P1–P5, run 2 (pending, cloud): failing-first, one per path, rev 2's oracle, shipped in this PR at rev 3** (MF-3: rev 2 changed only the plan; the file still had rev 1's oracle). `Notes/plans/2026-12-05-core-fairness-probes.swift`, self-contained (nothing from the test target's `Support/`). A chain on a turn core reschedules itself through one path:
+- **P1–P5, run 2 (done, cloud; results below): failing-first, one per path, rev 2's oracle, shipped in this PR at rev 3** (MF-3: rev 2 changed only the plan; the file still had rev 1's oracle). `Notes/plans/2026-12-05-core-fairness-probes.swift`, self-contained (nothing from the test target's `Support/`). A chain on a turn core reschedules itself through one path:
   - P1: B1 (`.afterBatch`);
   - P2: B2 (`turn.queue` behind its own unheld key);
   - P3: C (a timer at `turn.now`);
@@ -290,6 +295,14 @@ Environment: reading at 3c728337 (`git show`/`grep`, the LSP's `documentSymbol` 
   - Rev 1's rule "a path that ends `.stop` on one thread before the fix is not a starvation path, and the plan drops its fix" is withdrawn: under one CPU, `.stop` can come from time-slicing. The decision reads the bystander's pings and the per-site counters.
 
   E, E2 and E3 end at their cap on every pool before the fix. After it they meet the tripwire, whose tests (§4) use a small override, because the default budget is far above these fixtures' caps.
+
+  **Run 2's results** (job 1076-run2 at 4629cb5e; cloud, x86_64 Linux, Swift 6.4.3, debug; 7 paths × 2 pools × 3 runs = 42 runs; the full table is the cloud report `reports/1076-run2`):
+  - **Every run is conclusive:** `stopperReady=true` and `answered=true` in all 42, and none hit the 120 s bound. The strict one-thread pool wasn't run: no macOS host was free.
+  - **B1, B2, C, D** (`afterBatch`, `selfQueue`, `dueTimer`, `selfMail`): on one CPU (`taskset -c 0`) the chain runs to its 150,000-step cap; on the default pool every run is `fair` (3/3). On one CPU, 11 of 12 runs read `starved` (0 pings). The exception is `afterBatch`'s run 1, `capped-with-bystander` with 1 ping: one time slice reached the bystander once, which is the time-slicing that `taskset -c 0` allows (one CPU, not one thread). Runs 2 and 3 of that path are `starved`.
+  - **E, E2, E3** (`selfSend`, `selfQuery`, `abandonLoop`): capped on both pools. On one CPU, `starved` with 0 pings; on the default pool, `capped-with-bystander`, with 143 to 1,331 pings (the bystander ran on another worker, while the chain still never yielded).
+  - **E2 and E3**, first runs: both fixtures compiled unchanged and loop as §2 reads them.
+  - **The "other way" check:** none. No path ended `fair` on one CPU, and none was `starved` on the default pool where it was expected to be fair.
+  - **So:** every path in §2 is a starvation path on one CPU before the fix, and E, E2 and E3 never end by themselves on any pool. That is the failing-first evidence step 1 turns into tests.
 - **P6 (verified, read): production uses none of B1, B2 (self-fed), C, D, E as a loop.** §2's last column, each cite read:
   - no `.afterBatch` in the three production modules (grep, no hit);
   - `turn.queue` at KM:829, :836, :893 (`if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }`), :1376 and :2316 (`if scheduleInputDrain() { … }`);
