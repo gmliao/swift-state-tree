@@ -63,7 +63,9 @@ A path that only production traffic reaches, outside these gates, is not proven.
 - `ReevaluationOutputMode.transportAndSink` removed. This is a public enum case, so an exhaustive `switch` over the type breaks. The type is also removed if `.sinkOnly` is left alone.
 - `ReevaluationEngine.run(…)` and the runner's public API are unchanged. The Examples' ReevaluationRunners call `ReevaluationEngine.run` and are unaffected (Probes).
 - `LandKeeperTransport.syncNowFromTransport()` and `syncBroadcastOnlyFromTransport()` (`LandKeeperTransport.swift:55`, `:61`) are public protocol requirements. Their last caller goes in step 5, so the requirements go. Their default implementations (`:404`, `:407`) and the drop-recording stand-in (`:512`, `:513`) go too, and so do `TransportAdapter`'s public witnesses (`TransportAdapter+LandKeeperTransport.swift:18`, `:24`). A conformer outside the repository that implements them still compiles: the methods become plain members.
-- `public enum LandMode` (`LandKeeper.swift:33`) loses its only public use when `mode:` leaves the public init. It narrows to `package`, which the runner and the `package` init need.
+- `public enum LandMode` (`LandKeeper.swift:33`) loses its only public use when `mode:` leaves the public init. It narrows to `package`, which the runner and the `package` init need. `LandKeeper.getMode()` returned it publicly, so it narrows to `package` too (its two callers are tests).
+- `ReevaluationOutputMode` (both cases) is removed: `.sinkOnly` was its only other case, and the type and its parameter go with `.transportAndSink`. The flush's transport branch goes with it.
+- Docs: `docs/core/reevaluation.md` and its `.zh-TW.md` showed a re-evaluation keeper built through the public init. They now show `ReevaluationEngine.run`, and two sentences that named the direct construction as an exception go.
 - Whatever the trap round deletes that was `public` (to be listed at the merge head; Appendix A's candidates are almost all `private`).
 
 ## Decision B: the differential suites (the maintainer, #135, 2026-12-05)
@@ -317,6 +319,7 @@ The list comes from a script: each member's declaration is found and its range t
     - **1 kept:** `ServerInputTests.refusalsQueueNothing`. A replayed handler can submit through `ctx.serverInputs`, and gets `.refused(.notLive)`.
     - `ReevaluationLiveInputTests.otherEntriesRefuse` pinned the same refusal, plus an action and an event that no production caller can send to a replay keeper. Its file goes whole.
   - Result: the SwiftStateTreeTests runner goes from 1671 to 1656 tests and 184 to 182 suites. The other runners are unchanged.
+- **Step 3 (decision A):** both public inits lose `mode:`, `reevaluationSource:`, `payloadDecoders:`, `reevaluationSink:` and `reevaluationOutputMode:`. `ReevaluationOutputMode` is removed. `LandMode` and `getMode()` become `package`. The three call sites that passed `mode: .live` drop it: one test, and two in GameDemo's EncodingBenchmark, an Examples commit. The `.reevaluation` sync-loop branch that calls `syncNowFromTransport` stays for the trap round (b3). Its comment no longer names the removed type.
 - **Nothing builds a re-evaluation keeper through a public init** (grep over Sources, Tests and Examples). Step 3 takes the parameters out of both public inits: `init(definition:…)` and `init(land:resolverServices:…)`. Both belong in the Public API list.
 
 **Cloud, at 1c51121d** (carries to this head; the later commits are comments, plan and the steps above):
