@@ -239,6 +239,12 @@ let package = Package(
         ),
         // The mailbox's cost on an empty mailbox, mailbox on against mailbox off (release only). Its own
         // target, so its machines' specializations can't merge with TurnsBench's gated ones.
+        // #1087 keeper-floor probe, NOT FOR MERGE.
+        .executableTarget(
+            name: "KeeperProbe1087",
+            dependencies: ["SwiftStateTree", "SwiftStateTurns"],
+            path: "Sources/KeeperProbe1087"
+        ),
         .executableTarget(
             name: "TurnsMailboxBench",
             dependencies: ["SwiftStateTurns"],
