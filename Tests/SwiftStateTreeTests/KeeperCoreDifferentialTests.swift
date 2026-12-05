@@ -2662,7 +2662,7 @@ struct KeeperCoreDifferentialTests {
         #expect(await pair.source.lateReentriesAppliedForTesting == coreLateBefore)
     }
 
-    @Test("The tokenless step: a .tickDue carries no binding token, its handler reaches a guarded entry outside callOut, and the land ends in that same step through the mailbox (§4.2 point 3)")
+    @Test("The tokenless step: a .tickDue carries no binding token, its handler reaches a guarded entry outside callOut, the refusal closes the gate before the sync phase, and the land ends in that same step with no frame sent after the close (§4.2 point 3, plan §14.2)")
     func tokenlessStepBackstop() async throws {
         let pair = try await TracePair.make("tokenless")
         CoreDiffHandlerReentry.register(pair.coreLandID) { [source = pair.source] in
@@ -2670,12 +2670,25 @@ struct KeeperCoreDifferentialTests {
         }
         await pair.tick()
         await pair.expectTrace("after the handler's re-entry", failed: true)
+        // The land failed in the tick's own step: one tick stepped, and its record is the failure's.
         let coreFailure = await pair.harness.differentialRead().failure
-        #expect(coreFailure != nil, "core \(String(describing: coreFailure))")
-        // The refusal noted the failure in the mailbox the step reads (the core's is the
-        // source's, as the facade's will be the core's), and the tick's body applied it in that step,
-        // before its sync phase (the trace has none).
-        #expect(!pair.coreTrace.all.contains { $0.hasPrefix("runSyncPhaseInTurn") }, "no sync phase after the trip: \(pair.coreTrace.all)")
+        #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
+        #expect(await pair.harness.steppedCount("tickDue") == 1)
+        let trace = pair.coreTrace.all
+        // The facade's refusal closes the gate at once and posts nothing to the mailbox
+        // (`refusesDuringStep`), so the step's backstop ends the land after the sync phase, which
+        // still runs. The removed actor keeper's refusal also posted to the mailbox, so the land
+        // ended before the sync phase (K2-3).
+        let close = trace.firstIndex { $0.hasPrefix("closeOutputs keeperReentry") }
+        let syncPhase = trace.firstIndex { $0.hasPrefix("runSyncPhaseInTurn") }
+        #expect(close != nil, "the refusal closed the gate: \(trace)")
+        if let close, let syncPhase { #expect(close < syncPhase, "the gate closed before the sync phase: \(trace)") }
+        // Nothing reaches the port after the close: no event send, and a closed adapter's gate
+        // drops the sync phase's frames (#535).
+        if let close {
+            let sendsAfter = trace[close...].filter { $0.hasPrefix("sendEvent") || $0 == "syncNow" || $0 == "syncBroadcastOnly" }
+            #expect(sendsAfter.isEmpty, "sends after the close: \(sendsAfter)")
+        }
     }
 
     /// The core's tick through a due sync. A sync due before the tick folds into it (as the fold round trip drives it), so the
