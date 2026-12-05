@@ -144,8 +144,8 @@ struct TransportAdapterRequestedSyncTurnTests {
         #expect(await f.keeper.syncTurnNow(via: f.adapter, reason: .lagTimer, ticket: fresh) == .committed(clearDirtyFlags: true))
     }
 
-    @Test("a writer-drain retry armed under an older binding doesn't block the current binding's")
-    func olderBindingsRetryDoesNotBlockTheCurrentOne() async throws {
+    @Test("attaching another port abandons the older binding's writer-drain retry, and the current binding's own retry delivers its sync")
+    func rebindAbandonsTheOlderBindingsRetry() async throws {
         let f = try await RequestedSyncTurnFixture.make(attached: true)
         // A defers with its writer held: its retry waits on A's writer.
         await f.adapter.setWriterBackPressureOverrideForTesting { true }
@@ -159,6 +159,11 @@ struct TransportAdapterRequestedSyncTurnTests {
         let b = RequestedSyncTurnFixture.makeAdapter(keeper: f.keeper, transport: transportB)
         await transportB.setDelegate(b)
         await f.keeper.setTransport(b)
+        // The attach rebinds, and the core abandons A's retry that waits on A's writer (K2-2
+        // commit 3c): it retires without a turn while A's writer is still held.
+        let keeper = f.keeper
+        #expect(await withinHangBound { await keeper.waitForRequestedSyncTurnsForTesting(atMost: 0) }, "A's retry outlived the rebind")
+        #expect(await f.keeper.inTurnDrainRetryBindingForTesting == nil)
         let sessionB = SessionID("rst-session-b")
         await b.onConnect(sessionID: sessionB, clientID: ClientID("rst-client-b"))
         try await simulateRouterJoin(
@@ -166,7 +171,7 @@ struct TransportAdapterRequestedSyncTurnTests {
         )
         await b.waitForOutboundIdleForTesting()
 
-        // B defers too, while A's retry is still waiting: B arms its own retry.
+        // B defers too: B arms its own retry.
         await b.setWriterBackPressureOverrideForTesting { true }
         try await f.set(2)
         #expect(await b.syncNowReportingOutcome() == .deferredBackPressure)
@@ -174,12 +179,9 @@ struct TransportAdapterRequestedSyncTurnTests {
         #expect(bindingB != bindingA)
         #expect(await f.keeper.inTurnDrainRetryBindingForTesting == bindingB, "B's retry is armed")
 
-        // B's writer drains first: B's retry delivers stamp 2 while A's writer is still held, so
-        // A's older retry neither blocked B's from arming nor delays it.
+        // B's writer drains while A's is still held: B's retry runs, delivers stamp 2 and retires.
         await b.setWriterBackPressureOverrideForTesting(nil)
-        // B's retry retires (A's stays pending), then its frames reach B's transport.
-        let keeper = f.keeper
-        let bRetired = await withinHangBound { await keeper.waitForRequestedSyncTurnsForTesting(atMost: 1) }
+        let bRetired = await withinHangBound { await keeper.waitForRequestedSyncTurnsForTesting(atMost: 0) }
         #expect(bRetired, "B's retry never retired")
         guard bRetired else {
             await f.adapter.setWriterBackPressureOverrideForTesting(nil)
@@ -188,14 +190,11 @@ struct TransportAdapterRequestedSyncTurnTests {
         await b.waitForOutboundIdleForTesting()
         #expect(
             transportB.frames(for: sessionB).contains { String(decoding: $0, as: UTF8.self).contains(#"stamp","value":2"#) },
-            "B's deferred sync was delivered by B's retry"
+            "B's deferred sync was delivered by B's retry: \(transportB.frames(for: sessionB).map { String(decoding: $0, as: UTF8.self) })"
         )
 
-        // Then A's writer drains: A's stale retry retires without a turn (B's mark is already
-        // cleared by B's own retry, which ran first).
+        // Then A's writer drains: nothing is left to retire, and no retry is armed.
         await f.adapter.setWriterBackPressureOverrideForTesting(nil)
-        let adapterA = f.adapter
-        #expect(await withinHangBound { await adapterA.waitForKeeperRequestedSyncWorkForTesting() }, "A's stale retry never retired")
         #expect(await !f.adapter.keeperHasRequestedSyncWorkForTesting())
         #expect(await f.keeper.inTurnDrainRetryBindingForTesting == nil)
     }
