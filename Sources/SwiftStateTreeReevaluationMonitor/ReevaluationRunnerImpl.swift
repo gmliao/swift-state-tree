@@ -237,14 +237,12 @@ public actor ConcreteReevaluationRunner<State: StateNodeProtocol>: ReevaluationR
         let logger = Logger(label: "reevaluation-runner")
 
         keeper = LandKeeper<State>(
-            definition: definition,
+            reevaluating: definition,
             initialState: initialState,
-            mode: .reevaluation,
-            reevaluationSource: source,
+            source: source,
             payloadDecoders: payloadDecoders,
-            reevaluationSink: capturingSink,
+            sink: capturingSink,
             services: resolvedServices,
-            autoStartLoops: false,
             // At construction, before the eager initialization can start (#593).
             landID: metadata.landID,
             logger: logger
@@ -315,14 +313,12 @@ public actor ConcreteReevaluationRunner<State: StateNodeProtocol>: ReevaluationR
 
         self.initialState = initialState
         keeper = LandKeeper<State>(
-            definition: definition,
+            reevaluating: definition,
             initialState: initialState,
-            mode: .reevaluation,
-            reevaluationSource: source,
+            source: source,
             payloadDecoders: payloadDecoders,
-            reevaluationSink: capturingSink,
+            sink: capturingSink,
             services: resolvedServices,
-            autoStartLoops: false,
             // At construction, before the eager initialization can start (#593).
             landID: metadata.landID,
             logger: logger

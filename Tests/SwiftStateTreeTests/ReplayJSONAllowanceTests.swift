@@ -161,12 +161,9 @@ struct ReplayJSONAllowanceTests {
         )
         let source = JSONReevaluationSource(metadata: metadata, frames: [frame])
         let keeper = LandKeeper<JSONAllowanceKeeperState>(
-            definition: makeJSONAllowanceLand(),
+            reevaluating: makeJSONAllowanceLand(),
             initialState: JSONAllowanceKeeperState(),
-            mode: .reevaluation,
-            reevaluationSource: source,
-            autoStartLoops: false
-        )
+            source: source)
         await keeper.stepTickOnce()
         let state = await keeper.currentState()
         #expect(state.actionApplied == true)
@@ -199,12 +196,9 @@ struct ReplayJSONAllowanceTests {
         )
         let source = JSONReevaluationSource(metadata: metadata, frames: [frame])
         let keeper = LandKeeper<JSONAllowanceSIState>(
-            definition: makeJSONAllowanceSILand(),
+            reevaluating: makeJSONAllowanceSILand(),
             initialState: JSONAllowanceSIState(),
-            mode: .reevaluation,
-            reevaluationSource: source,
-            autoStartLoops: false
-        )
+            source: source)
         await keeper.setReplayRecordsRejected(true)
         await keeper.stepTickOnce()
         let state = await keeper.currentState()

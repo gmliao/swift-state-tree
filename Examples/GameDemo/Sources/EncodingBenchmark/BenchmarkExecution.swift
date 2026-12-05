@@ -491,7 +491,6 @@ enum BenchmarkRunner {
             let keeper = LandKeeper<HeroDefenseState>(
                 definition: landDef,
                 initialState: HeroDefenseState(),
-                mode: .live,
                 services: services,
                 enableLiveStateHashRecording: false,
                 transport: nil,
@@ -687,7 +686,6 @@ enum BenchmarkRunner {
             let keeper = LandKeeper<HeroDefenseState>(
                 definition: landDef,
                 initialState: HeroDefenseState(),
-                mode: .live,
                 services: services,
                 enableLiveStateHashRecording: false,
                 transport: nil,

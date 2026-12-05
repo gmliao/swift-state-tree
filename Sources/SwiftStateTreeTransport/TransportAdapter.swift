@@ -2081,11 +2081,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         return staleJoinAttempt(attempt, sessionID: sessionID, playerID: playerID)
     }
 
-    /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSession`), on the
+    /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSessionInStep`), on the
     /// keeper's executor. Admits only a join `performJoinQueued` is waiting for.
     /// The session's input is bound to `entryGeneration`, the inserted entry's, in this segment
     /// (#1055): frames it sends while the join still runs carry it.
-    func admitJoiningSessionIsolated(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, clears: SyncStreamClearSink? = nil) -> JoinAdmission {
+    func admitJoiningSessionIsolated(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, clears: SyncStreamClearSink) -> JoinAdmission {
         guard let expected = expectedAdmissions.removeValue(forKey: sessionID) else { return .notAdmitted }
         _ = admitJoining(
             sessionID: sessionID,
@@ -2362,7 +2362,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         attemptEnd?.markKeeperJoinStarted()
 
         // Attempt to join (updates keeper.players). On the in-turn path the keeper admits the
-        // session inside the join, in the segment of its state change (`admitJoiningSession`);
+        // session inside the join, in the step of its state change (`admitJoiningSessionInStep`);
         // otherwise it is admitted below, right after the join returns, before any await.
         expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline, joinAttempt: joinAttempt, attemptEnd: attemptEnd)
         defer { expectedAdmissions.removeValue(forKey: sessionID) }
@@ -5320,15 +5320,6 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// Number of queued targeted and broadcast events (for tests).
     func pendingEventCounts() -> (targeted: Int, broadcast: Int) {
         (pendingEventManager.targetedEventCount, pendingEventManager.broadcastEventCount)
-    }
-
-    /// The keeper's broadcast-only request (`syncBroadcastOnlyFromTransport`): one sync-only turn
-    /// on the keeper, now, as `_syncNowImpl` (#546 L2b). A full phase covers broadcast-only
-    /// changes. A frozen land's turn leaves its sync to the resume, so the request defers once,
-    /// through the keeper. Like any requested turn, it can still run between an output gate's
-    /// close and its failure submit and flip a waiting join there (pre-existing, #704).
-    func _syncBroadcastOnlyImpl() async {
-        _ = await keeper.syncTurnNow(via: self, reason: .broadcastOnly)
     }
 
     /// `withoutDroppedFields` for every pending update, each filtered by the per-player fields

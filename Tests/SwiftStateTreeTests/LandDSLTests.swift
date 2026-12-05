@@ -374,12 +374,11 @@ func testCanJoinDenies() async throws {
 func testCtxEmitEventQueuesAndFlushes() async throws {
     /// Records the events each turn hands over (#546 L2d: a live keeper's transport opts in).
     final class RecordingTransport: LandKeeperTransport, @unchecked Sendable {
+        func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
         private let lock = NSLock()
         private var received: [AnyServerEvent] = []
         var events: [AnyServerEvent] { lock.withLock { received } }
         func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-        func syncNowFromTransport() async {}
-        func syncBroadcastOnlyFromTransport() async {}
         func onLandDestroyed() async {}
         func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
         func runSyncPhaseInTurn<S: StateNodeProtocol>(

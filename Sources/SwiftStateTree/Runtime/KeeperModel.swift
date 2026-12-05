@@ -231,7 +231,7 @@ struct KeeperModel<State: StateNodeProtocol> {
     /// no-op (plan §13.1).
     var loopEpoch: UInt64 = 0
     /// Tests: requests that passed `requestJoinSyncTurn`'s own guards (counted before
-    /// `runSyncOnlyTurn`, whose guards may still skip the phase).
+    /// the sync-only turn, whose guards may still skip the phase).
     var joinSyncRequestTurnsForTesting: Int = 0
     /// Sync-only turns run for waiting joins (tests).
     var joinSyncTurnsForTesting: Int = 0
@@ -345,6 +345,9 @@ final class KeeperReentrySentinel: @unchecked Sendable {
     /// How many refused re-entries a `callOut` applied in its own call (tests: a bare port call's
     /// refusal is applied by a later mailbox check or the backstop instead, and isn't counted).
     var reentriesAppliedInCall = 0
+    /// Tests (the differential's twin, which shares its source keeper's sentinel): the twin's
+    /// transport, the gate a refusal on the source's facade closes while the twin steps.
+    var twinGateForTesting: (any LandKeeperTransport)?
 
     init() {}
 
@@ -392,7 +395,6 @@ struct KeeperConfig: Sendable {
     /// Delay each loop's first iteration by `LandLoopPhase.offset` (see `loopPhaseOffset`).
     let enableLoopPhaseOffset: Bool
     let enableLiveStateHashRecording: Bool
-    let reevaluationOutputMode: ReevaluationOutputMode
     let mode: LandMode
     /// Actual land instance ID (e.g., "counter:550e8400-...")
     /// This is different from definition.id which is just the land type (e.g., "counter")

@@ -33,7 +33,6 @@ Re-evaluation（重評估）是**在固定的世界條件下重新執行狀態�
 let keeper = LandKeeper(
     definition: myLand,
     initialState: MyState(),
-    mode: .live,
     enableLiveStateHashRecording: true  // 錄製 input、server event 與每 tick hash
 )
 ```
@@ -47,30 +46,22 @@ let keeper = LandKeeper(
 3. 用相同的輸入執行 handlers
 4. 每個 tick 後比對 state hash
 
-手動建立的 replay keeper 要帶入錄製的 land ID 與 RNG seed，如下例；沒有帶的話，兩者都會使用 land type。`ReevaluationEngine.run` 與 `ConcreteReevaluationRunner` 會自動處理。keeper 只讀取所註冊 service 的 seed：用它啟動 land 的產生器，並從它建立的 context 中移除這個 service，因此 handler 透過 `ctx.random` 抽取，resolver 則碰不到它。
+Replay 經由 `ReevaluationEngine.run`（下例）或 monitor 的 `ConcreteReevaluationRunner` 執行：公開 API 不能建立 re-evaluation keeper。runner 會把錄製的 land ID 與 RNG seed 交給 keeper。keeper 只讀取所註冊 service 的 seed：用它啟動 land 的產生器，並從它建立的 context 中移除這個 service，因此 handler 透過 `ctx.random` 抽取，resolver 則碰不到它。
 
-玩家自己的 join services 不會被錄製。replay 時，handler 看到的是以該玩家 ID 加入 replaying keeper 的那一方的 services，或者沒有。只屬於某位玩家的值請在 resolver 讀取：它的輸出會被錄製。
+玩家自己的 join services 不會被錄製。replay 時，handler 看不到任何 join services：沒有人能加入 replay keeper。只屬於某位玩家的值請在 resolver 讀取：它的輸出會被錄製。
 
 Input 在其 handler 執行前就被錄製，因此 `validate` 拋出錯誤的 input 也會依序出現在錄製中，並列為 rejected（[被拒絕的 input](#被拒絕的-input35)）。Replay 會再執行它的 `validate`，因此 `validate` 必須具決定性，並檢查拒絕的是相同的 input。
 
 > **沒有 tick 的 land。** 沒有 tick handler 的 land 把所有 input 都錄在 tick 0，replay 會在該 tick 依序套用它們（#167、#268），因此會比對其 server event。從錄製格式 3.1 起，它的 frame 也記錄 live 的每一次處理：處理前的序號計數器，以及依序套用的 input（`passes`）。Replay 把每一次處理當成一個 input turn 執行，執行前先還原它的計數器，因此即使某個 input 超前另一個（等待 resolver 的 action，#325），input 仍依 live 的順序套用，event 序號也與 live 相同（#321）；結果是 `passed` 或 `failed`。若 passes 沒有恰好一次列出 frame 的每個 input、列出不是該 frame input 的序號，或計數器遞減，該 tick 失敗：發現不相符之後，該 tick 不再套用任何 input（檢查在任何一次處理之前執行，因此未通過檢查的錄製一個 input 都不套用）。Hosted replay（`ReevaluationStepResult.recordedPassMismatch`）會把這樣的 tick 回報為不相符，replay land 也不會改送錄到的 event。3.0 或 2.x 的 tickless record 沒有 passes：replay 依序號套用 input，該 tick 的結果是 `passedIgnoringSequence`：比對型別、payload、對象與順序，但不比對序號。沒有 tick 的 land 不錄製每個 tick 的 state hash，因此只驗證它的 event。錄到的空清單也會比對：replay 在 live 沒有送出 event 的地方送出 event，就會失敗。2.5 或 2.6 的 record 每個 tick 只保留最後錄到的那份 server event 清單，所以舊的 tickless record 若有多次處理都送出 event，replay 會失敗；請用目前的 server 重新錄製。
 
 ```swift
-let source = try JSONReevaluationSource(filePath: "recording.jsonl")
-let metadata = try await source.getMetadata()
-var services = LandServices()
-services.register(DeterministicRngService(seed: metadata.replayRngSeed), as: DeterministicRngService.self)
-let keeper = LandKeeper(
+let result = try await ReevaluationEngine.run(
     definition: myLand,
     initialState: MyState(),
-    mode: .reevaluation,
-    reevaluationSource: source,
-    services: services,
-    landID: metadata.landID
+    recordFilePath: "recording.jsonl"
 )
-
-// 手動逐 tick 執行
-await keeper.stepTickOnce()
+// 每個 tick 的 hash、錄到的 hash，以及不相符的 server event。
+print(result.maxTickId, result.serverEventMismatches.count)
 ```
 
 ## 錄製格式
@@ -190,7 +181,7 @@ await client.sendAction("resumeVerification", {});
 
 它看不到的：經 `Codable` sample fallback 讀取的型別，或 `CodingKeys` 宣告在 extension 中、或自訂 `encode(to:)` 的 `@Payload` 型別，其欄位以 Swift property 名稱命名。這時 property 改名會改變 fingerprint，只改 wire key 則看不出來。非 `CaseIterable` 的 raw-value enum 的 case 也看不到。手寫 `PlainData` witness 的欄位型別中有初始值的 `let` 也看不到：payload 的 encode 會寫入它，所以錄製帶的是 client 的值，但 synthesized `Decodable` 會略過它，所以 live 與 replay 看到的都是初始值，改變初始值就會改變錄製 replay 出來的結果。`@Payload`、`@PlainData` 與 `@SnapshotConvertible` 都會拒絕這種 `let`，所以經由這些 macro，它在任何深度都進不了 payload（#611、#1022）。
 
-fingerprint 缺少或與目前定義的不同時，replay 在第一步之前就拒絕該錄製（`ReevaluationSchemaFingerprint.checkRecord`）。除了直接建構的 `LandKeeper(mode: .reevaluation, reevaluationSource:)`，每個進入點皆然：
+fingerprint 缺少或與目前定義的不同時，replay 在第一步之前就拒絕該錄製（`ReevaluationSchemaFingerprint.checkRecord`）。每個進入點皆然：
 
 - `ReevaluationEngine.run` 拋出 `ReevaluationRecordFingerprintError`。
 - monitor 的 runner 回報 `ReevaluationReplayCompatibilityError` 代碼 2004（`RECORD_SCHEMA_FINGERPRINT_MISMATCH`）或 2005（`RECORD_SCHEMA_FINGERPRINT_MISSING`）。
@@ -216,7 +207,7 @@ replay land 以有型別的方式顯示每個錄製的 server event（#521、#53
 
 live run 不可能寫出的錄製檔，會在開啟時、run 的第一個 tick 之前被拒絕：同一個 tick 有兩個 frame，tick 不在 `0 ..< Int64.max` 之內，輸出序號不在 `0 ..< Int64.max` 之內（initialize record 的序號、序號計數器 watermark，或某個 pass 的 `sequenceBefore`），或 sync output、seed marker 的 `afterPass` 小於 0（`ReevaluationRecordContentError`，#639、#640、#729）。live run 不可能寫出這些值。但落在這些範圍內的錄製檔，仍可能讓 replay 用完序號：re-evaluation keeper 上的 replay 以檢查溢位的加法取得輸出序號，land 送出的 event 多於錄製的計數器所剩空間時，run 會以 `ReevaluationRecordContentError.sequenceExhausted` 結束，而不是 trap。run 變成 `failed`，錯誤會指出該值或原因，伺服器照常運作。檢查針對組裝後的錄製內容：3.x 來源檢查的是 reader 合併並修剪該 turn 的記錄之後的每個 frame，JSON 來源檢查的是寫入的 frame。獨立引擎（`ReevaluationEngine.run`）與 hosted runner 的 OnInitialize 檢查，也會把 live run 不會寫出的錄製 event target 回報為這個錯誤，而不是與 replay 送出的 event 不相符。自訂 runner 若回報 `Int64.max` 為最後一個 tick，它的 run 也會以同樣方式、在第一步之前失敗。
 
-Replay 會從 tick 0 逐一走到錄製檔的最後一個 tick，沒有 frame 的 tick 也算，所以 run 的長度是最後一個 tick + 1，而不是 frame 的數量。這個上限計算的是外層步驟（tick）；它不限制一個步驟內的工作量，所以沒有 tick 的 land 把它的 pass 記在很少的 frame 裡，並不會因此受 pass 數量限制。錄製檔本身的大小在讀取時另有上限。最後一個 tick + 1 超過上限的錄製檔，會在開啟時、run 的第一步之前，以 `ReevaluationRecordContentError.replayTooLong(lastTick:limit:)` 被拒絕（#728）；只有 tick 0 與 tick 10^12 兩個 frame 的錄製檔，否則永遠跑不完。預設上限是 `ReevaluationRecordFile.defaultMaxReplayTicks`，1,000,000 個 tick，50 ms 的 tick 下約 13.9 小時。它對一般的 session 有很大的餘裕，但連續存活數天的 land 會錄下每個 tick，所以合法的長壽錄製檔也可能超過預設值：有這種 land 的 host 要調高上限。每一種開啟錄製檔的方式都接受 `maxReplayTicks:`（`JSONReevaluationSource`、`ReevaluationRecordLogSource`、`ReevaluationRecordFile.openSource`、`ReevaluationEngine.run`、`ConcreteReevaluationRunner`），每個公開入口對小於 1 的上限都會讓 process 停止。`ReevaluationRunnerService(factory:maxReplayTicks:)` 會讓 runner 回報的長度超過上限的 run 在第一步之前失敗（不論 factory 建立的是哪種 runner），也會讓實際步數超過上限的 run 失敗（即使它的 runner 回報的較少）；步數只能在走完一步之後檢查，所以這樣的 runner 最多會多走一步才失敗，失敗訊息會說明 runner 產生的結果數超過上限（這是步數的計數，不是錄製檔的 tick）。自己開啟錄製檔的 runner 在開啟時套用它自己的上限，所以要允許更長的錄製檔，兩邊都要調高。Admin 的 replay 啟動（`/admin/reevaluation/start` 與 `/admin/reevaluation/replay/start`）以 `ReevaluationFeatureConfiguration.maxReplayTicks` 檢查錄製檔，host 要把它設成與 service 相同的值，超過時回傳 400，訊息會指出最後一個 tick 與上限；這個值是 `NIOLandHost.registerWithGenericReplay` 為該 land type 記下的上限，與 service 的上限不一致也是安全的（admin 啟動提早拒絕，或 run 以 `replayTooLong` 失敗）。另有兩點來自 host 註冊 land 的方式。Reevaluation monitor land 只註冊一次，由第一次啟用 re-evaluation 的 `registerWithGenericReplay` 呼叫（停用的呼叫不會註冊 monitor）以該次的 service 與上限註冊，而 `/admin/reevaluation/start` 以請求中 land type 的上限檢查錄製檔：各 land 的上限不同時，對上限較高的 land 通過檢查的錄製檔，仍可能在 monitor 失敗，狀態為 `phase == .failed`，`errorMessage` 帶有 `replayTooLong` 的描述（會被回報、不會無聲失敗），所以共用 monitor 的 land 若要讓 monitor 路由生效，應使用相同的上限。另外 `NIOAdminRoutes` 在 `registerAdminRoutes()` 執行時取得各 land type 上限的快照（`NIOLandHost.run` 會在註冊之後才呼叫它）：之後才用 `registerWithGenericReplay` 註冊的 land，admin 啟動仍使用預設上限。Demo 與 GameDemo 範例的 `ReevaluationRunner` 命令列工具接受 `--max-replay-ticks <n>`。記憶體內的 `JSONReevaluationSource(metadata:frames:)`，以及直接以 `.reevaluation` 模式、搭配自訂 `ReevaluationSource` 建立的 `LandKeeper`，都沒有上限：兩者都是 host 的程式碼，所以 host 若傳入外部提供的 frame，應該用有檢查的來源（例如 `ReevaluationRecordFile.openSource`）讀取。
+Replay 會從 tick 0 逐一走到錄製檔的最後一個 tick，沒有 frame 的 tick 也算，所以 run 的長度是最後一個 tick + 1，而不是 frame 的數量。這個上限計算的是外層步驟（tick）；它不限制一個步驟內的工作量，所以沒有 tick 的 land 把它的 pass 記在很少的 frame 裡，並不會因此受 pass 數量限制。錄製檔本身的大小在讀取時另有上限。最後一個 tick + 1 超過上限的錄製檔，會在開啟時、run 的第一步之前，以 `ReevaluationRecordContentError.replayTooLong(lastTick:limit:)` 被拒絕（#728）；只有 tick 0 與 tick 10^12 兩個 frame 的錄製檔，否則永遠跑不完。預設上限是 `ReevaluationRecordFile.defaultMaxReplayTicks`，1,000,000 個 tick，50 ms 的 tick 下約 13.9 小時。它對一般的 session 有很大的餘裕，但連續存活數天的 land 會錄下每個 tick，所以合法的長壽錄製檔也可能超過預設值：有這種 land 的 host 要調高上限。每一種開啟錄製檔的方式都接受 `maxReplayTicks:`（`JSONReevaluationSource`、`ReevaluationRecordLogSource`、`ReevaluationRecordFile.openSource`、`ReevaluationEngine.run`、`ConcreteReevaluationRunner`），每個公開入口對小於 1 的上限都會讓 process 停止。`ReevaluationRunnerService(factory:maxReplayTicks:)` 會讓 runner 回報的長度超過上限的 run 在第一步之前失敗（不論 factory 建立的是哪種 runner），也會讓實際步數超過上限的 run 失敗（即使它的 runner 回報的較少）；步數只能在走完一步之後檢查，所以這樣的 runner 最多會多走一步才失敗，失敗訊息會說明 runner 產生的結果數超過上限（這是步數的計數，不是錄製檔的 tick）。自己開啟錄製檔的 runner 在開啟時套用它自己的上限，所以要允許更長的錄製檔，兩邊都要調高。Admin 的 replay 啟動（`/admin/reevaluation/start` 與 `/admin/reevaluation/replay/start`）以 `ReevaluationFeatureConfiguration.maxReplayTicks` 檢查錄製檔，host 要把它設成與 service 相同的值，超過時回傳 400，訊息會指出最後一個 tick 與上限；這個值是 `NIOLandHost.registerWithGenericReplay` 為該 land type 記下的上限，與 service 的上限不一致也是安全的（admin 啟動提早拒絕，或 run 以 `replayTooLong` 失敗）。另有兩點來自 host 註冊 land 的方式。Reevaluation monitor land 只註冊一次，由第一次啟用 re-evaluation 的 `registerWithGenericReplay` 呼叫（停用的呼叫不會註冊 monitor）以該次的 service 與上限註冊，而 `/admin/reevaluation/start` 以請求中 land type 的上限檢查錄製檔：各 land 的上限不同時，對上限較高的 land 通過檢查的錄製檔，仍可能在 monitor 失敗，狀態為 `phase == .failed`，`errorMessage` 帶有 `replayTooLong` 的描述（會被回報、不會無聲失敗），所以共用 monitor 的 land 若要讓 monitor 路由生效，應使用相同的上限。另外 `NIOAdminRoutes` 在 `registerAdminRoutes()` 執行時取得各 land type 上限的快照（`NIOLandHost.run` 會在註冊之後才呼叫它）：之後才用 `registerWithGenericReplay` 註冊的 land，admin 啟動仍使用預設上限。Demo 與 GameDemo 範例的 `ReevaluationRunner` 命令列工具接受 `--max-replay-ticks <n>`。記憶體內的 `JSONReevaluationSource(metadata:frames:)` 沒有上限：它是 host 的程式碼，所以 host 若傳入外部提供的 frame，應該用有檢查的來源（例如 `ReevaluationRecordFile.openSource`）讀取。
 
 供給 replay land 的 run，遇到 land 無法顯示的結果也會失敗：沒有 frame 的結果（`unresolvedResult`，自訂 runner 沒有呼叫 `ReevaluationReplayFrame.resolve`）、其他 state 型別的 frame（`stateTypeMismatch`）、或沒有 state 的 frame（`stateUnavailable`）。無法計算 state hash 的 tick（§ 無法計算的 State Hash）沒有 state，其原因就是 hash 的錯誤。不供給 replay land 的 run（monitor 的驗證）會把這種 tick 回報為無法驗證，並繼續執行。`registerWithGenericReplay` 會在排入佇列前拒絕這些結果。只用 `GenericReplayLand.makeLand` 建立的 land 會在讀取每個結果時檢查，並讓 run 失敗，所以結果不會被默默丟掉。
 

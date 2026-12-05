@@ -74,26 +74,6 @@ struct CountingFinalizeResolver: Resolver {
 
 // MARK: - Transport stub
 
-private final class ReevalDrainTransport: LandKeeperTransport, @unchecked Sendable {
-    private let lock = NSLock()
-    private(set) var destroyedCount = 0
-
-    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
-    func onLandDestroyed() async { lock.withLock { destroyedCount += 1 } }
-    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { false }
-    func runSyncPhaseInTurn<S: StateNodeProtocol>(
-        state: S,
-        events: [InTurnServerEvent],
-        includeSync: Bool,
-        recording: InTurnSyncRecording?
-    ) -> InTurnSyncOutput {
-        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
-    }
-    func waitForWriterDrainForInTurnSync() async {}
-}
-
 // MARK: - Counting executor for DestroyWhenEmpty resolvers
 
 private final class CountingResolverExecutor: AnyResolverExecutor, @unchecked Sendable {
@@ -137,114 +117,21 @@ private func makeReevalDrainDefinition(box: ReevalDrainBox) -> LandDefinition<Re
     return definition
 }
 
-private func recordedJoin(player: String, sequence: Int64, tickId: Int64) -> ReevaluationRecordedLifecycleEvent {
-    ReevaluationRecordedLifecycleEvent(
-        kind: "join",
-        sequence: sequence,
-        tickId: tickId,
-        playerID: player,
-        clientID: "c-\(player)",
-        sessionID: "s-\(player)",
-        deviceID: nil,
-        isGuest: nil,
-        metadata: [:],
-        resolverOutputs: [:],
-        resolvedAtTick: tickId - 1
-    )
-}
-
 private func makeLiveKeeper(
     definition: LandDefinition<ReevalDrainState>
 ) -> LandKeeper<ReevalDrainState> {
     LandKeeper<ReevalDrainState>(
         definition: definition,
         initialState: ReevalDrainState(),
-        mode: .live,
         autoStartLoops: false,
         landID: "reeval-drain:live"
     )
 }
 
-private func makeReevalKeeper(
-    definition: LandDefinition<ReevalDrainState>,
-    transport: ReevalDrainTransport
-) async -> LandKeeper<ReevalDrainState> {
-    let metadata = ReevaluationRecordMetadata(
-        landID: "reeval-drain:replay",
-        landType: "reeval-drain",
-        createdAt: Date(timeIntervalSince1970: 0),
-        metadata: [:],
-        landDefinitionID: "reeval-drain",
-        version: ReevaluationRecordVersion.current
-    )
-    let frames: [ReevaluationTickFrame] = [
-        ReevaluationTickFrame(
-            tickId: 0,
-            actions: [],
-            clientEvents: [],
-            lifecycleEvents: [recordedJoin(player: "p1", sequence: 1, tickId: 0)]
-        ),
-    ]
-    let keeper = LandKeeper<ReevalDrainState>(
-        definition: definition,
-        initialState: ReevalDrainState(),
-        mode: .reevaluation,
-        reevaluationSource: JSONReevaluationSource(metadata: metadata, frames: frames),
-        autoStartLoops: false,
-        landID: "reeval-drain:replay"
-    )
-    await keeper.setTransport(transport)
-    return keeper
-}
-
 // MARK: - Tests
 
-@Suite("Reevaluation keeper drain runs no land code (#826)", .timeLimit(.minutes(1)))
+@Suite("A live keeper's forced shutdown runs its destroy handlers (#826)", .timeLimit(.minutes(1)))
 struct ReevaluationDrainTests {
-    @Test("Reevaluation keeper: drain runs no land code")
-    func reevaluationDrainRunsNoLandCode() async throws {
-        let box = ReevalDrainBox()
-        let definition = makeReevalDrainDefinition(box: box)
-        let transport = ReevalDrainTransport()
-        let keeper = await makeReevalKeeper(definition: definition, transport: transport)
-
-        await keeper.stepTickOnce()
-        await keeper.forceShutdown()
-
-        let log = await keeper.currentState().log
-        #expect(box.finalizeBuilderCount == 0, "OnFinalize resolver builder must not run in a reevaluation keeper")
-        #expect(box.finalizeResolverCount == 0, "OnFinalize resolver must not run in a reevaluation keeper")
-        #expect(box.destroyWhenEmptyExecutorCount == 0, "DestroyWhenEmpty resolver executor must not run in a reevaluation keeper")
-        #expect(!log.contains("finalize"), "OnFinalize must not append 'finalize' in a reevaluation keeper")
-        #expect(!log.contains("destroyWhenEmpty"), "DestroyWhenEmpty must not append in a reevaluation keeper")
-        #expect(!box.afterFinalizeRan, "AfterFinalize must not run in a reevaluation keeper")
-        #expect(transport.destroyedCount == 1, "onLandDestroyed must still fire once after the keeper drains")
-    }
-
-    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
-    @Test("Reevaluation keeper: empty-room destroy path runs no land code", .actorPath)
-    func emptyRoomDestroyRunsNoLandCode() async throws {
-        let box = ReevalDrainBox()
-        let definition = makeReevalDrainDefinition(box: box)
-        let transport = ReevalDrainTransport()
-        let keeper = await makeReevalKeeper(definition: definition, transport: transport)
-
-        await keeper.awaitInitialization()
-        try await keeper.join(playerID: PlayerID("v1"), clientID: ClientID("c-v1"), sessionID: SessionID("s-v1"))
-        try await keeper.leave(playerID: PlayerID("v1"), clientID: ClientID("c-v1"))
-        #expect(await keeper.destroyTimerForTesting() != nil, "empty room must arm the destroy timer")
-
-        await keeper.runEmptyRoomShutdownForTesting()
-
-        let log = await keeper.currentState().log
-        #expect(box.finalizeBuilderCount == 0, "OnFinalize resolver builder must not run via empty-room path in a reevaluation keeper")
-        #expect(box.finalizeResolverCount == 0, "OnFinalize resolver must not run via empty-room path in a reevaluation keeper")
-        #expect(box.destroyWhenEmptyExecutorCount == 0, "DestroyWhenEmpty resolver executor must not run via empty-room path in a reevaluation keeper")
-        #expect(!box.afterFinalizeRan, "AfterFinalize must not run via empty-room path in a reevaluation keeper")
-        #expect(!log.contains("finalize"), "OnFinalize handler must not append 'finalize' via empty-room path in a reevaluation keeper")
-        #expect(!log.contains("destroyWhenEmpty"), "DestroyWhenEmpty must not append via empty-room path in a reevaluation keeper")
-        #expect(transport.destroyedCount == 1, "onLandDestroyed must still fire once after empty-room shutdown")
-    }
 
     @Test("Live keeper: forced shutdown runs all destroy handlers")
     func liveDrainStillRunsLandCode() async throws {

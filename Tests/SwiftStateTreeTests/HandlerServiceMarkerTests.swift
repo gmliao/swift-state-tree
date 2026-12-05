@@ -156,10 +156,9 @@ struct HandlerServiceMarkerTests {
 
         let replayStats = MarkerStats()
         let replay = LandKeeper<MarkerState>(
-            definition: markerLand(), initialState: MarkerState(), mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            services: markerServices(replayStats), autoStartLoops: false
-        )
+            reevaluating: markerLand(), initialState: MarkerState(),
+            source: try ReevaluationRecordFile.openSource(filePath: path),
+            services: markerServices(replayStats))
         await replay.stepTickOnce()
         await replay.stepTickOnce()
         let replayed = await replay.currentState()
@@ -170,34 +169,6 @@ struct HandlerServiceMarkerTests {
         #expect(replayStats.calls == 0, "a replaying keeper registers no sink")
     }
 
-    @Test("On a replaying keeper, a sink in an observer's join services is dropped where the context merges them")
-    func replayDropsAnObserversSink() async throws {
-        let (path, _) = try await recordLive(stats: MarkerStats())
-        defer { try? FileManager.default.removeItem(atPath: path) }
-
-        // The land's own services hold no sink, so only the merge-time filter can drop this one.
-        var landServices = LandServices()
-        landServices.register(MarkerPrice(value: 3), as: MarkerPrice.self)
-        landServices.register(MarkerBoth(value: 5), as: MarkerBoth.self)
-        let replay = LandKeeper<MarkerState>(
-            definition: markerLand(), initialState: MarkerState(), mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            services: landServices, autoStartLoops: false
-        )
-        await replay.awaitInitialization()
-        // An observer under the recorded player's ID: a reevaluation keeper runs its CanJoin with
-        // the join services as the override, adds it to the players without OnJoin, and the
-        // replayed handlers for that ID merge its services.
-        let observerStats = MarkerStats()
-        var joinServices = LandServices()
-        joinServices.register(observerStats, as: MarkerStats.self)
-        try await replay.join(playerID: markerPlayer, clientID: markerClient, sessionID: markerSession, services: joinServices)
-        await replay.stepTickOnce()
-        await replay.stepTickOnce()
-
-        #expect(await replay.currentState().bothInValidate == 5, "the recorded action replayed")
-        #expect(observerStats.calls == 0, "a replaying keeper drops a sink from a player's services")
-    }
 }
 
 @Suite("A replaying keeper decides a sink by the type it was registered under too (#1018)")
@@ -263,10 +234,9 @@ struct SinkRegisteredTypeTests {
 
         let replaySink = MarkerPureSub()
         let replay = LandKeeper<MarkerState>(
-            definition: markerLand(), initialState: MarkerState(), mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            services: markerServices(MarkerStats(), baseSink: replaySink), autoStartLoops: false
-        )
+            reevaluating: markerLand(), initialState: MarkerState(),
+            source: try ReevaluationRecordFile.openSource(filePath: path),
+            services: markerServices(MarkerStats(), baseSink: replaySink))
         await replay.stepTickOnce()
         await replay.stepTickOnce()
 

@@ -133,11 +133,11 @@ enum DiffSweep {
 /// The parent of the harness's two suites. Both share the process-wide resolver gates
 /// (`DiffGates`), and a suite's `.serialized` orders only its own tests: as siblings under one
 /// serialized parent, no test of one suite runs beside a test of the other.
-@Suite(.serialized, .actorPath)
+@Suite(.serialized)
 enum DifferentialHarness {}
 
 extension DifferentialHarness {
-    @Suite("Differential harness (#555)", .resolverDeadlinesOff, .actorPath)
+    @Suite("Differential harness (#555)", .resolverDeadlinesOff)
     struct DifferentialHarnessTests {
         @Test("Every scenario in every cell passes the oracle and matches its golden")
         func scenariosMatchTheirGoldens() async throws {

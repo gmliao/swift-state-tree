@@ -141,7 +141,7 @@ func testAsyncResolverReplay() async throws {
     // Full implementation would require:
     // - ReevaluationRecorder.save() to create record file
     // - JSONReevaluationSource to load record
-    // - LandKeeper(mode: .reevaluation, reevaluationSource: ...) to run re-evaluation
+    // - LandKeeper( source: ...) to run re-evaluation
     
     // TODO: Implement full re-evaluation test once ReevaluationRecorder.save() is integrated
 }
