@@ -763,9 +763,12 @@ struct JoinFlipAfterNotedFailureTests {
         await f.adapter.setSyncPlanFaultForTesting { _ = reentry.fire() }
         let framesBefore = await f.sent.frames.count
         let flipsBefore = await f.adapter.inTurnJoinFlips
+        let commitsBefore = await f.adapter.syncPhaseCommitsForTesting
         await f.keeper.stepTickOnce()
         #expect(f.keeper.failure?.kind == .keeperReentry, "\(String(describing: f.keeper.failure))")
         #expect(await f.keeper.reentriesAppliedInCallForTesting >= 1, "the phase's call out applied the refusal")
+        // The commit never ran, so the caches and the lag entries it writes didn't move.
+        #expect(await f.adapter.syncPhaseCommitsForTesting == commitsBefore, "the plan was committed")
         // The plan was dropped: no flip committed, nothing enqueued.
         #expect(await f.adapter.isJoiningInTurn(s1), "the join didn't flip")
         #expect(await f.adapter.inTurnJoinFlips == flipsBefore, "no flip committed")

@@ -331,6 +331,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         perPlayerTables?.kinds
     }
 
+    /// How many sync phases committed (tests): `commitSyncPhase` is the only writer of the
+    /// caches, the lag entries and the join flips, and it counts each commit first.
+    var syncPhaseCommitsForTesting: UInt64 { syncPhaseCommits }
+
     /// What clients were last sent for the broadcast fields (tests): the typed tables as a
     /// snapshot when the broadcast diff runs on them, the engine's broadcast cache otherwise.
     func lastSentBroadcastSnapshotForTesting() -> StateSnapshot? {
