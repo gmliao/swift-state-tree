@@ -4062,7 +4062,7 @@ extension KeeperCoreDifferentialTests {
         // A waiter before the initialization: it waits at the barrier, an event the case reads.
         let coreWaiter = Task { try await pair.harness.call(.awaitInitialized) }
         guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.initialized.count == 1)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 1)
 
         await pair.harness.drive(.initialize)
         guard case .success(.done)? = await resultWithinHangBound(coreWaiter) else { Issue.record("the waiter wasn't answered .done"); return }
@@ -4073,7 +4073,7 @@ extension KeeperCoreDifferentialTests {
         // instead.
         #expect(seen.contains("initializeRecorded") == records, "\(seen)")
         #expect(await pair.harness.differentialRead().model.initializationPhase == .done)
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.initialized.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 0)
         let coreLog = await pair.digest().log
         #expect(coreLog == ["init:1"], "core \(coreLog)")
         await pair.expectClean("after the initialization")
@@ -4101,7 +4101,7 @@ extension KeeperCoreDifferentialTests {
         // `didInitialize` false (Review r2 on #966, MF): the drain's `stateIsSetUp` reads
         // `applied`.
         #expect(held.initializationApplied && !held.didInitialize, "held at the record: applied \(held.initializationApplied), didInitialize \(held.didInitialize)")
-        #expect(held.coreBarrierWaits.initialized.count == 2)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 2)
         hold.release()
         for waiter in [first, second] {
             guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("a waiter wasn't answered .done"); return }
@@ -4133,7 +4133,7 @@ extension KeeperCoreDifferentialTests {
         let held = await pair.harness.differentialRead().model
         guard case .recording = held.initializationPhase else { Issue.record("phase \(held.initializationPhase) while the record waits"); return }
         #expect(held.initializationApplied && !held.didInitialize)
-        #expect(held.coreBarrierWaits.initialized.count == 1, "the waiter is still parked")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 1, "the waiter is still parked")
 
         queueHold.release()
         guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("the waiter wasn't answered .done"); return }
@@ -4151,7 +4151,7 @@ extension KeeperCoreDifferentialTests {
         await pair.harness.drive(.initialize)
         await expectInitializationCauses(pair, early: await resultWithinHangBound(early), "\(CoreDiffError(token: -1))")
         #expect(await pair.harness.differentialRead().model.initializationPhase == .failed)
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.initialized.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 0)
 
         // A drain after the failed initialization is refused closed: the core's teardown sets
         // the drain flag in the failing step (Review r1 and r2 on #987).
@@ -5703,7 +5703,7 @@ struct KeeperFacadeJoinLeaveTests {
         let coreJoined = Task { await coreJoin(pair, "p1", "c1") }
         guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
         #expect(!(await pair.harness.inputsSeen).contains("join"), "the join was sent before the initialization ended")
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.initialized.count == 1, "the join's wait isn't parked in the initialization's barrier")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 1, "the join's wait isn't parked in the initialization's barrier")
         await pair.harness.drive(.initialize)
         guard let core = await valueWithinHangBound(coreJoined) else { Issue.record("the core's join never returned"); return }
         #expect(core == .joined(allowed: true, admitted: false), "core \(core)")
@@ -5998,7 +5998,7 @@ struct KeeperFacadeDrainWaitTests {
         guard await valueWithinHangBound(Task { await pair.harness.waitUntilDrained(); return true }) != nil else {
             Issue.record("a wait with no drain didn't return"); return
         }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drainEnded) == 0)
 
         // The stop's drain held at onLandDestroyed, with the waiter parked in `drainEnded` while
         // the notify is held; the wait returns after it.
@@ -6010,7 +6010,7 @@ struct KeeperFacadeDrainWaitTests {
         #expect(await pair.harness.differentialRead().model.drainPhase == .notifyingTransport)
         let coreWait = Task { await pair.harness.waitUntilDrained(); coreTrace.append("drain waited") }
         guard await pair.harness.waitForInputs(named: "awaitDrained", count: 2) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.count == 1, "the wait isn't parked while the drain runs")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drainEnded) == 1, "the wait isn't parked while the drain runs")
         coreHold.release()
         guard await valueWithinHangBound(coreWait) != nil, await resultWithinHangBound(coreStop) != nil else {
             Issue.record("the core's wait or stop never returned"); return
@@ -6023,6 +6023,6 @@ struct KeeperFacadeDrainWaitTests {
         guard await valueWithinHangBound(Task { await pair.harness.waitUntilDrained(); return true }) != nil else {
             Issue.record("a wait after the drain didn't return"); return
         }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drainEnded) == 0)
     }
 }

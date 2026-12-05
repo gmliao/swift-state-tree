@@ -252,6 +252,8 @@ extension LiveLandTurns {
     func destroyTicketForTesting() -> DestroyTicket? { store.withSide { $0.destroyTicket } }
     /// The callers waiting in the core's barrier (tests).
     func barrierWaitersForTesting() -> Int { core.barrierWaitersForTesting }
+    /// The barrier's waiters on exactly `key` (#953).
+    func barrierWaitersForTesting(on key: KeeperBarrierKey) -> Int { core.barrierKeysForTesting.filter { $0 == key }.count }
 }
 
 extension LiveLandTurns where State == RoutingPinState {
@@ -260,7 +262,7 @@ extension LiveLandTurns where State == RoutingPinState {
     func lastCommittedTickIdForTesting() -> Int64 { core.read { $0.lastCommittedTickId } }
     func joinSyncRequestTurnsForTesting() -> Int { core.read { $0.joinSyncRequestTurnsForTesting } }
     /// The ticks the parked `stepTickOnce` callers wait for (tests).
-    func tickWaitsForTesting() -> [Int64?] { core.read { $0.coreBarrierWaits.ticks.map(\.tickId) } }
+    func tickWaitsForTesting() -> [Int64?] { core.barrierKeysForTesting.compactMap { if case let .tick(id) = $0 { id } else { nil } } }
 }
 
 /// A land whose OnInitialize resolver throws: its initialization fails and it tears itself down.
@@ -1566,7 +1568,7 @@ extension LiveLandTurns where State == DemoLandState {
     /// The core's player count (tests); the keeper's `playerCount()` still reads its own model.
     func playerCountForTesting() -> Int { core.read { $0.players.count } }
     /// How many callers wait for the core's drain to end (tests).
-    func drainEndedWaitsForTesting() -> Int { core.read { $0.coreBarrierWaits.drainEnded.count } }
+    func drainEndedWaitsForTesting() -> Int { core.barrierKeysForTesting.filter { $0 == .drainEnded }.count }
 }
 
 /// An ordered log a case writes from several tasks.

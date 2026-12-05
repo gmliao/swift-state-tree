@@ -313,6 +313,10 @@ extension TurnCore {
 
     /// Tests: the barrier waiters now, and the cancellation flags set now.
     package var barrierWaitersForTesting: Int { rt.barrierWaiters.count }
+    /// Tests: each barrier waiter's key, in admission (`InputID`) order.
+    package var barrierKeysForTesting: [M.BarrierKey] {
+        rt.barrierWaiters.sorted { $0.key.raw < $1.key.raw }.map(\.value.key)
+    }
     package var cancelledCallersForTesting: Int { cancelledCallers?.count ?? 0 }
     /// Tests: the instant the core's timer sleeps until, if it sleeps.
     package var sleeperTargetForTesting: TurnInstant? { sleeperTarget }

@@ -137,13 +137,14 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
         // dropped ones, the job slots' waits and ready replies, the job lane, the held intakes,
         // and the model's barrier waits (the freeze's and the initialization's: Review on #966;
         // the stop's two lists: Review r2 on #969; `waitUntilDrained`'s, 4d-4; the in-flight work
-        // and input-drain idle waits: Review r3 on #1074).
+        // and input-drain idle waits: Review r3 on #1074). Waits that moved onto the core's barrier
+        // (#953) are counted there (`barrierWaitersForTesting`), except the test waits' gate.
         let replies = side.coreInputReplies
         coreWaitsLeft = replies.waits.count + replies.dropped.count + replies.slots.waits.count + replies.slots.ready.count
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
-            + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count } + model.coreBarrierWaits.initialized.count
-            + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.drainEnded.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
-            + model.coreBarrierWaits.actionJobs.count + model.coreBarrierWaits.ticks.count
+            + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count }
+            + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
+            + model.coreBarrierWaits.actionJobs.count
             + model.testWaitsParked
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
         holdsDestroyTicket = side.destroyTicket != nil
