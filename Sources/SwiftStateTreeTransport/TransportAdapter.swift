@@ -3957,6 +3957,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             logSyncFailureIfDue(error)
             throw error
         }
+        // User code the plan ran (a sync policy's closure) may have called the keeper's facade,
+        // whose refusal closed the gate. The gate is checked again here, at the commit, which
+        // flips ready joins and advances the caches and the lag (#1095): the plan is dropped,
+        // as a plan that threw is, and the phase reports the gate's failure.
+        if let failure = outputGate.failure {
+            keyScopeResetPending = true
+            throw failure
+        }
         commitSyncPhase(planned, isSyncCycle: isSyncCycle)
         if let times = planned.phaseTimes {
             profilerCounters?.addSyncPhaseTimes(extract: times.extract, broadcast: times.broadcast, perPlayer: times.perPlayer, combined: times.combined)
