@@ -15,7 +15,7 @@
   - a chain is counted once, when its first request is filed, and retired once, at its terminal step;
   - the repair has its own count;
   - teardown and `.land`'s end are made consistent (§4.5).
-- **MF-6:** the manual lag pass restarts an ended `.lagTimer` key. The bounded helper cancels the wait and then awaits it. The waiter count is read through a query. Every test that touches B2's changes was read at its body. §4.7 lists the bodies that change (two lag tests and eight fixtures that pass the clock at `init`) and the ones that stay, and it corrects two rev 14.2 claims: `ClosedGatePendingFailureTests` has no firstSync case, and `TransportAdapterDisconnectOwnershipTests.swift:111` supersedes nothing. P13 lists three claims that are read but not yet run.
+- **MF-6:** the manual lag pass restarts an ended `.lagTimer` key. The bounded helper cancels the wait and then awaits it. The waiter count is read through a query. Every test that touches B2's changes was read at its body. §4.7 lists the bodies that change (two lag tests and eight fixtures that pass the clock at `init`) and the ones that stay, and it corrects two rev 14.2 claims: `ClosedGatePendingFailureTests` has no firstSync case, and `TransportAdapterDisconnectOwnershipTests.swift:111` supersedes nothing. P13 listed three claims that were read but not run. (a) and (b) have since passed on the cloud (job 1083-p13); (c) is B2's first commit.
 - **MF-7:** the held-event overflow has three paths, each with its own transition: the phase's emits, the merged commit, and the standalone immediate send. The pins are ones a single answer can show. Main's full check order is cited (§4.2.3).
 - **Shoulds:**
   - S-a: the witness moves to the adapter's call site and covers every keeper call, `notePendingFailure` and `recordsSyncStream` included, under a read borrow too.
@@ -717,12 +717,23 @@ Environment: reading at 3c728337 (`git show`/`grep` on `origin/main`, macOS). P3
     - The merged commit: TA:4415–4420, :4529–4535.
   - **The lag pass.** TA:3650–3690: its return value; the current epoch in the manual pass, :3688–3690; the stop, :3644–3648; the running flag, :3641.
   - **The tests' bodies** (§4.7): read by a subagent over `git show 3c728337:Tests/…`, and spot-checked here at `TransportAdapterSyncLagTests.swift:470–530` and `PerPlayerSyncTablesScenarioTests.swift:186–200`.
-- **P13 (assumption, to run before B2's first code commit; cloud, Linux, Swift 6.4.3).** Three claims of rev 15 that are read and not run:
-  - (a) A request whose key ends **in the step that filed it** still runs its worker, and the worker's input reaches `handleLateResult`. P10 ran a key ended in a later step only.
-  - (b) A worker cancelled before its hop to `act` still returns its input.
-  - (c) The manual-clock fixtures of §4.7 compare the same frames with the repair on the injected clock.
-
-  (a) and (b) are a `SwiftStateTurnsTests` probe on the test clock. (c) is B2's first commit, run before the rest of B2. If (a) or (b) fails, §4.5's retirement needs a second exit (a chain abandoned before its worker started retires in `handleAbandoned`, keyed by the request), and the plan comes back for review before B2 starts.
+- **P13 (a) and (b): verified, cloud, Swift 6.4.3 on Linux, debug, job 1083-p13 at 2a49c7e7. (c): an assumption, B2's first commit.**
+  - **The probe.** `Notes/plans/2026-12-05-adapter-b1-b2-act-late-result-probe.swift`, run as `Tests/SwiftStateTurnsTests/AdapterActLateResultProbe.swift` on the throwaway branch `probe/1083-p13`, with `--filter AdapterActLateResultProbe`. Its machine has §4.5's shape: `perform` makes one hop to an actor method `act`, which waits at its park first, then reads the key's generation through a query between steps and compares it with the generation the request was filed under.
+  - **The run.** It compiled unchanged. 7 of 7 cases passed on the default pool and 7 of 7 under `taskset -c 0`, with no hangs. The lines were identical across the two runs, apart from print order:
+    ```
+    P13 a-end log=["abandoned a1 keyEnded", "late a1 refusedStale cancelled=true"] workers=0 requests=0
+    P13 a-restart log=["abandoned a2 keyEnded", "late a2 refusedStale cancelled=true"] workers=0 requests=0
+    P13 b-cancel-before-hop log=["abandoned b1 cancelled", "late b1 acted cancelled=true"] workers=0 requests=0
+    P13 b-end-before-hop log=["abandoned b2 keyEnded", "late b2 refusedStale cancelled=true"] workers=0 requests=0
+    P13 b-cancel-inside-act log=["abandoned b3 cancelled", "late b3 acted cancelled=true"] workers=0 requests=0
+    P13 b-end-inside-act log=["abandoned b4 keyEnded", "late b4 refusedStale cancelled=true"] workers=0 requests=0
+    P13 control log=["completed c acted cancelled=false"] workers=0 requests=0
+    ```
+  - **What it settles.**
+    - (a) A request whose key ends, or restarts, in the step that filed it still runs its worker. The worker makes the hop, and its input reaches `handleLateResult`. The act is stale against the ended or new generation. Main's `AbandonedWorkerCancellationTests.abandonedBeforeTheLaunch(path: "end")` (:191) covers the first half without the hop.
+    - (b) A worker cancelled before its hop, or while parked inside `act` (the hold's position), still hops and returns its input. After a cancel the key stays live, so the act is current; after a key's end it is stale.
+    - No worker handle or open request is left in any case. So §4.5's retirement needs no second exit: every chain reaches a terminal input.
+  - **(c), still open:** whether the manual-clock fixtures of §4.7 compare the same frames with the repair on the injected clock. That is B2's first commit, run before the rest of B2.
 
 ## Questions
 
