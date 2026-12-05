@@ -25,7 +25,9 @@ actor LaunchChainActor: TurnActor {
 
     var steps: Int { core.read { $0.steps } }
     var stopped: LaunchChainMachine.StopCause? { core.read { $0.stopped } }
-    var launchYields: Int { core.launchYieldsForTesting }
+    var launchYields: Int { core.ownJobYieldsForTesting }
+    /// The core's own jobs started, per site (#1076).
+    var ownJobStarts: OwnJobStarts { core.ownJobStartsForTesting }
 }
 
 /// A one-shot latch: `wait` returns true once `open` was called, or false when its task is

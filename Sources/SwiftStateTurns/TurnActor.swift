@@ -157,11 +157,12 @@ extension TurnActor {
     /// budget. A mail posted after a check's watermark, or while an entry is admitting its
     /// own input, steps after that step, at the next check. False when the mailbox is
     /// full: the mail isn't stored (the first pending mail wins) and the refusal is counted.
-    /// The post that finds the mailbox empty schedules one wake (`mailboxWoke`).
+    /// The post that finds the mailbox empty schedules one wake (`mailboxWoke`), an own job
+    /// charged when it starts on the actor (`ownJob`).
     @inlinable public nonisolated func post(_ mail: M.Mail) -> Bool {
         guard let mailbox else { fatalError("TurnActor: post on an actor whose machine takes no mail") }
         guard let wasEmpty = mailbox.append(mail) else { return false }
-        if wasEmpty { Task { await self.mailboxWoke() } }
+        if wasEmpty { Task { await self.ownJob(.edgeWake) } }
         return true
     }
 
@@ -177,8 +178,29 @@ extension TurnActor {
         await beforeAppend()
         guard let wasEmpty = mailbox.append(mail) else { return false }
         await afterAppend()
-        if wasEmpty { Task { await self.mailboxWoke() } }
+        if wasEmpty { Task { await self.ownJob(.edgeWake) } }
         return true
+    }
+
+    /// One of the core's own jobs, started on the actor (#1076): it takes its charge first
+    /// (`takesOwnJobYield`) and, on every `TurnCore.ownJobYieldBudget`-th one, yields here, before
+    /// it reads anything, then runs the job's synchronous entry. Other entries can run during
+    /// the yield, as they can before a job starts; each pending flag (`continuationScheduled`,
+    /// `mailboxWakeScheduled`) stays set across it and is cleared by its owner, so no second job
+    /// is scheduled meanwhile.
+    @inlinable func ownJob(_ kind: OwnJobKind) async {
+        let core = self.core
+        switch kind {
+        case .continuation: core.ownJobStartsForTesting.continuations &+= 1
+        case .edgeWake: core.ownJobStartsForTesting.edgeWakes &+= 1
+        case .remainderWake: core.ownJobStartsForTesting.remainderWakes &+= 1
+        }
+        if takesOwnJobYield() { await Task.yield() }
+        switch kind {
+        case .continuation: continueBatch()
+        case .edgeWake: mailboxWoke()
+        case .remainderWake: mailboxWoke(remainder: true)
+        }
     }
 
     /// The mailbox's wake: an ordinary entry. It finds the mailbox empty when an entry took the
@@ -714,7 +736,7 @@ extension TurnActor {
         if core.continuationScheduled { return }
         core.continuationScheduled = true
         core.counters.continuationJobs += 1
-        Task { self.continueBatch() }
+        Task { await self.ownJob(.continuation) }
     }
 
     /// Whether a completion changes state: it has a result to step, or its request is still open
@@ -933,7 +955,7 @@ extension TurnActor {
             let hold = core.onRemainderWakeForTesting?()
             Task {
                 await hold?()
-                await self.mailboxWoke(remainder: true)
+                await self.ownJob(.remainderWake)
             }
         }
         // Checked here, not in the call: an empty check inline costs a load, a call per segment
@@ -1080,15 +1102,17 @@ extension TurnActor {
         return !core.rt.releasing.isEmpty && core.rt.releasing.contains(caller)
     }
 
-    /// Whether the worker launched now yields before its effect: one in every
-    /// `TurnCore.launchYieldBudget` launches, so a chain of effect workers that never suspend
-    /// offers the actor's thread back (#1074). Worker chains only; see `launchYieldBudget`.
-    @inlinable func takesLaunchYield() -> Bool {
+    /// Charges one of the core's own jobs, at its start on the actor, and says whether it yields
+    /// there: one in every `TurnCore.ownJobYieldBudget` charges, across every site, so a chain
+    /// that reschedules itself through any mix of them offers the actor's thread back (#1074,
+    /// #1076). Called by the job itself, as its first statement, so the charges are counted in
+    /// the order the jobs run.
+    @inlinable func takesOwnJobYield() -> Bool {
         let core = self.core
-        core.launchesSinceYield &+= 1
-        guard core.launchesSinceYield >= TurnCore<M>.launchYieldBudget else { return false }
-        core.launchesSinceYield = 0
-        core.launchYieldsForTesting &+= 1
+        core.ownJobsSinceYield &+= 1
+        guard core.ownJobsSinceYield >= TurnCore<M>.ownJobYieldBudget else { return false }
+        core.ownJobsSinceYield = 0
+        core.ownJobYieldsForTesting &+= 1
         return true
     }
 
@@ -1097,11 +1121,13 @@ extension TurnActor {
         let incarnation = core.incarnation
         let effect = pending.effect
         let id = pending.request
-        let yields = takesLaunchYield()
         // Held strongly: an effect, once launched, runs and its result is handled (a weak
         // capture would drop an effect whose task hadn't started when the actor was released).
+        // The task inherits the actor's isolation, so its first statement, the charge, runs on
+        // the actor when the job starts (#1076).
         let worker = Task {
-            if yields { await Task.yield() }
+            self.core.ownJobStartsForTesting.workers &+= 1
+            if self.takesOwnJobYield() { await Task.yield() }
             let input = await self.perform(effect)
             self.complete(id, input, incarnation: incarnation)
         }
@@ -1123,10 +1149,11 @@ extension TurnActor {
         #if DEBUG
         core.gateLaunchesForTesting &+= 1
         #endif
-        let yields = takesLaunchYield()
-        // Held strongly, as an effect's task: a launched gate runs and its return is handled.
+        // Held strongly, as an effect's task: a launched gate runs and its return is handled. Its
+        // charge is its first statement, on the actor, as a worker's.
         Task {
-            if yields { await Task.yield() }
+            self.core.ownJobStartsForTesting.gates &+= 1
+            if self.takesOwnJobYield() { await Task.yield() }
             let input = await self.perform(effect)
             self.gateReturned(id, input, incarnation: incarnation)
         }

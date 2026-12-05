@@ -141,6 +141,10 @@ actor MailboxActor: TurnActor {
 
     var log: [String] { core.read { $0.log } }
     var stats: TurnStats { core.stats }
+    /// The core's own jobs that yielded at their start (`TurnCore.ownJobYieldBudget`, #1076).
+    var ownJobYields: Int { core.ownJobYieldsForTesting }
+    /// The core's own jobs started, per site.
+    var ownJobStarts: OwnJobStarts { core.ownJobStartsForTesting }
     /// Tracked workers with a handle now.
     var workers: Int { core.workersForTesting }
     /// Entries in the core's timer, live or stale.

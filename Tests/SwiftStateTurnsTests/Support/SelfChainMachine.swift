@@ -178,6 +178,10 @@ actor SelfChainActor: TurnActor {
     var steps: Int { core.read { $0.steps } }
     var stopped: SelfChainMachine.StopCause? { core.read { $0.stopped } }
     var continuationJobs: Int { core.stats.continuationJobs }
+    /// The core's own jobs that yielded at their start (`TurnCore.ownJobYieldBudget`).
+    var ownJobYields: Int { core.ownJobYieldsForTesting }
+    /// The core's own jobs started, per site.
+    var ownJobStarts: OwnJobStarts { core.ownJobStartsForTesting }
 }
 
 /// The deadline-against-the-cap oracle of #1076's stop tests (plan §4, step 1): four instants on

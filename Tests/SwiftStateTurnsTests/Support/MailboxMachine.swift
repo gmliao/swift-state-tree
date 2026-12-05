@@ -45,6 +45,10 @@ indirect enum MailOp: Sendable {
     case askTake(String)
     /// An output whose flush posts a mail.
     case post(String, then: [MailOp] = [])
+    /// An output whose flush posts mail "`name``from`", whose step posts "`name``from + 1`", and
+    /// so on through `through`, whose step emits the note "end `name`". Flat, built one link per
+    /// step: a chain nested up front hundreds deep overflows a pool thread's stack (#1076).
+    case postChain(String, from: Int, through: Int)
     case readNow
 }
 
@@ -163,6 +167,9 @@ struct MailboxMachine: TurnMachine {
                 turn.emit(.askTake(label), for: 0)
             case .post(let label, let then):
                 turn.emit(.post(MailNote(label, then: then)), for: 0)
+            case .postChain(let name, let from, let through):
+                let next: [MailOp] = from < through ? [.postChain(name, from: from + 1, through: through)] : [.note("end \(name)")]
+                turn.emit(.post(MailNote("\(name)\(from)", then: next)), for: 0)
             case .readNow:
                 log.append("now \(turn.now.wholeSeconds)")
             default:
@@ -259,6 +266,9 @@ struct MailboxMachine: TurnMachine {
                 turn.emit(.askTake(label), for: 0)
             case .post(let label, let then):
                 turn.emit(.post(MailNote(label, then: then)), for: 0)
+            case .postChain(let name, let from, let through):
+                let next: [MailOp] = from < through ? [.postChain(name, from: from + 1, through: through)] : [.note("end \(name)")]
+                turn.emit(.post(MailNote("\(name)\(from)", then: next)), for: 0)
             case .readNow:
                 log.append("now \(turn.now.wholeSeconds)")
             }
