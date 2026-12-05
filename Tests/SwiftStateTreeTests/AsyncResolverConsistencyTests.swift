@@ -174,7 +174,9 @@ private func buildSchedule(seed: UInt64, totalTicks: Int, players: [String]) -> 
 
 // MARK: - Test
 
-@Test("Verify deterministic replay consistency with async resolvers and randomized scheduling")
+// The resolvers' sleeps run under no deadline: a starved runner can outlast it, and this test
+// isn't about it (#1077).
+@Test("Verify deterministic replay consistency with async resolvers and randomized scheduling", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 func testAsyncResolverConsistency() async throws {
     let logger = createColoredLogger(
         loggerIdentifier: "com.swiftstatetree.async-test",

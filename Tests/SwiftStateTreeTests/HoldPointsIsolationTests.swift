@@ -55,8 +55,16 @@ struct HoldPointsIsolationTests {
     @Test("no other job of the actor runs across an empty hold point (a real suspension, the control, lets them in)")
     func emptyHoldPointDoesNotInterleave() async {
         let probe = InterleavingProbe()
-        // Keeps calling until cancelled: it also ends the control's suspension.
-        let caller = Task { while !Task.isCancelled { await probe.call() } }
+        // Keeps calling until cancelled: it also ends the control's suspension. It yields between
+        // calls: an actor hop doesn't give the thread back, so a loop of bare calls would hold a
+        // pool thread for the whole test (#1077). The caller still comes back after each yield,
+        // so a hold point that suspends lets its calls in.
+        let caller = Task {
+            while !Task.isCancelled {
+                await probe.call()
+                await Task.yield() // wall-clock: gives the pool thread back between calls, not a wait (#1077)
+            }
+        }
         defer { caller.cancel() }
         let control = await probe.acrossRealSuspension()
         let acrossHolds = await probe.acrossEmptyHoldPoints()
