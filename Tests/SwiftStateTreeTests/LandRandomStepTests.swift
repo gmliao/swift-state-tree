@@ -329,7 +329,8 @@ struct LandRandomStepTests {
         #expect(await keeper.currentState().draws == expectedDraws(seed: 42, count: 1), "the handler draws from the land's generator, seeded 42")
     }
 
-    @Test("CanJoin and the sync handler draw from copies; the land's sequence doesn't move")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("CanJoin and the sync handler draw from copies; the land's sequence doesn't move", .actorPath)
     func canJoinAndSyncAreDetached() async throws {
         let log = DrawLog()
         let definition = Land("land-random-detached", using: LandRandomState.self) {

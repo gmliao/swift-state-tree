@@ -197,7 +197,8 @@ struct LandKeeperDebugFreezeTests {
     let client = ClientID("c1")
     let session = SessionID("s1")
 
-    @Test("Freeze waits for a tick already running; no tick body starts while frozen")
+    // `.actorPath`: holds a tick's `.turnRecord` on a land that records nothing; the core takes that hold only when it hands a recorder submission off, so with no recorder it never arrives
+    @Test("Freeze waits for a tick already running; no tick body starts while frozen", .actorPath)
     func freezeDrainsRunningTick() async throws {
         let keeper = LandKeeper<DebugFreezeKeeperState>(
             definition: makeTickDefinition(),

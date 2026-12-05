@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-README = HERE / "README.md"
+README = HERE / "README.md"  # ci-prose: deep-research/**/README*.md
 START = "<!-- results start -->"
 END = "<!-- results end -->"
 DIAG_START = "<!-- diagnosis start -->"

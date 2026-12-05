@@ -61,7 +61,8 @@ struct ActionHandlerIndexTests {
         return (definition, keeper)
     }
 
-    @Test("An index outside the land's action handlers is skipped at apply, and nothing is recorded",
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("An index outside the land's action handlers is skipped at apply, and nothing is recorded", .actorPath,
           arguments: [HandlerIndexOutOfRange.pastTheEnd, .negative])
     func outOfRangeIndexIsSkipped(_ position: HandlerIndexOutOfRange) async throws {
         let (definition, keeper) = await makeKeeper()
@@ -77,7 +78,8 @@ struct ActionHandlerIndexTests {
         await keeper.forceShutdown()
     }
 
-    @Test("A hand-built item with no index runs the handler its value's type names, and is recorded")
+    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
+    @Test("A hand-built item with no index runs the handler its value's type names, and is recorded", .actorPath)
     func itemWithoutAnIndexRunsTheValueTypesHandler() async throws {
         let (_, keeper) = await makeKeeper()
         let item = PendingActionItemForTesting.make(sequence: 1, action: HandlerIndexCodableControl(n: 7), handlerIndex: nil)

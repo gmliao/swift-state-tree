@@ -447,25 +447,57 @@ struct TransportAdapterInTurnSyncTests {
     @Test("setTransport with another keeper's adapter stops the process (#546 L2d)")
     func otherKeepersAdapterIsRefused() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            let keeper = LandKeeper<InTurnSyncTestState>(
-                definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
-            )
-            let adapter = TransportAdapter<InTurnSyncTestState>(
-                keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
-            )
-            await keeper.setTransport(adapter)
-            let other = LandKeeper<InTurnSyncTestState>(
-                definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
-            )
-            await other.setTransport(adapter)
+            // An exit test's child inherits no task-local: each child sets its path, the actor's here.
+            await LandKeeperTesting.$path.withValue(.actor) {
+                let keeper = LandKeeper<InTurnSyncTestState>(
+                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+                )
+                let adapter = TransportAdapter<InTurnSyncTestState>(
+                    keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
+                )
+                await keeper.setTransport(adapter)
+                // Its own keeper accepted it: a child refused at the first attach lacks this
+                // (Review r3 on #1074).
+                FileHandle.standardError.write(Data("OWN-KEEPER-ACCEPTED\n".utf8))
+                let other = LandKeeper<InTurnSyncTestState>(
+                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+                )
+                await other.setTransport(adapter)
+            }
         }
         let text = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
         #expect(text.contains("a live keeper's transport must run its sync phase in turn"))
         #expect(text.contains("TransportAdapter"))
+        #expect(text.contains("OWN-KEEPER-ACCEPTED"), "refused at its own keeper's attach")
+        let coreResult = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            // The core's child (the default path, set explicitly).
+            await LandKeeperTesting.$path.withValue(.core) {
+                let keeper = LandKeeper<InTurnSyncTestState>(
+                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+                )
+                let adapter = TransportAdapter<InTurnSyncTestState>(
+                    keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
+                )
+                await keeper.setTransport(adapter)
+                // Its own keeper accepted it: a child refused at the first attach lacks this
+                // (Review r3 on #1074).
+                FileHandle.standardError.write(Data("OWN-KEEPER-ACCEPTED\n".utf8))
+                let other = LandKeeper<InTurnSyncTestState>(
+                    definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
+                )
+                await other.setTransport(adapter)
+            }
+        }
+        let coreText = coreResult.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
+        #expect(coreText.contains("a live keeper's transport must run its sync phase in turn"))
+        #expect(coreText.contains("TransportAdapter"))
+        #expect(coreText.contains("OWN-KEEPER-ACCEPTED"), "refused at its own keeper's attach")
     }
 
+    // `.actorPath`: measures exclusion on the keeper actor's executor (`runIsolatedForTesting`); on the core the turn runs on the core's executor, so the actor is idle
     @Test(
         "reentrancy probe: jobs started during the turn run after its commit; an inserted yield is detected",
+        .actorPath,
         arguments: [false, true]
     )
     func reentrancyProbe(insertYield: Bool) async throws {
@@ -664,7 +696,8 @@ struct TransportAdapterInTurnSyncTests {
         return (keeper, adapter, transport, session)
     }
 
-    @Test("coincident-sync rule: a sync due within the window of the next tick folds into that tick turn")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("coincident-sync rule: a sync due within the window of the next tick folds into that tick turn", .actorPath)
     func coincidentSyncFolds() async throws {
         // Loops run (hourly), so the keeper has a tick task and a sync task; the test sets the
         // next tick deadline and runs one sync loop iteration by hand.
@@ -708,7 +741,8 @@ struct TransportAdapterInTurnSyncTests {
         await f.keeper.forceShutdown()
     }
 
-    @Test("cadence: with tick ≠ sync interval, state frames keep the sync loop's interval (stepped)")
+    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
+    @Test("cadence: with tick ≠ sync interval, state frames keep the sync loop's interval (stepped)", .actorPath)
     func cadenceKeepsSyncLoopInterval() async throws {
         // A simulated 1 s with ticks every 20 ms and syncs every 50 ms, stepped by hand: the
         // loops run hourly (so the keeper has both tasks) and never fire. At an instant with

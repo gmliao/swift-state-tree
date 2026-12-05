@@ -183,7 +183,8 @@ struct LandKeeperReevaluationOutputModeTests {
 
     /// The sync loop of a re-evaluation keeper with a transport still calls `syncNowFromTransport`
     /// (#546 L2d-2 keeps that tail for `.reevaluation` until #612): only live keepers sync in turn.
-    @Test("mode .reevaluation with outputMode .transportAndSink: a sync loop iteration reaches the transport's syncNow")
+    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
+    @Test("mode .reevaluation with outputMode .transportAndSink: a sync loop iteration reaches the transport's syncNow", .actorPath)
     func transportAndSinkSyncLoopReachesTransport() async throws {
         let metadata = ReevaluationRecordMetadata(
             landID: "output-mode-sync-loop-test:local",

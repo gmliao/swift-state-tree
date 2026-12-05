@@ -476,12 +476,12 @@ struct IntakeAdmittedMembershipTests {
 
     @Test(
         "T6: a frame of a session registered through the public registerSession, whose keeper entry ends in the freeze window, isn't applied",
-        arguments: IntakeFenceInput.allCases
+        arguments: IntakeFenceInput.allCases, intakeFencePaths
     )
-    func registeredSessionLeaveInWindow(_ input: IntakeFenceInput) async throws {
-        // Actor path only until #700 4d-5 PR C: the public `registerSession` reads
-        // `entrySession`, which the facade forwards to the core from PR C on.
-        let f = await IntakeFenceFixture()
+    func registeredSessionLeaveInWindow(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
+        // Both paths since #700 4d-5 PR C: the public `registerSession` reads `entrySession`,
+        // which the facade forwards to the core.
+        let f = await IntakeFenceFixture(path)
         try await f.hostJoin()
         defer { f.resumeOnExit() }
         let sender = try await f.sendHeldInFreeze(input, amount: 7)
@@ -507,7 +507,8 @@ struct IntakeAdmittedMembershipTests {
         #expect(await f.state.total == 7)
     }
 
-    @Test("T4b: a frame sent while a non-deferring join waits for its OnJoin input turn carries the inserted entry's generation")
+    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps (the fixture's default path is the actor's too)
+    @Test("T4b: a frame sent while a non-deferring join waits for its OnJoin input turn carries the inserted entry's generation", .actorPath)
     func nonDeferringJoinGapFrameCarriesTheGeneration() async throws {
         let f = await IntakeFenceFixture()
         // The join's OnJoin input turn waits at the input drain's start: the admission has bound
@@ -668,9 +669,9 @@ struct IntakeAdmittedMembershipTests {
         #expect(await f.state.total == 0)
     }
 
-    @Test("T6t: the public registerSession binds the entry's generation, and a rebind to a player with no entry is unfenced")
-    func registerSessionTickets() async throws {
-        let f = await IntakeFenceFixture()
+    @Test("T6t: the public registerSession binds the entry's generation, and a rebind to a player with no entry is unfenced", arguments: intakeFencePaths)
+    func registerSessionTickets(_ path: LandKeeperPath) async throws {
+        let f = await IntakeFenceFixture(path)
         try await f.hostJoin()
         let generation = try #require(await f.generation)
         try await f.send(.action, amount: 7).value
@@ -683,10 +684,10 @@ struct IntakeAdmittedMembershipTests {
         #expect(await f.state.total == 107)
     }
 
-    @Test("T6d: never-downgrade keeps a dead generation: after a keeper-only leave, a registration with no entry and a keeper rejoin, the frame is refused until a re-registration")
-    func neverDowngradeKeepsDeadGeneration() async throws {
-        // Actor path only until #700 4d-5 PR C (`entrySession`, as T6).
-        let f = await IntakeFenceFixture()
+    @Test("T6d: never-downgrade keeps a dead generation: after a keeper-only leave, a registration with no entry and a keeper rejoin, the frame is refused until a re-registration", arguments: intakeFencePaths)
+    func neverDowngradeKeepsDeadGeneration(_ path: LandKeeperPath) async throws {
+        // Both paths since #700 4d-5 PR C (`entrySession`, as T6).
+        let f = await IntakeFenceFixture(path)
         try await f.hostJoin()
         let first = try #require(await f.generation)
         try await f.keeperLeave()
@@ -739,10 +740,10 @@ struct IntakeAdmittedMembershipTests {
     // Fails first on main too (the old frame is applied: 107); kept beside the guards it extends.
     @Test(
         "T6r: after a same-ID rejoin and a re-registration in the window, the old frame isn't applied and a new one is",
-        arguments: IntakeFenceInput.allCases
+        arguments: IntakeFenceInput.allCases, intakeFencePaths
     )
-    func reregistrationAfterRejoin(_ input: IntakeFenceInput) async throws {
-        let f = await IntakeFenceFixture()
+    func reregistrationAfterRejoin(_ input: IntakeFenceInput, _ path: LandKeeperPath) async throws {
+        let f = await IntakeFenceFixture(path)
         try await f.hostJoin()
         defer { f.resumeOnExit() }
         let sender = try await f.sendHeldInFreeze(input, amount: 7)

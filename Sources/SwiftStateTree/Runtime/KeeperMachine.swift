@@ -30,6 +30,22 @@ enum KeeperBarrierKey: Hashable, Sendable {
     /// the core's barrier, so a cancelled caller is withdrawn by the core and leaves no entry
     /// (Review r2 on #1063).
     case requestedSyncWork(atMost: Int)
+    /// A test's wait for a count of the core's own waiters (`.awaitWaitCount`, Review r1 on
+    /// #1074): released by the first step after which the count is at least `atLeast`.
+    case waitCount(KeeperWaitCount, atLeast: Int)
+}
+
+/// The waiter counts a test can wait for (`.awaitWaitCount`), each the core's twin of a keeper
+/// test hook (Review r1 on #1074).
+enum KeeperWaitCount: Hashable, Sendable {
+    /// Calls that parked on a running initialization, since the start
+    /// (`waitForInitializationWaitersForTesting`).
+    case initialization
+    /// Freeze callers that parked on a drain wait, since the start
+    /// (`waitUntilFreezeRegistrationsForTesting`).
+    case freezeRegistrations
+    /// Joins waiting now on `player`'s leave in flight (`waitForLeaveEndWaitersForTesting`).
+    case leaveEnd(PlayerID)
 }
 
 /// What a waiting caller holds; it comes back once, released or ended.
@@ -83,12 +99,23 @@ struct KeeperCoreBarrierWaits: Sendable, Equatable {
     /// registered when it arrived: answered by the first step after which none of them is in the
     /// job table, or by the core's end (4d-5 PR B, B2).
     var actionJobs: [KeeperActionJobsWait] = []
+    /// `waitForInFlightWorkForTesting`'s callers (`.awaitInFlightWork`): answered by the first
+    /// step that leaves no work in flight, or by the core's end (Review r1 on #1074, MF2).
+    var inFlightWork: [InputID] = []
+    /// `waitForInputDrainIdleForTesting`'s callers (`.awaitInputDrainIdle`): answered by the
+    /// first step that leaves no input drain scheduled, or by the core's end (Review r2 on #1074).
+    var inputDrainIdle: [InputID] = []
+    /// The `.waitCount` callers parked, at most: the gate on `answerWaitCountWaits`, which skips
+    /// its work at 0 (Review r2 on #1074). Raised at each park and recounted from the barrier by
+    /// each answer, so a wait withdrawn elsewhere (a cancel) only delays the recount; `endCore`
+    /// zeroes it. Not part of `isEmpty`. Always 0 in production.
+    var waitCountParked: Int = 0
     /// `stepTickOnce`'s callers (a `.tickDue` with a caller), in tick order (4d-5 PR B).
     var ticks: [KeeperTickWait] = []
 
     var isEmpty: Bool {
         freeze.isEmpty && initialized.isEmpty && drained.isEmpty && drainEnded.isEmpty && stopsAwaitingInitialization.isEmpty
-            && actionJobs.isEmpty && ticks.isEmpty
+            && actionJobs.isEmpty && ticks.isEmpty && inFlightWork.isEmpty && inputDrainIdle.isEmpty
     }
 }
 
@@ -128,9 +155,11 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// current is a no-op. Nil: a driver without loops (the tests' `drive`), never stale.
     case tickDue(fold: PendingFold?, foldStart: ContinuousClock.Instant?, epoch: UInt64? = nil)
     /// The sync loop is due, with the driver's reads made outside the step, as `runSync` makes
-    /// them: `now`, the tick loop's next deadline (nil without a tick loop), whether a fold is
-    /// already pending (the driver holds `pendingFold`). The binding is the stored one (see `.tickDue`).
-    case syncDue(now: ContinuousClock.Instant, tickDeadline: ContinuousClock.Instant?, foldPending: Bool, epoch: UInt64? = nil)
+    /// them: the tick loop's next deadline (nil without a tick loop) and whether a fold is already
+    /// pending (the driver holds `pendingFold`); neither changes during the step's sync handler.
+    /// `now` nil: the step reads the clock after the sync handler, as `runSync` does (Review r1
+    /// on #1074, L4); a test passes a fixed reading. The binding is the stored one (see `.tickDue`).
+    case syncDue(now: ContinuousClock.Instant?, tickDeadline: ContinuousClock.Instant?, foldPending: Bool, epoch: UInt64? = nil)
     case freeze(generation: UInt64, timeout: Duration)
     case resume(generation: UInt64)
     case shutdown
@@ -249,10 +278,30 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// sequenced `.landFailure`: no pending item, no wait for a tick or a drain. A `.control`
     /// input.
     case failLandForTesting(LandFailure)
+    /// Tests only: `markDrainingForTesting`'s body in this step, as the keeper's hook runs it in a
+    /// turn: the drain flag set, and `players`, the player services and the rejoin reservations
+    /// cleared, without starting the drain (Review r2 on #1074). A `.control` input.
+    case markDrainingForTesting(LandDestructionCause)
     /// Tests (and the adapter's `waitForBackgroundSyncsForTesting`): answered once the requested
     /// sync work is at most `atMost` (Review r1 on #1063: the keeper's test wait read its own idle
     /// model on the core path). A `.control` input.
     case awaitRequestedSyncWork(atMost: Int)
+    /// Tests: answered once no work is in flight (`debugInFlightWork == 0`), at once when none
+    /// is or the core ended: the keeper's `waitForInFlightWorkForTesting`, which read its own idle
+    /// model on the core path (Review r1 on #1074, MF2). A `.control` input.
+    case awaitInFlightWork
+    /// Tests: answered once no input drain is scheduled or running (`inputDrainScheduled`), at
+    /// once when none is or the core ended: the keeper's `waitForInputDrainIdleForTesting`,
+    /// which read its own idle model on the core path (Review r2 on #1074). A `.control` input.
+    case awaitInputDrainIdle
+    /// Tests: the joins parked on `player`'s leave in flight, answered `.count` at once: the
+    /// keeper's `leaveEndWaiterCountForTesting`, which read its own side on the core path
+    /// (Review r2 on #1074). A `.control` input; the count is the core barrier's.
+    case countLeaveEndWaiters(PlayerID)
+    /// Tests: answered once `count` is at least `atLeast` (`KeeperWaitCount`), at once when it is
+    /// or the core ended; `.initialization` also when the initialization has ended. In the core's
+    /// barrier, so a cancelled caller is withdrawn. A `.control` input (Review r1 on #1074).
+    case awaitWaitCount(KeeperWaitCount, atLeast: Int)
     /// The owner starts `.land` at initialization, which a step's outputs for it need (K2-1: the
     /// test harness's start; K2-2: the core's initialization).
     case startLand
@@ -283,6 +332,14 @@ enum KeeperInputRoutes {
         .failLandForTesting,
         // 4d-5 PR B, Review r1: the requested sync work's test wait.
         .awaitRequestedSyncWork,
+        // 4d-5 PR C, Review r1 MF2: the in-flight work's test wait.
+        .awaitInFlightWork,
+        // 4d-5 PR C, Review r2: the input drain's idle wait and the leave-end count.
+        .awaitInputDrainIdle,
+        .countLeaveEndWaiters,
+        .markDrainingForTesting,
+        // 4d-5 PR C, Review r1: the waiter counts' test wait.
+        .awaitWaitCount,
     ]
     /// Empty since K2-2 commit 1b: every input is routed.
     static let deferred: [KeeperInputRoute: String] = [:]
@@ -316,7 +373,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitRequestedSyncWork
+    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, freezeTimedOut, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitRequestedSyncWork, awaitInFlightWork, awaitWaitCount, awaitInputDrainIdle, countLeaveEndWaiters, markDrainingForTesting
 }
 
 extension KeeperInput {
@@ -365,6 +422,11 @@ extension KeeperInput {
         case .landFailure: .landFailure
         case .failLandForTesting: .failLandForTesting
         case .awaitRequestedSyncWork: .awaitRequestedSyncWork
+        case .awaitInFlightWork: .awaitInFlightWork
+        case .awaitInputDrainIdle: .awaitInputDrainIdle
+        case .countLeaveEndWaiters: .countLeaveEndWaiters
+        case .markDrainingForTesting: .markDrainingForTesting
+        case .awaitWaitCount: .awaitWaitCount
         }
     }
 
@@ -646,6 +708,8 @@ enum KeeperReply<State: StateNodeProtocol>: Sendable {
     /// `.freeze`'s answer: how the drain ended (#730), by the keeper's closed-first rule.
     case frozen(DebugDrainOutcome)
     case done
+    /// A test count (`.countLeaveEndWaiters`).
+    case count(Int)
     /// A tickless server input's outcome (`.serverInput`).
     case serverInput(ServerInputOutcome)
 }
@@ -676,7 +740,7 @@ extension KeeperModel: TurnMachine {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput<State>) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitRequestedSyncWork: .control
+        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitRequestedSyncWork, .awaitInFlightWork, .awaitWaitCount, .awaitInputDrainIdle, .countLeaveEndWaiters, .markDrainingForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -830,7 +894,11 @@ extension KeeperModel: TurnMachine {
         case let .actionJobReleased(sequence):
             step(behavior, store) { m, side, outputs in m.releaseCompletedActionJobBody(behavior, &side, &outputs, sequence) }
         case let .freeze(generation, timeout):
+            let parkedBefore = coreBarrierWaits.freeze[generation]?.count ?? 0
             freezeStep(&turn, generation: generation, timeout: timeout, assertsOnUnstartedLandKey: store.assertsOnUnstartedLandKey, landEnd: store.debugDrainLandEnd)
+            // A registered freeze wait, counted for `.awaitWaitCount(.freezeRegistrations)` here,
+            // outside the step's hold.
+            if (coreBarrierWaits.freeze[generation]?.count ?? 0) > parkedBefore { store.testHooks.freezeArrivals += 1 }
         case let .freezeTimedOut(generation, caller):
             // Only this caller's wait ends; the generation's other callers keep their own deadline.
             // A newer freeze replaced the generation: released, as the keeper's deadline resolver
@@ -908,10 +976,16 @@ extension KeeperModel: TurnMachine {
                 turn.reply(to: caller, .failure(TurnError.closed))
             } else {
                 coreBarrierWaits.initialized.append(caller)
+                store.testHooks.initializationArrivals += 1
             }
         case .joinCallerCancelled:
             wakeCancelledLeaveWaits(behavior, store, &turn)
         case let .awaitRequestedSyncWork(atMost):
+            // A level, not a crossing (Review r3 on #1063): the caller is answered once the count
+            // is at most `atMost`, at once when it already is, as the keeper's waiter returns
+            // without waiting; a parked caller is answered at the end of the first step that
+            // leaves it there (`answerSyncWorkWaits`). A count that falls and rises inside one
+            // step answers nobody: a step is one turn, and its end is the level seen.
             guard let caller = turn.input else { break }
             if requestedSyncWork <= atMost || !turn.isLive(.land) {
                 turn.reply(to: caller, .success(.done))
@@ -932,9 +1006,55 @@ extension KeeperModel: TurnMachine {
         case let .failLandForTesting(failure):
             step(behavior, store) { m, side, outputs in m.failLand(behavior, &side, &outputs, failure) }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+        case let .markDrainingForTesting(cause):
+            step(behavior, store) { m, side, _ in
+                side.sharedDrainFlag.set(cause: cause)
+                m.players.removeAll()
+                side.playerServices.removeAll()
+                m.rejoinReservations.removeAll()
+            }
+            if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case .endCoreForTesting:
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+        case let .awaitWaitCount(kind, atLeast):
+            guard let caller = turn.input else { break }
+            if waitCountReached(kind, atLeast: atLeast, arrivals: (store.testHooks.initializationArrivals, store.testHooks.freezeArrivals), &turn) || !turn.isLive(.land) {
+                turn.reply(to: caller, .success(.done))
+            } else {
+                switch turn.wait(caller, on: .waitCount(kind, atLeast: atLeast), holding: .syncWorkWait) {
+                case .waiting:
+                    coreBarrierWaits.waitCountParked += 1
+                    store.testHooks.waitCountWaitParked?()
+                case .refused(_, .cancelled):
+                    turn.reply(to: caller, .failure(CancellationError()))
+                case .refused(_, .ended):
+                    turn.reply(to: caller, .success(.done))
+                case .refused(_, .noWaiter):
+                    break
+                case .expired:
+                    preconditionFailure("K2-2: a wait-count wait has no timeout")
+                }
+            }
+        case .awaitInFlightWork:
+            guard let caller = turn.input else { break }
+            if debugInFlightWork == 0 || !turn.isLive(.land) {
+                turn.reply(to: caller, .success(.done))
+            } else {
+                coreBarrierWaits.inFlightWork.append(caller)
+                store.testHooks.inFlightWorkWaitParked?()
+            }
+        case .awaitInputDrainIdle:
+            guard let caller = turn.input else { break }
+            if !inputDrainScheduled || !turn.isLive(.land) {
+                turn.reply(to: caller, .success(.done))
+            } else {
+                coreBarrierWaits.inputDrainIdle.append(caller)
+                store.testHooks.inputDrainIdleWaitParked?()
+            }
+        case let .countLeaveEndWaiters(player):
+            guard let caller = turn.input else { break }
+            turn.reply(to: caller, .success(.count(leaveEndWaiterCounts(&turn)[player] ?? 0)))
         case .awaitActionJobs:
             // The keeper's `waitForActionJobs`: the jobs registered now, answered once all left.
             guard let caller = turn.input else { break }
@@ -967,13 +1087,18 @@ extension KeeperModel: TurnMachine {
                 if behavior.reentrySentinel.reentryViolations != before { _ = m.applyReentryFailure(behavior, &side, &outputs) }
             }
         case let .awaitActionResult(sequence):
-            // `.control` (P-B8, Review r1 on #1063): after the core ended, the slot the drain filled
-            // still answers, as the keeper's read does (the drain's `landClosed`); a slot nothing
-            // will fill again, or none, throws `ActionResultUnavailable` instead of parking.
+            // `.control` (P-B8, Review r1 on #1063): after the core ended, the read answers as the
+            // keeper's does. A slot the drain filled answers (its `landClosed`); none throws
+            // `ActionResultUnavailable`. A slot still empty parks the caller only while its record
+            // is in flight: that record's handoff (`.recordTaken`) still steps after the end and
+            // fills it (Review r2 on #1063, :967, option (a)). Any other empty slot has nothing
+            // left to fill it (an early `endCore` with the job held), so it throws.
             let caller = turn.input
             let ended = !turn.isLive(.land)
             let outcome = step(behavior, store) { m, side, _ -> Result<InputOutcome, any Error>? in
-                if ended, m.actionSlots[sequence]?.result == nil { return .failure(ActionResultUnavailable(sequence: sequence)) }
+                if ended, let slot = m.actionSlots[sequence], slot.result == nil, !m.inFlightRecordSequences.contains(sequence) {
+                    return .failure(ActionResultUnavailable(sequence: sequence))
+                }
                 return m.awaitActionResultBody(behavior, &side, sequence, caller: caller)
             }
             if let outcome, let caller { turn.reply(to: caller, .success(.input(outcome))) }
@@ -1062,7 +1187,13 @@ extension KeeperModel: TurnMachine {
                 break
             }
             guard didInitialize else {
-                if let caller = turn.input { coreBarrierWaits.stopsAwaitingInitialization.append(caller) }
+                if let caller = turn.input {
+                    coreBarrierWaits.stopsAwaitingInitialization.append(caller)
+                    // Counted as an initialization waiter, as the actor's `forceShutdown` counts
+                    // when it enters `ensureInitialized` behind a started initialization (Review
+                    // r2 on #1074); a stop that arrives before the start isn't, on either path.
+                    if initializationPhase != .notStarted { store.testHooks.initializationArrivals += 1 }
+                }
                 stopAwaitsInitialization = true
                 break
             }
@@ -1126,7 +1257,6 @@ extension KeeperModel: TurnMachine {
         // backstop applied ends the land in this step (Review r1 on #997, MF1).
         applyLateReentryOutsideFrame(behavior, store, since: stepBaseline, endsTicklessTurn: true)
         releaseCoreHeldIntakes(behavior, store, &turn)
-        answerSyncWorkWaits(&turn)
         // To a fixpoint (Review on #983): a released join's J2c runs here, after the teardown
         // and the stop's resume, so whatever it stores that they read (a land failure, a leave
         // marker's end) is seen by another pass, not by a next step that may never come. The
@@ -1137,10 +1267,26 @@ extension KeeperModel: TurnMachine {
         } while releaseEndedLeaveWaits(behavior, store, &turn)
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
+        // After every place in the step that ends a follow-up's work, the staging included (a
+        // request the core can't make ends its work there): the level the step leaves (Review
+        // r3 on #1063).
+        answerSyncWorkWaits(&turn)
         runCoreJobEffects(store, &turn)
         // The side is read only when a freeze caller is parked: this runs after every step.
         if !coreBarrierWaits.freeze.isEmpty { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
         if !coreBarrierWaits.actionJobs.isEmpty { answerActionJobWaits(&turn) }
+        // Test-only: the side's arrival counts are read only when a `.waitCount` caller parked.
+        if coreBarrierWaits.waitCountParked > 0 {
+            answerWaitCountWaits(arrivals: (store.testHooks.initializationArrivals, store.testHooks.freezeArrivals), &turn)
+        }
+        if !coreBarrierWaits.inFlightWork.isEmpty, debugInFlightWork == 0 {
+            for caller in coreBarrierWaits.inFlightWork { turn.reply(to: caller, .success(.done)) }
+            coreBarrierWaits.inFlightWork.removeAll()
+        }
+        if !coreBarrierWaits.inputDrainIdle.isEmpty, !inputDrainScheduled {
+            for caller in coreBarrierWaits.inputDrainIdle { turn.reply(to: caller, .success(.done)) }
+            coreBarrierWaits.inputDrainIdle.removeAll()
+        }
         // The attached gate's copy agrees with the port (plan §14.2): a writer that bypassed
         // `attachedTransport` would leave a refusal during a step closing the wrong gate.
         assert(store.withSide { $0.attachedGateMatches }, "KeeperModel: the attached gate's copy differs from the attached transport")
@@ -1349,13 +1495,32 @@ extension KeeperModel: TurnMachine {
         // is answered at once (`.awaitActionJobs`), the same rule.
         done += coreBarrierWaits.actionJobs.map(\.caller)
         coreBarrierWaits.actionJobs.removeAll()
+        done += coreBarrierWaits.inFlightWork
+        coreBarrierWaits.inFlightWork.removeAll()
+        done += coreBarrierWaits.inputDrainIdle
+        coreBarrierWaits.inputDrainIdle.removeAll()
         // An ended core takes no record and ends no drain: its ticks' callers return.
         done += coreBarrierWaits.ticks.map(\.caller)
         coreBarrierWaits.ticks.removeAll()
         // `endAll` closes every follow-up: no requested sync work is left to wait for. Its
         // waits leave the core's barrier here, answered, before `endAll` would end them.
         done += turn.release { key in if case .requestedSyncWork = key { true } else { false } }.map(\.caller)
+        // The waiter counts' test waits: an ended core answers them, as `.awaitWaitCount` does.
+        done += turn.release { key in if case .waitCount = key { true } else { false } }.map(\.caller)
+        coreBarrierWaits.waitCountParked = 0
         for caller in done { turn.reply(to: caller, .success(.done)) }
+        // A slot reader parked before the end, its slot with no record in flight (an early
+        // `endCore` with the job held): nothing will fill the slot, so it throws now, as a read
+        // arriving after the end does (`.awaitActionResult`, Review r1 on #1074). A reader whose
+        // record is in flight keeps waiting: that record's handoff still steps and fills it.
+        let inFlightRecords = inFlightRecordSequences
+        let stranded: [(sequence: Int64, caller: InputID?)] = store.withSide { side in
+            let sequences = side.coreInputReplies.slots.waits.keys.filter { !inFlightRecords.contains($0) }.sorted()
+            return sequences.map { ($0, side.coreInputReplies.slots.waits.removeValue(forKey: $0) ?? nil) }
+        }
+        for (sequence, caller) in stranded {
+            if let caller { turn.reply(to: caller, .success(.input(.failure(ActionResultUnavailable(sequence: sequence))))) }
+        }
         // The armed empty-room timer would fire into an ended core: cancelled here, as the
         // keeper's deinit cancels its own (Review r4 on #1037). The ticket stays in its slot,
         // cancelled: the slot is the core's record of the last arm, which a test reads
@@ -1363,6 +1528,51 @@ extension KeeperModel: TurnMachine {
         // firing that was already in flight finds `.land` ended and returns.
         store.withSide { $0.destroyTicket?.cancel() }
         turn.endAll()
+    }
+
+    /// Whether `kind`'s count is at least `atLeast` (`.awaitWaitCount`); `.initialization` also
+    /// once the initialization has ended, as the keeper's watcher returns then.
+    /// `arrivals`: the store's test counts, read by the caller outside the hold.
+    func waitCountReached(_ kind: KeeperWaitCount, atLeast: Int, arrivals: (initialization: Int, freezes: Int), _ turn: inout Turn<KeeperModel<State>>) -> Bool {
+        let leaveEndWaiters = leaveEndWaiterCounts(&turn)
+        return Self.waitCountReached(kind, atLeast: atLeast, initialization: (arrivals.initialization, didInitialize),
+                                     freezes: arrivals.freezes, leaveEndWaiters: leaveEndWaiters)
+    }
+
+    private static func waitCountReached(
+        _ kind: KeeperWaitCount, atLeast: Int, initialization: (arrivals: Int, ended: Bool), freezes: Int, leaveEndWaiters: [PlayerID: Int]
+    ) -> Bool {
+        switch kind {
+        case .initialization: initialization.arrivals >= atLeast || initialization.ended
+        case .freezeRegistrations: freezes >= atLeast
+        case let .leaveEnd(player): (leaveEndWaiters[player] ?? 0) >= atLeast
+        }
+    }
+
+    /// The joins waiting now on each leave in flight.
+    private func leaveEndWaiterCounts(_ turn: inout Turn<KeeperModel<State>>) -> [PlayerID: Int] {
+        var counts: [PlayerID: Int] = [:]
+        for (player, generation) in leavesInFlight {
+            counts[player] = turn.waiterCount(on: .leaveEnd(player, generation: generation))
+        }
+        return counts
+    }
+
+    /// Answers the `.awaitWaitCount` callers whose count is reached, at the end of a step.
+    mutating func answerWaitCountWaits(arrivals: (initialization: Int, freezes: Int), _ turn: inout Turn<KeeperModel<State>>) {
+        // Test-only work: skipped unless a `.waitCount` caller is still parked (Review r2 on #1074).
+        guard coreBarrierWaits.waitCountParked > 0 else { return }
+        let leaveEndWaiters = leaveEndWaiterCounts(&turn)
+        let initialization = (arrivals.initialization, didInitialize), freezes = arrivals.freezes
+        var parked = 0
+        let released = turn.release { key in
+            guard case let .waitCount(kind, atLeast) = key else { return false }
+            parked += 1
+            return Self.waitCountReached(kind, atLeast: atLeast, initialization: initialization, freezes: freezes, leaveEndWaiters: leaveEndWaiters)
+        }
+        // The recount: the `.waitCount` callers the barrier still holds.
+        coreBarrierWaits.waitCountParked = parked - released.count
+        for wait in released { turn.reply(to: wait.caller, .success(.done)) }
     }
 
     /// Answers each `.awaitActionJobs` caller whose jobs have all left the job table, after a
@@ -2248,7 +2458,7 @@ extension KeeperModel {
     mutating func syncDueStep(
         _ behavior: KeeperBehavior<State>,
         _ store: KeeperSideStore,
-        now: ContinuousClock.Instant,
+        now fixedNow: ContinuousClock.Instant?,
         tickDeadline: ContinuousClock.Instant?,
         foldPending: Bool
     ) -> PendingFold? {
@@ -2264,6 +2474,9 @@ extension KeeperModel {
             if applyLateReentryOutsideFrame(behavior, store, since: violationsBefore, endsTicklessTurn: true) { return nil }
         }
         guard let transport = store.withSide({ side in side.storedSyncsInTurn ? side.attachedTransport : nil }) else { return nil }
+        // Read after the sync handler, as `runSync` reads it: a slow handler moves time toward
+        // the tick (Review r1 on #1074, L4).
+        let now = fixedNow ?? store.testHooks.syncNowForTesting?() ?? ContinuousClock.now
         // The coincident-sync rule, as in `runSync`: a tick due within the window takes the sync.
         if let deadline = tickDeadline, deadline - now <= behavior.coincidentSyncWindow {
             return foldSyncIntoTick(now: now, deadline: deadline, foldPending: foldPending)
@@ -2308,9 +2521,9 @@ extension KeeperModel {
         while true {
             let batch = nextInputTurnBatch(limit: LandKeeper<State>.inputTurnBatchLimit)
             guard !batch.isEmpty else {
-                // The keeper's drain end: the flag, then the probe. Its idle waiters are the
-                // actor's (`inputDrainIdleWaitersForTesting`): a core-driven test waits on the
-                // probe instead. The drain's `.inputDrain` hold is the keeper's alone until K2-2.
+                // The keeper's drain end: the flag, then the probe. Its idle waiters are answered
+                // at the step's end (`.awaitInputDrainIdle`, Review r2 on #1074). The drain's
+                // `.inputDrain` hold is the actor's alone: the core never takes it.
                 endInputDrain()
                 store.withSide { side in side.probe?("input-drain-end") }
                 if endsTickWork {
@@ -2665,7 +2878,7 @@ extension KeeperModel {
         let released = turn.release { key in
             switch key {
             case let .leaveEnd(player, generation): inFlight[player] != generation
-            case .requestedSyncWork: false
+            case .requestedSyncWork, .waitCount: false
             }
         }
         guard !released.isEmpty else { return false }
@@ -2704,7 +2917,11 @@ extension KeeperModel {
         case .syncWorkWait:
             // A withdrawn caller has its `CancellationError`; `endCore` releases these before
             // `endAll`, so an end answers one only if a wait slipped past it.
-            if case .ended = why { turn.reply(to: ended.caller, .success(.done)) }
+            switch why {
+            case .ended: turn.reply(to: ended.caller, .success(.done))
+            case .withdrawn, .answered: break
+            case .timedOut: preconditionFailure("K2-2: a requested-sync-work wait has no timeout")
+            }
         case let .joinAfterLeave(decided, _):
             switch why {
             case .withdrawn, .answered:

@@ -362,7 +362,8 @@ struct LandKeeperInputTurnTests {
         #expect(await f.keeper.currentState().total == 100)
     }
 
-    @Test("the 64-input cap: other keeper jobs run between two input turns, without a recorder")
+    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
+    @Test("the 64-input cap: other keeper jobs run between two input turns, without a recorder", .actorPath)
     func otherJobsRunBetweenInputTurns() async throws {
         let f = try await InputTurnFixture.make()
         let keeper = f.keeper
@@ -408,7 +409,8 @@ struct LandKeeperInputTurnTests {
         #expect(await keeper.currentState().total == count)
     }
 
-    @Test("a tickless client event's caller returns once its turn applied it (#55)")
+    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
+    @Test("a tickless client event's caller returns once its turn applied it (#55)", .actorPath)
     func clientEventCallerWaitsForItsTurn() async throws {
         let f = try await InputTurnFixture.make()
         let before = await f.keeper.currentState().total
@@ -430,22 +432,36 @@ struct LandKeeperInputTurnTests {
         #expect(try await caller.value == before + 3)
     }
 
-    @Test("a throwing tickless client event's error reaches its caller once, and the event isn't run again (#55)")
-    func throwingClientEventFailsItsCallerOnce() async throws {
-        let f = try await InputTurnFixture.make()
+    /// On both paths (Review r2 on #1074: it holds nothing the core lacks). Each path throws
+    /// with its own amount, so the shared run counter tells the two apart.
+    @Test("a throwing tickless client event's error reaches its caller once, and the event isn't run again (#55)", arguments: [LandKeeperPath.actor, .core])
+    func throwingClientEventFailsItsCallerOnce(path: LandKeeperPath) async throws {
+        let f = try await LandKeeperTesting.$path.withValue(path) { try await InputTurnFixture.make() }
+        #expect((f.keeper.liveTurns != nil) == (path == .core))
         let runs = InputTurnEventRuns.shared
+        let bad = path == .actor ? -7 : -11
         let before = await f.keeper.currentState().total
-        await #expect(throws: InputTurnHandlerError.self) { try await f.sendBump(-7) }
-        #expect(runs.value(-7) == 1)
+        // Bounded (Review r3 on #1074): each input is awaited at most the hang bound.
+        guard case let .finished(.success(thrown)) = await raceDeadline(.seconds(10), { () async -> Bool in
+            do { try await f.sendBump(bad); return false } catch { return error is InputTurnHandlerError }
+        }) else {
+            Issue.record("the throwing event never returned"); return
+        }
+        #expect(thrown, "the event's handler error didn't reach its caller")
+        #expect(runs.value(bad) == 1)
         // A later input's turn doesn't run the failed event again.
-        try await f.sendBump(2)
-        try await f.add(1)
-        #expect(runs.value(-7) == 1, "the failed event ran again")
+        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { () async -> Bool in
+            do { try await f.sendBump(2); try await f.add(1); return true } catch { return false }
+        }) else {
+            Issue.record("the later inputs never returned, or threw"); return
+        }
+        #expect(runs.value(bad) == 1, "the failed event ran again")
         #expect(await f.keeper.currentState().total == before + 3)
         #expect(await f.keeper.pendingItemSequencesForTesting().isEmpty)
     }
 
-    @Test("client events applied by one drain each get their own outcome; no in-flight work is left behind")
+    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
+    @Test("client events applied by one drain each get their own outcome; no in-flight work is left behind", .actorPath)
     func clientEventsInOneDrainGetTheirOwnOutcomes() async throws {
         let f = try await InputTurnFixture.make()
         let before = await f.keeper.currentState().total
@@ -509,7 +525,8 @@ struct LandKeeperInputTurnTests {
         #expect(!records.all.contains(where: { $0.level >= .error }), "records: \(records.all)")
     }
 
-    @Test("a client event queued behind the shutdown gets landClosed when the shutdown turn drops it; the adapter sends no error frame (#55)")
+    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
+    @Test("a client event queued behind the shutdown gets landClosed when the shutdown turn drops it; the adapter sends no error frame (#55)", .actorPath)
     func queuedClientEventDroppedAtShutdownSendsNoErrorFrame() async throws {
         let records = InputTurnLogRecords()
         let f = try await InputTurnFixture.make(logger: Logger(label: "input-turn-test") { _ in
@@ -601,7 +618,8 @@ struct LandKeeperInputTurnTests {
         #expect(total == 3, "state \(total)")
     }
 
-    @Test("a throw at P in a batch: the input before P succeeds, P fails and is removed")
+    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
+    @Test("a throw at P in a batch: the input before P succeeds, P fails and is removed", .actorPath)
     func throwAfterInnocentInputInOneBatch() async throws {
         let f = try await InputTurnFixture.make()
         let gate = InputTurnGate()

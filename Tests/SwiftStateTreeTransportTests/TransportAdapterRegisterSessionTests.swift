@@ -238,7 +238,10 @@ struct TransportAdapterRegisterSessionTests {
         #expect(await f.keeper.currentState().bumps == 1)
     }
 
-    @Test("A registration issued while a library join holds the membership queue runs after it")
+    // `.actorPath`: it holds the join at `.join`, between its checks and its insert, a seam the
+    // core doesn't have (J2 and the insert are one step); the adapter's ordering is the same on
+    // both paths. K9's hold-point cleanup: `.join` has no core seam.
+    @Test("A registration issued while a library join holds the membership queue runs after it", .actorPath)
     func registrationWaitsForQueuedJoin() async throws {
         let f = await RegisterSessionFixture()
         let joinGate = TestGate()

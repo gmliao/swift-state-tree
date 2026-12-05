@@ -432,7 +432,7 @@ def main():
         parts.append(re.sub(r"(?m)^### ", "#### ", tables(record)))
     md = "\n".join(parts)
     if args.check:
-        readme = (TOPIC / "README.md").read_text(encoding="utf-8")
+        readme = (TOPIC / "README.md").read_text(encoding="utf-8")  # ci-prose: deep-research/**/README*.md
         ok = results_section(readme).strip() == md.strip()
         print("OK" if ok else "MISMATCH")
         sys.exit(0 if ok else 1)

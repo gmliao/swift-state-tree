@@ -43,7 +43,8 @@ private func expectAligned(_ keeper: LandKeeper<HeldFailureState>, _ step: Strin
 
 @Suite("The failure table and the action tables", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct HeldFailureTableTests {
-    @Test("A core's input-turn wait on the keeper's own side is a violation, counted at a check site (#700 K2-1)")
+    // `.actorPath`: plants a core wait on the actor keeper's own side, a violation there; on the core that side is the core's, where the wait is legal
+    @Test("A core's input-turn wait on the keeper's own side is a violation, counted at a check site (#700 K2-1)", .actorPath)
     func coreInputWaitOnTheKeepersSideIsAViolation() async throws {
         let keeper = await keeper(tick: false)
         await expectAligned(keeper, "before")
@@ -155,7 +156,8 @@ struct HeldFailureTableTests {
         #expect(await keeper.failureTableCountForTesting() == 0)
     }
 
-    @Test("The input-turn result setter consumes the failure it displaces")
+    // `.actorPath`: trap: writes the actor's queue or outcome table (`setInputTurnResultForTesting` / `appendPendingItemForTesting` / `removePendingItemForTesting`)
+    @Test("The input-turn result setter consumes the failure it displaces", .actorPath)
     func inputTurnResultSetterConsumesWhatItDisplaces() async throws {
         let keeper = await keeper(tick: true)
         await keeper.setInputTurnResultForTesting(900, .failure(HeldFailureError(token: 1)))

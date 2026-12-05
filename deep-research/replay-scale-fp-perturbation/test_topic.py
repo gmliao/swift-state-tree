@@ -497,7 +497,7 @@ class CheckPerturb31(unittest.TestCase):
         self.assertTrue(any(e.startswith("control") for e in self.errors(controls=controls)))
 
     def test_the_readme_tables_are_the_regenerated_ones(self):
-        readme = (TOPIC / "README.md").read_text(encoding="utf-8")
+        readme = (TOPIC / "README.md").read_text(encoding="utf-8")  # ci-prose: deep-research/**/README*.md
         tables = regenerate.section_tables(readme, regenerate.PERTURB31_HEADING)
         self.assertEqual([t.strip() for t in tables],
                          [t.strip() for t in regenerate.perturb31_tables(self.runs, self.controls)])

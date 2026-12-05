@@ -329,6 +329,7 @@ def self_test():
     def prose(name, want, e=None, **kw):
         check(name, decide(e or env(), W, fake(**kw))[0], want)
 
+    # ci-prose: fixtures begin
     prose("prose only", True, compare={(A, B): cmp(["Notes/plans/p.md", "docs/x.md", "README.md"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS)
     prose("one code file", False, compare={(A, B): cmp(["Notes/p.md", "Sources/A/x.swift"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS)
     prose("a .docc file", False, compare={(A, B): cmp(["Sources/S/S.docc/Core.md"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS)
@@ -407,6 +408,7 @@ def self_test():
 
     # run(): a prose-only push writes the output and cancels nothing.
     api = fake(compare={(A, B): cmp(["Notes/p.md"])}, runs_on=FULL_ON_A, jobs=FULL_JOBS, branch_runs=[brun(1, A, "T1")])
+    # ci-prose: fixtures end
     run(W, env(), api, None)
     check("a prose-only push cancels nothing", [p for m, p in api.calls if m == "POST"], [])
 
