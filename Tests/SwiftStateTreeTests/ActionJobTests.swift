@@ -935,17 +935,24 @@ struct ActionJobLimitTests {
             // The canceller settles the race on its own thread and stops there, before its
             // handler returns. The job sees the outcome; the runtime lets it leave its
             // cancellation handler only once the canceller's handler returned.
-            let canceller = Task.detached {
+            // A Foundation thread, not a task: its wait blocks no cooperative pool thread, so the
+            // test blocks one (the job's, in `beforeRaceWaitForTesting`, inherent: the hook is
+            // synchronous) and needs at least two (#1077). Outside a task, `withValue` binds the
+            // hook for the thread, and `cancel()` runs the handler on it.
+            let cancelled = SyncSignal()
+            let canceller = Thread {
                 ResolverDeadline.$afterRaceSettledForTesting.withValue({
                     settled.signal()
                     proceed.wait()
                 }) {
                     caller.cancel()
                 }
+                cancelled.signal()
             }
+            canceller.start()
             _ = try await withinDeadline("the race is settled") { await settled.waitAsync() }
             proceed.signal()
-            await canceller.value
+            _ = try await withinDeadline("the canceller returns") { await cancelled.waitAsync() }
             expectCancellation(try await withinDeadline("the cancelled caller") { await caller.result })
             #expect(metrics.snapshot.abandonedActions == 1, "counted when the race was settled")
             #expect(await counts(keeper) == [1, 0], "the job keeps its place while its resolver runs")

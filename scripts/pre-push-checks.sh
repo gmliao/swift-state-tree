@@ -51,8 +51,9 @@
 #   readers     deep-research didn't change: each deep-research test that reads files outside
 #               deep-research/ runs when one of the paths it reads changed (the table below): the
 #               server env list against Sources (#513), the pipefail-reader check against every
-#               tracked shell script, the sync-lag defaults against Sources and ws-loadtest, the
-#               state-shape fixtures, and the ignore rules the record paths rely on
+#               tracked shell script, `bash -n` over every workflow's bash `run:` blocks, the
+#               sync-lag defaults against Sources and ws-loadtest, the state-shape fixtures, and
+#               the ignore rules the record paths rely on
 # Not covered (the build-slot verification and the push's own CI): swift build and test (with
 # them the SwiftSyntax lint tests), E2E, generated schemas and codegen, the TypeScript SDK and
 # ws-loadtest tests.
@@ -269,6 +270,7 @@ fi
 readers="$(cat <<'EOF'
 serverenv	^Sources/	deep-research/test_serverenv.py	
 pipefail-readers	\.(sh|bash)$|^\.github/workflows/[^/]*\.ya?ml$	deep-research/test_pipefail_readers.py	
+workflow-bash-syntax	^\.github/workflows/[^/]*\.ya?ml$	deep-research/test_workflow_bash_syntax.py	
 sync-lag-defaults	^Sources/SwiftStateTreeTransport/(SyncLag|TransportEnvKeys)\.swift$|^Examples/GameDemo/ws-loadtest/src/worker\.ts$	deep-research/network-impairment-2026-11/test_topic.py	SyncLagDefaults
 stateshape-fixtures	^Examples/GameDemo/ws-loadtest/tests/fixtures/	deep-research/entity-delta-baseline/test_stateshape.py	
 runmeta-ignored	(^|/)\.gitignore$	deep-research/test_runmeta_dirty.py	
