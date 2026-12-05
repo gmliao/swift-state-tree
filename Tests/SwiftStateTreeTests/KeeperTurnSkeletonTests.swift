@@ -680,16 +680,17 @@ struct KeeperTurnSkeletonTests {
     func initializationReentryAtEveryPortCall() async throws {
         var reentered: [Int] = []
         for n in 1...30 {
-            // Armed before the attach: the core can start the initialization from `setTransport`.
-            let keeper = makeKeeper(recording: true, onInitialize: true)
+            // Built with the initialization deferred: a keeper's eager start (an unstructured task
+            // in its init) would race the attach below, and an initialization that ran first
+            // makes no port call. `awaitInitialization` starts it, after the attach.
+            let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+                makeKeeper(recording: true, onInitialize: true)
+            }
             let transport = TurnSkeletonReenteringTransport(reenter: .nthCallInBody)
             transport.attach(keeper)
             transport.armNthCallInBody(n)
             await keeper.setTransport(transport)
             await keeper.awaitInitialization()
-            // The joins read after the phase can run in a sync turn the initialization
-            // requested, after the wait above returned.
-            await keeper.waitForRequestedSyncTurnsForTesting(atMost: 0)
             guard transport.reenteredAtNth else {
                 #expect(keeper.failure == nil, "past the last call (\(n))")
                 break
