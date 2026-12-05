@@ -22,7 +22,9 @@ A called job that itself calls a local workflow passes on what it can have: its 
 its workflow's) capped by the grant it got, or that grant when it has neither, and the check
 follows the call. A workflow whose only event is `workflow_call` never runs on its own, so its
 calls are checked only from its callers; one with other events is also checked as a caller with its
-own grant. External calls (`uses: owner/repo/...@ref`) are out of scope.
+own grant. External calls (`uses: owner/repo/...@ref`) are out of scope, except that a call naming
+this repository (GITHUB_REPOSITORY, else the origin remote) is refused: it runs the callee at that
+ref, which the check can't read, so a call into this repository must be `./`.
 
 The reader is narrow and strict, for this repository's layout (no YAML library: the hook's
 container has none). Top-level keys at column 0, jobs at two spaces under `jobs:`, a job's keys at
@@ -42,7 +44,9 @@ Exit: 0 every call grants enough, 1 a call grants less than a callee asks, 2 unr
 """
 import contextlib
 import io
+import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -59,6 +63,7 @@ SCOPE_LINE = re.compile(r"([a-z-]+):\s*([a-z]+)\s*(?:#.*)?$")
 FLOW = re.compile(r"\{\s*(.*?)\s*\}")
 LOCAL_CALL = re.compile(r"\./\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)")
 EXTERNAL_CALL = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@[A-Za-z0-9_./-]+")
+REMOTE = re.compile(r"[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 # Job key lines that start like this are refused: a complex key, a merge key, a flow mapping or
 # sequence as the job's body, an anchor, alias or tag, a quoted key.
 KEY_REFUSED = ("?", "<<", "{", "[", "&", "*", "!", '"', "'")
@@ -250,14 +255,33 @@ def capped(own, grant: dict) -> dict:
     return dict(grant) if own is None else {s: min(own[s], grant[s]) for s in SCOPES}
 
 
-def findings(root: Path, default: str = "read") -> list:
+def own_repository(root: Path):
+    """This repository's `owner/name`: GITHUB_REPOSITORY in CI, else the origin remote's URL, else
+    None (a tree with neither, such as a self-test fixture, skips the self-call refusal)."""
+    name = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not name:
+        out = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True, encoding="utf-8")
+        m = REMOTE.search(out.stdout.strip()) if out.returncode == 0 else None
+        name = m.group(1) if m else ""
+    return name.lower() or None
+
+
+def findings(root: Path, default: str = "read", own=None) -> list:
     folder = root / WORKFLOWS
     cache = {}
 
     def load(file_name: str):
         if file_name not in cache:
             path = folder / file_name
-            cache[file_name] = read_workflow(file_name, path.read_text(encoding="utf-8")) if path.is_file() else None
+            wf = read_workflow(file_name, path.read_text(encoding="utf-8")) if path.is_file() else None
+            for job, entry in (wf["jobs"].items() if wf else ()):
+                # This repository called by name runs the callee at that ref, which the check can't
+                # read: refused, so a call into this repository is always `./` and always checked.
+                if own and entry["uses"] and EXTERNAL_CALL.fullmatch(entry["uses"]) \
+                        and "/".join(entry["uses"].split("/")[:2]).lower() == own:
+                    raise Unreadable(f"{file_name} job {job} calls this repository by name, "
+                                     f"{entry['uses']!r}: call it as ./{WORKFLOWS}/<file>")
+            cache[file_name] = wf
         return cache[file_name]
 
     problems = []
@@ -298,9 +322,9 @@ def findings(root: Path, default: str = "read") -> list:
     return problems
 
 
-def check(root: Path, default: str = "read") -> int:
+def check(root: Path, default: str = "read", own=None) -> int:
     try:
-        problems = findings(root, default)
+        problems = findings(root, default, own if own is not None else own_repository(root))
     except Unreadable as e:
         print(f"check-workflow-permissions: unreadable: {e}", file=sys.stderr)
         return 2
@@ -355,6 +379,7 @@ jobs:
 """
 
 READ = "permissions:\n  contents: read"
+OWN = "me/repo"  # the fixtures' own repository, for the self-call refusal
 GATE = "    permissions:\n      contents: read\n      actions: write"
 
 
@@ -514,6 +539,12 @@ def self_test() -> bool:
         ("another key quoted (an escape could spell uses)",
          {"caller.yml": caller(READ).replace("    needs: gate", '    "needs": gate'), "callee.yml": callee()},
          "read", "unreadable"),
+        ("this repository called by name, any case (#1082 review r3)",
+         {"caller.yml": caller(READ).replace("./.github/workflows/callee.yml", "Me/Repo/.github/workflows/callee.yml@main"),
+          "callee.yml": callee(job_perms=GATE)}, "read", "unreadable"),
+        ("another repository with this one's name as a prefix is external",
+         {"caller.yml": caller(READ).replace("./.github/workflows/callee.yml", "me/repo2/.github/workflows/callee.yml@main")},
+         "read", 0),
         ("a call cycle", {"caller.yml": caller(READ), "callee.yml": callee() + "  back:\n    uses: ./.github/workflows/callee.yml\n"},
          "read", "unreadable"),
         ("an unknown scope", {"caller.yml": caller("permissions:\n  content: read"), "callee.yml": callee()}, "read", "unreadable"),
@@ -549,7 +580,7 @@ def self_test() -> bool:
             for file_name, text in files.items():
                 (root / WORKFLOWS / file_name).write_text(text, encoding="utf-8")
             try:
-                got = findings(root, default)
+                got = findings(root, default, OWN)
             except Unreadable as e:
                 got = "unreadable"
                 detail = str(e)
@@ -574,11 +605,19 @@ def self_test() -> bool:
             for file_name, text in files.items():
                 (root / WORKFLOWS / file_name).write_text(text, encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                got = check(root)
+                got = check(root, own=OWN)
             if got != want:
                 failures += 1
                 print(f"FAIL exit code: expected {want}, got {got}", file=sys.stderr)
-    total = len(cases) + len(exits)
+    # The origin URL forms own_repository reads.
+    remotes = (("git@github.com:Owner/Name.git", "Owner/Name"), ("https://github.com/owner/name", "owner/name"),
+               ("https://github.com/owner/name.git/", "owner/name"), ("ssh://git@github.com/o/n.git", "o/n"))
+    for url, want in remotes:
+        m = REMOTE.search(url)
+        if not m or m.group(1) != want:
+            failures += 1
+            print(f"FAIL remote {url!r}: expected {want!r}, got {m and m.group(1)!r}", file=sys.stderr)
+    total = len(cases) + len(exits) + len(remotes)
     print(f"check-workflow-permissions self-test: {total - failures}/{total} passed")
     return failures == 0
 
