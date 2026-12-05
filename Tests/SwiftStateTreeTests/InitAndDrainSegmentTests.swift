@@ -226,8 +226,6 @@ private final class SegmentTransport: LandKeeperTransport, @unchecked Sendable {
     var destroyedCount: Int { lock.withLock { destroyed } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {
         lock.withLock { destroyed += 1 }
         await gate?.enterAndWait()

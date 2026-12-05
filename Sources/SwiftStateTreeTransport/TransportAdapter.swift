@@ -5322,15 +5322,6 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         (pendingEventManager.targetedEventCount, pendingEventManager.broadcastEventCount)
     }
 
-    /// The keeper's broadcast-only request (`syncBroadcastOnlyFromTransport`): one sync-only turn
-    /// on the keeper, now, as `_syncNowImpl` (#546 L2b). A full phase covers broadcast-only
-    /// changes. A frozen land's turn leaves its sync to the resume, so the request defers once,
-    /// through the keeper. Like any requested turn, it can still run between an output gate's
-    /// close and its failure submit and flip a waiting join there (pre-existing, #704).
-    func _syncBroadcastOnlyImpl() async {
-        _ = await keeper.syncTurnNow(via: self, reason: .broadcastOnly)
-    }
-
     /// `withoutDroppedFields` for every pending update, each filtered by the per-player fields
     /// dropped for its own player (its broadcast patches were filtered with the broadcast diff).
     /// An update left with no change is not sent (one typed `.firstSync` is kept: it may reset a

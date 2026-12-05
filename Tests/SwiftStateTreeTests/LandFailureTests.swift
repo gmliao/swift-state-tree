@@ -107,8 +107,6 @@ private final class FailingInTurnTransport: LandKeeperTransport, @unchecked Send
     var destroyed: Int { lock.lock(); defer { lock.unlock() }; return destroyedStorage }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async { lock.withLock { destroyedStorage += 1 } }
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(

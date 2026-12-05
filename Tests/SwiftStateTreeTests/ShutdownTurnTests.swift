@@ -141,8 +141,6 @@ private final class ShutdownInTurnTransport: LandKeeperTransport, @unchecked Sen
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {
         lock.withLock { events += 1 }
     }
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(

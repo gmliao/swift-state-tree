@@ -906,8 +906,6 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     var witnessCount: Int { lock.withLock { witnessCalls } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async { trace.append("sendEvent \(event) to \(target)") }
-    func syncNowFromTransport() async { trace.append("syncNow") }
-    func syncBroadcastOnlyFromTransport() async { trace.append("syncBroadcastOnly") }
     /// Holds the port's `onLandDestroyed` once armed (a case reads the land mid-notify).
     let destroyedHold = CoreDiffArmedGate()
     func onLandDestroyed() async {

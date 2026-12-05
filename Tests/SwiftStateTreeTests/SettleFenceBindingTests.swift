@@ -7,8 +7,6 @@ import Testing
 /// A settle port that runs in turn for any keeper and answers an empty settle.
 private final class SettlePortFake: LandKeeperSettlePort, @unchecked Sendable {
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(

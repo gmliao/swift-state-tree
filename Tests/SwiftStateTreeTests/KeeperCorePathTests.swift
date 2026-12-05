@@ -23,8 +23,6 @@ private final class WitnessCountingTransport: LandKeeperTransport, @unchecked Se
     var closedFor: [String] { lock.withLock { closes } }
     func closeOutputs(for failure: LandFailure) { lock.withLock { closes.append(failure.detail) } }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { lock.withLock { asked += 1 }; return true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -41,8 +39,6 @@ private final class CycleTransport: LandKeeperTransport, @unchecked Sendable {
     func hold(_ keeper: AnyObject) { lock.withLock { held = keeper } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     private var destroyed = 0
     /// How many times the land told this transport it was destroyed.
     var destroyedCount: Int { lock.withLock { destroyed } }
@@ -61,8 +57,6 @@ private final class CycleTransport: LandKeeperTransport, @unchecked Sendable {
 private final class DestroyGatedTransport: LandKeeperTransport, @unchecked Sendable {
     let gate = TestGate()
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async { await gate.arrive() }
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -93,8 +87,6 @@ private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Send
     var joinsWaiting: Bool { lock.withLock { joinsWait } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     var hasJoinsAwaitingSync: Bool {
         lock.withLock {
@@ -126,8 +118,6 @@ private final class JoinsAwaitingTransport: LandKeeperTransport, @unchecked Send
 /// A settle port, as `SettleFenceBindingTests`' fake.
 private final class CoreSettlePort: LandKeeperSettlePort, @unchecked Sendable {
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -160,8 +150,6 @@ private final class ReenteringWitnessTransport: LandKeeperTransport, @unchecked 
     var reentryGotTicket: [Bool] { lock.withLock { answers } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool {
         if lock.withLock({ armed }), let keeper = keeper as? LandKeeper<RoutingPinState> {
@@ -860,8 +848,8 @@ struct KeeperCorePathTests {
             standIn = await keeper.transportForTesting
         }
         let released = try #require(standIn as? ReleasedLandTransport, "the released stand-in is attached after the drain")
-        await released.syncNowFromTransport()
         await released.sendEventToTransport(AnyServerEvent(type: "late", payload: AnyCodable([String: Int]())), to: .all)
+        await released.sendEventToTransport(AnyServerEvent(type: "later", payload: AnyCodable([String: Int]())), to: .all)
         #expect(await keeper.transportCallsAfterDestruction == 2, "late calls are counted, not dropped silently")
     }
 
@@ -1511,8 +1499,6 @@ private final class GatedDestroyTransport: LandKeeperTransport, @unchecked Senda
     let order: OrderLog
     init(gate: TestGate, order: OrderLog) { self.gate = gate; self.order = order }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {
         await gate.arrive()
         order.append("notified")
@@ -2128,8 +2114,6 @@ private final class KeepsEventsTransport: LandKeeperTransport, @unchecked Sendab
     }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(

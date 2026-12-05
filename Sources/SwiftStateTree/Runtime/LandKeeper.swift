@@ -847,23 +847,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
         switch behavior.config.mode {
         case .live:
-            for item in toFlush {
-                await transport?.sendEventToTransport(item.event, to: item.target)
-            }
-            // Record server events for verification when reevaluation recording is enabled
-            if let recorder = reevaluationRecorder, !toFlush.isEmpty {
-                let records = toFlush.map { item in
-                    ReevaluationRecordedServerEvent(
-                        kind: "serverEvent",
-                        sequence: item.sequence,
-                        tickId: item.tickId,
-                        typeIdentifier: item.event.type,
-                        payload: item.event.payload,
-                        target: ReevaluationEventTargetRecord.from(item.target)
-                    )
-                }
-                await recorder.recordServerEvents(tickId: tickId, events: records)
-            }
+            // A live keeper flushes on its core (K2-3).
+            preconditionFailure("LandKeeper: a live keeper's outputs flush on its core")
         case .reevaluation:
             if let sink = turnSide.replay?.reevaluationSink, !toFlush.isEmpty {
                 let records = toFlush.map { item in
@@ -880,20 +865,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             }
         }
 
-        await runSyncRequests(model.syncRequestsByTick.removeValue(forKey: tickId))
-    }
-
-    /// Runs the sync requests a tick's handlers made (`ctx.requestSyncNow()` and the like),
-    /// taken from `model.syncRequestsByTick` by the caller.
-    private func runSyncRequests(_ requests: SyncRequests?) async {
-        guard let req = requests else { return }
-        // In-turn paths take their own requests; one left here runs as a sync-only turn (a
-        // broadcast-only request runs the full phase, as in a turn). No live keeper sends a
-        // request through the legacy transport calls (#546 L2d); a re-evaluation keeper never
-        // did here (its replayed passes make their broadcast-only call where they run).
-        if syncsInTurn, req.syncNow || req.syncBroadcastOnly {
-            runSyncOnlyTurnIfInTurn()
-        }
+        // The tick's sync requests (`ctx.requestSyncNow()` and the like) are dropped: in-turn
+        // paths take their own, and a re-evaluation keeper's replayed passes make their
+        // broadcast-only call where they run (K2-3).
+        model.syncRequestsByTick.removeValue(forKey: tickId)
     }
 
 
@@ -1724,47 +1699,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 // The legacy replay path, until #612.
                 await replayInitializeBeforeTickZero()
                 request = withTurn { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
-            case let .runResolvers(resolving):
-                // In a task of their own, started through the run's box, which a land failure
-                // cancels (#955): the failure cancels the resolvers, not the initialization's
-                // task, so the record's hand-off after them is never cut. A failure that came
-                // first starts no task. A cancel of the initialization's task still reaches them.
-                let abandonment = resolverAbandonment(.onInitialize)
-                let result: Result<LandContext, any Error>
-                if let run = resolving.cancellation.start({
-                    Task { () -> Result<LandContext, any Error> in
-                        do {
-                            return .success(try await ResolverExecutor.executeInitializeResolvers(
-                                executors: resolving.executors,
-                                resolverContext: resolving.resolverContext,
-                                landContext: resolving.ctx,
-                                abandonment: abandonment
-                            ))
-                        } catch {
-                            return .failure(error)
-                        }
-                    }
-                }) {
-                    result = await withTaskCancellationHandler {
-                        await run.value
-                    } onCancel: {
-                        run.cancel()
-                    }
-                } else {
-                    result = .failure(CancellationError())
-                }
-                // Read here, on the initialization's task: a core step (K2-2) has no such task.
-                let initializationTaskCancelled = Task.isCancelled
-                request = withTurn { m, side, outputs in
-                    m.initializeResolved(behavior, &side, &outputs, resolving, result, initializationTaskCancelled: initializationTaskCancelled)
-                }
-            case let .submitRecord(record):
-                await submitTurnRecord(record)
-                request = withTurn { m, side, outputs in m.initializeRecorded(behavior, &side, &outputs) }
-            case .finish:
-                // A turn of its own after OnInitialize's: that turn's late re-entry backstop has
-                // run, so the guard sees a failure it applied.
-                request = withTurn { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
+            case .runResolvers, .submitRecord, .finish:
+                // Requested only by a live initialization, which runs on the core (K2-3).
+                preconditionFailure("LandKeeper: a live keeper initializes on its core")
             case .startLoops:
                 // In the segment the request came from: no await since its drain check.
                 configureLoops()
@@ -1969,7 +1906,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         guard model.debugActiveGeneration == generation else { return }
         model.debugActiveGeneration = nil
         model.debugFrozen = false
-        releaseServerInputsHeldWhileFrozen()
         let held = turnSide.debugHeldInputs
         turnSide.debugHeldInputs.removeAll()
         held.forEach { $0.resume() }
@@ -2050,17 +1986,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
 
-    /// Holds tickless intake while frozen. Returns when the freeze is released or the drain
-    /// starts (`releaseHeldInputsForDrain`); the intake then re-checks `rejectIfLandClosed`.
-    private func debugWaitWhileFrozen() async {
-        while model.debugFrozen, !isDraining {
-            await withCheckedContinuation { continuation in
-                turnSide.debugHeldInputs.append(continuation)
-                turnSide.probe?("input-held-frozen")
-            }
-        }
-    }
-
 
     /// `debugEndWork(_:)` for a caller outside a turn body.
     private func debugEndWork() {
@@ -2124,28 +2049,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let resolvedAtTick: Int64
     }
 
-
-    /// The OnJoin resolvers' await. If they throw or time out (#104), the join fails: in the
-    /// segment where the throw resumes, the entry goes if it is still this join's, so `players`
-    /// keeps no player that never joined, and an empty land gets back the destroy timer the
-    /// insert cancelled.
-    private func runOnJoinResolvers(
-        _ capture: OnJoinCapture,
-        _ resolverContext: ResolverContext,
-        _ landContext: LandContext
-    ) async throws -> [String: HeldResolverOutput] {
-        do {
-            return try await ResolverExecutor.executeResolvers(
-                executors: definition.lifetimeHandlers.onJoinResolverExecutors,
-                resolverContext: resolverContext,
-                landContext: landContext,
-                abandonment: resolverAbandonment(.onJoin)
-            ).getAllResolverOutputs()
-        } catch {
-            withTurn { m, side, outputs in m.onJoinResolversFailed(behavior, &side, &outputs, capture) }
-            throw error
-        }
-    }
 
 
 
@@ -2259,15 +2162,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 request = withTurn { m, side, outputs in
                     m.joinAfterAdmission(behavior, &side, &outputs, decided, sequence: joinSequence, entryGeneration: entryGeneration, admission: admission)
                 }
-            case let .runOnJoinResolvers(decided, capture, resolverContext, landContext):
-                let resolverOutputs = try await runOnJoinResolvers(capture, resolverContext, landContext)
-                request = try withTurn { m, side, outputs in
-                    try m.joinAppend(behavior, &side, &outputs, decided, capture, resolverOutputs: resolverOutputs, resolvedAtTick: m.lastCommittedTickId)
-                }
-            case let .awaitInputTurn(outcome, sequence):
-                // Registered in the same segment as the append's: no suspension since it.
-                _ = try await awaitInputTurn(sequence: sequence)
-                return outcome
+            case .runOnJoinResolvers, .awaitInputTurn:
+                // Only a live join has an OnJoin input, and a live keeper's join runs on its core;
+                // a re-evaluation keeper's join has none (K2-3).
+                preconditionFailure("LandKeeper: a re-evaluation keeper's join has no OnJoin input")
             case let .done(outcome):
                 return outcome
             }
@@ -2409,28 +2307,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     package func requestJoinSyncTurn() async {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.requestJoinSyncTurn() }
-        // Draining: the drain fails the waiting joins with `landClosed`, none flips now.
-        guard !isDraining, transportHasJoinsAwaitingSync, let transport else { return }
-        if hasPeriodicSync {
-            // A sync folded into the next tick (`inTurnSyncDue`) must not run ahead of that tick
-            // (coincident-sync rule): the tick turn's cadence sync flips the ready joins.
-            guard periodicJoinSyncAllowed, !model.inTurnSyncDue else { return }
-            model.joinSyncRequestTurnsForTesting += 1
-            runSyncOnlyTurn(transport: transport, joinSyncOnly: true)
-        } else {
-            model.joinSyncRequestTurnsForTesting += 1
-            runSyncOnlyTurn(transport: transport)
-        }
-    }
-
-    /// Whether a land with periodic sync runs a sync phase for its ready joins outside the
-    /// cadence now. Not while draining (the drain fails the waiting joins), and not after such a
-    /// sync was deferred by writer back-pressure, until a sync commits: the periodic sync
-    /// completes them then. So a backlog adds at most one extra deferred turn per episode per
-    /// land (`inTurnDeferredTurns`, and the profiler's `syncDeferredTurns`), not one per tick or
-    /// per registration.
-    private var periodicJoinSyncAllowed: Bool {
-        hasPeriodicSync && !isDraining && !model.joinSyncWaitsForCommit && transportHasJoinsAwaitingSync
+        // A re-evaluation keeper has no transport with joins that wait for a sync (K2-3).
     }
 
 
@@ -2677,27 +2554,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// before: it reaches the keeper only through an await (`completeAction`), so nothing of it
     /// runs on the keeper before this segment ends, and its handle is installed here.
 
-    /// A job's resolvers finished (or failed, or were cancelled): the worker's driver. After the
-    /// hold point, one turn body (`completeActionBody`) delivers the result.
-    fileprivate func completeAction(
-        sequence: Int64,
-        resolved: Result<[String: HeldResolverOutput], any Error>
-    ) async {
-        await holds.at(.actionComplete)
-        withTurn { m, side, outputs in
-            m.completeActionBody(behavior, &side, &outputs, sequence: sequence, resolved: resolved)
-        }
-    }
 
 
-
-
-    /// The abandoned resolvers of a completed job ended: it leaves the caps.
-    fileprivate func releaseCompletedActionJob(_ sequence: Int64) {
-        withTurn { m, side, outputs in
-            m.releaseCompletedActionJobBody(behavior, &side, &outputs, sequence)
-        }
-    }
 
     /// The caps on action jobs (`ActionJobLimits`), checked at intake before the sequence is
     /// taken: the session's jobs still registered (abandoned ones included), this land's
@@ -2717,37 +2575,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     package func awaitActionResult(sequence: Int64) async throws -> InputOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { await liveTurns.bindOwned(); return try await liveTurns.awaitActionResult(sequence: sequence) }
-        let box = turnSide.actions.jobTask(sequence)
-        let callerCancelled = box?.callerCancelled
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<InputOutcome, any Error>) in
-                guard let slot = model.actionSlots[sequence], turnSide.actions.slotWaiters[sequence] == nil else {
-                    continuation.resume(throwing: ActionResultUnavailable(sequence: sequence))
-                    return
-                }
-                // Cancelled before the wait began: same segment as the check below, so a
-                // completion can't run in between.
-                if Task.isCancelled {
-                    callerCancelled?.set()
-                    box?.cancel()
-                }
-                if let result = slot.result {
-                    model.actionSlots.removeValue(forKey: sequence)
-                    let taken = model.taken(behavior, &turnSide, result, path: .slot, sequence: sequence)
-                    // After both the removal and the take.
-                    model.checkActionTables(behavior, turnSide, #function)
-                    continuation.resume(with: taken)
-                    return
-                }
-                turnSide.actions.slotWaiters[sequence] = continuation
-                model.checkActionTables(behavior, turnSide, #function)
-                resumeSlotWatchers(KeeperSlotWatchKey(waiter: true, sequence: sequence))
-            }
-        } onCancel: {
-            // Synchronous: once `cancel()` returns, a completion that hasn't run yet won't deliver.
-            callerCancelled?.set()
-            box?.cancel()
-        }
+        // A re-evaluation keeper starts no action jobs (its `submit` returns before one), so it
+        // has no slot to read (K2-3).
+        throw ActionResultUnavailable(sequence: sequence)
     }
 
 
@@ -2980,14 +2810,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
 
-    private func resumeSlotWatchers(_ key: KeeperSlotWatchKey) {
-        guard !turnSide.actions.slotWatchers.isEmpty else { return }
-        turnSide.actions.slotWatchers.removeValue(forKey: key)?.forEach {
-            $0.continuation.yield()
-            $0.continuation.finish()
-        }
-    }
-
     /// Test hook, observation only: waits until every job registered so far has left the job
     /// table through the production paths (its completion, or the release once its abandoned
     /// resolvers ended). It never releases a job itself; a job that is never released keeps it
@@ -3082,44 +2904,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let request = withTurn { m, side, outputs in
             m.leaveBegin(behavior, &side, &outputs, playerID: playerID, clientID: clientID, sessionID: sessionID, entryGeneration: entryGeneration)
         }
-        try await driveLeave(request)
+        driveLeave(request)
     }
 
     /// The leave flow's driver (#700 K1b-5b §4.3): performs each request's await and runs the
     /// next segment in a turn body. A segment never awaits.
-    private func driveLeave(_ first: LeaveRequest) async throws {
-        var request = first
-        while true {
-            switch request {
-            case .done:
-                return
-            case let .runOnLeaveResolvers(capture, resolverContext, landContext):
-                let ctx: LandContext
-                do {
-                    ctx = try await ResolverExecutor.executeResolvers(
-                        executors: definition.lifetimeHandlers.onLeaveResolverExecutors,
-                        resolverContext: resolverContext,
-                        landContext: landContext,
-                        abandonment: resolverAbandonment(.onLeave)
-                    )
-                } catch {
-                    withTurn { m, side, outputs in
-                        m.leaveResolversFailed(behavior, &side, &outputs, capture, error: error)
-                    }
-                    throw error
-                }
-                let resolverOutputs = ctx.getAllResolverOutputs()
-                request = withTurn { m, side, outputs in
-                    // The resolvers' outputs, and the tick they finished at.
-                    m.leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: resolverOutputs, resolvedAtTick: m.lastCommittedTickId)
-                }
-            case let .awaitInputTurn(sequence):
-                // Registered in the same segment as the append's: no suspension since it.
-                _ = try await awaitInputTurn(sequence: sequence)
-                // L3: skipped when the input turn throws, as before.
-                withTurn { m, side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
-                return
-            }
+    private func driveLeave(_ first: LeaveRequest) {
+        // A re-evaluation keeper's leave applies no OnLeave input: `leaveBegin` answers `.done`.
+        // A live keeper's leave runs on its core (K2-3).
+        guard case .done = first else {
+            preconditionFailure("LandKeeper: a re-evaluation keeper's leave has no OnLeave input")
         }
     }
 
@@ -3163,39 +2957,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
     private func runForceShutdown() async {
-        // No turn when the drain has started (the empty-room timer), the initialization failed
-        // (#104), or in re-evaluation: as before, the players are cleared and the drain runs or
-        // is awaited.
-        guard drainTask == nil, !isDraining, model.initializationFailure == nil, behavior.config.mode == .live else {
-            model.players.removeAll()
-            turnSide.playerServices.removeAll()
-            model.rejoinReservations.removeAll()
-            model.dropPendingInputs(behavior, &turnSide, reason: "forceShutdown")
-            await shutdownIfIdle(cause: .forceShutdown)
-            return
-        }
-        // One synchronous segment: commit to the stop (no tick starts, and every drain caller
-        // answered from here on answers closed, #730), end a freeze (held intake then re-enters
-        // behind the shutdown), then wait for the tick in flight or queue the shutdown input.
-        model.shutdownRequested = true
-        endDebugFreezeForShutdown()
-        if definition.lifetimeHandlers.tickHandler != nil {
-            turnSide.probe?("shutdown-stop-gate")
-            await waitForTickInFlight()
-            // If the empty-room drain started during the wait, it is awaited instead.
-            if drainTask == nil, !isDraining {
-                await applyShutdownTurnBetweenTicks()
-            }
-        } else {
-            let sequence = model.sequence.take()
-            model.pendingItems.append(.shutdown(PendingShutdownItem(sequence: sequence, resolvedAtTick: model.lastCommittedTickId)))
-            turnSide.probe?("shutdown-queued")
-            scheduleInputDrain()
-            // Until the turn has applied, or an empty-room drain that started first has dropped
-            // the input (that drain is awaited below).
-            await withCheckedContinuation { turnSide.shutdownTurnWaiters.append($0) }
-        }
-        if model.shutdownTurnApplied { await holds.at(.shutdownTurnApplied) }
+        // A re-evaluation keeper (the only one this path serves since K2-3) takes no shutdown
+        // turn: the players are cleared and the drain runs or is awaited, as before.
+        model.players.removeAll()
+        turnSide.playerServices.removeAll()
+        model.rejoinReservations.removeAll()
+        model.dropPendingInputs(behavior, &turnSide, reason: "forceShutdown")
         await shutdownIfIdle(cause: .forceShutdown)
     }
 
@@ -3203,35 +2970,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     func runEmptyRoomShutdownForTesting() async {
         precondition(liveTurns == nil, "runEmptyRoomShutdownForTesting runs the actor's empty-room shutdown")
         await shutdownIfIdle(cause: .emptyTimeout)
-    }
-
-    /// Ends a debug freeze for `forceShutdown`, as `debugResume` does, except that the server
-    /// inputs accepted during the freeze stay out of the queue: the drain drops them, never
-    /// applied, as it would without the shutdown turn. Held intake and `debugFreeze` waiters
-    /// resume; the intake re-enters behind the shutdown input and is rejected.
-    private func endDebugFreezeForShutdown() {
-        guard let generation = model.debugActiveGeneration else { return }
-        model.debugReleasedGeneration = max(model.debugReleasedGeneration, generation)
-        // Its drain waiters wake before the drain flag is set: `shutdownRequested`, set first,
-        // tells them the land is closing.
-        model.debugActiveGeneration = nil
-        model.debugFrozen = false
-        let held = turnSide.debugHeldInputs
-        turnSide.debugHeldInputs.removeAll()
-        held.forEach { $0.resume() }
-        // Decided here: `.closed`, as `shutdownRequested` is set.
-        model.resumeDebugDrainWaiters(&turnSide) { _ in .released }
-    }
-
-    /// A tick land's shutdown turn (#382), between ticks: the stop gate is set and no tick is in
-    /// flight. It is a frame of its own, the tick ID the next tick would have taken, holding
-    /// only the shutdown. The turn changes no land state, so its state hash is the last tick's.
-    private func applyShutdownTurnBetweenTicks() async {
-        let record = withTurn { m, side, outputs in
-            m.shutdownTurnBetweenTicksBody(behavior, &side, &outputs)
-        }
-        guard let record else { return }
-        await submitTurnRecord(record)
     }
 
 
@@ -3321,38 +3059,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         enforcingLimits: Bool
     ) async throws -> ActionSubmission {
         try await ensureInitialized()
-        // In re-evaluation mode, actions come from ReevaluationSource, not from transport.
-        guard behavior.config.mode == .live else {
-            // Return empty response in re-evaluation mode.
-            return .completed(.none)
-        }
-
-        // Tickless lands apply actions immediately: hold them while frozen and count them as
-        // in-flight work (resolvers included) so `debugFreeze` drains them. Tick lands only
-        // queue the action here; ticks do not run while frozen.
-        let isTickless = definition.lifetimeHandlers.tickHandler == nil
-        if isTickless {
-            try rejectIfLandClosed()
-            await debugWaitWhileFrozen()
-        }
-        // The intake's segment (A1), in the same actor segment as the wait above: the work count
-        // begins in it, with the append and the waiter's turn. The caller's cancellation is read
-        // here, in the caller's task, and passed in.
-        let callerCancelled = Task.isCancelled
-        let request = try withTurn { m, side, outputs in
-            try m.actionIntakeBody(behavior, &side, &outputs, envelope, playerID: playerID, clientID: clientID, sessionID: sessionID,
-                                 ticket: ticket, enforcingLimits: enforcingLimits, isTickless: isTickless, callerCancelled: callerCancelled)
-        }
-        switch request {
-        case .done(let submission):
-            return submission
-        case .awaitInputTurn(let sequence):
-            // Tickless, delivered: an input turn applies it (with the other ready inputs) and
-            // returns its response. The work count ends after it, on success and on a throw.
-            defer { debugEndWork() }
-            try rejectIfAppendedInputDropped(sequence)
-            return .completed(try await awaitInputTurn(sequence: sequence))
-        }
+        // Live actions run on the keeper's core (K2-3); a re-evaluation keeper's come from its
+        // source, not from a transport.
+        return .completed(.none)
     }
 
     /// What the action intake's segment hands its driver (#700 K1b-5b, plan §4.4).
@@ -3413,31 +3122,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket) }
         try await ensureInitialized()
-        // In re-evaluation mode, events come from ReevaluationSource, not from transport.
-        guard behavior.config.mode == .live else {
-            return
-        }
-
-        // Tickless lands apply events right away (in a task below): hold them while frozen.
-        if definition.lifetimeHandlers.tickHandler == nil {
-            try rejectIfLandClosed()
-            await debugWaitWhileFrozen()
-        }
-
-        // The intake's segment (C1), in the same actor segment as the wait above.
-        let awaited = try withTurn { m, side, _ in
-            try m.clientEventIntake(behavior, &side, event, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket)
-        }
-        // A tickless land applies the event now, in an input turn the caller waits for, as an
-        // action's caller does (#55): it returns once the event is applied, or throws the
-        // handler's error. The segment registered the event and began its work count; the
-        // count ends after the turn, on success and on a throw.
-        if let sequence = awaited {
-            defer { debugEndWork() }
-            try rejectIfAppendedInputDropped(sequence)
-            _ = try await awaitInputTurn(sequence: sequence)
-        }
-        // A tick land applies the event in its next tick.
+        // Live events run on the keeper's core (K2-3); a re-evaluation keeper's come from its
+        // source, not from a transport.
     }
 
 
@@ -3478,35 +3164,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// append, or the hold while frozen. Exempt from the freeze; its kick starts the turn.
 
 
-    /// A tickless land applies server inputs in an input turn, as it does client events: a task,
-    /// counted as in-flight work from now (`debugFreeze` drains it), that waits for the turn
-    /// applying `sequence`. A tick land's next tick applies them.
-    private func kickServerInputTurn(upTo sequence: Int64) {
-        guard definition.lifetimeHandlers.tickHandler == nil else { return }
-        model.debugBeginWork()
-        startServerInputKick(upTo: sequence)
-    }
 
-    /// The kick's task (D14): its first await is the hold, then the wait for the turn applying
-    /// `sequence`, then the work count's end. Started by the kick, or by a body's staged start.
-    nonisolated func startServerInputKick(upTo sequence: Int64) {
-        Task { [weak self] in
-            guard let self else { return }
-            await self.holds.at(.serverInputKick)
-            _ = try? await self.awaitInputTurn(sequence: sequence)
-            await self.debugEndWork()
-        }
-    }
-
-
-    /// At the resume: queues the server inputs accepted during the freeze and starts their turn.
-    private func releaseServerInputsHeldWhileFrozen() {
-        guard !model.serverInputsHeldWhileFrozen.isEmpty else { return }
-        let held = model.serverInputsHeldWhileFrozen
-        model.serverInputsHeldWhileFrozen.removeAll()
-        model.pendingItems.append(contentsOf: held)
-        if let last = held.last { kickServerInputTurn(upTo: last.sequence) }
-    }
 
 
     /// Tests only: overrides `SERVER_INPUT_IN_FLIGHT_MAX_PER_LAND` for this keeper.
@@ -3834,7 +3492,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let recordedClientEvents = applied.recordedClientEvents
         let recordedLifecycleEvents = applied.recordedLifecycleEvents
         let recordedServerInputs = applied.recordedServerInputs
-        let shouldSyncBroadcastOnly = applied.shouldSyncBroadcastOnly
 
         // Record inputs to ReevaluationRecorder
         if let recorder = reevaluationRecorder,
@@ -3857,9 +3514,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             try? await recorder.flushIfNeeded(currentTick: recordingTickId)
         }
 
-        if shouldSyncBroadcastOnly {
-            await transport?.syncBroadcastOnlyFromTransport()
-        }
     }
 
     /// What `applyInputs` did: the records (failed inputs included) and each input's outcome.
@@ -4119,14 +3773,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // A tickless land in re-evaluation still steps through the recorded ticks: each step
         // applies that tick's recorded inputs and flushes their events under it (#268).
         let tickHandler = definition.lifetimeHandlers.tickHandler
-        if tickHandler == nil, behavior.config.mode == .live {
-            // Tickless: the ready inputs run as input turns (or join the drain in progress).
-            // This path returns after the drain: no tick segment follows it.
-            if model.scheduleInputDrain() {
-                await runInputDrain()
-            }
-            return
-        }
 
         // Double-check: if tickTask is nil, we're in shutdown, don't run (unless manually stepping)
         if !allowWhenNoTickTask {
@@ -4156,21 +3802,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 tickTask = nil
                 return
             }
-        }
-
-        // Every live tick is a turn (inputs, tick handler, events, and with a port the sync plan,
-        // commit and writer enqueue), with no suspension point; the recorder follows the turn.
-        if routesThroughTurn, let handler = tickHandler {
-            turnSide.probe?("turn-begin")
-            if inTurnYieldForTesting {
-                // Negative control (tests only): a suspension point inside the turn, which the
-                // reentrancy probe must detect.
-                await Task.yield()
-            }
-            // The slot is read once, in this segment (#546 L2d).
-            let output = runTickTurn(handler: handler, tickId: tickId, transport: syncsInTurn ? transport : nil)
-            await finishTickTurn(output)
-            return
         }
 
         // Recorded sequence watermarks for this tick (re-evaluation only; nil for older records).
@@ -4378,10 +4009,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             }
         }
 
-        // Sequence watermark W1 (before inputs). Live: captured synchronously, with no await
-        // since `nextTickId += 1`. Re-evaluation: restored after the source-loading awaits.
+        // Sequence watermark W1 (before inputs): restored after the source-loading awaits.
         restoreSequenceWatermark(replayWatermarks?.beforeInputs, tickId: tickId, point: "beforeInputs")
-        let sequenceBeforeInputs = model.sequence.next
 
         // Process pending actions before tick handler
         // Don't flush outputs yet - defer until after tick handler to ensure
@@ -4401,8 +4030,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                     "reason": .string(reason),
                 ])
             }
-        } else if await replayRecordedPasses(replayPasses, tickId: tickId) {
-            await transport?.syncBroadcastOnlyFromTransport()
+        } else {
+            // A re-evaluation keeper has no transport (decision A), so a replayed pass's
+            // broadcast-only request has no bridge to call (K2-3).
+            _ = await replayRecordedPasses(replayPasses, tickId: tickId)
         }
         // Replay of a tick land whose recorded failure ended this tick's inputs ends it the same way.
         let replayEndsHere = behavior.config.mode == .reevaluation && !isTickless && turnSide.replay?.replayFailureEnd?.tickId == tickId
@@ -4426,7 +4057,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // Sequence watermark W2 (before the tick handler). processPendingActions awaits after
         // its item loop, so inputs arriving then may have taken numbers since W1.
         restoreSequenceWatermark(replayWatermarks?.beforeTickHandler, tickId: tickId, point: "beforeTickHandler")
-        let sequenceBeforeTickHandler = model.sequence.next
 
         // The handler runs on the state in place, in one synchronous segment, with the land's
         // generator bound (`withHandlerStep`). A replayed shutdown frame (#382) runs no tick
@@ -4442,34 +4072,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // This represents the world state's current committed tick
         model.lastCommittedTickId = tickId
 
-        // Optionally record live per-tick state hash as ground truth for deterministic re-evaluation.
-        if behavior.config.enableLiveStateHashRecording, let recorder = reevaluationRecorder {
-            let enableStateSnapshotRecording = EnvHelpers.getEnvBool(
-                key: EnvKeys.Runtime.stateSnapshotRecording,
-                defaultValue: false
-            )
-            let (hash, snapshot) = model.liveStateHash(behavior, tickId: tickId)
-            await recorder.setStateHash(tickId: tickId, stateHash: hash)
-            if enableStateSnapshotRecording {
-                await recorder.recordStateSnapshot(tickId: tickId, stateSnapshot: snapshot)
-            }
-        }
-
         // Flush deterministic outputs (emitted events + sync requests) for this tick.
         await flushOutputs(forTick: tickId)
-
-        // Ensure we have a frame for every tick in live mode, even if no inputs occurred,
-        // and store this tick's sequence watermarks on it.
-        if let recorder = reevaluationRecorder {
-            await recorder.record(
-                tickId: tickId,
-                actions: [],
-                clientEvents: [],
-                lifecycleEvents: [],
-                sequenceBeforeInputs: sequenceBeforeInputs,
-                sequenceBeforeTickHandler: sequenceBeforeTickHandler
-            )
-        }
 
         // Note: Tick handler does NOT trigger automatic network sync
         // Network synchronization is handled separately by the sync mechanism
@@ -4489,35 +4093,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let record: ReevaluationTickRecord
     }
 
-    /// One tick turn, synchronous from the first input to the writer enqueue.
-    ///
-    /// Applies the ready inputs, runs the tick handler, takes the events emitted in this tick and
-    /// hands them to the transport in emit order, with the sync phase when it is due
-    /// (coincident-sync rule) or a handler requested one, all in this actor turn. Being
-    /// non-async, it cannot contain an `await`; the recorder submission is returned for
-    /// `finishTickTurn`.
-    private func runTickTurn(
-        handler: (inout State, LandContext) -> Void,
-        tickId: Int64,
-        transport: (any LandKeeperTransport)?
-    ) -> TickTurnOutput {
-        // The fold and the turn's start are taken here, as the turn starts: actor state the body
-        // can't reach (the loop driver's). The clock is read only for a fold.
-        let fold = pendingFold
-        pendingFold = nil
-        let foldStart = fold.map { _ in tickClockForTesting ?? ContinuousClock.now }
-        return withTurn { m, side, outputs in
-            m.tickTurnBody(behavior, &side, &outputs, handler: handler, tickId: tickId, transport: transport, fold: fold, foldStart: foldStart)
-        }
-    }
 
-
-
-    /// After a tick turn: one recorder submission with everything the turn recorded. Live mode
-    /// records a frame for every tick, even without inputs.
-    private func finishTickTurn(_ output: TickTurnOutput) async {
-        await submitTurnRecord(output.record)
-    }
 
 
     /// What initialization's turn body leaves for the work after it.
@@ -4621,7 +4197,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     private func noteReentry(through entry: String) {
         let reported = sentinel.noteRefusal(through: entry)
         notePendingFailure(reported)
-        sentinel.closeGate(transport ?? boundSyncRequester ?? reentryGateForTesting, for: reported)
+        sentinel.closeGate(transport ?? boundSyncRequester, for: reported)
     }
 
     /// A gate as an object when it is a class instance (`KeeperReentrySentinel.gateObject`).
@@ -4831,43 +4407,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
 
-    /// A sync-only turn (no inputs, no tick): the sync phase on the current state, synchronous,
-    /// with the dirty-flag clear in the same turn.
-    @discardableResult
-    private func runSyncOnlyTurn(transport: any LandKeeperTransport, joinSyncOnly: Bool = false) -> InTurnSyncResult {
-        // A failed land sends nothing more (#535): a scheduled repair, writer-drain retry or
-        // join-sync turn that runs after the failure returns here.
-        guard failure == nil else { return .skipped }
-        return withTurn { m, side, outputs in
-            KeeperModel<State>.syncOnlyTurnBody(&m, behavior, &side, &outputs, transport: transport, joinSyncOnly: joinSyncOnly)
-        }
-    }
-
-    /// A sync-only turn, if this keeper still runs in-turn sync (scheduled turns).
-    private func runSyncOnlyTurnIfInTurn() {
-        guard syncsInTurn, let transport else { return }
-        runSyncOnlyTurn(transport: transport)
-    }
 
 
-    fileprivate func runRetriedSyncOnlyTurn(_ followUp: SyncTurnFollowUp) {
-        // A newer binding's retry owns the mark; this one only retires its own.
-        if model.inTurnDrainRetryBinding == followUp.binding { model.inTurnDrainRetryBinding = nil }
-        defer { endRequestedSyncWork() }
-        runFollowUpSyncOnlyTurn(followUp)
-    }
-
-
-
-    fileprivate func runJoinSyncTurn(_ followUp: SyncTurnFollowUp) {
-        if model.joinSyncTurnBinding == followUp.binding { model.joinSyncTurnBinding = nil }
-        defer { endRequestedSyncWork() }
-        // `transportHasJoinsAwaitingSync` reads the slot: a keeper with no slot admits no in-turn
-        // join (`admitJoiningInTurn`), so it has none waiting.
-        guard !isDraining, transportHasJoinsAwaitingSync, acceptsSyncTurn(through: followUp) else { return }
-        model.joinSyncTurnsForTesting += 1
-        runSyncOnlyTurn(transport: followUp.port)
-    }
 
     // MARK: - Requested sync turns (#546 L2a)
 
@@ -4876,10 +4417,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// A box the side holds too, so a body and the refusing entries read one binding.
     private nonisolated let boundRequester: KeeperBoundRequester
     private var boundSyncRequester: (any LandKeeperTransport)? { boundRequester.port }
-    /// Tests (#700 K2-1's differential): the core twin's port, which a refused entry on this
-    /// (idle) source keeper closes, as the facade's sentinel will close the core's (plan §4.2
-    /// (a) point 2). Set by `coreTwinForTesting(transport:)`; nil on every other keeper.
-    private var reentryGateForTesting: (any LandKeeperTransport)?
 
     private func noteTransportBound() {
         model.hasHeldTransport = true
@@ -4887,35 +4424,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         model.syncBinding.rebind()
     }
 
-    /// Whether `port` is the port this keeper syncs through for a request: the attached transport,
-    /// or, on a keeper never attached, its first requester (bound now when none is). One
-    /// requester per keeper at a time. The follow-ups' pending state is kept per binding
-    /// generation, so a follow-up armed under an older binding never blocks the current one's.
-    private func bindSyncRequester(_ port: any LandKeeperTransport) -> Bool {
-        model.bindSyncRequester(turnSide, port)
-    }
 
 
-
-    /// The checks every requested turn and follow-up makes in its synchronous job: a live land,
-    /// not failed or draining, the port in-turn for this keeper (identity and the shared executor,
-    /// so its `assumeIsolated` is valid) and this keeper's binding, under the same binding
-    /// generation.
-    private func acceptsSyncTurn(through port: any LandKeeperTransport, binding: SyncTurnTicket?) -> Bool {
-        guard behavior.config.mode == .live, failure == nil, !isDraining else { return false }
-        guard port.runsSyncPhaseInTurn(of: self), bindSyncRequester(port) else { return false }
-        if let binding, !model.syncBinding.isCurrent(binding) { return false }
-        return true
-    }
-
-    private func acceptsSyncTurn(through followUp: SyncTurnFollowUp) -> Bool {
-        acceptsSyncTurn(through: followUp.port, binding: followUp.binding)
-    }
-
-    private func runFollowUpSyncOnlyTurn(_ followUp: SyncTurnFollowUp) {
-        guard acceptsSyncTurn(through: followUp) else { return }
-        runSyncOnlyTurn(transport: followUp.port)
-    }
 
     /// A request's ticket: the binding generation, captured by a delayed request before its delay
     /// (the repair, the lag timer's). `nil` when `port` may not request on this keeper. Failure
@@ -4925,8 +4435,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnTicket(via: port) } }
         // A failed or draining land binds no late requester (it would get `onLandDestroyed` without
         // its outputs closed); the job would reject the request anyway.
-        guard behavior.config.mode == .live, failure == nil, !isDraining, port.runsSyncPhaseInTurn(of: self), bindSyncRequester(port) else { return nil }
-        return model.syncBinding.current
+        // A re-evaluation keeper binds no requester: its sync phases are replayed (K2-3).
+        return nil
     }
 
     /// One requested sync-only turn through `port`, now, in this job: an outside request
@@ -4950,23 +4460,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             return .skipped
         }
         model.requestedSyncTurnsForTesting[reason, default: 0] += 1
-        guard acceptsSyncTurn(through: port, binding: ticket) else { return .skipped }
-        if let pending = turnSide.pendingSyncTurnAfterTurn,
-           ObjectIdentifier(pending.port as AnyObject) == ObjectIdentifier(port as AnyObject) {
-            turnSide.pendingSyncTurnAfterTurn = nil
-            endRequestedSyncWork()
-        }
-        return runSyncOnlyTurn(transport: port)
+        // A re-evaluation keeper runs no requested sync-only turn: its sync phases are replayed
+        // (K2-3).
+        return .skipped
     }
 
-
-    fileprivate func runPendingSyncTurnAfterTurn() {
-        // Consumed by an outside request meanwhile: retired without a turn.
-        guard let followUp = turnSide.pendingSyncTurnAfterTurn else { return }
-        turnSide.pendingSyncTurnAfterTurn = nil
-        defer { endRequestedSyncWork() }
-        runFollowUpSyncOnlyTurn(followUp)
-    }
 
     /// Tests: the binding a pending writer-drain retry was armed under, and the current binding.
     package var inTurnDrainRetryBindingForTesting: SyncTurnTicket? { modelCounter("inTurnDrainRetryBindingForTesting", refused: nil) { $0.inTurnDrainRetryBinding } }
@@ -4984,17 +4482,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     private var requestedSyncWorkWaitersForTesting: [Int: (atMost: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
     private var nextRequestedSyncWorkWaiterForTesting = 0
 
-
-    private func endRequestedSyncWork() {
-        model.requestedSyncWork -= 1
-        assert(model.requestedSyncWork >= 0, "requested sync work ended twice")
-        guard !requestedSyncWorkWaitersForTesting.isEmpty else { return }
-        let reached = requestedSyncWorkWaitersForTesting.filter { model.requestedSyncWork <= $0.value.atMost }
-        for (id, waiter) in reached {
-            requestedSyncWorkWaitersForTesting.removeValue(forKey: id)
-            waiter.continuation.resume()
-        }
-    }
 
     /// Tests: returns once no requested sync work is pending: no writer-drain retry, join-sync
     /// turn or requested turn armed and not yet run (its frames then are with the
@@ -5081,20 +4568,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// further failure of the same instance is a no-op (the first failure wins).
     package func submitLandFailure(_ failure: LandFailure) {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.submitLandFailure(failure) } }
-        guard behavior.config.mode == .live else { return }
-        guard !isDraining else {
-            behavior.logger.debug("A land failure after the land started ending; the first cause stays", metadata: [
-                "failure": .string(failure.description),
-            ])
-            return
-        }
-        let sequence = model.sequence.take()
-        model.pendingItems.append(.landFailure(PendingLandFailureItem(
-            sequence: sequence,
-            resolvedAtTick: model.lastCommittedTickId,
-            failure: failure
-        )))
-        kickServerInputTurn(upTo: sequence)
+        // A re-evaluation keeper's failures come from its replay, not from a transport (K2-3).
     }
 
     private var nextFailureWaiterForTesting: UInt64 = 0
@@ -5145,74 +4619,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
 
-    /// Waits until the input with `sequence` has run in an input turn, and returns its response:
-    /// the action's response, an empty one for other inputs, or the handler's error.
-    ///
-    /// Returns an empty response at once when the input is neither pending nor waiting for its
-    /// turn's record: a turn already applied it and nobody kept its outcome. Only a server
-    /// input's task registers late (its outcome is empty); actions, client events, joins and
-    /// leaves register in the same synchronous segment as their append, so their caller always
-    /// gets its own outcome, an error included.
-    /// An intake's driver, right after its segment: if the land failed in that segment's
-    /// backstop (`applyLateReentry`, in `withTurn`'s defer) and the failure dropped the input it
-    /// appended, the caller gets `landClosed`, not the `.none` that `awaitInputTurn` returns for
-    /// a sequence it can't find.
-    private func rejectIfAppendedInputDropped(_ sequence: Int64) throws {
-        guard failure != nil,
-              model.inputTurnResults[sequence] == nil,
-              !model.pendingItems.contains(where: { $0.sequence == sequence })
-        else { return }
-        throw LandInputRejection.landClosed
-    }
-
-    private func awaitInputTurn(sequence: Int64) async throws -> InputOutcome {
-        try await withCheckedThrowingContinuation { continuation in
-            guard model.inputTurnResults[sequence] != nil
-                || model.pendingItems.contains(where: { $0.sequence == sequence })
-            else {
-                continuation.resume(returning: .none)
-                return
-            }
-            turnSide.inputTurnWaiters[sequence] = continuation
-            scheduleInputDrain()
-        }
-    }
-
-    /// Schedules the input drain unless one is scheduled or running.
-    private func scheduleInputDrain() {
-        guard !model.inputDrainScheduled else { return }
-        model.inputDrainScheduled = true
-        Task { [weak self] in
-            await self?.runInputDrain()
-        }
-    }
-
-
-    /// Runs input turns until no ready input is left. Each turn takes an ordered snapshot of at
-    /// most `inputTurnBatchLimit` ready inputs; inputs arriving during a turn go to a later one.
-    /// Between turns the drain yields, so sync-only turns and other jobs interleave whether or
-    /// not a recorder is attached. The caller has set `inputDrainScheduled`.
-    fileprivate func runInputDrain() async {
-        await holds.at(.inputDrain)
-        while true {
-            let batch = model.nextInputTurnBatch(limit: Self.inputTurnBatchLimit)
-            if batch.isEmpty { break }
-            let mark = model.recorderSubmissionCount
-            let outcome = runInputTurn(batch)
-            if !outcome.record.isEmpty {
-                await submitTurnRecord(outcome.record)
-            } else {
-                model.enqueueTicklessTurnEnd(behavior, turnSide, since: mark)
-            }
-            model.resumeInputTurnWaiters(behavior, &turnSide, for: outcome.appliedItems)
-            await Task.yield()
-        }
-        model.endInputDrain()
-        turnSide.probe?("input-drain-end")
-        let idleWaiters = inputDrainIdleWaitersForTesting
-        inputDrainIdleWaitersForTesting.removeAll()
-        idleWaiters.forEach { $0.resume() }
-    }
 
 
     /// What an input turn did: its record and the inputs it applied (a failed one included).
@@ -5301,34 +4707,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             model.runSyncHandler(behavior, turnSide, handler)
         }
 
-        // In-turn sync: a sync-only turn at the sync loop's own interval, unless a tick is due
-        // within the coincident-sync window: then the sync folds into that tick turn, so it
-        // never overtakes a tick due at the same instant. An overdue tick (deadline already
-        // past, the tick loop late) counts as due: the frame then waits for that late tick,
-        // where the legacy path would send it now with the pre-tick state. Kept by design.
-        if syncsInTurn, let transport {
-            let now = syncClockForTesting ?? ContinuousClock.now
-            if tickTask != nil, let deadline = nextTickDeadline,
-               deadline - now <= coincidentSyncWindow
-            {
-                // Counted once per tick turn the sync waits for: a tick late by more than a sync
-                // interval folds the next iteration into the same turn, which is one cycle.
-                // The transport hears of it when that tick turn starts (`takePendingFold`).
-                // Keyed on the pending fold, not on `inTurnSyncDue`: a freeze drops the
-                // pending fold but keeps the due sync, and the fold after the resume counts.
-                if let fold = model.foldSyncIntoTick(now: now, deadline: deadline, foldPending: pendingFold != nil) {
-                    pendingFold = fold
-                }
-                return
-            }
-            runSyncOnlyTurn(transport: transport)
-        } else if behavior.config.mode == .reevaluation {
-            // A re-evaluation keeper with a transport: the runner's keeper has none and runs no
-            // loops (K2-3, decision A). The trap round decides this branch.
-            await transport?.syncNowFromTransport()
-        }
-        // A live keeper without a port has nothing to sync through: its transport runs its sync
-        // phase in turn or is refused at the attach (#546 L2d).
+        // A re-evaluation keeper has no transport to sync through (decision A): only the sync
+        // handler above runs. A live keeper syncs on its core (K2-3).
     }
 
 
@@ -5403,19 +4783,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         drainTask = task
         resumeDrainStartedWaitersForTesting()
         await task.value
-    }
-
-    /// The destruction proper: stop the loops, run the destroy handlers, notify the transport.
-    /// A reevaluation keeper skips all destroy handlers and goes straight to transport notification
-    /// (#826): the record holds no finalize event, so there is nothing to verify them against, and
-    /// their resolvers and AfterFinalize could reach outside services.
-    /// A failed land's teardown task (#535): tells the transport, then drains. Keeper-isolated,
-    /// so it starts only after the failing turn's synchronous segment ends, as when the task was
-    /// created in a keeper method.
-    fileprivate func runFailureTeardown(_ failure: LandFailure, transport: (any LandKeeperTransport)?) async {
-        await holds.at(.landFailedTeardown)
-        if let transport { await transport.landDidFail(failure) }
-        await drainAfterIdleCheck()
     }
 
     /// The drain's driver (#700 K2-1b): each segment runs in a turn body and returns the await
@@ -6177,51 +5544,22 @@ extension KeeperModel {
     ) {
         let sequence = item.sequence
         let resolverContext = makeResolverContext(behavior, ctx)
-        let keeperReference = side.keeperReference
-        // On a core the release is an effect its completion starts (`.actionJobRelease`); the
-        // keeper's comes from the abandonment's end.
-        let onCore = side.coreInputReplies.onCore
+        // Action jobs start on a core only (K2-3): the release is an effect its completion starts
+        // (`.actionJobRelease`).
+        precondition(side.coreInputReplies.onCore, "LandKeeper: an action job starts on a core")
         let abandonment = ResolverAbandonment(
             kind: .action,
             counter: side.sharedAbandonmentCounter,
             metrics: ResolverDeadline.metrics
-        ) { [weak keeperReference] in
-            guard !onCore else { return }
-            Task { await (keeperReference?.keeper as? LandKeeper<State>)?.releaseCompletedActionJob(sequence) }
-        }
+        ) {}
         actionSlots[sequence] = KeeperActionSlot()
         actionJobs[sequence] = KeeperActionJob(item: item, ticket: ticket, input: input)
         let box = side.actions.insertJobTask(sequence, abandonment: abandonment)
         actionJobsStarted += 1
-        if onCore {
-            // The step's end runs it as `.actionJob` (K2-2 plan, commit 0); `perform` installs
-            // its task in the box, as the staged start below does.
-            side.coreInputReplies.jobStarts.append(KeeperActionJobStart(
-                sequence: sequence, box: box, executors: executors, resolverContext: resolverContext, landContext: ctx))
-            checkActionTables(behavior, side, #function)
-            return
-        }
-        // A copy, so the task doesn't hop to the keeper for it: with no hook it returns at once.
-        let holds = side.holdPoints
-        outputs.stage { [weak keeperReference] in
-            let keeper = keeperReference?.keeper as? LandKeeper<State>
-            box.install(Task { [weak keeper] in
-                await holds.at(.actionJobStart)
-                let resolved: Result<[String: HeldResolverOutput], any Error>
-                do {
-                    let outputs = try await ResolverExecutor.executeResolvers(
-                        executors: executors,
-                        resolverContext: resolverContext,
-                        landContext: ctx,
-                        abandonment: abandonment
-                    )
-                    resolved = .success(outputs.getAllResolverOutputs())
-                } catch {
-                    resolved = .failure(error)
-                }
-                await keeper?.completeAction(sequence: sequence, resolved: resolved)
-            })
-        }
+        // The step's end runs it as `.actionJob` (K2-2 plan, commit 0); `perform` installs its
+        // task in the box.
+        side.coreInputReplies.jobStarts.append(KeeperActionJobStart(
+            sequence: sequence, box: box, executors: executors, resolverContext: resolverContext, landContext: ctx))
         checkActionTables(behavior, side, #function)
     }
 
@@ -6694,13 +6032,9 @@ extension KeeperModel {
     mutating func scheduleInputDrain(_ side: KeeperTurnSide, _ outputs: inout TurnOutputs) {
         guard !inputDrainScheduled else { return }
         inputDrainScheduled = true
-        // On a core the step that set the flag queues `.inputDrainDue` itself (K2-2 commit 0).
-        guard !side.coreInputReplies.onCore else { return }
-        let keeperReference = side.keeperReference
-        outputs.stage { [weak keeperReference] in
-            let keeper = keeperReference?.keeper as? LandKeeper<State>
-            Task { [weak keeper] in await keeper?.runInputDrain() }
-        }
+        // The step that set the flag queues `.inputDrainDue` itself (K2-2 commit 0). Only a live
+        // land drains inputs, and a live land runs on its core (K2-3).
+        precondition(side.coreInputReplies.onCore, "LandKeeper: an input drain is scheduled on a core")
     }
 
     /// The events emitted for `tickId` (with a sequence below `sequenceBound`, when given), in
@@ -7609,21 +6943,12 @@ extension KeeperModel {
         if let transport, !(LandKeeper<State>.gateObject(transport).map { $0 === behavior.reentrySentinel.reentryClosedGate } ?? false) {
             transport.closeOutputs(for: failure) // lint-allow: bare-port: the gate close a land failure performs; a re-entry from it finds the land already failed
         }
-        // The drain's start is staged (D14, §3.2): the flush, on the keeper, installs its handle
-        // before the drain-start waiters are signalled, in one effect.
-        // The waiters leave inline; their resume is staged after the start (§3.3).
-        let drainHandle = side.sharedDrainHandle
-        let keeperReference = side.keeperReference
+        // The teardown runs on the core, from its `.failureTeardown` output (K2-2 commit 1b): a
+        // live land fails on its core, and a re-evaluation keeper returned before this (K2-3).
+        // The waiters leave inline; their resume is staged (§3.3).
         let drainStarted = side.takeDrainStartedWaitersForTesting()
         let failureWaiters = side.takeFailureWaitersForTesting()
-        outputs.stage { [weak keeperReference] in
-            if let keeper = keeperReference?.keeper as? LandKeeper<State> {
-                // The task's first step is a keeper-isolated call. This closure runs at the flush,
-                // from a nonisolated model method, so a body here would not run on the keeper
-                // (SE-0420): `landDidFail` could reach an off-executor transport while the failing
-                // turn still makes its port calls (the join report after the flush).
-                drainHandle.task = Task { await keeper.runFailureTeardown(failure, transport: transport) }
-            }
+        outputs.stage {
             drainStarted.forEach { $0.resume() }
             failureWaiters.forEach { $0.resume(returning: true) }
         }
@@ -7932,14 +7257,7 @@ extension KeeperModel {
         beginRequestedSyncWork()
         // On a core (K2-2 commit 3c) a request wakes the slot (`stageCoreSyncFollowUp`).
         if stageCoreSyncFollowUp(&side, .afterTurn, SyncTurnFollowUp(port: transport, binding: syncBinding.current)) { return }
-        // The follow-up's start is staged (D14); its slot and work count are set inline.
-        let keeperReference = side.keeperReference
-        outputs.stage { [weak keeperReference] in
-            guard let keeper = keeperReference?.keeper as? LandKeeper<State> else { return }
-            Task { [weak keeper] in
-                await keeper?.runPendingSyncTurnAfterTurn()
-            }
-        }
+        preconditionFailure("LandKeeper: a sync follow-up is staged on a core (K2-3)")
     }
 
     /// After a deferred phase on a land without periodic sync: one sync-only turn once the writer
@@ -7954,17 +7272,7 @@ extension KeeperModel {
         beginRequestedSyncWork()
         let followUp = SyncTurnFollowUp(port: transport, binding: syncBinding.current)
         if stageCoreSyncFollowUp(&side, .writerDrain, followUp) { return }
-        // The retry's start is staged (D14); its binding and work count are set inline.
-        let keeperReference = side.keeperReference
-        outputs.stage { [weak keeperReference] in
-            guard let keeper = keeperReference?.keeper as? LandKeeper<State> else { return }
-            Task { [weak keeper] in
-                // Returns when the writer drained or its consumer ended (a teardown), so an
-                // invalidated retry still retires.
-                await transport.waitForWriterDrainForInTurnSync()
-                await keeper?.runRetriedSyncOnlyTurn(followUp)
-            }
-        }
+        preconditionFailure("LandKeeper: a writer-drain retry is staged on a core (K2-3)")
     }
 
     /// On a core (K2-2 commit 3c): stages `followUp`'s request, which `endOfStep` makes, and
@@ -7993,17 +7301,7 @@ extension KeeperModel {
         beginRequestedSyncWork()
         let followUp = SyncTurnFollowUp(port: port, binding: syncBinding.current)
         if stageCoreSyncFollowUp(&side, .joinSync(delay: delay), followUp) { return }
-        // The join sync turn's start is staged (D14); its binding and work count are set inline.
-        let keeperReference = side.keeperReference
-        outputs.stage { [weak keeperReference] in
-            guard let keeper = keeperReference?.keeper as? LandKeeper<State> else { return }
-            Task { [weak keeper] in
-                if delay > .zero {
-                    try? await safeTaskSleep(for: delay)
-                }
-                await keeper?.runJoinSyncTurn(followUp)
-            }
-        }
+        preconditionFailure("LandKeeper: a join sync turn is staged on a core (K2-3)")
     }
 
     /// The output step of a turn, synchronous: the turn's events, then (when `wantsSync`) the sync
@@ -9700,14 +8998,11 @@ extension KeeperModel {
     ) {
         guard behavior.isTickless else { return }
         debugBeginWork()
-        // On a core the `.serverInput` step registers the kick's wait (K2-2 plan §3.2).
-        if side.coreInputReplies.onCore {
-            assert(side.coreInputReplies.serverInputKick == nil, "one kick per server input step")
-            side.coreInputReplies.serverInputKick = sequence
-            return
-        }
-        let keeper = side.keeperReference.keeper as? LandKeeper<State>
-        outputs.stage { [weak keeper] in keeper?.startServerInputKick(upTo: sequence) }
+        // The `.serverInput` step registers the kick's wait (K2-2 plan §3.2). Server inputs are
+        // live-only, and a live land runs on its core (K2-3).
+        precondition(side.coreInputReplies.onCore, "LandKeeper: a server input is kicked on a core")
+        assert(side.coreInputReplies.serverInputKick == nil, "one kick per server input step")
+        side.coreInputReplies.serverInputKick = sequence
     }
 }
 
