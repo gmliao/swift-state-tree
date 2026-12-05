@@ -39,5 +39,72 @@ struct ActionHandlerIndexTests {
         #expect(HandlerIndexCodableControl.self is any Decodable.Type)
     }
 
+    /// An action queued with an index outside the handlers, on the core (#1090: the actor's
+    /// `applyPendingItemForTesting` case, on the differential's twin). Nothing builds such an
+    /// index live; the branch is defensive. The twin copies the queued item and its tick applies it.
+    @Test("An index outside the land's action handlers is skipped at apply, and nothing is recorded",
+          arguments: [HandlerIndexOutOfRange.pastTheEnd, .negative])
+    func outOfRangeIndexIsSkipped(_ position: HandlerIndexOutOfRange) async throws {
+        let definition = Land("handler-index", using: HandlerIndexState.self) {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+            Rules {
+                HandleAction(HandlerIndexCodableControl.self) { state, action, _ in
+                    state.applied.append(action.n)
+                    return HandlerIndexAck(n: action.n)
+                }
+            }
+        }
+        let source = LandKeeper<HandlerIndexState>(
+            definition: definition,
+            initialState: HandlerIndexState(),
+            enableLiveStateHashRecording: true,
+            autoStartLoops: false,
+            landID: "handler-index:\(UUID().uuidString)"
+        )
+        await source.awaitInitialization()
+        let index = ActionHandlerIndex(position.position(handlers: definition.actionHandlers.count))
+        await source.appendPendingItemForTesting(.action(LandKeeper<HandlerIndexState>.PendingActionItem(
+            sequence: 1_000_000,
+            decoded: .value(HandlerIndexCodableControl(n: 7)),
+            handlerIndex: index,
+            recorded: nil,
+            playerID: PlayerID("p1"),
+            clientID: ClientID("c1"),
+            sessionID: SessionID("s1"),
+            heldResolverOutputs: [:],
+            resolvedAtTick: 0
+        )))
+        let harness = KeeperCoreHarness(await source.coreTwinForTesting())
+        await harness.start()
+        #expect(await harness.differentialRead().model.pendingItems.count == 1, "the item is queued on the core")
+        await harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await harness.waitForSubmissions()
+        let read = await harness.differentialRead()
+        #expect(read.model.pendingItems.isEmpty, "the tick took the item")
+        #expect(read.model.state.applied.isEmpty, "the handler didn't run")
+        #expect(read.failure == nil)
+        let frames = await (try #require(await source.getReevaluationRecorder())).getAllFrames()
+        #expect(frames.allSatisfy { $0.actions.isEmpty }, "nothing recorded: \(frames.map { $0.actions.count })")
+    }
+}
+
+/// An index outside the handlers, on either side.
+enum HandlerIndexOutOfRange: Sendable, CustomTestStringConvertible {
+    case pastTheEnd
+    case negative
+
+    func position(handlers count: Int) -> Int {
+        switch self {
+        case .pastTheEnd: count
+        case .negative: -1
+        }
+    }
+
+    var testDescription: String {
+        switch self {
+        case .pastTheEnd: "past the end"
+        case .negative: "negative"
+        }
+    }
 }
 

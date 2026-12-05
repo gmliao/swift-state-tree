@@ -542,6 +542,60 @@ struct InTurnSyncFoldReportTests {
         #expect(endedInputs == ended[kind]!, "\(calls)")
     }
 
+    @Test("a fold whose tick turn runs without a port ends with it: a later attach doesn't report it")
+    func foldEndsWithAPortlessTickTurn() async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let keeper = try await makeKeeper(transport)
+        try await foldNextTick(keeper)
+        #expect(await keeper.foldedSyncs == 1)
+        await keeper.setTransport(nil)
+        await keeper.stepTickOnce()  // the folded tick, no port
+        #expect(await !keeper.inTurnSyncDueForTesting, "the due sync ended with its tick turn")
+        await keeper.setTransport(transport)
+        await keeper.stepTickOnce()
+        #expect(transport.folds.isEmpty, "the stale fold was reported by the next turn: \(transport.folds)")
+        #expect(await keeper.lateFoldedSyncs == 0)
+        await keeper.forceShutdown()
+    }
+
+    @Test("a fold pending when the land freezes isn't reported; a fold after the resume is")
+    func freezeDropsPendingFold() async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let keeper = try await makeKeeper(transport)
+        try await foldNextTick(keeper)
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(1)))
+        await keeper.debugResume(generation: 1)
+        // After the resume: a new fold, and the tick turn that carries it starts before its
+        // deadline (the fold's tick is a second away), so it is on time.
+        try await foldNextTick(keeper)
+        await keeper.stepTickOnce()
+        #expect(transport.folds.count == 1, "only the fold after the resume: \(transport.folds)")
+        #expect(transport.folds.first?.overdueAtFold == false)
+        #expect(transport.folds.first?.isLate == false, "the freeze is not tick lateness")
+        #expect(await keeper.lateFoldedSyncs == 0)
+        await keeper.forceShutdown()
+    }
+
+    @Test("the recording flag is read when the transport is attached with setTransport")
+    func flagReadOnSetTransport() async throws {
+        let signal = FirstTickSleepSignal()
+        let keeper = TickLoopClock.$forNewKeepers.withValue(signal.tickLoopClock) {
+            LandKeeper<FoldReportState>(
+                definition: foldReportLand(),
+                initialState: FoldReportState(),
+                enableLoopPhaseOffset: false
+            )
+        }
+        let transport = FoldRecordingTransport(records: true)
+        await keeper.setTransport(transport)
+        #expect(await keeper.isUsingInTurnSync())
+        try await Self.waitForLoops(keeper, signal)
+        try await foldNextTick(keeper)
+        await keeper.stepTickOnce()
+        #expect(transport.folds.count == 1, "the fold attached late was reported: \(transport.folds)")
+        await keeper.forceShutdown()
+    }
+
     /// Review r1 on #1074, L4: a loop's sync step reads `now` after its sync handler, as the
     /// actor's `runSync` does. The step's clock (`setSyncNowForTesting`) answers far from the
     /// tick until the handler has run, and inside the coincident window after it: the sync folds

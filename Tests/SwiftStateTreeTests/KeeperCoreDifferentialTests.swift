@@ -2691,6 +2691,15 @@ struct KeeperCoreDifferentialTests {
         #expect(coreLate == 1, "backstop: core \(coreLate)")
         let coreFailure = await pair.harness.differentialRead().failure
         #expect(coreFailure != nil, "core \(String(describing: coreFailure))")
+        // The actor's second half (#1090), as far as the core reaches it: a failed land steps no
+        // further handler, so a second tick with the re-entry still registered neither refuses
+        // again nor replaces the first failure.
+        let violationsAfter = await source.reentryViolationsForTesting
+        let lateAfter = await source.lateReentriesAppliedForTesting
+        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        #expect(await source.reentryViolationsForTesting == violationsAfter)
+        #expect(await source.lateReentriesAppliedForTesting == lateAfter)
+        #expect(await pair.harness.differentialRead().failure == coreFailure, "the first failure stays")
     }
 
     @Test("The core's flush sends an input and then asks a query: the query is answered in place, before the queued input steps (§16 item 5)")

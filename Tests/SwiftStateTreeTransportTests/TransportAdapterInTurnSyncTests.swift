@@ -576,6 +576,96 @@ struct TransportAdapterInTurnSyncTests {
 
     // MARK: - Coincident-sync rule and cadence (A.2)
 
+    @Test("coincident-sync rule: a sync due within the window of the next tick folds into that tick turn")
+    func coincidentSyncFolds() async throws {
+        // Loops run (hourly), so the keeper has a tick task and a sync task; the test drives one
+        // sync loop iteration on the core by hand, with its own tick deadline (#1090).
+        let firstTickSleep = FirstTickSleepSignal()
+        let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600), firstTickSleep: firstTickSleep)
+        // The tick loop has written its first deadline: the test's own deadlines stay.
+        await firstTickSleep.waitUntilReached()
+        try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
+        #expect(await f.adapter.waitForOutboundDrain())
+        let base = await f.transport.messages(for: f.session).count
+
+        // The sync step reads the `now` it is given, so the fold rules see the distances set here,
+        // whatever the runner's wall time does in between (#335).
+        let now = ContinuousClock.now
+
+        // Next tick far away: a sync-only turn now, no fold.
+        await f.keeper.stepTickOnce()  // ticks = 1, no sync requested
+        await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + .seconds(10))
+        #expect(await f.keeper.foldedSyncs == 0)
+        #expect(await f.adapter.waitForOutboundDrain())
+        let afterSyncOnly = await f.transport.messages(for: f.session).dropFirst(base)
+            .flatMap { decodeItems($0, encoding: .json) }
+        #expect(afterSyncOnly.contains(.state("ticks", 1)), "the sync-only turn sent the state: \(afterSyncOnly)")
+
+        // Next tick within the window: the sync folds into that tick turn instead of running first.
+        let mid = await f.transport.messages(for: f.session).count
+        await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + .milliseconds(1))
+        #expect(await f.keeper.foldedSyncs == 1)
+        #expect(await f.keeper.overdueFoldedSyncs == 0)
+        #expect(await f.adapter.waitForOutboundDrain())
+        #expect(await f.transport.messages(for: f.session).count == mid, "no sync-only turn ran ahead of the tick")
+        await f.keeper.stepTickOnce()  // the folded sync runs in this tick turn: ticks = 2
+        #expect(await f.adapter.waitForOutboundDrain())
+        let folded = await f.transport.messages(for: f.session).dropFirst(mid)
+            .flatMap { decodeItems($0, encoding: .json) }
+        #expect(folded.contains(.state("ticks", 2)), "the tick turn carried the folded sync: \(folded)")
+        #expect(await f.keeper.syncRequestTicksForTesting().isEmpty, "the handler's request was taken too")
+        #expect(!folded.contains(.state("ticks", 1)), "no frame with the pre-tick state: \(folded)")
+        await f.keeper.forceShutdown()
+    }
+
+    @Test("cadence: with tick ≠ sync interval, state frames keep the sync loop's interval (stepped)")
+    func cadenceKeepsSyncLoopInterval() async throws {
+        // A simulated 1 s with ticks every 20 ms and syncs every 50 ms, stepped by hand: the
+        // loops run hourly (so the keeper has both tasks) and never fire. At an instant with
+        // both, the sync runs first, with the tick due now: it folds into that tick turn.
+        // Counted on simulated time, so the result doesn't depend on the runner's scheduler
+        // (#164); the wall-clock comparison belongs to the perf A/B. The sync loop reads a fixed
+        // `now` as its clock, so "due in 1 ms" stays 1 ms however slow the runner is (#335).
+        do {
+            let firstTickSleep = FirstTickSleepSignal()
+            let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600), firstTickSleep: firstTickSleep)
+            // The tick loop has written its first deadline: the test's own deadlines stay.
+            await firstTickSleep.waitUntilReached()
+            try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
+            #expect(await f.adapter.waitForOutboundDrain())
+            var seen = await f.transport.messages(for: f.session).count
+            var times: [Int] = []
+            for t in stride(from: 10, through: 1000, by: 10) {
+                let tickDue = t % 20 == 0
+                if t % 50 == 0 {
+                    let untilTick: Duration = tickDue ? .milliseconds(1) : .seconds(10)
+                    let now = ContinuousClock.now
+                    await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + untilTick)
+                }
+                if tickDue { await f.keeper.stepTickOnce() }
+                #expect(await f.adapter.waitForOutboundDrain())
+                let messages = await f.transport.messages(for: f.session)
+                let stateFrames = messages.dropFirst(seen).filter { message in
+                    decodeItems(message, encoding: .json).contains { if case .state = $0 { return true } else { return false } }
+                }
+                seen = messages.count
+                times += Array(repeating: t, count: stateFrames.count)
+            }
+            let foldedSyncs = await f.keeper.foldedSyncs
+            // The coincident tick is due 1 ms after each fold, never overdue.
+            #expect(await f.keeper.overdueFoldedSyncs == 0)
+            // The control: a fold whose tick is already 1 ms late counts as overdue.
+            let late = ContinuousClock.now
+            await f.keeper.liveTurns!.driveSyncDueForTesting(now: late, tickDeadline: late - .milliseconds(1))
+            #expect(await f.keeper.overdueFoldedSyncs == 1)
+            await f.keeper.forceShutdown()
+            let every50 = Array(stride(from: 50, through: 1000, by: 50))
+            #expect(times == every50, "one state frame per sync, at its instant: \(times)")
+            // 100, 200, ... 1000: the syncs coincident with a tick folded into it.
+            #expect(foldedSyncs == 10)
+        }
+    }
+
     /// A land with running loops: `ticks` changes every tick, the sync loop runs at `sync`.
     private static func makeTimedFixture(
         tick: Duration,

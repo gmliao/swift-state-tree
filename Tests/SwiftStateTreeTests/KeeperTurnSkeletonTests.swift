@@ -1046,3 +1046,37 @@ struct KeeperTurnFrameTests {
         #expect(backstopBaseline == 3)
     }
 }
+
+/// A batch's queued failure is applied before its join report (#884's second track), so a
+/// re-entry refused in that report can't take its place as the cause (#1090: the actor's
+/// `runInputTurnForTesting` case, on the differential's twin, which copies the queued join and
+/// the queued failure and applies them in one drain).
+@Suite("The turn skeleton on the core twin (#1090)", .timeLimit(.minutes(1)))
+struct KeeperTurnSkeletonTwinTests {
+    @Test("A queued failure in the batch stays the cause when the join report re-enters", arguments: [1, 2])
+    func queuedFailureOutranksAJoinReportReentry(at call: Int) async throws {
+        let source = makeKeeper(recording: true, onJoin: true)
+        await source.awaitInitialization()
+        let transport = TurnSkeletonReenteringTransport(reenter: .nthCallInBody, joinsWait: false)
+        transport.attach(source)
+        // The report's witness (1) or the report (2), as on the actor; the core may make fewer.
+        transport.armNthCallInBody(call)
+        await source.appendPendingItemForTesting(.lifecycle(LandKeeper<TurnSkeletonState>.PendingLifecycleItem(
+            sequence: 1_000, kind: .join, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"),
+            deviceID: nil, isGuest: nil, metadata: [:], resolverOutputs: [:], resolvedAtTick: 0
+        )))
+        await source.queueLandFailureForTwinForTesting(TurnSkeletonFailingPhaseTransport.failure)
+        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
+        await harness.start()
+        let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+
+        await harness.drive(.inputDrainDue)
+
+        #expect(transport.reenteredAtNth, "the report wasn't made")
+        let read = await harness.differentialRead()
+        #expect(read.failure?.kind == TurnSkeletonFailingPhaseTransport.failure.kind, "the cause: \(String(describing: read.failure))")
+        let after = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        #expect(after.0 - before.0 == 1 && after.1 - before.1 == 1 && after.2 == before.2, "before \(before), after \(after)")
+        #expect(read.model.state.value == 1, "the OnJoin applied before the failure item")
+    }
+}
