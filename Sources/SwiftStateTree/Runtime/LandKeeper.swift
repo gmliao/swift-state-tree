@@ -2558,8 +2558,15 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // from an empty mailbox, and one source closes at most one twin's gate, so a second twin
         // with a transport can't replace the first one's gate unseen.
         precondition(pendingTransportFailure.failure == nil, "coreTwinForTesting: the source's mailbox holds a failure")
-        precondition(twinTransport == nil || reentryGateForTesting == nil, "coreTwinForTesting: one twin with a transport per source")
+        precondition(twinTransport == nil || behavior.reentrySentinel.twinGateForTesting == nil, "coreTwinForTesting: one twin with a transport per source")
         var twinModel = model
+        twinModel.pendingItems.append(contentsOf: pendingItemsForTwinForTesting)
+        pendingItemsForTwinForTesting = []
+        for failure in landFailuresForTwinForTesting {
+            twinModel.pendingItems.append(.landFailure(PendingLandFailureItem(
+                sequence: twinModel.sequence.take(), resolvedAtTick: twinModel.lastCommittedTickId, failure: failure)))
+        }
+        landFailuresForTwinForTesting = []
         twinModel.initializationPhase = initialized ? .done : .notStarted
         twinModel.hasHeldTransport = twinTransport != nil
         twinModel.transportRecordsFolds = twinTransport?.recordsInTurnSyncFolds ?? false
@@ -2594,7 +2601,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // A guarded entry refused on this keeper while the core steps (they share the sentinel)
         // closes the twin's gate, as the keeper's own refusal closes its transport's.
         // Only a twin with a transport sets the gate, so a later twin without one can't clear it.
-        if twinTransport != nil { reentryGateForTesting = twinTransport }
+        if twinTransport != nil { behavior.reentrySentinel.twinGateForTesting = twinTransport }
         let store = KeeperSideStore(side: side)
         var twin = behavior
         twin.sideStore = store
@@ -3764,9 +3771,23 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// recorded would be (its `recorded` nil), for a core twin copied after it. The item is
     /// synthetic: its sequence is the caller's, not taken from the allocator.
     package func appendPendingItemForTesting(_ item: PendingItem) {
-        precondition(liveTurns == nil, "appendPendingItemForTesting writes the actor's queue")
+        // On the core, the item waits for the differential's twin, which copies it into its
+        // model's queue (`coreTwinForTesting`): a core's queue is written only in its steps.
+        if liveTurns != nil { pendingItemsForTwinForTesting.append(item); return }
         model.pendingItems.append(item)
     }
+
+    /// Tests: items `appendPendingItemForTesting` queued on a core keeper, for its twin.
+    private var pendingItemsForTwinForTesting: [PendingItem] = []
+
+    /// Tests: queues `failure` for the differential's twin, which copies it into its model's
+    /// queue unapplied, with a sequence and tick taken as `submitLandFailure` takes them.
+    package func queueLandFailureForTwinForTesting(_ failure: LandFailure) {
+        landFailuresForTwinForTesting.append(failure)
+    }
+
+    /// Tests: failures `queueLandFailureForTwinForTesting` queued, for the twin.
+    private var landFailuresForTwinForTesting: [LandFailure] = []
 
     /// Tests: one input turn on `batch` (hand-built items, not taken from the queue), as the
     /// live drain runs one, then the waiters' step that clears the turn's outcomes. Returns the

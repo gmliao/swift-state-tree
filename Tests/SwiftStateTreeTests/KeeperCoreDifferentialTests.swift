@@ -2192,20 +2192,12 @@ struct KeeperCoreDifferentialTests {
         await twinSource.waitForInFlightWorkForTesting()
         await twinSource.waitForInputDrainIdleForTesting()
 
-        // The twin's source queues the failure item with its kick held, and no drain of its own
-        // runs, so the copy carries the pending item and the core's drain applies it.
-        let kickHold = WatermarkGate(), sourceDrainHold = WatermarkGate(), coreTeardownHold = WatermarkGate()
+        // The failure item is queued for the twin only, so the copy carries it pending and the
+        // core's drain applies it.
+        let coreTeardownHold = WatermarkGate()
         // Released on every exit, a failed expectation's early return included.
-        defer {
-            coreTeardownHold.release()
-            sourceDrainHold.release()
-            kickHold.release()
-        }
-        await twinSource.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-            .on(.serverInputKick, arrival: 1) { await kickHold.enterAndWait() }
-            .on(.inputDrain) { await sourceDrainHold.enterAndWait() }.hook)
-        await twinSource.submitLandFailure(failure)
-        guard await kickHold.waitUntilEntered() else { return }
+        defer { coreTeardownHold.release() }
+        await twinSource.queueLandFailureForTwinForTesting(failure)
         let harness = KeeperCoreHarness(await twinSource.coreTwinForTesting())
         await harness.start()
         // The core's teardown is held before the port hears of the failure and the drain starts
@@ -4372,21 +4364,17 @@ extension KeeperCoreDifferentialTests {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
         let landID = "core-diff:init-deferred-end:\(UUID().uuidString)"
         let failure = LandFailure(kind: .syncPlan, detail: "r7", position: LandFailurePosition(stage: .syncPhase))
-        let coreGate = WatermarkGate(), kickHold = WatermarkGate(), drainHold = WatermarkGate()
+        let coreGate = WatermarkGate()
         defer {
-            kickHold.release(); drainHold.release(); coreGate.release()
+            coreGate.release()
             CoreDiffInitGates.set(landID, nil)
         }
         let source = LandKeeperTesting.$defersInitialization.withValue(true) {
             LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         }
-        // The twin's source queues the failure with its kick and drain held, so the copy carries
-        // it, and the core's drain applies it while the core's resolver is held.
-        await source.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-            .on(.serverInputKick, arrival: 1) { await kickHold.enterAndWait() }
-            .on(.inputDrain) { await drainHold.enterAndWait() }.hook)
-        await source.submitLandFailure(failure)
-        guard await kickHold.waitUntilEntered("the source's failure kick") else { return }
+        // The failure is queued for the twin only, so the copy carries it, and the core's drain
+        // applies it while the core's resolver is held.
+        await source.queueLandFailureForTwinForTesting(failure)
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(initialized: false))
         await harness.start()
         CoreDiffInitGates.set(landID, coreGate)
@@ -4452,13 +4440,11 @@ extension KeeperCoreDifferentialTests {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
         let landID = "core-diff:init-held-failure:\(honoursCancellation):\(UUID().uuidString)"
         let failure = LandFailure(kind: .syncPlan, detail: "#955", position: LandFailurePosition(stage: .syncPhase))
-        let coreGate = WatermarkGate(), kickHold = WatermarkGate(), drainHold = WatermarkGate()
+        let coreGate = WatermarkGate()
         let coreMetrics = ResolverDeadlineMetrics()
         // Released on every exit, a failed expectation's early return included: the resolver
         // ends only here, after the asserts.
         defer {
-            kickHold.release()
-            drainHold.release()
             coreGate.release()
             CoreDiffInitGates.set(landID, nil)
             CoreDiffInitGates.setHonoursCancellation(landID, false)
@@ -4470,13 +4456,9 @@ extension KeeperCoreDifferentialTests {
             LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         }
 
-        // The twin's source queues the failure with its kick and drain held, so the
-        // copy carries it, and the core's drain applies it while the core's resolver is held.
-        await source.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-            .on(.serverInputKick, arrival: 1) { await kickHold.enterAndWait() }
-            .on(.inputDrain) { await drainHold.enterAndWait() }.hook)
-        await source.submitLandFailure(failure)
-        guard await kickHold.waitUntilEntered("the source's failure kick") else { return }
+        // The failure is queued for the twin only, so the copy carries it, and the core's drain
+        // applies it while the core's resolver is held.
+        await source.queueLandFailureForTwinForTesting(failure)
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(initialized: false))
         await ResolverDeadline.$metricsForTesting.withValue(coreMetrics) { await harness.start() }
         CoreDiffInitGates.set(landID, coreGate)
@@ -4538,17 +4520,11 @@ extension KeeperCoreDifferentialTests {
         }
         let expected = String(describing: failure)
 
-        // The twin's source queues the failure with its kick and drain held, so the copy
-        // carries it unapplied. An early waiter parks, the failure steps (`.inputDrainDue`),
+        // The failure is queued for the twin only, so the copy carries it unapplied. An early
+        // waiter parks, the failure steps (`.inputDrainDue`),
         // then `.initialize`.
         CoreDiffInitGates.set(landID, coreGate)
-        let kickHold = WatermarkGate(), drainHold = WatermarkGate()
-        defer { kickHold.release(); drainHold.release() }
-        await source.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-            .on(.serverInputKick, arrival: 1) { await kickHold.enterAndWait() }
-            .on(.inputDrain) { await drainHold.enterAndWait() }.hook)
-        await source.submitLandFailure(failure)
-        guard await kickHold.waitUntilEntered("the source's failure kick") else { return }
+        await source.queueLandFailureForTwinForTesting(failure)
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(initialized: false))
         await harness.start()
         let coreEarly = Task { try await harness.call(.awaitInitialized) }
@@ -4577,11 +4553,9 @@ extension KeeperCoreDifferentialTests {
         // Released up front: a resolver that starts passes straight through and marks it entered.
         let resolverGate = WatermarkGate()
         resolverGate.release()
-        let startHold = WatermarkGate(), kickHold = WatermarkGate(), drainHold = WatermarkGate()
+        let startHold = WatermarkGate()
         defer {
             startHold.release()
-            kickHold.release()
-            drainHold.release()
             CoreDiffInitGates.set(landID, nil)
         }
         CoreDiffInitGates.set(landID, resolverGate)
@@ -4589,13 +4563,8 @@ extension KeeperCoreDifferentialTests {
         let source = LandKeeperTesting.$defersInitialization.withValue(true) {
             LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
         }
-        // The twin's source queues the failure with its kick and drain held, so the copy
-        // carries it unapplied.
-        await source.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-            .on(.serverInputKick, arrival: 1) { await kickHold.enterAndWait() }
-            .on(.inputDrain) { await drainHold.enterAndWait() }.hook)
-        await source.submitLandFailure(failure)
-        guard await kickHold.waitUntilEntered("the source's failure kick") else { return }
+        // The failure is queued for the twin only, so the copy carries it unapplied.
+        await source.queueLandFailureForTwinForTesting(failure)
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(initialized: false))
         await harness.start()
         let early = Task { try await harness.call(.awaitInitialized) }

@@ -345,6 +345,9 @@ final class KeeperReentrySentinel: @unchecked Sendable {
     /// How many refused re-entries a `callOut` applied in its own call (tests: a bare port call's
     /// refusal is applied by a later mailbox check or the backstop instead, and isn't counted).
     var reentriesAppliedInCall = 0
+    /// Tests (the differential's twin, which shares its source keeper's sentinel): the twin's
+    /// transport, the gate a refusal on the source's facade closes while the twin steps.
+    var twinGateForTesting: (any LandKeeperTransport)?
 
     init() {}
 

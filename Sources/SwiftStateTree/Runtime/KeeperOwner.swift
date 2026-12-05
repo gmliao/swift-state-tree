@@ -42,9 +42,12 @@ extension LiveLandTurns {
     /// `handle` or `answer` began. `handleAbandoned` and `handleWaitEnded` take no baseline; their
     /// port calls are all inside frames.
     func refusesDuringStep(_ entry: String) -> Bool {
-        guard core.isStepping else { return false }
+        // A body running on this sentinel is this core's in production. In tests the
+        // differential's twin shares its source's sentinel, so a call back into the source
+        // during a twin's body is refused here as well, and closes the twin's gate.
+        guard core.isStepping || sentinel.bodyDepth > 0 else { return false }
         let reported = sentinel.noteRefusal(through: entry)
-        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port, for: reported)
+        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port ?? sentinel.twinGateForTesting, for: reported)
         return true
     }
 
