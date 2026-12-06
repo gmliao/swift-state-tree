@@ -131,6 +131,24 @@ def advisory(path, name):
     return bool(ADVISORY.search(name)) or (path.endswith("/nightly.yml") and bool(NIGHTLY_ADVISORY.search(name)))
 
 
+# The gate's own jobs: the marker, the prose gate and the prose-reuse marker.
+GATE_JOBS = ("full-ci", "prose-gate", "prose-reuse")
+
+
+def bare(name):
+    """A job's name without its caller's prefix: in a caller's run, a called workflow's jobs are
+    named "<calling job> / <job>" (the nightly's "build-and-test / prose-gate", #1078)."""
+    return name.rsplit(" / ", 1)[-1]
+
+
+def skips_by_design(name):
+    """Whether a job's skip is allowed in a heavy run: the prose-reuse marker skips on every run
+    that isn't a prose reuse, a full run included; a called workflow's prose gate skips too (it
+    runs only in the callee's own pull_request run, `!inputs.full_matrix`). The run's own prose
+    gate never skips on a pull request, so its skip still fails."""
+    return bare(name) == "prose-reuse" or (name != bare(name) and bare(name) == "prose-gate")
+
+
 class ApiError(Exception):
     pass
 
@@ -400,7 +418,7 @@ def evidence(path, jobs):
     advisory succeeded; or, in the Windows workflow, whose only job besides the marker is the
     advisory Windows job, that job (by name) ran: success or failure (a WARN). No jobs, only
     skips, or a cancelled or timed-out job is no evidence."""
-    real = [j for j in jobs if j["name"] not in ("full-ci", "prose-gate", "prose-reuse")]
+    real = [j for j in jobs if bare(j["name"]) not in GATE_JOBS]
     if any(j["conclusion"] == "success" and not advisory(path, j["name"]) for j in real):
         return True
     return path == WINDOWS and any(j["name"] == WINDOWS_JOB and j["conclusion"] in ("success", "failure") for j in real)
@@ -588,9 +606,8 @@ def judge(path, chosen, chosen_jobs, full_ci, heavy, note=""):
     # workflow, or an advisory job). Any other conclusion fails at once, even while the run
     # goes on; an advisory job prints WARN.
     skip_ok = not heavy
-    # The prose-reuse marker skips on every run that isn't a prose reuse, a full run included.
     bad = [j for j in chosen_jobs if j["conclusion"] is not None and j["conclusion"] != "success"
-           and not (j["conclusion"] == "skipped" and (skip_ok or j["name"] == "prose-reuse"))]
+           and not (j["conclusion"] == "skipped" and (skip_ok or skips_by_design(j["name"])))]
     hard = [j for j in bad if not advisory(path, j["name"])]
     for j in bad:
         if j in hard:
@@ -1157,6 +1174,23 @@ CASES = [
      fixture(runs=[run(2, H, "T2")], job_map={2: {"total_count": 2, "jobs": [
          {"name": "full-ci", "status": "completed", "conclusion": "success"},
          {"name": "build-and-test / build (variants)", "status": "completed", "conclusion": "skipped"}]}})),
+    # #1078: in the nightly's run the callees' gate jobs carry the caller's prefix, and their
+    # prose gates and prose-reuse markers skip by design.
+    ("a nightly-shaped full run whose callees' prose-gate and prose-reuse skipped passes", 0,
+     fixture(files=("docs/x.md",), runs=[run(2, ".github/workflows/nightly.yml", "T2")], job_map={2: jobs_of(  # ci-prose: not read
+         ("full-ci", "success"), ("gate", "success"), ("build-and-test / full-ci", "success"),
+         ("build-and-test / build (variants)", "success"), ("build-and-test / prose-gate", "skipped"),
+         ("build-and-test / prose-reuse", "skipped"), ("e2e / full-ci", "success"), ("e2e / e2e-tests", "success"),
+         ("e2e / prose-gate", "skipped"), ("e2e / prose-reuse", "skipped"), ("report", "skipped"))})),
+    ("a heavy run's own prose-gate skipped still fails (only a called one skips by design)", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(
+         ("full-ci", "success"), ("build", "success"), ("prose-gate", "skipped"), ("prose-reuse", "skipped"))})),
+    ("a called prose-gate that failed fails", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(
+         ("full-ci", "success"), ("build", "success"), ("build-and-test / prose-gate", "failure"))})),
+    ("a run whose only successes are gate jobs, a called full-ci included, has no evidence", 1,
+     fixture(runs=[run(2, H, "T2")], job_map={2: jobs_of(
+         ("full-ci", "success"), ("build-and-test / full-ci", "success"), ("build-and-test / prose-gate", "success"))})),
     ("a full run that skipped the standalone macos job fails (only the nightly call's macos is advisory)", 1,
      fixture(runs=[run(2, H, "T2")], job_map={2: {"total_count": 2, "jobs": [
          {"name": "full-ci", "status": "completed", "conclusion": "success"},

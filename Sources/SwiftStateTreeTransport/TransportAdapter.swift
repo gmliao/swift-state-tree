@@ -331,6 +331,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         perPlayerTables?.kinds
     }
 
+    /// How many sync phases committed (tests): `commitSyncPhase` is the only writer of the
+    /// caches, the lag entries and the join flips, and it counts each commit first.
+    var syncPhaseCommitsForTesting: UInt64 { syncPhaseCommits }
+
     /// What clients were last sent for the broadcast fields (tests): the typed tables as a
     /// snapshot when the broadcast diff runs on them, the engine's broadcast cache otherwise.
     func lastSentBroadcastSnapshotForTesting() -> StateSnapshot? {
@@ -3956,6 +3960,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             profilerCounters?.incrementSyncFailedPlans()
             logSyncFailureIfDue(error)
             throw error
+        }
+        // User code the plan ran (a sync policy's closure) may have called the keeper's facade,
+        // whose refusal closed the gate. The gate is checked again here, at the commit, which
+        // flips ready joins and advances the caches and the lag (#1095): the plan is dropped,
+        // as a plan that threw is, and the phase reports the gate's failure.
+        if let failure = outputGate.failure {
+            keyScopeResetPending = true
+            throw failure
         }
         commitSyncPhase(planned, isSyncCycle: isSyncCycle)
         if let times = planned.phaseTimes {

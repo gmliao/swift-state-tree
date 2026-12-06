@@ -69,8 +69,16 @@ jobs:
       run: scripts/nightly-gate.sh "$EVENT" "$SHA"
       timeout-minutes: 2
 
+  # A called workflow's jobs get at most what the calling job grants, and GitHub checks every
+  # callee job's `permissions:` against that grant when the run starts, `if:` or not: a callee job
+  # asking for more fails the whole run (startup_failure, no jobs). The callees' prose-gate jobs ask
+  # for `actions: write` (they cancel older pull request runs; on a nightly call they skip), so both
+  # calls grant it. Keep these grants in step with the callees' job permissions.
   build-and-test:
     needs: gate
+    permissions:
+      contents: read
+      actions: write
     if: needs.gate.outputs.run == 'true' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')))
     uses: ./.github/workflows/build-and-test.yml
     with:
@@ -78,6 +86,9 @@ jobs:
 
   e2e:
     needs: gate
+    permissions:
+      contents: read
+      actions: write
     if: needs.gate.outputs.run == 'true' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full')))
     uses: ./.github/workflows/e2e-tests.yml
     with:
