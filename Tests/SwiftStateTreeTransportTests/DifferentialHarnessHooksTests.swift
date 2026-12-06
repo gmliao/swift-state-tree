@@ -44,7 +44,7 @@ struct HooksPingResolver: Resolver {
 private func makeHooksLand() -> LandDefinition<HarnessHooksState> {
     Land("harness-hooks", using: HarnessHooksState.self) {
         Rules {
-            HandleAction(HooksPingAction.self, resolvers: { _, _, _ in HooksPingResolver() }) { _, action, _, _ in
+            HandleAction(HooksPingAction.self).prepare { _, _, _ in HooksPingResolver() } apply: { _, action, _, _ in
                 HooksPingResponse(tag: action.tag)
             }
             OnJoin { state, ctx in

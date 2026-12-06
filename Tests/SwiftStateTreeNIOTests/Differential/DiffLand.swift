@@ -136,7 +136,7 @@ func makeDiffLand(_ kind: DiffLandKind) -> LandDefinition<DiffState> {
                     ctx.emitEvent(DiffBumped(by: ctx.playerID.rawValue, counter: state.counter), to: .all)
                     return DiffBumpResponse(counter: state.counter)
                 }
-                HandleAction(DiffHeldAction.self, resolvers: { _, action, _ in DiffHeldResolver(key: action.key) }) { state, action, _, ctx in
+                HandleAction(DiffHeldAction.self).prepare { _, action, _ in DiffHeldResolver(key: action.key) } apply: { state, action, _, ctx in
                     state.notes[ctx.playerID] = "held \(action.key)"
                     return DiffHeldResponse(key: action.key)
                 }
@@ -172,7 +172,7 @@ func makeDiffLand(_ kind: DiffLandKind) -> LandDefinition<DiffState> {
                     ctx.emitEvent(DiffBumped(by: ctx.playerID.rawValue, counter: state.counter), to: .all)
                     return DiffBumpResponse(counter: state.counter)
                 }
-                HandleAction(DiffHeldAction.self, resolvers: { _, action, _ in DiffHeldResolver(key: action.key) }) { state, action, _, ctx in
+                HandleAction(DiffHeldAction.self).prepare { _, action, _ in DiffHeldResolver(key: action.key) } apply: { state, action, _, ctx in
                     state.notes[ctx.playerID] = "held \(action.key)"
                     return DiffHeldResponse(key: action.key)
                 }

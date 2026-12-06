@@ -194,9 +194,9 @@ struct PriceAction: ActionPayload {
 private func makeLand() -> LandDefinition<ResolverValueState> {
     Land("resolver-value", using: ResolverValueState.self) {
         Rules {
-            HandleAction(ReadXAction.self, resolvers: { state, _, _ in
+            HandleAction(ReadXAction.self).prepare { state, _, _ in
                 ReadX(x: state.x)
-            }) { state, _, read, _ in
+            } apply: { state, _, read, _ in
                 state.seen = read?.value ?? -1
                 return ResolverValueAck(ok: true)
             }
@@ -204,23 +204,23 @@ private func makeLand() -> LandDefinition<ResolverValueState> {
                 state.x = action.value
                 return ResolverValueAck(ok: true)
             }
-            HandleAction(MaybeAction.self, resolvers: { _, action, _ in
+            HandleAction(MaybeAction.self).prepare { _, action, _ in
                 action.fetch ? Counted(key: action.key) : nil
-            }) { state, _, counted, _ in
+            } apply: { state, _, counted, _ in
                 state.seen = counted?.value ?? -1
                 return ResolverValueAck(ok: true)
             }
-            HandleAction(PairAction.self, resolvers: { _, _, _ in (First(), Second()) }) { state, _, resolved, _ in
+            HandleAction(PairAction.self).prepare { _, _, _ in (First(), Second()) } apply: { state, _, resolved, _ in
                 state.seen = resolved.0?.value ?? -1
                 state.seenSecond = resolved.1?.value ?? -1
                 return ResolverValueAck(ok: true)
             }
-            HandleAction(FailingAction.self, resolvers: { _, _, _ in Failing() }) { _, _, _, _ in
+            HandleAction(FailingAction.self).prepare { _, _, _ in Failing() } apply: { _, _, _, _ in
                 ResolverValueAck(ok: true)
             }
         }
         Lifetime {
-            OnInitialize(resolvers: { _, _ in (First(), Second(), Third()) }) { state, resolved, _ in
+            OnInitialize().prepare { _, _ in (First(), Second(), Third()) } apply: { state, resolved, _ in
                 state.seen = resolved.0?.value ?? -1
                 state.seenSecond = resolved.1?.value ?? -1
                 state.seenThird = resolved.2?.value ?? -1
@@ -232,7 +232,7 @@ private func makeLand() -> LandDefinition<ResolverValueState> {
 private func makePriceLand() -> TypedLand<ResolverValueState, PriceServices> {
     Land("resolver-price", using: ResolverValueState.self, services: PriceServices.self) {
         Rules {
-            HandleAction(PriceAction.self, resolvers: { _, action, _ in Price(item: action.item) }) { state, _, price, _ in
+            HandleAction(PriceAction.self).prepare { _, action, _ in Price(item: action.item) } apply: { state, _, price, _ in
                 state.seen = price?.value ?? -1
                 return ResolverValueAck(ok: true)
             }
@@ -433,7 +433,7 @@ struct ResolverValueTests {
     func duplicateBaseTypeRefused() throws {
         let definition = Land("resolver-duplicate", using: ResolverValueState.self) {
             Rules {
-                HandleAction(PairAction.self, resolvers: { _, _, _ in (First(), First()) }) { _, _, _, _ in
+                HandleAction(PairAction.self).prepare { _, _, _ in (First(), First()) } apply: { _, _, _, _ in
                     ResolverValueAck(ok: true)
                 }
             }
@@ -452,10 +452,7 @@ struct ResolverValueTests {
         // Without the refusal, the skipped `Shared` slot would read `SharedResolver`'s output.
         let definition = Land("resolver-shared-output", using: ResolverValueState.self) {
             Rules {
-                HandleAction(
-                    PairAction.self,
-                    resolvers: { _, _, _ -> (Shared?, SharedResolver?) in (nil, SharedResolver()) }
-                ) { _, _, _, _ in
+                HandleAction(PairAction.self).prepare { _, _, _ -> (Shared?, SharedResolver?) in (nil, SharedResolver()) } apply: { _, _, _, _ in
                     ResolverValueAck(ok: true)
                 }
             }
@@ -532,7 +529,7 @@ struct ResolverValueTests {
     func foreignServicesNodeRefused() throws {
         // The handler alone, out of its node: what a hand-built splice would put in a land.
         let resolving: ResolvingNode<AnyActionHandler<ResolverValueState>, PriceServices> =
-            HandleAction(PriceAction.self, resolvers: { _, action, _ in Price(item: action.item) }) { _, _, _, _ in
+            HandleAction(PriceAction.self).prepare { _, action, _ in Price(item: action.item) } apply: { _, _, _, _ in
                 ResolverValueAck(ok: true)
             }
         let foreign = resolving.node

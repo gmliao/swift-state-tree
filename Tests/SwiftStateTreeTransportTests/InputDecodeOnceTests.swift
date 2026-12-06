@@ -230,7 +230,7 @@ private func decodeOnceRules() -> LandRules<DecodeOnceState, NoServices> {
             state.hits.append("action:\(action.tag)")
             return DecodeOnceResponse(count: state.hits.count)
         }
-        HandleAction(DecodeOnceJobAction.self, resolvers: { _, _, _ in DecodeOnceJobResolver() }) { state, action, _, _ in
+        HandleAction(DecodeOnceJobAction.self).prepare { _, _, _ in DecodeOnceJobResolver() } apply: { state, action, _, _ in
             state.hits.append("job:\(action.tag)")
             return DecodeOnceResponse(count: state.hits.count)
         }

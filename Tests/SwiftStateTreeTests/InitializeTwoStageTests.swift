@@ -52,17 +52,12 @@ struct RoomConfigResolver: Resolver {
 private func makeRoomDefinition() -> LandDefinition<RoomState> {
     Land("room", using: RoomState.self) {
         Lifetime {
-            OnInitialize(
-                resolvers: { _, ctx in RoomConfigResolver(landID: ctx.landID) },
-                onResolverFailure: .continue,
-                validate: { _, roomConfig, ctx in
-                    guard let config: RoomConfigOutput = roomConfig else { throw RoomSetupError.noConfig }
-                    return config
-                },
-                apply: { state, _, config, _ in
-                    state.maxPlayers = config.maxPlayers
-                }
-            )
+            OnInitialize(onResolverFailure: .continue).prepare { _, ctx in RoomConfigResolver(landID: ctx.landID) } validate: { _, roomConfig, ctx in
+                guard let config: RoomConfigOutput = roomConfig else { throw RoomSetupError.noConfig }
+                return config
+            } apply: { state, _, config, _ in
+                state.maxPlayers = config.maxPlayers
+            }
             OnFinalize { state, _ in state.log.append("finalize") }
             DestroyWhenEmpty(after: .seconds(3600)) { state, _ in
                 state.log.append("destroyWhenEmpty")
@@ -108,18 +103,18 @@ private func makeReplayDefinition(voidForm: Bool = false, tickless: Bool = false
         if InitializeRefusals.isRefused(ctx.landID) { throw ReplayRefusedError() }
     }
     let onInitialize: LifetimeDirective<RoomState> = voidForm
-        ? OnInitialize(validate: { _, ctx in
+        ? OnInitialize().validate { _, ctx in
             try refuse(ctx)
-        }, apply: { state, ctx in
+        } apply: { state, ctx in
             openRoom(&state, maxPlayers: 2, ctx)
-        })
-        : (OnInitialize(resolvers: { _, ctx in RoomConfigResolver(landID: ctx.landID) }, validate: { _, roomConfig, ctx throws in
+        }
+        : (OnInitialize().prepare { _, ctx in RoomConfigResolver(landID: ctx.landID) } validate: { _, roomConfig, ctx throws in
             try refuse(ctx)
             guard let config: RoomConfigOutput = roomConfig else { throw RoomSetupError.noConfig }
             return config.maxPlayers
-        }, apply: { state, _, maxPlayers, ctx in
+        } apply: { state, _, maxPlayers, ctx in
             openRoom(&state, maxPlayers: maxPlayers, ctx)
-        }) as ResolvingNode<LifetimeDirective<RoomState>, NoServices>).node
+        } as ResolvingNode<LifetimeDirective<RoomState>, NoServices>).node
     if tickless {
         return Land("init-replay", using: RoomState.self) {
             ServerEvents { Register(RoomOpenedEvent.self) }
@@ -367,11 +362,11 @@ private func makeWaitDefinition() -> LandDefinition<RoomState> {
             }
         }
         Lifetime {
-            OnInitialize(resolvers: { _, ctx in GatedRoomConfigResolver(landID: ctx.landID) }, validate: { _, _, _ in
+            OnInitialize().prepare { _, ctx in GatedRoomConfigResolver(landID: ctx.landID) } validate: { _, _, _ in
                 throw RoomSetupError.noConfig
-            }, apply: { state, _, _ in
+            } apply: { state, _, _ in
                 state.log.append("init")
-            })
+            }
         }
     }
 }
@@ -391,12 +386,12 @@ private enum ValidateRuns {
 private func makeFailLandDefinition() -> LandDefinition<RoomState> {
     Land("init-fail-land", using: RoomState.self) {
         Lifetime {
-            OnInitialize(resolvers: { _, ctx in RoomConfigResolver(landID: ctx.landID) }, validate: { _, _, ctx in
+            OnInitialize().prepare { _, ctx in RoomConfigResolver(landID: ctx.landID) } validate: { _, _, ctx in
                 ValidateRuns.note(ctx.landID)
                 return 1
-            }, apply: { state, _, maxPlayers, _ in
+            } apply: { state, _, maxPlayers, _ in
                 state.maxPlayers = maxPlayers
-            })
+            }
         }
     }
 }
@@ -407,9 +402,9 @@ private func makeNoWriteDefinition() -> LandDefinition<RoomState> {
     Land("init-no-write", using: RoomState.self) {
         Lifetime {
             Tick(every: .milliseconds(50)) { _, _ in }
-            OnInitialize(validate: { _, ctx in
+            OnInitialize().validate { _, ctx in
                 if InitializeRefusals.isRefused(ctx.landID) { throw ReplayRefusedError() }
-            }, apply: { _, _ in })
+            } apply: { _, _ in }
         }
     }
 }
@@ -452,7 +447,7 @@ private func makeDestroyDefinition(failingResolver: Bool) -> LandDefinition<Room
         return Land("destroy-handlers", using: RoomState.self) {
             Lifetime {
                 destroyWhenEmpty
-                OnFinalize(resolvers: { _, _ in FailingFinalizeResolver() }) { state, _, _ in
+                OnFinalize().prepare { _, _ in FailingFinalizeResolver() } apply: { state, _, _ in
                     state.log.append("finalize")
                 }
             }

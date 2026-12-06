@@ -110,7 +110,7 @@ private func makePassDefinition(initializeWithResolver: Bool = false) -> LandDef
             OnLeave { state, ctx in
                 appendEntry("leave:\(ctx.playerID.rawValue)", to: &state, ctx: ctx)
             }
-            HandleAction(PassGatedAction.self, resolvers: { _, action, _ in PassGatedResolver(key: action.key) }) {
+            HandleAction(PassGatedAction.self).prepare { _, action, _ in PassGatedResolver(key: action.key) } apply: {
                 state, action, _, ctx in
                 appendEntry(action.tag, to: &state, ctx: ctx)
                 return PassAck(ok: true)
@@ -132,7 +132,7 @@ private func makePassDefinition(initializeWithResolver: Bool = false) -> LandDef
         }
         }
     }
-    let onInitialize: ResolvingNode<LifetimeDirective<PassOrderState>, NoServices> = OnInitialize(resolvers: { _, _ in PassInitResolver() }) {
+    let onInitialize: ResolvingNode<LifetimeDirective<PassOrderState>, NoServices> = OnInitialize().prepare { _, _ in PassInitResolver() } apply: {
         state, _, ctx in
         appendEntry("init", to: &state, ctx: ctx)
     }
@@ -143,7 +143,7 @@ private func makePassDefinition(initializeWithResolver: Bool = false) -> LandDef
             OnJoin { state, ctx in
                 appendEntry("join:\(ctx.playerID.rawValue)", to: &state, ctx: ctx)
             }
-            HandleAction(PassGatedAction.self, resolvers: { _, action, _ in PassGatedResolver(key: action.key) }) {
+            HandleAction(PassGatedAction.self).prepare { _, action, _ in PassGatedResolver(key: action.key) } apply: {
                 state, action, _, ctx in
                 appendEntry(action.tag, to: &state, ctx: ctx)
                 return PassAck(ok: true)

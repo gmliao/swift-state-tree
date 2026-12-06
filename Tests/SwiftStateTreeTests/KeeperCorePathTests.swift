@@ -300,7 +300,7 @@ private func makeFailingInitLand() -> LandDefinition<DeadlineTestState> {
             OnJoin { (state: inout DeadlineTestState, ctx: LandContext) in state.log.append("join:\(ctx.playerID.rawValue)") }
         }
         Lifetime {
-            OnInitialize(resolvers: { _, ctx in InitFailureResolver(landID: ctx.landID) }) { (state: inout DeadlineTestState, _: DeadlineResolverOutput?, _: LandContext) in
+            OnInitialize().prepare { _, ctx in InitFailureResolver(landID: ctx.landID) } apply: { (state: inout DeadlineTestState, _: DeadlineResolverOutput?, _: LandContext) in
                 state.log.append("init")
             }
         }
@@ -649,7 +649,7 @@ struct KeeperCorePathTests {
         let definition = Land("core-path-sync-init-failure", using: RoutingPinState.self) {
             Rules {}
             Lifetime {
-                OnInitialize(validate: { _, _ in throw SyncInitFailure() }, apply: { _, _ in })
+                OnInitialize().validate { _, _ in throw SyncInitFailure() } apply: { _, _ in }
             }
         }
         let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
@@ -1710,7 +1710,7 @@ struct CorePathGatedResolver: Resolver {
 private func makeB2Land(_ counter: CorePathRunCounter) -> LandDefinition<RoutingPinState> {
     Land("core-path-b2", using: RoutingPinState.self) {
         Rules {
-            HandleAction(CorePathGatedAction.self, resolvers: { _, action, _ in CorePathGatedResolver(path: action.path) }) { state, action, _, _ in
+            HandleAction(CorePathGatedAction.self).prepare { _, action, _ in CorePathGatedResolver(path: action.path) } apply: { state, action, _, _ in
                 state.log.append("gated:\(action.path)")
                 return DebugFreezeAck(ok: true)
             }
@@ -1727,7 +1727,7 @@ private func makeHeldInitLand() -> LandDefinition<RoutingPinState> {
     Land("core-path-init-held", using: RoutingPinState.self) {
         Rules {}
         Lifetime {
-            OnInitialize(resolvers: { _, _ in CorePathGatedResolver(path: "init-held") }) { (state: inout RoutingPinState, _: DebugFreezeGatedResolverOutput?, _: LandContext) in
+            OnInitialize().prepare { _, _ in CorePathGatedResolver(path: "init-held") } apply: { (state: inout RoutingPinState, _: DebugFreezeGatedResolverOutput?, _: LandContext) in
                 state.log.append("init")
             }
         }

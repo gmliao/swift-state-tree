@@ -86,7 +86,7 @@ private func failingInitLand(_ landID: LandID) -> LandDefinition<LandReleaseTest
     Land(landID.landType, using: LandReleaseTestState.self) {
         Rules {}
         Lifetime {
-            OnInitialize(resolvers: { _, ctx in LandReleaseStuckResolver(landID: ctx.landID) }) { _, _, _ in }
+            OnInitialize().prepare { _, ctx in LandReleaseStuckResolver(landID: ctx.landID) } apply: { _, _, _ in }
         }
     }
 }
@@ -121,7 +121,7 @@ struct LandReleaseHeldResolver: Resolver {
 private func ticklessJobLand(_ landID: LandID) -> LandDefinition<LandReleaseTestState> {
     Land(landID.landType, using: LandReleaseTestState.self) {
         Rules {
-            HandleAction(LandReleaseHeldAction.self, resolvers: { _, action, ctx in LandReleaseHeldResolver(value: action.value, landID: ctx.landID) }) {
+            HandleAction(LandReleaseHeldAction.self).prepare { _, action, ctx in LandReleaseHeldResolver(value: action.value, landID: ctx.landID) } apply: {
                 state, action, _, _ in
                 state.value = action.value
                 return LandReleaseAck(ok: true)

@@ -110,7 +110,7 @@ let notedFailure = LandFailure(
 func makeClosedGatePendingLand() -> LandDefinition<UntypedPayloadState> {
     Land("closed-gate-pending", using: UntypedPayloadState.self) {
         Rules {
-            HandleAction(HooksPingAction.self, resolvers: { _, _, _ in HooksPingResolver() }) {
+            HandleAction(HooksPingAction.self).prepare { _, _, _ in HooksPingResolver() } apply: {
                 _, action, _, _ in
                 HooksPingResponse(tag: action.tag)
             }

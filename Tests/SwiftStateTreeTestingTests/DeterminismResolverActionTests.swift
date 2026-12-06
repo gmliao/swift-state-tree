@@ -88,7 +88,7 @@ final class DetAppliedTicks: LandSinkService, @unchecked Sendable {
 func detResolverLand() -> LandDefinition<DetState> {
     Land("determinism-resolver", using: DetState.self) {
         Rules {
-            HandleAction(DetFetched.self, resolvers: { _, _, _ in DetFetch() }) { state, action, fetched, ctx in
+            HandleAction(DetFetched.self).prepare { _, _, _ in DetFetch() } apply: { state, action, fetched, ctx in
                 ctx.services.get(DetAppliedTicks.self)?.note(ctx.tickId ?? -1)
                 state.log.append("\(action.tag):\(fetched?.value ?? -1)@\(ctx.tickId ?? -1)")
                 return DetAck(count: state.counter, at: 0)

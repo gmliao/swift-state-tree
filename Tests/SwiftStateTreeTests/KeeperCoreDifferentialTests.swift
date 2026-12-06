@@ -443,33 +443,33 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
                     OnLeave { state, ctx in state.log.append("leave:\(ctx.playerID.rawValue)") }
                 }
             }
-            HandleAction(CoreDiffAction.self, validate: { _, action, _ in
+            HandleAction(CoreDiffAction.self).validate { _, action, _ in
                 if action.fails { throw CoreDiffError(token: action.n) }
-            }, apply: { state, action, _ in
+            } apply: { state, action, _ in
                 state.log.append("action:\(action.n)")
                 return CoreDiffAck(n: action.n)
-            })
-            HandleAction(CoreDiffJobAction.self, resolvers: { _, action, ctx in
+            }
+            HandleAction(CoreDiffJobAction.self).prepare { _, action, ctx in
                 CoreDiffJobResolver(n: action.n, fails: action.fails, landID: ctx.landID)
-            }, validate: { _, _, _, _ in }, apply: { state, action, output, _ in
+            } validate: { _, _, _, _ in } apply: { state, action, output, _ in
                 state.log.append("job:\(action.n):\(output?.value ?? -1)")
                 return CoreDiffAck(n: action.n)
-            })
-            HandleEvent(CoreDiffEvent.self, validate: { _, event, _ in
+            }
+            HandleEvent(CoreDiffEvent.self).validate { _, event, _ in
                 if event.fails { throw CoreDiffError(token: event.n) }
-            }, apply: { state, event, _ in
+            } apply: { state, event, _ in
                 state.log.append("event:\(event.n)")
-            })
+            }
         }
         // `Lifetime`'s builder takes no `if`: one block per combination. Two events per tick: the
         // eventful path (§16 item 11).
         if shape.initializeRefuses {
             Lifetime {
                 // `validate` fires the land's re-entry hook first, when a case registered one.
-                OnInitialize(validate: { _, ctx in
+                OnInitialize().validate { _, ctx in
                     CoreDiffHandlerReentry.fire(ctx.landID)
                     throw CoreDiffError(token: -2)
-                }, apply: { state, _ in state.log.append("init:applied") })
+                } apply: { state, _ in state.log.append("init:applied") }
                 // Destroy handlers a failed initialization's drain must skip (#104), so a case
                 // can see that they didn't run (Review r2 on #969).
                 DestroyWhenEmpty(after: .seconds(3600)) { state, _ in state.log.append("destroyWhenEmpty") }
@@ -487,7 +487,7 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
             }
         } else if shape.onInitialize {
             Lifetime {
-                OnInitialize(resolvers: { _, ctx in CoreDiffInitResolver(landID: ctx.landID) }) { state, output, ctx in
+                OnInitialize().prepare { _, ctx in CoreDiffInitResolver(landID: ctx.landID) } apply: { state, output, ctx in
                     state.log.append("init:\(output?.value ?? -1)")
                     CoreDiffHandlerReentry.fire(ctx.landID)
                 }

@@ -481,7 +481,7 @@ public enum VisibilityTest {
                 return VisibilityTestResponse(viewEntries: state.viewEntries, viewExits: state.viewExits)
             }
 
-            HandleAction(SetMotionResolvedAction.self, resolvers: { _, action, _ in MotionTagResolver(enabled: action.enabled) }) { (state: inout State, action: SetMotionResolvedAction, _: MotionTag?, ctx: LandContext) in
+            HandleAction(SetMotionResolvedAction.self).prepare { _, action, _ in MotionTagResolver(enabled: action.enabled) } apply: { (state: inout State, action: SetMotionResolvedAction, _: MotionTag?, ctx: LandContext) in
                 ctx.services.get(InputProbe.self)?.noteApplied()
                 state.motion = action.enabled
                 return VisibilityTestResponse(viewEntries: state.viewEntries, viewExits: state.viewExits)
@@ -506,18 +506,18 @@ public enum VisibilityTest {
 
             // validate refuses an unknown id before anything is written (#586): before the
             // lazy spawn, by the id scheme `spawnEntitiesIfNeeded` uses.
-            HandleAction(PlaceEntityAction.self, validate: { state, action, _ in
+            HandleAction(PlaceEntityAction.self).validate { state, action, _ in
                 guard entityExists(action.id, in: state, settings: settings) else {
                     throw VisibilityTestError.unknownEntity(action.id)
                 }
-            }, apply: { state, action, _ in
+            } apply: { state, action, _ in
                 spawnEntitiesIfNeeded(&state, settings: settings)
                 for position in action.positions {
                     state.entities[action.id]?.position = position
                     updateVisibility(&state, settings: settings)
                 }
                 return VisibilityTestResponse(viewEntries: state.viewEntries, viewExits: state.viewExits)
-            })
+            }
 
             HandleEvent(MoveViewerEvent.self) { state, event, ctx in
                 guard state.viewers[ctx.playerID] != nil else { return }
