@@ -148,7 +148,7 @@ def self_test() -> int:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / path).parent.mkdir(parents=True)
-            (root / path).write_text(text)
+            (root / path).write_text(text, encoding="utf-8")
             (root / "Tests").mkdir()
             got = len(scan(root))
             if got != expected:
