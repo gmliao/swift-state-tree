@@ -291,14 +291,21 @@ struct ClosedGatePendingFailureTests {
     func syncOnlyTurnAfterTheNoteRunsNoPhase() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateTickLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
+        let core = try #require(land.keeper.liveTurns)
+        // Control: with nothing noted, the same sync-only turn enters the phase.
+        let controlBefore = await land.adapter.syncPhasesEnteredForTesting
+        await core.driveSyncDueForTesting(now: nil, tickDeadline: nil)
+        #expect(await land.adapter.syncPhasesEnteredForTesting == controlBefore + 1, "control: a sync-only turn enters the phase")
         await land.adapter.setSyncPlanFaultForTesting { throw ClosedGatePhaseRan() }
         let event = AnyServerEvent(type: "Untyped", payload: UntypedPayloadKind.dictionary.payload)
         let (submit, failing) = try await holdAtFailureSubmit(land, "sync-only") {
             await land.adapter.sendEvent(event, to: .all)
         }
+        let phasesBefore = await land.adapter.syncPhasesEnteredForTesting
         // One iteration of the sync loop on the core, with no tick near: a sync-only turn.
-        await try #require(land.keeper.liveTurns).driveSyncDueForTesting(now: nil, tickDeadline: nil)
+        await core.driveSyncDueForTesting(now: nil, tickDeadline: nil)
         #expect(land.keeper.failure?.kind == .eventEncode, "the noted failure, not the phase's: \(String(describing: land.keeper.failure))")
+        #expect(await land.adapter.syncPhasesEnteredForTesting == phasesBefore, "the sync-only turn entered the phase")
         try await releaseAndDrain(land, submit, failing)
     }
 
@@ -336,7 +343,7 @@ struct ClosedGatePendingFailureTests {
         await #expect(throws: LandInputRejection.landClosed) { _ = try await land.okActionThroughKeeper(amount: 10) }
         #expect(keeper.failure?.kind == .keeperReentry, "\(String(describing: keeper.failure))")
         #expect(await keeper.reentryViolationsForTesting - violationsBefore == 1)
-        #expect(await keeper.lateReentriesAppliedForTesting == lateBefore, "applied by the frame's backstop, after the caller's outcome was chosen")
+        #expect(await keeper.lateReentriesAppliedForTesting == lateBefore, "failure: the frame's backstop applied the refusal, after the caller's outcome was chosen")
         await keeper.waitUntilDrained()
     }
 

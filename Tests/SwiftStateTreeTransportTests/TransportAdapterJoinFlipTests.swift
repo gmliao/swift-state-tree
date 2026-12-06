@@ -925,6 +925,10 @@ struct JoinFlipAfterNotedFailureTests {
         let f = await makeFixture(tick: true)
         let p1 = PlayerID("p1"), s1 = SessionID("s1")
         try await joinOnTickLand(f, session: s1, player: p1)
+        // Control: with nothing noted, a loop sync enters the phase.
+        let controlBefore = await f.adapter.syncPhasesEnteredForTesting
+        try await loopSync(f)
+        #expect(await f.adapter.syncPhasesEnteredForTesting == controlBefore + 1, "control: a loop sync enters the phase")
         await f.adapter.setFirstSyncPlanFaultForTesting { throw FirstSyncFault() }
         // A phase that ran would fail with its own cause.
         await f.adapter.setSyncPlanFaultForTesting { throw SyncPlanFault() }
@@ -932,9 +936,13 @@ struct JoinFlipAfterNotedFailureTests {
         await f.adapter.installHolds(HoldRegistry.at(.failureSubmit) { await submit.arrive() })
         let firstSync = Task { await f.adapter.syncStateForNewPlayer(playerID: p1, sessionID: s1) }
         try #require(await submit.waitForArrivals(1), "the first sync's failure holds before its submit")
+        let phasesBefore = await f.adapter.syncPhasesEnteredForTesting
         try await loopSync(f)
         #expect(f.keeper.failure?.detail.contains("FirstSyncFault") == true,
                 "the first sync's failure, not the phase's: \(String(describing: f.keeper.failure))")
+        // The noted failure ends the land before the phase: a phase entered after it would leave
+        // the first cause installed, so the cause alone can't tell.
+        #expect(await f.adapter.syncPhasesEnteredForTesting == phasesBefore, "the loop's sync turn entered the phase")
         submit.open()
         await firstSync.value
         await f.adapter.installHolds(nil)

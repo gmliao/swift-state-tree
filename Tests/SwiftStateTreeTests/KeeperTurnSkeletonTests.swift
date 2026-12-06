@@ -1001,50 +1001,74 @@ struct KeeperTurnSkeletonTests {
 }
 
 /// The turn frame on its own (#1090: the actor's `runTestBodyForTesting` cases, ported to the
-/// frame both the keeper and a core step run). The flush here records what it was handed; the
-/// side's flush, which applies staged effects in staging order, isn't the frame's.
+/// frame both the keeper and a core step run). The flush is a recording keeper's own side's
+/// (`KeeperTurnSide.flush`), copied off its core, so the staged effects run as a step's do: in
+/// staging order, after the body.
 @Suite("The turn frame: depth, flush and backstop around a body (#865, #1090)")
 struct KeeperTurnFrameTests {
-    @Test("A throwing body flushes once, after the body, with what it staged; the depth is back at zero")
-    func throwingBodyFlushes() throws {
-        let sentinel = KeeperReentrySentinel()
+    @Test("A throwing body flushes once, after the body, and its staged effect runs once; the depth is back at zero and the keeper still records")
+    func throwingBodyFlushes() async throws {
+        let keeper = makeKeeper(recording: true)
+        await keeper.awaitInitialization()
+        let side = await sideCopy(try #require(keeper.liveTurns))
+        let sentinel = keeper.behavior.reentrySentinel
+        let violationsBefore = await keeper.reentryViolationsForTesting
         let order = OrderLog()
+        let applied = Counter()
         var depthInside = -1
-        var flushedNonEmpty: [Bool] = []
         #expect(throws: BodyError.self) {
             try KeeperTurnFrame.run(sentinel, flush: { outputs in
                 order.add("flush")
-                flushedNonEmpty.append(!outputs.isEmpty)
+                side.flush(&outputs)
             }, lateReentry: { _ in order.add("backstop") }) { outputs in
                 depthInside = sentinel.bodyDepth
-                outputs.stage { order.add("effect") }
+                outputs.stage { applied.bump(); order.add("effect") }
                 order.add("body end")
                 throw BodyError()
             }
         }
         #expect(depthInside == 1, "the body ran at depth 1")
         #expect(sentinel.bodyDepth == 0)
-        #expect(flushedNonEmpty == [true], "flushed once, with the staged effect")
-        #expect(order.entries == ["body end", "flush", "backstop"], "\(order.entries)")
+        #expect(applied.value == 1, "the staged effect ran once")
+        #expect(order.entries == ["body end", "flush", "effect", "backstop"], "\(order.entries)")
+
+        // The keeper's entry still records afterwards: no refusal, one sync-output submission.
+        let tracker = await keeper.recorderSubmissionsForTesting
+        tracker.startTraceForTesting()
+        await keeper.submitSyncStream([outputDraft(2)])
+        #expect(await keeper.reentryViolationsForTesting == violationsBefore)
+        #expect(tracker.traceForTesting == ["sync-output"])
+        await keeper.forceShutdown()
     }
 
-    @Test("A body's staged effects wait for the flush; the backstop gets the refusal count from before the body")
-    func stagedEffectsWaitForTheFlush() {
+    @Test("A body's staged effects wait for the flush and run in staging order; the backstop gets the refusal count from before the body")
+    func stagedEffectsRunInOrderAtTheFlush() async throws {
+        let keeper = makeKeeper(recording: false)
+        await keeper.awaitInitialization()
+        let side = await sideCopy(try #require(keeper.liveTurns))
         let sentinel = KeeperReentrySentinel()
         sentinel.reentryViolations = 3
         let order = OrderLog()
         var backstopBaseline: Int?
         KeeperTurnFrame.run(sentinel, flush: { outputs in
-            order.add("flush \(outputs.isEmpty ? "empty" : "staged")")
+            order.add("flush")
+            side.flush(&outputs)
         }, lateReentry: { before in backstopBaseline = before }) { outputs in
             for index in 0..<3 { outputs.stage { order.add("effect-\(index)") } }
             // A refusal counted during the body: the backstop compares against the count before.
             sentinel.reentryViolations += 1
             order.add("body end")
         }
-        #expect(order.entries == ["body end", "flush staged"], "no effect ran before the flush: \(order.entries)")
+        #expect(order.entries == ["body end", "flush", "effect-0", "effect-1", "effect-2"], "\(order.entries)")
         #expect(backstopBaseline == 3)
+        await keeper.forceShutdown()
     }
+}
+
+/// A copy of the core's side, taken on its executor (`withSide` checks it). Its `flush` is not
+/// mutating: it runs the staged actions and submits to the recorder's shared sink.
+private func sideCopy(_ core: isolated LiveLandTurns<TurnSkeletonState>) -> KeeperTurnSide {
+    core.store.withSide { $0 }
 }
 
 /// A batch's queued failure is applied before its join report (#884's second track), so a

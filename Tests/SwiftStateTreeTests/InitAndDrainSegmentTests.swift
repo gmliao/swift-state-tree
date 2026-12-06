@@ -614,8 +614,9 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.submitServerInput(SegmentInput(n: 2)) == .refused(.draining))
 
         holds.gate.release()
-        await tickTask.value
-        await fire.value
+        guard await valueWithinHangBound(tickTask) != nil, await valueWithinHangBound(fire) != nil else {
+            Issue.record("the tick or the timer's drain never ended"); return
+        }
         let done = await keeper.lifecycleFlagsForTesting()
         #expect(done.pendingInputs == 0)
         #expect(done.destructionFinished)

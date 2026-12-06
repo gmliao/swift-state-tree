@@ -42,7 +42,7 @@ struct ActionHandlerIndexTests {
     /// An action queued with an index outside the handlers, on the core (#1090: the actor's
     /// `applyPendingItemForTesting` case, on the differential's twin). Nothing builds such an
     /// index live; the branch is defensive. The twin copies the queued item and its tick applies it.
-    @Test("An index outside the land's action handlers is skipped at apply, and nothing is recorded",
+    @Test("An index outside the land's action handlers is skipped at apply, and isn't recorded; a valid action next to it is",
           arguments: [HandlerIndexOutOfRange.pastTheEnd, .negative])
     func outOfRangeIndexIsSkipped(_ position: HandlerIndexOutOfRange) async throws {
         let definition = Land("handler-index", using: HandlerIndexState.self) {
@@ -74,17 +74,31 @@ struct ActionHandlerIndexTests {
             heldResolverOutputs: [:],
             resolvedAtTick: 0
         )))
+        // Control (Review on #1089): a valid action in the same tick runs and is recorded, so
+        // "skipped, not recorded" is told apart from "nothing recorded at all".
+        await source.appendPendingItemForTesting(.action(LandKeeper<HandlerIndexState>.PendingActionItem(
+            sequence: 1_000_001,
+            decoded: .value(HandlerIndexCodableControl(n: 8)),
+            handlerIndex: ActionHandlerIndex(0),
+            recorded: nil,
+            playerID: PlayerID("p1"),
+            clientID: ClientID("c1"),
+            sessionID: SessionID("s1"),
+            heldResolverOutputs: [:],
+            resolvedAtTick: 0
+        )))
         let harness = KeeperCoreHarness(await source.coreTwinForTesting())
         await harness.start()
-        #expect(await harness.differentialRead().model.pendingItems.count == 1, "the item is queued on the core")
+        #expect(await harness.differentialRead().model.pendingItems.count == 2, "both items are queued on the core")
         await harness.drive(.tickDue(fold: nil, foldStart: nil))
         await harness.waitForSubmissions()
         let read = await harness.differentialRead()
-        #expect(read.model.pendingItems.isEmpty, "the tick took the item")
-        #expect(read.model.state.applied.isEmpty, "the handler didn't run")
+        #expect(read.model.pendingItems.isEmpty, "the tick took both items")
+        #expect(read.model.state.applied == [8], "only the valid action's handler ran")
         #expect(read.failure == nil)
         let frames = await (try #require(await source.getReevaluationRecorder())).getAllFrames()
-        #expect(frames.allSatisfy { $0.actions.isEmpty }, "nothing recorded: \(frames.map { $0.actions.count })")
+        let recorded = frames.flatMap { $0.actions.map(\.sequence) }
+        #expect(recorded == [1_000_001], "only the valid action is recorded: \(recorded)")
     }
 }
 

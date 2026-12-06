@@ -370,10 +370,11 @@ struct InTurnSyncFoldReportTests {
 
     /// The folded sync, on the core: one `.syncDue` 1 ms before a tick deadline, so the keeper's
     /// next tick turn carries the fold.
-    private func foldNextTick(_ keeper: LandKeeper<FoldReportState>) async throws {
-        let deadline = ContinuousClock.now + .seconds(1)
+    private func foldNextTick(_ keeper: LandKeeper<FoldReportState>, tickIn: Duration = .seconds(1)) async throws {
+        let now = ContinuousClock.now
         let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
-        await turns.driveSyncDueForTesting(now: deadline - .milliseconds(1), tickDeadline: deadline)
+        // A negative `tickIn` makes the fold overdue at the fold (its tick's deadline has passed).
+        await turns.driveSyncDueForTesting(now: now, tickDeadline: now + tickIn)
     }
 
     /// The tick turn is a turn body (#700 K1b-5a step 2): its port calls go through `callOut`,
@@ -516,7 +517,7 @@ struct InTurnSyncFoldReportTests {
             endedInputs.append(keeper.failure?.position.endsInputs == true)
             #expect(keeper.failure?.kind == .keeperReentry, "call \(n)")
             #expect(await keeper.reentryViolationsForTesting == 1, "call \(n)")
-            #expect(await keeper.lateReentriesAppliedForTesting == 0, "call \(n): applied by the backstop, not in the call")
+            #expect(await keeper.lateReentriesAppliedForTesting == 0, "call \(n): failure: the backstop applied the refusal, not the call")
             #expect(await keeper.reentriesAppliedInCallForTesting == 1, "call \(n): not applied by its call's callOut")
             #expect(await keeper.bodyDepthForTesting == 0, "call \(n)")
         }
@@ -562,15 +563,22 @@ struct InTurnSyncFoldReportTests {
     func freezeDropsPendingFold() async throws {
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await makeKeeper(transport)
-        try await foldNextTick(keeper)
+        let foldedBefore = await keeper.foldedSyncs
+        // The first fold is overdue at the fold, so a report of it can't pass for the second's.
+        try await foldNextTick(keeper, tickIn: .milliseconds(-1))
+        #expect(await keeper.foldedSyncs == foldedBefore + 1)
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(1)))
+        // A frozen tick is admitted and answered on the core: it reports nothing.
+        await keeper.stepTickOnce()
+        #expect(transport.folds.isEmpty, "a fold was reported while frozen: \(transport.folds)")
         await keeper.debugResume(generation: 1)
-        // After the resume: a new fold, and the tick turn that carries it starts before its
-        // deadline (the fold's tick is a second away), so it is on time.
-        try await foldNextTick(keeper)
+        // After the resume: a new fold, counted (a fold left pending would make this sync fold
+        // nothing), and its tick is a minute away, so the tick turn that carries it is on time.
+        try await foldNextTick(keeper, tickIn: .seconds(60))
+        #expect(await keeper.foldedSyncs == foldedBefore + 2, "the sync after the resume made a new fold")
         await keeper.stepTickOnce()
         #expect(transport.folds.count == 1, "only the fold after the resume: \(transport.folds)")
-        #expect(transport.folds.first?.overdueAtFold == false)
+        #expect(transport.folds.first?.overdueAtFold == false, "the reported fold is the overdue one from before the freeze")
         #expect(transport.folds.first?.isLate == false, "the freeze is not tick lateness")
         #expect(await keeper.lateFoldedSyncs == 0)
         await keeper.forceShutdown()
@@ -590,9 +598,10 @@ struct InTurnSyncFoldReportTests {
         await keeper.setTransport(transport)
         #expect(await keeper.isUsingInTurnSync())
         try await Self.waitForLoops(keeper, signal)
-        try await foldNextTick(keeper)
+        // Overdue at the fold, as the actor's case was (its sync came 20 ms after the deadline).
+        try await foldNextTick(keeper, tickIn: .milliseconds(-20))
         await keeper.stepTickOnce()
-        #expect(transport.folds.count == 1, "the fold attached late was reported: \(transport.folds)")
+        #expect(transport.folds.map { $0.overdueAtFold } == [true], "the fold attached late was reported: \(transport.folds)")
         await keeper.forceShutdown()
     }
 
@@ -721,44 +730,53 @@ struct InTurnSyncFoldValueTests {
         #expect(await counters(harness).folded == 0)
     }
 
+    /// Through the live driver (Review on #1089): it derives `foldPending` from the fold it holds,
+    /// and the tick turn takes that fold, so a driver that carried the wrong fold would fail.
     @Test("two sync iterations before one tick turn give one report, on the first fold's deadline")
     func lateTickCountsOneFold() async throws {
         let transport = FoldRecordingTransport(records: true)
-        let harness = try await makeHarness(transport)
+        let keeper = try await makeKeeper(transport)
+        let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
+        let before = await keeper.cadenceCountersForTesting()
         let deadline = ContinuousClock.now
         // Two sync iterations, 100 ms apart, before the late tick runs: one tick turn, one cycle.
-        await harness.drive(.syncDue(now: deadline + .milliseconds(1), tickDeadline: deadline, foldPending: false))
-        let fold = try #require(await newFold(harness, after: 0), "the first sync folds")
-        await harness.drive(.syncDue(now: deadline + .milliseconds(101), tickDeadline: deadline + .milliseconds(50), foldPending: true))
-        #expect(await harness.flushedFolds.count == 1, "a fold already pending: the second sync doesn't fold again")
-        await harness.drive(.tickDue(fold: fold, foldStart: deadline + .milliseconds(120)))
+        await turns.driveSyncDueForTesting(now: deadline + .milliseconds(1), tickDeadline: deadline)
+        await turns.driveSyncDueForTesting(now: deadline + .milliseconds(101), tickDeadline: deadline + .milliseconds(50))
+        #expect(await keeper.cadenceCountersForTesting().foldedSyncs == before.foldedSyncs + 1, "a fold already pending: the second sync doesn't fold again")
+        let fold = await turns.driveTickWithHeldFoldForTesting(foldStart: deadline + .milliseconds(120))
+        #expect(fold != nil, "the driver held the first sync's fold")
+        // 120 ms late on the first fold's deadline; the second's would give 70 ms.
         #expect(transport.folds == [
             InTurnSyncFold(overdueAtFold: true, tickLateness: .milliseconds(120), coincidentWindow: window)
         ])
-        let counted = await counters(harness)
-        #expect(counted.folded == 1)
-        #expect(counted.overdue == 1)
-        #expect(counted.late == 1)
-        // The next tick turn carries no fold.
-        await harness.drive(.tickDue(fold: nil, foldStart: nil))
+        let counted = await keeper.cadenceCountersForTesting()
+        #expect(counted.foldedSyncs - before.foldedSyncs == 1)
+        #expect(counted.overdueFoldedSyncs - before.overdueFoldedSyncs == 1)
+        #expect(counted.lateFoldedSyncs - before.lateFoldedSyncs == 1)
+        // The next tick turn, through the live driver: it holds no fold.
+        await keeper.stepTickOnce()
         #expect(transport.folds.count == 1)
+        await keeper.forceShutdown()
     }
 
     @Test("a fold is reported at the first tick turn after it, also when that turn's sync phase defers")
     func reportedAtFirstTurnWhenItsSyncDefers() async throws {
         let transport = FoldRecordingTransport(records: true)
-        let harness = try await makeHarness(transport)
+        let keeper = try await makeKeeper(transport)
+        let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
+        let lateBefore = await keeper.cadenceCountersForTesting().lateFoldedSyncs
         let deadline = ContinuousClock.now
-        await harness.drive(.syncDue(now: deadline - .milliseconds(1), tickDeadline: deadline, foldPending: false))
-        let fold = try #require(await newFold(harness, after: 0))
+        await turns.driveSyncDueForTesting(now: deadline - .milliseconds(1), tickDeadline: deadline)
         transport.deferNext(1)
-        await harness.drive(.tickDue(fold: fold, foldStart: deadline + .milliseconds(1)))  // on time; sync defers
-        await harness.drive(.tickDue(fold: nil, foldStart: nil))                            // the next tick turn
+        let fold = await turns.driveTickWithHeldFoldForTesting(foldStart: deadline + .milliseconds(1))  // on time; sync defers
+        #expect(fold != nil, "the sync folded")
+        await keeper.stepTickOnce()                                                                      // the next tick turn
         #expect(transport.folds == [
             InTurnSyncFold(overdueAtFold: false, tickLateness: .milliseconds(1), coincidentWindow: window)
         ], "back-pressure is not tick lateness: one report, from the first turn, not late")
-        #expect(await counters(harness).late == 0)
+        #expect(await keeper.cadenceCountersForTesting().lateFoldedSyncs == lateBefore)
         #expect(transport.syncResults.first == .deferredBackPressure, "the first turn's sync phase deferred")
+        await keeper.forceShutdown()
     }
 
     @Test("a transport that doesn't record folds is not called; the keeper's own counters still count")
@@ -771,5 +789,15 @@ struct InTurnSyncFoldValueTests {
         let counted = await counters(harness)
         #expect(counted.folded == 2)
         #expect(counted.late == 1)
+    }
+}
+
+extension LiveLandTurns {
+    /// Tests: the tick turn the tick loop sends, with the fold the live driver holds
+    /// (`takePendingFold`) and a fixed start, so the lateness is exact. Returns that fold.
+    fileprivate func driveTickWithHeldFoldForTesting(foldStart: ContinuousClock.Instant) async -> PendingFold? {
+        let (fold, _) = takePendingFold()
+        _ = try? await callNoted(.tickDue(fold: fold, foldStart: fold.map { _ in foldStart }), cancellation: .ignoresCancel)
+        return fold
     }
 }
