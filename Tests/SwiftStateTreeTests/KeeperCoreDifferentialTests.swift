@@ -91,7 +91,11 @@ struct CoreDiffUndeclaredServerInput: ServerInputPayload {
 final class CoreDiffClock: TurnClock, @unchecked Sendable {
     private let lock = NSLock()
     private var current = TurnInstant(nanoseconds: 0)
-    private var sleepers: [(instant: TurnInstant, resume: CheckedContinuation<Void, Never>)] = []
+    /// Each parked sleep, under its own id, so a cancellation wakes only its own sleep (#1105).
+    private var sleepers: [(id: UInt64, instant: TurnInstant, resume: CheckedContinuation<Void, Never>)] = []
+    private var nextSleeperID: UInt64 = 0
+    /// The ids of sleeps cancelled before they parked: they return at once.
+    private var cancelledBeforeParking: Set<UInt64> = []
     /// Set by `setNowHoldingWakes`: no sleep returns, a due one included, until `releaseWakes`
     /// (#953 §2.1 MF-1: `now` and the wake are separate controls).
     private var wakesHeld = false
@@ -119,22 +123,31 @@ final class CoreDiffClock: TurnClock, @unchecked Sendable {
     }
 
     func sleep(until instant: TurnInstant) async {
+        let id: UInt64 = lock.withLock {
+            defer { nextSleeperID += 1 }
+            return nextSleeperID
+        }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let ready: Bool = lock.withLock {
-                    if (current >= instant && !wakesHeld) || Task.isCancelled { return true }
-                    sleepers.append((instant, continuation))
+                    if (current >= instant && !wakesHeld) || cancelledBeforeParking.remove(id) != nil { return true }
+                    sleepers.append((id, instant, continuation))
                     return false
                 }
                 if ready { continuation.resume() }
             }
         } onCancel: {
-            let woken: [CheckedContinuation<Void, Never>] = lock.withLock {
-                defer { sleepers.removeAll() }
-                return sleepers.map(\.resume)
+            // Wakes this sleep only; the others keep their instants (#1105). A cancellation that
+            // runs before the sleep parks marks it, and the sleep returns as it parks; one that
+            // runs after a wake leaves an inert mark (ids aren't reused).
+            let woken: CheckedContinuation<Void, Never>? = lock.withLock {
+                guard let index = sleepers.firstIndex(where: { $0.id == id }) else {
+                    cancelledBeforeParking.insert(id)
+                    return nil
+                }
+                return sleepers.remove(at: index).resume
             }
-            // A superseded sleep's return does nothing (`TurnClock`), so waking every sleeper is safe.
-            woken.forEach { $0.resume() }
+            woken?.resume()
         }
     }
 
