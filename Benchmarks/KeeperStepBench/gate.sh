@@ -4,8 +4,11 @@
 #
 #   Benchmarks/KeeperStepBench/gate.sh <M-sha> <X-sha> [outdir]
 #
-# Run from the repository root, on the measurement host (Linux, Docker). Both SHAs must have
-# Sources/KeeperStepBench, and the same Package.resolved.
+# Run from the repository root, on the measurement host: Linux or WSL with Docker. Both SHAs must
+# have Sources/KeeperStepBench, and the same Package.resolved. From Git Bash on Windows it converts
+# its scratch and output paths to Windows form (`cygpath -m`) for git and Docker, and turns off
+# MSYS's argument conversion for the `docker run` calls; there it needs a short TMPDIR (for example
+# `TMPDIR=C:/kg`), or the worktrees' deep paths fail with "Filename too long".
 #
 # - M: the M SHA (PR B's merged main) with KeeperStepBench's BenchLand.swift and BenchDriver.swift
 #   copied into Sources/SwiftStateTree/_BenchLand/ (their `import SwiftStateTree` dropped, the
@@ -117,11 +120,14 @@ cd "$root"
 m_sha="$(git rev-parse --verify "$1^{commit}")"
 x_sha="$(git rev-parse --verify "$2^{commit}")"
 out="$(mkdir -p "${3:-out-keeper-step-gate}" && cd "${3:-out-keeper-step-gate}" && pwd)"
+# Git Bash on Windows: git.exe and Docker Desktop take Windows paths (C:/...), not /c/....
+if command -v cygpath > /dev/null; then out="$(cygpath -m "$out")"; fi
 image="$(grep -hoE 'swift:6\.4\.3-noble@sha256:[0-9a-f]{64}' .github/workflows/build-and-test.yml | head -1)"
 [ -n "$image" ] || { echo "gate: no pinned swift:6.4.3-noble digest in .github/workflows/build-and-test.yml" >&2; exit 1; }
 echo "gate: M $m_sha, X $x_sha, image $image" | tee "$out/shas.txt"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/keeper-step-gate.XXXXXX")"
+if command -v cygpath > /dev/null; then work="$(cygpath -m "$work")"; fi
 cleanup() {
   git worktree remove --force "$work/m" 2> /dev/null || true
   git worktree remove --force "$work/x" 2> /dev/null || true
@@ -184,10 +190,10 @@ mkdir -p "$work/cache" "$work/home"
 # Both containers run as the caller, so the scratch directory stays removable.
 user=(--user "$(id -u):$(id -g)" -e HOME=/work/home)
 # 2. Dependencies, with network, into the shared cache.
-docker run --rm "${user[@]}" -v "$work:/work" "$tag" bash -c \
+MSYS_NO_PATHCONV=1 docker run --rm "${user[@]}" -v "$work:/work" "$tag" bash -c \
   'for side in m x; do (cd /work/$side && swift package resolve --cache-path /work/cache) || exit 1; done' > "$out/resolve.log" 2>&1 \
   || { tail -20 "$out/resolve.log"; echo "gate: FAILED: resolving the dependencies" >&2; exit 1; }
 # 3. Build and run, offline.
-docker run --rm --network none --security-opt seccomp=unconfined "${user[@]}" \
+MSYS_NO_PATHCONV=1 docker run --rm --network none --security-opt seccomp=unconfined "${user[@]}" \
   -v "$work:/work" -v "$out:/out" -e N="$N" -e CPUS="$CPUS" \
   "$tag" bash /work/gate.sh --inside
