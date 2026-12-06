@@ -80,14 +80,16 @@ public protocol LandKeeperTransport: Sendable {
     /// reaches an `assumeIsolated` that would trap.
     ///
     /// The answer must not change while the transport stays attached (the adapter's is fixed
-    /// by identity). A turn core asks it once, in the attach's step, and keeps the answer for
-    /// its stored binding (K2-2 commit 3), so an answer that changed later would not be seen.
-    /// A sync turn the caller hands a port to (`.syncTurnTicket`, `.syncTurnNow`) still asks
-    /// that port.
+    /// by identity). A live keeper asks it in these places only:
+    /// - At the attach, before the core's step (`init(transport:)`, `setTransport(_:)`): `false`
+    ///   there stops the process, because a live keeper syncs only in its turns (#546 L2d).
+    /// - In the attach's step, once: the core keeps the answer for its stored binding (K2-2
+    ///   commit 3), and its tick, input and sync-only turns read that, so an answer that changed
+    ///   later would not be seen.
+    /// - A sync turn the caller hands a port to (`.syncTurnTicket`, `.syncTurnNow`) asks that port.
+    /// - A settle the caller hands a port to asks that port.
     ///
-    /// A live keeper also asks it at the attach (`init(transport:)`, `setTransport(_:)`): `false`
-    /// there stops the process, because a live keeper syncs only in its turns (#546 L2d). No
-    /// default: a transport answers for itself (#546 L2d-3).
+    /// No default: a transport answers for itself (#546 L2d-3).
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool
 
     /// Admits `sessionID` as joining `playerID`, in the join's step on the keeper's turn core

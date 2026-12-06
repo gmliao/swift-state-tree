@@ -2,7 +2,7 @@
 title: "A failure found during a step ends the land before that step's output commit, not after it"
 module: SwiftStateTree
 date: 2026-12-05
-problem_type: logic_error
+problem_type: bug_class
 component: turn-core
 symptoms:
   - "a tick handler that calls the keeper ends the land, yet the tick's sync phase still ran"

@@ -41,6 +41,11 @@ public enum ResolverDeadline {
     /// `.zero` disables the deadline.
     @TaskLocal package static var overrideForTesting: Duration?
 
+    /// Tests only: per-kind deadlines for a land's resolver groups started in this task and its
+    /// children, ahead of `overrideForTesting`; `.zero` disables the deadline for that kind. A
+    /// test can put one stage under a short deadline while the others keep a long one (#1090).
+    @TaskLocal package static var kindOverridesForTesting: [ResolverAbandonment.Kind: Duration] = [:]
+
     /// Tests only: replaces `configuredInit` for initializations started in this task; `.zero`
     /// disables the deadline.
     @TaskLocal package static var initOverrideForTesting: Duration?
@@ -74,6 +79,15 @@ public enum ResolverDeadline {
     static var current: Duration? {
         guard let override = overrideForTesting else { return configured }
         return override == .zero ? nil : override
+    }
+
+    /// The deadline in effect for a group of `kind` started now: its kind's test override, if
+    /// any, else `current`.
+    static func current(for kind: ResolverAbandonment.Kind?) -> Duration? {
+        if let kind, let override = kindOverridesForTesting[kind] {
+            return override == .zero ? nil : override
+        }
+        return current
     }
 
     /// The OnInitialize deadline in effect for an initialization started now.

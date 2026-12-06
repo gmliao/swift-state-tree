@@ -246,6 +246,16 @@ struct LiveRoutingPinTests {
         #expect(keeper.failure?.detail == noted.detail)
     }
 
+    @Test("No port: a sync loop iteration on the core sets no due sync and runs no turn (#1090)", arguments: [false, true])
+    func syncLoopWithoutPort(tick: Bool) async throws {
+        let keeper = await makePortlessKeeper(tick: tick)
+        let probe = RoutingPinProbe()
+        await keeper.setInTurnProbeForTesting(probe.append)
+        let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
+        await turns.driveSyncDueForTesting(now: nil, tickDeadline: nil)
+        #expect(await keeper.inTurnSyncDueForTesting == false)
+        #expect(probe.turnsBegun == 0, "\(probe.all)")
+    }
 }
 
 // MARK: - Outputs made before the attach (§3.5)
