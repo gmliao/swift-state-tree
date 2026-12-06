@@ -67,6 +67,9 @@ struct FlowProbeMachine: FlowHost {
         case result(FlowSeam, Result<Int, any Error>)
         /// Releases the barrier key: the event a gate waits for (a leave's end).
         case release(String)
+        /// Releases the key with each waiting instance's key held by a request parked at `gate`,
+        /// so the resume steps only after the test opens it (a cancel hop lands first).
+        case releaseHeld(String, gate: String)
         /// An `.ignoresCancel` caller's wake, after its flag was set.
         case wake(InputID)
         /// The land starts draining: it drops the land inputs appended and not yet taken.
@@ -76,10 +79,13 @@ struct FlowProbeMachine: FlowHost {
         /// The land closes: drops what is pending, then ends the core (`flowEndAll`).
         case end
         case noop
+        /// A `.block` request returned: its hold on the instance's key ends with this step.
+        case unblocked
     }
 
     enum Effect: Sendable {
         case flow(FlowSeam, ProbeRequest)
+        case block(String)
     }
 
     typealias Output = Int
@@ -101,7 +107,7 @@ struct FlowProbeMachine: FlowHost {
     var committed: [Int] = []
     var log: [String] = []
 
-    init(rules: FlowRules) { flows = FlowTable(rules: rules) }
+    init(rules: FlowRules, mutations: FlowMutations) { flows = FlowTable(rules: rules, mutations: mutations) }
 
     func inputPolicy(for input: Input) -> InputPolicy<ProbeKey> {
         if case .begin = input { return .normal(waitsFor: nil, belongsTo: nil) }
@@ -121,6 +127,12 @@ struct FlowProbeMachine: FlowHost {
             // An output, so the actor's flush runs between this step and the resumes it queued.
             turn.start(.land)
             turn.emit(0, for: .land)
+        case .releaseHeld(let key, let gate):
+            turn.start(.land)
+            for id in flows.records.filter({ $0.value.waitKey == key }).map(\.key).sorted() {
+                turn.request(.block(gate), for: .land, holding: .untilRequestCloses(.flow(id), deadline: .seconds(1000)))
+            }
+            flowRelease(where: { $0 == key }, &turn)
         case .wake(let caller):
             flowCallerWake(caller, &turn)
         case .drain:
@@ -133,12 +145,12 @@ struct FlowProbeMachine: FlowHost {
             pendingLand = []
             for sequence in due { flowInputTurn(sequence, &turn) }
         case .end:
-            let dropped = pendingLand
-            pendingLand = []
-            for sequence in dropped { flowInputDropped(sequence, &turn) }
+            // The engine drops what the land still holds (MF-4), then walks.
             flowEndAll(&turn)
         case .noop:
             break
+        case .unblocked:
+            turn.behavior.board.event("unblocked")
         }
     }
 
@@ -153,6 +165,7 @@ struct FlowProbeMachine: FlowHost {
 
     mutating func handleWaitEnded(_ ended: ReleasedWait<FlowProbeMachine>, _ why: WaitEnd, _ turn: inout Turn<FlowProbeMachine>) {
         flowWaitEnded(ended, why, &turn)
+        turn.behavior.board.event("wait ended")
     }
 
     mutating func handleMail(_ mail: ProbeMail, _ turn: inout MailTurn<FlowProbeMachine>) {
@@ -175,6 +188,10 @@ struct FlowProbeMachine: FlowHost {
         log.append("release \(hold) \(instance)")
     }
     mutating func flowAppendInputTurn(_ sequence: UInt64) { pendingLand.append(sequence) }
+    mutating func flowTakePendingInputTurns() -> [UInt64] {
+        defer { pendingLand = [] }
+        return pendingLand
+    }
 }
 
 /// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
@@ -195,6 +212,8 @@ actor FlowProbeActor: TurnActor {
             "oneTerminalPerRequest": .oneTerminalPerRequest, "settleOnFailedCheck": .settleOnFailedCheck,
             "stageUntilCommit": .stageUntilCommit, "dropStepOwnsInputTurn": .dropStepOwnsInputTurn,
             "resultOrderPerKind": .resultOrderPerKind, "scopeAtAct": .scopeAtAct,
+            "deliveryEndsCancel": .deliveryEndsCancel, "waitKeepsItsOutcome": .waitKeepsItsOutcome,
+            "settleClearsEvents": .settleClearsEvents,
         ]
         var rules = FlowRules.all
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_RULES_OFF", defaultValue: "").split(separator: ",") {
@@ -204,13 +223,31 @@ actor FlowProbeActor: TurnActor {
         return rules
     }
 
-    init(_ definitions: [FlowDefinition<FlowProbeMachine>], rules: FlowRules = rulesFromEnvironment, fixture: Fixture = Fixture()) {
+    /// `FLOW_PROBE_MUTANT` (comma-separated names): another wrong implementation per rule, which
+    /// that rule's cases must also catch.
+    static var mutationsFromEnvironment: FlowMutations {
+        let names: [String: FlowMutations] = [
+            "flagOnlyCancel": .flagOnlyCancel, "deliveryEndsCancelForFlows": .deliveryEndsCancelForFlows,
+            "rewaitFullTimeout": .rewaitFullTimeout, "abandonmentRetires": .abandonmentRetires,
+            "releaseWithoutCheck": .releaseWithoutCheck, "dropCleanupWithoutReply": .dropCleanupWithoutReply,
+            "refuseEveryAct": .refuseEveryAct, "actReadsMirrorOnly": .actReadsMirrorOnly,
+        ]
+        var mutations: FlowMutations = []
+        for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
+            guard let mutation = names[String(name)] else { fatalError("unknown mutant \(name)") }
+            mutations.insert(mutation)
+        }
+        return mutations
+    }
+
+    init(_ definitions: [FlowDefinition<FlowProbeMachine>], rules: FlowRules = rulesFromEnvironment,
+         mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture()) {
         let clock = TestClock(fixture: fixture)
         let board = ProbeBoard()
         self.fixture = fixture
         self.clock = clock
         self.board = board
-        let core = TurnCore(machine: FlowProbeMachine(rules: rules), behavior: ProbeBehavior(definitions: definitions, board: board),
+        let core = TurnCore(machine: FlowProbeMachine(rules: rules, mutations: mutations), behavior: ProbeBehavior(definitions: definitions, board: board),
                             queueLimit: 64, maxReleasesPerBatch: 16, clock: clock)
         core.onDiagnostic = { event in fixture.observe(event) }
         board.onEvent { name in fixture.openCounted(name) }
@@ -228,6 +265,10 @@ actor FlowProbeActor: TurnActor {
                 await noteAct(current)
             }
             return .result(seam, request.fails ? .failure(ProbeFailure(value: request.value)) : .success(request.value))
+        case .block(let gate):
+            fixture.open("at " + gate)
+            _ = await fixture.waitUnlessCancelled(gate)
+            return .unblocked
         }
     }
 
@@ -243,14 +284,25 @@ actor FlowProbeActor: TurnActor {
 
     func cancel(onNextFlush task: Task<Int, any Error>) { cancelOnFlush = task }
 
+    /// An act for `seam` from this actor's own executor, between steps (a synchronous
+    /// collaborator), right after the next deadline closes its request, before its abandonment.
+    func actWhenTheDeadlineCloses(_ seam: FlowSeam) {
+        #if DEBUG
+        core.onDeadlineClosedForTesting = { [unowned self] _ in self.noteAct(self.flowAct(seam) {}) }
+        #endif
+    }
+
     private func noteAct(_ current: Bool) {
         acts.append(current)
         fixture.open("acted \(acts.count)")
     }
 
     /// Calls `hook` right after the next deadline closes its request, before its abandonment.
+    /// The hook must not capture this actor strongly (the core holds it).
     func onDeadlineClosed(_ hook: @escaping @Sendable (RequestID) -> Void) {
+        #if DEBUG
         core.onDeadlineClosedForTesting = hook
+        #endif
     }
 
     func read<T>(_ body: (borrowing FlowProbeMachine) -> T) -> T { core.read(body) }
