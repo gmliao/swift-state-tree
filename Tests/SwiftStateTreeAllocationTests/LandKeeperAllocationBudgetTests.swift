@@ -111,9 +111,12 @@ struct LandKeeperAllocationBudgetTests {
     static let emptyTickTurnBudget: Int64 = handlerCallBudget
 
     /// A tickless action turn: the handler call, plus the action's apply path in
-    /// `inputTurnBody` (`applyInputs`, inlined): 3. Removing the executed item from the pending
+    /// `inputTurnBody` (`applyInputs`, inlined): 2. Removing the executed item from the pending
     /// queue allocates nothing (`removePendingItems`, a linear match for a small batch).
-    static let ticklessActionTurnBudget: Int64 = handlerCallBudget + 3
+    ///
+    /// 9 since #1097 step 1 (691d4fbb) hoisted the keeper's nested types: one allocation on the
+    /// unspecialized keeper's action path went; which one is not pinned (Linux-only counter).
+    static let ticklessActionTurnBudget: Int64 = handlerCallBudget + 2
 
     /// Runs `turns` awaited turns through `step` and returns the counted samples. Each turn
     /// must leave exactly one sample and no pairing error: an extra pair in one turn and a
