@@ -6074,3 +6074,58 @@ struct KeeperFacadeDrainWaitTests {
         #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.isEmpty)
     }
 }
+
+/// The input kinds a drain requested before a queued input drain step must leave unapplied.
+enum CoreDiffQueuedInput: String, CaseIterable, Sendable {
+    case action
+    case clientEvent
+}
+
+extension KeeperCoreDifferentialTests {
+    /// Core gap found on #1092: an empty-room drain is requested in the timer's step, and the
+    /// owner starts it later (`.drainStart`, held here). An `.inputDrainDue` stepped in between
+    /// applied the pending inputs although intake was closed. The drain's start drops them
+    /// instead, and their callers get `.landClosed` (`dropPendingInputs`, as the actor's drain).
+    @Test("A drain requested before a queued input drain step: the step applies no pending input, and the drain drops it (#1092)", arguments: CoreDiffQueuedInput.allCases)
+    func drainRequestedBeforeTheInputDrainStep(_ kind: CoreDiffQueuedInput) async throws {
+        let n = 1_092_001
+        let item: LandKeeper<CoreDiffState>.PendingItem
+        switch kind {
+        case .action:
+            item = .action(LandKeeper<CoreDiffState>.PendingActionItem(
+                sequence: 1_000_000, decoded: .value(CoreDiffAction(n: n, fails: false)), handlerIndex: nil, recorded: nil,
+                playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), heldResolverOutputs: [:], resolvedAtTick: -1))
+        case .clientEvent:
+            item = .clientEvent(LandKeeper<CoreDiffState>.PendingClientEventItem(
+                sequence: 1_000_000, typeIdentifier: CoreDiffEvent._payloadWireName, payload: .decoded(CoreDiffEvent(n: n, fails: false)),
+                recorded: nil, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), resolvedAtTick: -1))
+        }
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "drain-before-input-drain-\(kind)",
+                                           beforeTwin: { await $0.appendPendingItemForTesting(item) })
+        let queued = await pair.harness.differentialRead().model
+        #expect(queued.pendingItems.count == 1 && queued.players.isEmpty, "control: one input queued on an empty land")
+        let hold = WatermarkGate()
+        defer { hold.release() }
+        pair.harness.armedDrainStartGate.arm(hold)
+        let ticket = await armDestroyTicketForTesting(pair.harness)
+        await pair.harness.drive(.destroyTimerFired(ticket))
+        guard await hold.waitUntilEntered("the timer's drain start") else { return }
+        let drainSteps = await pair.harness.steppedCount("inputDrainDue")
+        await pair.harness.drive(.inputDrainDue)
+        guard await pair.harness.waitForInputs(named: "inputDrainDue", count: drainSteps + 1) else { return }
+        let held = await pair.harness.differentialRead().model
+        let applied = kind == .action ? "action:\(n)" : "event:\(n)"
+        #expect(!held.state.log.contains(applied), "the input applied after the drain was requested: \(held.state.log)")
+        #expect(held.pendingItems.count == 1, "the input is left for the drain to drop")
+        hold.release()
+        guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
+        let done = await pair.harness.differentialRead().model
+        #expect(done.pendingItems.isEmpty, "the drain dropped the input")
+        #expect(!done.state.log.contains(applied), "the dropped input applied: \(done.state.log)")
+    }
+}
+
+/// Arms the core's empty-room ticket, as a last leave does, on the core's executor.
+private func armDestroyTicketForTesting(_ core: isolated KeeperCoreHarness<CoreDiffState>) -> DestroyTicket {
+    core.store.withSide { $0.replaceDestroyTicket() }
+}
