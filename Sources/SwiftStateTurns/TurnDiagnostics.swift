@@ -60,7 +60,15 @@ public enum TurnDiagnostics {
     /// core's actor, in its first batch: it must not call back into that actor.
     public static var unspecializedStep: (@Sendable (UnspecializedStep) -> Void)? {
         get { lock.withLock { hook } }
-        set { lock.withLock { hook = newValue } }
+        set {
+            // The old hook is released after the unlock: a capture's `deinit` may read
+            // `TurnDiagnostics`, and the lock isn't recursive.
+            let old = lock.withLock { () -> (@Sendable (UnspecializedStep) -> Void)? in
+                defer { hook = newValue }
+                return hook
+            }
+            _ = old
+        }
     }
 
     /// How many cores have reported in this process. A check that runs a deliberately generic
@@ -69,8 +77,10 @@ public enum TurnDiagnostics {
         lock.withLock { reports }
     }
 
-    /// Whether the detector is compiled into this build of the core (see the type's doc for when).
-    /// The assert configuration is read at run time, as the step path reads it.
+    /// Whether the detector is compiled into SwiftStateTurns' own module, under that module's
+    /// build settings (see the type's doc for when); the compiler folds the answer when it builds
+    /// the module. The step path is inlined into the adopter's module and compiled under its
+    /// settings, so only a core that reports (a canary) proves the inlined check is armed there.
     public static var unspecializedStepCheckCompiled: Bool {
         #if !DEBUG && !TURNS_UNSPECIALIZED_CHECK_OFF
         return _isDebugAssertConfiguration()

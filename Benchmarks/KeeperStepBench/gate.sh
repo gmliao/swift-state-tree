@@ -41,70 +41,93 @@ N=${N:-200000}
 CPUS=${CPUS:-10,11}
 LIMIT_PCT=5
 
+# Every value the verdict uses is checked: a perf field that isn't a positive integer (`<not
+# counted>`, empty), a full run that doesn't exceed its empty run, an app line that isn't exactly
+# `kind=<kind> actions=<N> checksum=<digits>`, a failed `perf report`, or an empty parsed report
+# stops the gate. A false PASS is the failure that matters.
+die() { echo "gate: FAILED: $*"; exit 1; }
+
+# One run: sets `instr` (instructions:u) and `sum` (the checksum) for `bin kind actions`.
+measure() {  # bin kind actions out
+  local bin=$1 kind=$2 actions=$3 out=$4 line
+  perf stat -x, -e instructions:u -o "$out/stat.tmp" -- taskset -c "$CPUS" "$bin" "$kind" "$actions" > "$out/app.tmp" \
+    || die "perf stat or the bench failed: $bin $kind $actions"
+  instr=$(awk -F, '/instructions/ {print $1; exit}' "$out/stat.tmp")
+  [[ $instr =~ ^[0-9]+$ ]] && [ "$instr" -gt 0 ] || die "instructions:u isn't a positive count ('$instr'): $bin $kind $actions"
+  line=$(cat "$out/app.tmp")
+  [[ $line =~ ^kind=$kind\ actions=$actions\ checksum=([0-9]+)$ ]] || die "unexpected bench output '$line': $bin $kind $actions"
+  sum=${BASH_REMATCH[1]}
+}
+
 inside() {
   local out=/out work=/work cache=/work/cache
   local -A product=([m]=KeeperStepBenchM [x]=KeeperStepBench)
   local -A bin
+  echo "N=$N CPUS=$CPUS limit=${LIMIT_PCT} %" | tee "$out/parameters.txt"
   swift --version | tee "$out/swift-version.txt"
   for side in m x; do
     local cmd=(swift build -c release --product "${product[$side]}" -Xswiftc -enforce-exclusivity=checked
       --cache-path "$cache" --disable-automatic-resolution)
     echo "build $side ($(cat "$work/$side.sha")): ${cmd[*]}" | tee -a "$out/build-commands.txt"
     (cd "$work/$side" && "${cmd[@]}") > "$out/build-$side.log" 2>&1 \
-      || { grep -m 20 "error:" "$out/build-$side.log" || tail -20 "$out/build-$side.log"; echo "gate: FAILED: the $side build"; exit 1; }
+      || { grep -m 20 "error:" "$out/build-$side.log" || tail -20 "$out/build-$side.log"; die "the $side build"; }
     bin[$side]="$(cd "$work/$side" && "${cmd[@]}" --show-bin-path)/${product[$side]}"
+    [ -x "${bin[$side]}" ] || die "no binary at ${bin[$side]}"
   done
 
   # The evidence that M specialized.
-  nm "${bin[m]}" | awk '{print $NF}' | swift demangle > "$out/symbols-m.txt"
+  nm "${bin[m]}" | awk '{print $NF}' | swift demangle > "$out/symbols-m.txt" || die "nm or swift demangle on M"
+  [ -s "$out/symbols-m.txt" ] || die "no symbols read from M"
   local handle runseg
-  handle=$(grep -cE "^(merged )?generic specialization <.*BenchState.*> of .*KeeperModel.*\.handle\(" "$out/symbols-m.txt" || true)
-  runseg=$(grep -cE "^(merged )?generic specialization <.*BenchState.*> of .*TurnActor\.runSegment\(" "$out/symbols-m.txt" || true)
+  handle=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of .*KeeperModel.*\.handle\(" "$out/symbols-m.txt" || true; } | wc -l)
+  runseg=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of .*TurnActor\.runSegment\(" "$out/symbols-m.txt" || true; } | wc -l)
   echo "evidence (symbols): M has $handle specialization(s) of KeeperModel.handle and $runseg of TurnActor.runSegment on BenchState" | tee -a "$out/evidence.txt"
   if [ "$handle" -eq 0 ] || [ "$runseg" -eq 0 ]; then
     echo "gate: STOPPED: M didn't specialize (see symbols-m.txt)"; exit 1
   fi
-  perf record -q -e instructions:u -c 200003 -o "$out/perf-m-resolved.data" -- taskset -c "$CPUS" "${bin[m]}" resolved "$N" > /dev/null 2>&1
-  perf report -q -i "$out/perf-m-resolved.data" --stdio --no-children --sort dso,symbol 2>/dev/null \
-    | grep -E '^ +[0-9]' | sed -E 's/ {2,}/  /g' | swift demangle > "$out/report-m-resolved.txt" || true
+  perf record -q -e instructions:u -c 200003 -o "$out/perf-m-resolved.data" -- taskset -c "$CPUS" "${bin[m]}" resolved "$N" > /dev/null \
+    || die "perf record on M"
+  perf report -q -i "$out/perf-m-resolved.data" --stdio --no-children --sort dso,symbol > "$out/report-m-resolved.raw" 2> "$out/report-m-resolved.err" \
+    || { cat "$out/report-m-resolved.err"; die "perf report on M"; }
+  { grep -E '^ +[0-9]' "$out/report-m-resolved.raw" || true; } | sed -E 's/ {2,}/  /g' | swift demangle > "$out/report-m-resolved.txt" \
+    || die "swift demangle on M's report"
+  [ -s "$out/report-m-resolved.txt" ] || die "M's perf report has no sample lines (see report-m-resolved.raw)"
   local meta unspecialized
-  meta=$(grep -E '_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable' "$out/report-m-resolved.txt" \
+  meta=$({ grep -E '_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable' "$out/report-m-resolved.txt" || true; } \
     | awk '{gsub("%", "", $1); s += $1} END {printf "%.2f", s}')
-  unspecialized=$(grep -E "KeeperModel.*\.handle\(" "$out/report-m-resolved.txt" | grep -vc "specialization" || true)
+  unspecialized=$({ grep -E "KeeperModel.*\.handle\(" "$out/report-m-resolved.txt" || true; } | { grep -v "specialization" || true; } | wc -l)
   echo "evidence (profile): M resolved: metadata ${meta} %, $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
   if [ "$unspecialized" -ne 0 ] || ! awk -v m="$meta" 'BEGIN { exit !(m < 1) }'; then
     echo "gate: STOPPED: M's profile shows generic code (see report-m-resolved.txt)"; exit 1
   fi
 
-  # The statistic.
-  local verdict=0
+  # The statistic: per kind and side, three runs of (I(N) - I(0)) / N, compared by their unrounded
+  # medians.
+  local verdict=0 instr sum
   for kind in plain resolved; do
     local -A median checksum
     for side in m x; do
-      local values=() sum=""
+      local values=() first=""
       for r in 1 2 3; do
-        local full empty app
-        perf stat -x, -e instructions:u -o "$out/stat.tmp" -- taskset -c "$CPUS" "${bin[$side]}" "$kind" "$N" > "$out/app.tmp"
-        full=$(awk -F, '/instructions/ {print $1}' "$out/stat.tmp"); app=$(cat "$out/app.tmp")
-        perf stat -x, -e instructions:u -o "$out/stat.tmp" -- taskset -c "$CPUS" "${bin[$side]}" "$kind" 0 > /dev/null
-        empty=$(awk -F, '/instructions/ {print $1}' "$out/stat.tmp")
-        local per
-        per=$(awk -v a="$full" -v e="$empty" -v n="$N" 'BEGIN {printf "%.1f", (a - e) / n}')
+        local full empty full_sum per
+        measure "${bin[$side]}" "$kind" "$N" "$out"; full=$instr; full_sum=$sum
+        measure "${bin[$side]}" "$kind" 0 "$out"; empty=$instr
+        [ "$full" -gt "$empty" ] || die "$side $kind run $r: the full run ($full) doesn't exceed the empty run ($empty)"
+        [ -z "$first" ] || [ "$first" = "$full_sum" ] || die "$side $kind: checksums differ between runs ($first, $full_sum)"
+        first=$full_sum
+        per=$(awk -v a="$full" -v e="$empty" -v n="$N" 'BEGIN {printf "%.6f", (a - e) / n}')
         values+=("$per")
-        local this="${app##*checksum=}"
-        [ -z "$sum" ] || [ "$sum" = "$this" ] || { echo "gate: FAILED: $side $kind checksums differ between runs"; exit 1; }
-        sum="$this"
-        echo "$side $kind run=$r instr_per_action=$per full=$full empty=$empty $app" | tee -a "$out/runs.txt"
+        echo "$side $kind run=$r instr_per_action=$per full=$full empty=$empty checksum=$full_sum" | tee -a "$out/runs.txt"
       done
-      median[$side]=$(printf '%s\n' "${values[@]}" | sort -n | sed -n 2p)
-      checksum[$side]="$sum"
+      median[$side]=$(printf '%s\n' "${values[@]}" | sort -g | sed -n 2p)
+      checksum[$side]=$first
     done
-    local delta
-    delta=$(awk -v x="${median[x]}" -v m="${median[m]}" 'BEGIN {printf "%.2f", (x - m) / m * 100}')
-    local pass=PASS
+    local delta pass=PASS
+    delta=$(awk -v x="${median[x]}" -v m="${median[m]}" 'BEGIN {printf "%.6f", (x - m) / m * 100}')
     awk -v d="$delta" -v l="$LIMIT_PCT" 'BEGIN { exit !(d <= l) }' || { pass=FAIL; verdict=1; }
     [ "${checksum[m]}" = "${checksum[x]}" ] || { pass="FAIL (checksums differ: M ${checksum[m]}, X ${checksum[x]})"; verdict=1; }
-    echo "$kind: M median ${median[m]}, X median ${median[x]}, X - M = ${delta} % (limit ${LIMIT_PCT} %), checksum ${checksum[x]}: $pass" | tee -a "$out/verdict.txt"
+    echo "$kind: M median ${median[m]}, X median ${median[x]}, X - M = $(printf '%.2f' "$delta") % (limit ${LIMIT_PCT} %), checksum ${checksum[x]}, N=$N CPUS=$CPUS: $pass" \
+      | tee -a "$out/verdict.txt"
   done
   rm -f "$out/stat.tmp" "$out/app.tmp"
   exit "$verdict"
@@ -144,6 +167,9 @@ cmp -s "$work/m/Package.resolved" "$work/x/Package.resolved" \
 # M: the land and its driver compiled into SwiftStateTree.
 for file in BenchLand.swift BenchDriver.swift; do
   [ -f "$work/m/Sources/KeeperStepBench/$file" ] || { echo "gate: M has no Sources/KeeperStepBench/$file" >&2; exit 1; }
+  # Both sides run the same land and driver (§10): only the keeper under them differs.
+  cmp -s "$work/m/Sources/KeeperStepBench/$file" "$work/x/Sources/KeeperStepBench/$file" \
+    || { echo "gate: Sources/KeeperStepBench/$file differs between M and X; the gate compares one bench on two keepers" >&2; exit 1; }
 done
 mkdir -p "$work/m/Sources/SwiftStateTree/_BenchLand" "$work/m/Sources/KeeperStepBenchM"
 for file in BenchLand.swift BenchDriver.swift; do

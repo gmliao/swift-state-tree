@@ -27,28 +27,41 @@ grep -E "^(merged )?generic specialization <.*BenchState" "$OUT/symbols.txt" \
   | grep -E "KeeperModel.*handle|TurnActor\.(drainProducts|runSegment|sendAndWait|launch|complete)" \
   | cut -c1-200 | sort > "$OUT/specializations.txt" || true
 
-count() {  # kind actions -> instructions:u of one run
-  perf stat -x, -e instructions:u -o "$OUT/stat.tmp" -- taskset -c "$CPUS" "$bin" "$1" "$2" > "$OUT/app.tmp"
-  awk -F, '/instructions/ {print $1}' "$OUT/stat.tmp"
+die() { echo "run.sh: FAILED: $*" >&2; exit 1; }
+
+# One run: sets `instr` (instructions:u) and `app` (the bench's output line) for `kind actions`.
+# Runs in the current shell, so a failure stops the script.
+measure() {
+  perf stat -x, -e instructions:u -o "$OUT/stat.tmp" -- taskset -c "$CPUS" "$bin" "$1" "$2" > "$OUT/app.tmp" \
+    || die "perf stat or the bench failed: $1 $2"
+  instr=$(awk -F, '/instructions/ {print $1; exit}' "$OUT/stat.tmp")
+  [[ $instr =~ ^[0-9]+$ ]] && [ "$instr" -gt 0 ] || die "instructions:u isn't a positive count ('$instr'): $1 $2"
+  app=$(cat "$OUT/app.tmp")
+  [[ $app =~ ^kind=$1\ actions=$2\ checksum=[0-9]+$ ]] || die "unexpected bench output '$app': $1 $2"
 }
 
 for kind in plain resolved; do
   values=()
   for r in 1 2 3; do
-    full=$(count "$kind" "$N"); empty=$(count "$kind" 0)
+    measure "$kind" "$N"; full=$instr; full_app=$app
+    measure "$kind" 0; empty=$instr
+    [ "$full" -gt "$empty" ] || die "$kind run $r: the full run ($full) doesn't exceed the empty run ($empty)"
     per=$(awk -v a="$full" -v e="$empty" -v n="$N" 'BEGIN {printf "%.1f", (a - e) / n}')
     values+=("$per")
-    echo "$kind run=$r instr_per_action=$per full=$full empty=$empty $(cat "$OUT/app.tmp")" | tee -a "$OUT/stat.txt"
+    echo "$kind run=$r instr_per_action=$per full=$full empty=$empty $full_app" | tee -a "$OUT/stat.txt"
   done
-  median=$(printf '%s\n' "${values[@]}" | sort -n | sed -n 2p)
+  median=$(printf '%s\n' "${values[@]}" | sort -g | sed -n 2p)
   echo "$kind median_instr_per_action=$median" | tee -a "$OUT/medians.txt"
-  perf record -q -e instructions:u -c 200003 -o "$OUT/perf-$kind.data" -- taskset -c "$CPUS" "$bin" "$kind" "$N" > /dev/null 2>&1
-  perf report -q -i "$OUT/perf-$kind.data" --stdio --no-children --sort dso,symbol 2>/dev/null \
-    | grep -E '^ +[0-9]' | sed -E 's/ {2,}/  /g' | swift demangle > "$OUT/report-$kind.txt" || true
-  meta=$(grep -E "$META" "$OUT/report-$kind.txt" | awk '{gsub("%", "", $1); s += $1} END {printf "%.2f", s}')
+  perf record -q -e instructions:u -c 200003 -o "$OUT/perf-$kind.data" -- taskset -c "$CPUS" "$bin" "$kind" "$N" > /dev/null \
+    || die "perf record: $kind"
+  perf report -q -i "$OUT/perf-$kind.data" --stdio --no-children --sort dso,symbol > "$OUT/report-$kind.raw" \
+    || die "perf report: $kind"
+  { grep -E '^ +[0-9]' "$OUT/report-$kind.raw" || true; } | sed -E 's/ {2,}/  /g' | swift demangle > "$OUT/report-$kind.txt"
+  [ -s "$OUT/report-$kind.txt" ] || die "the $kind report has no sample lines (see report-$kind.raw)"
+  meta=$({ grep -E "$META" "$OUT/report-$kind.txt" || true; } | awk '{gsub("%", "", $1); s += $1} END {printf "%.2f", s}')
   # A generic keeper's samples split between its specialization on BenchState and its generic copy;
   # from #1097 PR C, `handle` is non-generic and all its samples count as "other".
-  handle=$(grep -E "KeeperModel.*\.handle\(" "$OUT/report-$kind.txt" \
+  handle=$({ grep -E "KeeperModel.*\.handle\(" "$OUT/report-$kind.txt" || true; } \
     | awk '{gsub("%", "", $1); if ($0 ~ /specialization/) s += $1; else g += $1} END {printf "in specializations %.2f%% other %.2f%%", s, g}')
   echo "$kind metadata_pct=$meta KeeperModel.handle: $handle" | tee -a "$OUT/bucket.txt"
 done

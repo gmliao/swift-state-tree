@@ -168,7 +168,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The recorded lifecycle event kind of the shutdown turn (`KeeperPendingItem.shutdown`).
     static var shutdownLifecycleKind: String { "shutdown" }
 
-    // Legacy PendingAction kept for backward compatibility during migration
     /// The keeper's plain state (#700 K1b-4): every field a turn reads or writes. A step takes
     /// it with one `inout` access and reaches each field through that binding.
     var model: KeeperModel<State>
