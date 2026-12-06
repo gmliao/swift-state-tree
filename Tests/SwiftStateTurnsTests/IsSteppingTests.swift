@@ -75,6 +75,9 @@ actor SteppingActor: TurnActor {
     nonisolated let clock: TestClock
     /// What the predicate said at each flush.
     private(set) var steppingAtFlush: [Bool] = []
+    /// What `isInSegment` and `isReading` said at each flush (#546 B1).
+    private(set) var inSegmentAtFlush: [Bool] = []
+    private(set) var readingAtFlush: [Bool] = []
 
     init(fixture: Fixture) {
         self.fixture = fixture
@@ -97,6 +100,8 @@ actor SteppingActor: TurnActor {
 
     func flush(_ outputs: consuming [String]) {
         steppingAtFlush.append(core.isStepping)
+        inSegmentAtFlush.append(core.isInSegment)
+        readingAtFlush.append(core.isReading)
         for line in outputs { fixture.open(line) }
     }
 
@@ -109,6 +114,13 @@ actor SteppingActor: TurnActor {
     /// The predicate between steps, and inside a read.
     func outsideSteps() -> (between: Bool, inRead: Bool) {
         (core.isStepping, core.read { _ in core.isStepping })
+    }
+    /// `isInSegment` and `isReading` in the last step of `kind` (nil: no such step ran).
+    func inSegment(_ kind: String) -> Bool? { probe.inSegment[kind] }
+    func reading(_ kind: String) -> Bool? { probe.reading[kind] }
+    /// `isInSegment` and `isReading` between steps, and inside a read made between steps.
+    func segmentAndReadOutsideSteps() -> (between: [Bool], inRead: [Bool]) {
+        ([core.isInSegment, core.isReading], core.read { _ in [core.isInSegment, core.isReading] })
     }
 }
 
