@@ -63,7 +63,7 @@ struct ActionHandlerIndexTests {
         )
         await source.awaitInitialization()
         let index = ActionHandlerIndex(position.position(handlers: definition.actionHandlers.count))
-        await source.appendPendingItemForTesting(.action(LandKeeper<HandlerIndexState>.PendingActionItem(
+        await source.appendPendingItemForTesting(.action(KeeperPendingActionItem(
             sequence: 1_000_000,
             decoded: .value(HandlerIndexCodableControl(n: 7)),
             handlerIndex: index,
@@ -76,7 +76,7 @@ struct ActionHandlerIndexTests {
         )))
         // Control (Review on #1089): a valid action in the same tick runs and is recorded, so
         // "skipped, not recorded" is told apart from "nothing recorded at all".
-        await source.appendPendingItemForTesting(.action(LandKeeper<HandlerIndexState>.PendingActionItem(
+        await source.appendPendingItemForTesting(.action(KeeperPendingActionItem(
             sequence: 1_000_001,
             decoded: .value(HandlerIndexCodableControl(n: 8)),
             handlerIndex: ActionHandlerIndex(0),
@@ -124,7 +124,7 @@ extension ActionHandlerIndexTests {
             landID: "handler-index:\(UUID().uuidString)"
         )
         await source.awaitInitialization()
-        await source.appendPendingItemForTesting(.action(LandKeeper<HandlerIndexState>.PendingActionItem(
+        await source.appendPendingItemForTesting(.action(KeeperPendingActionItem(
             sequence: 1_000_000,
             decoded: .value(HandlerIndexCodableControl(n: 7)),
             handlerIndex: nil,

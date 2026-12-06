@@ -1,7 +1,6 @@
 // The reporting join's values (#700 K1b-5b §4.1). None depends on the land's state type, so they
 // live outside `LandKeeper`: the turn side holds them in a core's input-turn waits (#700 K2-1),
-// and the side isn't generic. `LandKeeper` keeps its spellings (`JoinCall`, `JoinDecided`,
-// `JoinOutcome`) as typealiases.
+// and the side isn't generic.
 
 /// The reporting join's call.
 struct KeeperJoinCall: Sendable {

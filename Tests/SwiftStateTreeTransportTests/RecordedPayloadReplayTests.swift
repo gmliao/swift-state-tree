@@ -327,7 +327,7 @@ struct RecordedPayloadReplayTests {
 
     @Test("A hand-built action applies the value its canonical JSON decodes to, on a land that records and one that doesn't")
     func handBuiltActionRoundTripsAlways() async throws {
-        let item = try LandKeeper<RecordedPayloadState>.PendingActionItem(
+        let item = try KeeperPendingActionItem(
             sequence: 0, action: RecordedNormalizingAction(tag: "abc"),
             playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"),
             resolverOutputs: [:], resolvedAtTick: 0

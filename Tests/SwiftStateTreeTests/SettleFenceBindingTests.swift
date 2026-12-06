@@ -23,7 +23,7 @@ private final class SettlePortFake: LandKeeperSettlePort, @unchecked Sendable {
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-private func isSettled(_ outcome: LandKeeper<RoutingPinState>.SettleTurnOutcome) -> Bool {
+private func isSettled(_ outcome: KeeperSettleTurnOutcome<RoutingPinState>) -> Bool {
     if case .settled = outcome { return true }
     return false
 }
@@ -43,7 +43,7 @@ struct SettleFenceBindingTests {
         return keeper
     }
 
-    private static let fence = LandKeeper<RoutingPinState>.SettleFence(
+    private static let fence = KeeperSettleFence(
         generation: 1, deadline: ContinuousClock.now + .seconds(3600)
     )
 

@@ -90,7 +90,7 @@ extension LiveLandTurns {
     /// `LandKeeper.settleTurn(via:fence:)`: the `.settle` query. Refused during a step, it
     /// answers `.closed` with the land's failure now, as the keeper's refused settle does (the
     /// step applies the refusal's failure after the call returns).
-    func settleTurn(via port: any LandKeeperTransport, fence: LandKeeper<State>.SettleFence) -> LandKeeper<State>.SettleTurnOutcome {
+    func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome<State> {
         guard !refusesDuringStep("settleTurn") else { return .closed(store.drainFlag.failure) }
         guard let owner = ownerKeeper else { return .closed(store.drainFlag.failure) }
         guard case let .settle(outcome) = query(.settle(port: port, owner: owner, generation: fence.generation, deadline: fence.deadline)) else {
@@ -676,12 +676,12 @@ extension LiveLandTurns {
 
     /// Tests (the differential's twin, K2-3): a copy of this core's model and the side fields a
     /// twin takes from its source, between steps only.
-    func twinSourceForTesting() -> LandKeeper<State>.TwinSource {
+    func twinSourceForTesting() -> KeeperTwinSource<State> {
         precondition(!refusesDuringStep("twinSourceForTesting"), "twinSourceForTesting: read from inside a step")
         bindOwned()
         return store.withSide { side in
             core.read { model in
-                LandKeeper<State>.TwinSource(
+                KeeperTwinSource<State>(
                     model: copy model, hasTransport: side.attachedTransport != nil, playerServices: side.playerServices,
                     holdPoints: side.holdPoints, auditOn: side.actions.auditOn
                 )

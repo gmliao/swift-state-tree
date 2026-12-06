@@ -529,7 +529,7 @@ final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @un
     /// "drain finished" once per flushed `.detachTransport` (Review r1 on #969).
     let drainFinishes = EventLog()
     /// The last `.initializeResolvers` effect's request, kept as it starts.
-    let initializeResolvingSeen = CoreDiffLatest<LandKeeper<State>.InitializeResolving>()
+    let initializeResolvingSeen = CoreDiffLatest<KeeperInitializeResolving<State>>()
     /// Holds the `.initializeResolvers` perform before it starts the run through the box, so a
     /// case can apply a land failure between the `.initialize` step and the start (Review r3 on
     /// #996: the box's nil branch).
@@ -582,7 +582,7 @@ final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @un
         lock.withLock { flushedStore.append(contentsOf: outputs) }
         for case .detachTransport in outputs { drainFinishes.append("drain finished") }
     }
-    func noteInitializeResolving(_ resolving: LandKeeper<State>.InitializeResolving) { initializeResolvingSeen.set(resolving) }
+    func noteInitializeResolving(_ resolving: KeeperInitializeResolving<State>) { initializeResolvingSeen.set(resolving) }
     func noteInitializeRecord(hasSubmission: Bool) { recordHandOffs.append(hasSubmission ? "awaiting the hand-off" : "no submission") }
     func noteFollowUpWake(_ id: UInt64) { followUpWakes.append("wake \(id)") }
 
@@ -632,7 +632,7 @@ extension LiveLandTurns {
     nonisolated var armedDrainStartGate: CoreDiffArmedGate { diff.armedDrainStartGate }
     nonisolated var armedFailureTeardownGate: CoreDiffArmedGate { diff.armedFailureTeardownGate }
     nonisolated var drainFinishes: EventLog { diff.drainFinishes }
-    nonisolated var initializeResolvingSeen: CoreDiffLatest<LandKeeper<State>.InitializeResolving> { diff.initializeResolvingSeen }
+    nonisolated var initializeResolvingSeen: CoreDiffLatest<KeeperInitializeResolving<State>> { diff.initializeResolvingSeen }
     nonisolated var recordHandOffs: EventLog { diff.recordHandOffs }
     nonisolated var initializeStartGate: CoreDiffArmedGate { diff.initializeStartGate }
     nonisolated var startLoopsGate: CoreDiffArmedGate { diff.startLoopsGate }
@@ -4158,7 +4158,7 @@ extension KeeperCoreDifferentialTests {
         if settleCase == .settleCheck {
             corePort.armWitnessReentry(source)
         }
-        func describe(_ outcome: LandKeeper<CoreDiffState>.SettleTurnOutcome) -> String {
+        func describe(_ outcome: KeeperSettleTurnOutcome<CoreDiffState>) -> String {
             switch outcome {
             case .settled(_, _, _, let planned): "settled planned=\(planned)"
             case .timedOut: "timedOut"
@@ -4451,7 +4451,7 @@ extension KeeperCoreDifferentialTests {
             // request; a resolution carrying another sequence is a broken flow.
             guard await gate.waitUntilEntered("the core's OnInitialize resolver"),
                   let resolving = pair.harness.initializeResolvingSeen.value else { return }
-            let stale = LandKeeper<CoreDiffState>.InitializeResolving(
+            let stale = KeeperInitializeResolving<CoreDiffState>(
                 handler: resolving.handler,
                 ctx: resolving.ctx,
                 sequence: resolving.sequence + 1,
@@ -5454,7 +5454,7 @@ struct KeeperFacadeSyncEntryTests {
         var testDescription: String { rawValue }
     }
 
-    private static func describe(_ outcome: LandKeeper<CoreDiffState>.SettleTurnOutcome) -> String {
+    private static func describe(_ outcome: KeeperSettleTurnOutcome<CoreDiffState>) -> String {
         switch outcome {
         case .settled(_, _, _, let planned): "settled planned=\(planned)"
         case .timedOut: "timedOut"
@@ -5465,7 +5465,7 @@ struct KeeperFacadeSyncEntryTests {
         }
     }
 
-    private static let fence = LandKeeper<CoreDiffState>.SettleFence(generation: 1, deadline: ContinuousClock.now + .seconds(3600))
+    private static let fence = KeeperSettleFence(generation: 1, deadline: ContinuousClock.now + .seconds(3600))
 
     /// The port's gate closes so far.
     private static func closes(_ port: CoreDiffTraceTransport) -> Int {
@@ -5710,7 +5710,7 @@ struct KeeperFacadeSyncEntryTests {
         // fallback record bytes before the batch's frame. A live intake on a recording land
         // keeps the bytes it read, so the core twin is copied with the item already queued.
         let n = 997_201
-        let item = LandKeeper<CoreDiffState>.PendingItem.clientEvent(LandKeeper<CoreDiffState>.PendingClientEventItem(
+        let item = KeeperPendingItem.clientEvent(KeeperPendingClientEventItem(
             sequence: 1_000_000, typeIdentifier: CoreDiffEvent._payloadWireName, payload: .decoded(CoreDiffEvent(n: n, fails: false)),
             recorded: nil, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), resolvedAtTick: -1))
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-encode", records: true,
@@ -6178,14 +6178,14 @@ extension KeeperCoreDifferentialTests {
     @Test("A drain requested before a queued input drain step: the step applies no pending input, and the drain drops it (#1092)", arguments: CoreDiffQueuedInput.allCases)
     func drainRequestedBeforeTheInputDrainStep(_ kind: CoreDiffQueuedInput) async throws {
         let n = 1_092_001
-        let item: LandKeeper<CoreDiffState>.PendingItem
+        let item: KeeperPendingItem
         switch kind {
         case .action:
-            item = .action(LandKeeper<CoreDiffState>.PendingActionItem(
+            item = .action(KeeperPendingActionItem(
                 sequence: 1_000_000, decoded: .value(CoreDiffAction(n: n, fails: false)), handlerIndex: nil, recorded: nil,
                 playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), heldResolverOutputs: [:], resolvedAtTick: -1))
         case .clientEvent:
-            item = .clientEvent(LandKeeper<CoreDiffState>.PendingClientEventItem(
+            item = .clientEvent(KeeperPendingClientEventItem(
                 sequence: 1_000_000, typeIdentifier: CoreDiffEvent._payloadWireName, payload: .decoded(CoreDiffEvent(n: n, fails: false)),
                 recorded: nil, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), resolvedAtTick: -1))
         }

@@ -165,284 +165,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// (`KeeperOwner.swift`).
     nonisolated let liveTurns: LiveLandTurns<State>?
 
-    /// Unified pending item for every input kind (`package`: nothing public takes or returns it).
-    @PlainData
-    package enum PendingItem: Sendable {
-        case action(PendingActionItem)
-        case clientEvent(PendingClientEventItem)
-        case lifecycle(PendingLifecycleItem)
-        case serverInput(PendingServerInputItem)
-        /// `forceShutdown`'s turn (#382): recorded as the lifecycle event kind `"shutdown"`.
-        case shutdown(PendingShutdownItem)
-        /// A failure the transport reported from outside a turn (`submitLandFailure`, #535): the
-        /// turn that applies it ends the land. Not an input: it isn't recorded as one.
-        case landFailure(PendingLandFailureItem)
-    }
-
-    /// A transport-reported failure (#535), queued as a turn input so it is applied in a turn.
-    @PlainData
-    package struct PendingLandFailureItem: Sendable {
-        package let sequence: Int64
-        package let resolvedAtTick: Int64
-        package let failure: LandFailure
-    }
-
-    /// A server input (#387), taken at submit: the system identity applies it.
-    @PlainData
-    package struct PendingServerInputItem: Sendable {
-        package let sequence: Int64
-        package let typeIdentifier: String
-        /// The record form's canonical MessagePack bytes: what the record writes, never a
-        /// re-encode of `decoded`, which can differ from it (#700 K1a, K1-Q4 (a)).
-        package let bytes: Data
-        /// `payload` decoded as the handler's type, once: at submit live (where a failure is
-        /// refused, so live holds a value), when the item is built in replay (where a failure is
-        /// kept, and thrown when the item is applied).
-        package let decoded: DecodedServerInput
-        package let resolvedAtTick: Int64
-    }
-
-    /// The forced shutdown's input (#382). Its turn clears the players without OnLeave, drops
-    /// every input still queued and starts the drain, in one synchronous segment
-    /// (`applyInputs`).
-    @PlainData
-    package struct PendingShutdownItem: Sendable {
-        package let sequence: Int64
-        package let resolvedAtTick: Int64
-    }
-
-    /// The recorded lifecycle event kind of the shutdown turn (`PendingItem.shutdown`).
+    /// The recorded lifecycle event kind of the shutdown turn (`KeeperPendingItem.shutdown`).
     static var shutdownLifecycleKind: String { "shutdown" }
 
-    @PlainData
-    public enum LifecycleKind: String, Codable, Sendable {
-        case initialize
-        case join
-        case leave
-    }
-
-    @PlainData
-    public struct PendingLifecycleItem: Sendable {
-        public let sequence: Int64
-        public let kind: LifecycleKind
-        public let playerID: PlayerID?
-        public let clientID: ClientID?
-        public let sessionID: SessionID?
-        public let deviceID: String?
-        public let isGuest: Bool?
-        public let metadata: [String: String]
-        /// The resolver outputs: produced live, or read from a record in replay.
-        package let heldResolverOutputs: [String: HeldResolverOutput]
-        public let resolvedAtTick: Int64
-
-        public init(
-            sequence: Int64,
-            kind: LifecycleKind,
-            playerID: PlayerID?,
-            clientID: ClientID?,
-            sessionID: SessionID?,
-            deviceID: String?,
-            isGuest: Bool?,
-            metadata: [String: String],
-            resolverOutputs: [String: any ResolverOutput],
-            resolvedAtTick: Int64
-        ) {
-            self.init(
-                sequence: sequence, kind: kind, playerID: playerID, clientID: clientID, sessionID: sessionID,
-                deviceID: deviceID, isGuest: isGuest, metadata: metadata,
-                heldResolverOutputs: resolverOutputs.mapValues { .live($0) }, resolvedAtTick: resolvedAtTick
-            )
-        }
-
-        /// An item whose outputs are held as they were produced or read.
-        package init(
-            sequence: Int64,
-            kind: LifecycleKind,
-            playerID: PlayerID?,
-            clientID: ClientID?,
-            sessionID: SessionID?,
-            deviceID: String?,
-            isGuest: Bool?,
-            metadata: [String: String],
-            heldResolverOutputs: [String: HeldResolverOutput],
-            resolvedAtTick: Int64
-        ) {
-            self.sequence = sequence
-            self.kind = kind
-            self.playerID = playerID
-            self.clientID = clientID
-            self.sessionID = sessionID
-            self.deviceID = deviceID
-            self.isGuest = isGuest
-            self.metadata = metadata
-            self.heldResolverOutputs = heldResolverOutputs
-            self.resolvedAtTick = resolvedAtTick
-        }
-    }
-
-    @PlainData
-    package struct PendingActionItem: Sendable {
-        package let sequence: Int64
-        /// The action as the apply step runs it (#521, #700 K1a): decoded at intake live, and
-        /// when replay builds the item. A recorded payload that doesn't decode is kept as its
-        /// failure, thrown when the item is applied, where a decode at apply threw before.
-        package let decoded: DecodedAction
-        /// The handler's position in `definition.actionHandlers` (#700 K1b-1, F9): found at
-        /// intake, or by the recorded type identifier in replay, so it is known even when the
-        /// payload didn't decode. Nil on a hand-built item, whose handler is found by its value's
-        /// type when it is applied.
-        package let handlerIndex: ActionHandlerIndex?
-        /// The bytes the record keeps (#700 K1a): set only when the land records inputs, and on
-        /// a hand-built item, whose init computes them to decode its action.
-        package let recorded: RecordedPayloadBytes?
-        package let playerID: PlayerID
-        package let clientID: ClientID
-        package let sessionID: SessionID
-        /// The resolver outputs: produced live, or read from a record in replay.
-        package let heldResolverOutputs: [String: HeldResolverOutput]
-        package let resolvedAtTick: Int64
-
-        /// A hand-built action (K1-Q8 (a)): it has no client bytes, so it is encoded once as
-        /// canonical JSON, and the item holds the value those bytes decode to, recording or not.
-        package init<A: ActionPayload>(
-            sequence: Int64,
-            action: A,
-            playerID: PlayerID,
-            clientID: ClientID,
-            sessionID: SessionID,
-            resolverOutputs: [String: any ResolverOutput],
-            resolvedAtTick: Int64
-        ) throws {
-            let recorded = try RecordedPayloadBytes(typed: action)
-            self.init(
-                sequence: sequence,
-                decoded: .value(try JSONDecoder().decode(A.self, from: recorded.bytes)),
-                handlerIndex: nil,
-                recorded: recorded,
-                playerID: playerID,
-                clientID: clientID,
-                sessionID: sessionID,
-                heldResolverOutputs: resolverOutputs.mapValues { .live($0) },
-                resolvedAtTick: resolvedAtTick
-            )
-        }
-
-        package init(
-            sequence: Int64,
-            decoded: DecodedAction,
-            handlerIndex: ActionHandlerIndex?,
-            recorded: RecordedPayloadBytes?,
-            playerID: PlayerID,
-            clientID: ClientID,
-            sessionID: SessionID,
-            heldResolverOutputs: [String: HeldResolverOutput],
-            resolvedAtTick: Int64
-        ) {
-            self.sequence = sequence
-            self.decoded = decoded
-            self.handlerIndex = handlerIndex
-            self.recorded = recorded
-            self.playerID = playerID
-            self.clientID = clientID
-            self.sessionID = sessionID
-            self.heldResolverOutputs = heldResolverOutputs
-            self.resolvedAtTick = resolvedAtTick
-        }
-
-        /// This item with other resolver outputs and tick, its value and bytes kept.
-        package func with(heldResolverOutputs: [String: HeldResolverOutput], resolvedAtTick: Int64) -> PendingActionItem {
-            PendingActionItem(
-                sequence: sequence,
-                decoded: decoded,
-                handlerIndex: handlerIndex,
-                recorded: recorded,
-                playerID: playerID,
-                clientID: clientID,
-                sessionID: sessionID,
-                heldResolverOutputs: heldResolverOutputs,
-                resolvedAtTick: resolvedAtTick
-            )
-        }
-    }
-
-    /// A client event's payload as its item holds it.
-    @PlainData
-    package enum PendingClientEventPayload: Sendable {
-        /// Decoded at intake live, or when replay built the item (#521, #700 K1a).
-        case decoded(any ClientEventPayload)
-        /// A payload that didn't decode: a recorded one when replay built the item, or, live, one
-        /// whose descriptor has no decode (the public descriptor init's), decoded with the
-        /// descriptor's type at intake. The event is dropped at apply, as its handler dropped it
-        /// when it decoded there (a nesting refusal is also logged and counted, #362).
-        case failed(RecordedPayloadDecodeFailure)
-    }
-
-    @PlainData
-    package struct PendingClientEventItem: Sendable {
-        package let sequence: Int64
-        /// The event's wire type, its descriptor's name.
-        package let typeIdentifier: String
-        package let payload: PendingClientEventPayload
-        /// The bytes the record keeps (#700 K1a): set only when the land records inputs.
-        package let recorded: RecordedPayloadBytes?
-        package let playerID: PlayerID
-        package let clientID: ClientID
-        package let sessionID: SessionID
-        package let resolvedAtTick: Int64
-
-        package init(
-            sequence: Int64,
-            typeIdentifier: String,
-            payload: PendingClientEventPayload,
-            recorded: RecordedPayloadBytes?,
-            playerID: PlayerID,
-            clientID: ClientID,
-            sessionID: SessionID,
-            resolvedAtTick: Int64
-        ) {
-            self.sequence = sequence
-            self.typeIdentifier = typeIdentifier
-            self.payload = payload
-            self.recorded = recorded
-            self.playerID = playerID
-            self.clientID = clientID
-            self.sessionID = sessionID
-            self.resolvedAtTick = resolvedAtTick
-        }
-    }
-
     // Legacy PendingAction kept for backward compatibility during migration
-    public struct PendingAction<ID: Hashable & Sendable>: Sendable {
-        public let id: ID
-        public let action: AnyCodable
-        public let actionType: any ActionPayload.Type
-        public let playerID: PlayerID
-        public let clientID: ClientID
-        public let sessionID: SessionID
-        public let resolverOutputs: [String: any ResolverOutput]
-        public let resolvedAtTick: Int64
-
-        public init(
-            id: ID,
-            action: AnyCodable,
-            actionType: any ActionPayload.Type,
-            playerID: PlayerID,
-            clientID: ClientID,
-            sessionID: SessionID,
-            resolverOutputs: [String: any ResolverOutput],
-            resolvedAtTick: Int64
-        ) {
-            self.id = id
-            self.action = action
-            self.actionType = actionType
-            self.playerID = playerID
-            self.clientID = clientID
-            self.sessionID = sessionID
-            self.resolverOutputs = resolverOutputs
-            self.resolvedAtTick = resolvedAtTick
-        }
-    }
-
     /// The keeper's plain state (#700 K1b-4): every field a turn reads or writes. A step takes
     /// it with one `inout` access and reaches each field through that binding.
     var model: KeeperModel<State>
@@ -500,11 +226,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// reevaluation keeper runs headless, with no adapter (#612).
     package nonisolated var isLive: Bool { behavior.config.mode == .live }
 
-    private typealias EmittedEvent = KeeperEmittedEvent
-    private typealias SyncRequests = KeeperSyncRequests
-    typealias OutputCollector = KeeperOutputCollector
 
-    let outputCollector = OutputCollector()
+    let outputCollector = KeeperOutputCollector()
 
     /// Recorder for deterministic re-evaluation (only in .live mode). Written once, in `init`, so
     /// the behavior holds it (#700 K1b-5 rev 2.3 D12).
@@ -527,7 +250,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The record's bytes for the inputs of `batch` that hold none, encoded before the body holds
     /// the model: the encode runs the payload's own `encode(to:)` (#700 K1b-5a, MF1). Static, so a
     /// core step (#700 K2-1) encodes them the same way, before its body.
-    static func prepareFallbackRecordBytes(_ behavior: KeeperBehavior<State>, _ batch: [PendingItem]) -> [Int64: Result<Data, any Error>] {
+    static func prepareFallbackRecordBytes(_ behavior: KeeperBehavior<State>, _ batch: [KeeperPendingItem]) -> [Int64: Result<Data, any Error>] {
         guard behavior.recordsInputs else { return [:] }
         var prepared: [Int64: Result<Data, any Error>] = [:]
         for item in batch {
@@ -554,7 +277,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     static func decodeWithDescriptorType(
         _ descriptor: AnyEventDescriptor,
         _ source: any PayloadDecodingSource
-    ) -> PendingClientEventPayload {
+    ) -> KeeperPendingClientEventPayload {
         guard let decode = AnyEventDescriptor.clientEventDecoder(for: descriptor.type) else {
             // Not a `ClientEventPayload`: no handler can match it, so apply skips it at the
             // handler lookup and never reads this.
@@ -568,7 +291,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
     }
 
-    fileprivate static func fallbackRecordBytes(_ payload: PendingClientEventPayload) throws -> Data {
+    fileprivate static func fallbackRecordBytes(_ payload: KeeperPendingClientEventPayload) throws -> Data {
         switch payload {
         case .decoded(let event): return try RecordPayloadEncoding.canonicalJSON(AnyCodable(event))
         case .failed: return Data()
@@ -956,31 +679,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         modelCounter("pendingItemSequencesForTesting", refused: []) { $0.pendingItems.map(\.sequence) }
     }
 
-    /// Tests only (#700 K2-1b): the initialization's and the drain's flags, read while a test
-    /// holds one of their awaits.
-    struct LifecycleFlagsForTesting: Sendable, Equatable {
-        var didInitialize: Bool
-        /// `InitializationPhase.applied`: OnInitialize set the state up. It differs from
-        /// `didInitialize` in `.recording`, `.finishing` and `.startingLoops` (applied, not
-        /// over), where the drain's `stateIsSetUp` reads it, and in `.failed` and
-        /// `.abandonedByDrain` (over, not applied), where `initializationFailure` guards the
-        /// drain first.
-        var initializationApplied: Bool
-        var initializationFailed: Bool
-        var destroyHandlersStarted: Bool
-        var destructionFinished: Bool
-        var pendingInputs: Int
-        var tickLoopConfigured: Bool
-        var hasBoundRequester: Bool
-    }
-
-    /// Tests only: see `LifecycleFlagsForTesting`.
-    func lifecycleFlagsForTesting() -> LifecycleFlagsForTesting {
+    /// Tests only: see `KeeperLifecycleFlagsForTesting`.
+    func lifecycleFlagsForTesting() -> KeeperLifecycleFlagsForTesting {
         // The core path reads the core's model and loop driver (Review r1 on #1074).
         let tickLoopConfigured = liveTurns.map { core in forwardSync(to: core) { $0.tickLoopConfiguredAt != nil } } ?? (actorTickLoopConfiguredAt != nil)
         let hasBoundRequester = boundRequester.object != nil
         return modelOrTrap("lifecycleFlagsForTesting") { m in
-            LifecycleFlagsForTesting(
+            KeeperLifecycleFlagsForTesting(
                 didInitialize: m.didInitialize,
                 initializationApplied: m.initializationApplied,
                 initializationFailed: m.initializationFailure != nil,
@@ -994,7 +699,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests only: the queued inputs, in queue order (#700 K1a: whether each holds its bytes).
-    func pendingItemsForTesting() -> [PendingItem] {
+    func pendingItemsForTesting() -> [KeeperPendingItem] {
         modelCounter("pendingItemsForTesting", refused: []) { $0.pendingItems }
     }
 
@@ -1697,35 +1402,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         return model.lastCommittedTickId
     }
 
-    /// The fence of a settle turn: the freeze generation it settles and its deadline.
-    package struct SettleFence: Sendable {
-        package let generation: UInt64
-        package let deadline: ContinuousClock.Instant
-
-        package init(generation: UInt64, deadline: ContinuousClock.Instant) {
-            self.generation = generation
-            self.deadline = deadline
-        }
-    }
-
-    /// What `settleTurn(via:fence:)` did.
-    package enum SettleTurnOutcome: Sendable {
-        /// The settle phase ran on `state`, the copy taken in the turn, with the last committed
-        /// tick and the transport's membership epoch read in the same segment. `planned`: false
-        /// for a land with no members (nothing was planned and the dirty flags stay).
-        case settled(state: State, tickId: Int64, membershipEpoch: UInt64, planned: Bool)
-        /// The settle's deadline passed.
-        case timedOut
-        /// `generation` is no longer the active freeze, or the land isn't frozen.
-        case released
-        /// The land isn't live, failed (its failure) or is draining (nil).
-        case closed(LandFailure?)
-        /// The transport refused the settle; nothing was planned.
-        case refused(InTurnSettleRefusal)
-        /// The settle's plan threw; the land ended in this turn on this failure.
-        case failed(LandFailure)
-    }
-
     /// The debug freeze settle as a sync-only turn (#546 L2d-1): the fence, then the settle
     /// phase through `port`, in one synchronous segment.
     ///
@@ -1741,7 +1417,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// the adapter's kept-events check own those). A plan that throws ends the land in this turn,
     /// as does a callback into the keeper during the settle's port calls (`.failed`); a settle
     /// requested from such a callback is refused (#700 K1b-5a).
-    package func settleTurn(via port: any LandKeeperTransport, fence: SettleFence) -> SettleTurnOutcome {
+    package func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome<State> {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.settleTurn(via: port, fence: fence) } }
         // A settle requested while a turn body runs (a callback during a port call) would nest a
@@ -1796,23 +1472,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if case .deny(let reason) = decision { throw JoinError.custom(reason ?? "join denied") }
     }
 
-    /// What a join carries from its insert to its OnJoin append (J3 → J4).
-    struct OnJoinCapture: Sendable {
-        let playerID: PlayerID
-        let clientID: ClientID
-        let sessionID: SessionID
-        let services: LandServices
-        /// The identity the OnJoin input gets.
-        let deviceID: String?
-        let isGuest: Bool
-        let metadata: [String: String]
-        /// Whether the resolvers' context gets the identity too (the reporting join's does).
-        let contextCarriesIdentity: Bool
-        let entryGeneration: Epoch
-        let sequence: Int64
-        let resolvedAtTick: Int64
-    }
-
 
     /// Handles a player joining the Land with session-based validation.
     ///
@@ -1842,9 +1501,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         ).decision
     }
 
-    /// What `joinReportingAdmission` did (`KeeperJoinOutcome`).
-    package typealias JoinOutcome = KeeperJoinOutcome
-
     /// `join(session:clientID:sessionID:services:)`, and, when `admitThroughTransport` and this
     /// keeper's turns run the sync phase in the turn (`syncsInTurn`), the transport's
     /// `admitJoiningSessionInStep` in the same step as the player's insert (or as its
@@ -1856,11 +1512,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices,
         admitThroughTransport: Bool
-    ) async throws -> JoinOutcome {
+    ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport) }
         try await ensureInitializedForJoin()
-        let call = JoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport)
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport)
         var request = try withTurn { m, side, outputs in try m.joinBegin(behavior, &side, &outputs, call) }
         // The attempt's rejoin reservation, ended on every exit (the insert ends it too), and its
         // arrival token, removed on every exit if no later attempt replaced it.
@@ -1919,7 +1575,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 let admission = JoinAdmission.notAdmitted
                 guard let joinSequence else {
                     // J3b: no OnJoin input.
-                    return JoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
+                    return KeeperJoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
                 }
                 request = withTurn { m, side, outputs in
                     m.joinAfterAdmission(behavior, &side, &outputs, decided, sequence: joinSequence, entryGeneration: entryGeneration, admission: admission)
@@ -1933,110 +1589,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             }
         }
     }
-
-    /// The drain's requests (#700 K2-1b): each segment returns the await it needs.
-    enum DrainRequest: Sendable {
-        case waitForTick
-        case runDestroyResolvers(DestroyHandlerStep)
-        case runAfterFinalize(AfterFinalizeStep)
-        /// `onLandDestroyed`, then `drainFinished` and the detach.
-        case notifyTransport
-    }
-
-    /// The destroy handlers in their order; the drain runs those the land declares.
-    enum DestroyHandlerKind: Int, Sendable {
-        case onDestroyWhenEmpty
-        case onFinalize
-        case afterFinalize
-
-        var name: String {
-            switch self {
-            case .onDestroyWhenEmpty: return "onDestroyWhenEmpty"
-            case .onFinalize: return "OnFinalize"
-            case .afterFinalize: return "AfterFinalize"
-            }
-        }
-    }
-
-    /// A destroy handler (OnDestroyWhenEmpty, OnFinalize) whose resolvers run: built in the
-    /// segment the handler's turn follows, from the State it will see.
-    struct DestroyHandlerStep: Sendable {
-        let kind: DestroyHandlerKind
-        let ctx: LandContext
-        let resolvers: [any AnyResolverExecutor]
-        let resolverContext: ResolverContext
-        /// The drain's one detached generator (`drainAfterTicks`).
-        let random: DeterministicRngService
-        let handler: @Sendable (inout State, LandContext) -> Void
-    }
-
-    /// AfterFinalize, with the snapshot it gets.
-    struct AfterFinalizeStep: Sendable {
-        let snapshot: State
-        let ctx: LandContext
-        let random: DeterministicRngService
-        let handler: @Sendable (State, LandContext) async -> Void
-    }
-
-    /// The initialization's requests (#700 K2-1b): each segment returns the await it needs.
-    enum InitializeRequest {
-        /// `initializeFinish`, in a turn of its own after OnInitialize's.
-        case finish
-        /// Re-evaluation: the record's header checks (the legacy replay path, until #612).
-        case checkReplayHeader(any ReevaluationSource)
-        /// Re-evaluation: OnInitialize replayed before tick 0 (legacy, until #612).
-        case runReplayBeforeTickZero
-        case runResolvers(InitializeResolving)
-        case submitRecord(ReevaluationTickRecord)
-        /// The driver configures the loops, then runs `initializeDone`.
-        case startLoops
-        case done
-    }
-
-    /// A live OnInitialize whose resolvers run: what `initializeBegin` built for it.
-    struct InitializeResolving: Sendable {
-        let handler: InitializeHandler<State>
-        let ctx: LandContext
-        let sequence: Int64
-        /// `sequence.next` right after the take. During the resolvers only a failure the
-        /// transport reports takes a number; every intake awaits `ensureInitialized` first, and
-        /// no loop runs yet (`numbersTakenOnlyByLandFailures`).
-        let sequenceAfterTake: Int64
-        let executors: [any AnyResolverExecutor]
-        let resolverContext: ResolverContext
-        /// The run's cancel handle (#955): the driver starts the task the resolvers run in through
-        /// it (`start`), and a land failure during them cancels it, so the resolvers' await returns
-        /// even if a resolver never does; a failure before the start starts no task. The side
-        /// holds it until the resolvers' segment.
-        let cancellation: KeeperInitializeResolversTask
-    }
-
-    /// The reporting join's requests (#700 K1b-5b §4.1): each segment returns the await it needs.
-    enum JoinRequest: Sendable {
-        case runCanJoinResolvers(ResolverContext, LandContext)
-        /// J2 decided and reserved: the driver ends the reservation on every exit, runs the
-        /// `.join` hold, then J2b.
-        case holdThenKickCheck(JoinDecided)
-        /// The old session's leave (§4.3's flow), of the entry with `kickedGeneration`; J2c
-        /// follows it.
-        case kick(JoinDecided, oldClientID: ClientID, oldSessionID: SessionID?, kickedGeneration: Epoch)
-        /// A leave of the player is in flight (#943), of the entry with `leavingGeneration`: the
-        /// join waits for its window to end, then runs J2c, as after its own kick.
-        case awaitLeave(JoinDecided, leavingGeneration: Epoch)
-        /// The transport's admission, between two segments; `joinSequence` is nil without an
-        /// OnJoin input (J3a), else the appended input's (J4). `entryGeneration` is the inserted
-        /// entry's, which the admission publishes with the session's binding (#1055).
-        case admit(JoinDecided, joinSequence: Int64?, entryGeneration: Epoch)
-        case runOnJoinResolvers(JoinDecided, OnJoinCapture, ResolverContext, LandContext)
-        case awaitInputTurn(JoinOutcome, sequence: Int64)
-        case done(JoinOutcome)
-    }
-
-    /// The reporting join's call (`KeeperJoinCall`).
-    typealias JoinCall = KeeperJoinCall
-
-    /// What the reporting join carries from J2's decision on (`KeeperJoinDecided`).
-    typealias JoinDecided = KeeperJoinDecided
 
 
 
@@ -2089,11 +1641,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     // MARK: - Action jobs
 
     // MARK: - The failure table (#700 K1b-2). Outside the model: `any Error` isn't plain.
-
-    /// Where a failure is read from, for the miss's log.
-    enum FailurePath: String {
-        case slot, inputTurn, initialization
-    }
 
 
     // MARK: - The alignment check (returns its violations; never asserts)
@@ -2166,7 +1713,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         twinModel.pendingItems.append(contentsOf: pendingItemsForTwinForTesting)
         pendingItemsForTwinForTesting = []
         for failure in landFailuresForTwinForTesting {
-            twinModel.pendingItems.append(.landFailure(PendingLandFailureItem(
+            twinModel.pendingItems.append(.landFailure(KeeperPendingLandFailureItem(
                 sequence: twinModel.sequence.take(), resolvedAtTick: twinModel.lastCommittedTickId, failure: failure)))
         }
         landFailuresForTwinForTesting = []
@@ -2183,7 +1730,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             boundRequester: KeeperBoundRequester(),
             abandonmentCounter: LandAbandonmentCounter(),
             serverInputs: .unavailable,
-            collector: OutputCollector(),
+            collector: KeeperOutputCollector(),
             sequenceLease: KeeperSequenceLease(),
             drainFlag: KeeperDrainFlag(),
             // The source's mailbox: a guarded entry refused on the source while the core steps
@@ -2209,15 +1756,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         var twin = behavior
         twin.sideStore = store
         return (twinModel, twin, store, self)
-    }
-
-    /// What `coreTwinForTesting` copies from its source keeper.
-    struct TwinSource {
-        var model: KeeperModel<State>
-        var hasTransport: Bool
-        var playerServices: [PlayerID: (generation: Epoch, services: LandServices)]
-        var holdPoints: HoldPoints<LandKeeperHoldPoint>
-        var auditOn: Bool
     }
 
     /// Tests (#700 K2-1's differential): this keeper's model, its action tables' violations, and
@@ -2547,28 +2085,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
     }
 
-    /// The leave flow's requests (#700 K1b-5b §4.3): each segment returns the await it needs.
-    enum LeaveRequest: Sendable {
-        case runOnLeaveResolvers(LeaveCapture, ResolverContext, LandContext)
-        /// The OnLeave input's turn, on a tickless land; L3 follows it.
-        case awaitInputTurn(sequence: Int64)
-        case done
-    }
-
-    /// What the leave carries across its awaits: the outgoing entry, read in L1.
-    struct LeaveCapture: Sendable {
-        let playerID: PlayerID
-        /// The leaving entry's generation: the leave in flight's marker (#943).
-        let entryGeneration: Epoch
-        let clientID: ClientID
-        let sessionID: SessionID
-        let deviceID: String?
-        let isGuest: Bool
-        let metadata: [String: String]
-        let sequence: Int64
-        let resolvedAtTick: Int64
-    }
-
     /// Handles a player/client leaving the Land.
     ///
     /// If this is the player's last connection, the `OnLeave` handler is called.
@@ -2613,7 +2129,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// The leave flow's driver (#700 K1b-5b §4.3): performs each request's await and runs the
     /// next segment in a turn body. A segment never awaits.
-    private func driveLeave(_ first: LeaveRequest) {
+    private func driveLeave(_ first: KeeperLeaveRequest) {
         // A re-evaluation keeper's leave applies no OnLeave input: `leaveBegin` answers `.done`.
         // A live keeper's leave runs on its core (K2-3).
         guard case .done = first else {
@@ -2763,15 +2279,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         return .completed(.none)
     }
 
-    /// What the action intake's segment hands its driver (#700 K1b-5b, plan §4.4).
-    enum ActionIntakeRequest {
-        /// Tickless and delivered: the driver awaits the input turn that applies it, then ends
-        /// the work count the segment began.
-        case awaitInputTurn(sequence: Int64)
-        /// Answered without an await: a job started (`.pending`), or a tick land's ACK.
-        case done(ActionSubmission)
-    }
-
     /// The action intake's segment (A1): the handler lookup, the decode, the sender check, the
     /// limits, the sequence and the ticket, then the job's registration or the append. On a
     /// tickless land it begins the work count; a throw ends it here, and so does a job's
@@ -2873,16 +2380,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     // MARK: - Helpers
 
-
-    /// Where a handler call's `ctx.random` draws from.
-    enum HandlerRandom {
-        /// The land's generator: a handler that replay repeats from the record. The draws are
-        /// written back to `landRandom` when the call returns.
-        case step
-        /// A service that isn't written back: a handler that replay doesn't repeat (CanJoin,
-        /// the sync handler, the drain's handlers).
-        case detached(DeterministicRngService)
-    }
 
 
     /// Opens a handler call's scope (#700 K2-E) and binds it to a copy of `ctx`; the caller
@@ -3057,41 +2554,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         await runTick(allowWhenNoTickTask: true)
     }
 
-    /// What applying pending items produced, for recording and output.
-    struct AppliedInputs {
-        let executingTickId: Int64
-        var recordedActions: [ReevaluationRecordedAction] = []
-        var recordedClientEvents: [ReevaluationRecordedClientEvent] = []
-        var recordedLifecycleEvents: [ReevaluationRecordedLifecycleEvent] = []
-        var recordedServerInputs: [ReevaluationRecordedServerInput] = []
-        /// The recorded inputs' sequences in apply order, across the four lists (a tickless
-        /// land's pass, `ReevaluationRecordedPass`).
-        var appliedOrder: [Int64] = []
-        /// A leave ran: the legacy path follows with a broadcast-only sync.
-        var shouldSyncBroadcastOnly = false
-        /// The inputs whose handler refused them (`validate` threw), in apply order (#586).
-        var rejected: [Int64] = []
-
-        init(executingTickId: Int64) {
-            self.executingTickId = executingTickId
-        }
-
-        var isEmpty: Bool {
-            recordedActions.isEmpty && recordedClientEvents.isEmpty && recordedLifecycleEvents.isEmpty
-                && recordedServerInputs.isEmpty
-        }
-    }
-
-    enum AppliedItem {
-        case action(response: any ResponsePayload)
-        case other
-        case skipped
-    }
-
     /// Tests: queues `item` as pending without a drain, as an input queued before the land
     /// recorded would be (its `recorded` nil), for a core twin copied after it. The item is
     /// synthetic: its sequence is the caller's, not taken from the allocator.
-    package func appendPendingItemForTesting(_ item: PendingItem) {
+    package func appendPendingItemForTesting(_ item: KeeperPendingItem) {
         // On the core, the item waits for the differential's twin, which copies it into its
         // model's queue (`coreTwinForTesting`): a core's queue is written only in its steps.
         if liveTurns != nil { pendingItemsForTwinForTesting.append(item); return }
@@ -3099,7 +2565,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests: items `appendPendingItemForTesting` queued on a core keeper, for its twin.
-    private var pendingItemsForTwinForTesting: [PendingItem] = []
+    private var pendingItemsForTwinForTesting: [KeeperPendingItem] = []
 
     /// Tests: queues `failure` for the differential's twin, which copies it into its model's
     /// queue unapplied, with a sequence and tick taken as `submitLandFailure` takes them.
@@ -3115,32 +2581,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         modelCounter("pendingItemScansForTesting", refused: 0) { $0.pendingItemScans }
     }
 
-    /// What `applyInputs` did: the records (failed inputs included) and each input's outcome.
-    struct InputApplication {
-        var applied: AppliedInputs
-        /// Every input's outcome, by sequence: its response (empty for non-actions) or its error.
-        var outcomes: [Int64: Result<InputOutcome, any Error>]
-        var failureCount: Int
-        /// How many of the batch's items were consumed: the batch ends at a shutdown or a land
-        /// failure (#535), and the items after it were dropped by the settle, not applied.
-        var consumed: Int
-    }
-
 
     // MARK: - In-turn sync: turns
 
 
-    /// What a tick turn leaves for the work after it (the recorder).
-    struct TickTurnOutput {
-        let record: ReevaluationTickRecord
-    }
-
-
-    /// What initialization's turn body leaves for the work after it.
-    fileprivate struct InitializeTurnOutput {
-        let record: ReevaluationRecordedInitialize?
-        let marker: ReevaluationRecordedSyncMarker?
-    }
 
 
     /// Ticks (and initialize) whose live state hash could not be computed and were recorded as
@@ -3163,13 +2607,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     // MARK: - Turn bodies: the side, the staged outputs, calls out (#700 K1b-5a)
 
-
-    /// What a call out of the keeper returned: its answer, or, when the callee re-entered the
-    /// keeper and was refused, only the failure. A refused call's answer is never readable.
-    enum CallOutcome<Answer> {
-        case answered(Answer)
-        case refused(LandFailure)
-    }
 
     /// Refuses a synchronous re-entry during a turn body, from an adapter-facing entry. The
     /// entry changes nothing; this:
@@ -3318,15 +2755,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if !record.syncOutputs.isEmpty { return "sync-output" }
         if !record.syncMarkers.isEmpty { return "sync-marker" }
         return "turn-record"
-    }
-
-    /// How a turn goes on after its apply segment (#704; #716 adds its depth check).
-    enum ApplyEnd: Equatable {
-        /// Nothing ended the land: the turn's outputs go out.
-        case proceed
-        /// The land ended in this step: the turn takes its failure branch, with no events and
-        /// no sync.
-        case ended
     }
 
 
@@ -3520,14 +2948,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// input to be dropped by a drain that started first.
 
 
-    /// What an input turn did: its record and the inputs it applied (a failed one included).
-    struct InputTurnOutcome {
-        var record: ReevaluationTickRecord
-        var appliedItems: [PendingItem]
-        /// Whether a leave asks for a broadcast-only sync (the legacy path's flag).
-        var syncBroadcastOnly: Bool
-    }
-
 
     private func configureSyncLoop(interval: Duration) {
         syncTask?.cancel()
@@ -3641,6 +3061,576 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
     // Note: isEventAllowed is no longer needed as we use registry-based validation
+}
+
+// MARK: - The keeper's types (#1097 step 1: hoisted from `LandKeeper`)
+
+/// Unified pending item for every input kind (`package`: nothing public takes or returns it).
+@PlainData
+package enum KeeperPendingItem: Sendable {
+    case action(KeeperPendingActionItem)
+    case clientEvent(KeeperPendingClientEventItem)
+    case lifecycle(PendingLifecycleItem)
+    case serverInput(KeeperPendingServerInputItem)
+    /// `forceShutdown`'s turn (#382): recorded as the lifecycle event kind `"shutdown"`.
+    case shutdown(KeeperPendingShutdownItem)
+    /// A failure the transport reported from outside a turn (`submitLandFailure`, #535): the
+    /// turn that applies it ends the land. Not an input: it isn't recorded as one.
+    case landFailure(KeeperPendingLandFailureItem)
+}
+
+/// A transport-reported failure (#535), queued as a turn input so it is applied in a turn.
+@PlainData
+package struct KeeperPendingLandFailureItem: Sendable {
+    package let sequence: Int64
+    package let resolvedAtTick: Int64
+    package let failure: LandFailure
+}
+
+/// A server input (#387), taken at submit: the system identity applies it.
+@PlainData
+package struct KeeperPendingServerInputItem: Sendable {
+    package let sequence: Int64
+    package let typeIdentifier: String
+    /// The record form's canonical MessagePack bytes: what the record writes, never a
+    /// re-encode of `decoded`, which can differ from it (#700 K1a, K1-Q4 (a)).
+    package let bytes: Data
+    /// `payload` decoded as the handler's type, once: at submit live (where a failure is
+    /// refused, so live holds a value), when the item is built in replay (where a failure is
+    /// kept, and thrown when the item is applied).
+    package let decoded: DecodedServerInput
+    package let resolvedAtTick: Int64
+}
+
+/// The forced shutdown's input (#382). Its turn clears the players without OnLeave, drops
+/// every input still queued and starts the drain, in one synchronous segment
+/// (`applyInputs`).
+@PlainData
+package struct KeeperPendingShutdownItem: Sendable {
+    package let sequence: Int64
+    package let resolvedAtTick: Int64
+}
+
+@PlainData
+public enum LifecycleKind: String, Codable, Sendable {
+    case initialize
+    case join
+    case leave
+}
+
+@PlainData
+public struct PendingLifecycleItem: Sendable {
+    public let sequence: Int64
+    public let kind: LifecycleKind
+    public let playerID: PlayerID?
+    public let clientID: ClientID?
+    public let sessionID: SessionID?
+    public let deviceID: String?
+    public let isGuest: Bool?
+    public let metadata: [String: String]
+    /// The resolver outputs: produced live, or read from a record in replay.
+    package let heldResolverOutputs: [String: HeldResolverOutput]
+    public let resolvedAtTick: Int64
+
+    public init(
+        sequence: Int64,
+        kind: LifecycleKind,
+        playerID: PlayerID?,
+        clientID: ClientID?,
+        sessionID: SessionID?,
+        deviceID: String?,
+        isGuest: Bool?,
+        metadata: [String: String],
+        resolverOutputs: [String: any ResolverOutput],
+        resolvedAtTick: Int64
+    ) {
+        self.init(
+            sequence: sequence, kind: kind, playerID: playerID, clientID: clientID, sessionID: sessionID,
+            deviceID: deviceID, isGuest: isGuest, metadata: metadata,
+            heldResolverOutputs: resolverOutputs.mapValues { .live($0) }, resolvedAtTick: resolvedAtTick
+        )
+    }
+
+    /// An item whose outputs are held as they were produced or read.
+    package init(
+        sequence: Int64,
+        kind: LifecycleKind,
+        playerID: PlayerID?,
+        clientID: ClientID?,
+        sessionID: SessionID?,
+        deviceID: String?,
+        isGuest: Bool?,
+        metadata: [String: String],
+        heldResolverOutputs: [String: HeldResolverOutput],
+        resolvedAtTick: Int64
+    ) {
+        self.sequence = sequence
+        self.kind = kind
+        self.playerID = playerID
+        self.clientID = clientID
+        self.sessionID = sessionID
+        self.deviceID = deviceID
+        self.isGuest = isGuest
+        self.metadata = metadata
+        self.heldResolverOutputs = heldResolverOutputs
+        self.resolvedAtTick = resolvedAtTick
+    }
+}
+
+@PlainData
+package struct KeeperPendingActionItem: Sendable {
+    package let sequence: Int64
+    /// The action as the apply step runs it (#521, #700 K1a): decoded at intake live, and
+    /// when replay builds the item. A recorded payload that doesn't decode is kept as its
+    /// failure, thrown when the item is applied, where a decode at apply threw before.
+    package let decoded: DecodedAction
+    /// The handler's position in `definition.actionHandlers` (#700 K1b-1, F9): found at
+    /// intake, or by the recorded type identifier in replay, so it is known even when the
+    /// payload didn't decode. Nil on a hand-built item, whose handler is found by its value's
+    /// type when it is applied.
+    package let handlerIndex: ActionHandlerIndex?
+    /// The bytes the record keeps (#700 K1a): set only when the land records inputs, and on
+    /// a hand-built item, whose init computes them to decode its action.
+    package let recorded: RecordedPayloadBytes?
+    package let playerID: PlayerID
+    package let clientID: ClientID
+    package let sessionID: SessionID
+    /// The resolver outputs: produced live, or read from a record in replay.
+    package let heldResolverOutputs: [String: HeldResolverOutput]
+    package let resolvedAtTick: Int64
+
+    /// A hand-built action (K1-Q8 (a)): it has no client bytes, so it is encoded once as
+    /// canonical JSON, and the item holds the value those bytes decode to, recording or not.
+    package init<A: ActionPayload>(
+        sequence: Int64,
+        action: A,
+        playerID: PlayerID,
+        clientID: ClientID,
+        sessionID: SessionID,
+        resolverOutputs: [String: any ResolverOutput],
+        resolvedAtTick: Int64
+    ) throws {
+        let recorded = try RecordedPayloadBytes(typed: action)
+        self.init(
+            sequence: sequence,
+            decoded: .value(try JSONDecoder().decode(A.self, from: recorded.bytes)),
+            handlerIndex: nil,
+            recorded: recorded,
+            playerID: playerID,
+            clientID: clientID,
+            sessionID: sessionID,
+            heldResolverOutputs: resolverOutputs.mapValues { .live($0) },
+            resolvedAtTick: resolvedAtTick
+        )
+    }
+
+    package init(
+        sequence: Int64,
+        decoded: DecodedAction,
+        handlerIndex: ActionHandlerIndex?,
+        recorded: RecordedPayloadBytes?,
+        playerID: PlayerID,
+        clientID: ClientID,
+        sessionID: SessionID,
+        heldResolverOutputs: [String: HeldResolverOutput],
+        resolvedAtTick: Int64
+    ) {
+        self.sequence = sequence
+        self.decoded = decoded
+        self.handlerIndex = handlerIndex
+        self.recorded = recorded
+        self.playerID = playerID
+        self.clientID = clientID
+        self.sessionID = sessionID
+        self.heldResolverOutputs = heldResolverOutputs
+        self.resolvedAtTick = resolvedAtTick
+    }
+
+    /// This item with other resolver outputs and tick, its value and bytes kept.
+    package func with(heldResolverOutputs: [String: HeldResolverOutput], resolvedAtTick: Int64) -> KeeperPendingActionItem {
+        KeeperPendingActionItem(
+            sequence: sequence,
+            decoded: decoded,
+            handlerIndex: handlerIndex,
+            recorded: recorded,
+            playerID: playerID,
+            clientID: clientID,
+            sessionID: sessionID,
+            heldResolverOutputs: heldResolverOutputs,
+            resolvedAtTick: resolvedAtTick
+        )
+    }
+}
+
+/// A client event's payload as its item holds it.
+@PlainData
+package enum KeeperPendingClientEventPayload: Sendable {
+    /// Decoded at intake live, or when replay built the item (#521, #700 K1a).
+    case decoded(any ClientEventPayload)
+    /// A payload that didn't decode: a recorded one when replay built the item, or, live, one
+    /// whose descriptor has no decode (the public descriptor init's), decoded with the
+    /// descriptor's type at intake. The event is dropped at apply, as its handler dropped it
+    /// when it decoded there (a nesting refusal is also logged and counted, #362).
+    case failed(RecordedPayloadDecodeFailure)
+}
+
+@PlainData
+package struct KeeperPendingClientEventItem: Sendable {
+    package let sequence: Int64
+    /// The event's wire type, its descriptor's name.
+    package let typeIdentifier: String
+    package let payload: KeeperPendingClientEventPayload
+    /// The bytes the record keeps (#700 K1a): set only when the land records inputs.
+    package let recorded: RecordedPayloadBytes?
+    package let playerID: PlayerID
+    package let clientID: ClientID
+    package let sessionID: SessionID
+    package let resolvedAtTick: Int64
+
+    package init(
+        sequence: Int64,
+        typeIdentifier: String,
+        payload: KeeperPendingClientEventPayload,
+        recorded: RecordedPayloadBytes?,
+        playerID: PlayerID,
+        clientID: ClientID,
+        sessionID: SessionID,
+        resolvedAtTick: Int64
+    ) {
+        self.sequence = sequence
+        self.typeIdentifier = typeIdentifier
+        self.payload = payload
+        self.recorded = recorded
+        self.playerID = playerID
+        self.clientID = clientID
+        self.sessionID = sessionID
+        self.resolvedAtTick = resolvedAtTick
+    }
+}
+
+public struct PendingAction<ID: Hashable & Sendable>: Sendable {
+    public let id: ID
+    public let action: AnyCodable
+    public let actionType: any ActionPayload.Type
+    public let playerID: PlayerID
+    public let clientID: ClientID
+    public let sessionID: SessionID
+    public let resolverOutputs: [String: any ResolverOutput]
+    public let resolvedAtTick: Int64
+
+    public init(
+        id: ID,
+        action: AnyCodable,
+        actionType: any ActionPayload.Type,
+        playerID: PlayerID,
+        clientID: ClientID,
+        sessionID: SessionID,
+        resolverOutputs: [String: any ResolverOutput],
+        resolvedAtTick: Int64
+    ) {
+        self.id = id
+        self.action = action
+        self.actionType = actionType
+        self.playerID = playerID
+        self.clientID = clientID
+        self.sessionID = sessionID
+        self.resolverOutputs = resolverOutputs
+        self.resolvedAtTick = resolvedAtTick
+    }
+}
+
+/// Tests only (#700 K2-1b): the initialization's and the drain's flags, read while a test
+/// holds one of their awaits.
+struct KeeperLifecycleFlagsForTesting: Sendable, Equatable {
+    var didInitialize: Bool
+    /// `InitializationPhase.applied`: OnInitialize set the state up. It differs from
+    /// `didInitialize` in `.recording`, `.finishing` and `.startingLoops` (applied, not
+    /// over), where the drain's `stateIsSetUp` reads it, and in `.failed` and
+    /// `.abandonedByDrain` (over, not applied), where `initializationFailure` guards the
+    /// drain first.
+    var initializationApplied: Bool
+    var initializationFailed: Bool
+    var destroyHandlersStarted: Bool
+    var destructionFinished: Bool
+    var pendingInputs: Int
+    var tickLoopConfigured: Bool
+    var hasBoundRequester: Bool
+}
+
+/// The fence of a settle turn: the freeze generation it settles and its deadline.
+package struct KeeperSettleFence: Sendable {
+    package let generation: UInt64
+    package let deadline: ContinuousClock.Instant
+
+    package init(generation: UInt64, deadline: ContinuousClock.Instant) {
+        self.generation = generation
+        self.deadline = deadline
+    }
+}
+
+/// What `settleTurn(via:fence:)` did.
+package enum KeeperSettleTurnOutcome<State: StateNodeProtocol>: Sendable {
+    /// The settle phase ran on `state`, the copy taken in the turn, with the last committed
+    /// tick and the transport's membership epoch read in the same segment. `planned`: false
+    /// for a land with no members (nothing was planned and the dirty flags stay).
+    case settled(state: State, tickId: Int64, membershipEpoch: UInt64, planned: Bool)
+    /// The settle's deadline passed.
+    case timedOut
+    /// `generation` is no longer the active freeze, or the land isn't frozen.
+    case released
+    /// The land isn't live, failed (its failure) or is draining (nil).
+    case closed(LandFailure?)
+    /// The transport refused the settle; nothing was planned.
+    case refused(InTurnSettleRefusal)
+    /// The settle's plan threw; the land ended in this turn on this failure.
+    case failed(LandFailure)
+}
+
+/// What a join carries from its insert to its OnJoin append (J3 → J4).
+struct KeeperOnJoinCapture: Sendable {
+    let playerID: PlayerID
+    let clientID: ClientID
+    let sessionID: SessionID
+    let services: LandServices
+    /// The identity the OnJoin input gets.
+    let deviceID: String?
+    let isGuest: Bool
+    let metadata: [String: String]
+    /// Whether the resolvers' context gets the identity too (the reporting join's does).
+    let contextCarriesIdentity: Bool
+    let entryGeneration: Epoch
+    let sequence: Int64
+    let resolvedAtTick: Int64
+}
+
+/// The drain's requests (#700 K2-1b): each segment returns the await it needs.
+enum KeeperDrainRequest<State: StateNodeProtocol>: Sendable {
+    case waitForTick
+    case runDestroyResolvers(KeeperDestroyHandlerStep<State>)
+    case runAfterFinalize(KeeperAfterFinalizeStep<State>)
+    /// `onLandDestroyed`, then `drainFinished` and the detach.
+    case notifyTransport
+}
+
+/// The destroy handlers in their order; the drain runs those the land declares.
+enum KeeperDestroyHandlerKind: Int, Sendable {
+    case onDestroyWhenEmpty
+    case onFinalize
+    case afterFinalize
+
+    var name: String {
+        switch self {
+        case .onDestroyWhenEmpty: return "onDestroyWhenEmpty"
+        case .onFinalize: return "OnFinalize"
+        case .afterFinalize: return "AfterFinalize"
+        }
+    }
+}
+
+/// A destroy handler (OnDestroyWhenEmpty, OnFinalize) whose resolvers run: built in the
+/// segment the handler's turn follows, from the State it will see.
+struct KeeperDestroyHandlerStep<State: StateNodeProtocol>: Sendable {
+    let kind: KeeperDestroyHandlerKind
+    let ctx: LandContext
+    let resolvers: [any AnyResolverExecutor]
+    let resolverContext: ResolverContext
+    /// The drain's one detached generator (`drainAfterTicks`).
+    let random: DeterministicRngService
+    let handler: @Sendable (inout State, LandContext) -> Void
+}
+
+/// AfterFinalize, with the snapshot it gets.
+struct KeeperAfterFinalizeStep<State: StateNodeProtocol>: Sendable {
+    let snapshot: State
+    let ctx: LandContext
+    let random: DeterministicRngService
+    let handler: @Sendable (State, LandContext) async -> Void
+}
+
+/// The initialization's requests (#700 K2-1b): each segment returns the await it needs.
+enum KeeperInitializeRequest<State: StateNodeProtocol> {
+    /// `initializeFinish`, in a turn of its own after OnInitialize's.
+    case finish
+    /// Re-evaluation: the record's header checks (the legacy replay path, until #612).
+    case checkReplayHeader(any ReevaluationSource)
+    /// Re-evaluation: OnInitialize replayed before tick 0 (legacy, until #612).
+    case runReplayBeforeTickZero
+    case runResolvers(KeeperInitializeResolving<State>)
+    case submitRecord(ReevaluationTickRecord)
+    /// The driver configures the loops, then runs `initializeDone`.
+    case startLoops
+    case done
+}
+
+/// A live OnInitialize whose resolvers run: what `initializeBegin` built for it.
+struct KeeperInitializeResolving<State: StateNodeProtocol>: Sendable {
+    let handler: InitializeHandler<State>
+    let ctx: LandContext
+    let sequence: Int64
+    /// `sequence.next` right after the take. During the resolvers only a failure the
+    /// transport reports takes a number; every intake awaits `ensureInitialized` first, and
+    /// no loop runs yet (`numbersTakenOnlyByLandFailures`).
+    let sequenceAfterTake: Int64
+    let executors: [any AnyResolverExecutor]
+    let resolverContext: ResolverContext
+    /// The run's cancel handle (#955): the driver starts the task the resolvers run in through
+    /// it (`start`), and a land failure during them cancels it, so the resolvers' await returns
+    /// even if a resolver never does; a failure before the start starts no task. The side
+    /// holds it until the resolvers' segment.
+    let cancellation: KeeperInitializeResolversTask
+}
+
+/// The reporting join's requests (#700 K1b-5b §4.1): each segment returns the await it needs.
+enum KeeperJoinRequest: Sendable {
+    case runCanJoinResolvers(ResolverContext, LandContext)
+    /// J2 decided and reserved: the driver ends the reservation on every exit, runs the
+    /// `.join` hold, then J2b.
+    case holdThenKickCheck(KeeperJoinDecided)
+    /// The old session's leave (§4.3's flow), of the entry with `kickedGeneration`; J2c
+    /// follows it.
+    case kick(KeeperJoinDecided, oldClientID: ClientID, oldSessionID: SessionID?, kickedGeneration: Epoch)
+    /// A leave of the player is in flight (#943), of the entry with `leavingGeneration`: the
+    /// join waits for its window to end, then runs J2c, as after its own kick.
+    case awaitLeave(KeeperJoinDecided, leavingGeneration: Epoch)
+    /// The transport's admission, between two segments; `joinSequence` is nil without an
+    /// OnJoin input (J3a), else the appended input's (J4). `entryGeneration` is the inserted
+    /// entry's, which the admission publishes with the session's binding (#1055).
+    case admit(KeeperJoinDecided, joinSequence: Int64?, entryGeneration: Epoch)
+    case runOnJoinResolvers(KeeperJoinDecided, KeeperOnJoinCapture, ResolverContext, LandContext)
+    case awaitInputTurn(KeeperJoinOutcome, sequence: Int64)
+    case done(KeeperJoinOutcome)
+}
+
+/// Where a failure is read from, for the miss's log.
+enum KeeperFailurePath: String {
+    case slot, inputTurn, initialization
+}
+
+/// What `coreTwinForTesting` copies from its source keeper.
+struct KeeperTwinSource<State: StateNodeProtocol> {
+    var model: KeeperModel<State>
+    var hasTransport: Bool
+    var playerServices: [PlayerID: (generation: Epoch, services: LandServices)]
+    var holdPoints: HoldPoints<LandKeeperHoldPoint>
+    var auditOn: Bool
+}
+
+/// The leave flow's requests (#700 K1b-5b §4.3): each segment returns the await it needs.
+enum KeeperLeaveRequest: Sendable {
+    case runOnLeaveResolvers(KeeperLeaveCapture, ResolverContext, LandContext)
+    /// The OnLeave input's turn, on a tickless land; L3 follows it.
+    case awaitInputTurn(sequence: Int64)
+    case done
+}
+
+/// What the leave carries across its awaits: the outgoing entry, read in L1.
+struct KeeperLeaveCapture: Sendable {
+    let playerID: PlayerID
+    /// The leaving entry's generation: the leave in flight's marker (#943).
+    let entryGeneration: Epoch
+    let clientID: ClientID
+    let sessionID: SessionID
+    let deviceID: String?
+    let isGuest: Bool
+    let metadata: [String: String]
+    let sequence: Int64
+    let resolvedAtTick: Int64
+}
+
+/// What the action intake's segment hands its driver (#700 K1b-5b, plan §4.4).
+enum KeeperActionIntakeRequest {
+    /// Tickless and delivered: the driver awaits the input turn that applies it, then ends
+    /// the work count the segment began.
+    case awaitInputTurn(sequence: Int64)
+    /// Answered without an await: a job started (`.pending`), or a tick land's ACK.
+    case done(ActionSubmission)
+}
+
+/// Where a handler call's `ctx.random` draws from.
+enum KeeperHandlerRandom {
+    /// The land's generator: a handler that replay repeats from the record. The draws are
+    /// written back to `landRandom` when the call returns.
+    case step
+    /// A service that isn't written back: a handler that replay doesn't repeat (CanJoin,
+    /// the sync handler, the drain's handlers).
+    case detached(DeterministicRngService)
+}
+
+/// What applying pending items produced, for recording and output.
+struct KeeperAppliedInputs {
+    let executingTickId: Int64
+    var recordedActions: [ReevaluationRecordedAction] = []
+    var recordedClientEvents: [ReevaluationRecordedClientEvent] = []
+    var recordedLifecycleEvents: [ReevaluationRecordedLifecycleEvent] = []
+    var recordedServerInputs: [ReevaluationRecordedServerInput] = []
+    /// The recorded inputs' sequences in apply order, across the four lists (a tickless
+    /// land's pass, `ReevaluationRecordedPass`).
+    var appliedOrder: [Int64] = []
+    /// A leave ran: the legacy path follows with a broadcast-only sync.
+    var shouldSyncBroadcastOnly = false
+    /// The inputs whose handler refused them (`validate` threw), in apply order (#586).
+    var rejected: [Int64] = []
+
+    init(executingTickId: Int64) {
+        self.executingTickId = executingTickId
+    }
+
+    var isEmpty: Bool {
+        recordedActions.isEmpty && recordedClientEvents.isEmpty && recordedLifecycleEvents.isEmpty
+            && recordedServerInputs.isEmpty
+    }
+}
+
+enum KeeperAppliedItem {
+    case action(response: any ResponsePayload)
+    case other
+    case skipped
+}
+
+/// What `applyInputs` did: the records (failed inputs included) and each input's outcome.
+struct KeeperInputApplication {
+    var applied: KeeperAppliedInputs
+    /// Every input's outcome, by sequence: its response (empty for non-actions) or its error.
+    var outcomes: [Int64: Result<InputOutcome, any Error>]
+    var failureCount: Int
+    /// How many of the batch's items were consumed: the batch ends at a shutdown or a land
+    /// failure (#535), and the items after it were dropped by the settle, not applied.
+    var consumed: Int
+}
+
+/// What a tick turn leaves for the work after it (the recorder).
+struct KeeperTickTurnOutput {
+    let record: ReevaluationTickRecord
+}
+
+/// What initialization's turn body leaves for the work after it.
+fileprivate struct KeeperInitializeTurnOutput {
+    let record: ReevaluationRecordedInitialize?
+    let marker: ReevaluationRecordedSyncMarker?
+}
+
+/// What a call out of the keeper returned: its answer, or, when the callee re-entered the
+/// keeper and was refused, only the failure. A refused call's answer is never readable.
+enum KeeperCallOutcome<Answer> {
+    case answered(Answer)
+    case refused(LandFailure)
+}
+
+/// How a turn goes on after its apply segment (#704; #716 adds its depth check).
+enum KeeperApplyEnd: Equatable {
+    /// Nothing ended the land: the turn's outputs go out.
+    case proceed
+    /// The land ended in this step: the turn takes its failure branch, with no events and
+    /// no sync.
+    case ended
+}
+
+/// What an input turn did: its record and the inputs it applied (a failed one included).
+struct KeeperInputTurnOutcome {
+    var record: ReevaluationTickRecord
+    var appliedItems: [KeeperPendingItem]
+    /// Whether a leave asks for a broadcast-only sync (the legacy path's flag).
+    var syncBroadcastOnly: Bool
 }
 
 /// Set-once flag readable from any isolation (`LandKeeper.isDraining`).
@@ -3793,7 +3783,7 @@ public enum LandDestructionCause: String, Codable, Sendable, Hashable {
     case failed
 }
 
-extension LandKeeper.PendingItem {
+extension KeeperPendingItem {
     /// The input's sequence number (shared counter across inputs and server events).
     var sequence: Int64 {
         switch self {
@@ -3851,41 +3841,6 @@ struct PendingFold: Sendable {
 // MARK: - Turn bodies on the model (#700 K1b-5 move)
 
 extension KeeperModel {
-    typealias PendingItem = LandKeeper<State>.PendingItem
-    typealias ApplyEnd = LandKeeper<State>.ApplyEnd
-    typealias PendingServerInputItem = LandKeeper<State>.PendingServerInputItem
-    typealias PendingActionItem = LandKeeper<State>.PendingActionItem
-    typealias PendingShutdownItem = LandKeeper<State>.PendingShutdownItem
-    typealias SettleFence = LandKeeper<State>.SettleFence
-    typealias SettleTurnOutcome = LandKeeper<State>.SettleTurnOutcome
-    typealias InputTurnOutcome = LandKeeper<State>.InputTurnOutcome
-    fileprivate typealias InitializeTurnOutput = LandKeeper<State>.InitializeTurnOutput
-    typealias TickTurnOutput = LandKeeper<State>.TickTurnOutput
-    typealias AppliedItem = LandKeeper<State>.AppliedItem
-    typealias InputApplication = LandKeeper<State>.InputApplication
-    typealias HandlerRandom = LandKeeper<State>.HandlerRandom
-    typealias CallOutcome<Answer> = LandKeeper<State>.CallOutcome<Answer>
-    typealias JoinCall = LandKeeper<State>.JoinCall
-    typealias AppliedInputs = LandKeeper<State>.AppliedInputs
-    typealias FailurePath = LandKeeper<State>.FailurePath
-    typealias JoinDecided = LandKeeper<State>.JoinDecided
-    typealias JoinRequest = LandKeeper<State>.JoinRequest
-    typealias InitializeRequest = LandKeeper<State>.InitializeRequest
-    typealias DrainRequest = LandKeeper<State>.DrainRequest
-    typealias DestroyHandlerKind = LandKeeper<State>.DestroyHandlerKind
-    typealias DestroyHandlerStep = LandKeeper<State>.DestroyHandlerStep
-    typealias AfterFinalizeStep = LandKeeper<State>.AfterFinalizeStep
-    typealias InitializeResolving = LandKeeper<State>.InitializeResolving
-    typealias LeaveCapture = LandKeeper<State>.LeaveCapture
-    typealias LeaveRequest = LandKeeper<State>.LeaveRequest
-    typealias OnJoinCapture = LandKeeper<State>.OnJoinCapture
-    typealias JoinOutcome = LandKeeper<State>.JoinOutcome
-    typealias PendingLifecycleItem = LandKeeper<State>.PendingLifecycleItem
-    typealias EmittedEvent = KeeperEmittedEvent
-    typealias ActionIntakeRequest = LandKeeper<State>.ActionIntakeRequest
-    typealias PendingClientEventItem = LandKeeper<State>.PendingClientEventItem
-    typealias PendingClientEventPayload = LandKeeper<State>.PendingClientEventPayload
-
     /// Counts a tickless input as in-flight work until it is applied (`debugFreeze` drains it).
     mutating func debugBeginWork() {
         debugInFlightWork += 1
@@ -3954,7 +3909,7 @@ extension KeeperModel {
         }
 
         let sequence = sequence.take()
-        let item = PendingItem.serverInput(PendingServerInputItem(
+        let item = KeeperPendingItem.serverInput(KeeperPendingServerInputItem(
             sequence: sequence,
             typeIdentifier: typeIdentifier,
             bytes: bytes,
@@ -4028,7 +3983,7 @@ extension KeeperModel {
                 throw ClientEventPayloadError(eventType: event.type, underlying: error)
             }
         }
-        let payload: PendingClientEventPayload
+        let payload: KeeperPendingClientEventPayload
         let recorded: RecordedPayloadBytes?
         if let decode = descriptor.decodeClientEvent {
             do {
@@ -4055,8 +4010,8 @@ extension KeeperModel {
         let resolvedAtTick = lastCommittedTickId
 
         // Create pending item and add to queue
-        let pendingItem = PendingItem.clientEvent(
-            PendingClientEventItem(
+        let pendingItem = KeeperPendingItem.clientEvent(
+            KeeperPendingClientEventItem(
                 sequence: sequence,
                 typeIdentifier: event.type,
                 payload: payload,
@@ -4332,7 +4287,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ item: PendingActionItem,
+        _ item: KeeperPendingActionItem,
         executors: [any AnyResolverExecutor],
         ctx: LandContext,
         ticket: KeeperActionTicket,
@@ -4364,7 +4319,7 @@ extension KeeperModel {
     mutating func deliverResolvedAction(
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
-        _ item: PendingActionItem,
+        _ item: KeeperPendingActionItem,
         ticket: KeeperActionTicket,
         input: String
     ) throws {
@@ -4377,7 +4332,7 @@ extension KeeperModel {
     mutating func validateDelivery(
         _ behavior: KeeperBehavior<State>,
         _ side: KeeperTurnSide,
-        of item: PendingActionItem,
+        of item: KeeperPendingActionItem,
         ticket: KeeperActionTicket,
         input: String
     ) throws {
@@ -4411,7 +4366,7 @@ extension KeeperModel {
         enforcingLimits: Bool,
         isTickless: Bool,
         callerCancelled: Bool
-    ) throws -> ActionIntakeRequest {
+    ) throws -> KeeperActionIntakeRequest {
         guard isTickless else {
             return try actionIntake(behavior, &side, &outputs, envelope, playerID: playerID, clientID: clientID, sessionID: sessionID,
                                     ticket: ticket, enforcingLimits: enforcingLimits, isTickless: false, callerCancelled: callerCancelled)
@@ -4441,7 +4396,7 @@ extension KeeperModel {
         enforcingLimits: Bool,
         isTickless: Bool,
         callerCancelled: Bool
-    ) throws -> ActionIntakeRequest {
+    ) throws -> KeeperActionIntakeRequest {
         let definition = behavior.definition
         let typeIdentifier = envelope.typeIdentifier
 
@@ -4537,7 +4492,7 @@ extension KeeperModel {
             // A tickless job's work ends when its response exists (`fillActionSlot`).
             if isTickless { ticklessJobWork.insert(sequence) }
             startActionJob(behavior, &side, &outputs,
-                PendingActionItem(
+                KeeperPendingActionItem(
                     sequence: sequence,
                     decoded: .value(decodedAction),
                     handlerIndex: ActionHandlerIndex(handlerPosition),
@@ -4557,7 +4512,7 @@ extension KeeperModel {
         }
 
         try deliverResolvedAction(behavior, &side,
-            PendingActionItem(
+            KeeperPendingActionItem(
                 sequence: sequence,
                 decoded: .value(decodedAction),
                 handlerIndex: ActionHandlerIndex(handlerPosition),
@@ -4594,7 +4549,7 @@ extension KeeperModel {
     /// them). A small batch is matched by a linear scan, which allocates nothing while the queue's
     /// storage is unique (a kept copy of `pendingItems` makes the first swap copy it); a larger
     /// batch builds a set.
-    mutating func removePendingItems(_ items: ArraySlice<PendingItem>) {
+    mutating func removePendingItems(_ items: ArraySlice<KeeperPendingItem>) {
         guard !items.isEmpty else { return }
         pendingItemScans += pendingItems.count
         if items.count <= Self.linearPendingRemovalLimit {
@@ -4621,7 +4576,7 @@ extension KeeperModel {
 
     /// The pending items ready to execute (`resolvedAtTick < nextTickId`), in execution order:
     /// by `resolvedAtTick`, then by sequence.
-    func readyPendingItemsInOrder() -> [PendingItem] {
+    func readyPendingItemsInOrder() -> [KeeperPendingItem] {
         pendingItems
             .filter { $0.resolvedAtTick < nextTickId }
             .sorted { lhs, rhs in
@@ -4641,7 +4596,7 @@ extension KeeperModel {
     /// Numbers a tickless land's pass (#563): called in the synchronous segment that applied
     /// `applied`, before anything reads the state after it, never after an await. Nil for a pass
     /// that applied nothing (no pass is recorded) and on a tick land (no passes).
-    mutating func takePassOrdinal(_ behavior: KeeperBehavior<State>, applied: AppliedInputs) -> Int64? {
+    mutating func takePassOrdinal(_ behavior: KeeperBehavior<State>, applied: KeeperAppliedInputs) -> Int64? {
         passInProgress = nil
         guard behavior.countsPasses, !applied.appliedOrder.isEmpty else { return nil }
         passOrdinal += 1
@@ -4665,7 +4620,7 @@ extension KeeperModel {
         inputTurnResults[sequence] = entry
     }
 
-    mutating func noteFailureMiss(_ behavior: KeeperBehavior<State>, _ id: FailureID, path: FailurePath, sequence: Int64?) -> any Error {
+    mutating func noteFailureMiss(_ behavior: KeeperBehavior<State>, _ id: FailureID, path: KeeperFailurePath, sequence: Int64?) -> any Error {
         failureTableMisses += 1
         // A miss changes what a client sees (a sentinel takes the generic error frame, where an
         // event's `LandInputRejection` sends none) while the land keeps running: log it.
@@ -4683,7 +4638,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ id: FailureID,
-        path: FailurePath,
+        path: KeeperFailurePath,
         sequence: Int64?
     ) -> any Error {
         if let error = side.failures.removeValue(forKey: id) { return error }
@@ -4769,7 +4724,7 @@ extension KeeperModel {
 
     /// Skips `item` once the destroy handlers have started. Every append path checks
     /// `isDraining`; this guard keeps the guarantee if one doesn't.
-    mutating func skipsAfterDestroy(_ behavior: KeeperBehavior<State>, _ item: PendingItem) -> Bool {
+    mutating func skipsAfterDestroy(_ behavior: KeeperBehavior<State>, _ item: KeeperPendingItem) -> Bool {
         guard destroyHandlersStarted else { return false }
         inputsSkippedAfterDestroy += 1
         behavior.logger.error("Input skipped: the land's destroy handlers have started", metadata: [
@@ -4807,7 +4762,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ held: InputResult,
-        path: FailurePath,
+        path: KeeperFailurePath,
         sequence: Int64
     ) -> Result<InputOutcome, any Error> {
         switch held {
@@ -4835,8 +4790,8 @@ extension KeeperModel {
 
     /// The events emitted for `tickId` (with a sequence below `sequenceBound`, when given), in
     /// sequence order, removed from the collector.
-    mutating func takeEmittedEvents(_ side: KeeperTurnSide, forTick tickId: Int64, before sequenceBound: Int64? = nil) -> [EmittedEvent] {
-        let taken: (EmittedEvent) -> Bool = { item in
+    mutating func takeEmittedEvents(_ side: KeeperTurnSide, forTick tickId: Int64, before sequenceBound: Int64? = nil) -> [KeeperEmittedEvent] {
+        let taken: (KeeperEmittedEvent) -> Bool = { item in
             item.tickId == tickId && (sequenceBound.map { item.sequence < $0 } ?? true)
         }
         let emitted = side.sharedCollector.emittedEvents
@@ -5113,7 +5068,7 @@ extension KeeperModel {
         clientID: ClientID,
         sessionID: SessionID?,
         entryGeneration: Epoch? = nil
-    ) -> LeaveRequest {
+    ) -> KeeperLeaveRequest {
         guard let session = players[playerID] else {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) but not found in players dictionary")
@@ -5172,7 +5127,7 @@ extension KeeperModel {
         behavior.logger.info("Player \(playerID.rawValue) leaving, enqueuing OnLeave lifecycle item")
 
         // Allocate sequence number (shared across Action + ClientEvent + ServerEvent + Lifecycle)
-        let capture = LeaveCapture(
+        let capture = KeeperLeaveCapture(
             playerID: playerID,
             entryGeneration: session.generation,
             clientID: clientID,
@@ -5217,7 +5172,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ capture: LeaveCapture,
+        _ capture: KeeperLeaveCapture,
         error: any Error
     ) {
         endLeaveInFlight(&side, of: capture.playerID, generation: capture.entryGeneration)
@@ -5237,10 +5192,10 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ capture: LeaveCapture,
+        _ capture: KeeperLeaveCapture,
         resolverOutputs: [String: HeldResolverOutput],
         resolvedAtTick: Int64
-    ) -> LeaveRequest {
+    ) -> KeeperLeaveRequest {
         // The window ends in this segment, whether the OnLeave is appended or dropped: a join
         // waiting for it resumes after this segment, so its OnJoin comes after this OnLeave.
         // L1 without resolvers calls this too, with no marker set: a no-op.
@@ -5255,7 +5210,7 @@ extension KeeperModel {
             return .done
         }
 
-        let pendingItem = PendingItem.lifecycle(
+        let pendingItem = KeeperPendingItem.lifecycle(
             PendingLifecycleItem(
                 sequence: capture.sequence,
                 kind: .leave,
@@ -5288,8 +5243,8 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ decided: JoinDecided
-    ) throws -> JoinRequest {
+        _ decided: KeeperJoinDecided
+    ) throws -> KeeperJoinRequest {
         // A drain clears `players` in the segment that sets the flag, so this is reached only
         // through a test's flag (`markDrainingForTesting`); the join isn't inserted then either.
         guard !side.isDraining else { throw JoinError.landShuttingDown }
@@ -5333,9 +5288,9 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ decided: JoinDecided,
+        _ decided: KeeperJoinDecided,
         kickedGeneration: Epoch
-    ) throws -> JoinRequest {
+    ) throws -> KeeperJoinRequest {
         // A drain answers first, as at J2b and the append: the land is ending, not superseded.
         guard !side.isDraining else { throw JoinError.landShuttingDown }
         guard latestJoinArrivals[decided.playerID] == decided.arrival else {
@@ -5361,8 +5316,8 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ decided: JoinDecided
-    ) throws -> JoinRequest {
+        _ decided: KeeperJoinDecided
+    ) throws -> KeeperJoinRequest {
         let playerID = decided.playerID
         let session = decided.call.session
         // Proceed with join
@@ -5408,7 +5363,7 @@ extension KeeperModel {
             return .admit(decided, joinSequence: nil, entryGeneration: entryGeneration)
         }
 
-        let capture = OnJoinCapture(
+        let capture = KeeperOnJoinCapture(
             playerID: playerID,
             clientID: decided.call.clientID,
             sessionID: decided.call.sessionID,
@@ -5439,11 +5394,11 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ decided: JoinDecided,
-        _ capture: OnJoinCapture,
+        _ decided: KeeperJoinDecided,
+        _ capture: KeeperOnJoinCapture,
         resolverOutputs: [String: HeldResolverOutput],
         resolvedAtTick: Int64
-    ) throws -> JoinRequest {
+    ) throws -> KeeperJoinRequest {
         try appendOnJoin(behavior, &side, &outputs, capture, resolverOutputs: resolverOutputs, resolvedAtTick: resolvedAtTick)
         // Admitted in the same segment as the append, before the OnJoin turn can run.
         guard decided.call.admitThroughTransport else {
@@ -5457,12 +5412,12 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ decided: JoinDecided,
+        _ decided: KeeperJoinDecided,
         sequence: Int64,
         entryGeneration: Epoch,
         admission: JoinAdmission
-    ) -> JoinRequest {
-        let outcome = JoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
+    ) -> KeeperJoinRequest {
+        let outcome = KeeperJoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
         // If there's no tick handler, process lifecycle immediately (backward-compatible mode)
         guard behavior.definition.lifetimeHandlers.tickHandler == nil else { return .done(outcome) }
         if admission == .admittedCompletesInTurn {
@@ -5480,7 +5435,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ capture: OnJoinCapture,
+        _ capture: KeeperOnJoinCapture,
         resolverOutputs: [String: HeldResolverOutput],
         resolvedAtTick: Int64
     ) throws {
@@ -5508,7 +5463,7 @@ extension KeeperModel {
         }
         players[capture.playerID]?.onJoinPending = false
 
-        let pendingItem = PendingItem.lifecycle(
+        let pendingItem = KeeperPendingItem.lifecycle(
             PendingLifecycleItem(
                 sequence: capture.sequence,
                 kind: .join,
@@ -5530,7 +5485,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ capture: OnJoinCapture
+        _ capture: KeeperOnJoinCapture
     ) {
         if players[capture.playerID]?.generation == capture.entryGeneration {
             players.removeValue(forKey: capture.playerID)
@@ -5548,7 +5503,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ capture: OnJoinCapture
+        _ capture: KeeperOnJoinCapture
     ) -> (ResolverContext, LandContext)? {
         guard !behavior.definition.lifetimeHandlers.onJoinResolverExecutors.isEmpty else { return nil }
         let ctx = capture.contextCarriesIdentity
@@ -5625,7 +5580,7 @@ extension KeeperModel {
     /// failed the land. It ends the land with a failure a transport noted outside the turn
     /// (`applyPendingTransportFailure`). `appliedInputs`: the segment applied inputs, so the
     /// failure's position names this pass.
-    mutating func finishApply(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, appliedInputs: Bool) -> ApplyEnd {
+    mutating func finishApply(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, appliedInputs: Bool) -> KeeperApplyEnd {
         applyPendingTransportFailure(behavior, &side, &outputs, endsInputs: true, appliedInputs: appliedInputs) ? .ended : .proceed
     }
 
@@ -5848,7 +5803,7 @@ extension KeeperModel {
         endsInputs: Bool = false,
         appliedInputs: Bool = false,
         _ call: (KeeperModel<State>, KeeperTurnSide) -> Answer
-    ) -> CallOutcome<Answer> {
+    ) -> KeeperCallOutcome<Answer> {
         let before = behavior.reentrySentinel.reentryViolations
         side.flush(&outputs)
         guard behavior.reentrySentinel.reentryViolations == before else {
@@ -6133,7 +6088,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
         transport: any LandKeeperTransport,
-        events: [EmittedEvent],
+        events: [KeeperEmittedEvent],
         wantsSync: Bool,
         joinSyncOnly: Bool = false
     ) {
@@ -6218,7 +6173,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: KeeperTurnSide,
         _ ctx: LandContext,
-        random: HandlerRandom = .step,
+        random: KeeperHandlerRandom = .step,
         dropsOutputs: Bool = false,
         _ body: (inout KeeperModel<State>, LandContext) throws -> R
     ) rethrows -> R {
@@ -6288,7 +6243,7 @@ extension KeeperModel {
     /// Applies a lifecycle input: recorded, then its handler. It can't fail: OnJoin and OnLeave
     /// don't throw (#586), and a replayed OnInitialize whose `validate` throws writes nothing and
     /// is noted for the initialize check (#593).
-    fileprivate mutating func applyLifecycleItem(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ lifecycleItem: PendingLifecycleItem, executingTickId: Int64, into applied: inout AppliedInputs) {
+    fileprivate mutating func applyLifecycleItem(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ lifecycleItem: PendingLifecycleItem, executingTickId: Int64, into applied: inout KeeperAppliedInputs) {
         if skipsAfterDestroy(behavior, .lifecycle(lifecycleItem)) { return }
         // Recorded before the handler runs (see the action case). Its outputs are projected only
         // when something reads records, as the action case's are.
@@ -6392,11 +6347,11 @@ extension KeeperModel {
     fileprivate mutating func applyPendingItem(
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
-        _ item: PendingItem,
+        _ item: KeeperPendingItem,
         executingTickId: Int64,
-        into applied: inout AppliedInputs,
+        into applied: inout KeeperAppliedInputs,
         preparedRecordBytes: [Int64: Result<Data, any Error>] = [:]
-    ) throws -> AppliedItem {
+    ) throws -> KeeperAppliedItem {
         // A server input leaves the in-flight count once it is taken out to apply, whatever the
         // outcome (replay's items were never counted).
         if case .serverInput = item, serverInputsInFlight > 0 {
@@ -6619,19 +6574,19 @@ extension KeeperModel {
     /// the same pass with their own outcomes. P wrote nothing and emitted nothing: handlers throw
     /// only before they write. P is not run again and blocks nothing. P is recorded like the
     /// others, in order (`applyPendingItem` records before the handler runs), and listed as
-    /// rejected (`AppliedInputs.rejected`, record format 3.5), so replay runs it again and checks
+    /// rejected (`KeeperAppliedInputs.rejected`, record format 3.5), so replay runs it again and checks
     /// it is refused the same way. Lifecycle inputs can't fail: OnJoin and OnLeave don't throw.
     mutating func applyInputs(
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ items: [PendingItem],
+        _ items: [KeeperPendingItem],
         executingTickId: Int64,
         removingFromQueue: Bool = true,
         preparedRecordBytes: [Int64: Result<Data, any Error>] = [:],
         reportJoins: (inout KeeperModel<State>, inout KeeperTurnSide, inout TurnOutputs, [JoinInputResult]) -> Void
-    ) -> InputApplication {
-        var applied = AppliedInputs(executingTickId: executingTickId)
+    ) -> KeeperInputApplication {
+        var applied = KeeperAppliedInputs(executingTickId: executingTickId)
         var outcomes: [Int64: Result<InputOutcome, any Error>] = [:]
         var failureCount = 0
         var joinResults: [JoinInputResult] = []
@@ -6693,7 +6648,7 @@ extension KeeperModel {
         // transport, which only marks the joins consumed.
         reportJoins(&self, &side, &outputs, joinResults)
         if appliedShutdown { completeShutdownTurn(behavior, &side) }
-        return InputApplication(applied: applied, outcomes: outcomes, failureCount: failureCount, consumed: consumed)
+        return KeeperInputApplication(applied: applied, outcomes: outcomes, failureCount: failureCount, consumed: consumed)
     }
 
     /// `runTickTurn`'s body, on the model the turn holds (#700 K1b-5a step 2). The tick handler
@@ -6708,7 +6663,7 @@ extension KeeperModel {
         transport: (any LandKeeperTransport)?,
         fold: PendingFold?,
         foldStart: ContinuousClock.Instant?
-    ) -> TickTurnOutput {
+    ) -> KeeperTickTurnOutput {
         // No port: no fold to report and no sync phase; the tick's events and sync request are
         // still taken below and recorded, so the collector is drained (#546 L2d). A sync folded
         // into this tick ends with it: kept, it would be reported, and its due sync run, by the
@@ -6740,7 +6695,7 @@ extension KeeperModel {
             _ = takeSyncRequest(side, forTick: tickId, applied: applied)
             var record = makeTurnRecord(behavior, tickId: tickId, applied: applied, emitted: [])
             record.sequenceBeforeInputs = sequenceBeforeInputs
-            return TickTurnOutput(record: record)
+            return KeeperTickTurnOutput(record: record)
         }
 
         let ctx = makeContext(behavior, side,
@@ -6811,7 +6766,7 @@ extension KeeperModel {
         record.stateSnapshot = stateSnapshot
         record.sequenceBeforeInputs = sequenceBeforeInputs
         record.sequenceBeforeTickHandler = sequenceBeforeTickHandler
-        return TickTurnOutput(record: record)
+        return KeeperTickTurnOutput(record: record)
     }
 
     /// At a tick turn's start: the fold it carries, if any, with how late the turn started
@@ -6845,8 +6800,8 @@ extension KeeperModel {
     fileprivate func makeTurnRecord(
         _ behavior: KeeperBehavior<State>,
         tickId: Int64,
-        applied: AppliedInputs,
-        emitted: [EmittedEvent]
+        applied: KeeperAppliedInputs,
+        emitted: [KeeperEmittedEvent]
     ) -> ReevaluationTickRecord {
         ReevaluationTickRecord(
             tickId: tickId,
@@ -6872,7 +6827,7 @@ extension KeeperModel {
     /// Whether the sync requests handlers made for `tickId` (taken from the collector) or a
     /// leave in `applied` ask for a sync phase. A broadcast-only request runs the full phase in a
     /// turn: the leave's effects go out with the turn's frames.
-    fileprivate mutating func takeSyncRequest(_ side: KeeperTurnSide, forTick tickId: Int64, applied: AppliedInputs?) -> Bool {
+    fileprivate mutating func takeSyncRequest(_ side: KeeperTurnSide, forTick tickId: Int64, applied: KeeperAppliedInputs?) -> Bool {
         let requests = syncRequestsByTick.removeValue(forKey: tickId)
         return requests?.syncNow == true
             || requests?.syncBroadcastOnly == true
@@ -6907,7 +6862,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
-    ) -> DrainRequest {
+    ) -> KeeperDrainRequest<State> {
         side.cancelDestroy()
         if ticksInFlight > 0 {
             // Tests: fired in this segment, so a test's next keeper call runs once the drain
@@ -6929,7 +6884,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
-    ) -> DrainRequest {
+    ) -> KeeperDrainRequest<State> {
         dropPendingInputs(behavior, &side, reason: "drain")
         destroyHandlersStarted = true
         // OnInitialize must have applied (#946): a drain that beat it (a land failure during its
@@ -6955,14 +6910,14 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        from kind: DestroyHandlerKind,
+        from kind: KeeperDestroyHandlerKind,
         random: DeterministicRngService
-    ) -> DrainRequest {
+    ) -> KeeperDrainRequest<State> {
         assertDrainIsClosed(side)
         let handlers = behavior.definition.lifetimeHandlers
-        var next: DestroyHandlerKind? = kind
+        var next: KeeperDestroyHandlerKind? = kind
         while let current = next {
-            next = DestroyHandlerKind(rawValue: current.rawValue + 1)
+            next = KeeperDestroyHandlerKind(rawValue: current.rawValue + 1)
             let ctx = makeContext(behavior, side,
                 playerID: behavior.config.systemPlayerID,
                 clientID: behavior.config.systemClientID,
@@ -6982,10 +6937,10 @@ extension KeeperModel {
                 resolvers = handlers.onFinalizeResolvers?.build(state, ValidateContext(ctx)) ?? []
             case .afterFinalize:
                 guard let afterFinalize = handlers.afterFinalize else { continue }
-                return .runAfterFinalize(AfterFinalizeStep(snapshot: state, ctx: ctx, random: random, handler: afterFinalize))
+                return .runAfterFinalize(KeeperAfterFinalizeStep<State>(snapshot: state, ctx: ctx, random: random, handler: afterFinalize))
             }
             if !resolvers.isEmpty {
-                return .runDestroyResolvers(DestroyHandlerStep(
+                return .runDestroyResolvers(KeeperDestroyHandlerStep<State>(
                     kind: current,
                     ctx: ctx,
                     resolvers: resolvers,
@@ -7020,9 +6975,9 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ step: DestroyHandlerStep,
+        _ step: KeeperDestroyHandlerStep<State>,
         _ result: Result<LandContext, any Error>
-    ) -> DrainRequest {
+    ) -> KeeperDrainRequest<State> {
         assertDrainIsClosed(side)
         switch result {
         case let .success(ctx):
@@ -7032,7 +6987,7 @@ extension KeeperModel {
                 "error": .string(String(describing: error)),
             ])
         }
-        guard let next = DestroyHandlerKind(rawValue: step.kind.rawValue + 1) else { return .notifyTransport }
+        guard let next = KeeperDestroyHandlerKind(rawValue: step.kind.rawValue + 1) else { return .notifyTransport }
         return nextDestroyStep(behavior, &side, &outputs, from: next, random: step.random)
     }
 
@@ -7041,7 +6996,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
-    ) -> DrainRequest {
+    ) -> KeeperDrainRequest<State> {
         assertDrainIsClosed(side)
         return .notifyTransport
     }
@@ -7067,7 +7022,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
-    ) -> InitializeRequest {
+    ) -> KeeperInitializeRequest<State> {
         let definition = behavior.definition
         // The backstop for a keeper no registration checked (#535 §4): a state type that fails
         // the synced-state rows, a definition with two handlers for one client-event or
@@ -7141,7 +7096,7 @@ extension KeeperModel {
             initializationPhase = .resolving(sequence: taken)
             let cancellation = KeeperInitializeResolversTask()
             side.initializeResolversTask = cancellation
-            return .runResolvers(InitializeResolving(
+            return .runResolvers(KeeperInitializeResolving<State>(
                 handler: handler,
                 ctx: ctx,
                 sequence: taken,
@@ -7162,7 +7117,7 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         encoding: RecordPayloadEncoding?,
         failure: (any Error)?
-    ) -> InitializeRequest {
+    ) -> KeeperInitializeRequest<State> {
         if let encoding { side.replay!.replayHeaderPayloadEncoding = encoding }
         if let failure {
             behavior.logger.error("❌ The record can't be read, or this replay can't decode its payloads: the land is torn down", metadata: [
@@ -7184,10 +7139,10 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ resolving: InitializeResolving,
+        _ resolving: KeeperInitializeResolving<State>,
         _ result: Result<LandContext, any Error>,
         initializationTaskCancelled: Bool
-    ) -> InitializeRequest {
+    ) -> KeeperInitializeRequest<State> {
         // No intake that waits for the initialization took a number during the resolvers:
         // every join, leave, action, client event, server input and `forceShutdown` awaits
         // `ensureInitialized` first, and the loops aren't configured yet. A failure the
@@ -7269,9 +7224,9 @@ extension KeeperModel {
         handler: InitializeHandler<State>,
         ctx: LandContext,
         sequence taken: Int64
-    ) -> InitializeRequest {
+    ) -> KeeperInitializeRequest<State> {
         guard !side.isDraining else { return initializeEndedByDrain(behavior, &side, &outputs) }
-        let output: InitializeTurnOutput
+        let output: KeeperInitializeTurnOutput
         switch initializeTurnBody(behavior, &side, &outputs, handler: handler, ctx: ctx, sequence: taken) {
         case let .failure(error):
             // A refusal fails the initialization, as a resolver failure with `.failLand` does:
@@ -7294,7 +7249,7 @@ extension KeeperModel {
         }
         initializationPhase = .recording
         let recorded = ReevaluationRecordedLifecycleEvent(
-            kind: LandKeeper<State>.LifecycleKind.initialize.rawValue,
+            kind: LifecycleKind.initialize.rawValue,
             sequence: taken,
             tickId: 0,
             playerID: nil,
@@ -7324,7 +7279,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
-    ) -> InitializeRequest {
+    ) -> KeeperInitializeRequest<State> {
         initializationPhase = .finishing
         return initializeFinish(behavior, &side, &outputs)
     }
@@ -7336,7 +7291,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
-    ) -> InitializeRequest {
+    ) -> KeeperInitializeRequest<State> {
         guard behavior.config.autoStartLoops, !side.isDraining else {
             initializeDone(behavior, &side, &outputs, tickLoopConfigured: false, syncLoopConfigured: false)
             return .done
@@ -7378,7 +7333,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
-    ) -> InitializeRequest {
+    ) -> KeeperInitializeRequest<State> {
         behavior.logger.warning("OnInitialize dropped: the land started closing before or during its resolvers", metadata: [
             "failure": .string(side.failure.map { "\($0)" } ?? "none"),
         ])
@@ -7399,7 +7354,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
         _ error: any Error
-    ) -> InitializeRequest {
+    ) -> KeeperInitializeRequest<State> {
         // Minting the ID writes the model. A plain assignment evaluates its right side first, so
         // this split is a precaution, kept in the shape of the slot fill's (`fillActionSlot`).
         let failure = recordFailure(&side, LandInitializationError(underlying: error))
@@ -7427,7 +7382,7 @@ extension KeeperModel {
         handler: InitializeHandler<State>,
         ctx: LandContext,
         sequence: Int64
-    ) -> Result<InitializeTurnOutput, any Error> {
+    ) -> Result<KeeperInitializeTurnOutput, any Error> {
         do {
             // `invoke` throws only from `validate`, before `apply` writes (#593).
             try withHandlerStep(behavior, side, ctx) { m, ctx in
@@ -7472,7 +7427,7 @@ extension KeeperModel {
             }
             if refused { inTurnSyncDue = false }
         }
-        return .success(InitializeTurnOutput(record: record, marker: marker))
+        return .success(KeeperInitializeTurnOutput(record: record, marker: marker))
     }
 
     /// What OnInitialize did, read right after it: the server events emitted for `tickId` after
@@ -7503,10 +7458,10 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ batch: [PendingItem],
+        _ batch: [KeeperPendingItem],
         removingFromQueue: Bool,
         preparedRecordBytes: [Int64: Result<Data, any Error>]
-    ) -> InputTurnOutcome {
+    ) -> KeeperInputTurnOutcome {
         side.probe?("turn-begin")
         side.probe?("input-batch-\(batch.count)")
         let failedBefore = side.failure != nil
@@ -7528,7 +7483,7 @@ extension KeeperModel {
         // Only the consumed prefix is this turn's: the suffix was dropped (`landClosed`) by a
         // failure's settle, and its callers must not be resumed again with a success (#535).
         let consumedItems = Array(batch.prefix(application.consumed))
-        var emitted: [EmittedEvent] = []
+        var emitted: [KeeperEmittedEvent] = []
         if side.failure != nil {
             // The land failed in this turn: no events and no sync (§3.2 step 4).
             _ = takeEmittedEvents(side, forTick: executingTickId)
@@ -7577,7 +7532,7 @@ extension KeeperModel {
         if !applied.appliedOrder.isEmpty {
             record.passes = [ReevaluationRecordedPass(sequenceBefore: sequenceBefore, inputs: applied.appliedOrder, ordinal: passOrdinal, rejected: applied.rejected.isEmpty ? nil : applied.rejected)]
         }
-        return InputTurnOutcome(record: record, appliedItems: consumedItems, syncBroadcastOnly: applied.shouldSyncBroadcastOnly)
+        return KeeperInputTurnOutcome(record: record, appliedItems: consumedItems, syncBroadcastOnly: applied.shouldSyncBroadcastOnly)
     }
 
     /// `applyShutdownTurnBetweenTicks`' turn body (#700 K1b-5a step 2). Its record, when this
@@ -7589,7 +7544,7 @@ extension KeeperModel {
     ) -> ReevaluationTickRecord? {
         let tickId = nextTickId
         nextTickId += 1
-        let item = PendingItem.shutdown(PendingShutdownItem(
+        let item = KeeperPendingItem.shutdown(KeeperPendingShutdownItem(
             sequence: sequence.take(),
             resolvedAtTick: lastCommittedTickId
         ))
@@ -7614,9 +7569,9 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
         port: any LandKeeperTransport,
-        fence: SettleFence,
+        fence: KeeperSettleFence,
         owner: (any AnyObject & Sendable)? = nil
-    ) -> SettleTurnOutcome {
+    ) -> KeeperSettleTurnOutcome<State> {
         requestedSyncTurnsForTesting[.settle, default: 0] += 1
         // The drain's closing rule (Review r2 on #987): a failed initialization whose teardown
         // hasn't set the drain flag yet is closed too.
@@ -7667,7 +7622,7 @@ extension KeeperModel {
         case .answered(let answer):
             recording = answer
         }
-        let outcome: SettleTurnOutcome
+        let outcome: KeeperSettleTurnOutcome<State>
         switch callOut(behavior, &side, &outputs, { _, _ in
             settlePort.runSettlePhaseInTurn(state: copy, settle: InTurnSettle(generation: fence.generation), recording: recording)
         }) {
@@ -7711,9 +7666,9 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ call: JoinCall,
+        _ call: KeeperJoinCall,
         canJoinContext: LandContext?
-    ) throws -> JoinRequest {
+    ) throws -> KeeperJoinRequest {
         var decision: JoinDecision = .allow(playerID: PlayerID(call.session.playerID))
         if let canJoinHandler = behavior.definition.lifetimeHandlers.canJoin, let ctx = canJoinContext {
             // Execute handler synchronously (resolvers already executed above). CanJoin isn't
@@ -7780,7 +7735,7 @@ extension KeeperModel {
         // than every one before it (#940).
         let arrival = joinArrivals.next()
         latestJoinArrivals[playerID] = arrival
-        return .holdThenKickCheck(JoinDecided(call: call, decision: decision, playerID: playerID, reservation: reservation, arrival: arrival))
+        return .holdThenKickCheck(KeeperJoinDecided(call: call, decision: decision, playerID: playerID, reservation: reservation, arrival: arrival))
     }
 
     /// CanJoin's context, under a temporary player ID. A core's J2 builds it again with the
@@ -7789,7 +7744,7 @@ extension KeeperModel {
     func canJoinContext(
         _ behavior: KeeperBehavior<State>,
         _ side: KeeperTurnSide,
-        _ call: JoinCall,
+        _ call: KeeperJoinCall,
         resolverOutputs: [String: HeldResolverOutput] = [:]
     ) -> LandContext {
         makeContext(behavior, side,
@@ -7806,8 +7761,8 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ call: JoinCall
-    ) throws -> JoinRequest {
+        _ call: KeeperJoinCall
+    ) throws -> KeeperJoinRequest {
         // Call CanJoin handler if defined
         guard behavior.definition.lifetimeHandlers.canJoin != nil else {
             return try joinDecide(behavior, &side, &outputs, call, canJoinContext: nil)
