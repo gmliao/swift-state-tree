@@ -27,9 +27,15 @@ struct HandoffValue: ResolverOutput {
 }
 
 /// One land's fake store: the OnLeave resolver's save waits on `gate`, then writes; the OnJoin
-/// resolver reads and logs what it read. Keyed by the land's ID, so each test has its own.
+/// resolver reads, logs what it read, then arrives at `loads` (open: it only counts the reads).
+/// Keyed by the land's ID, so each test has its own.
 private final class HandoffStore: @unchecked Sendable {
     let gate = TestGate()
+    let loads: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
     private let lock = NSLock()
     private var saved: [String: String] = [:]
     private var readLog: [String] = []
@@ -80,7 +86,9 @@ struct HandoffLoadResolver: ContextResolver {
 
     static func resolve(ctx: ResolverContext) async throws -> HandoffValue {
         let store = HandoffStores.store(for: ctx.landID)
-        return HandoffValue(value: store.load(ctx.playerID.rawValue, by: ctx.clientID.rawValue))
+        let value = store.load(ctx.playerID.rawValue, by: ctx.clientID.rawValue)
+        await store.loads.arrive()
+        return HandoffValue(value: value)
     }
 }
 
@@ -131,11 +139,17 @@ struct TakeoverHandoffTests {
         if tick { await keeper.stepTickOnce() }
         #expect(await keeper.currentState().loaded == ["p1:a=none"])
 
-        // The rejoin kicks session a; a's save is held in its OnLeave resolver.
+        // The rejoin kicks session a; a's save is held in its OnLeave resolver. The kick's leave
+        // starts in the rejoin's step, so the rejoin's state is settled once the save arrives.
         let rejoin = Task { try await joinAs(keeper, "p1", client: "b") }
         #expect(await store.gate.waitForArrivals(1), "the old session's save is held in its OnLeave resolver")
-        // While the save is held, the rejoin hasn't read the store.
-        #expect(store.reads == ["p1:a=none"], "the rejoin read the store before the old session's save")
+        let insertedEarly = await keeper.playerCount() != 0
+        #expect(!insertedEarly, "the rejoin was admitted before the old session's leave completed")
+        if insertedEarly {
+            // The rejoin went on without the leave, and its OnJoin load was requested in the same
+            // step: wait for that read, so the stale value it took is what the checks below see.
+            #expect(await store.loads.waitForArrivals(2))
+        }
 
         store.gate.open()
         try await rejoin.value
