@@ -2,7 +2,7 @@
 title: "A failure found during a step ends the land before that step's output commit, not after it"
 module: SwiftStateTree
 date: 2026-12-05
-problem_type: logic_error
+problem_type: bug_class
 component: turn-core
 symptoms:
   - "a tick handler that calls the keeper ends the land, yet the tick's sync phase still ran"
@@ -37,5 +37,5 @@ The output gate guards only the enqueue (`if !outputGate.isClosed`). The output 
 
 - When a failure can be found inside a step, list every commit that the step's output phase makes, not only its sends, and apply the failure before the first one. A closed gate that drops frames doesn't undo state commits made around them.
 - When a refusal moves from a mailbox to direct application, check that it is applied at the same point the mailbox was read, not at the next backstop.
-- The output phase can find a failure too: user code that the sync plan runs (a policy's closure) can call the facade, and the refusal closes the gate while the plan is built. Re-check the gate at the commit itself, after the last user code that runs before it, not only before the phase (#1095).
+- The output phase can find a failure too: user code that the sync plan runs (a policy's closure) can call the facade, and the refusal closes the gate while the plan is built. Re-check the gate before the commit, not only before the phase (#1095). The commit runs user code itself: the typed tables' writes re-insert each dictionary key and set element, which runs a user `Hashable` key's `hash(into:)` and `==`. So the gate is checked once more after those writes and before the first commit visible from outside, the join flips (#1101). Every site that runs user code before a commit needs its own check after it.
 - Pin it with a counter that tells the two application points apart (here `lateReentriesApplied` stays 0), not only with "the land failed".

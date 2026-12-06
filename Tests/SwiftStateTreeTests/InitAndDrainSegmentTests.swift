@@ -573,6 +573,56 @@ struct InitAndDrainSegmentTests {
 
     // MARK: Drain
 
+    /// T4 on the core (#1090; the actor drove its drain body directly). The empty-room timer's
+    /// firing starts the drain while a tick is held at its record: the drain parks at the tick
+    /// wait (`drainBegin`'s probe, fired in its step).
+    @Test("T4: a drain waiting for a tick in flight has closed intake and keeps the pending inputs until the tick ends")
+    func drainHeldOnTickInFlight() async throws {
+        let (landID, _) = segmentLandID("tick")
+        // Recording, so the tick's record is an effect the hold can catch.
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, recording: true)
+        await keeper.awaitInitialization()
+        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"))
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        let holds = SegmentHolds()
+        defer { holds.release() }
+        await holds.install(on: keeper)
+        let probes = EventLog()
+        await keeper.setInTurnProbeForTesting { label in
+            if label == "drain-waits-for-tick" { probes.append(label) }
+        }
+
+        // The tick runs its handler, then is held at its record: still in flight.
+        let tickTask = Task { await keeper.stepTickOnce() }
+        guard await holds.gate.waitUntilEntered("the tick's record") else { return }
+        guard case .accepted = await keeper.submitServerInput(SegmentInput(n: 1)) else {
+            Issue.record("the server input wasn't queued")
+            return
+        }
+
+        let fire = Task { await core.destroyTimerFired(ticket) }
+        guard await probes.waitFor("drain-waits-for-tick") else {
+            Issue.record("the drain never waited for the tick")
+            return
+        }
+        let held = await keeper.lifecycleFlagsForTesting()
+        #expect(keeper.isDraining)
+        #expect(held.pendingInputs == 1, "the pending input is dropped only after the tick")
+        #expect(held.destroyHandlersStarted == false)
+        #expect(await keeper.submitServerInput(SegmentInput(n: 2)) == .refused(.draining))
+
+        holds.gate.release()
+        guard await valueWithinHangBound(tickTask) != nil, await valueWithinHangBound(fire) != nil else {
+            Issue.record("the tick or the timer's drain never ended"); return
+        }
+        let done = await keeper.lifecycleFlagsForTesting()
+        #expect(done.pendingInputs == 0)
+        #expect(done.destructionFinished)
+        #expect(await keeper.currentState().log == ["init:1", "join:p1", "tick", "destroyWhenEmpty", "finalize:7"], "the queued input is never applied")
+    }
+
     @Test("T5: held in OnDestroyWhenEmpty's resolvers, the handlers have started, nothing is pending, and the state is the one before the handler")
     func heldInDestroyWhenEmptyResolvers() async throws {
         let (landID, gate) = segmentLandID("dwe")
@@ -590,6 +640,8 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.currentState().log == ["init:1", "destroyWhenEmpty", "finalize:7"])
     }
 
@@ -607,6 +659,8 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.currentState().log == ["init:1", "destroyWhenEmpty", "finalize:7"], "OnFinalize's resolver was built from the state after OnDestroyWhenEmpty")
     }
 
@@ -624,9 +678,12 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished == false)
         #expect((await keeper.transportForTesting as AnyObject?) === transport)
         #expect(transport.destroyedCount == 0)
+        #expect(keeper.destroyHandlerOutputsDropped.count == 0, "held before its output")
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
         #expect(transport.destroyedCount == 1)
         #expect(await keeper.transportForTesting is ReleasedLandTransport)
@@ -649,6 +706,8 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
         #expect(await keeper.transportForTesting is ReleasedLandTransport, "the destruction wins")
         #expect(late.destroyedCount == 0, "the late transport never hears of the destruction (#698)")
@@ -680,3 +739,4 @@ struct InitAndDrainSegmentTests {
     }
 
 }
+

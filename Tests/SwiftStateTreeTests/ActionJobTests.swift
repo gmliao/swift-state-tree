@@ -624,6 +624,7 @@ private func withLimits<T: Sendable>(
     abandoned: Int,
     abandonedPerLand: Int = 0,
     deadline: Duration = .seconds(120),
+    kindDeadlines: [ResolverAbandonment.Kind: Duration] = [:],
     metrics: ResolverDeadlineMetrics,
     groupEnded: (@Sendable () async -> Void)? = nil,
     _ body: () async throws -> T
@@ -632,9 +633,11 @@ private func withLimits<T: Sendable>(
         try await ActionJobLimits.$abandonedActionsOverrideForTesting.withValue(abandoned) {
             try await ActionJobLimits.$abandonedActionsPerLandOverrideForTesting.withValue(abandonedPerLand) {
                 try await ResolverDeadline.$overrideForTesting.withValue(deadline) {
-                    try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
-                        try await ResolverDeadline.$abandonedGroupEndedForTesting.withValue(groupEnded) {
-                            try await body()
+                    try await ResolverDeadline.$kindOverridesForTesting.withValue(kindDeadlines) {
+                        try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
+                            try await ResolverDeadline.$abandonedGroupEndedForTesting.withValue(groupEnded) {
+                                try await body()
+                            }
                         }
                     }
                 }
@@ -1216,7 +1219,10 @@ struct ResolverAbandonmentTests {
         // The leave's setup join runs outside the 10 ms scope: under load its ungated resolvers
         // could miss that deadline and be abandoned as another kind (#1089 r1, S-5).
         let joinedKey = kind == .onLeave ? try await joinForAbandonedLeave(keeper) : nil
-        let gate = try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, deadline: .milliseconds(10), metrics: metrics) {
+        // Only the stage under test gets the 10 ms deadline: the join's other, ungated stage
+        // (CanJoin for `.onJoin`, OnJoin for `.canJoin`) keeps the long one, so under load it
+        // can't be abandoned as another kind either (#1090).
+        let gate = try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, kindDeadlines: [kind: .milliseconds(10)], metrics: metrics) {
             try await abandonOne(keeper, kind, joinedKey: joinedKey)
         }
         defer { gate.release() }

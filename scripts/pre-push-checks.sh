@@ -25,6 +25,10 @@
 #   prose-readers  scripts/check-prose-readers.py --self-test, then the repository: every reader of
 #               a prose-looking file names the exclude of scripts/ci-prose-paths.txt that covers it
 #               (CI: build › Prose readers)
+#   workflow-permissions  scripts/check-workflow-permissions.py --self-test, then the workflows:
+#               every local reusable-workflow call grants what the called workflow's permissions
+#               blocks ask for, or GitHub fails the run at startup (#1079) (CI: build › Workflow
+#               call permissions)
 #   image-pin   scripts/check-ci-image-pin.sh --self-test, then the repository: one Swift image
 #               digest in the workflows and the Dockerfiles, named by every SwiftPM cache key
 #               (CI: the Image pin workflow)
@@ -253,6 +257,7 @@ run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-t
 run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh'
 run plan-probes plan_probes
 run prose-readers bash -c 'python3 -I scripts/check-prose-readers.py --self-test && python3 -I scripts/check-prose-readers.py'
+run workflow-permissions bash -c 'python3 -I scripts/check-workflow-permissions.py --self-test && python3 -I scripts/check-workflow-permissions.py'
 run image-pin bash -c 'scripts/check-ci-image-pin.sh --self-test && scripts/check-ci-image-pin.sh'
 run variant-selection variant_selection
 run text-encoding bash -c 'python3 scripts/lint-text-encoding.py --self-test && python3 scripts/lint-text-encoding.py'

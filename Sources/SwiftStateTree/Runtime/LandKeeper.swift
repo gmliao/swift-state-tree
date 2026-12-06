@@ -584,13 +584,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// On a live keeper, a transport whose `runsSyncPhaseInTurn(of:)` is `false` for this keeper
     /// stops the process (`fatalError`, every build): a live keeper syncs only in its turns, so it
     /// would get no output (#546 L2d). An adapter built for another keeper is refused the same
-    /// way. `nil` and re-evaluation keepers are exempt.
+    /// way. `nil` is exempt. A re-evaluation keeper takes no transport (K2-3, decision A): handing
+    /// it a non-`nil` one stops the process (`precondition`).
     ///
     /// Called synchronously while one of the keeper's turn bodies runs (a callback during a port
     /// call), it is refused and changes nothing, and the land ends with
     /// `LandFailure.Kind.keeperReentry` (#700 K1b-5a), as the other adapter-facing entries are.
-    /// On the core path (every live keeper) the refusal covers the whole step that runs the turn,
-    /// not only its body: a callback from any part of the step is refused the same way.
+    /// On a live keeper the refusal covers the whole step that runs the turn, not only its body:
+    /// a callback from any part of the step is refused the same way.
     public func setTransport(_ transport: LandKeeperTransport?) {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.setTransport(transport) } }
@@ -1422,7 +1423,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         registered: (@Sendable () -> Void)? = nil
     ) async -> Bool {
         if let liveTurns {
-            // The core counts its own parked initialization waiters (`.awaitWaitCount`). The
+            // The core counts its own parked initialization waiters (`.awaitTest(.waitCount)`). The
             // watcher's own registration seam is the actor's: a crash on the core, not a skip.
             precondition(registered == nil, "waitForInitializationWaitersForTesting(registered:) watches the actor's watcher table")
             await liveTurns.waitForWaitCountForTesting(.initialization, atLeast: count)
@@ -1756,7 +1757,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
     /// A drain caller's deadline: timed out with its generation in effect, else released (a
-    /// newer freeze replaced it), decided in this segment, as the core's `.freezeTimedOut`.
+    /// newer freeze replaced it), decided in this segment, as the core's freeze timeout (`handleWaitEnded`).
     private func debugWakeDrainWaiter(_ waiterID: UInt64) {
         guard let waiter = turnSide.debugDrainWaiters.removeValue(forKey: waiterID) else { return }
         let base: DebugDrainOutcome = waiter.generation == model.debugActiveGeneration ? .timedOut : .released
@@ -2040,12 +2041,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
 
+
     /// Whether the transport has joins that wait for a committed sync phase, read in a turn.
     private var transportHasJoinsAwaitingSync: Bool {
         guard syncsInTurn, behavior.config.mode == .live, let transport else { return false }
         return transport.hasJoinsAwaitingSync
     }
-
 
     /// A sync-only turn for joins that wait for a committed sync phase (#69). Called by the
     /// transport when a join became ready outside a turn (its session registered with the
@@ -2665,12 +2666,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         model.rejoinReservations.removeAll()
         model.dropPendingInputs(behavior, &turnSide, reason: "forceShutdown")
         await shutdownIfIdle(cause: .forceShutdown)
-    }
-
-    /// Tests only: what the empty-room timer runs when it fires.
-    func runEmptyRoomShutdownForTesting() async {
-        precondition(liveTurns == nil, "runEmptyRoomShutdownForTesting runs the actor's empty-room shutdown")
-        await shutdownIfIdle(cause: .emptyTimeout)
     }
 
 
@@ -4298,9 +4293,6 @@ extension KeeperModel {
             || !coreReplies.slots.waits.isEmpty || !coreReplies.slots.ready.isEmpty {
             violations.append("core job lane entries on the keeper's side")
         }
-        if !coreReplies.onCore, !coreBarrierWaits.isEmpty {
-            violations.append("core barrier waits on the keeper's side")
-        }
         for sequence in coreReplies.slots.waits.keys {
             if actionSlots[sequence] == nil { violations.append("core slot wait \(sequence) without a slot") }
             if actionSlots[sequence]?.result != nil { violations.append("slot \(sequence) holds a result and a core wait") }
@@ -5841,6 +5833,14 @@ extension KeeperModel {
     /// actions re-entered the keeper and were refused (`noteReentry`), the land ends there and
     /// the call isn't made. If the callee re-entered, the land ends after the call, before the
     /// body could read the answer. Either way the outcome is `.refused`.
+    ///
+    /// The flush's re-entry branch is unreachable today (#1090). The effects a step stages before
+    /// a port call are continuation resumes and recorder submissions, which run no user code, so
+    /// nothing in them can call back into the keeper; the destroy timer's install, the one staged
+    /// effect that calls a probe, is staged only in steps that make no port call after it. Debug
+    /// builds trip deliberately when the branch is reached, so the first step that stages a
+    /// user-code effect before a port call fails every test that reaches it and gets a test that
+    /// pins the order. Release builds keep the refusal.
     mutating func callOut<Answer>(
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
@@ -5852,6 +5852,7 @@ extension KeeperModel {
         let before = behavior.reentrySentinel.reentryViolations
         side.flush(&outputs)
         guard behavior.reentrySentinel.reentryViolations == before else {
+            assertionFailure("#954 D23: a step staged an effect before a port call; pin the order with a test")
             behavior.reentrySentinel.reentriesAppliedInCall += 1
             return .refused(applyReentryFailure(behavior, &side, &outputs, endsInputs: endsInputs, appliedInputs: appliedInputs))
         }
@@ -7538,6 +7539,7 @@ extension KeeperModel {
             // leaves them for the replay's flush to the sink.
             emitted = takeEmittedEvents(side, forTick: executingTickId)
             let wantsSync = takeSyncRequest(side, forTick: executingTickId, applied: applied)
+            var ranOutputs = false
             if let transport = side.attachedTransport {
                 switch callOut(behavior, &side, &outputs, { _, side in side.syncsInTurn(behavior) }) {
                 case .refused:
@@ -7546,9 +7548,17 @@ extension KeeperModel {
                     inTurnSyncDue = false
                 case .answered(true):
                     runTurnOutputs(behavior, &side, &outputs, transport: transport, events: emitted, wantsSync: wantsSync)
+                    ranOutputs = true
                 case .answered(false):
                     break
                 }
+            }
+            // With no output step (no port yet), a refusal stored earlier in this step (a handler
+            // calling the facade) still ends the land here, before the consumed outcomes are
+            // chosen: left to the frame's backstop, it would end the land after the callers got
+            // their handlers' results (Review on #1089, #1090).
+            if !ranOutputs, applyStoredRefusal(behavior, &side, &outputs) {
+                inTurnSyncDue = false
             }
         }
         side.probe?("turn-end")

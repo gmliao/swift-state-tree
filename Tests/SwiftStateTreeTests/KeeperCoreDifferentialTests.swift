@@ -91,32 +91,69 @@ struct CoreDiffUndeclaredServerInput: ServerInputPayload {
 final class CoreDiffClock: TurnClock, @unchecked Sendable {
     private let lock = NSLock()
     private var current = TurnInstant(nanoseconds: 0)
-    private var sleepers: [(instant: TurnInstant, resume: CheckedContinuation<Void, Never>)] = []
+    /// Each parked sleep, under its own id, so a cancellation wakes only its own sleep (#1105).
+    private var sleepers: [(id: UInt64, instant: TurnInstant, resume: CheckedContinuation<Void, Never>)] = []
+    private var nextSleeperID: UInt64 = 0
+    /// The ids of sleeps cancelled before they parked: they return at once.
+    private var cancelledBeforeParking: Set<UInt64> = []
+    /// Set by `setNowHoldingWakes`: no sleep returns, a due one included, until `releaseWakes`
+    /// (#953 §2.1 MF-1: `now` and the wake are separate controls).
+    private var wakesHeld = false
 
     var now: TurnInstant { lock.withLock { current } }
 
+    /// Moves `now` to `instant` and holds every wake, so a step reads `now == instant` before the
+    /// sleeper due at `instant` takes its due list.
+    func setNowHoldingWakes(_ instant: TurnInstant) {
+        lock.withLock {
+            wakesHeld = true
+            current = instant
+        }
+    }
+
+    /// Ends the hold: the sleepers due at `now` return.
+    func releaseWakes() {
+        let woken: [CheckedContinuation<Void, Never>] = lock.withLock {
+            wakesHeld = false
+            let due = sleepers.filter { $0.instant <= current }
+            sleepers.removeAll { $0.instant <= current }
+            return due.map(\.resume)
+        }
+        woken.forEach { $0.resume() }
+    }
+
     func sleep(until instant: TurnInstant) async {
+        let id: UInt64 = lock.withLock {
+            defer { nextSleeperID += 1 }
+            return nextSleeperID
+        }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let ready: Bool = lock.withLock {
-                    if current >= instant || Task.isCancelled { return true }
-                    sleepers.append((instant, continuation))
+                    if (current >= instant && !wakesHeld) || cancelledBeforeParking.remove(id) != nil { return true }
+                    sleepers.append((id, instant, continuation))
                     return false
                 }
                 if ready { continuation.resume() }
             }
         } onCancel: {
-            let woken: [CheckedContinuation<Void, Never>] = lock.withLock {
-                defer { sleepers.removeAll() }
-                return sleepers.map(\.resume)
+            // Wakes this sleep only; the others keep their instants (#1105). A cancellation that
+            // runs before the sleep parks marks it, and the sleep returns as it parks; one that
+            // runs after a wake leaves an inert mark (ids aren't reused).
+            let woken: CheckedContinuation<Void, Never>? = lock.withLock {
+                guard let index = sleepers.firstIndex(where: { $0.id == id }) else {
+                    cancelledBeforeParking.insert(id)
+                    return nil
+                }
+                return sleepers.remove(at: index).resume
             }
-            // A superseded sleep's return does nothing (`TurnClock`), so waking every sleeper is safe.
-            woken.forEach { $0.resume() }
+            woken?.resume()
         }
     }
 
     func advance(by duration: Duration) {
         let woken: [CheckedContinuation<Void, Never>] = lock.withLock {
+            wakesHeld = false
             current = current + duration
             let due = sleepers.filter { $0.instant <= current }
             sleepers.removeAll { $0.instant <= current }
@@ -376,7 +413,7 @@ struct CoreDiffShape: Sendable, CustomStringConvertible {
     ctx.emitEvent(CoreDiffServerEvent(n: 2), to: .all)
 }
 
-private func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState> {
+func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState> {
     Land("core-diff", using: CoreDiffState.self) {
         AccessControl { MaxPlayers(4) }
         ClientEvents { Register(CoreDiffEvent.self) }
@@ -718,7 +755,13 @@ extension LiveLandTurns {
 
     func differentialRead() -> KeeperDifferentialRead<State> {
         let model = core.read { copy $0 }
-        return store.withSide { KeeperDifferentialRead(model: model, side: $0) }
+        let keys = core.barrierKeysForTesting
+        let barrier = (
+            waiters: core.barrierWaitersForTesting,
+            tests: keys.filter { if case .test = $0 { true } else { false } }.count,
+            actionJobs: keys.filter { if case .actionJobs = $0 { true } else { false } }.count
+        )
+        return store.withSide { KeeperDifferentialRead(model: model, side: $0, barrier: barrier) }
     }
 
     /// Waits until `count` inputs named `name` have stepped. False, with an issue, at the hang
@@ -813,6 +856,8 @@ enum CoreDiffHandlerReentry {
     nonisolated(unsafe) private static var hooks: [String: @Sendable () -> Void] = [:]
     static func register(_ landID: String, _ hook: @escaping @Sendable () -> Void) { lock.withLock { hooks[landID] = hook } }
     static func clear(_ landID: String) { _ = lock.withLock { hooks.removeValue(forKey: landID) } }
+    /// Whether a registered hook is still unfired.
+    static func isArmed(_ landID: String) -> Bool { lock.withLock { hooks[landID] != nil } }
     static func fire(_ landID: String) {
         // One-shot.
         let hook = lock.withLock { hooks.removeValue(forKey: landID) }
@@ -851,6 +896,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     /// How many phases answer `followUp`, then none. Finite by default: a follow-up answered on
     /// every phase chains sync-only turns that never suspend (#1074).
     var followUpPhasesLeft = 1
+    /// Drafts every sync phase returns, whatever its result: a phase that ran leaves them in the
+    /// record, so a case can tell a phase that didn't run from one that recorded nothing.
+    var phaseDrafts: [SyncStreamDraft] = []
     /// The writer-drain wait blocks until cancelled (K2-2 commit 3c), logging "drain entered"
     /// and "drain cancelled" in `drainEntered`.
     var drainBlocks = false
@@ -1028,7 +1076,8 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
             trace.append("re-enter submitSyncStream")
             keeper.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the synchronous callback the sentinel refuses
         }
-        guard includeSync else { return InTurnSyncOutput(.notRequested) }
+        let drafts = lock.withLock { phaseDrafts }
+        guard includeSync else { return InTurnSyncOutput(.notRequested, syncStream: drafts) }
         // The follow-up answers for `followUpPhasesLeft` phases, then none (a case that must
         // not chain follow-ups forever, K2-2 commit 3c).
         let followUp: FollowUp = lock.withLock {
@@ -1038,9 +1087,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
             return self.followUp
         }
         switch followUp {
-        case .deferred: return InTurnSyncOutput(.deferredBackPressure)
-        case .keptEvents: return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: [], keepsEvents: true)
-        case .none, .joinsAwaiting: return InTurnSyncOutput(.committed(clearDirtyFlags: true))
+        case .deferred: return InTurnSyncOutput(.deferredBackPressure, syncStream: drafts)
+        case .keptEvents: return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: drafts, keepsEvents: true)
+        case .none, .joinsAwaiting: return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: drafts)
         }
     }
 }
@@ -1213,7 +1262,7 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
 /// One case's core: a test core built from a keeper of the land (the twin's source), whose
 /// sentinel and mailbox the core shares. Named a pair until K2-3, when the actor keeper beside it
 /// went (decision B, #135).
-private struct CoreDiffPair {
+struct CoreDiffPair {
     let harness: KeeperCoreHarness<CoreDiffState>
     let landID: String
     /// The twin's source, whose sentinel and mailbox the core shares (nil for a core built by hand).
@@ -1272,6 +1321,8 @@ private struct CoreDiffPair {
         #expect(read.coreWaitsLeft == 0, "\(step): core waits left", sourceLocation: sourceLocation)
         let barrier = await harness.barrierTables()
         #expect(barrier.waiters == 0 && barrier.cancelled == 0, "\(step): the core's barrier holds \(barrier.waiters) waiters, \(barrier.cancelled) cancel flags", sourceLocation: sourceLocation)
+        let counters = await harness.gateCounterMismatchForTesting()
+        #expect(counters == nil, "\(step): \(counters ?? "")", sourceLocation: sourceLocation)
         let deferredNames = await harness.inputsSeen.filter { KeeperInputRoute(rawValue: $0).flatMap { KeeperInputRoutes.deferred[$0] } != nil }
         #expect(deferredNames.isEmpty, "\(step): deferred inputs sent: \(deferredNames)", sourceLocation: sourceLocation)
     }
@@ -2635,6 +2686,15 @@ struct KeeperCoreDifferentialTests {
     @Test("The tokenless step: a .tickDue carries no binding token, its handler reaches a guarded entry outside callOut, the refusal closes the gate, and the land ends in that same step before its output step: no event and no sync phase (§4.2 point 3, plan §14.2; #1089 r1 MF-1)")
     func tokenlessStepBackstop() async throws {
         let pair = try await TracePair.make("tokenless")
+        // Control (Review on #1089, S-B): a tick whose phase runs records the phase's draft, so
+        // the refused tick's empty sync output below can fail.
+        pair.coreTransport.phaseDrafts = [outputDraft(1)]
+        await pair.tick()
+        let recorder = try #require(await pair.source.getReevaluationRecorder())
+        let controlFrames = await recorder.getAllFrames()
+        #expect(controlFrames.flatMap(\.syncOutputs).contains { $0.broadcastHash == 0xbeef_0001 }, "control: the phase's draft was recorded")
+        let tickIDsBefore = Set(controlFrames.map(\.tickId))
+        pair.coreTransport.phaseDrafts = [outputDraft(2)]
         CoreDiffHandlerReentry.register(pair.coreLandID) { [source = pair.source] in
             source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
         }
@@ -2645,7 +2705,7 @@ struct KeeperCoreDifferentialTests {
         // The land failed in the tick's own step: one tick stepped, and its record is the failure's.
         let coreFailure = await pair.harness.differentialRead().failure
         #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
-        #expect(await pair.harness.steppedCount("tickDue") == 1)
+        #expect(await pair.harness.steppedCount("tickDue") == 2, "the control tick, then the refused one")
         // One refusal, applied by the output step's check, not by the frame's backstop.
         #expect(await pair.source.reentryViolationsForTesting - violationsBefore == 1)
         #expect(await pair.source.lateReentriesAppliedForTesting == lateBefore)
@@ -2655,16 +2715,27 @@ struct KeeperCoreDifferentialTests {
         let close = try #require(trace.firstIndex { $0.hasPrefix("closeOutputs keeperReentry") }, "the refusal closed the gate: \(trace)")
         let after = trace[close...].filter { $0.hasPrefix("runSyncPhaseInTurn") }
         #expect(after.isEmpty, "the phase ran after the close: \(after)")
-        // The record (Review r2 on #1089, S-B): the refused tick's frame holds the terminal entry,
-        // with no `endsInputs` (the handler ran), and the tick's own record with its hash; no
-        // sync output, because no phase ran.
-        let recorder = try #require(await pair.source.getReevaluationRecorder())
+        // The record (Review r2 on #1089, S-B): the refused tick's frame, selected by its tick ID,
+        // holds the terminal entry, with no `endsInputs` (the handler ran), and the tick's own
+        // record: its hash and the handler's two events. No sync output and no seed or phase
+        // marker, because no phase ran.
         let frames = await recorder.getAllFrames()
-        let refusedTick = try #require(frames.last, "the refused tick has a frame")
+        let newFrames = frames.filter { !tickIDsBefore.contains($0.tickId) }
+        try #require(newFrames.count == 1, "one new frame, the refused tick's: \(newFrames.map(\.tickId))")
+        let refusedTick = newFrames[0]
         #expect(refusedTick.landFailure?.kind == .keeperReentry, "\(String(describing: refusedTick.landFailure))")
         #expect(refusedTick.landFailure?.position.endsInputs == nil, "the handler ran: the failure doesn't end the tick's inputs")
         #expect(refusedTick.stateHash != nil, "the tick's own record kept its hash")
+        let events = refusedTick.serverEvents
+        #expect(events.count == 2, "the handler's two events: \(events.map(\.sequence))")
+        #expect(events.allSatisfy { $0.tickId == refusedTick.tickId && $0.target.kind == "all" && $0.target.ids.isEmpty },
+                "\(events.map { ($0.tickId, $0.target.kind, $0.target.ids) })")
+        if events.count == 2, let before = refusedTick.sequenceBeforeTickHandler {
+            #expect(events[0].sequence >= before && events[0].sequence < events[1].sequence, "in emit order, after the handler began: \(before) \(events.map(\.sequence))")
+        }
+        #expect(refusedTick.syncMarkers.isEmpty, "no seed or phase marker: \(refusedTick.syncMarkers.map(\.kind))")
         #expect(refusedTick.syncOutputs.isEmpty, "no sync output for the refused tick: \(refusedTick.syncOutputs.count)")
+        #expect(!frames.flatMap(\.syncOutputs).contains { $0.broadcastHash == 0xbeef_0002 }, "the refused tick's phase draft was recorded")
     }
 
     /// The core's tick through a due sync. A sync due before the tick folds into it (as the fold round trip drives it), so the
@@ -2685,12 +2756,37 @@ struct KeeperCoreDifferentialTests {
         CoreDiffHandlerReentry.register(pair.landID) { [source] in
             source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
         }
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
         defer { CoreDiffHandlerReentry.clear(pair.landID) }
-        let coreLate = await source.lateReentriesAppliedForTesting - coreLateBefore
-        #expect(coreLate == 1, "backstop: core \(coreLate)")
-        let coreFailure = await pair.harness.differentialRead().failure
-        #expect(coreFailure != nil, "core \(String(describing: coreFailure))")
+        // The failure's teardown is held through the second half, so the core is still live and
+        // its second tick reaches the keeper's tick admission, not the closed intake of a core
+        // that has ended (Review r2 on #1092).
+        try await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        }, read: {
+            let coreLate = await source.lateReentriesAppliedForTesting - coreLateBefore
+            #expect(coreLate == 1, "backstop: core \(coreLate)")
+            let coreFailure = await pair.harness.differentialRead().failure
+            #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
+            // The actor's second half (#1090), as far as the core reaches it: a failed land steps
+            // no further handler. The hook is one-shot, so it is registered again: a second tick
+            // that ran its handler would fire it and refuse again.
+            let violationsAfter = await source.reentryViolationsForTesting
+            let lateAfter = await source.lateReentriesAppliedForTesting
+            let modelAfter = await pair.harness.differentialRead().model
+            let ticksStepped = await pair.harness.steppedCount("tickDue")
+            CoreDiffHandlerReentry.register(pair.landID) { [source] in
+                source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
+            }
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            #expect(await pair.harness.steppedCount("tickDue") == ticksStepped + 1, "the second tick didn't reach the core's step")
+            #expect(CoreDiffHandlerReentry.isArmed(pair.landID), "the failed land ran the tick handler")
+            let modelLater = await pair.harness.differentialRead().model
+            #expect(modelLater.lastCommittedTickId == modelAfter.lastCommittedTickId, "the failed land committed a tick")
+            #expect(modelLater.state.log == modelAfter.state.log, "the failed land's state changed: \(modelLater.state.log)")
+            #expect(await source.reentryViolationsForTesting == violationsAfter)
+            #expect(await source.lateReentriesAppliedForTesting == lateAfter)
+            #expect(await pair.harness.differentialRead().failure == coreFailure, "the first failure stays")
+        })
     }
 
     @Test("The core's flush sends an input and then asks a query: the query is answered in place, before the queued input steps (§16 item 5)")
@@ -2746,7 +2842,7 @@ private func probeEvents(_ name: String) -> (stream: AsyncStream<Void>, probe: @
 /// A task's result, or nil after `testHangBound` (Review r2 on #966): the harness calls with
 /// `.ignoresCancel`, so a lost reply can't be freed by a cancel; the bound is an event the
 /// task's end appends, and the caller fails the case instead of hanging it.
-private func resultWithinHangBound<T: Sendable>(_ task: Task<T, any Error>) async -> Result<T, any Error>? {
+func resultWithinHangBound<T: Sendable>(_ task: Task<T, any Error>) async -> Result<T, any Error>? {
     let ended = EventLog()
     Task {
         _ = await task.result
@@ -2846,16 +2942,117 @@ extension KeeperCoreDifferentialTests {
         let coreLong = Task { await coreDrain(pair, 1, .seconds(3600)) }
         guard await pair.harness.waitForInputs(named: "freeze", count: 2) else { return }
         clock.advance(by: .seconds(2))
-        let coreShortFroze = await coreShort.value
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.freeze[1]?.count == 1, "the long caller still waits")
+        let coreShortFroze = await valueWithinHangBound(coreShort) ?? nil
+        #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 1, "the long caller still waits")
+        // The timeout is a step of its own, with `handle`'s epilogue (#953 W7, §2.1): the
+        // stepped-input hook sees it under its old route name. Read once, not waited for: the
+        // epilogue runs in the step that answered the short caller, before the read above
+        // (Review on #1100), so a skipped epilogue fails here, not at the hang bound.
+        #expect(await pair.harness.steppedCount("freezeTimedOut") == 1, "the timeout didn't run the step's epilogue")
         cg.release()
-        let coreLongFroze = await coreLong.value
+        let coreLongFroze = await valueWithinHangBound(coreLong) ?? nil
         await pair.harness.drive(.resume(generation: 1))
-        _ = await coreAct.value
+        _ = await valueWithinHangBound(coreAct)
 
         // The short caller's own deadline answers timed out, not released or drained (#730).
         #expect(coreShortFroze == .timedOut && coreLongFroze == .drained, "core \(String(describing: coreShortFroze)), \(String(describing: coreLongFroze))")
         await pair.expectClean("after both freezes")
+    }
+
+    @Test("#953 W7: a positive freeze budget under 1 ns parks (floored to 1 ns on the barrier): the work's end, stepping before its wake, answers .drained")
+    func subNanosecondFreezeBudgetParks() async throws {
+        let clock = CoreDiffClock()
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "freeze-sub-ns", clock: clock)
+        _ = await coreJoin(pair, "p1", "c1")
+        let recordGate = WatermarkGate()
+        defer { recordGate.release() }
+        pair.harness.armedRecordGate.arm(recordGate)
+        let action = Task { await coreTicklessAction(pair, CoreDiffAction(n: 1, fails: false), "p1", "c1") }
+        guard await recordGate.waitUntilEntered("the core's record") else { return }
+        let freeze = Task { await coreDrain(pair, 1, Duration(secondsComponent: 0, attosecondsComponent: 500_000_000)) }
+        guard await pair.harness.waitForInputs(named: "freeze", count: 1) else { return }
+        #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 1, "the sub-nanosecond budget didn't park")
+        // The manual clock stays at its start, so the floored deadline (start + 1 ns) can't pass.
+        recordGate.release()
+        let outcome = await valueWithinHangBound(freeze) ?? nil
+        #expect(outcome == .drained, "\(String(describing: outcome))")
+        await pair.harness.drive(.resume(generation: 1))
+        _ = await valueWithinHangBound(action)
+        await pair.expectClean("after the sub-nanosecond freeze")
+    }
+
+    /// The floor's behavior change itself (#953 §2.1 MF-1, Review on #1100): only the 1 ns floor
+    /// passes. Without it, the 0.5 ns budget expires at once; with the deadline at `now + 0.5 ns`
+    /// truncated, it is due at T with the first freeze and times out at the same wake.
+    @Test("#953 W7, MF-1: a 0.5 ns freeze sent at T, while a 1 ns freeze armed at T − 1 ns is due at T, is still parked after the wake at T and times out at T + 1 ns")
+    func subNanosecondFreezeIsDueOneNanosecondLater() async throws {
+        let clock = CoreDiffClock()
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "freeze-floor", clock: clock)
+        _ = await coreJoin(pair, "p1", "c1")
+        // 1. Work held in flight, so both freezes park instead of answering `.drained` at once.
+        let recordGate = WatermarkGate()
+        defer { recordGate.release() }
+        pair.harness.armedRecordGate.arm(recordGate)
+        let action = Task { await coreTicklessAction(pair, CoreDiffAction(n: 1, fails: false), "p1", "c1") }
+        guard await recordGate.waitUntilEntered("the core's record") else { return }
+        // 3. A wake at T has to happen, or "still parked" passes vacuously: the first freeze is
+        // armed at T − 1 ns with a 1 ns budget, so it is due at T.
+        let t = TurnInstant(nanoseconds: 10)
+        clock.setNowHoldingWakes(TurnInstant(nanoseconds: 9))
+        // 2. One generation: both freezes use generation 1, so the first one's timeout answers
+        // `.timedOut`, not `.released`.
+        let first = Task { await coreDrain(pair, 1, .nanoseconds(1)) }
+        guard await pair.harness.waitForInputs(named: "freeze", count: 1) else { return }
+        // 4. The clock's order: the second freeze reads `now == T` before the wake at T runs.
+        clock.setNowHoldingWakes(t)
+        let second = Task { await coreDrain(pair, 1, Duration(secondsComponent: 0, attosecondsComponent: 500_000_000)) }
+        // The differential's harness is bound its own way, so the step's count is read here,
+        // after the second freeze's step, not through `.awaitTest(.waitCount)`.
+        guard await pair.harness.waitForInputs(named: "freeze", count: 2) else { return }
+        #expect(await pair.harness.waitArrivalsForTesting().freezes == 2, "the second freeze never parked")
+        #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 2, "both freezes park before the wake")
+        clock.releaseWakes()
+        // 5. After the wake at T: the first freeze timed out, and the second is still parked,
+        // read on the core through a query.
+        let firstOutcome = await valueWithinHangBound(first) ?? nil
+        #expect(firstOutcome == .timedOut, "the first freeze: \(String(describing: firstOutcome))")
+        #expect(await pair.harness.steppedCount("freezeTimedOut") == 1, "the first freeze's timeout never stepped")
+        #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 1, "the 0.5 ns freeze was due at T, not at T + 1 ns")
+        // Then T + 1 ns: the second freeze times out.
+        clock.advance(by: .nanoseconds(1))
+        let secondOutcome = await valueWithinHangBound(second) ?? nil
+        #expect(secondOutcome == .timedOut, "the second freeze: \(String(describing: secondOutcome))")
+        recordGate.release()
+        await pair.harness.drive(.resume(generation: 1))
+        _ = await valueWithinHangBound(action)
+        await pair.expectClean("after the floor's case")
+    }
+
+    @Test("#953 S-2: the freeze callers are answered by generation, then arrival: an older generation whose caller arrived later is answered first")
+    func freezeAnswersByGenerationThenArrival() async throws {
+        let clock = CoreDiffClock()
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "freeze-order", clock: clock)
+        _ = await coreJoin(pair, "p1", "c1")
+        let recordGate = WatermarkGate()
+        defer { recordGate.release() }
+        pair.harness.armedRecordGate.arm(recordGate)
+        let action = Task { await coreTicklessAction(pair, CoreDiffAction(n: 1, fails: false), "p1", "c1") }
+        guard await recordGate.waitUntilEntered("the core's record") else { return }
+        // The history is a test's opt-in: production keeps none (Review on #1100).
+        await pair.harness.recordFreezeReleasesForTesting()
+        // Generation 2 parks first (the earlier `InputID`), then generation 1, which becomes the
+        // active one.
+        let newer = Task { await coreDrain(pair, 2, .seconds(3600)) }
+        guard await pair.harness.waitForInputs(named: "freeze", count: 1) else { return }
+        let older = Task { await coreDrain(pair, 1, .seconds(3600)) }
+        guard await pair.harness.waitForInputs(named: "freeze", count: 2) else { return }
+        #expect(await pair.harness.freezeReleaseGenerationsForTesting().isEmpty)
+        recordGate.release()
+        let answers = (await valueWithinHangBound(older) ?? nil, await valueWithinHangBound(newer) ?? nil)
+        #expect(answers == (.drained, .released), "\(String(describing: answers))")
+        #expect(await pair.harness.freezeReleaseGenerationsForTesting() == [1, 2], "answered out of generation order")
+        await pair.harness.drive(.resume(generation: 1))
+        _ = await valueWithinHangBound(action)
     }
 
     @Test("A superseded generation's caller is answered false when the work ends, not at its timeout (Review on #948, MF1)")
@@ -2888,7 +3085,7 @@ extension KeeperCoreDifferentialTests {
         #expect(answeredAtWorkEnd, "every generation's callers answered at the work's end")
         if !answeredAtWorkEnd { clock.advance(by: .seconds(3601)) }
         await watcher.value
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.freeze.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .freeze) == 0)
         let coreAnswers = (await coreFirst.value, await coreSecond.value)
         await pair.harness.drive(.resume(generation: 2))
         _ = await coreAct.value
@@ -2909,7 +3106,7 @@ extension KeeperCoreDifferentialTests {
         let coreAct = Task { await coreTicklessAction(pair, CoreDiffAction(n: 1, fails: false), "p1", "c1") }
         guard await cg.waitUntilEntered("the core's record") else { return }
         let coreFroze = await coreFreeze(pair, 1, .zero)
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.isEmpty, "no wait armed")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .freeze) == 0, "no wait armed")
         cg.release()
         await pair.harness.drive(.resume(generation: 1))
         _ = await coreAct.value
@@ -2918,15 +3115,8 @@ extension KeeperCoreDifferentialTests {
         await pair.expectClean("after the expired freeze")
     }
 
-    @Test("A freeze's deadline saturates: a timeout past Int64 nanoseconds, or past the range from now, is the range's end (Review on #948, MF1)")
-    func freezeDeadlineSaturates() {
-        typealias Model = KeeperModel<CoreDiffState>
-        #expect(Model.freezeDeadline(TurnInstant(nanoseconds: 5), .seconds(1)) == TurnInstant(nanoseconds: 1_000_000_005))
-        #expect(Model.freezeDeadline(TurnInstant(nanoseconds: 0), .seconds(Int64.max)) == TurnInstant(nanoseconds: .max))
-        #expect(Model.freezeDeadline(TurnInstant(nanoseconds: .max - 10), .seconds(1)) == TurnInstant(nanoseconds: .max))
-        // A timeout past Int64 seconds: `Duration` holds it, and the deadline still saturates.
-        #expect(Model.freezeDeadline(TurnInstant(nanoseconds: 0), .seconds(Int64.max) + .seconds(1)) == TurnInstant(nanoseconds: .max))
-    }
+    // The freeze's deadline saturation moved with its timer onto the barrier (#953 W7):
+    // `BarrierTests.saturatingDeadlineArithmetic` (SwiftStateTurnsTests) pins it.
 
     @Test("A stop on an idle land, tick and tickless: one detach, the drain finished, and the caller answered after it (K2-2 commit 1b)", arguments: [true, false])
     func stopOnIdleLand(tick: Bool) async throws {
@@ -2957,13 +3147,15 @@ extension KeeperCoreDifferentialTests {
         await pair.harness.markDraining(cause: .forceShutdown)
         await pair.harness.drive(.drainStart)
         let waiting = await pair.harness.differentialRead().model
-        #expect(waiting.drainPhase == .waitingForTick && waiting.coreBarrierWaits.freeze[1]?.count == 1, "\(waiting.drainPhase), \(waiting.coreBarrierWaits)")
+        let waitingFreezes = await pair.harness.freezeWaitsForTesting(generation: 1)
+        #expect(waiting.drainPhase == .waitingForTick && waitingFreezes == 1, "\(waiting.drainPhase), \(waitingFreezes)")
         coreHold.release()
         // Answered at the work count's zero; the land is draining, so closed comes first (#730).
         guard case .success(.frozen(.closed(nil)))? = await resultWithinHangBound(freeze) else { Issue.record("the freeze wasn't answered closed"); return }
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
         let after = await pair.harness.differentialRead().model
-        #expect(after.coreBarrierWaits.freeze.isEmpty && after.ticksInFlight == 0 && after.drainPhase == .finished)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .freeze) == 0)
+        #expect(after.ticksInFlight == 0 && after.drainPhase == .finished)
     }
 
     @Test("A tick or sync from before the drain's epoch bump is a no-op on the core, delivered mid-drain (the drain waits for a tick held at its record, the port still attached): no step, no call to the port, the model unchanged (M5, plan §13.1)")
@@ -3032,7 +3224,7 @@ extension KeeperCoreDifferentialTests {
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.shutdown) }) else {
             Issue.record("the stop after the failure's drain wasn't answered"); return
         }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 0)
     }
 
     @Test("A tickless [join, shutdown] batch whose join report is refused emits the failure's teardown, not an ordinary drain start (Review r1 on #969, MF3): the teardown runs before the stop goes on, which then joins it")
@@ -3061,54 +3253,12 @@ extension KeeperCoreDifferentialTests {
         // The port hears of the failure, then of the end, once.
         let teardown = trace.all.filter { $0.hasPrefix("landDidFail") || $0 == "onLandDestroyed" }
         #expect(teardown.count == 2 && teardown.first?.hasPrefix("landDidFail") == true && teardown.last == "onLandDestroyed", "\(trace.all)")
+        // The report's refusal comes first, then the teardown (Review on #1089): `landDidFail`
+        // follows the batch's report, not a step that ran before it.
+        let report = trace.all.firstIndex { $0.hasPrefix("noteJoinInputsConsumed") }
+        let failed = trace.all.firstIndex { $0.hasPrefix("landDidFail") }
+        #expect(report != nil && failed != nil && report! < failed!, "the report, then landDidFail: \(trace.all)")
         #expect(await pair.harness.differentialRead().failure?.kind == .keeperReentry)
-    }
-
-    @Test("A drain that finishes while a tick land's stop waits for its shutdown record leaves the stop's wait to the stop: the core ends (endCore) without answering it, and it is answered .done only once the record is taken (Review r7 on #1004, should 1)")
-    func drainFinishesWhileTheStopRecords() async throws {
-        let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "stop-record-overtaken", records: true)
-        // The recorder's queue is a FIFO: a held submission ahead of the shutdown record keeps it
-        // from being taken (the shutdown record's effect has no hold point of its own). With no
-        // tick in flight, the stop's step stages the record at once.
-        let recordHold = WatermarkGate()
-        defer { recordHold.release() }
-        await pair.harness.recorderSubmissions().submit(label: "held") { await recordHold.enterAndWait() }
-        guard await recordHold.waitUntilEntered("the held submission") else { return }
-        let stop = Task { try await pair.harness.call(.shutdown) }
-        guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
-        let recording = await pair.harness.differentialRead().model
-        #expect(recording.stopPhase == .recording && recording.coreBarrierWaits.drained.count == 1, "stop \(recording.stopPhase), waits \(recording.coreBarrierWaits)")
-        // A drain that overtakes the record (at 4d-5, the empty-room timer's): the flag, then the
-        // owner's `.drainStart`.
-        await pair.harness.markDraining(cause: .forceShutdown)
-        await pair.harness.drive(.drainStart)
-        guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished: \(await pair.harness.differentialRead().model.drainPhase)"); return }
-        let ended = await pair.harness.differentialRead().model
-        #expect(ended.coreBarrierWaits.drained.count == 1, "the core's end answered the recording stop: waits \(ended.coreBarrierWaits), stop \(ended.stopPhase)")
-        // A late stop after the end joins the kept one and is answered with it (Review r2 on
-        // #1063, MF3).
-        let late = Task { try await pair.harness.call(.shutdown) }
-        guard await pair.harness.waitForInputs(named: "shutdown", count: 2) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.count == 2, "the late stop was answered before the record")
-        recordHold.release()
-        guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered .done after its record"); return }
-        guard case .success(.done)? = await resultWithinHangBound(late) else { Issue.record("the late stop wasn't answered .done after the record"); return }
-    }
-
-    @Test("A core ended before its drain finished (.endCoreForTesting; at 4d-5 a teardown) answers a recording tick stop's callers at once: nothing would answer them later (Review r8 on #1004, should 2)")
-    func coreEndedBeforeTheDrainAnswersTheRecordingStop() async throws {
-        let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "stop-record-ended", records: true)
-        let recordHold = WatermarkGate()
-        defer { recordHold.release() }
-        await pair.harness.recorderSubmissions().submit(label: "held") { await recordHold.enterAndWait() }
-        guard await recordHold.waitUntilEntered("the held submission") else { return }
-        let stop = Task { try await pair.harness.call(.shutdown) }
-        guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
-        let recording = await pair.harness.differentialRead().model
-        #expect(recording.stopPhase == .recording && recording.drainPhase == .notStarted, "stop \(recording.stopPhase), drain \(recording.drainPhase)")
-        await pair.harness.drive(.endCoreForTesting)
-        let answered = await resultWithinHangBound(stop)
-        guard case .success(.done)? = answered else { Issue.record("the recording stop wasn't answered when the core ended: \(String(describing: answered))"); return }
     }
 
     @Test("A drain that overtakes a queued tickless shutdown moves the stop on (Review r1 on #969, MF5, m8): the shutdown item is dropped, never applied, and the stop drains with the failure's drain and returns")
@@ -3133,7 +3283,8 @@ extension KeeperCoreDifferentialTests {
         let mid = await pair.harness.differentialRead().model
         #expect(!mid.shutdownTurnApplied, "the drain dropped the shutdown item before its turn")
         #expect(mid.stopPhase == .draining, "the stop moved on with the drain before its end: \(mid.stopPhase)")
-        #expect(mid.pendingItems.isEmpty && mid.coreBarrierWaits.drained.count == 1, "\(mid.pendingItems.count), \(mid.coreBarrierWaits)")
+        let midStops = await pair.harness.barrierWaitersForTesting(on: .drained)
+        #expect(mid.pendingItems.isEmpty && midStops == 1, "\(mid.pendingItems.count), \(midStops)")
         notifyHold.release()
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered .done"); return }
         let after = await pair.harness.differentialRead().model
@@ -3151,10 +3302,10 @@ extension KeeperCoreDifferentialTests {
         defer { hold.release() }
         let freeze = Task { try await pair.harness.call(.freeze(generation: 1, timeout: .seconds(3600))) }
         guard await pair.harness.waitForInputs(named: "freeze", count: 1) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.freeze[1]?.count == 1, "the freeze waits for the held batch")
+        #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 1, "the freeze waits for the held batch")
         let stop = Task { try await pair.harness.call(.shutdown) }
         guard case .success(.frozen(.closed(nil)))? = await resultWithinHangBound(freeze) else { Issue.record("the waiting freeze wasn't answered closed"); return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.freeze.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .freeze) == 0)
         hold.release()
         guard await valueWithinHangBound(action) != nil else { Issue.record("the action never returned"); return }
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered .done"); return }
@@ -3178,8 +3329,9 @@ extension KeeperCoreDifferentialTests {
     /// effect, and no caller waits.
     private func expectNotFrozenAgain(_ pair: CoreDiffPair, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let core = await pair.harness.differentialRead().model
-        #expect(!core.debugFrozen && core.debugActiveGeneration == nil && core.coreBarrierWaits.freeze.isEmpty,
-                "core: frozen \(core.debugFrozen), generation \(String(describing: core.debugActiveGeneration)), waits \(core.coreBarrierWaits.freeze)", sourceLocation: sourceLocation)
+        let freezes = await pair.harness.barrierWaitersForTesting(on: .freeze)
+        #expect(!core.debugFrozen && core.debugActiveGeneration == nil && freezes == 0,
+                "core: frozen \(core.debugFrozen), generation \(String(describing: core.debugActiveGeneration)), waits \(freezes)", sourceLocation: sourceLocation)
     }
 
     @Test("A drain resolved by the resume keeps its released answer when the stop commits before the woken caller returns: decided in the resume's step (Review r1 and r2 on #987, should)")
@@ -3354,7 +3506,7 @@ extension KeeperCoreDifferentialTests {
         let coreFailure = await pair.harness.differentialRead().failure
         #expect(coreFailure != nil, "core \(String(describing: coreFailure))")
         // Kept as is: the failure wakes no parked drain; the work's end answers it.
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.freeze[1]?.count == 1, "the core's drain still waits")
+        #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 1, "the core's drain still waits")
 
         cg.release()
         guard let coreOutcome = await valueWithinHangBound(coreDrainTask) ?? nil else { Issue.record("the core's drain wasn't answered"); return }
@@ -3384,7 +3536,8 @@ extension KeeperCoreDifferentialTests {
         let stop = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
         let parked = await pair.harness.differentialRead().model
-        #expect(parked.coreBarrierWaits.stopsAwaitingInitialization.count == 1 && parked.coreBarrierWaits.drained.isEmpty, "\(parked.coreBarrierWaits)")
+        let parkedWaits = (await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization), await pair.harness.barrierWaitersForTesting(on: .drained))
+        #expect(parkedWaits == (1, 0), "\(parkedWaits)")
         switch end {
         case .done, .doneStartingLoops:
             gate.release()
@@ -3397,8 +3550,8 @@ extension KeeperCoreDifferentialTests {
             await pair.harness.drive(.drainStart)
             guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
             let held = await pair.harness.differentialRead().model
-            #expect(held.coreBarrierWaits.stopsAwaitingInitialization.count == 1 && held.coreBarrierWaits.drained.isEmpty,
-                    "the stop waits for the initialization, not the drain: \(held.coreBarrierWaits)")
+            let heldWaits = (await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization), await pair.harness.barrierWaitersForTesting(on: .drained))
+            #expect(heldWaits == (1, 0), "the stop waits for the initialization, not the drain: \(heldWaits)")
             #expect(!held.didInitialize, "the initializer is still held")
             gate.release()
         }
@@ -3413,7 +3566,7 @@ extension KeeperCoreDifferentialTests {
         let begun = await pair.harness.differentialRead().model
         // Every end begins the stop (`admitStop`); after a finished drain its arm 1 joins that
         // drain and is answered in the same step.
-        #expect(begun.coreBarrierWaits.stopsAwaitingInitialization.isEmpty, "the stop is still parked: \(begun.coreBarrierWaits)")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization) == 0, "the stop is still parked")
         #expect(begun.stopPhase != .notStarted, "the stop wasn't begun: \(begun.stopPhase)")
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered after the initialization"); return }
         let after = await pair.harness.differentialRead().model
@@ -3423,7 +3576,8 @@ extension KeeperCoreDifferentialTests {
         case .abandonedByDrain: .abandonedByDrain
         }
         #expect(after.initializationPhase == expectedPhase, "\(after.initializationPhase)")
-        #expect(after.coreBarrierWaits.isEmpty && after.drainPhase == .finished, "\(after.coreBarrierWaits), \(after.drainPhase)")
+        let waitsLeft = await pair.harness.barrierWaitersForTesting()
+        #expect(waitsLeft == 0 && after.drainPhase == .finished, "\(waitsLeft), \(after.drainPhase)")
     }
 
     @Test("A failed initialization's drain runs to its end on the core: no destroy handler, the drain finished, and a stop after it answered at once (Review r1 on #969)")
@@ -3514,12 +3668,12 @@ extension KeeperCoreDifferentialTests {
         guard await hold.waitUntilEntered("the drain's start") else { return }
         let second = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 2) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.count == 2, "both stops wait for the one drain")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 2, "both stops wait for the one drain")
         hold.release()
         // `.drainFinished`'s step answers both: read right after it, so a lost answer fails
         // here, not at the hang bound (mutant m6 at db097c23).
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.isEmpty, "the drain's end left its callers waiting")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 0, "the drain's end left its callers waiting")
         for (name, stop) in [("first", first), ("second", second)] {
             guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the \(name) stop wasn't answered .done"); return }
         }
@@ -3528,12 +3682,13 @@ extension KeeperCoreDifferentialTests {
         // right after its step, so a parked stop fails here, not at the hang bound.
         let third = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 3) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.isEmpty, "the late stop was parked")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 0, "the late stop was parked")
         guard case .success(.done)? = await resultWithinHangBound(third) else {
             Issue.record("the stop after the drain wasn't answered"); return
         }
         let after = await pair.harness.differentialRead().model
-        #expect(after.coreBarrierWaits.drained.isEmpty && after.stopPhase == .ended, "\(after.coreBarrierWaits), \(after.stopPhase)")
+        let afterStops = await pair.harness.barrierWaitersForTesting(on: .drained)
+        #expect(afterStops == 0 && after.stopPhase == .ended, "\(afterStops), \(after.stopPhase)")
         #expect(await pair.harness.flushed.filter { if case .drainStarting = $0 { true } else { false } }.count == 1, "one drain")
     }
 
@@ -3551,8 +3706,8 @@ extension KeeperCoreDifferentialTests {
         let coreStop = Task { try await pair.harness.call(.shutdown) }
         guard await coreHold.waitUntilEntered("the core's drain start") else { return }
         let coreHeld = await pair.digest()
-        // The stop's caller waits in `coreBarrierWaits.drained`, answered by `.drainFinished`.
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drained.count == 1, "the core's stop caller waits for the drain")
+        // The stop's caller waits on the barrier's `.drained`, answered by `.drainFinished`.
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 1, "the core's stop caller waits for the drain")
         #expect(coreHeld.players.isEmpty && coreHeld.pendingSequences.isEmpty && coreHeld.isDraining, "\(coreHeld)")
         let heldLog = coreHeld.log
         #expect(!(await pair.harness.differentialRead().model.destroyHandlersStarted), "the destroy runs after the turn")
@@ -3763,8 +3918,8 @@ extension KeeperCoreDifferentialTests {
         // Not answered before the release, by an event, not a read race: the core's `.freeze`
         // stepped and left its caller parked behind the held tick.
         guard await pair.harness.waitForInputs(named: "freeze", count: 1) else { return }
-        let parked = await pair.harness.differentialRead().model.coreBarrierWaits.freeze[1]?.count
-        #expect(parked == 1, "the core's freeze answered without waiting for the held tick: \(String(describing: parked))")
+        let parked = await pair.harness.freezeWaitsForTesting(generation: 1)
+        #expect(parked == 1, "the core's freeze answered without waiting for the held tick: \(parked)")
         coreHold.release()
         guard case .success(.frozen(.drained))? = await resultWithinHangBound(coreFreeze) else { Issue.record("the core's freeze wasn't answered drained"); return }
         await pair.expectClean("after the record")
@@ -3789,7 +3944,7 @@ extension KeeperCoreDifferentialTests {
         guard await cg.waitUntilEntered("the core's kicked record") else { return }
         let coreFreezeTask = Task { await coreFreeze(pair, 2, .seconds(3600)) }
         guard await harness.waitForInputs(named: "freeze", count: 1) else { return }
-        #expect(await harness.differentialRead().model.coreBarrierWaits.freeze[2]?.count == 1, "the freeze waits for the kick's work")
+        #expect(await harness.freezeWaitsForTesting(generation: 2) == 1, "the freeze waits for the kick's work")
         cg.release()
         let coreFroze = await coreFreezeTask.value
 
@@ -4062,7 +4217,7 @@ extension KeeperCoreDifferentialTests {
         // A waiter before the initialization: it waits at the barrier, an event the case reads.
         let coreWaiter = Task { try await pair.harness.call(.awaitInitialized) }
         guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.initialized.count == 1)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 1)
 
         await pair.harness.drive(.initialize)
         guard case .success(.done)? = await resultWithinHangBound(coreWaiter) else { Issue.record("the waiter wasn't answered .done"); return }
@@ -4073,7 +4228,7 @@ extension KeeperCoreDifferentialTests {
         // instead.
         #expect(seen.contains("initializeRecorded") == records, "\(seen)")
         #expect(await pair.harness.differentialRead().model.initializationPhase == .done)
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.initialized.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 0)
         let coreLog = await pair.digest().log
         #expect(coreLog == ["init:1"], "core \(coreLog)")
         await pair.expectClean("after the initialization")
@@ -4101,7 +4256,7 @@ extension KeeperCoreDifferentialTests {
         // `didInitialize` false (Review r2 on #966, MF): the drain's `stateIsSetUp` reads
         // `applied`.
         #expect(held.initializationApplied && !held.didInitialize, "held at the record: applied \(held.initializationApplied), didInitialize \(held.didInitialize)")
-        #expect(held.coreBarrierWaits.initialized.count == 2)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 2)
         hold.release()
         for waiter in [first, second] {
             guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("a waiter wasn't answered .done"); return }
@@ -4133,7 +4288,7 @@ extension KeeperCoreDifferentialTests {
         let held = await pair.harness.differentialRead().model
         guard case .recording = held.initializationPhase else { Issue.record("phase \(held.initializationPhase) while the record waits"); return }
         #expect(held.initializationApplied && !held.didInitialize)
-        #expect(held.coreBarrierWaits.initialized.count == 1, "the waiter is still parked")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 1, "the waiter is still parked")
 
         queueHold.release()
         guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("the waiter wasn't answered .done"); return }
@@ -4151,7 +4306,7 @@ extension KeeperCoreDifferentialTests {
         await pair.harness.drive(.initialize)
         await expectInitializationCauses(pair, early: await resultWithinHangBound(early), "\(CoreDiffError(token: -1))")
         #expect(await pair.harness.differentialRead().model.initializationPhase == .failed)
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.initialized.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 0)
 
         // A drain after the failed initialization is refused closed: the core's teardown sets
         // the drain flag in the failing step (Review r1 and r2 on #987).
@@ -4244,7 +4399,7 @@ extension KeeperCoreDifferentialTests {
         guard await coreGate.waitUntilEntered("the core's OnInitialize resolver") else { return }
         let stop = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.stopsAwaitingInitialization.count == 1)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization) == 1)
         CoreDiffHandlerReentry.register(pair.landID) { [source] in
             source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: OnInitialize's re-entry the sentinel refuses
         }
@@ -4261,7 +4416,7 @@ extension KeeperCoreDifferentialTests {
         #expect(teardownAt != nil && detachAt != nil && teardownAt! < detachAt!, "\(flushed.map { "\($0)".prefix(30) })")
         let coreFailure = await pair.harness.differentialRead().failure
         #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting() == 0)
     }
 
     @Test("OnInitialize's late re-entry (the keeper's T11): the backstop fails the land in OnInitialize's step, so the finish starts no loop; the initialization itself ended .done (Review on #966, MF2 (d))")
@@ -4344,7 +4499,7 @@ extension KeeperCoreDifferentialTests {
     func awaitInitializedOpen() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "await-initialized")
         guard case .done = try await pair.harness.call(.awaitInitialized) else { Issue.record("not a done reply"); return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting() == 0)
         await pair.expectClean("after the initialization's barrier")
     }
 
@@ -5703,7 +5858,7 @@ struct KeeperFacadeJoinLeaveTests {
         let coreJoined = Task { await coreJoin(pair, "p1", "c1") }
         guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
         #expect(!(await pair.harness.inputsSeen).contains("join"), "the join was sent before the initialization ended")
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.initialized.count == 1, "the join's wait isn't parked in the initialization's barrier")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 1, "the join's wait isn't parked in the initialization's barrier")
         await pair.harness.drive(.initialize)
         guard let core = await valueWithinHangBound(coreJoined) else { Issue.record("the core's join never returned"); return }
         #expect(core == .joined(allowed: true, admitted: false), "core \(core)")
@@ -5998,7 +6153,7 @@ struct KeeperFacadeDrainWaitTests {
         guard await valueWithinHangBound(Task { await pair.harness.waitUntilDrained(); return true }) != nil else {
             Issue.record("a wait with no drain didn't return"); return
         }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drainEnded) == 0)
 
         // The stop's drain held at onLandDestroyed, with the waiter parked in `drainEnded` while
         // the notify is held; the wait returns after it.
@@ -6010,7 +6165,7 @@ struct KeeperFacadeDrainWaitTests {
         #expect(await pair.harness.differentialRead().model.drainPhase == .notifyingTransport)
         let coreWait = Task { await pair.harness.waitUntilDrained(); coreTrace.append("drain waited") }
         guard await pair.harness.waitForInputs(named: "awaitDrained", count: 2) else { return }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.count == 1, "the wait isn't parked while the drain runs")
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drainEnded) == 1, "the wait isn't parked while the drain runs")
         coreHold.release()
         guard await valueWithinHangBound(coreWait) != nil, await resultWithinHangBound(coreStop) != nil else {
             Issue.record("the core's wait or stop never returned"); return
@@ -6023,6 +6178,61 @@ struct KeeperFacadeDrainWaitTests {
         guard await valueWithinHangBound(Task { await pair.harness.waitUntilDrained(); return true }) != nil else {
             Issue.record("a wait after the drain didn't return"); return
         }
-        #expect(await pair.harness.differentialRead().model.coreBarrierWaits.drainEnded.isEmpty)
+        #expect(await pair.harness.barrierWaitersForTesting(on: .drainEnded) == 0)
     }
+}
+
+/// The input kinds a drain requested before a queued input drain step must leave unapplied.
+enum CoreDiffQueuedInput: String, CaseIterable, Sendable {
+    case action
+    case clientEvent
+}
+
+extension KeeperCoreDifferentialTests {
+    /// Core gap found on #1092: an empty-room drain is requested in the timer's step, and the
+    /// owner starts it later (`.drainStart`, held here). An `.inputDrainDue` stepped in between
+    /// applied the pending inputs although intake was closed. The drain's start drops them
+    /// instead, and their callers get `.landClosed` (`dropPendingInputs`, as the actor's drain).
+    @Test("A drain requested before a queued input drain step: the step applies no pending input, and the drain drops it (#1092)", arguments: CoreDiffQueuedInput.allCases)
+    func drainRequestedBeforeTheInputDrainStep(_ kind: CoreDiffQueuedInput) async throws {
+        let n = 1_092_001
+        let item: LandKeeper<CoreDiffState>.PendingItem
+        switch kind {
+        case .action:
+            item = .action(LandKeeper<CoreDiffState>.PendingActionItem(
+                sequence: 1_000_000, decoded: .value(CoreDiffAction(n: n, fails: false)), handlerIndex: nil, recorded: nil,
+                playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), heldResolverOutputs: [:], resolvedAtTick: -1))
+        case .clientEvent:
+            item = .clientEvent(LandKeeper<CoreDiffState>.PendingClientEventItem(
+                sequence: 1_000_000, typeIdentifier: CoreDiffEvent._payloadWireName, payload: .decoded(CoreDiffEvent(n: n, fails: false)),
+                recorded: nil, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), resolvedAtTick: -1))
+        }
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "drain-before-input-drain-\(kind)",
+                                           beforeTwin: { await $0.appendPendingItemForTesting(item) })
+        let queued = await pair.harness.differentialRead().model
+        #expect(queued.pendingItems.count == 1 && queued.players.isEmpty, "control: one input queued on an empty land")
+        let hold = WatermarkGate()
+        defer { hold.release() }
+        pair.harness.armedDrainStartGate.arm(hold)
+        let ticket = await armDestroyTicketForTesting(pair.harness)
+        await pair.harness.drive(.destroyTimerFired(ticket))
+        guard await hold.waitUntilEntered("the timer's drain start") else { return }
+        let drainSteps = await pair.harness.steppedCount("inputDrainDue")
+        await pair.harness.drive(.inputDrainDue)
+        guard await pair.harness.waitForInputs(named: "inputDrainDue", count: drainSteps + 1) else { return }
+        let held = await pair.harness.differentialRead().model
+        let applied = kind == .action ? "action:\(n)" : "event:\(n)"
+        #expect(!held.state.log.contains(applied), "the input applied after the drain was requested: \(held.state.log)")
+        #expect(held.pendingItems.count == 1, "the input is left for the drain to drop")
+        hold.release()
+        guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
+        let done = await pair.harness.differentialRead().model
+        #expect(done.pendingItems.isEmpty, "the drain dropped the input")
+        #expect(!done.state.log.contains(applied), "the dropped input applied: \(done.state.log)")
+    }
+}
+
+/// Arms the core's empty-room ticket, as a last leave does, on the core's executor.
+private func armDestroyTicketForTesting(_ core: isolated KeeperCoreHarness<CoreDiffState>) -> DestroyTicket {
+    core.store.withSide { $0.replaceDestroyTicket() }
 }
