@@ -213,6 +213,16 @@ extension LiveLandTurns {
     }
     /// The model's test-wait gate (`testWaitsParked`), read between steps (#953 §4).
     func testWaitsParkedForTesting() -> Int { core.read { $0.testWaitsParked } }
+    /// The two gate counters against the barrier, read between steps (#953 §4; Review on #1100):
+    /// `testWaitsParked` equals the parked `.test` waits and `actionJobWaitsParked` the parked
+    /// `.actionJobs` ones. Nil when both match, else what each side holds.
+    func gateCounterMismatchForTesting() -> String? {
+        let keys = core.barrierKeysForTesting
+        let tests = keys.filter { if case .test = $0 { true } else { false } }.count
+        let jobs = keys.filter { if case .actionJobs = $0 { true } else { false } }.count
+        let counters = core.read { ($0.testWaitsParked, $0.actionJobWaitsParked) }
+        return counters == (tests, jobs) ? nil : "testWaitsParked \(counters.0) vs \(tests) .test waits, actionJobWaitsParked \(counters.1) vs \(jobs) .actionJobs waits"
+    }
     /// The per-kind witness: test waits of `kind` parked and ended since the start.
     func testWaitWitnessForTesting(_ kind: KeeperTestWaitKind) -> (parks: Int, exits: Int) {
         (store.testHooks.testWaitParks[kind, default: 0], store.testHooks.testWaitExits[kind, default: 0])
@@ -255,7 +265,14 @@ extension LiveLandTurns {
     /// The barrier's waiters on exactly `key` (#953).
     func barrierWaitersForTesting(on key: KeeperBarrierKey) -> Int { core.barrierKeysForTesting.filter { $0 == key }.count }
     /// The generations each bulk freeze release answered, in order (#953 S-2).
-    func freezeReleaseGenerationsForTesting() -> [UInt64] { store.testHooks.freezeReleaseGenerations }
+    func freezeReleaseGenerationsForTesting() -> [UInt64] { store.testHooks.freezeReleaseGenerations ?? [] }
+    /// Installs the freeze release history, which production builds never keep (Review on #1100).
+    func recordFreezeReleasesForTesting() { store.testHooks.freezeReleaseGenerations = [] }
+    /// The plain waits' exit witness for `kind` (`KeeperBarrierKey.witnessKind`): callers answered
+    /// by an explicit release, and by the `.ended` backstop, since the start (Review on #1100 MF-2).
+    func plainWaitExitsForTesting(_ kind: String) -> (releases: Int, backstops: Int) {
+        (store.testHooks.plainWaitReleases[kind, default: 0], store.testHooks.plainWaitBackstops[kind, default: 0])
+    }
     /// The freeze callers parked on `generation` (#953 W7; the barrier's payload holds it).
     func freezeWaitsForTesting(generation: UInt64) -> Int {
         core.barrierPayloadsForTesting.filter { if case let .freeze(g) = $0 { g == generation } else { false } }.count
@@ -991,7 +1008,7 @@ struct KeeperCorePathTests {
         // Two jobs held, A older than B; then the caller, keyed by B.
         guard let actionA = try await start("w3-a"), let actionB = try await start("w3-b") else { return }
         let jobs = await core.differentialRead().model.actionJobs.keys.sorted()
-        #expect(jobs.count == 2, "\(jobs)")
+        guard jobs.count == 2 else { Issue.record("two jobs held: \(jobs)"); return }
         let parked = TestGate()
         parked.open()
         await core.onActionJobsWaitParkForTesting { Task { await parked.arrive() } }
@@ -1000,23 +1017,31 @@ struct KeeperCorePathTests {
             Issue.record("waitForActionJobs didn't park"); return
         }
         #expect(await core.actionJobWaitsForTesting() == (through: [jobs[1]], parked: 1), "keyed by the newest job")
+        #expect(await core.gateCounterMismatchForTesting() == nil)
         // A job that starts after the caller arrived (C, held to the end).
         guard let actionC = try await start("w3-c") else { return }
         // A's end: its action returns after the step that removed its job, so that step's
         // release has run. The caller is still parked (keyed by B, not A).
         await gates[0].open()
-        _ = try await actionA.value
+        guard case .finished = await raceDeadline(.seconds(10), { try await actionA.value }) else {
+            Issue.record("A's action never returned"); return
+        }
+        #expect(await core.differentialRead().model.actionJobs[jobs[0]] == nil, "A's job is still in the table")
         #expect(await core.actionJobWaitsForTesting() == (through: [jobs[1]], parked: 1), "the older job's end answered the caller")
         // B's end answers it, C still held.
         await gates[1].open()
         guard case .finished = await raceDeadline(.seconds(10), { await waiter.value }) else {
             Issue.record("waitForActionJobs never returned with only a later job held"); return
         }
-        _ = try await actionB.value
+        guard case .finished = await raceDeadline(.seconds(10), { try await actionB.value }) else {
+            Issue.record("B's action never returned"); return
+        }
         #expect(await core.differentialRead().model.actionJobs.count == 1, "C is still held")
         #expect(await core.actionJobWaitsForTesting() == (through: [], parked: 0))
         await gates[2].open()
-        _ = try await actionC.value
+        guard case .finished = await raceDeadline(.seconds(10), { try await actionC.value }) else {
+            Issue.record("C's action never returned"); return
+        }
         await keeper.forceShutdown()
     }
 
@@ -1407,6 +1432,37 @@ struct KeeperCorePathTests {
         }
     }
 
+    /// #953 plan §6's mutant "`endCore` skips the `.initialized` release" (Review on #1100 MF-2):
+    /// the `.ended` backstop gives the same `closed`, so only the exit witness tells the two apart.
+    @Test("#953: endCore releases a caller parked on a running initialization: answered closed, by endCore's release, not by the .ended backstop")
+    func endCoreReleasesTheInitializationWaiter() async throws {
+        let gate = try #require(CorePathGatedResolver.gates["init-held"])
+        await gate.close()
+        let arrivals = try #require(CorePathGatedResolver.arrivals["init-held"])
+        let arrivedBefore = arrivals.arrivalCount
+        // Not deferred: the core starts its initialization at once, and the gate holds it.
+        let keeper = LandKeeper<RoutingPinState>(definition: makeHeldInitLand(), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-init-held")
+        let core = try #require(keeper.liveTurns)
+        guard await arrivals.waitForArrivals(arrivedBefore + 1) else {
+            Issue.record("the initialization's resolver never ran"); await gate.open(); return
+        }
+        let waiter = Task { try await core.callNoted(.awaitInitialized, cancellation: .ignoresCancel) }
+        await core.waitForWaitCountForTesting(.initialization, atLeast: 1, within: .seconds(10))
+        #expect(await core.barrierWaitersForTesting(on: .initialized) == 1, "the caller didn't park on the running initialization")
+        await core.endCoreForTesting()
+        guard case let .finished(answer) = await raceDeadline(.seconds(10), { try await waiter.value }) else {
+            Issue.record("the initialization's waiter parked on an ended core"); await gate.open(); return
+        }
+        if case let .failure(error) = answer {
+            #expect(error as? TurnError == .closed, "\(error)")
+        } else {
+            Issue.record("the waiter got \(answer), not closed")
+        }
+        let exits = await core.plainWaitExitsForTesting("initialized")
+        #expect(exits.releases == 1 && exits.backstops == 0, "endCore's release didn't answer it: \(exits)")
+        await gate.open()
+    }
+
     @Test("An ended core answers waitUntilDrained while the drain it ended early never finishes")
     func endedCoreAnswersTheDrainWait() async throws {
         let gate = TestGate()
@@ -1491,6 +1547,7 @@ struct KeeperCorePathTests {
             Issue.record("the wait didn't park on the core's sync work"); return
         }
         #expect(await core.testWaitsParkedForTesting() == 1)
+        #expect(await core.gateCounterMismatchForTesting() == nil)
         withdrawn.cancel()
         guard case .finished = await raceDeadline(.seconds(10), { await withdrawn.value }) else {
             Issue.record("a cancelled wait never returned"); return
@@ -1525,11 +1582,14 @@ struct KeeperCorePathTests {
         // The attach cancels the retry left on the old port; its drain stays held, so no input
         // follows the abandonment.
         await keeper.setTransport(CoreDiffTraceTransport(CoreDiffTrace()))
+        // The abandonment steps in the attach's own batch (`TurnCore` runs `handleAbandoned`
+        // before the segment ends), so its release shows on the next read, with no wait: a
+        // dropped release fails here, not at the hang bound (Review on #1100).
+        let witness = await core.testWaitWitnessForTesting(.requestedSyncWork)
+        #expect(witness.parks == 1 && witness.exits == 1, "parks \(witness.parks), exits \(witness.exits)")
         if case .timedOut = await raceDeadline(.seconds(10), { await waiter.value }) {
             Issue.record("the wait stranded after the retry was abandoned"); return
         }
-        let witness = await core.testWaitWitnessForTesting(.requestedSyncWork)
-        #expect(witness.parks == 1 && witness.exits == 1, "parks \(witness.parks), exits \(witness.exits)")
         await keeper.awaitInitialization()
         #expect(await core.testWaitsParkedForTesting() == 0)
         #expect(await core.differentialRead().model.requestedSyncWork == 0)
@@ -1617,12 +1677,13 @@ struct CorePathGatedResolver: Resolver {
         "actor": DebugFreezeGate(open: false), "core": DebugFreezeGate(open: false),
         "actor-3c": DebugFreezeGate(open: true), "core-3c": DebugFreezeGate(open: true),
         "w3-a": DebugFreezeGate(open: false), "w3-b": DebugFreezeGate(open: false), "w3-c": DebugFreezeGate(open: false),
+        "init-held": DebugFreezeGate(open: false),
     ]
     let path: String
 
     /// Open gates, so each resolver's arrival is an event a test can wait for.
     static let arrivals: [String: TestGate] = {
-        let gates = ["actor": TestGate(), "core": TestGate(), "w3-a": TestGate(), "w3-b": TestGate(), "w3-c": TestGate()]
+        let gates = ["actor": TestGate(), "core": TestGate(), "w3-a": TestGate(), "w3-b": TestGate(), "w3-c": TestGate(), "init-held": TestGate()]
         for gate in gates.values { gate.open() }
         return gates
     }()
@@ -1645,6 +1706,19 @@ private func makeB2Land(_ counter: CorePathRunCounter) -> LandDefinition<Routing
         }
         Lifetime {
             OnInitialize { _, _ in counter.increment() }
+        }
+    }
+}
+
+/// A tickless land whose OnInitialize resolver waits on the `init-held` gate, so its
+/// initialization stays running until a test opens it (Review on #1100 MF-2).
+private func makeHeldInitLand() -> LandDefinition<RoutingPinState> {
+    Land("core-path-init-held", using: RoutingPinState.self) {
+        Rules {}
+        Lifetime {
+            OnInitialize(resolvers: { _, _ in CorePathGatedResolver(path: "init-held") }) { (state: inout RoutingPinState, _: DebugFreezeGatedResolverOutput?, _: LandContext) in
+                state.log.append("init")
+            }
         }
     }
 }

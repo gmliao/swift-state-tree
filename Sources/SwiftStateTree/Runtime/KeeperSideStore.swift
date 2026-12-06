@@ -127,7 +127,9 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
     let attachedTransport: String
     let attachedSyncsInTurn: Bool
 
-    init(model: KeeperModel<State>, side: KeeperTurnSide) {
+    /// `barrierWaiters` is the core's barrier count (`TurnCore.barrierWaitersForTesting`), which
+    /// the harness passes: the actor's own read has no barrier.
+    init(model: KeeperModel<State>, side: KeeperTurnSide, barrierWaiters: Int = 0) {
         self.model = model
         attachedTransport = side.attachedTransport.map { String(describing: type(of: $0)) } ?? "-"
         attachedSyncsInTurn = side.attachedSyncsInTurn
@@ -138,7 +140,9 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
         // and the model's barrier waits (the freeze's and the initialization's: Review on #966;
         // the stop's two lists: Review r2 on #969; `waitUntilDrained`'s, 4d-4; the in-flight work
         // and input-drain idle waits: Review r3 on #1074). Waits that moved onto the core's barrier
-        // (#953) are counted there (`barrierWaitersForTesting`), except the test waits' gate.
+        // (#953) are counted there, so the barrier's count is added (Review on #1100): a caller
+        // left parked on `.tick`, `.drained` or the rest shows here, not only in `expectClean`.
+        // The two gate counters are kept beside it, so a counter left high shows too.
         let replies = side.coreInputReplies
         coreWaitsLeft = replies.waits.count + replies.dropped.count + replies.slots.waits.count + replies.slots.ready.count
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
@@ -146,6 +150,7 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
             + model.actionJobWaitsParked
             + model.testWaitsParked
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
+            + barrierWaiters
         holdsDestroyTicket = side.destroyTicket != nil
         lastDestroyTicket = side.lastDestroyTicketForTesting
         failure = side.failure
@@ -205,8 +210,15 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     /// test wait is parked, so a gate left high shows here.
     var testWaitReleaseScans = 0
     /// The generations of the freeze callers each bulk release answered, in answer order
-    /// (`releaseFreezeWaits`, #953 S-2): generation first, then arrival.
-    var freezeReleaseGenerations: [UInt64] = []
+    /// (`releaseFreezeWaits`, #953 S-2): generation first, then arrival. Nil until a test installs
+    /// it (`[]`), so a land frozen and resumed again and again keeps no history (Review on #1100).
+    var freezeReleaseGenerations: [UInt64]?
+    /// The plain waits' exit witness, by `KeeperBarrierKey.witnessKind` (#953 §6, Review on #1100
+    /// MF-2): the callers an explicit release answered (`releasePlainWaits`, `endCore`'s included)
+    /// and the ones the barrier's `.ended` backstop answered (`handleWaitEnded`). Tests read these
+    /// to tell the two apart: both answer an ended core's caller the same.
+    var plainWaitReleases: [String: Int] = [:]
+    var plainWaitBackstops: [String: Int] = [:]
     /// `waitForDrainTaskForTesting` about to await the core's failure teardown task (Review r2 on
     /// #1063): a wait that returns without awaiting it never calls this.
     var teardownWaitParked: (@Sendable () -> Void)?

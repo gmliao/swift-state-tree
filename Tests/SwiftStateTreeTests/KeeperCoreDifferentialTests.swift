@@ -92,14 +92,37 @@ final class CoreDiffClock: TurnClock, @unchecked Sendable {
     private let lock = NSLock()
     private var current = TurnInstant(nanoseconds: 0)
     private var sleepers: [(instant: TurnInstant, resume: CheckedContinuation<Void, Never>)] = []
+    /// Set by `setNowHoldingWakes`: no sleep returns, a due one included, until `releaseWakes`
+    /// (#953 §2.1 MF-1: `now` and the wake are separate controls).
+    private var wakesHeld = false
 
     var now: TurnInstant { lock.withLock { current } }
+
+    /// Moves `now` to `instant` and holds every wake, so a step reads `now == instant` before the
+    /// sleeper due at `instant` takes its due list.
+    func setNowHoldingWakes(_ instant: TurnInstant) {
+        lock.withLock {
+            wakesHeld = true
+            current = instant
+        }
+    }
+
+    /// Ends the hold: the sleepers due at `now` return.
+    func releaseWakes() {
+        let woken: [CheckedContinuation<Void, Never>] = lock.withLock {
+            wakesHeld = false
+            let due = sleepers.filter { $0.instant <= current }
+            sleepers.removeAll { $0.instant <= current }
+            return due.map(\.resume)
+        }
+        woken.forEach { $0.resume() }
+    }
 
     func sleep(until instant: TurnInstant) async {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let ready: Bool = lock.withLock {
-                    if current >= instant || Task.isCancelled { return true }
+                    if (current >= instant && !wakesHeld) || Task.isCancelled { return true }
                     sleepers.append((instant, continuation))
                     return false
                 }
@@ -117,6 +140,7 @@ final class CoreDiffClock: TurnClock, @unchecked Sendable {
 
     func advance(by duration: Duration) {
         let woken: [CheckedContinuation<Void, Never>] = lock.withLock {
+            wakesHeld = false
             current = current + duration
             let due = sleepers.filter { $0.instant <= current }
             sleepers.removeAll { $0.instant <= current }
@@ -718,7 +742,8 @@ extension LiveLandTurns {
 
     func differentialRead() -> KeeperDifferentialRead<State> {
         let model = core.read { copy $0 }
-        return store.withSide { KeeperDifferentialRead(model: model, side: $0) }
+        let barrierWaiters = core.barrierWaitersForTesting
+        return store.withSide { KeeperDifferentialRead(model: model, side: $0, barrierWaiters: barrierWaiters) }
     }
 
     /// Waits until `count` inputs named `name` have stepped. False, with an issue, at the hang
@@ -1272,6 +1297,8 @@ struct CoreDiffPair {
         #expect(read.coreWaitsLeft == 0, "\(step): core waits left", sourceLocation: sourceLocation)
         let barrier = await harness.barrierTables()
         #expect(barrier.waiters == 0 && barrier.cancelled == 0, "\(step): the core's barrier holds \(barrier.waiters) waiters, \(barrier.cancelled) cancel flags", sourceLocation: sourceLocation)
+        let counters = await harness.gateCounterMismatchForTesting()
+        #expect(counters == nil, "\(step): \(counters ?? "")", sourceLocation: sourceLocation)
         let deferredNames = await harness.inputsSeen.filter { KeeperInputRoute(rawValue: $0).flatMap { KeeperInputRoutes.deferred[$0] } != nil }
         #expect(deferredNames.isEmpty, "\(step): deferred inputs sent: \(deferredNames)", sourceLocation: sourceLocation)
     }
@@ -2846,16 +2873,17 @@ extension KeeperCoreDifferentialTests {
         let coreLong = Task { await coreDrain(pair, 1, .seconds(3600)) }
         guard await pair.harness.waitForInputs(named: "freeze", count: 2) else { return }
         clock.advance(by: .seconds(2))
-        let coreShortFroze = await coreShort.value
-        // The timeout is a step of its own, with `handle`'s epilogue (#953 W7, §2.1): the
-        // stepped-input hook sees it under its old route name.
-        let timeoutStepped = await pair.harness.waitForInputs(named: "freezeTimedOut", count: 1)
-        #expect(timeoutStepped, "the timeout didn't run the step's epilogue")
+        let coreShortFroze = await valueWithinHangBound(coreShort) ?? nil
         #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 1, "the long caller still waits")
+        // The timeout is a step of its own, with `handle`'s epilogue (#953 W7, §2.1): the
+        // stepped-input hook sees it under its old route name. Read once, not waited for: the
+        // epilogue runs in the step that answered the short caller, before the read above
+        // (Review on #1100), so a skipped epilogue fails here, not at the hang bound.
+        #expect(await pair.harness.steppedCount("freezeTimedOut") == 1, "the timeout didn't run the step's epilogue")
         cg.release()
-        let coreLongFroze = await coreLong.value
+        let coreLongFroze = await valueWithinHangBound(coreLong) ?? nil
         await pair.harness.drive(.resume(generation: 1))
-        _ = await coreAct.value
+        _ = await valueWithinHangBound(coreAct)
 
         // The short caller's own deadline answers timed out, not released or drained (#730).
         #expect(coreShortFroze == .timedOut && coreLongFroze == .drained, "core \(String(describing: coreShortFroze)), \(String(describing: coreLongFroze))")
@@ -2877,11 +2905,58 @@ extension KeeperCoreDifferentialTests {
         #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 1, "the sub-nanosecond budget didn't park")
         // The manual clock stays at its start, so the floored deadline (start + 1 ns) can't pass.
         recordGate.release()
-        let outcome = await freeze.value
+        let outcome = await valueWithinHangBound(freeze) ?? nil
         #expect(outcome == .drained, "\(String(describing: outcome))")
         await pair.harness.drive(.resume(generation: 1))
-        _ = await action.value
+        _ = await valueWithinHangBound(action)
         await pair.expectClean("after the sub-nanosecond freeze")
+    }
+
+    /// The floor's behavior change itself (#953 §2.1 MF-1, Review on #1100): only the 1 ns floor
+    /// passes. Without it, the 0.5 ns budget expires at once; with the deadline at `now + 0.5 ns`
+    /// truncated, it is due at T with the first freeze and times out at the same wake.
+    @Test("#953 W7, MF-1: a 0.5 ns freeze sent at T, while a 1 ns freeze armed at T − 1 ns is due at T, is still parked after the wake at T and times out at T + 1 ns")
+    func subNanosecondFreezeIsDueOneNanosecondLater() async throws {
+        let clock = CoreDiffClock()
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "freeze-floor", clock: clock)
+        _ = await coreJoin(pair, "p1", "c1")
+        // 1. Work held in flight, so both freezes park instead of answering `.drained` at once.
+        let recordGate = WatermarkGate()
+        defer { recordGate.release() }
+        pair.harness.armedRecordGate.arm(recordGate)
+        let action = Task { await coreTicklessAction(pair, CoreDiffAction(n: 1, fails: false), "p1", "c1") }
+        guard await recordGate.waitUntilEntered("the core's record") else { return }
+        // 3. A wake at T has to happen, or "still parked" passes vacuously: the first freeze is
+        // armed at T − 1 ns with a 1 ns budget, so it is due at T.
+        let t = TurnInstant(nanoseconds: 10)
+        clock.setNowHoldingWakes(TurnInstant(nanoseconds: 9))
+        // 2. One generation: both freezes use generation 1, so the first one's timeout answers
+        // `.timedOut`, not `.released`.
+        let first = Task { await coreDrain(pair, 1, .nanoseconds(1)) }
+        guard await pair.harness.waitForInputs(named: "freeze", count: 1) else { return }
+        // 4. The clock's order: the second freeze reads `now == T` before the wake at T runs.
+        clock.setNowHoldingWakes(t)
+        let second = Task { await coreDrain(pair, 1, Duration(secondsComponent: 0, attosecondsComponent: 500_000_000)) }
+        // The differential's harness is bound its own way, so the step's count is read here,
+        // after the second freeze's step, not through `.awaitTest(.waitCount)`.
+        guard await pair.harness.waitForInputs(named: "freeze", count: 2) else { return }
+        #expect(await pair.harness.waitArrivalsForTesting().freezes == 2, "the second freeze never parked")
+        #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 2, "both freezes park before the wake")
+        clock.releaseWakes()
+        // 5. After the wake at T: the first freeze timed out, and the second is still parked,
+        // read on the core through a query.
+        let firstOutcome = await valueWithinHangBound(first) ?? nil
+        #expect(firstOutcome == .timedOut, "the first freeze: \(String(describing: firstOutcome))")
+        #expect(await pair.harness.steppedCount("freezeTimedOut") == 1, "the first freeze's timeout never stepped")
+        #expect(await pair.harness.freezeWaitsForTesting(generation: 1) == 1, "the 0.5 ns freeze was due at T, not at T + 1 ns")
+        // Then T + 1 ns: the second freeze times out.
+        clock.advance(by: .nanoseconds(1))
+        let secondOutcome = await valueWithinHangBound(second) ?? nil
+        #expect(secondOutcome == .timedOut, "the second freeze: \(String(describing: secondOutcome))")
+        recordGate.release()
+        await pair.harness.drive(.resume(generation: 1))
+        _ = await valueWithinHangBound(action)
+        await pair.expectClean("after the floor's case")
     }
 
     @Test("#953 S-2: the freeze callers are answered by generation, then arrival: an older generation whose caller arrived later is answered first")
@@ -2894,6 +2969,8 @@ extension KeeperCoreDifferentialTests {
         pair.harness.armedRecordGate.arm(recordGate)
         let action = Task { await coreTicklessAction(pair, CoreDiffAction(n: 1, fails: false), "p1", "c1") }
         guard await recordGate.waitUntilEntered("the core's record") else { return }
+        // The history is a test's opt-in: production keeps none (Review on #1100).
+        await pair.harness.recordFreezeReleasesForTesting()
         // Generation 2 parks first (the earlier `InputID`), then generation 1, which becomes the
         // active one.
         let newer = Task { await coreDrain(pair, 2, .seconds(3600)) }
@@ -2902,11 +2979,11 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.waitForInputs(named: "freeze", count: 2) else { return }
         #expect(await pair.harness.freezeReleaseGenerationsForTesting().isEmpty)
         recordGate.release()
-        let answers = (await older.value, await newer.value)
+        let answers = (await valueWithinHangBound(older) ?? nil, await valueWithinHangBound(newer) ?? nil)
         #expect(answers == (.drained, .released), "\(String(describing: answers))")
         #expect(await pair.harness.freezeReleaseGenerationsForTesting() == [1, 2], "answered out of generation order")
         await pair.harness.drive(.resume(generation: 1))
-        _ = await action.value
+        _ = await valueWithinHangBound(action)
     }
 
     @Test("A superseded generation's caller is answered false when the work ends, not at its timeout (Review on #948, MF1)")

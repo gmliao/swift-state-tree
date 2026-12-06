@@ -1756,7 +1756,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
     /// A drain caller's deadline: timed out with its generation in effect, else released (a
-    /// newer freeze replaced it), decided in this segment, as the core's freeze timeout (`handleFreezeWaitEnded`).
+    /// newer freeze replaced it), decided in this segment, as the core's freeze timeout (`handleWaitEnded`).
     private func debugWakeDrainWaiter(_ waiterID: UInt64) {
         guard let waiter = turnSide.debugDrainWaiters.removeValue(forKey: waiterID) else { return }
         let base: DebugDrainOutcome = waiter.generation == model.debugActiveGeneration ? .timedOut : .released
