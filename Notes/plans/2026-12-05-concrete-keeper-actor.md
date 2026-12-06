@@ -475,6 +475,13 @@ The order after step 6:
    4. the player limit (`roomIsFull`), counting the reservation;
    5. **the insert** and the join's **apply** (today's OnJoin write), then the admission through the transport port, in this segment, as today's live join admits in its step (K2-3).
 
+**The maintainer's confirmation** (2026-12-06, through Main, on rev 3.3.2): the takeover's three costs are accepted as this section states them:
+1. a takeover whose validate refuses leaves the player with no session;
+2. an unverified rejoin of a live entry is refused by default, with `AccessControlConfig.unverifiedTakeover` as the opt-in;
+3. after a dropped old leave the join proceeds, and `ValidateContext.takeover` tells the land.
+
+**User docs** (step 6, the join guide), from the same decision: a check whose failure should keep the old session (a ban, the account's state) belongs at intake, in the host's `AuthInfoResolver` or the adapter's session. That runs before the takeover starts. In validate the check runs after the old session has left.
+
 **A dropped old leave** (Review's should on rev 3.3). Today a leave whose resolvers fail or pass their deadline is dropped: its write doesn't run, its sequence is a gap, and the metric counts it (`leaveResolversFailed`, LK:5224; ResolverDeadlineTests:349). In a takeover, the join **proceeds**: the old entry is already removed, so refusing the joiner would leave the player locked out and recover nothing the failed save lost; Orleans makes the same choice (a throwing `OnDeactivateAsync` still completes the deactivation). The land decides whether that is acceptable: the join's prepare and validate see `ValidateContext.takeover` (new: `nil`, `.applied` or `.dropped`), so a land that must not run on unsaved data refuses with its own error. **User docs** (step 6, the join guide): the handoff guarantee, that a rejoin reads what the old session's leave saved, holds only for a leave whose resolve succeeded.
 
 **What the takeover costs.** The old session goes before validate runs. A takeover whose validate refuses (the player was banned since the old session joined) leaves the player with no session, where today CanJoin refused before the kick and the old session stayed. Rev 3.3 accepts that: the joiner is the same verified player, whose newest connection is the one that counts (#940), and a refused player has no claim on the old session. Step 6's test pins it.
