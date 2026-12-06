@@ -140,6 +140,18 @@ public final class TurnCore<M: TurnMachine> {
     /// shared executor to refuse a call made from inside a step before it reaches the core,
     /// whose own stop for that call ends the process (#700 K2, plan draft 7 §4.2).
     package var isStepping: Bool { borrows < 0 }
+    /// Whether the driver's segment is running now: the steps it takes after an entry's own
+    /// (due follow-ups, queued sends, released inputs, abandonments) and their products, `flush`
+    /// included, or an entry's mailbox take (mail). False between entries, inside a `read` made
+    /// between them, and in an entry's own step (a `send`, a `query`, a completion, a timer),
+    /// where `isStepping` is the read that says so. A collaborator the segment calls reads it,
+    /// with `isStepping` and `isReading`, to refuse a call into this core before it queues or
+    /// nests (#546 B1, plan `2026-12-05-adapter-b1-b2-on-the-turn-core.md` §4.2).
+    package var isInSegment: Bool { inSegment }
+    /// Whether a `read` borrow is open now (the borrow state is above 0): a `query` or a step
+    /// from inside it stops the process. False between steps, in every step and in `flush`
+    /// (#546 B1).
+    package var isReading: Bool { borrows > 0 }
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif

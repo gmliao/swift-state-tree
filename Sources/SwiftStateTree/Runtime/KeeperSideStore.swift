@@ -127,9 +127,10 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
     let attachedTransport: String
     let attachedSyncsInTurn: Bool
 
-    /// `barrierWaiters` is the core's barrier count (`TurnCore.barrierWaitersForTesting`), which
-    /// the harness passes: the actor's own read has no barrier.
-    init(model: KeeperModel<State>, side: KeeperTurnSide, barrierWaiters: Int = 0) {
+    /// `barrier` is the core's barrier as the harness reads it (`TurnCore.barrierKeysForTesting`):
+    /// every waiter, and the parked `.test` and `.actionJobs` waits among them. The actor's own read
+    /// has no barrier.
+    init(model: KeeperModel<State>, side: KeeperTurnSide, barrier: (waiters: Int, tests: Int, actionJobs: Int) = (0, 0, 0)) {
         self.model = model
         attachedTransport = side.attachedTransport.map { String(describing: type(of: $0)) } ?? "-"
         attachedSyncsInTurn = side.attachedSyncsInTurn
@@ -142,15 +143,16 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
         // and input-drain idle waits: Review r3 on #1074). Waits that moved onto the core's barrier
         // (#953) are counted there, so the barrier's count is added (Review on #1100): a caller
         // left parked on `.tick`, `.drained` or the rest shows here, not only in `expectClean`.
-        // The two gate counters are kept beside it, so a counter left high shows too.
+        // The two gate counters count waits the barrier already holds, so they aren't added
+        // (#1105): each one's distance from its barrier count is. A counter left high, or driven
+        // below its count, shows here, and the signed counters can't cancel a leaked waiter.
         let replies = side.coreInputReplies
         coreWaitsLeft = replies.waits.count + replies.dropped.count + replies.slots.waits.count + replies.slots.ready.count
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
             + model.stopCallersAfterEnd.count
-            + model.actionJobWaitsParked
-            + model.testWaitsParked
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
-            + barrierWaiters
+            + barrier.waiters
+            + abs(model.testWaitsParked - barrier.tests) + abs(model.actionJobWaitsParked - barrier.actionJobs)
         holdsDestroyTicket = side.destroyTicket != nil
         lastDestroyTicket = side.lastDestroyTicketForTesting
         failure = side.failure

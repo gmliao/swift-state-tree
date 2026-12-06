@@ -1023,8 +1023,8 @@ struct KeeperCorePathTests {
         // A's end: its action returns after the step that removed its job, so that step's
         // release has run. The caller is still parked (keyed by B, not A).
         await gates[0].open()
-        guard case .finished = await raceDeadline(.seconds(10), { try await actionA.value }) else {
-            Issue.record("A's action never returned"); return
+        guard case .finished(.success) = await raceDeadline(.seconds(10), { try await actionA.value }) else {
+            Issue.record("A's action never returned, or threw"); return
         }
         #expect(await core.differentialRead().model.actionJobs[jobs[0]] == nil, "A's job is still in the table")
         #expect(await core.actionJobWaitsForTesting() == (through: [jobs[1]], parked: 1), "the older job's end answered the caller")
@@ -1033,14 +1033,14 @@ struct KeeperCorePathTests {
         guard case .finished = await raceDeadline(.seconds(10), { await waiter.value }) else {
             Issue.record("waitForActionJobs never returned with only a later job held"); return
         }
-        guard case .finished = await raceDeadline(.seconds(10), { try await actionB.value }) else {
-            Issue.record("B's action never returned"); return
+        guard case .finished(.success) = await raceDeadline(.seconds(10), { try await actionB.value }) else {
+            Issue.record("B's action never returned, or threw"); return
         }
         #expect(await core.differentialRead().model.actionJobs.count == 1, "C is still held")
         #expect(await core.actionJobWaitsForTesting() == (through: [], parked: 0))
         await gates[2].open()
-        guard case .finished = await raceDeadline(.seconds(10), { try await actionC.value }) else {
-            Issue.record("C's action never returned"); return
+        guard case .finished(.success) = await raceDeadline(.seconds(10), { try await actionC.value }) else {
+            Issue.record("C's action never returned, or threw"); return
         }
         await keeper.forceShutdown()
     }
@@ -1438,20 +1438,32 @@ struct KeeperCorePathTests {
     func endCoreReleasesTheInitializationWaiter() async throws {
         let gate = try #require(CorePathGatedResolver.gates["init-held"])
         await gate.close()
+        // Every exit opens the gate, a `#require` throw included, so a failed run doesn't leave
+        // the initialization's resolver held (#1105).
+        defer { Task { await gate.open() } }
         let arrivals = try #require(CorePathGatedResolver.arrivals["init-held"])
         let arrivedBefore = arrivals.arrivalCount
         // Not deferred: the core starts its initialization at once, and the gate holds it.
         let keeper = LandKeeper<RoutingPinState>(definition: makeHeldInitLand(), initialState: RoutingPinState(), autoStartLoops: false, landID: "core-path-init-held")
         let core = try #require(keeper.liveTurns)
         guard await arrivals.waitForArrivals(arrivedBefore + 1) else {
-            Issue.record("the initialization's resolver never ran"); await gate.open(); return
+            Issue.record("the initialization's resolver never ran"); return
         }
         let waiter = Task { try await core.callNoted(.awaitInitialized, cancellation: .ignoresCancel) }
-        await core.waitForWaitCountForTesting(.initialization, atLeast: 1, within: .seconds(10))
-        #expect(await core.barrierWaitersForTesting(on: .initialized) == 1, "the caller didn't park on the running initialization")
-        await core.endCoreForTesting()
+        // Both waits are bounded on the caller's side (#1105): the wait count's call cancels and
+        // then awaits its call, and the end's call ignores cancellation, so a lost reply in either
+        // would otherwise hang the case.
+        guard case .finished = await raceDeadline(.seconds(10), { await core.waitForWaitCountForTesting(.initialization, atLeast: 1, within: .seconds(10)) }) else {
+            Issue.record("the wait count's call never returned"); return
+        }
+        guard await core.barrierWaitersForTesting(on: .initialized) == 1 else {
+            Issue.record("the caller didn't park on the running initialization"); return
+        }
+        guard case .finished = await raceDeadline(.seconds(10), { await core.endCoreForTesting() }) else {
+            Issue.record("the core's end never returned"); return
+        }
         guard case let .finished(answer) = await raceDeadline(.seconds(10), { try await waiter.value }) else {
-            Issue.record("the initialization's waiter parked on an ended core"); await gate.open(); return
+            Issue.record("the initialization's waiter parked on an ended core"); return
         }
         if case let .failure(error) = answer {
             #expect(error as? TurnError == .closed, "\(error)")
@@ -1460,7 +1472,6 @@ struct KeeperCorePathTests {
         }
         let exits = await core.plainWaitExitsForTesting("initialized")
         #expect(exits.releases == 1 && exits.backstops == 0, "endCore's release didn't answer it: \(exits)")
-        await gate.open()
     }
 
     @Test("An ended core answers waitUntilDrained while the drain it ended early never finishes")
