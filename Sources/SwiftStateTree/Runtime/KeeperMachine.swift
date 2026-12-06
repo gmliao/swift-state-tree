@@ -2535,7 +2535,11 @@ extension KeeperModel {
     /// (`endsTickWork`; a drain a flow's wait scheduled has none, as the keeper's task).
     mutating func inputDrainStep(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>, endsTickWork: Bool) {
         while true {
-            let batch = nextInputTurnBatch(limit: LandKeeper<State>.inputTurnBatchLimit)
+            // A drain requested (`startDrainIfIdle`) closed intake in its step; the owner starts
+            // it later (`.drainStart`). A step in between applies no pending input: the drain's
+            // start drops them, and their callers get `.landClosed` (`dropPendingInputs`), as
+            // the actor's drain did (#1092).
+            let batch = drainRequested ? [] : nextInputTurnBatch(limit: LandKeeper<State>.inputTurnBatchLimit)
             guard !batch.isEmpty else {
                 // The keeper's drain end: the flag, then the probe. Its idle waiters are answered
                 // at the step's end (`.awaitInputDrainIdle`, Review r2 on #1074). The drain's
