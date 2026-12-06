@@ -434,6 +434,8 @@ The state is reached as follows:
 
 ### 4.6 The join handler (rev 3.2, new: a plan change, to be read in full)
 
+**Open for step 6's own plan round:** #1109 tracks the ten non-blocking items from Review's GO on rev 3.3.2 (issuecomment-7453095128). They are: the leave's end as the takeover waits on it; the attempt's ownership from intake to every end; takeover eligibility; the old socket on a refused takeover; the replay marker's layer and which joins are recorded; the observer's membership; the §4.2 guards' precision; the inventory; §7's completeness; and a nit. They belong to step 6, its own PR after PR C, not to PR C. This section is settled in that round.
+
 **The direction** (the maintainer, 2026-12-06, through Main). CanJoin and OnJoin merge into one join handler, a one-link chain like an action. Every resolve runs before any write, so the window in which a player is inserted while its OnJoin resolvers are still pending disappears, and with it the rollback case. It lands in step 6, with #769 R3.
 
 **Today, at 51ed25b4** (the order, read from the code; Probes, "the join's order"):
