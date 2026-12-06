@@ -1182,32 +1182,19 @@ private let syncPhaseJoinResponse: @Sendable (PlayerID, Int32) -> Data? = { play
 }
 
 extension SyncPhaseFixture {
-    /// Joins `session2` / `player2` through the in-turn path (#69): the join flips in a committed
-    /// sync phase, which a stepped sync loop iteration runs once the keeper consumed its inputs.
+    /// Joins `session2` / `player2` through the in-turn path (#69): the join flips in the
+    /// sync-only turn its registration requests on the keeper's core (the land has no tick).
     func joinSecondInTurnAndFlip() async throws {
         await keeper.setTransport(adapter)
         await adapter.onConnect(sessionID: session2, clientID: client2)
-        let adapter = self.adapter
-        let session2 = self.session2, client2 = self.client2, player2 = self.player2
-        let join = Task {
-            try await adapter.performJoin(
-                playerSession: PlayerSession(playerID: player2.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: client2,
-                sessionID: session2,
-                authInfo: nil,
-                joinResponse: syncPhaseJoinResponse
-            )
-        }
-        var awaiting = false
-        for _ in 0..<2000 {
-            awaiting = await adapter.hasJoinsAwaitingSyncForTesting()
-            if awaiting { break }
-            try? await safeTaskSleep(for: .milliseconds(1))
-        }
-        #expect(awaiting, "the join never became ready to flip")
-        await keeper.runSyncLoopIterationForTesting()
-        let result = try #require(try await join.value)
-        #expect(result.completedInTurn)
+        let result = try #require(try await adapter.performJoin(
+            playerSession: PlayerSession(playerID: player2.rawValue, deviceID: "dev", metadata: [:]),
+            clientID: client2,
+            sessionID: session2,
+            authInfo: nil,
+            joinResponse: syncPhaseJoinResponse
+        ))
+        #expect(result.completedInTurn, "the join flipped in a turn")
         #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
     }
 }
@@ -1216,10 +1203,8 @@ extension SyncPhaseFixture {
     "A late joiner flipped in a turn decodes every frame (#69, #90)"
 )
 struct TransportAdapterSyncPhaseJoinFlipTests {
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
     @Test(
         "A joiner flipped after a broadcast dynamic key was defined decodes every later frame, and so does the member",
-        .actorPath,
         arguments: SyncPhaseEncoding.allCases
     )
     func flippedJoinerDecodesBroadcastKeysDefinedBeforeItJoined(encoding: SyncPhaseEncoding) async throws {
@@ -1240,8 +1225,7 @@ struct TransportAdapterSyncPhaseJoinFlipTests {
         #expect(joiner.view == (try await fixture.serverView(second: true)))
     }
 
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("path index on (the schema's path table): member and flipped joiner decode every frame", .actorPath)
+    @Test("path index on (the schema's path table): member and flipped joiner decode every frame")
     func pathIndexMemberAndJoinerDecode() async throws {
         let fixture = try await SyncPhaseFixture.make(encoding: .messagepack, realMessagePack: true, pathIndex: true)
         // Every kind of path: top-level values, map keys, nested map keys, per-player slices.
@@ -1251,7 +1235,6 @@ struct TransportAdapterSyncPhaseJoinFlipTests {
         try await fixture.set("bag:k1", 6)
         try await fixture.set("ratio:r", 7)
         await fixture.sync()
-
         try await fixture.joinSecondInTurnAndFlip()
         try await fixture.set("item:x", 2)
         try await fixture.set("fragileval", 8)

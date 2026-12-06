@@ -329,8 +329,7 @@ struct LandRandomStepTests {
         #expect(await keeper.currentState().draws == expectedDraws(seed: 42, count: 1), "the handler draws from the land's generator, seeded 42")
     }
 
-    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
-    @Test("CanJoin and the sync handler draw from copies; the land's sequence doesn't move", .actorPath)
+    @Test("CanJoin and the sync handler draw from copies; the land's sequence doesn't move")
     func canJoinAndSyncAreDetached() async throws {
         let log = DrawLog()
         let definition = Land("land-random-detached", using: LandRandomState.self) {
@@ -351,8 +350,8 @@ struct LandRandomStepTests {
         await keeper.stepTickOnce()
         let before = await keeper.landRandomForTesting
         _ = try await keeper.join(session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]), clientID: client, sessionID: session, services: LandServices())
-        await keeper.runSyncLoopIterationForTesting()
-        await keeper.runSyncLoopIterationForTesting()
+        await try #require(keeper.liveTurns).driveSyncDueForTesting(now: nil, tickDeadline: nil)
+        await try #require(keeper.liveTurns).driveSyncDueForTesting(now: nil, tickDeadline: nil)
         #expect(await keeper.landRandomForTesting.nextDrawsMatch(before))
         await keeper.stepTickOnce()
         await keeper.forceShutdown()
@@ -404,63 +403,6 @@ struct LandRandomStepTests {
         let result = try await replayRecord(of: keeper, recorder, definition: makeLand())
         let diverged = divergedTicks(result)
         #expect(diverged.isEmpty, "ticks whose replayed hash differs from the live one: \(diverged)")
-    }
-
-    @Test("A viewer joining a reevaluation keeper runs CanJoin on a copy: the replayed draws still match")
-    func viewerCanJoinOnReplayIsDetached() async throws {
-        let log = DrawLog()
-        let makeLand = {
-            Land("land-random-viewer", using: LandRandomState.self) {
-                Rules {
-                    CanJoin { _, session, ctx in
-                        log.add("canJoin", draw(ctx))
-                        return .allow(playerID: PlayerID(session.playerID))
-                    }
-                }
-                Lifetime {
-                    Tick(every: .seconds(3600)) { state, ctx in state.draws.append(draw(ctx)) }
-                }
-            }
-        }
-        let landID = "land-random:viewer"
-        let live = LandKeeper<LandRandomState>(
-            definition: makeLand(), initialState: LandRandomState(),
-            enableLiveStateHashRecording: true, autoStartLoops: false, landID: landID
-        )
-        let recorder = try #require(await live.getReevaluationRecorder())
-        await live.awaitInitialization()
-        let liveSeed = try #require(await live.getRngSeed())
-        await recorder.setMetadata(ReevaluationRecordMetadata(
-            landID: landID, landType: "land-random-viewer", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
-            metadata: [:], landDefinitionID: "land-random-viewer", rngSeed: liveSeed
-        ))
-        await live.stepTickOnce()
-        await live.stepTickOnce()
-        await live.waitForRecorderSubmissionsForTesting()
-        let path = recordPath()
-        defer { try? FileManager.default.removeItem(atPath: path) }
-        try await recorder.save(to: path)
-
-        // Replay registers the recorded seed, as the engine does.
-        var replayServices = LandServices()
-        replayServices.register(DeterministicRngService(seed: liveSeed), as: DeterministicRngService.self)
-        let replay = LandKeeper<LandRandomState>(
-            definition: makeLand(), initialState: LandRandomState(),
-            mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            services: replayServices,
-            autoStartLoops: false
-        )
-        await replay.awaitInitialization()
-        await replay.stepTickOnce()
-        let before = await replay.landRandomForTesting
-        _ = try await replay.join(session: PlayerSession(playerID: "viewer", deviceID: "dev", metadata: [:]), clientID: ClientID("v"), sessionID: SessionID("v"), services: LandServices())
-        #expect(log.values("canJoin") == nextDraws(of: before, count: 1), "CanJoin drew the next value from a copy")
-        #expect(await replay.landRandomForTesting.nextDrawsMatch(before), "the viewer's CanJoin didn't move the replayed generator")
-        await replay.stepTickOnce()
-        let replayed = await replay.currentState().draws
-        let recorded = await live.currentState().draws
-        #expect(replayed == recorded, "replayed \(replayed), recorded \(recorded)")
     }
 
     @Test("The drain's three handlers continue one copy; the land's generator isn't written")

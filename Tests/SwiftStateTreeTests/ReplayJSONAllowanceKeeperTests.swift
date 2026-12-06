@@ -196,12 +196,9 @@ struct ReplayJSONAllowanceKeeperTests {
         #expect(!(source is JSONReevaluationSource), "control: the type test can't grant it")
         #expect(source.readsJSONRecord == flag.readsJSON)
         let keeper = LandKeeper<ResolverReplayState>(
-            definition: makeResolverReplayLand(),
+            reevaluating: makeResolverReplayLand(),
             initialState: ResolverReplayState(),
-            mode: .reevaluation,
-            reevaluationSource: source,
-            autoStartLoops: false
-        )
+            source: source)
         await keeper.stepTickOnce()
         let replayed = await keeper.currentState()
         if flag.readsJSON {
@@ -220,12 +217,9 @@ struct ReplayJSONAllowanceKeeperTests {
         #expect(!(source is JSONReevaluationSource), "control: the type test can't grant it")
         #expect(source.readsJSONRecord == flag.readsJSON)
         let keeper = LandKeeper<FlagInputState>(
-            definition: makeFlagInputLand(),
+            reevaluating: makeFlagInputLand(),
             initialState: FlagInputState(),
-            mode: .reevaluation,
-            reevaluationSource: source,
-            autoStartLoops: false
-        )
+            source: source)
         await keeper.stepTickOnce()
         let replayed = await keeper.currentState()
         // From 3.7 a server input's payload is its MessagePack bytes, base64 in the JSON view, so

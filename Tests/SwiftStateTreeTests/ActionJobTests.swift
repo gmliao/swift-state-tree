@@ -447,24 +447,6 @@ struct ActionJobTests {
         #expect(await counts(keeper) == [0, 0])
     }
 
-    // `.actorPath`: an ended core answers `waitForActionJobs` at once while a job still runs (PR B, B2); this settles on the actor's wait
-    @Test("The drain rejects every pending job with landClosed, while their resolvers still hold", .actorPath)
-    func drainCancelsAllJobs() async throws {
-        let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        let amount = ActionJobGates.freshKey()
-        let sequence = try await submitPending(keeper, amount)
-        guard await ActionJobGates.gate(amount).waitUntilEntered() else { return }
-
-        let shutdown = Task { await keeper.forceShutdown() }
-        try await expectRejection(.landClosed) { try await keeper.awaitActionResult(sequence: sequence).boundaryValue }
-        await shutdown.value
-
-        ActionJobGates.gate(amount).release()
-        try await settle(keeper)
-        #expect(await counts(keeper) == [0, 0])
-    }
-
     @Test("Cancelling the caller cancels its job, which ends with the cancellation")
     func callerCancellationCancelsJob() async throws {
         let keeper = await makeKeeper()
@@ -953,17 +935,24 @@ struct ActionJobLimitTests {
             // The canceller settles the race on its own thread and stops there, before its
             // handler returns. The job sees the outcome; the runtime lets it leave its
             // cancellation handler only once the canceller's handler returned.
-            let canceller = Task.detached {
+            // A Foundation thread, not a task: its wait blocks no cooperative pool thread, so the
+            // test blocks one (the job's, in `beforeRaceWaitForTesting`, inherent: the hook is
+            // synchronous) and needs at least two (#1077). Outside a task, `withValue` binds the
+            // hook for the thread, and `cancel()` runs the handler on it.
+            let cancelled = SyncSignal()
+            let canceller = Thread {
                 ResolverDeadline.$afterRaceSettledForTesting.withValue({
                     settled.signal()
                     proceed.wait()
                 }) {
                     caller.cancel()
                 }
+                cancelled.signal()
             }
+            canceller.start()
             _ = try await withinDeadline("the race is settled") { await settled.waitAsync() }
             proceed.signal()
-            await canceller.value
+            _ = try await withinDeadline("the canceller returns") { await cancelled.waitAsync() }
             expectCancellation(try await withinDeadline("the cancelled caller") { await caller.result })
             #expect(metrics.snapshot.abandonedActions == 1, "counted when the race was settled")
             #expect(await counts(keeper) == [1, 0], "the job keeps its place while its resolver runs")
@@ -1104,16 +1093,26 @@ private func joinThroughCanJoin(_ keeper: LandKeeper<ActionJobTestState>, player
     )
 }
 
-/// Abandons one group of `kind` on `keeper` at its deadline; returns the gate holding it.
-private func abandonOne(_ keeper: LandKeeper<ActionJobTestState>, _ kind: ResolverAbandonment.Kind) async throws -> WatermarkGate {
+/// Joins the player whose leave `abandonOne(_:_:joinedKey:)` abandons, outside any deadline
+/// scope, so its ungated resolvers (CanJoin, OnJoin) can't be abandoned in its place.
+private func joinForAbandonedLeave(_ keeper: LandKeeper<ActionJobTestState>) async throws -> Int {
     let key = KindGates.freshKey()
+    try await joinThroughCanJoin(keeper, player: "k\(key)", session: "\(ResolverAbandonment.Kind.onLeave.rawValue)-\(key)")
+    return key
+}
+
+/// Abandons one group of `kind` on `keeper` at its deadline; returns the gate holding it.
+/// `joinedKey`: for `.onLeave`, the key of a player `joinForAbandonedLeave` already joined;
+/// without one the setup join runs here, inside the caller's deadline scope.
+private func abandonOne(_ keeper: LandKeeper<ActionJobTestState>, _ kind: ResolverAbandonment.Kind, joinedKey: Int? = nil) async throws -> WatermarkGate {
+    let key = joinedKey ?? KindGates.freshKey()
     let session = "\(kind.rawValue)-\(key)"
     switch kind {
     case .canJoin, .onJoin:
         // The join times out in its resolvers: it throws, and the group is abandoned.
         await #expect(throws: (any Error).self) { try await joinThroughCanJoin(keeper, player: "k\(key)", session: session) }
     case .onLeave:
-        try await joinThroughCanJoin(keeper, player: "k\(key)", session: session)
+        if joinedKey == nil { try await joinThroughCanJoin(keeper, player: "k\(key)", session: session) }
         // The leave's OnLeave resolvers time out: it throws, and its OnLeave is dropped.
         await #expect(throws: (any Error).self) {
             try await keeper.leave(playerID: PlayerID("k\(key)"), clientID: ClientID("c-k\(key)"), sessionID: SessionID(session))
@@ -1205,29 +1204,32 @@ struct ResolverAbandonmentTests {
         #expect(String(describing: ActionLimitRejection.landAbandonedResolverLimit(limit: 2)).hasPrefix("action rejected: abandoned-resolver limit reached"))
     }
 
-    // `.actorPath`: §15: on the core a cancelled join waits for its resolvers and a cancelled leave applies OnLeave (Public API); this pins the actor's cancellation
-    @Test("Kinds are counted apart: an abandoned join or leave group doesn't count toward the action cap", .actorPath, arguments: [ResolverAbandonment.Kind.canJoin, .onJoin, .onLeave])
-    func kindsAreSeparate(kind: ResolverAbandonment.Kind) async throws {
-        let keeper = await makeKindKeeper("kinds-\(kind.rawValue)")
+    /// The core's version of the per-land cap's kinds (K2-3, replacing the actor-path case): the
+    /// group is abandoned by its deadline, since on the core a cancelled join waits for its
+    /// resolvers and a cancelled leave applies OnLeave.
+    @Test("Kinds are counted apart on the core: a join or leave group abandoned by its deadline doesn't count toward the action cap",
+          arguments: [ResolverAbandonment.Kind.canJoin, .onJoin, .onLeave])
+    func kindsAreSeparateByDeadline(kind: ResolverAbandonment.Kind) async throws {
+        let keeper = await makeKindKeeper("kinds-deadline-\(kind.rawValue)")
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         let metrics = ResolverDeadlineMetrics()
-        let action = ActionJobGates.freshKey()
-        // No wall-clock deadline: the group is abandoned by cancellation once its resolver
-        // enters the gate, so the kind-under-test group is always the one abandoned.
-        let gate = try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, metrics: metrics) {
-            try await abandonOneByGate(keeper, kind)
+        // The leave's setup join runs outside the 10 ms scope: under load its ungated resolvers
+        // could miss that deadline and be abandoned as another kind (#1089 r1, S-5).
+        let joinedKey = kind == .onLeave ? try await joinForAbandonedLeave(keeper) : nil
+        let gate = try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, deadline: .milliseconds(10), metrics: metrics) {
+            try await abandonOne(keeper, kind, joinedKey: joinedKey)
         }
-        defer { gate?.release() }
+        defer { gate.release() }
         try await expectAbandoned(keeper, kind, 1)
-        #expect(metrics.snapshot.timeouts == 0)
         #expect(keeper.abandonmentCounter.count(.action) == 0)
+        let action = ActionJobGates.freshKey()
         try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, metrics: metrics) {
             // The cap is 1 and a group of another kind is abandoned: actions still run.
             let sequence = try await submitPending(keeper, action)
             ActionJobGates.gate(action).release()
             #expect(try await keeper.awaitActionResult(sequence: sequence).boundaryValue.base is Void)
         }
-        gate?.release()
+        gate.release()
         try await expectAbandoned(keeper, kind, 0)
     }
 
@@ -1339,12 +1341,9 @@ struct CacheHitActionReplayTests {
         try await recorder.save(to: path)
 
         let replay = LandKeeper<ActionJobTestState>(
-            definition: makeDefinition(tick: true),
+            reevaluating: makeDefinition(tick: true),
             initialState: ActionJobTestState(),
-            mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            autoStartLoops: false
-        )
+            source: try ReevaluationRecordFile.openSource(filePath: path))
         await replay.stepTickOnce()
         let replayedFirst = await replay.currentState()
         #expect(replayedFirst.total == liveFirst.total)
@@ -1408,12 +1407,9 @@ struct CacheHitActionReplayTests {
 
         // A tickless record's passes replay in tick 0, in the live order.
         let replay = LandKeeper<ActionJobTestState>(
-            definition: makeDefinition(tick: false),
+            reevaluating: makeDefinition(tick: false),
             initialState: ActionJobTestState(),
-            mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            autoStartLoops: false
-        )
+            source: try ReevaluationRecordFile.openSource(filePath: path))
         await replay.stepTickOnce()
         let replayed = await replay.currentState()
         #expect(replayed.total == state.total)

@@ -15,7 +15,7 @@ import Testing
 import SwiftStateTreeTestSupport
 
 extension DifferentialHarness {
-    @Suite("Differential harness self-checks (#555)", .resolverDeadlinesOff, .actorPath)
+    @Suite("Differential harness self-checks (#555)", .resolverDeadlinesOff)
     struct DiffSelfCheckTests {
         /// One real run, the transforms' base: two players, so frames, events and a close exist.
         private func baseRun() async throws -> DiffRunResult {

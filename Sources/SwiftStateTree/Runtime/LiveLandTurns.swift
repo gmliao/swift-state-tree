@@ -588,6 +588,11 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         case let .initializeRecord(submission):
             if let hooks { await hooks.hold(.initializeRecordHandOff) }
             hooks?.noteInitializeRecord(hasSubmission: submission != nil)
+            // A live keeper's `.turnRecord` for the initialization's record (K2-3): the seam the
+            // keeper's `performInitialization` takes it at (`submitTurnRecord`), the record
+            // enqueued and not yet taken. Only with a submission, as the core's other record
+            // effects, which run only when there is one.
+            if submission != nil { await keeperHolds.holds.at(.turnRecord) }
             await submission?.taken()
             result = .initializeRecorded
         case let .destroyResolvers(destroyStep):

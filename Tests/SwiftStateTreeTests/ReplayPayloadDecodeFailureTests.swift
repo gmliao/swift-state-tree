@@ -87,11 +87,9 @@ struct ReplayPayloadDecodeFailureTests {
     static func replay(_ data: Data) async throws -> Replayed {
         let logs = ResolverReplayLogRecords()
         let keeper = LandKeeper<ReplayDecodeState>(
-            definition: definition(),
+            reevaluating: definition(),
             initialState: ReplayDecodeState(),
-            mode: .reevaluation,
-            reevaluationSource: try JSONReevaluationSource(data: data),
-            autoStartLoops: false,
+            source: try JSONReevaluationSource(data: data),
             logger: Logger(label: "replay-decode-failure") { _ in ResolverReplayLogHandler(records: logs) }
         )
         // As for a record from 3.5 on, which lists every refused input.

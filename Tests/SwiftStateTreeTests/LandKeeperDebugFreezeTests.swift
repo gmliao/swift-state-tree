@@ -197,51 +197,6 @@ struct LandKeeperDebugFreezeTests {
     let client = ClientID("c1")
     let session = SessionID("s1")
 
-    // `.actorPath`: holds a tick's `.turnRecord` on a land that records nothing; the core takes that hold only when it hands a recorder submission off, so with no recorder it never arrives
-    @Test("Freeze waits for a tick already running; no tick body starts while frozen", .actorPath)
-    func freezeDrainsRunningTick() async throws {
-        let keeper = LandKeeper<DebugFreezeKeeperState>(
-            definition: makeTickDefinition(),
-            initialState: DebugFreezeKeeperState(),
-            autoStartLoops: false
-        )
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
-
-        // Hold the tick turn at its record: the turn has run, its in-flight count hasn't ended.
-        let record = WatermarkGate()
-        await keeper.installHolds { point in
-            if point == .turnRecord { await record.enterAndWait() }
-        }
-        let tick = Task { await keeper.stepTickOnce() }
-        guard await record.waitUntilEntered() else { return }
-
-        let freezeDone = DoneFlag()
-        let freeze = Task {
-            let drained = await keeper.debugFreeze(generation: 1, timeout: freezeWithoutDeadline)
-            await freezeDone.set()
-            return drained
-        }
-        // The freeze is waiting on the held tick: it registered its waiter with the work in flight.
-        await keeper.waitUntilFreezeWaitsForTesting()
-        #expect(await freezeDone.isDone == false, "freeze returned while a tick was still running")
-        #expect(await keeper.debugInFlightWorkForTesting() == 1)
-
-        await keeper.installHolds(nil)
-        record.release()
-        #expect(await freeze.value)
-        await tick.value
-        #expect(await keeper.currentState().ticks == 1)
-        #expect(await keeper.isDebugFrozen())
-
-        // Frozen: a tick request does not run the tick body.
-        await keeper.stepTickOnce()
-        #expect(await keeper.currentState().ticks == 1)
-
-        await keeper.debugResume(generation: 1)
-        await keeper.stepTickOnce()
-        #expect(await keeper.currentState().ticks == 2)
-    }
-
     @Test("Tickless: an action sent while frozen is held and applied after resume")
     func ticklessActionHeldUntilResume() async throws {
         let keeper = LandKeeper<DebugFreezeKeeperState>(

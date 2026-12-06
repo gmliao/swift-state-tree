@@ -43,7 +43,7 @@ Keep the mode in the condition: `!batch.isEmpty, routesThroughTurn` (`mode == .l
 
 ## Recurrence (#739 review)
 
-The same PR then deleted the sync loop's trailing `syncNowFromTransport` "because a re-evaluation keeper has no transport". One can: `ReevaluationOutputMode.transportAndSink` is public, and the attach check exempts re-evaluation keepers. Such a keeper kept its broadcast-only syncs and silently lost its periodic `syncNow`. The tail is back for `.reevaluation` until #612, and a test drives one sync loop iteration of such a keeper.
+The same PR then deleted the sync loop's trailing `syncNowFromTransport` "because a re-evaluation keeper has no transport". One could: an output mode that also sent through a transport was public then (`ReevaluationOutputMode`, since removed), and the attach check exempted re-evaluation keepers. Such a keeper kept its broadcast-only syncs and silently lost its periodic `syncNow`. The tail came back for `.reevaluation`, with a test that drove one sync loop iteration of such a keeper. (#700 K2-3 later removed `ReevaluationOutputMode`, made the init that builds a re-evaluation keeper take no transport and start no loops, and deleted the actor's sync loop with that test, so the premise holds by construction now.)
 
 - A premise like "mode X never has Y" needs a check against the public API, not against the callers in this repository. Here a public option made the premise false.
 - Deleting a call is the widest change a predicate can make: the call is gone for every mode. List the modes that reach the function before you delete it.

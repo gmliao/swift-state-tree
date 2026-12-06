@@ -130,12 +130,9 @@ private func rewriteRatioAsInteger(atPath path: String) throws {
 /// Replays the record at `path` through its one tick and returns the replayed state.
 private func replayState(path: String) async throws -> SIJSONReplayState {
     let keeper = LandKeeper<SIJSONReplayState>(
-        definition: makeSIJSONReplayLand(),
+        reevaluating: makeSIJSONReplayLand(),
         initialState: SIJSONReplayState(),
-        mode: .reevaluation,
-        reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-        autoStartLoops: false
-    )
+        source: try ReevaluationRecordFile.openSource(filePath: path))
     await keeper.stepTickOnce()
     return await keeper.currentState()
 }
