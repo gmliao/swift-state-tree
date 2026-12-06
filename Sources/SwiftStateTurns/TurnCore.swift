@@ -365,10 +365,20 @@ public final class TurnCore<M: TurnMachine> {
     /// Tests: called in a deadline's entry right after it closed `request` with `.deadline`,
     /// before its `handleAbandoned` steps, so a test can post mail that steps in between (#954
     /// step 1, MF-2).
+    #if DEBUG
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onDeadlineClosedForTesting: ((RequestID) -> Void)?
+    #endif
+
+    /// #954 step 1: while non-nil, `Turn.wait`'s diagnostic is held here instead of calling the
+    /// observer, so a flow's commit runs no injected code after its final check (D27); the
+    /// commit hands them to `onDiagnostic` once it is done.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var heldDiagnostics: [TurnDiagnostic]?
     /// The next boundary's ordinal, counted over every step the core dispatches (inputs,
     /// releases, follow-ups, answers, completions, timers, abandonments) and every entry's own
     /// work (an admission, a completion, a deadline, a timer, a gate's return; plan §3.9); a mailbox

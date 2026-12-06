@@ -226,7 +226,11 @@ extension Turn {
         core.rt.barrierWaiters[caller] = BarrierEntry(key: key, payload: payload, timer: timer)
         core.rt.barrierCounts[key, default: 0] += 1
         core.counters.barrierWaits += 1
-        core.onDiagnostic?(.barrierWait)
+        if core.heldDiagnostics != nil {
+            core.heldDiagnostics?.append(.barrierWait)
+        } else {
+            core.onDiagnostic?(.barrierWait)
+        }
         return .waiting
     }
 
@@ -255,12 +259,17 @@ extension Turn {
     }
 
     /// Whether `caller` still waits for its answer now: it has its continuation, no answer is
-    /// fixed for it, and its `.cancelsCall` task isn't cancelled. #954's flows read their caller's
+    /// fixed for it (nor being fixed by this batch's release, as `wait` reads it), and its
+    /// `.cancelsCall` task isn't cancelled. #954's flows read their caller's
     /// cancel here, at the seam that acts on it, never from a snapshot carried into a later step
     /// (#954 step 1, MF-1).
     @inlinable package func callerWaits(_ caller: InputID) -> Bool {
-        core.waiters[caller] != nil && core.rt.settling[caller]?.answer == nil && !core.isCancelled(caller)
+        core.waiters[caller] != nil && core.rt.settling[caller]?.answer == nil
+            && (core.rt.releasing.isEmpty || !core.rt.releasing.contains(caller)) && !core.isCancelled(caller)
     }
+
+    /// #954 step 1 (a probe mutant only): the core's cancel flag alone, which its hop clears.
+    @inlinable package func callerCancelFlag(_ caller: InputID) -> Bool { core.isCancelled(caller) }
 }
 
 extension MailTurn {
