@@ -155,7 +155,7 @@ extension LandKeeper {
         do {
             // `invoke` throws only from `validate`, before `apply` writes (#593).
             try model.withHandlerStep(behavior, turnSide, ctx) { m, ctx in
-                try handler.invoke(&m.state, ctx)
+                try handler.run(&m.state, ctx)
             }
         } catch {
             noteReplayedInitializeRefusal(error)

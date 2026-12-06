@@ -90,15 +90,15 @@ public struct AnyServerInputHandler<State: StateNodeProtocol>: LandNode {
     let typeIdentifier: String
     /// Where the handler was declared (`fileID:line`), for the duplicate check (#586).
     let site: String?
-    /// Throws only before it writes: from `validate` (#586).
-    private let handler: @Sendable (inout State, any ServerInputPayload, LandContext) throws -> Void
+    /// The handler's stages (#1097): validate and apply, in one call.
+    package let entry: any StagedEntry
     /// `decode(_:)`'s body, which knows the handler's type.
     private let decodePayload: @Sendable (Data) throws -> any ServerInputPayload
 
     init<I: ServerInputPayload>(
         inputType: I.Type,
         site: String?,
-        invoke: @escaping @Sendable (inout State, I, LandContext) throws -> Void
+        entry: some StagedEntry
     ) {
         self.inputType = inputType
         self.typeIdentifier = String(describing: inputType)
@@ -106,14 +106,7 @@ public struct AnyServerInputHandler<State: StateNodeProtocol>: LandNode {
         self.decodePayload = { bytes in
             try ServerInputCodec.decode(I.self, from: bytes)
         }
-        self.handler = { state, input, ctx in
-            // The item's value came from this handler's `decode` (at submit, after the type's
-            // identity check, or when replay built it), so it is an `I`.
-            guard let input = input as? I else {
-                preconditionFailure("server input \(type(of: input)) applied by the handler for \(I.self)")
-            }
-            try invoke(&state, input, ctx)
-        }
+        self.entry = entry
     }
 
     /// Decodes a payload's record bytes as this handler's type, with the record codec: at submit
@@ -125,8 +118,16 @@ public struct AnyServerInputHandler<State: StateNodeProtocol>: LandNode {
         try decodePayload(bytes)
     }
 
-    func invoke(_ state: inout State, input: any ServerInputPayload, ctx: LandContext) throws {
-        try handler(&state, input, ctx)
+    /// Validates and, on an accept, applies. Throws the refusal, before anything is written.
+    func run(_ state: inout State, input: any ServerInputPayload, ctx: LandContext) throws {
+        switch entry.validateApply(&state, input, ctx) {
+        case .applied: return
+        case .refused(let error): throw error
+        case .wrongType:
+            // The item's value came from this handler's `decode` (at submit, after the type's
+            // identity check, or when replay built it), so it is this handler's type.
+            preconditionFailure("server input \(type(of: input)) applied by the handler for \(inputType)")
+        }
     }
 }
 
@@ -147,10 +148,10 @@ public struct AnyServerInputHandler<State: StateNodeProtocol>: LandNode {
 /// even for an input that is then never applied. A check that depends on the land's state
 /// belongs in `validate`, which runs in the input's turn.
 ///
-/// The handler can't throw (#586). An input that can be refused declares `validate:` and
-/// `apply:` instead: `validate` reads the state and may throw, which fails that input alone with
-/// nothing written (it stays recorded, and replay refuses it the same way); `apply` writes and
-/// can't throw.
+/// The handler can't throw (#586). An input that can be refused starts a chain instead,
+/// `HandleServerInput(X.self).validate { } apply: { }`: `validate` reads the state and returns a
+/// `Verdict`, whose refusal fails that input alone with nothing written (it stays recorded, and
+/// replay refuses it the same way); `apply` writes and can't fail.
 ///
 /// One handler per type: a second `HandleServerInput` for the same type is refused at
 /// registration (`LandRegistrationError.duplicateHandlers`).
@@ -168,37 +169,11 @@ public func HandleServerInput<State: StateNodeProtocol, I: ServerInputPayload>(
     line: Int = #line,
     _ body: @escaping @Sendable (inout State, I, LandContext) -> Void
 ) -> AnyServerInputHandler<State> {
-    AnyServerInputHandler(inputType: type, site: "\(fileID):\(line)", invoke: body)
-}
-
-/// Declares a server input type with a handler in two stages (#586): `validate` reads the state,
-/// may throw (the input fails alone, nothing written), and returns the plan; `apply` writes it
-/// and can't throw. Both run in the same turn, back to back.
-public func HandleServerInput<State: StateNodeProtocol, I: ServerInputPayload, Plan>(
-    _ type: I.Type,
-    fileID: String = #fileID,
-    line: Int = #line,
-    validate: @escaping @Sendable (State, I, ValidateContext) throws -> Plan,
-    apply: @escaping @Sendable (inout State, I, Plan, LandContext) -> Void
-) -> AnyServerInputHandler<State> {
-    AnyServerInputHandler(inputType: type, site: "\(fileID):\(line)", invoke: { state, input, ctx in
-        let plan = try validate(state, input, ValidateContext(ctx))
-        apply(&state, input, plan, ctx)
-    })
-}
-
-/// The two-stage form with nothing to pass from `validate` to `apply` (#586).
-public func HandleServerInput<State: StateNodeProtocol, I: ServerInputPayload>(
-    _ type: I.Type,
-    fileID: String = #fileID,
-    line: Int = #line,
-    validate: @escaping @Sendable (State, I, ValidateContext) throws -> Void,
-    apply: @escaping @Sendable (inout State, I, LandContext) -> Void
-) -> AnyServerInputHandler<State> {
-    AnyServerInputHandler(inputType: type, site: "\(fileID):\(line)", invoke: { state, input, ctx in
-        try validate(state, input, ValidateContext(ctx))
-        apply(&state, input, ctx)
-    })
+    AnyServerInputHandler(inputType: type, site: "\(fileID):\(line)", entry: TypedEntry<State, I, Void, Void, Void>(
+        validate: acceptAll,
+        apply: { state, input, _, _, ctx in body(&state, input, ctx) },
+        respond: noResponse
+    ))
 }
 
 // MARK: - Record form

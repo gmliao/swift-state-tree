@@ -138,7 +138,7 @@ let onceNodeCases: [OnceNodeCase] = [
     OnceNodeCase("OnInitialize", onInitializeA, onInitializeB) { land in
         guard let initialize = land.lifetimeHandlers.onInitialize else { return false }
         var state = OnceNodeState()
-        try initialize.invoke(&state, onceContext())
+        try initialize.run(&state, onceContext())
         return state.count == 1
     },
     OnceNodeCase("OnFinalize", onFinalizeA, onFinalizeB) { countAfter($0.lifetimeHandlers.onFinalize) == 10 },

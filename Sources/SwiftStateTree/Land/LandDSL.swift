@@ -694,12 +694,18 @@ public func PersistSnapshot<State: StateNodeProtocol>(
 }
 
 /// Installs OnInitialize's handler and its resolvers in the config: every form goes through here.
+/// The resolvers' declaration builds through the entry's prepare.
 func initializeDirective<State: StateNodeProtocol>(
     site: String,
     _ handler: InitializeHandler<State>,
-    resolvers: ResolverDeclaration<State>?,
     onResolverFailure: InitializeResolverFailure
 ) -> LifetimeDirective<State> {
+    let entry = handler.entry
+    let resolvers = entry.declaration.map { info in
+        ResolverDeclaration<State>(names: info.names, servicesType: info.servicesType, site: info.site) { state, ctx in
+            entry.prepare(state, NoEntryInput(), ctx)
+        }
+    }
     return { config in
         guard config.claim(.onInitialize, at: site) else { return }
         config.onInitialize = handler
@@ -713,8 +719,8 @@ func initializeDirective<State: StateNodeProtocol>(
 /// This handler is executed once when the Land is created, before any players join.
 /// It can use resolvers to load initial configuration or setup data.
 ///
-/// The body can't throw (#593). An initialization that can be refused uses
-/// `OnInitialize(validate:apply:)`: a `validate` throw fails the initialization with nothing
+/// The body can't throw (#593). An initialization that can be refused starts a chain:
+/// `OnInitialize().validate { } apply: { }`, whose refusal fails the initialization with nothing
 /// written.
 ///
 /// - Parameter body: The synchronous closure to execute.
@@ -723,7 +729,11 @@ public func OnInitialize<State: StateNodeProtocol>(
     line: Int = #line,
     _ body: @escaping @Sendable (inout State, LandContext) -> Void
 ) -> LifetimeDirective<State> {
-    initializeDirective(site: "\(fileID):\(line)", InitializeHandler(body), resolvers: nil, onResolverFailure: .failLand)
+    initializeDirective(site: "\(fileID):\(line)", InitializeHandler(entry: TypedEntry<State, NoEntryInput, Void, Void, Void>(
+        validate: acceptAll,
+        apply: { state, _, _, _, ctx in body(&state, ctx) },
+        respond: noResponse
+    )), onResolverFailure: .failLand)
 }
 
 /// What a land does when one of its OnInitialize resolvers throws (#238). A timeout
@@ -739,43 +749,6 @@ public enum InitializeResolverFailure: Sendable, Equatable {
     /// failing resolver's (the behaviour before #238). The handler must check every output it
     /// reads.
     case `continue`
-}
-
-/// Registers OnInitialize in two stages (#593): `validate` reads the state and may throw;
-/// `apply` writes the plan `validate` returned and can't throw.
-///
-/// A `validate` throw fails the initialization, as an OnInitialize resolver that throws with
-/// `.failLand` does: nothing is written, the land is torn down without its destroy handlers, and
-/// a waiting join gets the retryable `JOIN_DENIED`.
-///
-/// Example:
-/// ```swift
-/// OnInitialize(
-///     validate: { (state: RoomState, ctx: ValidateContext) throws -> Int in
-///         guard state.maxPlayers == 0 else { throw RoomSetupError.alreadySetUp }
-///         return 4
-///     },
-///     apply: { (state: inout RoomState, maxPlayers: Int, ctx: LandContext) in
-///         state.maxPlayers = maxPlayers
-///     })
-/// ```
-public func OnInitialize<State: StateNodeProtocol, Plan>(
-    fileID: String = #fileID,
-    line: Int = #line,
-    validate: @escaping @Sendable (State, ValidateContext) throws -> Plan,
-    apply: @escaping @Sendable (inout State, Plan, LandContext) -> Void
-) -> LifetimeDirective<State> {
-    initializeDirective(site: "\(fileID):\(line)", InitializeHandler(validate: validate, apply: apply), resolvers: nil, onResolverFailure: .failLand)
-}
-
-/// OnInitialize in two stages with nothing to pass from `validate` to `apply` (#593).
-public func OnInitialize<State: StateNodeProtocol>(
-    fileID: String = #fileID,
-    line: Int = #line,
-    validate: @escaping @Sendable (State, ValidateContext) throws -> Void,
-    apply: @escaping @Sendable (inout State, LandContext) -> Void
-) -> LifetimeDirective<State> {
-    initializeDirective(site: "\(fileID):\(line)", InitializeHandler(validate: validate, apply: apply), resolvers: nil, onResolverFailure: .failLand)
 }
 
 /// Registers a handler called when the Land is finalizing (before shutdown).
@@ -907,35 +880,23 @@ public enum LandDSL<State: StateNodeProtocol, Services: Sendable> {
 
 // MARK: - DSL Helpers
 
-// Action and event handlers can't throw after they write (#586). The single-closure forms take
-// a non-throwing body. An input that can be refused declares `validate:` and `apply:`:
-// `validate` reads the state (a constant), may throw, and returns a plan; `apply` writes it and
-// can't throw. They run in the same turn, back to back, so the check can't go stale before the
-// write. A `validate` throw fails the input alone with nothing written: an action's caller gets
-// the error (`ACTION_HANDLER_ERROR`; a tick land's caller had its ACK at intake).
+// Action and event handlers can't throw after they write (#586). The closure-only forms are
+// apply alone; an input that can be refused starts a chain (`HandleAction(X.self).validate { }
+// apply: { }`, LandDSL+Chain.swift): `validate` reads the state (a constant) and returns a
+// `Verdict`; `apply` writes and can't fail. They run in the same call, back to back, so the check
+// can't go stale before the write. A refusal fails the input alone with nothing written: an
+// action's caller gets the error (`ACTION_HANDLER_ERROR`; a tick land's caller had its ACK at
+// intake).
 
-/// The type-erased action handler both forms build: `invoke` throws only from the payload type
-/// check or `validate`, before anything is written.
-func makeActionHandler<State: StateNodeProtocol, A: ActionPayload>(
+/// The node every action form builds, from its entry.
+func actionHandler<State: StateNodeProtocol, A: ActionPayload>(
     _ type: A.Type,
     site: String,
-    resolvers: ResolverDeclaration<(State, Any)>?,
-    invoke: @escaping @Sendable (inout State, A, LandContext) throws -> A.Response
+    entry: some StagedEntry
 ) -> AnyActionHandler<State> {
     // The associated type, which every conformance has: `getResponseType()`'s default ends the
     // process for a type without `@Payload` (#521).
-    AnyActionHandler(
-        type: type,
-        responseType: A.Response.self,
-        site: site,
-        invoke: { state, anyAction, ctx in
-            guard let action = anyAction as? A else {
-                throw LandError.invalidActionType
-            }
-            return try invoke(&state, action, ctx)
-        },
-        resolvers: resolvers
-    )
+    AnyActionHandler(type: type, responseType: A.Response.self, site: site, entry: entry)
 }
 
 /// Registers an action handler that can't fail.
@@ -944,7 +905,7 @@ func makeActionHandler<State: StateNodeProtocol, A: ActionPayload>(
 ///   - type: The Action type to handle.
 ///   - body: The handler closure. It receives the state, the action, and the context, and
 ///           returns the action's declared response (`A.Response`). It can't throw (#586): an
-///           action that can be refused uses `HandleAction(_:validate:apply:)`.
+///           action that can be refused starts a chain: `HandleAction(X.self).validate { } apply: { }`.
 /// - Returns: A type-erased `AnyActionHandler`.
 ///
 /// One handler per action type: a second `HandleAction` for the same type, in any form, is
@@ -955,66 +916,11 @@ public func HandleAction<State: StateNodeProtocol, A: ActionPayload>(
     line: Int = #line,
     _ body: @escaping @Sendable (inout State, A, LandContext) -> A.Response
 ) -> AnyActionHandler<State> {
-    makeActionHandler(type, site: "\(fileID):\(line)", resolvers: nil, invoke: body)
-}
-
-/// Registers an action handler in two stages (#586).
-///
-/// Example:
-/// ```swift
-/// HandleAction(BuyAction.self,
-///     validate: { (state: ShopState, action: BuyAction, ctx: ValidateContext) throws -> BuyPlan in
-///         guard let item = state.shop[action.itemID] else { throw ShopError.notFound }
-///         guard (state.players[ctx.playerID]?.gold ?? 0) >= item.price else { throw ShopError.noGold }
-///         return BuyPlan(item: item)
-///     },
-///     apply: { (state: inout ShopState, action: BuyAction, plan: BuyPlan, ctx: LandContext) -> BuyResponse in
-///         state.players[ctx.playerID]?.gold -= plan.item.price
-///         state.players[ctx.playerID]?.items.append(plan.item)
-///         return BuyResponse(ok: true)
-///     })
-/// ```
-public func HandleAction<State: StateNodeProtocol, A: ActionPayload, Plan>(
-    _ type: A.Type,
-    fileID: String = #fileID,
-    line: Int = #line,
-    validate: @escaping @Sendable (State, A, ValidateContext) throws -> Plan,
-    apply: @escaping @Sendable (inout State, A, Plan, LandContext) -> A.Response
-) -> AnyActionHandler<State> {
-    makeActionHandler(type, site: "\(fileID):\(line)", resolvers: nil, invoke: twoStage(validate, apply))
-}
-
-/// The two-stage form with nothing to pass from `validate` to `apply` (#586).
-public func HandleAction<State: StateNodeProtocol, A: ActionPayload>(
-    _ type: A.Type,
-    fileID: String = #fileID,
-    line: Int = #line,
-    validate: @escaping @Sendable (State, A, ValidateContext) throws -> Void,
-    apply: @escaping @Sendable (inout State, A, LandContext) -> A.Response
-) -> AnyActionHandler<State> {
-    makeActionHandler(type, site: "\(fileID):\(line)", resolvers: nil, invoke: twoStage(validate, apply))
-}
-
-/// `validate` then `apply`, as one call that throws only from `validate`.
-private func twoStage<State, Input, Plan, Output>(
-    _ validate: @escaping @Sendable (State, Input, ValidateContext) throws -> Plan,
-    _ apply: @escaping @Sendable (inout State, Input, Plan, LandContext) -> Output
-) -> @Sendable (inout State, Input, LandContext) throws -> Output {
-    { state, input, ctx in
-        let plan = try validate(state, input, ValidateContext(ctx))
-        return apply(&state, input, plan, ctx)
-    }
-}
-
-/// `validate` then `apply`, with no plan.
-private func twoStage<State, Input, Output>(
-    _ validate: @escaping @Sendable (State, Input, ValidateContext) throws -> Void,
-    _ apply: @escaping @Sendable (inout State, Input, LandContext) -> Output
-) -> @Sendable (inout State, Input, LandContext) throws -> Output {
-    { state, input, ctx in
-        try validate(state, input, ValidateContext(ctx))
-        return apply(&state, input, ctx)
-    }
+    actionHandler(type, site: "\(fileID):\(line)", entry: TypedEntry<State, A, Void, Void, A.Response>(
+        validate: acceptAll,
+        apply: { state, action, _, _, ctx in body(&state, action, ctx) },
+        respond: { $0 }
+    ))
 }
 
 /// Registers an event handler that can't fail, for a specific event payload type.
@@ -1022,7 +928,7 @@ private func twoStage<State, Input, Output>(
 /// - Parameters:
 ///   - type: The Client Event type to handle.
 ///   - body: The handler closure. It can't throw (#586): an event that can be refused uses
-///           `HandleEvent(_:validate:apply:)`.
+///           `HandleEvent(X.self).validate { } apply: { }`.
 /// - Returns: A type-erased `AnyClientEventHandler`.
 ///
 /// Client events are fire-and-forget and take no resolvers; load data an event needs in an
@@ -1034,31 +940,11 @@ public func HandleEvent<State: StateNodeProtocol, E: ClientEventPayload>(
     line: Int = #line,
     _ body: @escaping @Sendable (inout State, E, LandContext) -> Void
 ) -> AnyClientEventHandler<State> {
-    AnyClientEventHandler(eventType: type, site: "\(fileID):\(line)", invoke: body)
-}
-
-/// Registers an event handler in two stages (#586). A `validate` throw fails the event alone with
-/// nothing written. On a tickless land the error goes back to the client as an error payload; on
-/// a tick land it is only logged.
-public func HandleEvent<State: StateNodeProtocol, E: ClientEventPayload, Plan>(
-    _ type: E.Type,
-    fileID: String = #fileID,
-    line: Int = #line,
-    validate: @escaping @Sendable (State, E, ValidateContext) throws -> Plan,
-    apply: @escaping @Sendable (inout State, E, Plan, LandContext) -> Void
-) -> AnyClientEventHandler<State> {
-    AnyClientEventHandler(eventType: type, site: "\(fileID):\(line)", invoke: twoStage(validate, apply))
-}
-
-/// The two-stage form with nothing to pass from `validate` to `apply` (#586).
-public func HandleEvent<State: StateNodeProtocol, E: ClientEventPayload>(
-    _ type: E.Type,
-    fileID: String = #fileID,
-    line: Int = #line,
-    validate: @escaping @Sendable (State, E, ValidateContext) throws -> Void,
-    apply: @escaping @Sendable (inout State, E, LandContext) -> Void
-) -> AnyClientEventHandler<State> {
-    AnyClientEventHandler(eventType: type, site: "\(fileID):\(line)", invoke: twoStage(validate, apply))
+    AnyClientEventHandler(eventType: type, site: "\(fileID):\(line)", entry: TypedEntry<State, E, Void, Void, Void>(
+        validate: acceptAll,
+        apply: { state, event, _, _, ctx in body(&state, event, ctx) },
+        respond: noResponse
+    ))
 }
 
 // MARK: - Server Event Registration

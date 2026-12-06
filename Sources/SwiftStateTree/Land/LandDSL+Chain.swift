@@ -62,20 +62,14 @@ extension Verdict {
         }
     }
 
-    /// The plan, or the refusal thrown: today's nodes run a throwing validate.
-    func planOrThrow() throws -> Plan {
-        switch self {
-        case .accept(let plan): return plan
-        case .refuse(let error): throw error
-        }
-    }
 }
 
 
 // MARK: - HandleAction
 
-/// The start of an action handler's chain: `HandleAction(X.self)`, followed by `.validate`,
-/// `.prepare`, or nothing but a trailing closure (the apply-only shorthand).
+/// The start of an action handler's chain: `HandleAction(X.self)`, followed by `.validate` or
+/// `.prepare`. With a trailing closure instead, `HandleAction(X.self) { ... }` is the apply-only
+/// shorthand.
 public struct ActionChain<A: ActionPayload>: Sendable {
     let site: String
 }
@@ -94,15 +88,17 @@ public func HandleAction<A: ActionPayload>(
 }
 
 extension ActionChain {
+
     /// validate, then apply with the plan it returned.
     public func validate<State: StateNodeProtocol, Plan>(
         _ validate: @escaping @Sendable (State, A, ValidateContext) -> Verdict<Plan>,
         apply: @escaping @Sendable (inout State, A, Plan, LandContext) -> A.Response
     ) -> AnyActionHandler<State> {
-        makeActionHandler(A.self, site: site, resolvers: nil) { state, action, ctx in
-            let plan = try validate(state, action, ValidateContext(ctx)).planOrThrow()
-            return apply(&state, action, plan, ctx)
-        }
+        actionHandler(A.self, site: site, entry: TypedEntry<State, A, Void, Plan, A.Response>(
+            validate: { s, i, _, c in validate(s, i, c) },
+            apply: { s, i, _, p, c in apply(&s, i, p, c) },
+            respond: { $0 }
+        ))
     }
 
     /// validate with no plan, then apply.
@@ -110,12 +106,12 @@ extension ActionChain {
         _ validate: @escaping @Sendable (State, A, ValidateContext) -> Verdict<Void>,
         apply: @escaping @Sendable (inout State, A, LandContext) -> A.Response
     ) -> AnyActionHandler<State> {
-        makeActionHandler(A.self, site: site, resolvers: nil) { state, action, ctx in
-            try validate(state, action, ValidateContext(ctx)).planOrThrow()
-            return apply(&state, action, ctx)
-        }
+        actionHandler(A.self, site: site, entry: TypedEntry<State, A, Void, Void, A.Response>(
+            validate: { s, i, _, c in validate(s, i, c) },
+            apply: { s, i, _, _, c in apply(&s, i, c) },
+            respond: { $0 }
+        ))
     }
-
 
     /// prepare (1 resolver), then apply with the outputs.
     public func prepare<State: StateNodeProtocol, Services: Sendable, R1: Resolver>(
@@ -123,37 +119,35 @@ extension ActionChain {
         apply: @escaping @Sendable (inout State, A, R1.Output?, LandContext) -> A.Response
     ) -> ResolvingNode<AnyActionHandler<State>, Services> where R1.Dependencies == Services {
         let r1 = ResolverSlot(R1.self)
-        return ResolvingNode(makeActionHandler(
-            A.self,
-            site: site,
-            resolvers: actionResolvers(A.self, names: [r1.name], services: Services.self, site: site) { state, action, ctx in
-                r1.executors(prepare(state, action, ctx))
+        return ResolvingNode(actionHandler(A.self, site: site, entry: TypedEntry<State, A, R1.Output?, Void, A.Response>(
+            declaration: ResolverDeclarationInfo(names: [r1.name], servicesType: Services.self, site: site),
+            prepare: { s, i, c in
+                r1.executors(prepare(s, i, c))
             },
-            invoke: { state, action, ctx in
-                apply(&state, action, r1.output(in: ctx), ctx)
-            }
-        ))
+            outputs: { ctx in r1.output(in: ctx) },
+            validate: acceptAll,
+            apply: { s, i, o, _, c in apply(&s, i, o, c) },
+            respond: { $0 }
+        )))
     }
 
-    /// prepare (1 resolver), validate, then apply.
+    /// prepare (1 resolver), validate, then apply with the plan.
     public func prepare<State: StateNodeProtocol, Services: Sendable, R1: Resolver, Plan>(
         _ prepare: @escaping @Sendable (State, A, ValidateContext) -> R1?,
         validate: @escaping @Sendable (State, A, R1.Output?, ValidateContext) -> Verdict<Plan>,
         apply: @escaping @Sendable (inout State, A, R1.Output?, Plan, LandContext) -> A.Response
     ) -> ResolvingNode<AnyActionHandler<State>, Services> where R1.Dependencies == Services {
         let r1 = ResolverSlot(R1.self)
-        return ResolvingNode(makeActionHandler(
-            A.self,
-            site: site,
-            resolvers: actionResolvers(A.self, names: [r1.name], services: Services.self, site: site) { state, action, ctx in
-                r1.executors(prepare(state, action, ctx))
+        return ResolvingNode(actionHandler(A.self, site: site, entry: TypedEntry<State, A, R1.Output?, Plan, A.Response>(
+            declaration: ResolverDeclarationInfo(names: [r1.name], servicesType: Services.self, site: site),
+            prepare: { s, i, c in
+                r1.executors(prepare(s, i, c))
             },
-            invoke: { state, action, ctx in
-                let outputs = r1.output(in: ctx)
-                let plan = try validate(state, action, outputs, ValidateContext(ctx)).planOrThrow()
-                return apply(&state, action, outputs, plan, ctx)
-            }
-        ))
+            outputs: { ctx in r1.output(in: ctx) },
+            validate: { s, i, o, c in validate(s, i, o, c) },
+            apply: { s, i, o, p, c in apply(&s, i, o, p, c) },
+            respond: { $0 }
+        )))
     }
 
     /// prepare (1 resolver), validate with no plan, then apply.
@@ -163,18 +157,16 @@ extension ActionChain {
         apply: @escaping @Sendable (inout State, A, R1.Output?, LandContext) -> A.Response
     ) -> ResolvingNode<AnyActionHandler<State>, Services> where R1.Dependencies == Services {
         let r1 = ResolverSlot(R1.self)
-        return ResolvingNode(makeActionHandler(
-            A.self,
-            site: site,
-            resolvers: actionResolvers(A.self, names: [r1.name], services: Services.self, site: site) { state, action, ctx in
-                r1.executors(prepare(state, action, ctx))
+        return ResolvingNode(actionHandler(A.self, site: site, entry: TypedEntry<State, A, R1.Output?, Void, A.Response>(
+            declaration: ResolverDeclarationInfo(names: [r1.name], servicesType: Services.self, site: site),
+            prepare: { s, i, c in
+                r1.executors(prepare(s, i, c))
             },
-            invoke: { state, action, ctx in
-                let outputs = r1.output(in: ctx)
-                try validate(state, action, outputs, ValidateContext(ctx)).planOrThrow()
-                return apply(&state, action, outputs, ctx)
-            }
-        ))
+            outputs: { ctx in r1.output(in: ctx) },
+            validate: { s, i, o, c in validate(s, i, o, c) },
+            apply: { s, i, o, _, c in apply(&s, i, o, c) },
+            respond: { $0 }
+        )))
     }
 
     /// prepare (2 resolvers), then apply with the outputs.
@@ -183,47 +175,45 @@ extension ActionChain {
         apply: @escaping @Sendable (inout State, A, (R1.Output?, R2.Output?), LandContext) -> A.Response
     ) -> ResolvingNode<AnyActionHandler<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services {
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self)
-        return ResolvingNode(makeActionHandler(
-            A.self,
-            site: site,
-            resolvers: actionResolvers(A.self, names: [r1.name, r2.name], services: Services.self, site: site) { state, action, ctx in
-                let value = prepare(state, action, ctx)
+        return ResolvingNode(actionHandler(A.self, site: site, entry: TypedEntry<State, A, (R1.Output?, R2.Output?), Void, A.Response>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name], servicesType: Services.self, site: site),
+            prepare: { s, i, c in
+                let value = prepare(s, i, c)
                 var executors: [any AnyResolverExecutor] = []
                 executors.reserveCapacity(2)
                 r1.append(value.0, to: &executors)
                 r2.append(value.1, to: &executors)
                 return executors
             },
-            invoke: { state, action, ctx in
-                apply(&state, action, (r1.output(in: ctx), r2.output(in: ctx)), ctx)
-            }
-        ))
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx)) },
+            validate: acceptAll,
+            apply: { s, i, o, _, c in apply(&s, i, o, c) },
+            respond: { $0 }
+        )))
     }
 
-    /// prepare (2 resolvers), validate, then apply.
+    /// prepare (2 resolvers), validate, then apply with the plan.
     public func prepare<State: StateNodeProtocol, Services: Sendable, R1: Resolver, R2: Resolver, Plan>(
         _ prepare: @escaping @Sendable (State, A, ValidateContext) -> (R1?, R2?),
         validate: @escaping @Sendable (State, A, (R1.Output?, R2.Output?), ValidateContext) -> Verdict<Plan>,
         apply: @escaping @Sendable (inout State, A, (R1.Output?, R2.Output?), Plan, LandContext) -> A.Response
     ) -> ResolvingNode<AnyActionHandler<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services {
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self)
-        return ResolvingNode(makeActionHandler(
-            A.self,
-            site: site,
-            resolvers: actionResolvers(A.self, names: [r1.name, r2.name], services: Services.self, site: site) { state, action, ctx in
-                let value = prepare(state, action, ctx)
+        return ResolvingNode(actionHandler(A.self, site: site, entry: TypedEntry<State, A, (R1.Output?, R2.Output?), Plan, A.Response>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name], servicesType: Services.self, site: site),
+            prepare: { s, i, c in
+                let value = prepare(s, i, c)
                 var executors: [any AnyResolverExecutor] = []
                 executors.reserveCapacity(2)
                 r1.append(value.0, to: &executors)
                 r2.append(value.1, to: &executors)
                 return executors
             },
-            invoke: { state, action, ctx in
-                let outputs = (r1.output(in: ctx), r2.output(in: ctx))
-                let plan = try validate(state, action, outputs, ValidateContext(ctx)).planOrThrow()
-                return apply(&state, action, outputs, plan, ctx)
-            }
-        ))
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx)) },
+            validate: { s, i, o, c in validate(s, i, o, c) },
+            apply: { s, i, o, p, c in apply(&s, i, o, p, c) },
+            respond: { $0 }
+        )))
     }
 
     /// prepare (2 resolvers), validate with no plan, then apply.
@@ -233,23 +223,21 @@ extension ActionChain {
         apply: @escaping @Sendable (inout State, A, (R1.Output?, R2.Output?), LandContext) -> A.Response
     ) -> ResolvingNode<AnyActionHandler<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services {
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self)
-        return ResolvingNode(makeActionHandler(
-            A.self,
-            site: site,
-            resolvers: actionResolvers(A.self, names: [r1.name, r2.name], services: Services.self, site: site) { state, action, ctx in
-                let value = prepare(state, action, ctx)
+        return ResolvingNode(actionHandler(A.self, site: site, entry: TypedEntry<State, A, (R1.Output?, R2.Output?), Void, A.Response>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name], servicesType: Services.self, site: site),
+            prepare: { s, i, c in
+                let value = prepare(s, i, c)
                 var executors: [any AnyResolverExecutor] = []
                 executors.reserveCapacity(2)
                 r1.append(value.0, to: &executors)
                 r2.append(value.1, to: &executors)
                 return executors
             },
-            invoke: { state, action, ctx in
-                let outputs = (r1.output(in: ctx), r2.output(in: ctx))
-                try validate(state, action, outputs, ValidateContext(ctx)).planOrThrow()
-                return apply(&state, action, outputs, ctx)
-            }
-        ))
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx)) },
+            validate: { s, i, o, c in validate(s, i, o, c) },
+            apply: { s, i, o, _, c in apply(&s, i, o, c) },
+            respond: { $0 }
+        )))
     }
 }
 
@@ -271,15 +259,17 @@ public func HandleEvent<E: ClientEventPayload>(
 }
 
 extension EventChain {
+
     /// validate, then apply with the plan it returned.
     public func validate<State: StateNodeProtocol, Plan>(
         _ validate: @escaping @Sendable (State, E, ValidateContext) -> Verdict<Plan>,
         apply: @escaping @Sendable (inout State, E, Plan, LandContext) -> Void
     ) -> AnyClientEventHandler<State> {
-        AnyClientEventHandler(eventType: E.self, site: site, invoke: { state, input, ctx in
-            let plan = try validate(state, input, ValidateContext(ctx)).planOrThrow()
-            apply(&state, input, plan, ctx)
-        })
+        AnyClientEventHandler(eventType: E.self, site: site, entry: TypedEntry<State, E, Void, Plan, Void>(
+            validate: { s, i, _, c in validate(s, i, c) },
+            apply: { s, i, _, p, c in apply(&s, i, p, c) },
+            respond: noResponse
+        ))
     }
 
     /// validate with no plan, then apply.
@@ -287,10 +277,11 @@ extension EventChain {
         _ validate: @escaping @Sendable (State, E, ValidateContext) -> Verdict<Void>,
         apply: @escaping @Sendable (inout State, E, LandContext) -> Void
     ) -> AnyClientEventHandler<State> {
-        AnyClientEventHandler(eventType: E.self, site: site, invoke: { state, input, ctx in
-            try validate(state, input, ValidateContext(ctx)).planOrThrow()
-            apply(&state, input, ctx)
-        })
+        AnyClientEventHandler(eventType: E.self, site: site, entry: TypedEntry<State, E, Void, Void, Void>(
+            validate: { s, i, _, c in validate(s, i, c) },
+            apply: { s, i, _, _, c in apply(&s, i, c) },
+            respond: noResponse
+        ))
     }
 }
 
@@ -311,15 +302,17 @@ public func HandleServerInput<I: ServerInputPayload>(
 }
 
 extension ServerInputChain {
+
     /// validate, then apply with the plan it returned.
     public func validate<State: StateNodeProtocol, Plan>(
         _ validate: @escaping @Sendable (State, I, ValidateContext) -> Verdict<Plan>,
         apply: @escaping @Sendable (inout State, I, Plan, LandContext) -> Void
     ) -> AnyServerInputHandler<State> {
-        AnyServerInputHandler(inputType: I.self, site: site, invoke: { state, input, ctx in
-            let plan = try validate(state, input, ValidateContext(ctx)).planOrThrow()
-            apply(&state, input, plan, ctx)
-        })
+        AnyServerInputHandler(inputType: I.self, site: site, entry: TypedEntry<State, I, Void, Plan, Void>(
+            validate: { s, i, _, c in validate(s, i, c) },
+            apply: { s, i, _, p, c in apply(&s, i, p, c) },
+            respond: noResponse
+        ))
     }
 
     /// validate with no plan, then apply.
@@ -327,10 +320,11 @@ extension ServerInputChain {
         _ validate: @escaping @Sendable (State, I, ValidateContext) -> Verdict<Void>,
         apply: @escaping @Sendable (inout State, I, LandContext) -> Void
     ) -> AnyServerInputHandler<State> {
-        AnyServerInputHandler(inputType: I.self, site: site, invoke: { state, input, ctx in
-            try validate(state, input, ValidateContext(ctx)).planOrThrow()
-            apply(&state, input, ctx)
-        })
+        AnyServerInputHandler(inputType: I.self, site: site, entry: TypedEntry<State, I, Void, Void, Void>(
+            validate: { s, i, _, c in validate(s, i, c) },
+            apply: { s, i, _, _, c in apply(&s, i, c) },
+            respond: noResponse
+        ))
     }
 }
 
@@ -359,15 +353,17 @@ public func OnInitialize(
 }
 
 extension InitializeChain {
+
     /// validate, then apply with the plan it returned.
     public func validate<State: StateNodeProtocol, Plan>(
         _ validate: @escaping @Sendable (State, ValidateContext) -> Verdict<Plan>,
         apply: @escaping @Sendable (inout State, Plan, LandContext) -> Void
     ) -> LifetimeDirective<State> {
-        initializeDirective(site: site, InitializeHandler(invoke: { state, ctx in
-            let plan = try validate(state, ValidateContext(ctx)).planOrThrow()
-            apply(&state, plan, ctx)
-        }), resolvers: nil, onResolverFailure: onResolverFailure)
+        initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, Void, Plan, Void>(
+            validate: { s, _, _, c in validate(s, c) },
+            apply: { s, _, _, p, c in apply(&s, p, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure)
     }
 
     /// validate with no plan, then apply.
@@ -375,12 +371,12 @@ extension InitializeChain {
         _ validate: @escaping @Sendable (State, ValidateContext) -> Verdict<Void>,
         apply: @escaping @Sendable (inout State, LandContext) -> Void
     ) -> LifetimeDirective<State> {
-        initializeDirective(site: site, InitializeHandler(invoke: { state, ctx in
-            try validate(state, ValidateContext(ctx)).planOrThrow()
-            apply(&state, ctx)
-        }), resolvers: nil, onResolverFailure: onResolverFailure)
+        initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, Void, Void, Void>(
+            validate: { s, _, _, c in validate(s, c) },
+            apply: { s, _, _, _, c in apply(&s, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure)
     }
-
 
     /// prepare (1 resolver), then apply with the outputs.
     public func prepare<State: StateNodeProtocol, Services: Sendable, R1: Resolver>(
@@ -388,37 +384,35 @@ extension InitializeChain {
         apply: @escaping @Sendable (inout State, R1.Output?, LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services {
         let r1 = ResolverSlot(R1.self)
-        return ResolvingNode(initializeDirective(
-            site: site,
-            InitializeHandler(invoke: { state, ctx in
-                apply(&state, r1.output(in: ctx), ctx)
-            }),
-            resolvers: ResolverDeclaration(names: [r1.name], servicesType: Services.self, site: site) { state, ctx in
-                r1.executors(prepare(state, ctx))
+        return ResolvingNode(initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, R1.Output?, Void, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                r1.executors(prepare(s, c))
             },
-            onResolverFailure: onResolverFailure
-        ))
+            outputs: { ctx in r1.output(in: ctx) },
+            validate: acceptAll,
+            apply: { s, _, o, _, c in apply(&s, o, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure))
     }
 
-    /// prepare (1 resolver), validate, then apply.
+    /// prepare (1 resolver), validate, then apply with the plan.
     public func prepare<State: StateNodeProtocol, Services: Sendable, R1: Resolver, Plan>(
         _ prepare: @escaping @Sendable (State, ValidateContext) -> R1?,
         validate: @escaping @Sendable (State, R1.Output?, ValidateContext) -> Verdict<Plan>,
         apply: @escaping @Sendable (inout State, R1.Output?, Plan, LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services {
         let r1 = ResolverSlot(R1.self)
-        return ResolvingNode(initializeDirective(
-            site: site,
-            InitializeHandler(invoke: { state, ctx in
-                let outputs = r1.output(in: ctx)
-                let plan = try validate(state, outputs, ValidateContext(ctx)).planOrThrow()
-                apply(&state, outputs, plan, ctx)
-            }),
-            resolvers: ResolverDeclaration(names: [r1.name], servicesType: Services.self, site: site) { state, ctx in
-                r1.executors(prepare(state, ctx))
+        return ResolvingNode(initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, R1.Output?, Plan, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                r1.executors(prepare(s, c))
             },
-            onResolverFailure: onResolverFailure
-        ))
+            outputs: { ctx in r1.output(in: ctx) },
+            validate: { s, _, o, c in validate(s, o, c) },
+            apply: { s, _, o, p, c in apply(&s, o, p, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure))
     }
 
     /// prepare (1 resolver), validate with no plan, then apply.
@@ -428,18 +422,16 @@ extension InitializeChain {
         apply: @escaping @Sendable (inout State, R1.Output?, LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services {
         let r1 = ResolverSlot(R1.self)
-        return ResolvingNode(initializeDirective(
-            site: site,
-            InitializeHandler(invoke: { state, ctx in
-                let outputs = r1.output(in: ctx)
-                try validate(state, outputs, ValidateContext(ctx)).planOrThrow()
-                apply(&state, outputs, ctx)
-            }),
-            resolvers: ResolverDeclaration(names: [r1.name], servicesType: Services.self, site: site) { state, ctx in
-                r1.executors(prepare(state, ctx))
+        return ResolvingNode(initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, R1.Output?, Void, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                r1.executors(prepare(s, c))
             },
-            onResolverFailure: onResolverFailure
-        ))
+            outputs: { ctx in r1.output(in: ctx) },
+            validate: { s, _, o, c in validate(s, o, c) },
+            apply: { s, _, o, _, c in apply(&s, o, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure))
     }
 
     /// prepare (2 resolvers), then apply with the outputs.
@@ -448,47 +440,45 @@ extension InitializeChain {
         apply: @escaping @Sendable (inout State, (R1.Output?, R2.Output?), LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services {
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self)
-        return ResolvingNode(initializeDirective(
-            site: site,
-            InitializeHandler(invoke: { state, ctx in
-                apply(&state, (r1.output(in: ctx), r2.output(in: ctx)), ctx)
-            }),
-            resolvers: ResolverDeclaration(names: [r1.name, r2.name], servicesType: Services.self, site: site) { state, ctx in
-                let value = prepare(state, ctx)
+        return ResolvingNode(initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, (R1.Output?, R2.Output?), Void, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                let value = prepare(s, c)
                 var executors: [any AnyResolverExecutor] = []
                 executors.reserveCapacity(2)
                 r1.append(value.0, to: &executors)
                 r2.append(value.1, to: &executors)
                 return executors
             },
-            onResolverFailure: onResolverFailure
-        ))
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx)) },
+            validate: acceptAll,
+            apply: { s, _, o, _, c in apply(&s, o, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure))
     }
 
-    /// prepare (2 resolvers), validate, then apply.
+    /// prepare (2 resolvers), validate, then apply with the plan.
     public func prepare<State: StateNodeProtocol, Services: Sendable, R1: Resolver, R2: Resolver, Plan>(
         _ prepare: @escaping @Sendable (State, ValidateContext) -> (R1?, R2?),
         validate: @escaping @Sendable (State, (R1.Output?, R2.Output?), ValidateContext) -> Verdict<Plan>,
         apply: @escaping @Sendable (inout State, (R1.Output?, R2.Output?), Plan, LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services {
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self)
-        return ResolvingNode(initializeDirective(
-            site: site,
-            InitializeHandler(invoke: { state, ctx in
-                let outputs = (r1.output(in: ctx), r2.output(in: ctx))
-                let plan = try validate(state, outputs, ValidateContext(ctx)).planOrThrow()
-                apply(&state, outputs, plan, ctx)
-            }),
-            resolvers: ResolverDeclaration(names: [r1.name, r2.name], servicesType: Services.self, site: site) { state, ctx in
-                let value = prepare(state, ctx)
+        return ResolvingNode(initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, (R1.Output?, R2.Output?), Plan, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                let value = prepare(s, c)
                 var executors: [any AnyResolverExecutor] = []
                 executors.reserveCapacity(2)
                 r1.append(value.0, to: &executors)
                 r2.append(value.1, to: &executors)
                 return executors
             },
-            onResolverFailure: onResolverFailure
-        ))
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx)) },
+            validate: { s, _, o, c in validate(s, o, c) },
+            apply: { s, _, o, p, c in apply(&s, o, p, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure))
     }
 
     /// prepare (2 resolvers), validate with no plan, then apply.
@@ -498,23 +488,21 @@ extension InitializeChain {
         apply: @escaping @Sendable (inout State, (R1.Output?, R2.Output?), LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services {
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self)
-        return ResolvingNode(initializeDirective(
-            site: site,
-            InitializeHandler(invoke: { state, ctx in
-                let outputs = (r1.output(in: ctx), r2.output(in: ctx))
-                try validate(state, outputs, ValidateContext(ctx)).planOrThrow()
-                apply(&state, outputs, ctx)
-            }),
-            resolvers: ResolverDeclaration(names: [r1.name, r2.name], servicesType: Services.self, site: site) { state, ctx in
-                let value = prepare(state, ctx)
+        return ResolvingNode(initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, (R1.Output?, R2.Output?), Void, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                let value = prepare(s, c)
                 var executors: [any AnyResolverExecutor] = []
                 executors.reserveCapacity(2)
                 r1.append(value.0, to: &executors)
                 r2.append(value.1, to: &executors)
                 return executors
             },
-            onResolverFailure: onResolverFailure
-        ))
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx)) },
+            validate: { s, _, o, c in validate(s, o, c) },
+            apply: { s, _, o, _, c in apply(&s, o, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure))
     }
 
     /// prepare (3 resolvers), then apply with the outputs.
@@ -523,13 +511,10 @@ extension InitializeChain {
         apply: @escaping @Sendable (inout State, (R1.Output?, R2.Output?, R3.Output?), LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services, R3.Dependencies == Services {
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self), r3 = ResolverSlot(R3.self)
-        return ResolvingNode(initializeDirective(
-            site: site,
-            InitializeHandler(invoke: { state, ctx in
-                apply(&state, (r1.output(in: ctx), r2.output(in: ctx), r3.output(in: ctx)), ctx)
-            }),
-            resolvers: ResolverDeclaration(names: [r1.name, r2.name, r3.name], servicesType: Services.self, site: site) { state, ctx in
-                let value = prepare(state, ctx)
+        return ResolvingNode(initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, (R1.Output?, R2.Output?, R3.Output?), Void, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name, r3.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                let value = prepare(s, c)
                 var executors: [any AnyResolverExecutor] = []
                 executors.reserveCapacity(3)
                 r1.append(value.0, to: &executors)
@@ -537,26 +522,24 @@ extension InitializeChain {
                 r3.append(value.2, to: &executors)
                 return executors
             },
-            onResolverFailure: onResolverFailure
-        ))
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx), r3.output(in: ctx)) },
+            validate: acceptAll,
+            apply: { s, _, o, _, c in apply(&s, o, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure))
     }
 
-    /// prepare (3 resolvers), validate, then apply.
+    /// prepare (3 resolvers), validate, then apply with the plan.
     public func prepare<State: StateNodeProtocol, Services: Sendable, R1: Resolver, R2: Resolver, R3: Resolver, Plan>(
         _ prepare: @escaping @Sendable (State, ValidateContext) -> (R1?, R2?, R3?),
         validate: @escaping @Sendable (State, (R1.Output?, R2.Output?, R3.Output?), ValidateContext) -> Verdict<Plan>,
         apply: @escaping @Sendable (inout State, (R1.Output?, R2.Output?, R3.Output?), Plan, LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services, R3.Dependencies == Services {
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self), r3 = ResolverSlot(R3.self)
-        return ResolvingNode(initializeDirective(
-            site: site,
-            InitializeHandler(invoke: { state, ctx in
-                let outputs = (r1.output(in: ctx), r2.output(in: ctx), r3.output(in: ctx))
-                let plan = try validate(state, outputs, ValidateContext(ctx)).planOrThrow()
-                apply(&state, outputs, plan, ctx)
-            }),
-            resolvers: ResolverDeclaration(names: [r1.name, r2.name, r3.name], servicesType: Services.self, site: site) { state, ctx in
-                let value = prepare(state, ctx)
+        return ResolvingNode(initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, (R1.Output?, R2.Output?, R3.Output?), Plan, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name, r3.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                let value = prepare(s, c)
                 var executors: [any AnyResolverExecutor] = []
                 executors.reserveCapacity(3)
                 r1.append(value.0, to: &executors)
@@ -564,8 +547,11 @@ extension InitializeChain {
                 r3.append(value.2, to: &executors)
                 return executors
             },
-            onResolverFailure: onResolverFailure
-        ))
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx), r3.output(in: ctx)) },
+            validate: { s, _, o, c in validate(s, o, c) },
+            apply: { s, _, o, p, c in apply(&s, o, p, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure))
     }
 
     /// prepare (3 resolvers), validate with no plan, then apply.
@@ -575,15 +561,10 @@ extension InitializeChain {
         apply: @escaping @Sendable (inout State, (R1.Output?, R2.Output?, R3.Output?), LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services, R3.Dependencies == Services {
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self), r3 = ResolverSlot(R3.self)
-        return ResolvingNode(initializeDirective(
-            site: site,
-            InitializeHandler(invoke: { state, ctx in
-                let outputs = (r1.output(in: ctx), r2.output(in: ctx), r3.output(in: ctx))
-                try validate(state, outputs, ValidateContext(ctx)).planOrThrow()
-                apply(&state, outputs, ctx)
-            }),
-            resolvers: ResolverDeclaration(names: [r1.name, r2.name, r3.name], servicesType: Services.self, site: site) { state, ctx in
-                let value = prepare(state, ctx)
+        return ResolvingNode(initializeDirective(site: site, InitializeHandler(entry: TypedEntry<State, NoEntryInput, (R1.Output?, R2.Output?, R3.Output?), Void, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name, r3.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                let value = prepare(s, c)
                 var executors: [any AnyResolverExecutor] = []
                 executors.reserveCapacity(3)
                 r1.append(value.0, to: &executors)
@@ -591,8 +572,11 @@ extension InitializeChain {
                 r3.append(value.2, to: &executors)
                 return executors
             },
-            onResolverFailure: onResolverFailure
-        ))
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx), r3.output(in: ctx)) },
+            validate: { s, _, o, c in validate(s, o, c) },
+            apply: { s, _, o, _, c in apply(&s, o, c) },
+            respond: noResponse
+        )), onResolverFailure: onResolverFailure))
     }
 }
 

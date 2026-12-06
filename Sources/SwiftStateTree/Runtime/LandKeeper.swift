@@ -4459,14 +4459,14 @@ extension KeeperModel {
         // no value (a cache hit) has nothing to wait for: it is delivered here, as an action
         // without resolvers, outside the job lane and its caps (#825).
         var job: (executors: [any AnyResolverExecutor], ctx: LandContext)?
-        if let resolvers = handler.resolvers {
+        if handler.entry.declaration != nil {
             let ctx = makeContext(behavior, side,
                 playerID: playerID,
                 clientID: clientID,
                 sessionID: sessionID,
                 tickId: lastCommittedTickId
             )
-            let executors = resolvers.build((state, decodedAction), ValidateContext(ctx))
+            let executors = handler.entry.prepare(state, decodedAction, ValidateContext(ctx))
             if !executors.isEmpty { job = (executors, ctx) }
         }
         let becomesJob = job != nil
@@ -6286,7 +6286,7 @@ extension KeeperModel {
             // before `apply` writes and with nothing emitted (#593).
             do {
                 try withHandlerStep(behavior, side, ctx) { m, ctx in
-                    try handler.invoke(&m.state, ctx)
+                    try handler.run(&m.state, ctx)
                 }
             } catch {
                 behavior.logger.error("❌ OnInitialize's validate threw during re-evaluation: nothing is written", metadata: [
@@ -6419,7 +6419,7 @@ extension KeeperModel {
             // Execute handler and capture response
             // Throws only from the type check or `validate`, before anything is written (#586).
             let response = try withHandlerStep(behavior, side, ctx) { m, ctx in
-                try handler.invokeTyped(&m.state, action: decodedAction, ctx: ctx)
+                try handler.run(&m.state, action: decodedAction, ctx: ctx)
             }
             return .action(response: response)
 
@@ -6486,7 +6486,7 @@ extension KeeperModel {
             // Throws only from `validate`, before anything is written (#586).
             var ranHandler = true
             try withHandlerStep(behavior, side, ctx) { m, ctx in
-                ranHandler = try handler.invokeDecoded(&m.state, event: decoded, ctx: ctx)
+                ranHandler = try handler.run(&m.state, event: decoded, ctx: ctx)
             }
             if !ranHandler {
                 // A hand-built handler whose type differs from its descriptor's: skipped, as when
@@ -6527,7 +6527,7 @@ extension KeeperModel {
             let input = try inputItem.decoded.get()
             // Throws only from `validate`, before anything is written (#586).
             try withHandlerStep(behavior, side, ctx) { m, ctx in
-                try handler.invoke(&m.state, input: input, ctx: ctx)
+                try handler.run(&m.state, input: input, ctx: ctx)
             }
 
         case .landFailure:
@@ -7385,7 +7385,7 @@ extension KeeperModel {
         do {
             // `invoke` throws only from `validate`, before `apply` writes (#593).
             try withHandlerStep(behavior, side, ctx) { m, ctx in
-                try handler.invoke(&m.state, ctx)
+                try handler.run(&m.state, ctx)
             }
         } catch {
             return .failure(error)

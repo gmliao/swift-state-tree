@@ -443,15 +443,15 @@ struct TwoPhaseHandlerTests {
         #expect(first.hasPrefix("SwiftStateTreeTests/TwoPhaseHandlerTests.swift:") && first != second)
     }
 
-    @Test("AnyActionHandler's public two-stage init answers with the action's Response and is refused as a duplicate too")
+    @Test("A chain-built node held outside the builder answers with the action's Response and is refused as a duplicate too")
     func erasedActionHandlerInit() async throws {
-        let handler = AnyActionHandler<TwoPhaseState>(TwoPhasePlanAction.self, validate: { (state: TwoPhaseState, action: TwoPhasePlanAction, _: ValidateContext) -> Int in
-            guard action.amount > 0 else { throw TwoPhaseRefused(reason: "not positive") }
-            return state.total + action.amount
-        }, apply: { (state: inout TwoPhaseState, _: TwoPhasePlanAction, total: Int, _: LandContext) in
+        let handler: AnyActionHandler<TwoPhaseState> = HandleAction(TwoPhasePlanAction.self).validate { state, action, _ -> Verdict<Int> in
+            guard action.amount > 0 else { return .refuse(TwoPhaseRefused(reason: "not positive")) }
+            return .accept(state.total + action.amount)
+        } apply: { state, _, total, _ in
             state.total = total
             return TwoPhaseAck(total: total)
-        })
+        }
         #expect(handler.getResponseType() == TwoPhaseAck.self)
         #expect(handler.site?.hasPrefix("SwiftStateTreeTests/TwoPhaseHandlerTests.swift:") == true)
         let definition = Land("erased-action", using: TwoPhaseState.self) {

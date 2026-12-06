@@ -217,7 +217,7 @@ enum LandBuilder {
         checkContextResolvers("OnLeave", onLeaveResolverExecutors)
         checkContextResolvers("OnDestroyWhenEmpty", lifetimeConfig.onDestroyWhenEmptyResolverExecutors)
         for handler in actionHandlers {
-            if let declaration = handler.resolvers {
+            if let declaration = handler.entry.declaration {
                 check("HandleAction(\(String(describing: handler.handledType)))", declaration.names, declaration.servicesType, declaration.site)
             }
         }
