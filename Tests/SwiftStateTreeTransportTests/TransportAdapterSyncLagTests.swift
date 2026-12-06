@@ -4,6 +4,7 @@ import Testing
 @testable import SwiftStateTreeMessagePack
 import SwiftStateTreeTestSupport
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import Logging
 
 @StateNodeBuilder
 struct SyncLagTestState: StateNodeProtocol {
@@ -190,7 +191,8 @@ struct TransportAdapterSyncLagTests {
         fragileToken: Int = 0,
         holds: HoldRegistry<TransportAdapterHoldPoint>? = nil,
         policy: SyncLagPolicy? = nil,
-        captureJoinCommits: Bool = false
+        captureJoinCommits: Bool = false,
+        logger: Logger? = nil
     ) async throws -> Fixture {
         // nil: the environment's side (`USE_SYNC_TABLES`), so the suite runs on either.
         var envConfig = TransportEnvConfig.fromEnvironment()
@@ -210,7 +212,8 @@ struct TransportAdapterSyncLagTests {
                     message: .messagepack, stateUpdate: .opcodeMessagePack, pathIndex: false, fieldMerge: false, syncSequence: true
                 )
                 : TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray, syncSequence: syncSequence),
-            pathHashes: binary ? syncLagPathHashes : nil
+            pathHashes: binary ? syncLagPathHashes : nil,
+            logger: logger
         )
         await transport.setDelegate(adapter)
         let clock = SyncLagManualClock()
@@ -835,6 +838,46 @@ struct TransportAdapterSyncLagTests {
         #expect(await f.adapter.syncLagDroppedAcks == 1)
     }
 
+    /// #1105: a log handler is user code. One that calls the keeper's facade while the lag close
+    /// it reports is logged must run after the sync commit, so the commit is whole: the phase's
+    /// frames go out to the other session, then the refusal fails the land.
+    @Test("A log handler that calls the facade runs after the sync commit: the lag close's phase sends its frames, then the land fails (#1105)")
+    func lagCloseLogRunsAfterTheCommit() async throws {
+        let reentry = LagLogReentry()
+        let logger = Logger(label: "sync-lag-log") { _ in LagLogReentryHandler(reentry: reentry) }
+        let f = try await makeFixture(keeperTransport: true, logger: logger)
+        let second = SessionID("sess-lag-2"), secondClient = ClientID("cli-lag-2")
+        await f.adapter.onConnect(sessionID: second, clientID: secondClient)
+        try await simulateRouterJoin(
+            adapter: f.adapter, keeper: f.keeper, sessionID: second, clientID: secondClient, playerID: PlayerID("player-lag-2")
+        )
+        let latest = try #require(try await f.stateFrames().last).seq
+        await f.ack(latest)
+        await f.ack(latest, from: second)
+        // A frame the first session never acks: it goes silent past the ack timeout, while the
+        // second keeps acking.
+        try await f.bump()
+        let unacked = try #require(try await f.stateFrames().last).seq
+        await f.ack(unacked, from: second)
+        f.clock.advance(10.5)
+        await f.ack(unacked, from: second)
+        let keeper = f.keeper
+        reentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: a log handler run by the sync commit calls the facade, which refuses it
+        let commitsBefore = await f.adapter.syncPhaseCommitsForTesting
+        // The silent session's action: it still sends, it only stopped acking.
+        try await f.change()
+        await f.adapter.syncNow()
+        let adapter = f.adapter
+        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() })
+        #expect(await f.adapter.syncLagUnresponsiveCloses == 1)
+        #expect(reentry.fired == 1, "the lag close's log line didn't run the handler")
+        #expect(f.keeper.failure?.kind == .keeperReentry, "\(String(describing: f.keeper.failure))")
+        // The action's turn may run an in-turn sync before `syncNow`: at least one phase committed.
+        #expect(await f.adapter.syncPhaseCommitsForTesting > commitsBefore, "the phase committed")
+        // The commit was whole: the gate was open when its frames were enqueued.
+        #expect(try await !f.stateFrames().isEmpty, "the committed phase sent no frame: the handler ran inside the commit")
+    }
+
     @Test("Silent past the ack timeout: closed as unresponsive")
     func unresponsiveClose() async throws {
         let f = try await makeFixture()
@@ -860,5 +903,46 @@ private final class LagArrivalCounter: @unchecked Sendable {
         defer { lock.unlock() }
         count += 1
         return count - 1
+    }
+}
+
+/// Runs its armed body once, from a log handler (#1105).
+private final class LagLogReentry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+    private var fires = 0
+
+    func arm(_ body: @escaping @Sendable () -> Void) { lock.withLock { self.body = body } }
+
+    func fire() {
+        guard let body = lock.withLock({ () -> (@Sendable () -> Void)? in defer { self.body = nil }; return self.body }) else { return }
+        lock.withLock { fires += 1 }
+        body()
+    }
+
+    var fired: Int { lock.withLock { fires } }
+}
+
+/// Fires `reentry` when the adapter logs a lag close: a handler that calls the keeper's facade.
+private struct LagLogReentryHandler: LogHandler {
+    let reentry: LagLogReentry
+    var logLevel: Logger.Level = .trace
+    var metadata: Logger.Metadata = [:]
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+        get { metadata[key] }
+        set { metadata[key] = newValue }
+    }
+
+    func log(
+        level: Logger.Level,
+        message: Logger.Message,
+        metadata: Logger.Metadata?,
+        source: String,
+        file: String,
+        function: String,
+        line: UInt
+    ) {
+        if message.description == "Closing a lagging session" { reentry.fire() }
     }
 }
