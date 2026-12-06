@@ -233,11 +233,6 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         syncPlanFaultForTesting = fault
     }
 
-    /// Installs `syncCommitWriteHookForTesting` (tests only).
-    func setSyncCommitWriteHookForTesting(_ hook: (@Sendable () -> Void)?) {
-        syncCommitWriteHookForTesting = hook
-    }
-
     /// Sets the optional detail on recorded sync outputs, in place of the environment's.
     func setSyncStreamDetail(_ detail: SyncStreamRecordingDetail) {
         syncStreamDetail = detail
@@ -842,9 +837,9 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// Tests only: called at the end of every sync plan, after its diffs were staged and its
     /// frames encoded. A throw fails the plan there.
     private var syncPlanFaultForTesting: (@Sendable () throws -> Void)?
-    /// Tests: runs in the commit right after the typed tables' writes, where a user `Hashable`
-    /// key's `hash(into:)` and `==` run (#1101), to stand in for such code.
-    private var syncCommitWriteHookForTesting: (@Sendable () -> Void)?
+    /// The log lines of the sync commit in progress, emitted when it ends (`logAfterCommit`);
+    /// nil outside a commit.
+    private var commitLogs: [() -> Void]?
     /// `setJoinFlipHeldForTesting`.
     private var joinFlipHeldForTesting = false
     /// Thrown by a joiner's firstSync plan (`planFirstSync`) when set (tests only).
@@ -1045,9 +1040,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // A replay runs in a headless reevaluation keeper; no adapter serves one (#612).
         precondition(keeper.isLive, "TransportAdapter binds only a live LandKeeper")
         self.keeper = keeper
-        // The keeper core's limits (`LiveLandTurns.init`). B1's core reads no clock; B2's lag does
+        // The keeper core's limits (`LandTurnCoreLimits`). B1's core reads no clock; B2's lag does
         // (plan §3, S5), so a test passes its clock here.
-        self.core = TurnCore(AdapterMachine(), queueLimit: 1024, maxReleasesPerBatch: 64, clock: clock)
+        self.core = TurnCore(
+            AdapterMachine(), queueLimit: LandTurnCoreLimits.queueLimit,
+            maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock
+        )
         self.authenticatesPlayers = authenticatesPlayers
         self.transport = transport
         _ = transportSendQueue
@@ -1959,6 +1957,16 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// Fails an in-turn join with `reason`: its waiter resumes with it, and the session never
     /// flips. The record stays (the session remains excluded from recipients) until the
     /// session's disconnect removes it; `removeRecord` removes it now.
+    /// `emit`, now, or when the sync commit in progress ends (#1105): a log handler runs no
+    /// earlier than the end of the commit it reports from.
+    private func logAfterCommit(_ emit: @escaping () -> Void) {
+        if commitLogs != nil {
+            commitLogs?.append(emit)
+        } else {
+            emit()
+        }
+    }
+
     private func failInTurnJoin(sessionID: SessionID, reason: JoinFlipError, removeRecord: Bool = false) {
         discardHeldEvents(of: sessionID, includingQueued: removeRecord)
         discardDeferredInbound(of: sessionID)
@@ -1969,10 +1977,13 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         }
         guard let waiter = joinWaiters[sessionID], waiter.result == nil else { return }
         inTurnJoinFailures[reason, default: 0] += 1
-        logger.info("Join failed before it completed", metadata: [
-            "sessionID": .string(sessionID.rawValue),
-            "reason": .string("\(reason)"),
-        ])
+        let logger = self.logger
+        logAfterCommit {
+            logger.info("Join failed before it completed", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "reason": .string("\(reason)"),
+            ])
+        }
         waiter.resolve(.failure(reason))
     }
 
@@ -3874,12 +3885,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             syncLagProfilerCounters?.addSyncLag(.init(unresponsiveCloses: 1))
             reason = "unresponsive"
         }
-        logger.warning("Closing a lagging session", metadata: [
-            "landID": .string(landID),
-            "sessionID": .string(sessionID.rawValue),
-            "code": .stringConvertible(code),
-            "reason": .string(reason),
-        ])
+        let logger = self.logger, landID = self.landID
+        logAfterCommit {
+            logger.warning("Closing a lagging session", metadata: [
+                "landID": .string(landID),
+                "sessionID": .string(sessionID.rawValue),
+                "code": .stringConvertible(code),
+                "reason": .string(reason),
+            ])
+        }
         endAndCloseSession(sessionID, code: code, reason: reason)
     }
 
@@ -4238,11 +4252,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         let now = ContinuousClock.now
         if let last = lastJoiningEventDropLog, now - last < .seconds(10) { return }
         lastJoiningEventDropLog = now
-        if logger.logLevel <= .debug {
-            logger.debug("Targeted events to a joining session were not delivered", metadata: [
-                "dropped": .stringConvertible(count),
-                "droppedTotal": .stringConvertible(eventsDroppedForJoiningSessions),
-            ])
+        let logger = self.logger, total = eventsDroppedForJoiningSessions
+        logAfterCommit {
+            if logger.logLevel <= .debug {
+                logger.debug("Targeted events to a joining session were not delivered", metadata: [
+                    "dropped": .stringConvertible(count),
+                    "droppedTotal": .stringConvertible(total),
+                ])
+            }
         }
     }
 
@@ -4413,7 +4430,17 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// each dictionary key and set element (`syncTableOwnedCopy`), so a user `Hashable` key's
     /// `hash(into:)` and `==` run here, and a facade call from them is refused (#1101). The
     /// caches already written are the failing land's; nothing visible from outside follows.
+    /// The commit's log lines are emitted after it (`logAfterCommit`).
     private func commitSyncPhase(_ plan: SyncPhasePlan, isSyncCycle: Bool) throws {
+        // A log handler is user code, which may call the keeper's facade and close the gate. The
+        // log lines this commit produces wait until it ends, so none runs between the gate check
+        // below and the flips and frames after it (#1105).
+        commitLogs = []
+        defer {
+            let logs = commitLogs ?? []
+            commitLogs = nil
+            for emit in logs { emit() }
+        }
         // First, the writes that run user code; the gate is checked after them, so on a land they
         // failed no sync-stream draft is kept, no join flips, no waiter resolves, no event is
         // consumed and no frame or lag moves (#1101). The stream's drafts read the plan's digest,
@@ -4421,7 +4448,6 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         syncEngine.applyStaged(plan.staged)
         broadcastTables?.apply(plan.stagedTables)
         perPlayerTables?.apply(plan.stagedPerPlayerTables)
-        syncCommitWriteHookForTesting?()
         if let failure = outputGate.failure {
             keyScopeResetPending = true
             throw failure

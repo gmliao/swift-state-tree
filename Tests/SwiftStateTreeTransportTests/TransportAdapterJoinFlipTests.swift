@@ -18,7 +18,26 @@ import SwiftStateTreeTestSupport
 struct JoinFlipTestState: StateNodeProtocol {
     @Sync(.broadcast)
     var joins: Int = 0
+    /// Written by a fixture's tick with `memberTicks` only (#1105).
+    @Sync(.broadcast)
+    var members: [JoinFlipMember: Int] = [:]
 }
+
+/// #1105: a user `Hashable` dictionary key whose `hash(into:)` runs `joinFlipMemberReentry`'s
+/// armed body, standing in for a key whose hashing calls the keeper's facade. The commit's
+/// typed-table write re-inserts every key (`syncTableOwnedCopy`), so it hashes there.
+@PlainData
+struct JoinFlipMember: Hashable, Sendable, CustomStringConvertible {
+    var n: Int
+    func hash(into hasher: inout Hasher) {
+        _ = joinFlipMemberReentry.fire()
+        hasher.combine(n)
+    }
+    var description: String { "m\(n)" }
+}
+
+/// Armed by the test that hashes a `JoinFlipMember` in the commit.
+private let joinFlipMemberReentry = TickReentry()
 
 @Payload
 struct JoinFlipTestEvent: ServerEventPayload {
@@ -104,18 +123,25 @@ private final class TickReentry: @unchecked Sendable {
 
     func arm(_ body: @escaping @Sendable () -> Void) { lock.withLock { self.body = body } }
 
+    private var fires = 0
+
     /// Runs the armed body, if any; true when one ran.
     func fire() -> Bool {
         guard let body = lock.withLock({ () -> (@Sendable () -> Void)? in defer { self.body = nil }; return self.body }) else { return false }
+        lock.withLock { fires += 1 }
         body()
         return true
     }
+
+    /// How many armed bodies ran.
+    var fired: Int { lock.withLock { fires } }
 }
 
 /// `tick`: a land with an hourly tick and its loops started (periodic sync, stepped by hand);
 /// otherwise tickless with no periodic sync. `tickReentry`: the tick handler runs its armed body
-/// and then emits an event, so a test sees whether that tick's events went out.
-private func makeFixture(tick: Bool, onJoin: Bool = true, tickReentry: TickReentry? = nil) async -> Fixture {
+/// and then emits an event, so a test sees whether that tick's events went out. `memberTicks`:
+/// each tick adds a `JoinFlipMember` key, so every sync phase writes the map (#1105).
+private func makeFixture(tick: Bool, onJoin: Bool = true, tickReentry: TickReentry? = nil, memberTicks: Bool = false) async -> Fixture {
     let definition: LandDefinition<JoinFlipTestState>
     switch (tick, onJoin) {
     case (true, true):
@@ -127,7 +153,8 @@ private func makeFixture(tick: Bool, onJoin: Bool = true, tickReentry: TickReent
                 }
             }
             Lifetime {
-                Tick(every: .seconds(3600)) { _, ctx in
+                Tick(every: .seconds(3600)) { state, ctx in
+                    if memberTicks { state.members[JoinFlipMember(n: state.members.count)] = state.members.count }
                     if tickReentry?.fire() == true { ctx.emitEvent(JoinFlipTestEvent(note: "after the re-entry"), to: .all) }
                 }
             }
@@ -174,7 +201,9 @@ private func makeFixture(tick: Bool, onJoin: Bool = true, tickReentry: TickReent
     await adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
     await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
     await keeper.setTransport(adapter)
-    if tick { await firstTickSleep.waitUntilReached() }
+    if tick {
+        #expect(await withinHangBound { await firstTickSleep.waitUntilReached() }, "the tick loop never wrote its first deadline")
+    }
     return Fixture(keeper: keeper, adapter: adapter, sent: sent)
 }
 
@@ -786,10 +815,16 @@ private func joinOnTickLand(_ f: Fixture, session: SessionID, player: PlayerID) 
     let registered = TestGate()
     await f.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await registered.arrive() })
     let join = Task { try await joinInTurn(f, session: session, player: player) }
+    // An early exit opens the hold and cancels the join, so nothing stays parked (#1105).
+    defer {
+        registered.open()
+        join.cancel()
+    }
     try #require(await registered.waitForArrivals(1), "\(session.rawValue) registered")
-    await f.keeper.stepTickOnce()
+    try await stepTick(f)
     registered.open()
     await f.adapter.installHolds(nil)
+    try #require(await withinHangBound { _ = await join.result }, "the join never returned")
     #expect(try await join.value.completedInTurn, "the tick flipped the join")
     let outbound = f.adapter
     #expect(await withinHangBound { await outbound.waitForOutboundIdleForTesting() })
@@ -966,19 +1001,21 @@ struct JoinFlipAfterNotedFailureTests {
     }
 
     /// #1101: the commit runs user code itself. The typed tables' writes re-insert each
-    /// dictionary key and set element, so a user `Hashable` key's `hash(into:)` and `==` run
-    /// after the gate check before the commit. The commit's write hook stands in for such a key,
-    /// calling the facade from inside those writes.
+    /// dictionary key and set element, so a user `Hashable` key's `hash(into:)` runs after
+    /// the gate check before the commit (#1105: a real key, `JoinFlipMember`). The plan's end
+    /// arms its hashing, so the first hash after that is the commit's, which calls the facade.
     @Test("user code in the commit's table writes that calls the facade commits nothing visible: the ready join doesn't flip, no frame goes out (#1101)")
     func commitTimeReentryCommitsNothing() async throws {
-        let f = await makeFixture(tick: true)
+        let f = await makeFixture(tick: true, memberTicks: true)
         let (s1, join, joinGate) = try await readyJoinBesideAMember(f)
-        let reentry = TickReentry()
         let keeper = f.keeper
-        reentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: user code in the commit's table writes calls the facade, which refuses it
-        await f.adapter.setSyncCommitWriteHookForTesting { _ = reentry.fire() }
+        let firedBefore = joinFlipMemberReentry.fired
+        await f.adapter.setSyncPlanFaultForTesting {
+            joinFlipMemberReentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: a map key's hash(into:) in the commit's table writes calls the facade, which refuses it
+        }
         try await expectPhaseCommitsNothing(f, s1, join: join, joinGate: joinGate)
-        await f.adapter.setSyncCommitWriteHookForTesting(nil)
+        await f.adapter.setSyncPlanFaultForTesting(nil)
+        #expect(joinFlipMemberReentry.fired == firedBefore + 1, "the key's hash didn't run in the commit")
     }
 
     @Test("a rebind to another adapter during the hold doesn't escape the noted failure (#704, plan test 8)")
@@ -1004,6 +1041,13 @@ struct JoinFlipAfterNotedFailureTests {
 
 }
 
+/// One tick, bounded (#1105). `stepTickOnce` ignores cancellation, so the bound only ends the
+/// test's wait: a tick that hangs is reported, not stopped.
+private func stepTick(_ f: Fixture, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    let keeper = f.keeper
+    try #require(await withinHangBound { await keeper.stepTickOnce() }, "the tick never returned", sourceLocation: sourceLocation)
+}
+
 /// A joined member, which would get the phase's diff, and a second join held ready to flip in
 /// the next phase (its join timeout off).
 private func readyJoinBesideAMember(_ f: Fixture) async throws -> (SessionID, Task<TransportAdapter<JoinFlipTestState>.JoinResult, any Error>, TestGate) {
@@ -1016,12 +1060,21 @@ private func readyJoinBesideAMember(_ f: Fixture) async throws -> (SessionID, Ta
         .on(.joinSyncRequested) { await joinGate.arrive() }
         .hook)
     let join = Task { try await joinInTurn(f, session: s1, player: PlayerID("p1")) }
-    defer { returned.open() }
+    // An early exit opens both holds and cancels the join, so nothing stays parked (#1105).
+    var handedOff = false
+    defer {
+        returned.open()
+        if !handedOff {
+            joinGate.open()
+            join.cancel()
+        }
+    }
     try #require(await returned.waitForArrivals(1), "the keeper join didn't return")
-    await f.keeper.stepTickOnce()
+    try await stepTick(f)
     returned.open()
     try #require(await joinGate.waitForArrivals(1), "the join didn't register")
     try #require(await f.adapter.hasJoinsAwaitingSyncForTesting(), "a ready, unflipped join")
+    handedOff = true
     return (s1, join, joinGate)
 }
 
@@ -1038,7 +1091,7 @@ private func expectPhaseCommitsNothing(
     let flipsBefore = await f.adapter.inTurnJoinFlips
     let commitsBefore = await f.adapter.syncPhaseCommitsForTesting
     let appliedBefore = await f.keeper.reentriesAppliedInCallForTesting
-    await f.keeper.stepTickOnce()
+    try await stepTick(f)
     #expect(f.keeper.failure?.kind == .keeperReentry, "\(String(describing: f.keeper.failure))")
     #expect(await f.keeper.reentriesAppliedInCallForTesting == appliedBefore + 1, "the phase's call out applied the refusal")
     // What tells a commit that went on apart (the mutant): the commit count, the join still
