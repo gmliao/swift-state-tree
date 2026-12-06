@@ -1347,6 +1347,9 @@ class Fakes(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        # run.sh needs a real node: without one, fail the class once with the prerequisite (#1075).
+        if shutil.which("node") is None:
+            raise RuntimeError("node not found: install Node 20, CI uses setup-node@v4 (run.sh needs node)")
         root = pathlib.Path(tempfile.mkdtemp())
         cls.addClassCleanup(shutil.rmtree, root, True)
         cls.topic = root / "deep-research" / TOPIC.name

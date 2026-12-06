@@ -37,14 +37,21 @@ extension LiveLandTurns {
     /// its call `.refused` and fails the land in that step. Every port call a core step makes
     /// goes through `callOut`, the two sync queries' witnesses included (Review r1 on #997,
     /// MF1). A callback from user code outside any frame (the sync handler, a payload's
-    /// `encode(to:)` for the fallback record) is applied right after that call, and the step's
-    /// own backstop applies any other one in the same step: `endOfStep`, from the count when
-    /// `handle` or `answer` began. `handleAbandoned` and `handleWaitEnded` take no baseline; their
-    /// port calls are all inside frames.
+    /// `encode(to:)` for the fallback record) is applied right after that call. A callback from
+    /// a handler (a tick or an input's body) is applied at the start of the turn's output step
+    /// (`runTurnOutputs`), before anything of that step goes out (#1089 r1, MF-1); a turn with no
+    /// output step (no transport, the shutdown turn, the CanJoin frame) gets it from the frame's
+    /// `lateReentry` backstop instead. The step's own backstop
+    /// applies any other one in the same step: `endOfStep`, from the count when `handle` or
+    /// `answer` began. `handleAbandoned` and `handleWaitEnded` take no baseline; their port calls
+    /// are all inside frames.
     func refusesDuringStep(_ entry: String) -> Bool {
-        guard core.isStepping else { return false }
+        // A body running on this sentinel is this core's in production. In tests the
+        // differential's twin shares its source's sentinel, so a call back into the source
+        // during a twin's body is refused here as well, and closes the twin's gate.
+        guard core.isStepping || sentinel.bodyDepth > 0 else { return false }
         let reported = sentinel.noteRefusal(through: entry)
-        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port, for: reported)
+        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port ?? sentinel.twinGateForTesting, for: reported)
         return true
     }
 
@@ -148,6 +155,11 @@ extension LiveLandTurns {
         } catch {
             throw JoinError.landShuttingDown
         }
+        // The keeper's `.join`. The core's steps are synchronous, so no hold can sit between a
+        // join's checks and its insert: the facade holds before the call goes in, as `.leave`
+        // does. The join hasn't inserted, and anything behind it in the adapter's queue waits
+        // (#555's harness on the core, K2-3).
+        await keeperHolds.holds.at(.join)
         let cancellation = KeeperCallerCancellation()
         let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation)
         let reply: KeeperReply<State>
@@ -214,7 +226,18 @@ extension LiveLandTurns {
     /// `LandKeeper.submitAction(…ticket:)`: the intake, with the job caps enforced, checked
     /// against the membership the transport admitted the sender under (#1055).
     func submitAction(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID, ticket: SenderTicket) async throws -> ActionSubmission {
-        try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket), enforcingLimits: true)
+        // The keeper's `.actionSubmitted`, after the intake (and a job's registration) and before
+        // the caller sees the answer or the error, as `.forceShutdownReturn` (K2-3: the adapter's
+        // disconnect-during-return tests on the core).
+        let submission: ActionSubmission
+        do {
+            submission = try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket), enforcingLimits: true)
+        } catch {
+            await keeperHolds.holds.at(.actionSubmitted)
+            throw error
+        }
+        await keeperHolds.holds.at(.actionSubmitted)
+        return submission
     }
 
     /// `LandKeeper.handleActionEnvelope(…)`: the intake without the job caps (an awaiting caller
@@ -647,6 +670,21 @@ extension LiveLandTurns {
     func serverInputCapRejections() -> Int {
         guard !refusesDuringStep("serverInputCapRejections") else { return 0 }
         return core.read { $0.serverInputCapRejections }
+    }
+
+    /// Tests (the differential's twin, K2-3): a copy of this core's model and the side fields a
+    /// twin takes from its source, between steps only.
+    func twinSourceForTesting() -> LandKeeper<State>.TwinSource {
+        precondition(!refusesDuringStep("twinSourceForTesting"), "twinSourceForTesting: read from inside a step")
+        bindOwned()
+        return store.withSide { side in
+            core.read { model in
+                LandKeeper<State>.TwinSource(
+                    model: copy model, hasTransport: side.attachedTransport != nil, playerServices: side.playerServices,
+                    holdPoints: side.holdPoints, auditOn: side.actions.auditOn
+                )
+            }
+        }
     }
 
     /// A test read of the model and the side together (`actionTableViolationsForTesting`,

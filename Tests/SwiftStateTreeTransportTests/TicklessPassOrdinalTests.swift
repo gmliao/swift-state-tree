@@ -477,26 +477,40 @@ struct TicklessPassOrdinalTests {
         #expect(reason.contains("has no ordinal"), "\(reason)")
     }
 
-    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps.
-    @Test("A failure applied as an input in a tickless pass ends that pass: its events are dropped, live and in replay", .actorPath)
-    func ticklessFailureInsideAPass() async throws {
+    /// The core's version of `ticklessFailureInsideAPass` (K2-3). An earlier action's turn is
+    /// held at its record, so the drain stays scheduled: the emitting action and then the
+    /// failure queue as pending items behind it, and the next pass applies both. (A freeze
+    /// can't build this batch on the core: a frozen action has no sequence yet, so a failure
+    /// submitted meanwhile is appended ahead of it.)
+    @Test("A failure queued behind an action ends that tickless pass: its events are dropped, live and in replay (core)")
+    func ticklessFailureInsideAPassBehindAHeldRecord() async throws {
         let f = await OrdinalFixture.make(encoding: .messagepack)
         try await f.join(1)
         try await f.emit(1, 2)
-        // The next pass holds an emitting action and, behind it, a transport-reported failure.
-        // The action's intake queues it and starts the drain, held at its start: the action is
-        // queued once the drain arrives.
-        let drain = TestGate()
-        // The earlier pass's drain has ended, so the action starts a drain of its own.
         await f.keeper.waitForInputDrainIdleForTesting()
-        await f.keeper.installHolds(HoldRegistry.at(.inputDrain) { await drain.arrive() })
+        let queued = ClosedGateProbeCounter(label: "action-queued")
+        await f.keeper.setInTurnProbeForTesting(queued.probe)
+        // Only the first record to arrive is held: the earlier action's.
+        let record = TestGate()
+        defer { record.open() }
+        let claimed = NSLock()
+        nonisolated(unsafe) var taken = false
+        await f.keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            let mine = claimed.withLock { () -> Bool in defer { taken = true }; return !taken }
+            if mine { await record.arrive() }
+        }
+        let earlier = Task { try? await f.emit(1, 1) }
+        #expect(await record.waitForArrivals(1), "the earlier action's record is held")
         let action = Task { try? await f.emit(1, 7) }
-        #expect(await drain.waitForArrivals(1))
+        #expect(await withinHangBound { await queued.wait(count: 2) }, "the action is queued behind the held turn")
         await f.keeper.submitLandFailure(LandFailure(
             kind: .syncEncode, detail: "test failure", position: LandFailurePosition(stage: .syncPhase)
         ))
-        drain.open()
+        await f.keeper.setInTurnProbeForTesting(nil)
         await f.keeper.installHolds(nil)
+        record.open()
+        _ = await earlier.value
         _ = await action.value
         #expect(await f.keeper.waitForFailureForTesting())
 

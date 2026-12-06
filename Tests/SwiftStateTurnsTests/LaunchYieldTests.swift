@@ -26,12 +26,15 @@ struct LaunchYieldTests {
         #expect(await chain.ownJobYields == expected.yields)
     }
 
-    /// Meaningful on a pool of one thread (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS,
-    /// `taskset -c 0` on Linux): without the yield, the chain holds the only thread, the timer
-    /// never runs, and the chain ends at its cap. The stopper waits for the chain's first
-    /// committed step, then sleeps until the deadline that step published, and the verdict is
-    /// #1076's oracle (`ChainOracle`): stopped passes, a cap past the deadline and its grace is
-    /// starved, anything closer is inconclusive.
+    /// Meaningful on a pool of one thread: without the yield, the chain holds the only thread,
+    /// the timer never runs, and the chain ends at its cap. One thread:
+    /// `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` on macOS. On Linux, a run of this test alone
+    /// (`--filter`) under `taskset -c 0` is a one-thread witness; in the full suite it isn't
+    /// (corelibs' workqueue monitor adds workers only for blocked threads, so another test's
+    /// block widens the pool, #1077). The stopper waits for the chain's first committed step,
+    /// then sleeps until the deadline that step published, and the verdict is #1076's oracle
+    /// (`ChainOracle`): stopped passes, a cap past the deadline and its grace is starved,
+    /// anything closer is inconclusive.
     ///
     /// A wall-clock test: it runs only with `WALL_CLOCK_TESTS=1`, in a process of its own (CI's
     /// wall-clock step), because beside the parallel suite CPU-heavy neighbours can starve it:

@@ -203,12 +203,9 @@ struct QueuedItemPlainFormsTests {
         let rotated = makePlainFormsLand(.rotated)
         #expect(rotated.actionHandlers.firstIndex { $0.canHandle(PlainFormsSecond.self) } == 2, "control: the target moved")
         let replay = LandKeeper<PlainFormsState>(
-            definition: rotated,
+            reevaluating: rotated,
             initialState: PlainFormsState(),
-            mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            autoStartLoops: false
-        )
+            source: try ReevaluationRecordFile.openSource(filePath: path))
         let ticks = try await ReevaluationRecordFile.openSource(filePath: path).getMaxTickId()
         for _ in 0...ticks { await replay.stepTickOnce() }
         #expect(await replay.currentState().applied == ["second:a"])
@@ -251,12 +248,9 @@ struct QueuedItemPlainFormsTests {
         await keeper.forceShutdown()
 
         let replay = LandKeeper<PlainFormsState>(
-            definition: makeScalarOutputLand(),
+            reevaluating: makeScalarOutputLand(),
             initialState: PlainFormsState(),
-            mode: .reevaluation,
-            reevaluationSource: try ReevaluationRecordFile.openSource(filePath: path),
-            autoStartLoops: false
-        )
+            source: try ReevaluationRecordFile.openSource(filePath: path))
         let ticks = try await ReevaluationRecordFile.openSource(filePath: path).getMaxTickId()
         for _ in 0...ticks { await replay.stepTickOnce() }
         #expect(await replay.currentState().applied == live.applied)

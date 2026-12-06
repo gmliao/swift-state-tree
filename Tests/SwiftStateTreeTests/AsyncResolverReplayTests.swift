@@ -64,7 +64,9 @@ struct TestResolverOutput: ResolverOutput {
 
 // MARK: - Tests
 
-@Test("Async resolver output is recorded correctly in live mode")
+// The resolver's sleep runs under no deadline: a starved runner can outlast it, and this test
+// isn't about it (#1077).
+@Test("Async resolver output is recorded correctly in live mode", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 func testAsyncResolverRecording() async throws {
     let definition = Land(
         "async-resolver-test",
@@ -139,7 +141,7 @@ func testAsyncResolverReplay() async throws {
     // Full implementation would require:
     // - ReevaluationRecorder.save() to create record file
     // - JSONReevaluationSource to load record
-    // - LandKeeper(mode: .reevaluation, reevaluationSource: ...) to run re-evaluation
+    // - LandKeeper( source: ...) to run re-evaluation
     
     // TODO: Implement full re-evaluation test once ReevaluationRecorder.save() is integrated
 }

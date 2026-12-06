@@ -107,12 +107,11 @@ struct RegistrationBackstopRoot: StateNodeProtocol {
 
 /// Records the land's destruction and wakes whoever waits for it.
 private final class RegistrationDestroyFlag: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var destroyed = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {
         let resumed = lock.withLock {
             destroyed = true

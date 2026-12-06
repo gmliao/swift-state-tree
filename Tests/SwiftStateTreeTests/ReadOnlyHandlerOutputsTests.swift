@@ -127,7 +127,8 @@ private func runReadOnlyOutputs(tick: Bool) async throws -> ReadOnlyOutputsRun {
         await keeper.stepTickOnce()
         await note("tick 0")
     }
-    await keeper.runSyncLoopIterationForTesting()
+    // One sync loop iteration on the core (no tick near, so a sync-only turn).
+    await try #require(keeper.liveTurns).driveSyncDueForTesting(now: nil, tickDeadline: nil)
     await note("sync")
     try await join("p2", 2)
     await note("join p2")
@@ -141,8 +142,7 @@ private func runReadOnlyOutputs(tick: Bool) async throws -> ReadOnlyOutputsRun {
 
 @Suite("CanJoin's and the sync handler's outputs are dropped and counted (#700 K2-E2)", .timeLimit(.minutes(1)))
 struct ReadOnlyHandlerOutputsTests {
-    // `.actorPath`: trap: its run steps the actor's sync loop body (`runSyncLoopIterationForTesting`)
-    @Test("no event or sync request is left in the keeper's tables after any call", .actorPath, arguments: [true, false])
+    @Test("no event or sync request is left in the keeper's tables after any call", arguments: [true, false])
     func noOutputIsStranded(tick: Bool) async throws {
         let run = try await runReadOnlyOutputs(tick: tick)
         for after in run.keysAfter {
@@ -152,8 +152,7 @@ struct ReadOnlyHandlerOutputsTests {
         await run.keeper.forceShutdown()
     }
 
-    // `.actorPath`: trap: its run steps the actor's sync loop body (`runSyncLoopIterationForTesting`)
-    @Test("each of CanJoin's and the sync handler's outputs is counted, and takes no sequence number", .actorPath, arguments: [true, false])
+    @Test("each of CanJoin's and the sync handler's outputs is counted, and takes no sequence number", arguments: [true, false])
     func outputsAreCountedAndTakeNoNumber(tick: Bool) async throws {
         let run = try await runReadOnlyOutputs(tick: tick)
         // Three CanJoins (one refused) and one sync handler call, two outputs each.
@@ -172,8 +171,7 @@ struct ReadOnlyHandlerOutputsTests {
         await run.keeper.forceShutdown()
     }
 
-    // `.actorPath`: trap: its run steps the actor's sync loop body (`runSyncLoopIterationForTesting`)
-    @Test("a run whose CanJoin and sync handler emit replays clean", .actorPath, arguments: [true, false])
+    @Test("a run whose CanJoin and sync handler emit replays clean", arguments: [true, false])
     func recordReplaysClean(tick: Bool) async throws {
         let run = try await runReadOnlyOutputs(tick: tick)
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("read-only-outputs-\(UUID().uuidString).sstr").path

@@ -23,14 +23,13 @@ struct StepScopeNotice: ServerEventPayload {
 
 /// Events a transport was handed, by their payload's `n`.
 private final class SentEvents: LandKeeperTransport {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let sent = Mutex<[Int]>([])
     var values: [Int] { sent.withLock { $0 } }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {
         guard let notice = event.wireForm as? StepScopeNotice else { return }
         sent.withLock { $0.append(notice.n) }
     }
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -107,8 +106,7 @@ struct StepScopeTests {
         #expect(await keeper.syncRequestTicksForTesting() == syncsBefore, "the late sync requests reached no table")
     }
 
-    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
-    @Test("The sync handler's outputs are dropped and counted in the call (K2-E2), and late once kept past it", .actorPath)
+    @Test("The sync handler's outputs are dropped and counted in the call (K2-E2), and late once kept past it")
     func syncHandlerContextIsScoped() async throws {
         let kept = KeptContexts()
         let definition = Land("step-scope-sync", using: StepScopeState.self) {
@@ -129,7 +127,7 @@ struct StepScopeTests {
         await keeper.stepTickOnce()
         let eventsBefore = await keeper.emittedEventTicksForTesting()
         let syncsBefore = await keeper.syncRequestTicksForTesting()
-        await keeper.runSyncLoopIterationForTesting()
+        await try #require(keeper.liveTurns).driveSyncDueForTesting(now: nil, tickDeadline: nil)
         #expect(keeper.lateStepOutputs.count == 0)
         // In the call, its outputs are dropped and counted (#700 K2-E2): no turn would take them.
         #expect(keeper.readOnlyHandlerOutputsDropped.count == 2)
