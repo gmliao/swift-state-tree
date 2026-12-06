@@ -235,7 +235,14 @@ These compile with one annotation:
 
 **The rule.** A handler's stages are a one-link chain. The entry's call starts it (`HandleAction(X.self)`, `OnInitialize()`, `CanJoin()`), and one method call, named after the first stage present, takes every stage as a trailing closure: `.prepare { } validate: { } apply: { }`, `.prepare { } apply: { }`, `.validate { } apply: { }`. The closure-only call, `HandleAction(X.self) { state, action, ctx in }`, stays as the apply-only shorthand: it is today's form, unchanged.
 
-**Framework-default exits** (the maintainer's line, as rev 3.1 reads it): a stage left out takes the framework's default, so every chain exits through `apply` (CanJoin: through `validate`). No `prepare`: nothing is resolved. No `validate`: the input is accepted with no plan (`Verdict<Void>.accept`). A chain's start alone is not a node: `HandleAction(X.self)` with no stage doesn't build (P13 `MNC_BARE_START`: "no exact matches in call to static method 'buildExpression'"). If the line meant more than the defaults, the chain gains it without changing these signatures.
+**Two kinds of default, kept apart.**
+- **Omitted stages.** A stage left out takes the framework's default: no `prepare`, nothing is resolved; no `validate`, the input is accepted with no plan (`Verdict<Void>.accept`); the closure-only call is apply alone. So every chain ends in `apply` (CanJoin: in `validate`). A chain's start alone is not a node: `HandleAction(X.self)` with no stage doesn't build (P13 `MNC_BARE_START`: "no exact matches in call to static method 'buildExpression'").
+- **Framework-default exits** (Main's wording of the maintainer's line, clarified 2026-12-06). These are #954's chain exits: `onDrain`, `onSuperseded`, `onCancelled` and `onFailure`. A #954 Flow writes all four. A handler, a one-link chain, gets them from the framework, as today's behaviour:
+  - drain: the caller gets today's refusal for a land that is closing (the `landClosed`-style answer);
+  - failure (a resolve that throws, or a validate that refuses): the caller gets that error (§4.5);
+  - superseded and cancelled: today's behaviour, unchanged.
+
+  #1097 adds no exit and changes none. When #954 adds the chain's exits, a handler's are these defaults.
 
 `Rk` stands for k resolvers:
 
@@ -626,7 +633,7 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 - **Q3 (answered).** MF-1 (a), with the four-stage DSL.
 - **Q4 (answered, 2026-12-06).** Client events are notifications and stay resolver-free; work that needs a resolver uses an action. Step 7 and the record change are dropped (§4.5).
 - **Q5 (answered, 2026-12-06).** `-> Verdict<P> in` is the documented primary form for a guard-first validate; `Verdict { … }` around throwing guards is the secondary form, for migration (§4.2).
-- **Q6 (new, small).** §4.3 reads "HandleAction gets framework-default exits" as: a stage left out takes the framework's default (no prepare: nothing resolved; no validate: accept with no plan), so every chain exits through apply. If the maintainer meant more, the chain gains it without changing §4.3's signatures.
+- **Q6 (closed, 2026-12-06).** "Framework-default exits" meant #954's chain exits, which a handler gets from the framework. The defaults for omitted stages are a separate point. §4.3 states both.
 
 ## Probes
 
