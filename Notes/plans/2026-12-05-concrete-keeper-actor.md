@@ -595,7 +595,7 @@ So they open from `any StateNodeProtocol` (SE-0352). The `SyncEngine` diff calls
 **Decision: the adapter's machine is non-generic from #546's B1; its actor goes non-generic at step 8, on LandOps** (Code-1's item 3, with Code-2's #546 rev 16.3 note).
 - **B1, as Code-2 proposes.** `AdapterMachine` is non-generic from the start. B1's machine is empty, so it holds no `State` anyway. The actor `TransportAdapter<State>` conforms to `TurnActor` while still generic, and sits on the lint's allow-list (§8.1 item 4) with the reason "the adapter actor's erasure is #1097 step 8". The runtime detector logs it once per core; it is log-only, so nothing fails.
   - The cost of that interim: the adapter's step path runs unspecialized for its few B1 steps. There is no adapter action path on the core in B1, so #1087's per-action cost isn't in it.
-- **Step 8 (with B2 or before it).** The adapter's actor goes non-generic on LandOps' factories, as below, and the allow-list entry is removed in the same PR.
+- **Step 8 ships in #546's B2 PR** (the maintainer, 2026-12-06; #546 plan rev 16.4, which states it in B2's acceptance). The adapter's actor goes non-generic on LandOps' factories, as below, and the allow-list entry is removed in that PR. The PR that moves adapter work onto the turn core thus never leaves an unspecialized adapter step path on the hot path. If B2 is ready before PR C (steps 4 and 5) has merged, B2 waits.
 - `TransportAdapter<State>` stays a thin public facade for `LandManager<State>`, `LandRouter<State>` and `LandTypeRegistry<State>`. These hold no `State` value; they stay generic because they take the user's `LandDefinition<State>` factory.
 - The adapter plan's B1 (2026-12-05-adapter-b1-b2-on-the-turn-core.md:155) declares `AdapterMachine<State>` generic, "with no type erasure or box". **That plan is to be revised:**
   - the machine is non-generic;
@@ -730,7 +730,7 @@ PR A, PR B and PR C each merge before the next opens: no stack. Step 6 and step 
 
 **Then, each its own PR:**
 6. **The join handler and #769 R3** (§4.6). CanJoin and OnJoin merge into `HandleJoin`; OnLeave becomes `HandleLeave`; prepare takes `Resolver` values; validate is pure, and validate and apply run in one segment; a takeover's leave completes before the join's prepare, and an unverified rejoin of a live entry is refused unless the land opts in (`AccessControl`); the record format's minor goes to 3.6; the join's window and rollback go; every refusal takes the throw route, with the legacy mapping's `.custom` branch; `JoinDecision` becomes `Verdict<PlayerID>` and the 22 pattern sites move. `ContextResolver`, the 9 metatype forms and `ResolverExecutorWrapper` are removed. Tests: §4.6's order, handoff, refused-takeover, unverified-rejoin and no-window tests, the pinned tests' rewrites, and one recorded fixture replayed.
-8. **The adapter's actor on LandOps** (§5), with #546's B2 or before it. #546 B1 lands first with a non-generic `AdapterMachine` and the actor allow-listed; this step removes the entry.
+8. **The adapter's actor on LandOps** (§5), in #546's B2 PR, which waits for PR C (the maintainer, 2026-12-06). #546 B1 lands first with a non-generic `AdapterMachine` and the actor allow-listed; this step removes the entry.
 
 Size: PR A is small; PR B is wide (the DSL, the migration, the docs) and holds the design (§4.4); PR C is wide but mechanical, and carries the gate.
 
@@ -797,6 +797,8 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 - **Q6 (closed, 2026-12-06).** "Framework-default exits" meant #954's chain exits, which a handler gets from the framework. The defaults for omitted stages are a separate point. §4.3 states both.
 
 ## Probes
+
+- **Step 8's placement (2026-12-06):** no probe needed. Step 8 now ships in #546's B2 PR, which waits for PR C; nothing about the code's shape changes. The allow-list lint (§8.1 item 4) checks that the entry is gone.
 
 Environment, unless a line says otherwise: Swift 6.4.3 (`swift:6.4.3-noble`; perf runs in `sst-perf:6.4.3-noble`), x86_64 Linux, release, CPUs 10–11, no network. Reads were at 66e5b60f for P1–P10 and at 51ed25b4 for rev 3 and rev 3.1.
 
