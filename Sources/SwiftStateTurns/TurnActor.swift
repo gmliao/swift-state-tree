@@ -655,6 +655,9 @@ extension TurnActor {
             let id = RequestID(raw: entry.ticket)
             if core.rt.open[id] != nil {
                 core.rt.closeRequest(id, .deadline)
+                #if DEBUG
+                core.onDeadlineClosedForTesting?(id)
+                #endif
             } else {
                 // A follow-up's gate deadline: the follow-up closes unrun.
                 core.rt.closeFollowUp(id, .deadline)

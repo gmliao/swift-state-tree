@@ -362,6 +362,12 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onResumeForTesting: ((InputID) -> Void)?
+    /// Tests: called in a deadline's entry right after it closed `request` with `.deadline`,
+    /// before its `handleAbandoned` steps, so a test can post mail that steps in between (#954
+    /// step 1, MF-2).
+    #if DEBUG
+    @usableFromInline package var onDeadlineClosedForTesting: ((RequestID) -> Void)?
+    #endif
     /// The next boundary's ordinal, counted over every step the core dispatches (inputs,
     /// releases, follow-ups, answers, completions, timers, abandonments) and every entry's own
     /// work (an admission, a completion, a deadline, a timer, a gate's return; plan §3.9); a mailbox
@@ -580,6 +586,11 @@ public final class TurnCore<M: TurnMachine> {
     }
 
     // MARK: The clock
+
+    /// #954 step 1: whether this batch has read the clock yet (the probe's D27 witness).
+    package var hasSampledClock: Bool {
+        (Self.usesMailbox && productsNow != nil) || cachedNow != nil
+    }
 
     @inlinable func segmentNow() -> TurnInstant {
         if Self.usesMailbox, let productsNow { return productsNow }
