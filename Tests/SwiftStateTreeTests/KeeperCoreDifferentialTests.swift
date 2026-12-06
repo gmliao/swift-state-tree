@@ -2711,29 +2711,37 @@ struct KeeperCoreDifferentialTests {
         CoreDiffHandlerReentry.register(pair.landID) { [source] in
             source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
         }
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
         defer { CoreDiffHandlerReentry.clear(pair.landID) }
-        let coreLate = await source.lateReentriesAppliedForTesting - coreLateBefore
-        #expect(coreLate == 1, "backstop: core \(coreLate)")
-        let coreFailure = await pair.harness.differentialRead().failure
-        #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
-        // The actor's second half (#1090), as far as the core reaches it: a failed land steps no
-        // further handler. The hook is one-shot, so it is registered again: a second tick that
-        // ran its handler would fire it and refuse again.
-        let violationsAfter = await source.reentryViolationsForTesting
-        let lateAfter = await source.lateReentriesAppliedForTesting
-        let modelAfter = await pair.harness.differentialRead().model
-        CoreDiffHandlerReentry.register(pair.landID) { [source] in
-            source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
-        }
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
-        #expect(CoreDiffHandlerReentry.isArmed(pair.landID), "the failed land ran the tick handler")
-        let modelLater = await pair.harness.differentialRead().model
-        #expect(modelLater.lastCommittedTickId == modelAfter.lastCommittedTickId, "the failed land committed a tick")
-        #expect(modelLater.state.log == modelAfter.state.log, "the failed land's state changed: \(modelLater.state.log)")
-        #expect(await source.reentryViolationsForTesting == violationsAfter)
-        #expect(await source.lateReentriesAppliedForTesting == lateAfter)
-        #expect(await pair.harness.differentialRead().failure == coreFailure, "the first failure stays")
+        // The failure's teardown is held through the second half, so the core is still live and
+        // its second tick reaches the keeper's tick admission, not the closed intake of a core
+        // that has ended (Review r2 on #1092).
+        try await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        }, read: {
+            let coreLate = await source.lateReentriesAppliedForTesting - coreLateBefore
+            #expect(coreLate == 1, "backstop: core \(coreLate)")
+            let coreFailure = await pair.harness.differentialRead().failure
+            #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
+            // The actor's second half (#1090), as far as the core reaches it: a failed land steps
+            // no further handler. The hook is one-shot, so it is registered again: a second tick
+            // that ran its handler would fire it and refuse again.
+            let violationsAfter = await source.reentryViolationsForTesting
+            let lateAfter = await source.lateReentriesAppliedForTesting
+            let modelAfter = await pair.harness.differentialRead().model
+            let ticksStepped = await pair.harness.steppedCount("tickDue")
+            CoreDiffHandlerReentry.register(pair.landID) { [source] in
+                source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
+            }
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            #expect(await pair.harness.steppedCount("tickDue") == ticksStepped + 1, "the second tick didn't reach the core's step")
+            #expect(CoreDiffHandlerReentry.isArmed(pair.landID), "the failed land ran the tick handler")
+            let modelLater = await pair.harness.differentialRead().model
+            #expect(modelLater.lastCommittedTickId == modelAfter.lastCommittedTickId, "the failed land committed a tick")
+            #expect(modelLater.state.log == modelAfter.state.log, "the failed land's state changed: \(modelLater.state.log)")
+            #expect(await source.reentryViolationsForTesting == violationsAfter)
+            #expect(await source.lateReentriesAppliedForTesting == lateAfter)
+            #expect(await pair.harness.differentialRead().failure == coreFailure, "the first failure stays")
+        })
     }
 
     @Test("The core's flush sends an input and then asks a query: the query is answered in place, before the queued input steps (§16 item 5)")

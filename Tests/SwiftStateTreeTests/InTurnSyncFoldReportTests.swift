@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct FoldReportState: StateNodeProtocol {
@@ -365,17 +366,20 @@ struct InTurnSyncFoldReportTests {
         await keeper.awaitInitialization()
         try #require(await keeper.appliedTickPhaseOffset != nil, "the keeper's tick loop did not start")
         try #require(await keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
-        await signal.waitUntilReached()
+        try #require(await withinHangBound { await signal.waitUntilReached() }, "the tick loop never reached its first sleep")
     }
 
     /// The folded sync, on the core: one `.syncDue` 1 ms before a tick deadline, so the keeper's
     /// next tick turn carries the fold.
     /// One sync at `deadline + syncAt`, the tick's deadline `tickIn` from now: inside the
     /// coincident window, so it folds. A positive `syncAt` makes the fold overdue at the fold.
-    private func foldNextTick(_ keeper: LandKeeper<FoldReportState>, tickIn: Duration = .seconds(1), syncAt: Duration = .milliseconds(-1)) async throws {
+    /// Returns the tick's deadline.
+    @discardableResult
+    private func foldNextTick(_ keeper: LandKeeper<FoldReportState>, tickIn: Duration = .seconds(1), syncAt: Duration = .milliseconds(-1)) async throws -> ContinuousClock.Instant {
         let deadline = ContinuousClock.now + tickIn
         let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
         await turns.driveSyncDueForTesting(now: deadline + syncAt, tickDeadline: deadline)
+        return deadline
     }
 
     /// The tick turn is a turn body (#700 K1b-5a step 2): its port calls go through `callOut`,
@@ -569,18 +573,23 @@ struct InTurnSyncFoldReportTests {
         try await foldNextTick(keeper, syncAt: .milliseconds(1))
         #expect(await keeper.foldedSyncs == foldedBefore + 1)
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(1)))
-        // A frozen tick is admitted and answered on the core: it reports nothing.
-        await keeper.stepTickOnce()
+        let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
+        // A frozen tick is answered on the core and reports nothing. It is sent without the
+        // driver's held fold (`stepTickOnce` would take it before the core refuses the tick), so
+        // only the freeze can drop that fold (Review r2 on #1092).
+        await turns.driveTickWithoutTheHeldFoldForTesting()
         #expect(transport.folds.isEmpty, "a fold was reported while frozen: \(transport.folds)")
         await keeper.debugResume(generation: 1)
-        // After the resume: a new fold, counted (a fold left pending would make this sync fold
-        // nothing), and its tick is a minute away, so the tick turn that carries it is on time.
-        try await foldNextTick(keeper, tickIn: .seconds(60))
+        // After the resume: a new fold, counted. A fold the freeze kept would make this sync
+        // fold nothing (the driver passes `foldPending`).
+        let deadline = try await foldNextTick(keeper, tickIn: .seconds(60))
         #expect(await keeper.foldedSyncs == foldedBefore + 2, "the sync after the resume made a new fold")
-        await keeper.stepTickOnce()
+        // The tick that carries it starts at its deadline: lateness zero, read off no clock.
+        let fold = await turns.driveTickWithHeldFoldForTesting(foldStart: deadline)
+        #expect(fold != nil, "the driver held the new fold")
         #expect(transport.folds.count == 1, "only the fold after the resume: \(transport.folds)")
         #expect(transport.folds.first?.overdueAtFold == false, "the reported fold is the overdue one from before the freeze")
-        #expect(transport.folds.first?.isLate == false, "the freeze is not tick lateness")
+        #expect(transport.folds.first?.tickLateness == .zero && transport.folds.first?.isLate == false, "the freeze is not tick lateness: \(transport.folds)")
         #expect(await keeper.lateFoldedSyncs == 0)
         await keeper.forceShutdown()
     }
@@ -771,10 +780,11 @@ struct InTurnSyncFoldValueTests {
         transport.deferNext(1)
         let fold = await turns.driveTickWithHeldFoldForTesting(foldStart: deadline + .milliseconds(1))  // on time; sync defers
         #expect(fold != nil, "the sync folded")
+        // Reported by the deferring turn itself, not by a later one (Review r2 on #1092).
+        let expected = [InTurnSyncFold(overdueAtFold: false, tickLateness: .milliseconds(1), coincidentWindow: window)]
+        #expect(transport.folds == expected, "back-pressure is not tick lateness: one report, from the first turn, not late")
         await keeper.stepTickOnce()                                                                      // the next tick turn
-        #expect(transport.folds == [
-            InTurnSyncFold(overdueAtFold: false, tickLateness: .milliseconds(1), coincidentWindow: window)
-        ], "back-pressure is not tick lateness: one report, from the first turn, not late")
+        #expect(transport.folds == expected, "the next tick turn reported again: \(transport.folds)")
         #expect(await keeper.cadenceCountersForTesting().lateFoldedSyncs == lateBefore)
         #expect(transport.syncResults.first == .deferredBackPressure, "the first turn's sync phase deferred")
         await keeper.forceShutdown()
@@ -800,5 +810,10 @@ extension LiveLandTurns {
         let (fold, _) = takePendingFold()
         _ = try? await callNoted(.tickDue(fold: fold, foldStart: fold.map { _ in foldStart }), cancellation: .ignoresCancel)
         return fold
+    }
+
+    /// Tests: a tick turn with no fold, leaving the fold the driver holds where it is.
+    fileprivate func driveTickWithoutTheHeldFoldForTesting() async {
+        _ = try? await callNoted(.tickDue(fold: nil, foldStart: nil), cancellation: .ignoresCancel)
     }
 }

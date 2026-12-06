@@ -167,19 +167,30 @@ func holdAtFailureSubmit(
     let submit = TestGate()
     await land.adapter.installHolds(HoldRegistry.at(.failureSubmit) { await submit.arrive() })
     let failing = Task { try await fail() }
-    try #require(await submit.waitForArrivals(1), "\(label): the failure holds before its submit")
+    guard await submit.waitForArrivals(1) else {
+        submit.open()
+        throw HeldFailureNeverArrived(label: label)
+    }
     #expect(land.adapter.outputGate.isClosed, "\(label): the gate closed")
     #expect(land.keeper.pendingFailureForTesting != nil, "\(label): the failure is noted on the keeper")
     return (submit, failing)
 }
 
+/// The failure never reached its submit hold.
+struct HeldFailureNeverArrived: Error, CustomStringConvertible {
+    let label: String
+    var description: String { "\(label): the failure never held before its submit" }
+}
+
 /// Releases the hold and waits for the land to end.
 func releaseAndDrain(_ land: UntypedPayloadLand, _ submit: TestGate, _ failing: Task<Void, any Error>) async throws {
     submit.open()
+    // Bounded (Review r2 on #1092): a drain that never ends fails here, not at the suite limit.
+    try #require(await withinHangBound { _ = await failing.result }, "the held failure never returned")
     try await failing.value
     await land.adapter.installHolds(nil)
-    _ = await land.keeper.waitForFailureForTesting()
-    await land.keeper.waitUntilDrained()
+    try #require(await land.keeper.waitForFailureForTesting(), "the land never failed")
+    try #require(await withinHangBound { await land.keeper.waitUntilDrained() }, "the land never drained")
 }
 
 // MARK: - Tests
@@ -193,6 +204,8 @@ struct ClosedGatePendingFailureTests {
         let (submit, failing) = try await holdAtFailureSubmit(land, "\(encoding)") {
             try await land.sendUnencodableAction(requestID: "a")
         }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
         let sentBefore = await land.transport.sends
         let droppedBefore = await land.adapter.framesDroppedLandFailed
         try await land.sendOkAction(requestID: "b")
@@ -232,6 +245,8 @@ struct ClosedGatePendingFailureTests {
         let (submit, failing) = try await holdAtFailureSubmit(land, "\(encoding)") {
             try await land.sendUnencodableAction(requestID: "a")
         }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
         // B's handler returns its reply, but its turn ends the land with A's noted failure.
         await #expect(throws: LandInputRejection.landClosed) { _ = try await land.okActionThroughKeeper() }
         #expect(land.keeper.failure?.kind == .responseEncode, "\(encoding): A's failure, not a sync phase's: \(String(describing: land.keeper.failure))")
@@ -250,6 +265,8 @@ struct ClosedGatePendingFailureTests {
         let (submit, failing) = try await holdAtFailureSubmit(land, "sendEvent") {
             await land.adapter.sendEvent(event, to: .all)
         }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
         await #expect(throws: LandInputRejection.landClosed) { _ = try await land.okActionThroughKeeper() }
         #expect(land.keeper.failure?.kind == .eventEncode, "\(String(describing: land.keeper.failure))")
         try await releaseAndDrain(land, submit, failing)
@@ -262,6 +279,8 @@ struct ClosedGatePendingFailureTests {
         let (submit, failing) = try await holdAtFailureSubmit(land, "no turn") {
             try await land.sendUnencodableAction(requestID: "a")
         }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
         #expect(land.keeper.failure == nil, "no keeper step ran during the hold")
         try await releaseAndDrain(land, submit, failing)
         #expect(land.keeper.failure?.kind == .responseEncode)
@@ -277,6 +296,8 @@ struct ClosedGatePendingFailureTests {
         let (submit, failing) = try await holdAtFailureSubmit(land, "tick") {
             await land.adapter.sendEvent(event, to: .all)
         }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
         let sentBefore = await land.transport.sends
         await land.keeper.stepTickOnce()
         #expect(land.keeper.failure?.kind == .eventEncode, "\(String(describing: land.keeper.failure))")
@@ -301,6 +322,8 @@ struct ClosedGatePendingFailureTests {
         let (submit, failing) = try await holdAtFailureSubmit(land, "sync-only") {
             await land.adapter.sendEvent(event, to: .all)
         }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
         let phasesBefore = await land.adapter.syncPhasesEnteredForTesting
         // One iteration of the sync loop on the core, with no tick near: a sync-only turn.
         await core.driveSyncDueForTesting(now: nil, tickDeadline: nil)
@@ -363,6 +386,8 @@ struct ClosedGatePendingFailureTests {
         let (submit, failing) = try await holdAtFailureSubmit(land, "join") {
             try await land.sendUnencodableAction(requestID: "a")
         }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
         let sentBefore = await land.transport.sends
         let droppedBefore = await land.adapter.framesDroppedLandFailed
         // The router reaches a joined session through `enqueueOutbound` (its JoinResponse, its
@@ -390,6 +415,8 @@ struct ClosedGatePendingFailureTests {
         let (submit, failing) = try await holdAtFailureSubmit(land, "final frame") {
             try await land.sendUnencodableAction(requestID: "a")
         }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
         let sentBefore = await land.transport.sends
         // The door a join ended before its admission, an inbound overflow after the join and the
         // router's join failure use (`endJoinBeforeAdmission`, TA:1789 and :2390, LR:1420).
@@ -460,6 +487,8 @@ struct ClosedGatePendingFailureTests {
         let (submit, failing) = try await holdAtFailureSubmit(land, "settle") {
             try await land.sendUnencodableAction(requestID: "a")
         }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
         // The settle's keeper turn reads the mailbox first: the land ends with A's failure while
         // A's submit is still held, and the settle doesn't freeze.
         let froze = (try? await land.adapter.debugFreeze()) != nil

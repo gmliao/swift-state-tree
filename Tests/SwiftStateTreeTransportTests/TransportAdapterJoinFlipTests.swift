@@ -933,6 +933,7 @@ struct JoinFlipAfterNotedFailureTests {
         // A phase that ran would fail with its own cause.
         await f.adapter.setSyncPlanFaultForTesting { throw SyncPlanFault() }
         let submit = TestGate()
+        defer { submit.open() }
         await f.adapter.installHolds(HoldRegistry.at(.failureSubmit) { await submit.arrive() })
         let firstSync = Task { await f.adapter.syncStateForNewPlayer(playerID: p1, sessionID: s1) }
         try #require(await submit.waitForArrivals(1), "the first sync's failure holds before its submit")
@@ -944,9 +945,9 @@ struct JoinFlipAfterNotedFailureTests {
         // the first cause installed, so the cause alone can't tell.
         #expect(await f.adapter.syncPhasesEnteredForTesting == phasesBefore, "the loop's sync turn entered the phase")
         submit.open()
-        await firstSync.value
+        try #require(await withinHangBound { await firstSync.value }, "the first sync never returned")
         await f.adapter.installHolds(nil)
-        await f.keeper.waitUntilDrained()
+        try #require(await withinHangBound { await f.keeper.waitUntilDrained() }, "the land never drained")
     }
 
     @Test("a rebind to another adapter during the hold doesn't escape the noted failure (#704, plan test 8)")

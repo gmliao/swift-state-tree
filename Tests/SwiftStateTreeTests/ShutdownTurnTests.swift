@@ -442,6 +442,11 @@ struct ShutdownTurnTests {
         guard await drainStart.waitUntilEntered("the timer's drain starts") else { return }
         #expect(signals.count("shutdown-queued") == 1, "the stop never queued its shutdown input")
         #expect(await core.shutdownTurnAppliedForTesting() == false, "the shutdown input applied before the drain")
+        // Read on the core (Review r2 on #1092): the stop is parked, still waiting for its turn,
+        // with its caller among the drain's waiters; an empty log alone would also fit a stop
+        // answered early whose task hasn't run yet.
+        let parked = await core.parkedStopForTesting()
+        #expect(parked.awaitingItsTurn && parked.drainWaiters == 1, "the stop isn't parked: \(parked)")
         #expect(stopReturned.events.isEmpty, "the stop returned before the destruction completed")
         drainStart.release()
         guard await stopReturned.waitFor("stop returned") else { Issue.record("the stop never returned"); return }
@@ -629,6 +634,12 @@ private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns<ShutdownTu
 extension LiveLandTurns {
     /// Whether the tickless shutdown input applied (`completeShutdownTurn`).
     fileprivate func shutdownTurnAppliedForTesting() -> Bool { core.read { $0.shutdownTurnApplied } }
+
+    /// Whether the stop still waits for its shutdown turn, and how many callers wait for the
+    /// drain (`coreBarrierWaits.drained`).
+    fileprivate func parkedStopForTesting() -> (awaitingItsTurn: Bool, drainWaiters: Int) {
+        core.read { ($0.stopPhase == .awaitingShutdownTurn, $0.coreBarrierWaits.drained.count) }
+    }
 }
 
 /// True on its first `take` only.
