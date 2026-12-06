@@ -742,8 +742,13 @@ extension LiveLandTurns {
 
     func differentialRead() -> KeeperDifferentialRead<State> {
         let model = core.read { copy $0 }
-        let barrierWaiters = core.barrierWaitersForTesting
-        return store.withSide { KeeperDifferentialRead(model: model, side: $0, barrierWaiters: barrierWaiters) }
+        let keys = core.barrierKeysForTesting
+        let barrier = (
+            waiters: core.barrierWaitersForTesting,
+            tests: keys.filter { if case .test = $0 { true } else { false } }.count,
+            actionJobs: keys.filter { if case .actionJobs = $0 { true } else { false } }.count
+        )
+        return store.withSide { KeeperDifferentialRead(model: model, side: $0, barrier: barrier) }
     }
 
     /// Waits until `count` inputs named `name` have stepped. False, with an issue, at the hang
