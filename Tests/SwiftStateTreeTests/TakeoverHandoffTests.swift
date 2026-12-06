@@ -152,6 +152,10 @@ struct TakeoverHandoffTests {
         }
 
         store.gate.open()
+        guard await withinHangBound({ _ = try? await rejoin.value }) else {
+            Issue.record("the rejoin never returned after the old session's save was released")
+            return
+        }
         try await rejoin.value
         if tick { await keeper.stepTickOnce() }
 
