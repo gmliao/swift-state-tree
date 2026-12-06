@@ -5,6 +5,10 @@
 ///
 /// A machine is changed only inside a step, and a step can't await: work it needs done is a
 /// request, and the request's result comes back as an input.
+///
+/// A machine is non-generic: an app's own types are erased at its edge (a table of operations,
+/// or `any P` with `P: PlainData` for values). A generic machine's `handle` compiled in a library
+/// runs as generic code under any actor, several times slower per step (see `TurnDiagnostics`).
 public protocol TurnMachine: Sendable {
     /// Normal inputs and effect results alike.
     associatedtype Input: Sendable
