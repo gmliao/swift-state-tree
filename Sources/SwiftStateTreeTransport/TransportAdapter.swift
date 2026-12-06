@@ -108,6 +108,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     private let keeper: LandKeeper<State>
 
+    /// The adapter's turn core (#546 B1, `TransportAdapter+TurnActor.swift`). Its machine is empty
+    /// until B2, so nothing steps it yet. It runs on the keeper's executor (`unownedExecutor`), and
+    /// its limits are the keeper core's (`LiveLandTurns`).
+    package let core: TurnCore<AdapterMachine>
+
     /// How this adapter plans its syncs, for the record header (`ReevaluationSyncConfig`).
     public nonisolated var syncConfigForRecord: ReevaluationSyncConfig {
         ReevaluationSyncConfig(
@@ -1023,11 +1028,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         suppressMissingPathHashesWarning: Bool = false,
         logger: Logger? = nil,
         joinsThroughRouter: Bool,
-        eventEncodeCountsForTesting: EventEncodeCountsForTesting? = nil
+        eventEncodeCountsForTesting: EventEncodeCountsForTesting? = nil,
+        clock: any TurnClock = SystemTurnClock()
     ) {
         // A replay runs in a headless reevaluation keeper; no adapter serves one (#612).
         precondition(keeper.isLive, "TransportAdapter binds only a live LandKeeper")
         self.keeper = keeper
+        // The keeper core's limits (`LiveLandTurns.init`). B1's core reads no clock; B2's lag does
+        // (plan §3, S5), so a test passes its clock here.
+        self.core = TurnCore(AdapterMachine(), queueLimit: 1024, maxReleasesPerBatch: 64, clock: clock)
         self.authenticatesPlayers = authenticatesPlayers
         self.transport = transport
         _ = transportSendQueue
