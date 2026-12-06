@@ -1,42 +1,55 @@
-// #954 P9 (plan 2026-12-05-chain-api.md, rev 0.3): the chain's spelling, as the maintainer decided it
-// on 2026-12-06. Process is a method chain, structure is the result-builder DSL, and one thing has
+// #954 P9 (plan 2026-12-05-chain-api.md, rev 0.3.1): the chain's spelling, as the maintainer decided
+// it on 2026-12-06. Process is a method chain, structure is the result-builder DSL, and one thing has
 // one spelling. A link is named by its first stage: `.prepare(...) { } validate: { } apply: { }`
-// (four stages, `resolve` being the request) and `.apply(...) { }` (rev 0.2's `then`). A finished
-// flow (`.end()`) is a component of a land's `Rules { }`; a single action is a one-link chain,
-// `HandleAction(X.self, resolving: R.self).prepare { } validate: { } apply: { }`, whose exits are
-// the framework's. The names (`Verdict`, the stage labels) stay placeholders until #1097 rev 3.
+// and `.apply(...) { }`. A finished flow (`.end()`) is a component of a land's `Rules { }`. A single
+// action is #1097 rev 3.1's one-link chain (§4.3 there, its P13): `HandleAction(X.self).prepare { }
+// validate: { } apply: { }`, or the closure-only shorthand, with the framework's exits. The verdict
+// is #1097's `Verdict<Plan>`, and `apply` gets the plan.
 // Run: swiftc -typecheck -swift-version 6 <this file>
 // Negative cases, one -D each:
 //   P1's six, standalone: PHASE_ORDER_WRONG, MISSING_DRAIN, MISSING_SUPERSEDED, WRONG_SEAM_TYPE,
 //     DUPLICATE_EXIT, AWAIT_IN_LINK;
 //   inside Land { Rules { } }: RULES_WRONG_SEAM, RULES_MISSING_EXIT, RULES_INCOMPLETE (no .end()),
-//     RULES_AWAIT_IN_LINK;
-//   the stages: STAGE_ORDER (apply: before validate:), MISSING_APPLY;
+//     RULES_INCOMPLETE_IN_IF (inside an `if`), RULES_AWAIT_IN_LINK, WRONG_SERVICES (a resolver of
+//     another service set);
+//   the stages: STAGE_ORDER (apply: before validate:), MISSING_APPLY, PLAN_MISMATCH (apply's plan
+//     isn't validate's);
 //   the single action: ACTION_EXIT (an exit written on a HandleAction), ACTION_MISSING_APPLY;
-//   a gate's caller wait (Review on rev 0.2, MF-2): WAIT_WITHOUT_CALLER (a flow with no caller),
-//     WAIT_AFTER_COMMIT (a gate past the commit link), ONCANCELLED_WITHOUT_CALLER,
-//     UNCANCELLABLE_WITH_CALLER.
+//   a gate's caller wait (Review on rev 0.2, MF-2): WAIT_WITHOUT_CALLER, WAIT_AFTER_COMMIT,
+//     ONCANCELLED_WITHOUT_CALLER, UNCANCELLABLE_WITH_CALLER, CALL_WITH_TRIGGER (a trigger passed
+//     as a call);
+//   the commit link (Codex on rev 0.3): COMMIT_TWICE, COMMIT_WITHOUT_CALLER;
+//   a validate that writes: WRITE_IN_VALIDATE;
+//   a known diagnostic gap (6.4.2): WRONG_SEAM_RETURNS_PLAN, a one-expression `apply` that returns
+//     its plan where the seam wants another type: refused, but as "failed to produce diagnostic".
+// The join follows the maintainer's rule of 2026-12-06 (#1097 rev 3.3 §4.6): the takeover (the old
+// session's leave, its save included) completes before the join's prepare and resolve; then
+// validate and apply run back to back, with no re-run. The insert hands the caller to the join
+// input's turn.
 
 // MARK: - Stand-ins (the probe checks the spelling's typing, not the engine)
 
-protocol StateNode {}
-struct Ctx {}
+protocol StateNodeProtocol: Sendable {}
+struct PlayerID: Hashable, Sendable { var raw: Int }
+struct LandContext: Sendable {}
+struct ValidateContext: Sendable {}
+protocol ActionPayload: Sendable { associatedtype Response: Sendable }
+protocol Resolver: Sendable { associatedtype Output: Sendable; associatedtype Dependencies }
 enum Effect: Sendable { case resolvers(Int), kick(Int), admit(Int) }
 enum WaitKey: Sendable { case leaveEnd(Int) }
-enum EventKey: Sendable { case inputTurn(Int64) }
-enum FlowScope: Hashable, Sendable { case player(Int) }
-/// #1097's verdict stand-in: `validate` accepts or refuses, and never writes.
-enum Verdict: Sendable { case accept, refuse(String) }
-/// Whether a gate may park a caller on the barrier: only a flow with a caller, before its commit
-/// link. Elsewhere the wait's key is `Never`, so `.wait` can't be built.
-protocol WaitPolicy { associatedtype Key: Sendable }
-enum CallerWaits: WaitPolicy { typealias Key = WaitKey }
-enum NoCallerWaits: WaitPolicy { typealias Key = Never }
-enum GateStep<Next: Sendable, Waits: WaitPolicy>: Sendable { case open(Next), wait(Waits.Key), request(Effect), after(Duration) }
-/// A flow's input: a caller's call (it can be cancelled and wait), or a trigger with no caller.
-protocol FlowCaller: Sendable {}
-protocol FlowTrigger: Sendable {}
-enum Reply: Sendable { case done, refused(String), none }
+enum FlowScope: Hashable, Sendable { case player(PlayerID) }
+
+/// #1097 rev 3.1's verdict (§4.2 there).
+enum Verdict<Plan> { case accept(Plan), refuse(any Error) }
+extension Verdict: Sendable where Plan: Sendable {}
+extension Verdict where Plan == Void { static var accept: Verdict<Void> { .accept(()) } }
+struct Refused: Error { var reason: String }
+
+/// What a gate hands on: its value, and whether it waited (a release, a result or a timer came
+/// between its first run and its opening), so a later link knows to re-run a decision.
+struct Gated<Value: Sendable>: Sendable { var value: Value; var waited: Bool }
+/// The cancel contract's commit point (D6): one per flow with a caller, and none in a flow without.
+enum CommitMark: Sendable { case cancelContract }
 
 /// The flow's phases: one case per link, the stable names a record and a log use (D2, D4).
 protocol FlowPhase: Hashable, Sendable, CaseIterable, Comparable {}
@@ -47,191 +60,273 @@ enum NoSupersededExit {}; enum SupersededExit {}
 enum NoCancelledExit {}; enum CancelledExit {}
 enum NoFailureExit {}; enum FailureExit {}
 
+/// A flow's input has one origin, as an associated type, so no type is both: a caller's call (it
+/// can be cancelled and can wait on the barrier) or a trigger with no caller (B2's chains).
+enum Caller {}; enum Trigger {}
+protocol FlowInput: Sendable { associatedtype Origin }
+
+/// Whether a gate may park a caller on the barrier: only a flow with a caller, before its commit
+/// link. Elsewhere the wait's key is `Never`, so `.wait` can't be built.
+protocol WaitPolicy { associatedtype Key: Sendable }
+enum CallerWaits: WaitPolicy { typealias Key = WaitKey }
+enum NoCallerWaits: WaitPolicy { typealias Key = Never }
+enum GateStep<Next: Sendable, Waits: WaitPolicy>: Sendable { case open(Next), wait(Waits.Key), request(Effect), after(Duration) }
+/// `handOff`: the caller's answer is the input turn the flow appended (today's input-turn wait).
+enum Reply: Sendable { case done, refused(String), failed(any Error), none, handOff(Int64) }
+
 // MARK: - The chain
 
-struct Flow<State, Phase: FlowPhase, Call: Sendable, Carried: Sendable, Waits: WaitPolicy, Drain, Superseded, Cancelled, Failure> {
+struct Flow<State, Services, Phase: FlowPhase, Call: FlowInput, Carried: Sendable, Waits: WaitPolicy, Drain, Superseded, Cancelled, Failure> {
     var links: [Phase] = []
 }
-extension Flow where Carried == Call, Call: FlowCaller, Waits == CallerWaits, Drain == NoDrainExit,
+extension Flow where Carried == Call, Call.Origin == Caller, Waits == CallerWaits, Drain == NoDrainExit,
                      Superseded == NoSupersededExit, Cancelled == NoCancelledExit, Failure == NoFailureExit {
-    init(_ phase: Phase.Type, call: Call.Type, scope: @escaping (Call) -> FlowScope) {}
     init(_ phase: Phase.Type, call: Call.Type) {}
 }
-extension Flow where Carried == Call, Call: FlowTrigger, Waits == NoCallerWaits, Drain == NoDrainExit,
+extension Flow where Carried == Call, Call.Origin == Trigger, Waits == NoCallerWaits, Drain == NoDrainExit,
                      Superseded == NoSupersededExit, Cancelled == NoCancelledExit, Failure == NoFailureExit {
     init(_ phase: Phase.Type, trigger: Call.Type) {}
 }
 
 extension Flow {
-    /// A four-stage link, named by its first stage. `prepare` and `validate` read the model as a
-    /// value; the effect `prepare` returns is the link's request (`resolve`, the only stage that
-    /// throws, run out of the core); the seam checks run on its result, then `validate`, then
-    /// `apply`, which writes and can't throw.
+    typealias Then<Next: Sendable> = Flow<State, Services, Phase, Call, Next, Waits, Drain, Superseded, Cancelled, Failure>
+
+    /// A four-stage link whose request is a host effect (the keeper's and the adapter's flows):
+    /// `resolving:` names the effect's result. `supersedes:` reads the scope from the link's output,
+    /// so the fence is keyed by the decision (CanJoin's resolved player), not the incoming call.
+    func prepare<Resolved: Sendable, Plan, Next: Sendable>(
+        _ name: Phase, resolving: Resolved.Type, yields: Next.Type, supersedes: ((Next) -> FlowScope)? = nil,
+        _ prepare: @escaping (State, Carried, ValidateContext) -> Effect,
+        validate: @escaping (State, Resolved, ValidateContext) -> Verdict<Plan>,
+        apply: @escaping (inout State, Resolved, Plan, LandContext) -> Next
+    ) -> Then<Next> { .init(links: links + [name]) }
+
+    /// The same with no plan (`Verdict<Void>`).
     func prepare<Resolved: Sendable, Next: Sendable>(
-        _ name: Phase, resolving: Resolved.Type, yields: Next.Type, supersedes: Bool = false,
-        _ prepare: @escaping (State, Carried, Ctx) -> Effect,
-        validate: @escaping (State, Resolved, Ctx) -> Verdict,
-        apply: @escaping (inout State, Resolved, Ctx) -> Next
-    ) -> Flow<State, Phase, Call, Next, Waits, Drain, Superseded, Cancelled, Failure> { .init(links: links + [name]) }
+        _ name: Phase, resolving: Resolved.Type, yields: Next.Type, supersedes: ((Next) -> FlowScope)? = nil,
+        _ prepare: @escaping (State, Carried, ValidateContext) -> Effect,
+        validate: @escaping (State, Resolved, ValidateContext) -> Verdict<Void>,
+        apply: @escaping (inout State, Resolved, LandContext) -> Next
+    ) -> Then<Next> { .init(links: links + [name]) }
+
+    /// A four-stage link in a land: its request is the land's resolvers, typed by the land's
+    /// services, as #1097's `prepare` forms are.
+    func prepare<R1: Resolver, Plan, Next: Sendable>(
+        _ name: Phase, yields: Next.Type,
+        _ prepare: @escaping (State, Carried, ValidateContext) -> R1?,
+        validate: @escaping (State, R1.Output?, ValidateContext) -> Verdict<Plan>,
+        apply: @escaping (inout State, R1.Output?, Plan, LandContext) -> Next
+    ) -> Then<Next> where R1.Dependencies == Services { .init(links: links + [name]) }
 
     /// A link with no request: its `apply` runs in the step that delivered its input (rev 0.2's
     /// `then`).
     func apply<Next: Sendable>(
         _ name: Phase, yields: Next.Type,
-        _ apply: @escaping (inout State, Carried, Ctx) -> Next
-    ) -> Flow<State, Phase, Call, Next, Waits, Drain, Superseded, Cancelled, Failure> { .init(links: links + [name]) }
+        _ apply: @escaping (inout State, Carried, LandContext) -> Next
+    ) -> Then<Next> { .init(links: links + [name]) }
 
-    /// The commit link (D6): past it no gate parks the caller, since a cancel no longer ends
-    /// the flow. `commits:` is the marker; `end()`'s load check refuses `false`.
-    func apply<Next: Sendable>(
-        _ name: Phase, yields: Next.Type, commits: Bool,
-        _ apply: @escaping (inout State, Carried, Ctx) -> Next
-    ) -> Flow<State, Phase, Call, Next, NoCallerWaits, Drain, Superseded, Cancelled, Failure> { .init(links: links + [name]) }
-
-    /// A gate: re-run after each wait, result or timer until it opens.
-    func gate<Next: Sendable>(
-        _ name: Phase, yields: Next.Type, maxRuns: Int = 8,
-        _ body: @escaping (State, Carried, Ctx) -> GateStep<Next, Waits>
-    ) -> Flow<State, Phase, Call, Next, Waits, Drain, Superseded, Cancelled, Failure> { .init(links: links + [name]) }
-
-    /// An event wait: parks the instance under the key its body names (§4.5).
-    func awaitEvent<Next: Sendable>(
+    /// A link with no request that decides before it writes: `validate` and `apply` run back to
+    /// back in one segment, as #1097's handler stages do.
+    func validate<Plan, Next: Sendable>(
         _ name: Phase, yields: Next.Type,
-        _ key: @escaping (State, Carried, Ctx) -> EventKey
-    ) -> Flow<State, Phase, Call, Next, Waits, Drain, Superseded, Cancelled, Failure> { .init(links: links + [name]) }
+        _ validate: @escaping (State, Carried, ValidateContext) -> Verdict<Plan>,
+        apply: @escaping (inout State, Carried, Plan, LandContext) -> Next
+    ) -> Then<Next> { .init(links: links + [name]) }
+
+    /// A gate: re-run after each wait, result or timer until it opens. The next link gets the
+    /// opened value and whether the gate waited.
+    func gate<Next: Sendable>(
+        _ name: Phase, yields: Next.Type, maxRuns: Int = 8, supersedes: ((Carried) -> FlowScope)? = nil,
+        _ body: @escaping (State, Carried, ValidateContext) -> GateStep<Next, Waits>
+    ) -> Then<Gated<Next>> { .init(links: links + [name]) }
 
     /// A delay: the next link gets the same value after the timer's seam.
-    func after(_ name: Phase, delay: Duration) -> Flow<State, Phase, Call, Carried, Waits, Drain, Superseded, Cancelled, Failure> {
-        .init(links: links + [name])
-    }
+    func after(_ name: Phase, delay: Duration) -> Self { .init(links: links + [name]) }
+}
+
+/// The commit link (D6): only in a flow with a caller, once. Past it the wait key is `Never`, so
+/// no gate parks the caller and no second commit link exists.
+extension Flow where Waits == CallerWaits {
+    typealias Committed<Next: Sendable> = Flow<State, Services, Phase, Call, Next, NoCallerWaits, Drain, Superseded, Cancelled, Failure>
+    func apply<Next: Sendable>(
+        _ name: Phase, yields: Next.Type, commits: CommitMark,
+        _ apply: @escaping (inout State, Carried, LandContext) -> Next
+    ) -> Committed<Next> { .init(links: links + [name]) }
+    func validate<Plan, Next: Sendable>(
+        _ name: Phase, yields: Next.Type, commits: CommitMark,
+        _ validate: @escaping (State, Carried, ValidateContext) -> Verdict<Plan>,
+        apply: @escaping (inout State, Carried, Plan, LandContext) -> Next
+    ) -> Committed<Next> { .init(links: links + [name]) }
+    func prepare<Resolved: Sendable, Plan, Next: Sendable>(
+        _ name: Phase, resolving: Resolved.Type, yields: Next.Type, commits: CommitMark,
+        _ prepare: @escaping (State, Carried, ValidateContext) -> Effect,
+        validate: @escaping (State, Resolved, ValidateContext) -> Verdict<Plan>,
+        apply: @escaping (inout State, Resolved, Plan, LandContext) -> Next
+    ) -> Committed<Next> { .init(links: links + [name]) }
 }
 
 extension Flow where Drain == NoDrainExit {
-    func onDrain(_ body: @escaping (inout State, Phase, Ctx) -> Reply)
-        -> Flow<State, Phase, Call, Carried, Waits, DrainExit, Superseded, Cancelled, Failure> { .init(links: links) }
+    func onDrain(_ body: @escaping (inout State, Phase, LandContext) -> Reply)
+        -> Flow<State, Services, Phase, Call, Carried, Waits, DrainExit, Superseded, Cancelled, Failure> { .init(links: links) }
 }
 extension Flow where Superseded == NoSupersededExit {
-    func onSuperseded(_ body: @escaping (inout State, Phase, Ctx) -> Reply)
-        -> Flow<State, Phase, Call, Carried, Waits, Drain, SupersededExit, Cancelled, Failure> { .init(links: links) }
+    func onSuperseded(_ body: @escaping (inout State, Phase, LandContext) -> Reply)
+        -> Flow<State, Services, Phase, Call, Carried, Waits, Drain, SupersededExit, Cancelled, Failure> { .init(links: links) }
     /// A flow without a scope says so (§3.3).
-    func unsuperseded() -> Flow<State, Phase, Call, Carried, Waits, Drain, SupersededExit, Cancelled, Failure> { .init(links: links) }
+    func unsuperseded() -> Flow<State, Services, Phase, Call, Carried, Waits, Drain, SupersededExit, Cancelled, Failure> { .init(links: links) }
 }
-extension Flow where Cancelled == NoCancelledExit, Call: FlowCaller {
-    func onCancelled(_ body: @escaping (inout State, Phase, Ctx) -> Reply)
-        -> Flow<State, Phase, Call, Carried, Waits, Drain, Superseded, CancelledExit, Failure> { .init(links: links) }
+extension Flow where Cancelled == NoCancelledExit, Call.Origin == Caller {
+    func onCancelled(_ body: @escaping (inout State, Phase, LandContext) -> Reply)
+        -> Flow<State, Services, Phase, Call, Carried, Waits, Drain, Superseded, CancelledExit, Failure> { .init(links: links) }
 }
-extension Flow where Cancelled == NoCancelledExit, Call: FlowTrigger {
+extension Flow where Cancelled == NoCancelledExit, Call.Origin == Trigger {
     /// A flow without a caller says so (§3.3).
-    func uncancellable() -> Flow<State, Phase, Call, Carried, Waits, Drain, Superseded, CancelledExit, Failure> { .init(links: links) }
+    func uncancellable() -> Flow<State, Services, Phase, Call, Carried, Waits, Drain, Superseded, CancelledExit, Failure> { .init(links: links) }
 }
 extension Flow where Failure == NoFailureExit {
-    func onFailure(_ body: @escaping (inout State, Phase, any Error, Ctx) -> Reply)
-        -> Flow<State, Phase, Call, Carried, Waits, Drain, Superseded, Cancelled, FailureExit> { .init(links: links) }
+    func onFailure(_ body: @escaping (inout State, Phase, any Error, LandContext) -> Reply)
+        -> Flow<State, Services, Phase, Call, Carried, Waits, Drain, Superseded, Cancelled, FailureExit> { .init(links: links) }
 }
 
 /// A finished flow: the only flow a machine's table and a land's `Rules` accept.
-struct CompletedFlow<State, Phase: FlowPhase>: RuleNode { let links: [Phase] }
+struct CompletedFlow<State, Services, Phase: FlowPhase>: LandNode { let links: [Phase] }
 extension Flow where Drain == DrainExit, Superseded == SupersededExit, Cancelled == CancelledExit,
                      Failure == FailureExit, Carried == Reply {
-    func end() -> CompletedFlow<State, Phase> { CompletedFlow(links: links) }
+    func end() -> CompletedFlow<State, Services, Phase> { CompletedFlow(links: links) }
 }
 
-// MARK: - The single action: a one-link chain with the framework's exits
+// MARK: - The single action: #1097 rev 3.1's one-link chain (k = 1 shown), with the framework's exits
 
-/// `HandleAction` starts a one-link chain. It has no exit methods: a draining land refuses the
-/// action (`landClosed`) and a refusal or a resolver's error answers the action's error, as the
-/// DSL does today. So an action's exits have one spelling: none.
-struct ActionChain<State, Action: Sendable, Resolved: Sendable> {}
-struct ActionRule<State>: RuleNode {}
-/// A one-link chain's one phase.
+struct AnyActionHandler<State>: LandNode {}
+struct ResolvingNode<Node, Services>: LandNode { let node: Node }
+/// One action's one phase.
 enum ActionPhase: FlowPhase { case only }
 /// An action's exits are the framework's: writing one is refused with its reason.
-extension ActionRule {
-    @available(*, unavailable, message: "an action's exits are the framework's: a draining land refuses it (landClosed); a refusal or a resolver's error answers the action's error. A flow writes its own exits.")
-    func onDrain(_ body: (inout State, ActionPhase, Ctx) -> Reply) -> ActionRule<State> { fatalError() }
-    @available(*, unavailable, message: "an action's exits are the framework's: a draining land refuses it (landClosed); a refusal or a resolver's error answers the action's error. A flow writes its own exits.")
-    func onFailure(_ body: (inout State, ActionPhase, any Error, Ctx) -> Reply) -> ActionRule<State> { fatalError() }
+extension ResolvingNode {
+    @available(*, unavailable, message: "an action's exits are the framework's, as today's: a closing land refuses it, a refusal or a resolver's error answers it, a caller cancelled before delivery gets CancellationError. A flow writes its own exits.")
+    func onDrain<S>(_ body: (inout S, ActionPhase, LandContext) -> Reply) -> Self { fatalError() }
 }
-func HandleAction<State, Action: Sendable, Resolved: Sendable>(_ type: Action.Type, resolving: Resolved.Type)
-    -> ActionChain<State, Action, Resolved> { .init() }
-func HandleAction<State, Action: Sendable>(_ type: Action.Type) -> ActionChain<State, Action, Never> { .init() }
+struct ActionChain<A: ActionPayload> { let site: String }
+func HandleAction<A: ActionPayload>(_ type: A.Type, fileID: String = #fileID, line: Int = #line) -> ActionChain<A> {
+    ActionChain(site: "\(fileID):\(line)")
+}
+/// The apply-only shorthand, today's form unchanged.
+func HandleAction<State: StateNodeProtocol, A: ActionPayload>(
+    _ type: A.Type, fileID: String = #fileID, line: Int = #line,
+    _ body: @escaping @Sendable (inout State, A, LandContext) -> A.Response
+) -> AnyActionHandler<State> { .init() }
 extension ActionChain {
-    func prepare(_ prepare: @escaping (State, Action, Ctx) -> Effect,
-                 validate: @escaping (State, Resolved, Ctx) -> Verdict,
-                 apply: @escaping (inout State, Resolved, Ctx) -> Reply) -> ActionRule<State> { .init() }
-}
-extension ActionChain where Resolved == Never {
-    func apply(_ apply: @escaping (inout State, Action, Ctx) -> Reply) -> ActionRule<State> { .init() }
+    func prepare<State: StateNodeProtocol, Services, R1: Resolver, Plan>(
+        _ prepare: @escaping @Sendable (State, A, ValidateContext) -> R1?,
+        validate: @escaping @Sendable (State, A, R1.Output?, ValidateContext) -> Verdict<Plan>,
+        apply: @escaping @Sendable (inout State, A, R1.Output?, Plan, LandContext) -> A.Response
+    ) -> ResolvingNode<AnyActionHandler<State>, Services> where R1.Dependencies == Services { .init(node: .init()) }
 }
 
-// MARK: - The DSL: one builder for Land and Rules, as `LandDSL` is today
+// MARK: - The DSL: one builder for Land and Rules, as `LandDSL` is today (conditionals included)
 
-protocol RuleNode {}
-struct LandRules<State>: RuleNode { let nodes: [any RuleNode] }
-struct LandDefinition<State> { let nodes: [any RuleNode] }
+protocol LandNode {}
+struct LandRules<State, Services>: LandNode { let nodes: [any LandNode] }
+struct LandDefinition<State, Services> { let nodes: [any LandNode] }
 
 @resultBuilder
-enum LandDSL<State> {
-    static func buildExpression<Phase: FlowPhase>(_ flow: CompletedFlow<State, Phase>) -> [any RuleNode] { [flow] }
-    static func buildExpression(_ action: ActionRule<State>) -> [any RuleNode] { [action] }
+enum LandDSL<State: StateNodeProtocol, Services> {
+    static func buildExpression<Phase: FlowPhase>(_ flow: CompletedFlow<State, Services, Phase>) -> [any LandNode] { [flow] }
+    static func buildExpression(_ action: AnyActionHandler<State>) -> [any LandNode] { [action] }
+    static func buildExpression(_ action: ResolvingNode<AnyActionHandler<State>, Services>) -> [any LandNode] { [action.node] }
+    static func buildExpression(_ rules: LandRules<State, Services>) -> [any LandNode] { rules.nodes }
     /// An unfinished flow: refused with its own message, at the flow, not by inference failing.
     @available(*, unavailable, message: "a flow in Rules ends with .end(), after onDrain, onSuperseded (or unsuperseded()), onCancelled (or uncancellable()) and onFailure")
     static func buildExpression<Phase, Call, Carried, Waits, Drain, Superseded, Cancelled, Failure>(
-        _ flow: Flow<State, Phase, Call, Carried, Waits, Drain, Superseded, Cancelled, Failure>
-    ) -> [any RuleNode] { fatalError() }
-    static func buildExpression(_ rules: LandRules<State>) -> [any RuleNode] { rules.nodes }
-    static func buildBlock(_ components: [any RuleNode]...) -> [any RuleNode] { components.flatMap { $0 } }
+        _ flow: Flow<State, Services, Phase, Call, Carried, Waits, Drain, Superseded, Cancelled, Failure>
+    ) -> [any LandNode] { fatalError() }
+    static func buildBlock(_ components: [any LandNode]...) -> [any LandNode] { components.flatMap { $0 } }
+    static func buildArray(_ components: [[any LandNode]]) -> [any LandNode] { components.flatMap { $0 } }
+    static func buildOptional(_ component: [any LandNode]?) -> [any LandNode] { component ?? [] }
+    static func buildEither(first component: [any LandNode]) -> [any LandNode] { component }
+    static func buildEither(second component: [any LandNode]) -> [any LandNode] { component }
 }
-func Rules<State>(@LandDSL<State> _ content: () -> [any RuleNode]) -> LandRules<State> { LandRules(nodes: content()) }
-func Land<State: StateNode>(_ id: String, using: State.Type, @LandDSL<State> _ content: () -> [any RuleNode]) -> LandDefinition<State> {
+func Rules<State: StateNodeProtocol, Services>(@LandDSL<State, Services> _ content: () -> [any LandNode]) -> LandRules<State, Services> {
+    LandRules(nodes: content())
+}
+func Land<State: StateNodeProtocol, Services>(_ id: String, using: State.Type, services: Services.Type,
+                                              @LandDSL<State, Services> _ content: () -> [any LandNode]) -> LandDefinition<State, Services> {
     LandDefinition(nodes: content())
 }
 
 // MARK: - The keeper's join, standalone (v1: internal, declared on the model)
 
-struct KeeperModel { var players: [Int: String] = [:]; var reserved: Set<Int> = []; var leaving: [Int: Int] = [:] }
-struct JoinCall: FlowCaller { var player: Int }
-struct ResolverOutputs: Sendable { var ok: Bool }
-struct Decided: Sendable { var player: Int }
-struct Capture: Sendable { var player: Int }
-enum JoinLink: FlowPhase { case canJoin, slot, insert, afterInsert, append, recorded }
+struct KeeperModel { var players: [PlayerID: Int] = [:]; var reserved: Set<PlayerID> = []; var leaving: [PlayerID: Int] = [:]; var nextSequence: Int64 = 0 }
+enum NoServices {}
+struct JoinCall: FlowInput { typealias Origin = Caller; var player: PlayerID; var requested: Int }
+/// Every join resolver's output, today's CanJoin's and OnJoin's together (#1097 §4.6).
+struct JoinOutputs: Sendable { var resolved: PlayerID?; var banned: Bool }
+enum JoinLink: FlowPhase { case takeover, join, afterJoin }
+/// The land's join validate (pure), with the framework's checks (stale, drain, limit, and the
+/// accepted player's slot: empty, with no leave in flight).
+func joinVerdict(_ model: KeeperModel, _ outputs: JoinOutputs) -> Verdict<PlayerID> {
+    guard !outputs.banned, let player = outputs.resolved else { return .refuse(Refused(reason: "denied")) }
+    guard model.players[player] == nil, model.leaving[player] == nil else { return .refuse(Refused(reason: "superseded")) }
+    return .accept(player)
+}
 
-let join: CompletedFlow<KeeperModel, JoinLink> = Flow(JoinLink.self, call: JoinCall.self, scope: { .player($0.player) })
-    .prepare(.canJoin, resolving: ResolverOutputs.self, yields: Decided.self, supersedes: true) { model, call, ctx in
-        .resolvers(call.player)
-    } validate: { model, outputs, ctx in
-        outputs.ok ? .accept : .refuse("denied")
-    } apply: { model, outputs, ctx in
-        model.reserved.insert(1); return Decided(player: 1)
+let join: CompletedFlow<KeeperModel, NoServices, JoinLink> = Flow(JoinLink.self, call: JoinCall.self)
+    // The takeover, before any resolver: the fence is the session's player, set when the gate
+    // first runs; the old session's leave (its OnLeave and save) ends before the gate opens.
+    .gate(.takeover, yields: JoinCall.self, maxRuns: 3, supersedes: { call in .player(call.player) }) { model, call, ctx in
+        if let leaving = model.leaving[call.player] { return .wait(.leaveEnd(leaving)) }
+        if model.players[call.player] != nil { return .request(.kick(call.player.raw)) }
+        return .open(call)
     }
-    .gate(.slot, yields: Decided.self) { model, decided, ctx in
-        if let leaving = model.leaving[decided.player] { return .wait(.leaveEnd(leaving)) }
-        if model.players[decided.player] != nil { return .request(.kick(decided.player)) }
-        return .open(decided)
-    }
-#if WRONG_SEAM_TYPE
-    .apply(.insert, yields: Capture.self, commits: true) { model, decided, ctx in
-        decided
-    }
+#if WRONG_SEAM_TYPE || WRONG_SEAM_RETURNS_PLAN
+    .prepare(.join, resolving: JoinOutputs.self, yields: Reply.self, commits: .cancelContract) { model, gated, ctx in
+        .resolvers(gated.value.requested)
+    } validate: { model, outputs, ctx -> Verdict<PlayerID> in
+        joinVerdict(model, outputs)
+    } apply: { model, outputs, player, ctx in
+#if WRONG_SEAM_RETURNS_PLAN
+        player
 #else
-    .apply(.insert, yields: Capture.self, commits: true) { model, decided, ctx in
-        model.players[decided.player] = "p"; return Capture(player: decided.player)
+        outputs
+#endif
     }
-#endif
+#elseif WRITE_IN_VALIDATE
+    .prepare(.join, resolving: JoinOutputs.self, yields: Reply.self, commits: .cancelContract) { model, gated, ctx in
+        .resolvers(gated.value.requested)
+    } validate: { model, outputs, ctx -> Verdict<PlayerID> in
+        model.reserved.insert(PlayerID(raw: 0)); return joinVerdict(model, outputs)
+    } apply: { model, outputs, player, ctx in
+        model.players[player] = 1; return .handOff(model.nextSequence)
+    }
+#elseif WAIT_AFTER_COMMIT || COMMIT_TWICE
+    .prepare(.join, resolving: JoinOutputs.self, yields: PlayerID.self, commits: .cancelContract) { model, gated, ctx in
+        .resolvers(gated.value.requested)
+    } validate: { model, outputs, ctx -> Verdict<PlayerID> in
+        joinVerdict(model, outputs)
+    } apply: { model, outputs, player, ctx in
+        model.players[player] = 1; return player
+    }
 #if WAIT_AFTER_COMMIT
-    .gate(.afterInsert, yields: Capture.self) { model, capture, ctx in .wait(.leaveEnd(capture.player)) }
+    .gate(.afterJoin, yields: Reply.self) { model, player, ctx in .wait(.leaveEnd(player.raw)) }
+    .apply(.afterJoin, yields: Reply.self) { model, gated, ctx in gated.value }
+#else
+    .apply(.afterJoin, yields: Reply.self, commits: .cancelContract) { model, player, ctx in .done }
 #endif
-    .prepare(.append, resolving: ResolverOutputs.self, yields: Int64.self) { model, capture, ctx in
-        .resolvers(capture.player)
-    } validate: { model, outputs, ctx in
-        model.players[1] != nil ? .accept : .refuse("superseded")
-    } apply: { model, outputs, ctx in
+#else
+    // Every resolver, then validate and apply back to back in the result's segment: the insert
+    // and the join input's append (its apply runs when that input applies), and the caller is
+    // answered by that input's turn.
+    .prepare(.join, resolving: JoinOutputs.self, yields: Reply.self, commits: .cancelContract) { model, gated, ctx in
+        .resolvers(gated.value.requested)
+    } validate: { model, outputs, ctx -> Verdict<PlayerID> in
+        joinVerdict(model, outputs)
+    } apply: { model, outputs, player, ctx in
 #if AWAIT_IN_LINK
         await Task.yield()
 #endif
-        return 7
+        model.players[player] = 1; model.nextSequence += 1; return .handOff(model.nextSequence)
     }
-    .awaitEvent(.recorded, yields: Reply.self) { model, sequence, ctx in .inputTurn(sequence) }
+#endif
 #if !MISSING_DRAIN
     .onDrain { model, phase, ctx in .refused("landShuttingDown") }
 #endif
@@ -241,27 +336,31 @@ let join: CompletedFlow<KeeperModel, JoinLink> = Flow(JoinLink.self, call: JoinC
 #if UNCANCELLABLE_WITH_CALLER
     .uncancellable()
 #else
-    .onCancelled { model, phase, ctx in .none }
+    .onCancelled { model, phase, ctx in .failed(CancellationError()) }
 #endif
-    .onFailure { model, phase, error, ctx in .refused("\(error)") }
+    .onFailure { model, phase, error, ctx in .failed(error) }
 #if DUPLICATE_EXIT
     .onFailure { model, phase, error, ctx in .refused("again") }
 #endif
     .end()
 
 /// An exit splits by how far the flow got: a phase enum compares in its declared order (§3.3).
-let drainedBeforeInsert: Bool = JoinLink.slot < .insert
+let drainedBeforeJoin: Bool = JoinLink.takeover < .join
 #if PHASE_ORDER_WRONG
-let wrong: Bool = JoinLink.insert < 3
+let wrong: Bool = JoinLink.join < 3
 #endif
 
 // MARK: - The adapter's repair: a flow with no caller (B2's shape)
 
 struct AdapterModel { var ticket = 0; var holds = 0 }
-struct RepairTrigger: FlowTrigger { var n: Int }
+struct RepairTrigger: FlowInput { typealias Origin = Trigger; var n: Int }
 enum RepairLink: FlowPhase { case ticket, delay, sync }
 
-let repair: CompletedFlow<AdapterModel, RepairLink> = Flow(RepairLink.self, trigger: RepairTrigger.self)
+#if CALL_WITH_TRIGGER
+let wrongStart = Flow<AdapterModel, NoServices, RepairLink, RepairTrigger, RepairTrigger, CallerWaits, NoDrainExit, NoSupersededExit, NoCancelledExit, NoFailureExit>(RepairLink.self, call: RepairTrigger.self)
+#endif
+
+let repair: CompletedFlow<AdapterModel, NoServices, RepairLink> = Flow(RepairLink.self, trigger: RepairTrigger.self)
     .gate(.ticket, yields: RepairTrigger.self) { model, trigger, ctx in
 #if WAIT_WITHOUT_CALLER
         .wait(.leaveEnd(trigger.n))
@@ -270,8 +369,8 @@ let repair: CompletedFlow<AdapterModel, RepairLink> = Flow(RepairLink.self, trig
 #endif
     }
     .after(.delay, delay: .milliseconds(50))
-    .prepare(.sync, resolving: Int.self, yields: Reply.self) { model, trigger, ctx in
-        .admit(trigger.n)
+    .prepare(.sync, resolving: Int.self, yields: Reply.self) { model, gated, ctx in
+        .admit(gated.value.n)
     } validate: { model, synced, ctx in
         .accept
     } apply: { model, synced, ctx in
@@ -279,6 +378,9 @@ let repair: CompletedFlow<AdapterModel, RepairLink> = Flow(RepairLink.self, trig
     }
     .onDrain { model, phase, ctx in .none }
     .unsuperseded()
+#if COMMIT_WITHOUT_CALLER
+    .apply(.sync, yields: Reply.self, commits: .cancelContract) { model, reply, ctx in reply }
+#endif
 #if ONCANCELLED_WITHOUT_CALLER
     .onCancelled { model, phase, ctx in .none }
 #else
@@ -289,88 +391,122 @@ let repair: CompletedFlow<AdapterModel, RepairLink> = Flow(RepairLink.self, trig
 
 // MARK: - A game land: a Flow and two single actions in one Rules, five levels deep
 
-struct Shop: StateNode { var gold: [Int: Int] = [:]; var items: [Int: [Int]] = [:]; var held: Set<Int> = [] }
-struct BuyItem: FlowCaller { var player: Int; var item: Int }
+struct ShopServices {}
+struct OtherServices {}
+struct Shop: StateNodeProtocol { var gold: [Int: Int] = [:]; var held: Set<Int> = [] }
+struct BuyItem: FlowInput, ActionPayload { typealias Origin = Caller; typealias Response = Int; var player: Int; var item: Int }
+struct Wave: ActionPayload { typealias Response = Int }
 struct Price: Sendable { var amount: Int }
+struct PriceResolver: Resolver { typealias Output = Price; typealias Dependencies = ShopServices; var item: Int }
+struct OtherResolver: Resolver { typealias Output = Price; typealias Dependencies = OtherServices; var item: Int }
 struct Granted: Sendable { var item: Int }
-struct Wave: Sendable {}
-enum BuyLink: FlowPhase { case price, grant, receipt }
+enum BuyLink: FlowPhase { case price, grant }
+let flag = true
 
-let shop = Land("shop", using: Shop.self) {
+let shop = Land("shop", using: Shop.self, services: ShopServices.self) {
     Rules {
-        Flow(BuyLink.self, call: BuyItem.self, scope: { .player($0.player) })
+        Flow(BuyLink.self, call: BuyItem.self)
 #if STAGE_ORDER
-            .prepare(.price, resolving: Price.self, yields: Price.self) { state, call, ctx in
-                .resolvers(call.item)
-            } apply: { state, price, ctx in
-                state.held.insert(1); return price
-            } validate: { state, price, ctx in
-                (state.gold[1] ?? 0) >= price.amount ? .accept : .refuse("noGold")
+            .prepare(.price, yields: Int.self) { state, call, ctx in
+                PriceResolver(item: call.item)
+            } apply: { state, price, amount, ctx in
+                amount
+            } validate: { state, price, ctx -> Verdict<Int> in
+                guard let price, (state.gold[1] ?? 0) >= price.amount else { return .refuse(Refused(reason: "noGold")) }
+                return .accept(price.amount)
             }
 #elseif MISSING_APPLY
-            .prepare(.price, resolving: Price.self, yields: Price.self) { state, call, ctx in
-                .resolvers(call.item)
-            } validate: { state, price, ctx in
-                (state.gold[1] ?? 0) >= price.amount ? .accept : .refuse("noGold")
+            .prepare(.price, yields: Int.self) { state, call, ctx in
+                PriceResolver(item: call.item)
+            } validate: { state, price, ctx -> Verdict<Int> in
+                guard let price, (state.gold[1] ?? 0) >= price.amount else { return .refuse(Refused(reason: "noGold")) }
+                return .accept(price.amount)
+            }
+#elseif PLAN_MISMATCH
+            .prepare(.price, yields: Int.self) { state, call, ctx in
+                PriceResolver(item: call.item)
+            } validate: { state, price, ctx -> Verdict<Int> in
+                guard let price, (state.gold[1] ?? 0) >= price.amount else { return .refuse(Refused(reason: "noGold")) }
+                return .accept(price.amount)
+            } apply: { (state: inout Shop, price: Price?, amount: String, ctx: LandContext) in
+                state.held.insert(1); return 0
+            }
+#elseif WRONG_SERVICES
+            .prepare(.price, yields: Int.self) { state, call, ctx in
+                OtherResolver(item: call.item)
+            } validate: { state, price, ctx -> Verdict<Int> in
+                guard let price, (state.gold[1] ?? 0) >= price.amount else { return .refuse(Refused(reason: "noGold")) }
+                return .accept(price.amount)
+            } apply: { state, price, amount, ctx in
+                state.held.insert(1); return amount
             }
 #else
-            .prepare(.price, resolving: Price.self, yields: Price.self) { state, call, ctx in
-                .resolvers(call.item)
-            } validate: { state, price, ctx in
-                (state.gold[1] ?? 0) >= price.amount ? .accept : .refuse("noGold")
-            } apply: { state, price, ctx in
-                state.held.insert(1); return price
+            .prepare(.price, yields: Int.self) { state, call, ctx in
+                PriceResolver(item: call.item)
+            } validate: { state, price, ctx -> Verdict<Int> in
+                guard let price, (state.gold[1] ?? 0) >= price.amount else { return .refuse(Refused(reason: "noGold")) }
+                return .accept(price.amount)
+            } apply: { state, price, amount, ctx in
+                state.held.insert(1); return amount
             }
 #endif
 #if RULES_WRONG_SEAM
-            .apply(.grant, yields: Granted.self, commits: true) { state, price, ctx in
-                price
+            .apply(.grant, yields: Granted.self, commits: .cancelContract) { state, amount, ctx in
+                amount
             }
 #else
-            .apply(.grant, yields: Granted.self, commits: true) { state, price, ctx in
-                state.gold[1, default: 0] -= price.amount; return Granted(item: 2)
-            }
-#endif
-            .prepare(.receipt, resolving: Int.self, yields: Reply.self) { state, granted, ctx in
-                .admit(granted.item)
-            } validate: { state, receipt, ctx in
-                .accept
-            } apply: { state, receipt, ctx in
+            .apply(.grant, yields: Granted.self, commits: .cancelContract) { state, amount, ctx in
 #if RULES_AWAIT_IN_LINK
                 await Task.yield()
 #endif
-                state.held.remove(1); return .done
+                state.gold[1, default: 0] -= amount; return Granted(item: 2)
             }
+#endif
+            .apply(.grant, yields: Reply.self) { state, granted, ctx in .done }
 #if !RULES_MISSING_EXIT
-            .onDrain { state, phase, ctx in .refused(phase < .grant ? "landClosed" : "completed") }
+            .onDrain { state, phase, ctx in phase < .grant ? .refused("landClosed") : .done }
 #endif
             .onSuperseded { state, phase, ctx in .refused("superseded") }
-            .onCancelled { state, phase, ctx in .none }
-            .onFailure { state, phase, error, ctx in .refused("\(error)") }
+            .onCancelled { state, phase, ctx in state.held.remove(1); return .failed(CancellationError()) }
+            .onFailure { state, phase, error, ctx in .failed(error) }
 #if !RULES_INCOMPLETE
             .end()
 #endif
 
-        HandleAction(BuyItem.self, resolving: Price.self)
+        if flag {
+            Flow(BuyLink.self, call: BuyItem.self)
+                .apply(.price, yields: Reply.self) { state, call, ctx in .done }
+                .onDrain { state, phase, ctx in .refused("landClosed") }
+                .unsuperseded()
+                .onCancelled { state, phase, ctx in .none }
+                .onFailure { state, phase, error, ctx in .failed(error) }
+#if !RULES_INCOMPLETE_IN_IF
+                .end()
+#endif
+        }
+
+        HandleAction(BuyItem.self)
 #if ACTION_MISSING_APPLY
             .prepare { state, action, ctx in
-                .resolvers(action.item)
-            } validate: { state, price, ctx in
-                (state.gold[1] ?? 0) >= price.amount ? .accept : .refuse("noGold")
+                PriceResolver(item: action.item)
+            } validate: { state, action, price, ctx -> Verdict<Int> in
+                guard let price, (state.gold[1] ?? 0) >= price.amount else { return .refuse(Refused(reason: "noGold")) }
+                return .accept(price.amount)
             }
 #else
             .prepare { state, action, ctx in
-                .resolvers(action.item)
-            } validate: { state, price, ctx in
-                (state.gold[1] ?? 0) >= price.amount ? .accept : .refuse("noGold")
-            } apply: { state, price, ctx in
-                state.gold[1, default: 0] -= price.amount; return .done
+                PriceResolver(item: action.item)
+            } validate: { state, action, price, ctx -> Verdict<Int> in
+                guard let price, (state.gold[1] ?? 0) >= price.amount else { return .refuse(Refused(reason: "noGold")) }
+                return .accept(price.amount)
+            } apply: { state, action, price, amount, ctx in
+                state.gold[1, default: 0] -= amount; return amount
             }
 #endif
 #if ACTION_EXIT
-            .onDrain { state, phase, ctx in .refused("landClosed") }
+            .onDrain { (state: inout Shop, phase, ctx) in .refused("landClosed") }
 #endif
 
-        HandleAction(Wave.self).apply { state, wave, ctx in .done }
+        HandleAction(Wave.self) { state, wave, ctx in 0 }
     }
 }
