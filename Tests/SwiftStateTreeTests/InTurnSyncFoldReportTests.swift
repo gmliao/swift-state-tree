@@ -370,11 +370,12 @@ struct InTurnSyncFoldReportTests {
 
     /// The folded sync, on the core: one `.syncDue` 1 ms before a tick deadline, so the keeper's
     /// next tick turn carries the fold.
-    private func foldNextTick(_ keeper: LandKeeper<FoldReportState>, tickIn: Duration = .seconds(1)) async throws {
-        let now = ContinuousClock.now
+    /// One sync at `deadline + syncAt`, the tick's deadline `tickIn` from now: inside the
+    /// coincident window, so it folds. A positive `syncAt` makes the fold overdue at the fold.
+    private func foldNextTick(_ keeper: LandKeeper<FoldReportState>, tickIn: Duration = .seconds(1), syncAt: Duration = .milliseconds(-1)) async throws {
+        let deadline = ContinuousClock.now + tickIn
         let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
-        // A negative `tickIn` makes the fold overdue at the fold (its tick's deadline has passed).
-        await turns.driveSyncDueForTesting(now: now, tickDeadline: now + tickIn)
+        await turns.driveSyncDueForTesting(now: deadline + syncAt, tickDeadline: deadline)
     }
 
     /// The tick turn is a turn body (#700 K1b-5a step 2): its port calls go through `callOut`,
@@ -565,7 +566,7 @@ struct InTurnSyncFoldReportTests {
         let keeper = try await makeKeeper(transport)
         let foldedBefore = await keeper.foldedSyncs
         // The first fold is overdue at the fold, so a report of it can't pass for the second's.
-        try await foldNextTick(keeper, tickIn: .milliseconds(-1))
+        try await foldNextTick(keeper, syncAt: .milliseconds(1))
         #expect(await keeper.foldedSyncs == foldedBefore + 1)
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(1)))
         // A frozen tick is admitted and answered on the core: it reports nothing.
@@ -599,7 +600,7 @@ struct InTurnSyncFoldReportTests {
         #expect(await keeper.isUsingInTurnSync())
         try await Self.waitForLoops(keeper, signal)
         // Overdue at the fold, as the actor's case was (its sync came 20 ms after the deadline).
-        try await foldNextTick(keeper, tickIn: .milliseconds(-20))
+        try await foldNextTick(keeper, syncAt: .milliseconds(20))
         await keeper.stepTickOnce()
         #expect(transport.folds.map { $0.overdueAtFold } == [true], "the fold attached late was reported: \(transport.folds)")
         await keeper.forceShutdown()
@@ -735,7 +736,7 @@ struct InTurnSyncFoldValueTests {
     @Test("two sync iterations before one tick turn give one report, on the first fold's deadline")
     func lateTickCountsOneFold() async throws {
         let transport = FoldRecordingTransport(records: true)
-        let keeper = try await makeKeeper(transport)
+        let keeper = try await InTurnSyncFoldReportTests().makeKeeper(transport)
         let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
         let before = await keeper.cadenceCountersForTesting()
         let deadline = ContinuousClock.now
@@ -762,7 +763,7 @@ struct InTurnSyncFoldValueTests {
     @Test("a fold is reported at the first tick turn after it, also when that turn's sync phase defers")
     func reportedAtFirstTurnWhenItsSyncDefers() async throws {
         let transport = FoldRecordingTransport(records: true)
-        let keeper = try await makeKeeper(transport)
+        let keeper = try await InTurnSyncFoldReportTests().makeKeeper(transport)
         let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
         let lateBefore = await keeper.cadenceCountersForTesting().lateFoldedSyncs
         let deadline = ContinuousClock.now
