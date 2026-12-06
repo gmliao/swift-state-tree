@@ -636,9 +636,9 @@ extension LiveLandTurns {
     fileprivate func shutdownTurnAppliedForTesting() -> Bool { core.read { $0.shutdownTurnApplied } }
 
     /// Whether the stop still waits for its shutdown turn, and how many callers wait for the
-    /// drain (`coreBarrierWaits.drained`).
+    /// drain (the core's barrier, key `.drained`, #953).
     fileprivate func parkedStopForTesting() -> (awaitingItsTurn: Bool, drainWaiters: Int) {
-        core.read { ($0.stopPhase == .awaitingShutdownTurn, $0.coreBarrierWaits.drained.count) }
+        (core.read { $0.stopPhase == .awaitingShutdownTurn }, core.barrierKeysForTesting.filter { $0 == .drained }.count)
     }
 }
 

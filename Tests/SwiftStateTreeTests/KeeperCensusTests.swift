@@ -195,7 +195,6 @@ enum KeeperCensus {
             "model.actionJobsStarted": .model,
             "model.actionSlots": .model,
             "model.alignmentViolations": .model,
-            "model.coreBarrierWaits": .model,
             "model.debugActiveGeneration": .model,
             "model.debugFrozen": .model,
             "model.debugInFlightWork": .model,
@@ -208,6 +207,8 @@ enum KeeperCensus {
             "model.drainPhase": .model,
             "model.stopPhase": .model,
             "model.stopAwaitsInitialization": .model,
+            "model.stopCallersAfterEnd": .model,
+            "model.actionJobWaitsParked": .model,
             "model.endsCoreAfterInitialization": .model,
             "model.drainRequested": .model,
             "model.loopEpoch": .model,
@@ -252,6 +253,7 @@ enum KeeperCensus {
             "model.rejoinReservations": .model,
             "model.requestedSyncTurnsForTesting": .model,
             "model.requestedSyncWork": .model,
+            "model.testWaitsParked": .model,
             "model.serverInputCapRejections": .model,
             "model.serverInputsHeldWhileFrozen": .model,
             "model.serverInputsInFlight": .model,
@@ -503,7 +505,10 @@ struct KeeperCensusTests {
         let routed = KeeperInputRoutes.routed, deferred = Set(KeeperInputRoutes.deferred.keys)
         #expect(routed.isDisjoint(with: deferred), "both: \(routed.intersection(deferred).map(\.rawValue).sorted())")
         #expect(routed.union(deferred) == Set(KeeperInputRoute.allCases), "neither: \(Set(KeeperInputRoute.allCases).subtracting(routed.union(deferred)).map(\.rawValue).sorted())")
-        #expect(routed.count == 48 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #953: five routes left and one came, 48 → 44. `.freezeTimedOut` left with the freeze's
+        // timer, now the barrier's (W7); the four test waits (`.awaitRequestedSyncWork`,
+        // `.awaitInFlightWork`, `.awaitWaitCount`, `.awaitInputDrainIdle`) became `.awaitTest` (W4).
+        #expect(routed.count == 44 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

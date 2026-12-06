@@ -161,6 +161,13 @@ struct KeeperModel<State: StateNodeProtocol> {
     /// Follow-ups armed and not yet run or retired: the writer-drain retry, the join-sync turn
     /// and a pending requested turn.
     var requestedSyncWork: Int = 0
+    /// The test waits (`KeeperBarrierKey.test`) in the barrier, at most: the gate that lets a
+    /// step skip `answerTestWaits` (#953 W4). Only incremented or decremented, never assigned:
+    /// +1 when a wait parks, −1 when one leaves (a release, `endCore`'s, or `handleWaitEnded`
+    /// for any end). Exact wherever no ended wait's hook is still queued (an input's step, a read
+    /// between steps); between a removal and its hook it can be high, never low. Always 0 in
+    /// production.
+    var testWaitsParked: Int = 0
     /// The destruction made its last call to the transport (`notifyTransportDestroyedAndRelease`).
     var destructionFinished: Bool = false
     /// `transport?.recordsInTurnSyncFolds`, read when the transport is attached.
@@ -208,16 +215,21 @@ struct KeeperModel<State: StateNodeProtocol> {
     var debugActiveGeneration: UInt64?
     /// Highest generation released by `debugResume(generation:)`; such a generation cannot freeze again.
     var debugReleasedGeneration: UInt64 = 0
-    /// The core's barrier waits (K2-2 plan, commit 2): callers of `.freeze` and
-    /// `.awaitInitialized` whose barrier was closed, answered by the step that opens it. Empty on
-    /// the keeper's path, whose callers wait on continuations on the side.
-    var coreBarrierWaits: KeeperCoreBarrierWaits = KeeperCoreBarrierWaits()
     /// The destroy drain's phase on the core (K2-2 commit 1b); the keeper's path leaves it.
     var drainPhase: DrainPhase = .notStarted
     /// The stop's phase on the core (K2-2 commit 1b); the keeper's path leaves it.
     var stopPhase: StopPhase = .notStarted
     /// A `.shutdown` arrived before the initialization ended: the stop begins at its end.
     var stopAwaitsInitialization: Bool = false
+    /// A stop's callers kept past the core's end (#953 §3.1): a barrier wait can't outlive
+    /// `endAll`, so `endCore` moves the `.drained` waiters here while the stop still waits for
+    /// its tick, its shutdown turn or its record (`stopKeepsCallersAfterTheEnd`), and a late
+    /// `.shutdown` after the end joins them. `answerStopCallers` answers them, in arrival order.
+    var stopCallersAfterEnd: [InputID] = []
+    /// The `.actionJobs` waits parked on the barrier (#953 W3): the gate of
+    /// `answerActionJobWaits`, which has no single key. Only ever incremented (a wait parked) or
+    /// decremented (released, or ended in `handleWaitEnded`), never assigned (MF-b's rule).
+    var actionJobWaitsParked: Int = 0
     /// The drain finished before the initialization ended (a land failure during OnInitialize's
     /// resolvers): the core ends at the initialization's end instead, after its waiters and its
     /// parked stops are answered (`endCore`, 4d-4).

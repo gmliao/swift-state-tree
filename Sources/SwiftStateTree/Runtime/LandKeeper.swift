@@ -1423,7 +1423,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         registered: (@Sendable () -> Void)? = nil
     ) async -> Bool {
         if let liveTurns {
-            // The core counts its own parked initialization waiters (`.awaitWaitCount`). The
+            // The core counts its own parked initialization waiters (`.awaitTest(.waitCount)`). The
             // watcher's own registration seam is the actor's: a crash on the core, not a skip.
             precondition(registered == nil, "waitForInitializationWaitersForTesting(registered:) watches the actor's watcher table")
             await liveTurns.waitForWaitCountForTesting(.initialization, atLeast: count)
@@ -1757,7 +1757,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
 
     /// A drain caller's deadline: timed out with its generation in effect, else released (a
-    /// newer freeze replaced it), decided in this segment, as the core's `.freezeTimedOut`.
+    /// newer freeze replaced it), decided in this segment, as the core's freeze timeout (`handleWaitEnded`).
     private func debugWakeDrainWaiter(_ waiterID: UInt64) {
         guard let waiter = turnSide.debugDrainWaiters.removeValue(forKey: waiterID) else { return }
         let base: DebugDrainOutcome = waiter.generation == model.debugActiveGeneration ? .timedOut : .released
@@ -4292,9 +4292,6 @@ extension KeeperModel {
         if !coreReplies.onCore, !coreReplies.jobStarts.isEmpty || !coreReplies.jobReleases.isEmpty
             || !coreReplies.slots.waits.isEmpty || !coreReplies.slots.ready.isEmpty {
             violations.append("core job lane entries on the keeper's side")
-        }
-        if !coreReplies.onCore, !coreBarrierWaits.isEmpty {
-            violations.append("core barrier waits on the keeper's side")
         }
         for sequence in coreReplies.slots.waits.keys {
             if actionSlots[sequence] == nil { violations.append("core slot wait \(sequence) without a slot") }
