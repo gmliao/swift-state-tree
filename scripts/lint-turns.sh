@@ -37,7 +37,8 @@
 #                a listed file than its count.
 #   unchecked-state  every stored `var` of `TurnCore` (Sources/SwiftStateTurns/TurnCore.swift)
 #                carries `@exclusivity(unchecked)` under exactly
-#                `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED`, on the three lines above it (#621), and
+#                `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED`, on the three lines above it (#621), unless
+#                it sits right under `#if DEBUG` (a debug-only var, which keeps the checks), and
 #                no `@exclusivity(unchecked)` there sits under any other line or inline on a
 #                declaration (inline it is unchecked in debug builds too). A stored var is a `var`
 #                member with an initial value, or whose brace (on its line or the next) holds
@@ -424,6 +425,9 @@ unchecked_state() {
           pending = (line ~ /[{]/) ? "observers" : "bare"; pendingLine = NR; pendingGuarded = guarded
         }
         guarded = 0
+      } else if (line ~ /^    #if DEBUG[[:space:]]*$/) {
+        # A var right under `#if DEBUG` exists in debug builds only, which keep the checks.
+        guarded = 1
       } else if (line != "    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED") {
         guarded = 0
       }
