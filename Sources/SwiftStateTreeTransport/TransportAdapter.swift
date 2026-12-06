@@ -228,6 +228,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         syncPlanFaultForTesting = fault
     }
 
+    /// Installs `syncCommitWriteHookForTesting` (tests only).
+    func setSyncCommitWriteHookForTesting(_ hook: (@Sendable () -> Void)?) {
+        syncCommitWriteHookForTesting = hook
+    }
+
     /// Sets the optional detail on recorded sync outputs, in place of the environment's.
     func setSyncStreamDetail(_ detail: SyncStreamRecordingDetail) {
         syncStreamDetail = detail
@@ -331,8 +336,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         perPlayerTables?.kinds
     }
 
-    /// How many sync phases committed (tests): `commitSyncPhase` is the only writer of the
-    /// caches, the lag entries and the join flips, and it counts each commit first.
+    /// How many sync phases committed (tests): `commitSyncPhase` is the only writer of a sync
+    /// phase's caches, lag entries and join flips, and it counts each commit first.
     var syncPhaseCommitsForTesting: UInt64 { syncPhaseCommits }
 
     /// What clients were last sent for the broadcast fields (tests): the typed tables as a
@@ -829,6 +834,9 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// Tests only: called at the end of every sync plan, after its diffs were staged and its
     /// frames encoded. A throw fails the plan there.
     private var syncPlanFaultForTesting: (@Sendable () throws -> Void)?
+    /// Tests: runs in the commit right after the typed tables' writes, where a user `Hashable`
+    /// key's `hash(into:)` and `==` run (#1101), to stand in for such code.
+    private var syncCommitWriteHookForTesting: (@Sendable () -> Void)?
     /// `setJoinFlipHeldForTesting`.
     private var joinFlipHeldForTesting = false
     /// Thrown by a joiner's firstSync plan (`planFirstSync`) when set (tests only).
@@ -3962,14 +3970,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             throw error
         }
         // User code the plan ran (a sync policy's closure) may have called the keeper's facade,
-        // whose refusal closed the gate. The gate is checked again here, at the commit, which
-        // flips ready joins and advances the caches and the lag (#1095): the plan is dropped,
-        // as a plan that threw is, and the phase reports the gate's failure.
+        // whose refusal closed the gate. The gate is checked again here, before the commit,
+        // which flips ready joins and advances the caches and the lag (#1095): the phase
+        // commits nothing, requests a key-scope reset and reports the gate's failure. The
+        // commit checks it once more after the user code it runs itself (#1101).
         if let failure = outputGate.failure {
             keyScopeResetPending = true
             throw failure
         }
-        commitSyncPhase(planned, isSyncCycle: isSyncCycle)
+        try commitSyncPhase(planned, isSyncCycle: isSyncCycle)
         if let times = planned.phaseTimes {
             profilerCounters?.addSyncPhaseTimes(extract: times.extract, broadcast: times.broadcast, perPlayer: times.perPlayer, combined: times.combined)
             lastSyncPhaseTimesForTesting = times
@@ -4386,7 +4395,25 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// flags were cleared by the keeper when it took the phase's copy (#68); a committed full plan
     /// ends the carry of failed plans' dirty fields, and one that reset the key scopes ends a
     /// pending reset.
-    private func commitSyncPhase(_ plan: SyncPhasePlan, isSyncCycle: Bool) {
+    ///
+    /// Throws the gate's failure when the typed tables' writes closed it: those writes re-insert
+    /// each dictionary key and set element (`syncTableOwnedCopy`), so a user `Hashable` key's
+    /// `hash(into:)` and `==` run here, and a facade call from them is refused (#1101). The
+    /// caches already written are the failing land's; nothing visible from outside follows.
+    private func commitSyncPhase(_ plan: SyncPhasePlan, isSyncCycle: Bool) throws {
+        // First, the writes that run user code; the gate is checked after them, so on a land they
+        // failed no sync-stream draft is kept, no join flips, no waiter resolves, no event is
+        // consumed and no frame or lag moves (#1101). The stream's drafts read the plan's digest,
+        // not the caches.
+        syncEngine.applyStaged(plan.staged)
+        broadcastTables?.apply(plan.stagedTables)
+        perPlayerTables?.apply(plan.stagedPerPlayerTables)
+        syncCommitWriteHookForTesting?()
+        if let failure = outputGate.failure {
+            keyScopeResetPending = true
+            throw failure
+        }
+        // Counted from here: a commit the gate stopped above isn't one.
         syncPhaseCommits &+= 1
         #if DEBUG
         if let sessionID = plan.syncLag.firstSyncSession {
@@ -4419,9 +4446,6 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                 read: read
             )
         }
-        syncEngine.applyStaged(plan.staged)
-        broadcastTables?.apply(plan.stagedTables)
-        perPlayerTables?.apply(plan.stagedPerPlayerTables)
         // Before the flips end their joining: what this plan consumes for joining sessions is
         // held for those that hold events (#69), and not delivered to the others.
         let held = plan.heldEvents.flatMap { plan.heldEventsEnd == plan.consumedEvents.targeted ? $0 : nil }

@@ -98,7 +98,7 @@ Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift 23 the core differen
 Tests/SwiftStateTreeTests/KeeperCorePathTests.swift 1 the witness of the init transport re-enters its keeper during the .setTransport step of the owned core, which the step guard refuses (Review MF1 on #1037)
 Tests/SwiftStateTreeTests/ShutdownTurnTests.swift 1 the post-step hook, which runs on the core inside its step, posts a land failure as the next input, for a leave whose OnLeave the failure drops before its drain (droppedLeaveArmsNoDestroyTimer, #700 K2-3)
 Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift 1 an action handler calls the facade during a tickless input step, which refuses it and ends the land before the output step (#1089 r2, S-A)
-Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift 2 a tick handler (#1089 r1, MF-1) or a sync plan (#1095) calls the facade during its step, which refuses it and ends the land
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift 3 a tick handler (#1089 r1, MF-1), a sync plan (#1095) or the table writes of the commit (#1101) call the facade during the step, which refuses it and ends the land
 Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift 1 OnInitialize re-enters its keeper outside any call out, which the late backstop applies after the body (T11, #700 K2-1b)
 Tests/SwiftStateTreeTests/NestedNodePolicyTests.swift 1 a class in state for the runtime walk (#464), which keeps guarding hand-written witnesses
 Tests/SwiftStateTreeTests/SyncRegistrationTests.swift 3 a class, open types and an Any in state for the runtime walks (#464, #535), which keep guarding hand-written witnesses
