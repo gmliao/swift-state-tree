@@ -189,39 +189,29 @@ struct RejoinHoldsPlaceTests {
         #expect(await keeper.playerCount() == 2)
     }
 
-    // `.actorPath`: holds at `.join` while a rejoin waits; the core never takes `.join` (its join's checks and insert are one step)
-    @Test("control: a second duplicate login of the same player keeps its own hold when the first one's join ends", .actorPath)
-    func secondLoginKeepsItsHold() async throws {
+    /// The core's version of `secondLoginKeepsItsHold` (K2-3): the second login waits behind the
+    /// first one's kick (the core's leave-end barrier, not a `.join` hold, which the core takes
+    /// before the checks), and the first login's join fails when the kick returns.
+    @Test("a later duplicate login keeps its place after the earlier login's join fails (core)")
+    func secondLoginKeepsItsPlaceAfterTheFirstFails() async throws {
         let (keeper, box) = try await makeFullKeeper()
         defer { box.gate.open() }
         box.failsAfterGate = true
-        // The first duplicate login suspends in the kick (hold 1).
         let first = Task { () -> Bool in
             do { _ = try await join(keeper, "p1", client: "p1-b"); return false } catch { return true }
         }
         #expect(await box.gate.waitForArrivals(1))
-        // The second one is held at the join hold point, after the cap check issued its hold 2.
-        let atJoin = TestGate()
-        defer { atJoin.open() }
-        // Only the next join to reach the point is held; a later one passes.
-        let claimed = NSLock()
-        nonisolated(unsafe) var taken = false
-        await keeper.installHolds { point in
-            guard point == .join else { return }
-            let mine = claimed.withLock { () -> Bool in defer { taken = true }; return !taken }
-            if mine { await atJoin.arrive() }
-        }
         let second = Task { try await join(keeper, "p1", client: "p1-c") }
-        #expect(await atJoin.waitForArrivals(1))
-        // The first one's join fails and ends now: its hold 1 is no longer the current one.
+        guard await withinHangBound({ await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }) else {
+            Issue.record("the second login never waited for the kick's leave")
+            return
+        }
+        #expect(try await join(keeper, "p3", client: "p3-a") == .roomIsFull, "p1's place was given away during the kick")
         box.gate.open()
-        #expect(await first.value)
-        // p1 holds no entry, and the second login's hold still keeps the place.
-        #expect(await keeper.playerCount() == 1)
-        #expect(try await join(keeper, "p3", client: "p3-a") == .roomIsFull, "the first join's end cleared the second's hold")
-        atJoin.open()
+        #expect(await first.value, "the first login's join failed")
         #expect(try await second.value == .admitted)
         #expect(await keeper.playerCount() == 2)
+        #expect(try await join(keeper, "p3", client: "p3-b") == .roomIsFull)
     }
 
     @Test("a newer login during the older one's kick waits for that leave (#943): the older one is fenced out, the newer one joins, and p1's place is never given away")

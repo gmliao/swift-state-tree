@@ -86,6 +86,35 @@ func makeClosedGateLand() -> LandDefinition<UntypedPayloadState> {
     }
 }
 
+/// A one-shot body an action handler runs (S-A), and a count of the sync phases planned.
+final class ClosedGateHandlerReentry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+    private var phases = 0
+    func arm(_ body: @escaping @Sendable () -> Void) { lock.withLock { self.body = body } }
+    func fire() {
+        let body = lock.withLock { () -> (@Sendable () -> Void)? in defer { self.body = nil }; return self.body }
+        body?()
+    }
+    func notePhase() { lock.withLock { phases += 1 } }
+    var phaseCount: Int { lock.withLock { phases } }
+}
+
+/// The tickless closed-gate land whose action handler runs `reentry`'s armed body first.
+func makeClosedGateReentryLand(_ reentry: ClosedGateHandlerReentry) -> LandDefinition<UntypedPayloadState> {
+    Land("closed-gate-reentry", using: UntypedPayloadState.self) {
+        Rules {
+            HandleAction(ClosedGateOkAction.self) {
+                state, action, ctx in
+                reentry.fire()
+                state.round += action.amount
+                ctx.requestSyncNow()
+                return ClosedGateOkReply(ok: true)
+            }
+        }
+    }
+}
+
 /// The failure another closer notes in a test.
 let notedFailure = LandFailure(
     kind: .responseEncode, detail: "another closer", position: LandFailurePosition(stage: .actionResponse))
@@ -272,19 +301,24 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    // `.actorPath`: `runSyncLoopIterationForTesting` traps on the core.
-    @Test("a sync-only turn after a noted failure ends the land before its phase (#704)", .actorPath)
-    func syncOnlyTurnAfterTheNoteRunsNoPhase() async throws {
-        let land = try await UntypedPayloadLand.make(makeClosedGateTickLand(), encoding: .messagepack)
+    @Test("a tickless action handler that calls the facade ends the land before the input turn's output step: the caller gets landClosed, no sync phase (Review r2 on #1089, S-A)")
+    func actionHandlerReentryEndsTheLandBeforeTheOutputStep() async throws {
+        let reentry = ClosedGateHandlerReentry()
+        let land = try await UntypedPayloadLand.make(makeClosedGateReentryLand(reentry), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
-        await land.adapter.setSyncPlanFaultForTesting { throw ClosedGatePhaseRan() }
-        let event = AnyServerEvent(type: "Untyped", payload: UntypedPayloadKind.dictionary.payload)
-        let (submit, failing) = try await holdAtFailureSubmit(land, "sync-only") {
-            await land.adapter.sendEvent(event, to: .all)
-        }
-        await land.keeper.runSyncLoopIterationForTesting()
-        #expect(land.keeper.failure?.kind == .eventEncode, "the noted failure, not the phase's: \(String(describing: land.keeper.failure))")
-        try await releaseAndDrain(land, submit, failing)
+        // Counts the phases planned from here on, without failing them.
+        await land.adapter.setSyncPlanFaultForTesting { reentry.notePhase() }
+        let keeper = land.keeper
+        reentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: an action handler calls the facade during its step, which refuses it
+        let violationsBefore = await land.keeper.reentryViolationsForTesting
+        let lateBefore = await land.keeper.lateReentriesAppliedForTesting
+        await #expect(throws: LandInputRejection.landClosed) { _ = try await land.okActionThroughKeeper(amount: 10) }
+        #expect(land.keeper.failure?.kind == .keeperReentry, "\(String(describing: land.keeper.failure))")
+        // One refusal, applied at the start of the output step, not by the frame's backstop.
+        #expect(await land.keeper.reentryViolationsForTesting - violationsBefore == 1)
+        #expect(await land.keeper.lateReentriesAppliedForTesting == lateBefore)
+        #expect(reentry.phaseCount == 0, "a sync phase was planned after the refusal")
+        await land.keeper.waitUntilDrained()
     }
 
     @Test("the keeper's failure mailbox keeps the first failure noted")
@@ -409,29 +443,45 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
-    // `.actorPath`: it holds the keeper's `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps.
-    @Test("a batch [A, a failure item, B]: A applied but gets landClosed, B is dropped with landClosed (#704)", .actorPath)
-    func failureItemInTheBatchClosesEveryCaller() async throws {
+    /// The core's version of `failureItemInTheBatchClosesEveryCaller` (K2-3): one pass holds A,
+    /// the failure and B, in that order. An earlier action's turn is held at its record, so the
+    /// drain stays scheduled and A queues behind it with its sequence (a freeze can't build this
+    /// batch on the core: a frozen action has no sequence yet). Then the failure is submitted,
+    /// then B: B queues behind the failure item (the test waits for its third queued input). The next pass
+    /// applies A and ends at the failure, so B never applies; both callers get landClosed, and
+    /// nothing of the failing pass goes out (#1089 r1, S-2).
+    @Test("A failure queued between two actions applies the first, drops the second, and closes both callers; no frame goes out (core)")
+    func failureBetweenQueuedActionsClosesEveryCaller() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
         let queued = ClosedGateProbeCounter(label: "action-queued")
         await land.keeper.setInTurnProbeForTesting(queued.probe)
-        let drain = TestGate()
-        await land.keeper.installHolds(HoldRegistry.at(.inputDrain) { await drain.arrive() })
-        let a = Task { try await land.okActionThroughKeeper(amount: 1) }
-        try #require(await drain.waitForArrivals(1), "the drain holds before its first turn")
+        // Only the first record to arrive is held: the earlier action's.
+        let record = TestGate(), first = FirstArrivalOnly()
+        defer { record.open() }
+        await land.keeper.installHolds(HoldRegistry.at(.turnRecord) { if first.isFirst() { await record.arrive() } })
+        let earlier = Task { try await land.okActionThroughKeeper(amount: 1) }
+        try #require(await record.waitForArrivals(1), "the earlier action's record is held")
+        let a = Task { try await land.okActionThroughKeeper(amount: 10) }
+        try #require(await withinHangBound { await queued.wait(count: 2) }, "A is queued behind the held turn")
+        let sentBefore = await land.transport.sends
         await land.keeper.submitLandFailure(LandFailure(
             kind: .responseEncode, detail: "test", position: LandFailurePosition(stage: .actionResponse)))
-        let b = Task { try await land.okActionThroughKeeper(amount: 2) }
-        // B is queued behind the failure item before the drain goes on.
-        try #require(await withinHangBound { await queued.wait(count: 2) }, "B was queued")
-        let sentBefore = await land.transport.sends
-        drain.open()
-        await land.keeper.installHolds(nil)
+        let b = Task { try await land.okActionThroughKeeper(amount: 100) }
+        // B is queued behind the failure, in the same batch, before the record is released
+        // (Review r2 on #1089, S-D): not refused at intake.
+        try #require(await withinHangBound { await queued.wait(count: 3) }, "B is queued behind the failure")
+        await land.keeper.setInTurnProbeForTesting(nil)
+        record.open()
+        _ = try await earlier.value
         await #expect(throws: LandInputRejection.landClosed) { _ = try await a.value }
         await #expect(throws: LandInputRejection.landClosed) { _ = try await b.value }
         #expect(land.keeper.failure?.kind == .responseEncode)
+        await land.keeper.installHolds(nil)
         await land.keeper.waitUntilDrained()
-        #expect(await land.transport.sends == sentBefore, "no frame of the failing turn goes out")
+        // The earlier action and A applied; B, behind the failure, didn't.
+        let round = await land.keeper.currentState().round
+        #expect(round == 11, "the earlier action and A applied, B didn't: \(round)")
+        #expect(await land.transport.sends == sentBefore, "no frame of the failing pass goes out")
     }
 }

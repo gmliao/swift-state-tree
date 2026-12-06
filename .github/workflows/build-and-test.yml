@@ -278,24 +278,61 @@ jobs:
         scripts/check-test-run.sh "$log" "Tests, per-player sync tables off"
       timeout-minutes: 40
 
-    # The wall-clock cadence smoke, in a process of its own: beside the parallel suite, CPU-heavy
-    # neighbours can starve it. Once: the smoke runs both sync
-    # paths itself (`inTurn: [true, false]`). It fails the job when it didn't run (a renamed suite
-    # or test would otherwise match nothing and pass).
+    # The wall-clock tests, each in a process of its own: beside the parallel suite, CPU-heavy
+    # neighbours can starve them. The cadence smoke runs once (it runs both sync paths itself,
+    # `inTurn: [true, false]`); the turn core's stop tests run their four paths (#1076) and the
+    # worker chain's its two (#1074). Each
+    # invocation keeps its own log and status, so a failed one doesn't stop the later ones; the
+    # step fails after all ran. Each fails when it didn't run (a renamed suite or test would
+    # otherwise match nothing and pass).
     - name: Run wall-clock tests
-      id: wall_clock
       if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       shell: bash
+      env:
+        WALL_CLOCK_TESTS: "1"
       run: |
         set -o pipefail
+        failed=0
+        status=0
         log="$RUNNER_TEMP/wall-clock.log"
-        WALL_CLOCK_TESTS=1 swift test --skip-build --no-parallel --filter WallClockCadenceSmokeTests 2>&1 | tee "$log"
-        if ! grep -q '✔ Test "cadence smoke (wall clock)' "$log"; then
+        swift test --skip-build --no-parallel --filter WallClockCadenceSmokeTests 2>&1 | tee "$log" || status=$?
+        if [ "$status" = 0 ] && ! grep -q '✔ Test "cadence smoke (wall clock)' "$log"; then
           echo "::error::the wall-clock cadence smoke did not run"
-          exit 1
+          status=1
         fi
-        scripts/check-test-run.sh "$log" "Run wall-clock tests"
-      timeout-minutes: 5
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Run wall-clock tests" || status=$?; }
+        echo "$status" > "$RUNNER_TEMP/wall-clock.status"
+        [ "$status" = 0 ] || failed=1
+        status=0
+        log="$RUNNER_TEMP/wall-clock-fairness.log"
+        swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log" || status=$?
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer started beside a self-rescheduling chain stops it before the chain's cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 4 test cases passed" "$log.clean"; then
+          echo "::error::the turn core's stop tests did not run their four paths"
+          status=1
+        fi
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Run wall-clock tests (fairness)" || status=$?; }
+        echo "$status" > "$RUNNER_TEMP/wall-clock-fairness.status"
+        [ "$status" = 0 ] || failed=1
+        status=0
+        log="$RUNNER_TEMP/wall-clock-launch-yield.log"
+        swift test --skip-build --no-parallel --filter LaunchYieldTests/timerRunsBesideTheChain 2>&1 | tee "$log" || status=$?
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer armed by a running chain of never-suspending workers fires and stops it before its cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 2 test cases passed" "$log.clean"; then
+          echo "::error::the worker chain's stop test did not run its two paths"
+          status=1
+        fi
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Run wall-clock tests (launch yield)" || status=$?; }
+        echo "$status" > "$RUNNER_TEMP/wall-clock-launch-yield.status"
+        [ "$status" = 0 ] || failed=1
+        exit "$failed"
+      timeout-minutes: 10
 
     # One check stands for every variant, so the run's summary names each one's outcome and its
     # closing line.
@@ -307,13 +344,25 @@ jobs:
         TESTS_OUTCOME: ${{ steps.tests.outcome }}
         TABLES_OFF_OUTCOME: ${{ steps.sync_tables_off.outcome }}
         PER_PLAYER_OFF_OUTCOME: ${{ steps.per_player_off.outcome }}
-        WALL_CLOCK_OUTCOME: ${{ steps.wall_clock.outcome }}
         DETERMINISM_TRACE_OUTCOME: ${{ steps.determinism_trace.outcome }}
       run: |
         row() {
           local result
-          result=$(grep -h 'Test run with' "$RUNNER_TEMP/$3.log" 2>/dev/null | tail -1)
+          # A missing log (the step didn't run, or an earlier invocation failed first) is an
+          # empty closing line, not a failed substitution: under `-eo pipefail` grep's exit 2
+          # would end this step before the later rows.
+          result=$(grep -h 'Test run with' "$RUNNER_TEMP/$3.log" 2>/dev/null | tail -1 || true)
           echo "| $1 | $2 | ${result:-} |"
+        }
+        # One wall-clock invocation's own status (0: passed), not the shared step's outcome.
+        invocation() {
+          local status
+          status=$(cat "$RUNNER_TEMP/$1.status" 2>/dev/null) || status=""
+          case "$status" in
+            0) echo success ;;
+            "") echo "not run" ;;
+            *) echo "failure (exit $status)" ;;
+          esac
         }
         {
           echo "| step | outcome | closing line |"
@@ -322,7 +371,9 @@ jobs:
           row "Tests" "$TESTS_OUTCOME" tests
           row "Tests, sync tables off" "$TABLES_OFF_OUTCOME" sync-tables-off
           row "Tests, per-player sync tables off" "$PER_PLAYER_OFF_OUTCOME" per-player-sync-tables-off
-          row "Run wall-clock tests" "$WALL_CLOCK_OUTCOME" wall-clock
+          row "Run wall-clock tests: cadence smoke" "$(invocation wall-clock)" wall-clock
+          row "Run wall-clock tests: turn core stops (#1076)" "$(invocation wall-clock-fairness)" wall-clock-fairness
+          row "Run wall-clock tests: worker chain stop (#1074)" "$(invocation wall-clock-launch-yield)" wall-clock-launch-yield
           row "Determinism trace across processes (compare)" "$DETERMINISM_TRACE_OUTCOME" determinism-compare
         } >> "$GITHUB_STEP_SUMMARY"
 
@@ -361,13 +412,52 @@ jobs:
         scripts/check-test-run.sh "$log" "Run the turn core's tests in release"
       timeout-minutes: 40
 
+    # The turn core's wall-clock stop tests (#1076, #1074) in release, each in a process of its
+    # own: the run above skips them (`WALL_CLOCK_TESTS`). Each invocation keeps its own status;
+    # the step fails after both ran.
+    - name: Run the turn core's wall-clock tests in release
+      shell: bash
+      env:
+        WALL_CLOCK_TESTS: "1"
+      run: |
+        set -o pipefail
+        failed=0
+        status=0
+        log="$RUNNER_TEMP/turns-release-wall-clock-fairness.log"
+        swift test -c release --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log" || status=$?
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer started beside a self-rescheduling chain stops it before the chain's cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 4 test cases passed" "$log.clean"; then
+          echo "::error title=Turn core wall-clock tests::the stop tests did not run their four paths"
+          status=1
+        fi
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Run the turn core's wall-clock tests in release (fairness)" || status=$?; }
+        [ "$status" = 0 ] || failed=1
+        status=0
+        log="$RUNNER_TEMP/turns-release-wall-clock-launch-yield.log"
+        swift test -c release --skip-build --no-parallel --filter LaunchYieldTests/timerRunsBesideTheChain 2>&1 | tee "$log" || status=$?
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer armed by a running chain of never-suspending workers fires and stops it before its cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 2 test cases passed" "$log.clean"; then
+          echo "::error title=Turn core wall-clock tests::the worker chain's stop test did not run its two paths"
+          status=1
+        fi
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Run the turn core's wall-clock tests in release (launch yield)" || status=$?; }
+        [ "$status" = 0 ] || failed=1
+        exit "$failed"
+      timeout-minutes: 15
+
     # Catches tests that read DEBUG-only probes (#748), and shows that release registration
     # runs the value walks (RegistrationValueWalkTests, SyncRegistrationTests), and that the
     # keeper's debug-only fields are absent in release (KeeperCensusTests). It also runs the
     # keeper turns' allocation budgets (LandKeeperAllocationBudgetTests), which count only in
     # release on Linux and are disabled in the debug runs. Both budgets must have passed by
-    # name, each on both keeper paths (core and actor, its two test cases): the other bundles'
-    # passing lines would hide a budget suite renamed out of the filter.
+    # name (each a plain test on the core since K2-3): the other bundles' passing lines would
+    # hide a budget suite renamed out of the filter.
     - name: Run the keeper, transport and registration tests in release
       shell: bash
       run: |
@@ -379,7 +469,7 @@ jobs:
                       "A tickless action turn with a writing handler allocates its budget"; do
           # grep reads the file itself: piped into `grep -q` under pipefail, the writer's SIGPIPE
           # would fail a passing check (Notes/solutions/2026-11-08-early-exit-reader-under-pipefail.md).
-          if ! grep -qF "Test \"$budget\" with 2 test cases passed" "$log"; then
+          if ! grep -qF "Test \"$budget\" passed" "$log"; then
             echo "::error title=Allocation budgets::\"$budget\" did not pass in this step (renamed out of the filter, skipped, or failed)"
             exit 1
           fi
@@ -936,11 +1026,59 @@ jobs:
         scripts/check-test-run.sh "$RUNNER_TEMP/tests.log" "Tests"
       timeout-minutes: 60
 
+    # The turn core's wall-clock stop tests (#1076, #1074), each in a process of its own: the
+    # parallel suite skips them (`WALL_CLOCK_TESTS`), and beside it CPU-heavy neighbours can
+    # starve them. Each invocation keeps its own status; the step fails after both ran.
+    # Under a filter, this toolchain runs every test bundle and prints "Test run with 0 tests in 0
+    # suites" for each bundle the filter leaves empty (job 145717116627), which #975's check reads as
+    # a bundle that found no tests. So the check reads the log without those lines; the grep for
+    # the named test's "with N test cases passed" line is what shows the filtered bundle ran.
+    - name: Wall-clock fairness tests
+      shell: bash
+      env:
+        WALL_CLOCK_TESTS: "1"
+      run: |
+        set -o pipefail
+        failed=0
+        status=0
+        log="$RUNNER_TEMP/wall-clock-fairness.log"
+        swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log" || status=$?
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer started beside a self-rescheduling chain stops it before the chain's cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 4 test cases passed" "$log.clean"; then
+          echo "::error title=Wall-clock fairness tests::the stop tests did not run their four paths"
+          status=1
+        fi
+        grep -v 'Test run with 0 tests in 0 suites' "$log.clean" > "$log.ran" || true
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log.ran" "Wall-clock fairness tests" || status=$?; }
+        [ "$status" = 0 ] || failed=1
+        status=0
+        log="$RUNNER_TEMP/wall-clock-launch-yield.log"
+        swift test --skip-build --no-parallel --filter LaunchYieldTests/timerRunsBesideTheChain 2>&1 | tee "$log" || status=$?
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer armed by a running chain of never-suspending workers fires and stops it before its cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 2 test cases passed" "$log.clean"; then
+          echo "::error title=Wall-clock fairness tests::the worker chain's stop test did not run its two paths"
+          status=1
+        fi
+        grep -v 'Test run with 0 tests in 0 suites' "$log.clean" > "$log.ran" || true
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log.ran" "Wall-clock fairness tests (launch yield)" || status=$?; }
+        [ "$status" = 0 ] || failed=1
+        exit "$failed"
+      timeout-minutes: 15
+
     - name: Keep the test log
       if: ${{ failure() }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: macos-tests-log
-        path: ${{ runner.temp }}/tests.log
+        path: |
+          ${{ runner.temp }}/tests.log
+          ${{ runner.temp }}/wall-clock-fairness.log
+          ${{ runner.temp }}/wall-clock-launch-yield.log
         retention-days: 3
         if-no-files-found: ignore

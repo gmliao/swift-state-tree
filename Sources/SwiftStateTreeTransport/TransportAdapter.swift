@@ -331,6 +331,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         perPlayerTables?.kinds
     }
 
+    /// How many sync phases committed (tests): `commitSyncPhase` is the only writer of the
+    /// caches, the lag entries and the join flips, and it counts each commit first.
+    var syncPhaseCommitsForTesting: UInt64 { syncPhaseCommits }
+
     /// What clients were last sent for the broadcast fields (tests): the typed tables as a
     /// snapshot when the broadcast diff runs on them, the engine's broadcast cache otherwise.
     func lastSentBroadcastSnapshotForTesting() -> StateSnapshot? {
@@ -2081,11 +2085,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         return staleJoinAttempt(attempt, sessionID: sessionID, playerID: playerID)
     }
 
-    /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSession`), on the
+    /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSessionInStep`), on the
     /// keeper's executor. Admits only a join `performJoinQueued` is waiting for.
     /// The session's input is bound to `entryGeneration`, the inserted entry's, in this segment
     /// (#1055): frames it sends while the join still runs carry it.
-    func admitJoiningSessionIsolated(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, clears: SyncStreamClearSink? = nil) -> JoinAdmission {
+    func admitJoiningSessionIsolated(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, clears: SyncStreamClearSink) -> JoinAdmission {
         guard let expected = expectedAdmissions.removeValue(forKey: sessionID) else { return .notAdmitted }
         _ = admitJoining(
             sessionID: sessionID,
@@ -2362,7 +2366,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         attemptEnd?.markKeeperJoinStarted()
 
         // Attempt to join (updates keeper.players). On the in-turn path the keeper admits the
-        // session inside the join, in the segment of its state change (`admitJoiningSession`);
+        // session inside the join, in the step of its state change (`admitJoiningSessionInStep`);
         // otherwise it is admitted below, right after the join returns, before any await.
         expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline, joinAttempt: joinAttempt, attemptEnd: attemptEnd)
         defer { expectedAdmissions.removeValue(forKey: sessionID) }
@@ -3957,6 +3961,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             logSyncFailureIfDue(error)
             throw error
         }
+        // User code the plan ran (a sync policy's closure) may have called the keeper's facade,
+        // whose refusal closed the gate. The gate is checked again here, at the commit, which
+        // flips ready joins and advances the caches and the lag (#1095): the plan is dropped,
+        // as a plan that threw is, and the phase reports the gate's failure.
+        if let failure = outputGate.failure {
+            keyScopeResetPending = true
+            throw failure
+        }
         commitSyncPhase(planned, isSyncCycle: isSyncCycle)
         if let times = planned.phaseTimes {
             profilerCounters?.addSyncPhaseTimes(extract: times.extract, broadcast: times.broadcast, perPlayer: times.perPlayer, combined: times.combined)
@@ -5322,15 +5334,6 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         (pendingEventManager.targetedEventCount, pendingEventManager.broadcastEventCount)
     }
 
-    /// The keeper's broadcast-only request (`syncBroadcastOnlyFromTransport`): one sync-only turn
-    /// on the keeper, now, as `_syncNowImpl` (#546 L2b). A full phase covers broadcast-only
-    /// changes. A frozen land's turn leaves its sync to the resume, so the request defers once,
-    /// through the keeper. Like any requested turn, it can still run between an output gate's
-    /// close and its failure submit and flip a waiting join there (pre-existing, #704).
-    func _syncBroadcastOnlyImpl() async {
-        _ = await keeper.syncTurnNow(via: self, reason: .broadcastOnly)
-    }
-
     /// `withoutDroppedFields` for every pending update, each filtered by the per-player fields
     /// dropped for its own player (its broadcast patches were filtered with the broadcast diff).
     /// An update left with no change is not sent (one typed `.firstSync` is kept: it may reset a
@@ -5919,7 +5922,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             // closing, a newer join replaced this session, or the membership the session was
             // admitted under ended before the keeper's intake (#1055). A session still bound
             // after a keeper-only leave (#1069) is refused on every frame, so this neither logs
-            // an error nor counts one. The caller still gets its error reply below.
+            // an error nor counts one. A caller whose connection is still current gets its error
+            // reply below. The rule is by type, not origin: a `LandInputRejection` thrown by a
+            // land's `validate` gets the same handling here (debug, no error count; the keeper
+            // has already logged its `validate` refusal), so a land's validation failures that
+            // should count as transport errors throw their own error type.
             logger.debug("Action rejected", metadata: [
                 "requestID": .string(requestID),
                 "actionType": .string(envelope.typeIdentifier),
