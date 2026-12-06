@@ -114,7 +114,7 @@ private func clearDraft() -> SyncStreamDraft {
 /// keeper's synchronous calls, and reads its own gate and the keeper's mailbox right after the
 /// refused call returns.
 /// The settle fence the settle cases use: generation 1, a deadline far off.
-let turnSkeletonSettleFence = LandKeeper<TurnSkeletonState>.SettleFence(
+let turnSkeletonSettleFence = KeeperSettleFence(
     generation: 1, deadline: ContinuousClock.now + .seconds(3600)
 )
 
@@ -1086,13 +1086,13 @@ struct KeeperTurnSkeletonTwinTests {
         // The join report is the drain's only port call: the actor read the in-turn witness
         // before it too (its call 1 of 2); the core reads the witness once, at the attach.
         transport.armNthCallInBody(1)
-        await source.appendPendingItemForTesting(.lifecycle(LandKeeper<TurnSkeletonState>.PendingLifecycleItem(
+        await source.appendPendingItemForTesting(.lifecycle(PendingLifecycleItem(
             sequence: 1_000, kind: .join, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"),
             deviceID: nil, isGuest: nil, metadata: [:], resolverOutputs: [:], resolvedAtTick: -1
         )))
         // The failure queued behind the join, as one submitted after it (`queueLandFailureForTwinForTesting`
         // would number it from the allocator, ahead of the synthetic join).
-        await source.appendPendingItemForTesting(.landFailure(LandKeeper<TurnSkeletonState>.PendingLandFailureItem(
+        await source.appendPendingItemForTesting(.landFailure(KeeperPendingLandFailureItem(
             sequence: 1_001, resolvedAtTick: -1, failure: TurnSkeletonFailingPhaseTransport.failure
         )))
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
@@ -1122,11 +1122,11 @@ struct KeeperTurnSkeletonTwinTests {
         let transport = TurnSkeletonReenteringTransport(reenter: .nowhere)
         transport.attach(source)
         transport.armReportWaitsForTeardown()
-        await source.appendPendingItemForTesting(.lifecycle(LandKeeper<TurnSkeletonState>.PendingLifecycleItem(
+        await source.appendPendingItemForTesting(.lifecycle(PendingLifecycleItem(
             sequence: 1_000, kind: .join, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"),
             deviceID: nil, isGuest: nil, metadata: [:], resolverOutputs: [:], resolvedAtTick: -1
         )))
-        await source.appendPendingItemForTesting(.landFailure(LandKeeper<TurnSkeletonState>.PendingLandFailureItem(
+        await source.appendPendingItemForTesting(.landFailure(KeeperPendingLandFailureItem(
             sequence: 1_001, resolvedAtTick: -1, failure: TurnSkeletonFailingPhaseTransport.failure
         )))
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))

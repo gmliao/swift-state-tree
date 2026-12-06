@@ -285,7 +285,7 @@ Each queued input carries:
 - the tick it was resolved at (`resolvedAtTick`): when its resolvers finished, or when it arrived if it has none;
 - its resolver outputs, for an action or a lifecycle event whose handler declared resolvers.
 
-The queue's types are internal to the package, except the lifecycle event's (`LandKeeper.PendingLifecycleItem`). A land interacts with the queue only through its handlers.
+The queue's types are internal to the package, except the lifecycle event's (`PendingLifecycleItem`). A land interacts with the queue only through its handlers.
 
 ### Tick Execution Model
 

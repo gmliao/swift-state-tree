@@ -158,7 +158,7 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     case action(ActionEnvelope, KeeperCaller, cancelled: Bool = false, cancellation: ActionJobCallerCancellation? = nil, enforcingLimits: Bool = true)
     case clientEvent(AnyClientEvent, KeeperCaller)
     /// A join. Its admission reads the stored binding at the `.admit` stage (K2-2 commit 3b).
-    case join(LandKeeper<State>.JoinCall)
+    case join(KeeperJoinCall)
     case leave(KeeperCaller)
     /// The tick driver's input. The fold and its start instant are the two arguments
     /// `runTickTurn` takes from the actor today; the start is read only for a fold.
@@ -208,7 +208,7 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// A leave's OnLeave resolvers returned: L2 resumes with the capture L1 took, and the
     /// continuation says where the leave's answer goes. No ticket: L1 removed the entry, and L2
     /// re-reads only `isDraining`, as on the keeper.
-    case leaveStepped(LandKeeper<State>.LeaveCapture, KeeperContinuation, Result<[String: HeldResolverOutput], any Error>)
+    case leaveStepped(KeeperLeaveCapture, KeeperContinuation, Result<[String: HeldResolverOutput], any Error>)
     /// An action job's resolvers returned (`.actionJob`'s run): the worker's segment
     /// (`completeActionBody`) checks the job, its ticket and its caller's cancel, as on the keeper.
     case actionResolved(sequence: Int64, Result<[String: HeldResolverOutput], any Error>)
@@ -224,7 +224,7 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// what `initializeBegin` built for the resolvers (closures, a context: never the model's),
     /// their result, and the effect's task's cancellation, read where the resolvers ran.
     case initialize
-    case initializeResolved(LandKeeper<State>.InitializeResolving, Result<LandContext, any Error>, initializationTaskCancelled: Bool)
+    case initializeResolved(KeeperInitializeResolving<State>, Result<LandContext, any Error>, initializationTaskCancelled: Bool)
     /// The initialize record was taken by the recorder.
     case initializeRecorded
     /// The owner configured its loops (`.startLoops`): the two flags it read.
@@ -233,7 +233,7 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// cancelled its loops (M7); the step runs `drainBegin`. A destroy handler's resolvers
     /// returned, with the step `nextDestroyStep` built (closures, a context: never the model's).
     case drainStart
-    case destroyHandlerResolved(LandKeeper<State>.DestroyHandlerStep, Result<LandContext, any Error>)
+    case destroyHandlerResolved(KeeperDestroyHandlerStep<State>, Result<LandContext, any Error>)
     /// AfterFinalize returned (its outputs dropped, #893).
     case afterFinalizeReturned
     /// A tick land's tick record was taken by the recorder: the tick's in-flight work ends here,
@@ -244,7 +244,7 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// A tickless input turn's record was taken by the recorder: its callers resume with the
     /// results the effect carried (K2-2 plan, item 15).
     /// `endsTickWork`: the drain was a tick's, whose in-flight work ends with it.
-    case recordTaken(applied: [LandKeeper<State>.PendingItem], results: [Int64: InputResult], endsTickWork: Bool)
+    case recordTaken(applied: [KeeperPendingItem], results: [Int64: InputResult], endsTickWork: Bool)
     /// An input drain a flow's wait scheduled (the keeper's `scheduleInputDrain` task), queued
     /// behind `.land`.
     case inputDrainDue
@@ -437,7 +437,7 @@ enum KeeperJoinStage<State: StateNodeProtocol>: Sendable {
     /// J2 resumes: CanJoin with the resolvers' outputs.
     case canJoinResolvers(KeeperJoinCall)
     /// J4 resumes: the OnJoin append.
-    case onJoinResolvers(KeeperJoinDecided, LandKeeper<State>.OnJoinCapture)
+    case onJoinResolvers(KeeperJoinDecided, KeeperOnJoinCapture)
 }
 
 /// Where a flow's answer goes when its last step ends (#700 K2-1, the reply plumbing): the
@@ -583,7 +583,7 @@ enum KeeperQuery: Sendable {
     /// query's step.
     case syncTurnNow(port: any LandKeeperTransport, owner: any AnyObject & Sendable, reason: SyncTurnReason, ticket: SyncTurnTicket?)
     case syncTurnTicket(port: any LandKeeperTransport, owner: any AnyObject & Sendable)
-    /// The settle's fence as its two values (`SettleFence` is nested in the generic keeper).
+    /// The settle's fence, as its two values.
     case settle(port: any LandKeeperTransport, owner: any AnyObject & Sendable, generation: UInt64, deadline: ContinuousClock.Instant)
 }
 
@@ -596,7 +596,7 @@ enum KeeperAnswer<State: StateNodeProtocol>: Sendable {
     case serverInput(ServerInputOutcome)
     case syncTurn(InTurnSyncResult)
     case syncTurnTicket(SyncTurnTicket?)
-    case settle(LandKeeper<State>.SettleTurnOutcome)
+    case settle(KeeperSettleTurnOutcome<State>)
 }
 
 /// The I/O a step asks for (plan §4.3): a case per flow, wrapping K1b-5's request. The
@@ -604,10 +604,10 @@ enum KeeperAnswer<State: StateNodeProtocol>: Sendable {
 enum KeeperEffect<State: StateNodeProtocol>: Sendable {
     /// A join's resolvers (`.runCanJoinResolvers` or `.runOnJoinResolvers`); `perform` returns
     /// `.joinStepped` with the stage and the caller.
-    case join(LandKeeper<State>.JoinRequest, KeeperJoinStage<State>, caller: InputID?)
+    case join(KeeperJoinRequest, KeeperJoinStage<State>, caller: InputID?)
     /// A leave's OnLeave resolvers (`.runOnLeaveResolvers`); `perform` returns `.leaveStepped`
     /// with the request's capture and the continuation.
-    case leave(LandKeeper<State>.LeaveRequest, KeeperContinuation)
+    case leave(KeeperLeaveRequest, KeeperContinuation)
     /// An action job's resolvers (A1's start): `perform` installs its task in the start's box,
     /// runs the resolvers, and returns `.actionResolved`.
     case actionJob(KeeperActionJobStart)
@@ -616,20 +616,20 @@ enum KeeperEffect<State: StateNodeProtocol>: Sendable {
     case actionJobRelease(sequence: Int64, ResolverAbandonment)
     /// OnInitialize's resolvers (`.runResolvers`): `perform` runs them and returns
     /// `.initializeResolved` with the cancellation of its own task. It runs them in a task it
-    /// starts through the request's box (`InitializeResolving.cancellation.start`), which a land
+    /// starts through the request's box (`KeeperInitializeResolving.cancellation.start`), which a land
     /// failure cancels (#955), and answers `CancellationError` when the box starts none; a driver
     /// that bypasses the box leaves the initialization's waiters to a resolver that may never
     /// return. The test harness does it today; #700's production driver must do the same.
-    case initializeResolvers(LandKeeper<State>.InitializeResolving)
+    case initializeResolvers(KeeperInitializeResolving<State>)
     /// The initialize record's submission, awaited off the core: `perform` returns
     /// `.initializeRecorded`.
     case initializeRecord(submission: RecorderSubmission?)
     /// A destroy handler's resolvers (`.runDestroyResolvers`): `perform` runs them without a
     /// deadline and returns `.destroyHandlerResolved` with the step (M8).
-    case destroyResolvers(LandKeeper<State>.DestroyHandlerStep)
+    case destroyResolvers(KeeperDestroyHandlerStep<State>)
     /// AfterFinalize (`.runAfterFinalize`), in the scope its step opened with the side's drop
     /// counter (M9): `perform` runs the handler, closes the scope, returns `.afterFinalizeReturned`.
-    case afterFinalize(LandKeeper<State>.AfterFinalizeStep, scoped: LandContext, scope: StepScope)
+    case afterFinalize(KeeperAfterFinalizeStep<State>, scoped: LandContext, scope: StepScope)
     /// `onLandDestroyed` on the port the step read, `transport ?? boundSyncRequester` (M10):
     /// `perform` returns `.drainFinished`.
     case notifyTransport(port: (any LandKeeperTransport)?)
@@ -641,7 +641,7 @@ enum KeeperEffect<State: StateNodeProtocol>: Sendable {
     /// A tickless input turn's record submission, awaited off the core; its applied inputs and
     /// their results come back in `.recordTaken` (K2-2 plan, item 15). The results are plain: a
     /// failure is its ID, owned meanwhile by the model's `inFlightRecordResults`.
-    case awaitRecordTaken(submission: RecorderSubmission?, applied: [LandKeeper<State>.PendingItem], results: [Int64: InputResult], endsTickWork: Bool)
+    case awaitRecordTaken(submission: RecorderSubmission?, applied: [KeeperPendingItem], results: [Int64: InputResult], endsTickWork: Bool)
     /// A sync follow-up's wake (K2-2 commit 3c), a tracked request under `.land`: `perform`
     /// returns `.syncFollowUpDue(id)` at once (`.afterTurn`, a later job as the keeper's Task
     /// hop), after `delay` (`.joinSync`), or once `port`'s writer drained (`.writerDrain`). An
@@ -697,7 +697,7 @@ enum KeeperOutput: Sendable {
 /// Each `sendAndWait` entry's answer, and its failure as any error a caller gets today: a join
 /// answers `.join` with its own result, a leave `.done` or its error.
 enum KeeperReply<State: StateNodeProtocol>: Sendable {
-    case join(Result<LandKeeper<State>.JoinOutcome, any Error>)
+    case join(Result<KeeperJoinOutcome, any Error>)
     /// A tickless action's submission: a job's `.pending`, or the input turn's `.completed`.
     case action(Result<ActionSubmission, any Error>)
     case input(Result<InputOutcome, any Error>)
@@ -1728,7 +1728,7 @@ extension KeeperModel: TurnMachine {
                 return KeeperModel<State>.syncOnlyTurnBody(&m, behavior, &side, &outputs, transport: port, joinSyncOnly: false)
             })
         case let .settle(port, owner, generation, deadline):
-            let fence = LandKeeper<State>.SettleFence(generation: generation, deadline: deadline)
+            let fence = KeeperSettleFence(generation: generation, deadline: deadline)
             // The keeper's `settleTurn(via:fence:)`: the body checks the land, the deadline and
             // the generation, and only then asks the witness, through `callOut`, so a re-entry
             // from it ends the land in this step (#948 round 2). `owner` stands in for the
@@ -1746,7 +1746,7 @@ extension KeeperModel {
     /// time: an await becomes an effect whose result is the next input, and the finish, the
     /// keeper's turn of its own, is a second step in the same handler (`.finish`), never a
     /// queued input. The re-evaluation pair stays the keeper's (#612): a core keeper is live.
-    mutating func initializeDrive(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>, _ request: LandKeeper<State>.InitializeRequest) {
+    mutating func initializeDrive(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>, _ request: KeeperInitializeRequest<State>) {
         switch request {
         case .checkReplayHeader, .runReplayBeforeTickZero:
             preconditionFailure("K2-2: a re-evaluation keeper's initialization stays on the keeper (#612)")
@@ -1794,9 +1794,9 @@ extension KeeperModel {
         endCore(behavior, store, &turn)
     }
 
-    /// Maps one of the drain's requests (#944's `DrainRequest`) onto the core (plan §13.2), and
+    /// Maps one of the drain's requests (#944's `KeeperDrainRequest`) onto the core (plan §13.2), and
     /// sets the phase it leaves.
-    mutating func drainDrive(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>, _ request: LandKeeper<State>.DrainRequest) {
+    mutating func drainDrive(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>, _ request: KeeperDrainRequest<State>) {
         switch request {
         case .waitForTick:
             // `.tickRecordTaken` resumes the drain once no tick is in flight.
@@ -2033,7 +2033,7 @@ extension KeeperModel {
             return
         }
         let sequence = self.sequence.take()
-        pendingItems.append(.landFailure(LandKeeper<State>.PendingLandFailureItem(sequence: sequence, resolvedAtTick: lastCommittedTickId, failure: failure)))
+        pendingItems.append(.landFailure(KeeperPendingLandFailureItem(sequence: sequence, resolvedAtTick: lastCommittedTickId, failure: failure)))
         kickServerInputTurn(behavior, &side, &outputs, upTo: sequence)
         if let kick = side.coreInputReplies.serverInputKick {
             side.coreInputReplies.serverInputKick = nil
@@ -2361,7 +2361,7 @@ extension KeeperModel {
         } else {
             step(behavior, store) { m, side, _ in
                 let sequence = m.sequence.take()
-                m.pendingItems.append(.shutdown(PendingShutdownItem(sequence: sequence, resolvedAtTick: m.lastCommittedTickId)))
+                m.pendingItems.append(.shutdown(KeeperPendingShutdownItem(sequence: sequence, resolvedAtTick: m.lastCommittedTickId)))
                 side.probe?("shutdown-queued")
             }
             // The input turn that applies the item resumes the stop (`resumeStopAfterShutdownTurn`
@@ -2646,12 +2646,12 @@ extension KeeperModel {
         call: KeeperJoinCall,
         caller: InputID?,
         decided: KeeperJoinDecided?,
-        _ segment: KeeperSegment<LandKeeper<State>.JoinRequest>
+        _ segment: KeeperSegment<KeeperJoinRequest>
     ) {
         var decided = decided
         var next = step(behavior, store) { m, side, outputs in Result { try segment(&m, &side, &outputs) } }
         while true {
-            let request: LandKeeper<State>.JoinRequest
+            let request: KeeperJoinRequest
             switch next {
             case let .failure(error):
                 finishJoin(behavior, store, &turn, .failure(error), decided: decided, caller: caller)
@@ -3070,7 +3070,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ store: KeeperSideStore,
         _ turn: inout Turn<KeeperModel<State>>,
-        _ request: LandKeeper<State>.LeaveRequest,
+        _ request: KeeperLeaveRequest,
         _ continuation: KeeperContinuation
     ) {
         switch request {

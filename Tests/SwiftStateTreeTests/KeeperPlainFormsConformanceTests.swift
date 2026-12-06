@@ -31,7 +31,7 @@ struct KeeperPlainFormsConformanceTests {
         requirePlain(LandFailurePosition.Stage.self)
         requirePlain(RecordPayloadEncoding.self)
         requirePlain(RecordedPayloadBytes.self)
-        requirePlain(LandKeeper<KeeperPlainFormsPinState>.LifecycleKind.self)
+        requirePlain(LifecycleKind.self)
         // Commit 3: the decoded payloads.
         requirePlain(DecodedAction.self)
         requirePlain(DecodedServerInput.self)
@@ -43,15 +43,15 @@ struct KeeperPlainFormsConformanceTests {
         // Commit 7: the tuples made structs.
         requirePlain(SyncOutputIndexCursor.self)
         requirePlain(ReplayFailureEnd.self)
-        // Commit 8: the items and PendingItem.
-        requirePlain(LandKeeper<KeeperPlainFormsPinState>.PendingItem.self)
-        requirePlain(LandKeeper<KeeperPlainFormsPinState>.PendingActionItem.self)
-        requirePlain(LandKeeper<KeeperPlainFormsPinState>.PendingClientEventItem.self)
-        requirePlain(LandKeeper<KeeperPlainFormsPinState>.PendingClientEventPayload.self)
-        requirePlain(LandKeeper<KeeperPlainFormsPinState>.PendingLifecycleItem.self)
-        requirePlain(LandKeeper<KeeperPlainFormsPinState>.PendingServerInputItem.self)
-        requirePlain(LandKeeper<KeeperPlainFormsPinState>.PendingShutdownItem.self)
-        requirePlain(LandKeeper<KeeperPlainFormsPinState>.PendingLandFailureItem.self)
+        // Commit 8: the items and KeeperPendingItem.
+        requirePlain(KeeperPendingItem.self)
+        requirePlain(KeeperPendingActionItem.self)
+        requirePlain(KeeperPendingClientEventItem.self)
+        requirePlain(KeeperPendingClientEventPayload.self)
+        requirePlain(PendingLifecycleItem.self)
+        requirePlain(KeeperPendingServerInputItem.self)
+        requirePlain(KeeperPendingShutdownItem.self)
+        requirePlain(KeeperPendingLandFailureItem.self)
         // K1b-2: the failure IDs and what holds them.
         requirePlain(Epoch.self)
         requirePlain(EpochCounter.self)

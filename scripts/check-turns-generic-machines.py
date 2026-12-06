@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""No generic machine or actor on the turn core, except the listed ones (#1097 §8.1 item 4).
+
+The turn core's step path is `@inlinable` and is specialized only where the actor's type is
+concrete; a generic machine or actor declared in one module and instantiated from another runs the
+generic copy, several times slower per step, with no error (`TurnDiagnostics`). The compiler can't
+see it: the declaring module doesn't know where its users instantiate it. Until a macro that writes
+the conformance can reject a generic clause (#954, D25), this lint reads the sources.
+
+It finds every generic type that conforms to `TurnMachine` or `TurnActor`, or to a protocol that
+refines one of them (transitively), on its declaration or on an extension (the inheritance clause,
+before any `where`). A type is generic when it has a generic clause (`struct Name<...>`,
+`actor Name<...>`, ...) or is nested in a type that is generic, on the type's own body or in an
+extension of it: `LandKeeper<State>`'s nested types were generic that way. Scope: Swift files under
+Sources/ and Tests/. Comments and string literals are ignored; a declaration whose header spans
+several lines is read as one. The core's own `<M: TurnMachine>` helpers (`Turn`, `Runtime`,
+`ReleasedWait`, ...) aren't conformers: they are constrained on a machine, and so is an extension
+with only a `where` clause.
+
+Known limits, each a deliberate bypass rather than a shape written by accident: a typealias of
+`TurnMachine`, `TurnActor` or a refining protocol named in the inheritance clause; backticked or
+non-ASCII identifiers; raw strings (`#"..."#`) and nested interpolation, which the string
+blanking can misread. A SwiftSyntax version, or the conformance macro of #954 (D25) that replaces
+this lint, would close them.
+
+The allow-list below is exact: a conformer not on it fails, and so does an entry that no
+conformer matches any more (a stale entry would let a later one back in). Each entry names its
+reason and when it goes.
+
+Usage: scripts/check-turns-generic-machines.py [--self-test] [repo root]
+"""
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+SCOPE = ["Sources", "Tests"]
+PROTOCOLS = {"TurnMachine", "TurnActor"}
+
+# (file, type) -> reason
+ALLOWED = {
+    ("Sources/SwiftStateTree/Runtime/KeeperMachine.swift", "KeeperModel"): "#1097 PR C erases them",
+    ("Sources/SwiftStateTree/Runtime/LiveLandTurns.swift", "LiveLandTurns"): "#1097 PR C erases them",
+    ("Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift", "TransportAdapter"):
+        "#1097 step 8 in #546 B2 erases it",
+    ("Tests/SwiftStateTurnsTests/Support/OrderModel.swift", "OrderModel"):
+        "the turn core's own generic test machine, which tests the core, not an adopter",
+    ("Tests/SwiftStateTurnsTests/GeneratedOrderTests.swift", "OrderActor"):
+        "the turn core's own generic test machine, which tests the core, not an adopter",
+}
+
+DECL = re.compile(r"\b(actor|struct|class|enum|extension)\s+([A-Za-z_][A-Za-z0-9_.]*)\s*(<)?")
+PROTOCOL_DECL = re.compile(r"\bprotocol\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def strip(text: str) -> str:
+    """The source with comments and string literals blanked (newlines kept)."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            i = j
+        elif text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            out.append(re.sub(r"[^\n]", " ", text[i:j]))
+            i = j
+        elif c == '"':
+            if text.startswith('"""', i):
+                j = text.find('"""', i + 3)
+                j = n if j < 0 else j + 3
+            else:
+                j = i + 1
+                while j < n and text[j] not in '"\n':
+                    j += 2 if text[j] == "\\" else 1
+                j += 1
+            out.append(re.sub(r"[^\n]", " ", text[i:j]))
+            i = j
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def header(text: str, start: int) -> str:
+    """From a declaration's keyword to its opening brace."""
+    j = text.find("{", start)
+    return text[start:] if j < 0 else text[start:j]
+
+
+def inherits(head: str) -> set[str]:
+    """The names of a header's inheritance clause: after its first top-level `:`, before `where`."""
+    head = re.split(r"\bwhere\b", head)[0]
+    depth, colon = 0, -1
+    for k, ch in enumerate(head):
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+        elif ch == ":" and depth == 0:
+            colon = k
+            break
+    if colon < 0:
+        return set()
+    return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", head[colon + 1:]))
+
+
+def refining(sources: dict[Path, str]) -> set[str]:
+    """TurnMachine, TurnActor and every protocol that inherits one of them, transitively."""
+    parents = {}
+    for text in sources.values():
+        for m in PROTOCOL_DECL.finditer(text):
+            parents.setdefault(m.group(1), set()).update(inherits(header(text, m.start())))
+    found = set(PROTOCOLS)
+    while True:
+        more = {name for name, inherited in parents.items() if inherited & found} - found
+        if not more:
+            return found
+        found |= more
+
+
+def declarations(text: str):
+    """Each type declaration or extension with its enclosing types: (kind, name, own generic
+    clause, enclosing (kind, name, own generic clause) list, position, header)."""
+    scope: list = []  # one entry per open brace: a declaration, or None for any other brace
+    pending = None  # a declaration whose brace hasn't opened yet: (entry, brace position)
+    events = sorted([(m.start(), "decl", m) for m in DECL.finditer(text)]
+                    + [(i, ch, None) for i, ch in enumerate(text) if ch in "{}"], key=lambda e: e[0])
+    for pos, kind, m in events:
+        if kind == "decl":
+            head = header(text, m.start())
+            entry = (m.group(1), m.group(2), bool(m.group(3)))
+            enclosing = [e for e in scope if e is not None]
+            yield entry[0], entry[1], entry[2], enclosing, m.start(), head
+            pending = (entry, m.start() + len(head))
+        elif kind == "{":
+            if pending is not None and pending[1] == pos:
+                scope.append(pending[0])
+            else:
+                scope.append(None)
+            pending = None
+        elif scope:
+            scope.pop()
+
+
+def scan(root: Path) -> list[tuple[str, str, int]]:
+    """Every generic conformer: (file, type, line)."""
+    files = [p for s in SCOPE for p in sorted((root / s).rglob("*.swift")) if "/.build" not in str(p)]
+    sources = {p: strip(p.read_text(encoding="utf-8")) for p in files}
+    protocols = refining(sources)
+    decls = [(p, d) for p, text in sources.items() for d in declarations(text)]
+
+    # A type is generic when it, or a type it is nested in, has a generic clause. Nested names are
+    # qualified by the types around them (an extension's own name is already qualified), and the
+    # set is grown to a fixed point, since an extension can nest a type in a generic one declared
+    # in another file.
+    generic: set[str] = set()
+    while True:
+        before = len(generic)
+        for _, (kind, name, own, enclosing, _, _) in decls:
+            if kind == "extension":
+                continue
+            outer = ".".join(e[1] for e in enclosing)
+            full = f"{outer}.{name}" if outer else name
+            if own or any(prefix in generic for prefix in prefixes(outer)):
+                generic.add(full)
+        if len(generic) == before:
+            break
+    found = []
+    for p, (kind, name, own, enclosing, pos, head) in decls:
+        if not inherits(head) & protocols:
+            continue
+        outer = ".".join(e[1] for e in enclosing)
+        full = f"{outer}.{name}" if outer else name
+        # An extension may name its type qualified (`extension Outer.Inner`): any generic
+        # prefix makes it generic.
+        if any(prefix in generic for prefix in prefixes(full)):
+            found.append((str(p.relative_to(root)), name.split(".")[-1], sources[p].count("\n", 0, pos) + 1))
+    return found
+
+
+def prefixes(qualified: str) -> list[str]:
+    """`A.B.C` -> `A`, `A.B`, `A.B.C`."""
+    parts = [x for x in qualified.split(".") if x]
+    return [".".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
+def check(root: Path, allowed: dict[tuple[str, str], str] = ALLOWED) -> list[str]:
+    found = scan(root)
+    findings = []
+    for f, t, line in found:
+        if (f, t) not in allowed:
+            findings.append(f"{f}:{line}: generic {t} conforms to TurnMachine or TurnActor; erase its types at the "
+                            "machine's edge (a table of operations, `any P` with `P: PlainData`), or list it with a reason")
+    seen = {(f, t) for f, t, _ in found}
+    for (f, t), reason in allowed.items():
+        if (f, t) not in seen:
+            findings.append(f"{f}: allow-list entry {t} ({reason}) matches no generic conformer; remove it")
+    return findings
+
+
+def self_test() -> int:
+    # Path -> (source, the generic conformers the scan must find).
+    cases = {
+        "Sources/A/Generic.swift": ("actor Room<S: Sendable>: TurnActor {\n}\n", 1),
+        "Sources/A/Ext.swift": ("struct M<S> {}\n// extension N: TurnMachine {}\nextension M: TurnMachine {\n}\n", 1),
+        "Sources/A/Where.swift": ("struct W<S> {}\nextension W: Equatable where S: TurnMachine {}\n", 0),
+        "Sources/A/WhereOnly.swift": ("struct V<S> {}\nextension V where S: TurnMachine {\n  func f() {}\n}\n", 0),
+        "Sources/A/Concrete.swift": ("actor C: TurnActor {}\nstruct T<M: TurnMachine> {}\n", 0),
+        "Sources/A/Multi.swift": ("public actor Multi<\n  S: Sendable\n>:\n  TurnActor\n{\n}\n", 1),
+        "Sources/A/Str.swift": ('let s = "actor Q<X>: TurnActor {"\n', 0),
+        # A type nested in a generic one is generic through it (LandKeeper<State>'s nested types).
+        "Sources/A/Nested.swift": ("struct Outer<T> {\n  struct Inner: TurnMachine {}\n}\n", 1),
+        "Sources/A/NestedExt.swift": ("struct Box<T> {}\nextension Box {\n  actor Cell: TurnActor {}\n}\n", 1),
+        "Sources/A/NestedLater.swift": ("struct Holder<T> {\n  struct Part {}\n}\nextension Holder.Part: TurnMachine {}\n", 1),
+        "Sources/A/NestedConcrete.swift": ("struct Plain {\n  struct Inner: TurnMachine {}\n}\n", 0),
+        # A conformance through a protocol that refines TurnMachine or TurnActor, transitively.
+        "Sources/A/Refined.swift": ("protocol LandMachine: TurnMachine {}\nprotocol Deeper: Sendable, LandMachine {}\n"
+                                    "struct R<T>: Deeper {}\nactor Q: LandMachine {}\n", 1),
+    }
+    failures = 0
+    for path, (text, expected) in cases.items():
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / path).parent.mkdir(parents=True)
+            (root / path).write_text(text, encoding="utf-8")
+            (root / "Tests").mkdir()
+            got = len(scan(root))
+            if got != expected:
+                print(f"self-test: {path}: expected {expected} conformer(s), found {got}")
+                failures += 1
+    # The allow-list's two failures: an unlisted conformer, and an entry that matches nothing.
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "Sources/A").mkdir(parents=True)
+        (root / "Tests").mkdir()
+        (root / "Sources/A/Room.swift").write_text("actor Room<S>: TurnActor {}\n", encoding="utf-8")
+        listed = {("Sources/A/Room.swift", "Room"): "a reason"}
+        if check(root, listed):
+            print("self-test: a listed conformer still fails")
+            failures += 1
+        unlisted = check(root, {})
+        if len(unlisted) != 1 or "generic Room conforms" not in unlisted[0]:
+            print(f"self-test: an unlisted conformer: expected one finding, got {unlisted}")
+            failures += 1
+        stale = check(root, {**listed, ("Sources/A/Gone.swift", "Gone"): "a reason"})
+        if len(stale) != 1 or "matches no generic conformer" not in stale[0]:
+            print(f"self-test: a stale entry: expected one finding, got {stale}")
+            failures += 1
+    print("check-turns-generic-machines: self-test", "failed" if failures else "passed")
+    return 1 if failures else 0
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args and args[0] == "--self-test":
+        return self_test()
+    root = Path(args[0] if args else Path(__file__).resolve().parent.parent)
+    findings = check(root)
+    for f in findings:
+        print(f)
+    if findings:
+        print(f"check-turns-generic-machines: FAILED ({len(findings)})")
+        return 1
+    print(f"check-turns-generic-machines: passed ({len(ALLOWED)} listed)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

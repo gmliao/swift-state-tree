@@ -8,6 +8,11 @@
 /// Released with no effect in flight, the actor and its core go away, and the core cancels its
 /// timer task. A `sendAndWait` still waiting then is a bug (a debug
 /// assertion), so an adopter ends its keys (`endAll`) and answers its callers first.
+///
+/// An actor is non-generic. The core's step path is `@inlinable` and is specialized only where
+/// the actor's type is concrete: a generic actor declared in one module and instantiated from
+/// another runs the generic copy, several times slower per step, with no error. `TurnDiagnostics`
+/// reports it in a build made for that.
 public protocol TurnActor: Actor {
     /// `PlainData`: only a machine that `@PlainData` checked can be run.
     associatedtype M: TurnMachine & PlainData
@@ -888,6 +893,14 @@ extension TurnActor {
     @inlinable func runSegment() {
         let core = self.core
         if core.inSegment { return }
+        #if !DEBUG && !TURNS_UNSPECIALIZED_CHECK_OFF
+        // The unspecialized-step detector (`TurnDiagnostics`, #1097): in an optimized build each
+        // check folds to a constant, so a specialized copy keeps none of it.
+        if _isDebugAssertConfiguration(), !core.unspecializedStepReported, !_isConcrete(Self.self) {
+            core.unspecializedStepReported = true
+            TurnDiagnostics.noteUnspecializedStep(Self.self)
+        }
+        #endif
         core.inSegment = true
         defer { core.inSegment = false }
         var budget = core.maxReleasesPerBatch

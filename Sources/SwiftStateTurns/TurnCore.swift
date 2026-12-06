@@ -156,6 +156,11 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var inSegment = false
+    /// This core's step path reported itself unspecialized (`TurnDiagnostics`): once per core.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var unspecializedStepReported = false
     /// Sends and calls made while a step or a batch was running, each with the scope-end clock
     /// at its arrival.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED

@@ -14,6 +14,9 @@
 #   turns-doc-blocks  scripts/check-turns-doc-blocks.py --self-test, then the repository: every
 #               Swift block of the Turns docs appears in a tested file, the comparison
 #               SwiftStateTurnsTests makes after a build (CI: build › swift test)
+#   turns-generic  scripts/check-turns-generic-machines.py --self-test, then the repository: no
+#               generic type conforms to TurnMachine or TurnActor outside its exact allow-list
+#               (#1097 §8.1) (CI: build › Generic turn machines)
 #   plan-index  scripts/check-plan-index.sh --self-test, then Notes/plans/README.md: one row per plan
 #               and no conflict marker, after a union merge (CI: the Plan index workflow)
 #   plan-probes scripts/check-plan-probes.sh --self-test, then the plans this push changes: as a
@@ -254,6 +257,7 @@ run wall-clock wall_clock
 run turns bash -c 'scripts/lint-turns.sh --self-test && scripts/lint-turns.sh'
 run gate-close bash -c 'scripts/gate-close-census.sh --self-test && scripts/gate-close-census.sh'
 run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-test && python3 scripts/check-turns-doc-blocks.py'
+run turns-generic bash -c 'python3 -I scripts/check-turns-generic-machines.py --self-test && python3 -I scripts/check-turns-generic-machines.py'
 run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh'
 run plan-probes plan_probes
 run prose-readers bash -c 'python3 -I scripts/check-prose-readers.py --self-test && python3 -I scripts/check-prose-readers.py'
