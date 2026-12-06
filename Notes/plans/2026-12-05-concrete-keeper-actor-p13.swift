@@ -14,7 +14,7 @@
 //   timing: 7 runs of `swiftc -typecheck -swift-version 6 P13.swift`, median
 //   must-not-compile: -DMNC_THROW_IN_VALIDATE, -DMNC_THROW_IN_PREPARE, -DMNC_THROW_IN_APPLY,
 //   -DMNC_OTHER_STATE, -DMNC_EVENT_PREPARE, -DMNC_BARE_START; -DPOS_RUN runs the entries.
-//   Plan inference: -DC1 ... -DC16 at the end, each alone.
+//   Plan inference: -DC1 ... -DC16, each alone; the error path: -DE1, -DE2, -DE3 (rev 3.2).
 
 // MARK: - Stand-ins for the library's types
 
@@ -689,5 +689,67 @@ let c16 = Land("x", using: GameState.self, services: Svc.self) { Rules {
             return price * 2
         }
     } apply: { state, action, price, doubled, ctx in state.gold["p", default: 0] -= doubled; return true }
+} }
+#endif
+
+// MARK: - The error path (rev 3.2): -DE1 (unannotated, one broken apply), -DE2 (annotated), -DE3 (no error)
+#if E1
+let e1 = Land("e", using: GameState.self, services: Svc.self) { Rules {
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in .accept(action.dx) } apply: { state, action, dx, ctx in dx + "x" }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+} }
+#endif
+#if E2
+let e2 = Land("e", using: GameState.self, services: Svc.self) { Rules {
+        HandleAction(Move.self).validate { state, action, ctx -> Verdict<Int> in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx -> Verdict<Void> in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx -> Verdict<Int> in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx -> Verdict<Void> in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx -> Verdict<Int> in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx -> Verdict<Void> in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx -> Verdict<Int> in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx -> Verdict<Void> in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in .accept(action.dx) } apply: { state, action, dx, ctx in dx + "x" }
+        HandleAction(Buy.self).validate { state, action, ctx -> Verdict<Void> in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx -> Verdict<Int> in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx -> Verdict<Void> in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx -> Verdict<Int> in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx -> Verdict<Void> in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx -> Verdict<Int> in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx -> Verdict<Void> in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+} }
+#endif
+#if E3
+let e3 = Land("e", using: GameState.self, services: Svc.self) { Rules {
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
+        HandleAction(Move.self).validate { state, action, ctx in action.dx > 0 ? .accept(action.dx) : .refuse(ShopError.notFound) } apply: { state, action, dx, ctx in dx }
+        HandleAction(Buy.self).validate { state, action, ctx in state.shop[action.itemID] == nil ? .refuse(ShopError.notFound) : .accept } apply: { state, action, ctx in true }
 } }
 #endif
