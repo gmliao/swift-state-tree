@@ -12,30 +12,9 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         await self.sendEvent(event, to: target)
     }
     
-    /// One requested sync-only turn. No keeper calls it on this adapter: a live keeper syncs in its
-    /// turns, and `TransportAdapter.init` takes only a live keeper, so no re-evaluation keeper
-    /// (`ReevaluationOutputMode.transportAndSink`) holds one. It stays as the witness until #612.
-    public func syncNowFromTransport() async {
-        await self.syncNow()
-    }
-
-    /// One requested broadcast-only sync turn. No keeper calls it on this adapter (see
-    /// `syncNowFromTransport()`); it stays as the witness until #612.
-    public func syncBroadcastOnlyFromTransport() async {
-        await self._syncBroadcastOnlyImpl()
-    }
-
     /// `true` only for this adapter's own keeper, whose executor it shares (`unownedExecutor`).
     public nonisolated func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool {
         isAttached(to: keeper)
-    }
-
-    /// Called by the keeper inside its join, on the shared executor. `assumeIsolated` traps off
-    /// that executor.
-    public nonisolated func admitJoiningSession(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch) -> JoinAdmission {
-        assumeIsolated { adapter in
-            adapter.admitJoiningSessionIsolated(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: joinSequence, entryGeneration: entryGeneration)
-        }
     }
 
     /// Called by a turn core in its join's step, on the shared executor: the admission, with the

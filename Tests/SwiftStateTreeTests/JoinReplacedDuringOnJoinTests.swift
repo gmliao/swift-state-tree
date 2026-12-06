@@ -571,47 +571,6 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await keeper.latestJoinArrivalsForTesting().isEmpty)
     }
 
-    // `.actorPath`: holds `.leave` on the kick's leave; the core takes `.leave` only in the public `leave`, not in a kick
-    @Test("R10: a kick's leave held before it starts, while a newer login with the kicked entry's IDs replaces it, leaves the newer entry alone", .actorPath, arguments: [false, true], [false, true])
-    func kicksLeaveIsScopedByGeneration(tick: Bool, reporting: Bool) async throws {
-        let f = await ReplacedJoinFixture(tick: tick, reporting: reporting)
-        let leaveHold = WatermarkGate()
-        defer { leaveHold.release() }
-        // The first `.leave` is B's kick of A; the second, C's, passes.
-        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-            .on(.leave, arrival: 1) { await leaveHold.enterAndWait() }
-            .hook)
-        let clientA = ClientID("c-a"), sessionA = SessionID("s-a"), clientB = ClientID("c-b")
-
-        try await f.join(clientA, sessionA)
-        await f.settle()
-
-        // B kicks A; its leave of A's entry is held before it starts.
-        let joinB = f.joinInTask(clientB, SessionID("s-b"))
-        guard await leaveHold.waitUntilEntered("B's kick of A") else { return }
-        // C, a reconnect with A's client and session IDs, kicks A, and takes the player with a
-        // new entry carrying those IDs.
-        let joinC = f.joinInTask(clientA, sessionA)
-        // Bounded: B's held kick must not park C.
-        guard let errorC = await valueWithinHangBound(joinC) else {
-            Issue.record("C's join didn't end while B's kick was held")
-            return
-        }
-        #expect(errorC == nil, "C's join \(describe(errorC))")
-        await f.settle()
-        #expect(await f.log == ["join:c-a", "leave:c-a", "join:c-a"])
-
-        // B's leave names A's entry by its generation: the slot holds C's, whose IDs match but
-        // whose generation doesn't, so it is left alone, and B is fenced out.
-        leaveHold.release()
-        let errorB = await joinB.value
-        #expect(isSuperseded(errorB), "B's join \(describe(errorB))")
-        await f.settle()
-        let log = await f.log
-        #expect(log == ["join:c-a", "leave:c-a", "join:c-a"], "tick=\(tick) reporting=\(reporting): log \(log)")
-        #expect(await f.keeper.playerCount() == 1)
-    }
-
     @Test("R11: the last of four logins wins: B kicks A, and C and D arrive during the kick and wait for its leave (#943)", arguments: [false, true], [false, true])
     func lastArrivalWinsAcrossTwoKicks(tick: Bool, reporting: Bool) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: reporting)
@@ -657,50 +616,6 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.latestJoinArrivalsForTesting().isEmpty, "every attempt removed its token")
         #expect(await keeper.leaveEndWaiterCountForTesting(player) == 0)
-    }
-
-    // `.actorPath`: holds `.join`, which the core never takes (its join is one step)
-    @Test("R12: a join held after its J2 while a later login joins is fenced out at its kick check, whether the later login still holds the player or has left", .actorPath, arguments: [false, true], [false, true])
-    func heldBeforeItsKickCheckIsFencedOut(tick: Bool, reporting: Bool) async throws {
-        for newerLeft in [false, true] {
-            let f = await ReplacedJoinFixture(tick: tick, reporting: reporting)
-            let joinHold = WatermarkGate()
-            defer { joinHold.release() }
-            // The first `.join` is A's, after its J2 took its token; B's passes.
-            await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-                .on(.join, arrival: 1) { await joinHold.enterAndWait() }
-                .hook)
-            let clientA = ClientID("c-a"), clientB = ClientID("c-b"), sessionB = SessionID("s-b")
-            let label = "tick=\(tick) reporting=\(reporting) newerLeft=\(newerLeft)"
-
-            let joinA = f.joinInTask(clientA, SessionID("s-a"))
-            guard await joinHold.waitUntilEntered("A after its J2") else { return }
-            // B arrives later, finds the slot empty and joins.
-            guard let errorB = await valueWithinHangBound(f.joinInTask(clientB, sessionB)) else {
-                Issue.record("\(label): B's join didn't end while A was held")
-                return
-            }
-            #expect(errorB == nil, "\(label): B's join \(describe(errorB))")
-            await f.settle()
-            if newerLeft {
-                try await f.keeper.leave(playerID: f.player, clientID: clientB, sessionID: sessionB)
-                await f.settle()
-            }
-
-            // A resumes with a stale token: it is refused before it picks B's entry as its kick
-            // target, or inserts into the slot B left empty.
-            joinHold.release()
-            guard let errorA = await valueWithinHangBound(joinA) else {
-                Issue.record("\(label): A's join didn't end")
-                return
-            }
-            #expect(isSuperseded(errorA), "\(label): A's join \(describe(errorA))")
-            await f.settle()
-            let log = await f.log
-            #expect(log == (newerLeft ? ["join:c-b", "leave:c-b"] : ["join:c-b"]), "\(label): log \(log)")
-            #expect(await f.keeper.playerCount() == (newerLeft ? 0 : 1), "\(label)")
-            #expect(await f.keeper.latestJoinArrivalsForTesting().isEmpty, "\(label): every attempt removed its token")
-        }
     }
 
     @Test("R13: a drain while the kicking join waits in its kick and a later login waits for that leave: both are told the land is shutting down, not superseded", arguments: [false, true], [false, true])
@@ -861,60 +776,34 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.leavesInFlightForTesting().isEmpty)
     }
 
-    // `.actorPath`: holds `.shutdownTurnApplied`, which the core never takes (its shutdown is a step)
-    @Test("W5: the land drains while a rejoin waits for the player's leave, by a shutdown or by a land failure: the rejoin is told the land is shutting down before the leave's resolvers return, and the drain ends (#943)", .actorPath, arguments: [false, true], ["shutdown", "failure"])
-    func drainWhileTheRejoinWaits(tick: Bool, cause: String) async throws {
+    /// The core's version of W5's failure cause (K2-3; the shutdown cause is
+    /// `KeeperCoreDifferentialTests.stopWhileTheRejoinWaits`): no hold, the leave's OnLeave
+    /// resolver gate keeps the rejoin waiting.
+    @Test("W5 on the core: a land failure while a rejoin waits for the player's leave tells the rejoin the land is shutting down before the leave's resolvers return, and the drain ends (#943)", arguments: [false, true])
+    func failureWhileTheRejoinWaits(tick: Bool) async throws {
         let f = await ReplacedJoinFixture(tick: tick, reporting: true)
         let key = ReplacedJoinGates.freshKey()
         let gate = ReplacedJoinGates.gate(key)
         defer { gate.release() }
         guard let (leaveA, joinC) = try await rejoinWaitingForTheLeave(f, clientA: ClientID("lgate-\(key)"), sessionA: SessionID("s-a"), leaveGate: gate) else { return }
-        // Each cause releases the waiters in its own segment: the shutdown turn's, or the
-        // failure's (`failLand`). The shutdown is held after its turn applied, before
-        // `shutdownIfIdle`, which releases them too: C must end while it is held, so the turn's
-        // own release is what this case tests.
-        let afterShutdownTurn = TestGate()
-        defer { afterShutdownTurn.open() }
-        if cause == "shutdown" {
-            await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.shutdownTurnApplied) { await afterShutdownTurn.arrive() }.hook)
-        }
-        let shutdown = Task {
-            if cause == "shutdown" { await f.keeper.forceShutdown() }
-        }
-        defer { shutdown.cancel() }
-        if cause == "shutdown" {
-            #expect(await afterShutdownTurn.waitForArrivals(1), "the shutdown turn never applied")
-            guard let errorC = await valueWithinHangBound(joinC) else {
-                Issue.record("tick=\(tick): C's join didn't end in the shutdown turn")
-                return
-            }
-            var shuttingDown = false
-            if case .landShuttingDown? = errorC as? JoinError { shuttingDown = true }
-            #expect(shuttingDown, "tick=\(tick) cause=shutdown: C's join \(describe(errorC))")
-            afterShutdownTurn.open()
-        }
-        if cause == "failure" {
-            await f.keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "#943", position: LandFailurePosition(stage: .syncPhase)))
-            // A tick land applies the failure in its next tick.
-            await f.settle()
-            #expect(await f.keeper.waitForFailureForTesting(), "the failure didn't end the land")
-        }
+        await f.keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "#943", position: LandFailurePosition(stage: .syncPhase)))
+        // A tick land applies the failure in its next tick.
+        await f.settle()
+        #expect(await f.keeper.waitForFailureForTesting(), "the failure didn't end the land")
         guard await withinHangBound({ await f.keeper.waitUntilDrainStartedForTesting() }) else {
             Issue.record("the drain never started")
             return
         }
         // The drain's teardown ends the window: C resumes before A's resolver returns.
         guard let errorC = await valueWithinHangBound(joinC) else {
-            Issue.record("tick=\(tick) cause=\(cause): C's join didn't end after the teardown")
+            Issue.record("tick=\(tick): C's join didn't end after the teardown")
             return
         }
         var shuttingDown = false
         if case .landShuttingDown? = errorC as? JoinError { shuttingDown = true }
-        #expect(shuttingDown, "tick=\(tick) cause=\(cause): C's join \(describe(errorC))")
+        #expect(shuttingDown, "tick=\(tick): C's join \(describe(errorC))")
         gate.release()
         _ = await valueWithinHangBound(leaveA)
-        // `waitUntilDrained` awaits the drain's task, which ignores cancellation: bound it on
-        // an event its end appends.
         let drained = EventLog()
         Task {
             await f.keeper.waitUntilDrained()
@@ -923,234 +812,6 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await drained.waitFor("drained"), "the drain didn't end")
         #expect(await f.keeper.leavesInFlightForTesting().isEmpty)
         #expect(await f.keeper.leaveEndWaiterCountForTesting(f.player) == 0)
-    }
-
-    // `.actorPath`: trap: counts the actor's leave-end waiter cancels (`leaveEndWaiterCancelsForTesting`); the core withdraws a cancelled rejoin in a step (`.joinCallerCancelled`), with no waiter watcher to count
-    @Test("W6: a rejoin cancelled while it waits for the player's leave ends with CancellationError and leaves nothing behind (#943)", .actorPath, arguments: [false, true])
-    func cancelledWhileWaiting(tick: Bool) async throws {
-        let f = await ReplacedJoinFixture(tick: tick, reporting: true)
-        let key = ReplacedJoinGates.freshKey()
-        let gate = ReplacedJoinGates.gate(key)
-        defer { gate.release() }
-        let clientA = ClientID("lgate-\(key)")
-        guard let (leaveA, joinC) = try await rejoinWaitingForTheLeave(f, clientA: clientA, sessionA: SessionID("s-a"), leaveGate: gate) else { return }
-        joinC.cancel()
-        guard let errorC = await valueWithinHangBound(joinC) else {
-            Issue.record("tick=\(tick): the cancelled join didn't end")
-            return
-        }
-        #expect(errorC is CancellationError, "C's join \(describe(errorC))")
-        #expect(await f.keeper.leaveEndWaiterCountForTesting(f.player) == 0)
-        #expect(await f.keeper.latestJoinArrivalsForTesting().isEmpty, "C's token outlived its join")
-        #expect(await f.keeper.rejoinReservationCountForTesting(f.player) == 0, "C's reservation outlived its join")
-        let cancels = await f.keeper.leaveEndWaiterCancelsForTesting()
-        #expect(cancels.removed == 1 && cancels.foundGone == 0, "cancels \(cancels)")
-        // A's leave ends as it would have, and resumes nobody.
-        gate.release()
-        _ = await valueWithinHangBound(leaveA)
-        await f.settle()
-        #expect(await f.log == ["join:\(clientA.rawValue)", "leave:\(clientA.rawValue)"])
-        #expect(await f.keeper.playerCount() == 0)
-        #expect(await f.keeper.leavesInFlightForTesting().isEmpty)
-    }
-
-    // `.actorPath`: trap: counts the actor's leave-end waiter cancels (`leaveEndWaiterCancelsForTesting`), and holds `.join` and `.leaveEndWaiterCancelled`, which the core never takes
-    @Test("W6b: a rejoin cancelled before it reaches the wait never registers (#943)", .actorPath, arguments: [false, true])
-    func cancelledBeforeTheWait(tick: Bool) async throws {
-        let f = await ReplacedJoinFixture(tick: tick, reporting: true)
-        let key = ReplacedJoinGates.freshKey()
-        let gate = ReplacedJoinGates.gate(key)
-        defer { gate.release() }
-        let clientA = ClientID("lgate-\(key)"), sessionA = SessionID("s-a")
-        try await f.join(clientA, sessionA)
-        await f.settle()
-        let leaveA = Task { () -> (any Error)? in
-            do { try await f.keeper.leave(playerID: f.player, clientID: clientA, sessionID: sessionA); return nil } catch { return error }
-        }
-        guard await gate.waitUntilEntered("A's OnLeave") else { return }
-        // C is held at its kick check's hold point, after J2 and before J2b.
-        let atJoin = TestGate()
-        defer { atJoin.open() }
-        // The cancel's hop runs either way (the handler fires at once for a cancelled task):
-        // wait for its end before reading its outcome.
-        let cancelHop = EventLog()
-        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-            .on(.join, arrival: 1) { await atJoin.arrive() }
-            .on(.leaveEndWaiterCancelled) { cancelHop.append("cancelled") }
-            .hook)
-        let joinC = f.joinInTask(ClientID("c-c"), SessionID("s-c"))
-        #expect(await atJoin.waitForArrivals(1))
-        joinC.cancel()
-        atJoin.open()
-        guard let errorC = await valueWithinHangBound(joinC) else {
-            Issue.record("tick=\(tick): the cancelled join didn't end")
-            return
-        }
-        #expect(errorC is CancellationError, "C's join \(describe(errorC))")
-        #expect(await f.keeper.leaveEndWaiterCountForTesting(f.player) == 0)
-        #expect(await cancelHop.waitFor("cancelled"), "the cancel's hop never ran")
-        let cancelsAfter = await f.keeper.leaveEndWaiterCancelsForTesting()
-        #expect(cancelsAfter.removed == 0 && cancelsAfter.foundGone == 1, "a cancelled join registered a waiter: \(cancelsAfter)")
-        gate.release()
-        _ = await valueWithinHangBound(leaveA)
-        await f.settle()
-        #expect(await f.log == ["join:\(clientA.rawValue)", "leave:\(clientA.rawValue)"])
-        #expect(await f.keeper.leavesInFlightForTesting().isEmpty)
-    }
-
-    // `.actorPath`: trap: counts the actor's leave-end waiter cancels (`leaveEndWaiterCancelsForTesting`), and holds `.leaveEndWaiterCancel` and `.leaveEndWaiterCancelled`, which the core never takes
-    @Test("W6c: a rejoin's cancel that lands after its leave's end finds the waiter gone: it was resumed once, by the leave's end, and its join ends with CancellationError before J2c (#943)", .actorPath, arguments: [false, true])
-    func cancelAfterTheLeaveEnded(tick: Bool) async throws {
-        let f = await ReplacedJoinFixture(tick: tick, reporting: true)
-        let key = ReplacedJoinGates.freshKey()
-        let gate = ReplacedJoinGates.gate(key)
-        defer { gate.release() }
-        let clientA = ClientID("lgate-\(key)")
-        guard let (leaveA, joinC) = try await rejoinWaitingForTheLeave(f, clientA: clientA, sessionA: SessionID("s-a"), leaveGate: gate) else { return }
-        // C's cancel is held before it looks for its waiter; A's leave ends meanwhile.
-        let atCancel = TestGate()
-        defer { atCancel.open() }
-        let cancelled = EventLog()
-        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-            .on(.leaveEndWaiterCancel) { await atCancel.arrive() }
-            .on(.leaveEndWaiterCancelled) { cancelled.append("cancelled") }
-            .hook)
-        joinC.cancel()
-        #expect(await atCancel.waitForArrivals(1))
-        gate.release()
-        guard await valueWithinHangBound(leaveA) != nil else {
-            Issue.record("tick=\(tick): A's leave didn't end")
-            return
-        }
-        // The leave's end took C's waiter out of the table and resumed it.
-        #expect(await f.keeper.leaveEndWaiterCountForTesting(f.player) == 0)
-        atCancel.open()
-        #expect(await cancelled.waitFor("cancelled"), "the cancel never ran")
-        let cancels = await f.keeper.leaveEndWaiterCancelsForTesting()
-        #expect(cancels.removed == 0 && cancels.foundGone == 1, "cancels \(cancels)")
-        // C resumed from the release, then saw its own cancel before J2c: it never inserts.
-        guard let errorC = await valueWithinHangBound(joinC) else {
-            Issue.record("tick=\(tick): C's join didn't end")
-            return
-        }
-        #expect(errorC is CancellationError, "C's join \(describe(errorC))")
-        await f.settle()
-        #expect(await f.log == ["join:\(clientA.rawValue)", "leave:\(clientA.rawValue)"])
-        #expect(await f.keeper.playerCount() == 0)
-    }
-
-    // `.actorPath`: trap: counts the actor's leave-end waiter cancels (`leaveEndWaiterCancelsForTesting`), and holds `.leaveEndWaiterCancel` and `.leaveEndWaiterCancelled`, which the core never takes
-    @Test("W6d: W6c on a draining land: a rejoin's cancel that lands after the drain released its waiter gets landShuttingDown, since J2c checks the drain before the cancel (#943)", .actorPath, arguments: [false, true])
-    func cancelAfterTheDrainReleased(tick: Bool) async throws {
-        let f = await ReplacedJoinFixture(tick: tick, reporting: true)
-        let key = ReplacedJoinGates.freshKey()
-        let gate = ReplacedJoinGates.gate(key)
-        defer { gate.release() }
-        let clientA = ClientID("lgate-\(key)")
-        guard let (leaveA, joinC) = try await rejoinWaitingForTheLeave(f, clientA: clientA, sessionA: SessionID("s-a"), leaveGate: gate) else { return }
-        // C's cancel is held before it looks for its waiter; the drain releases the waiter
-        // meanwhile, while A's leave is still in its OnLeave resolver.
-        let atCancel = TestGate()
-        defer { atCancel.open() }
-        let cancelled = EventLog()
-        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>()
-            .on(.leaveEndWaiterCancel) { await atCancel.arrive() }
-            .on(.leaveEndWaiterCancelled) { cancelled.append("cancelled") }
-            .hook)
-        joinC.cancel()
-        #expect(await atCancel.waitForArrivals(1))
-        let shutdown = Task { await f.keeper.forceShutdown() }
-        defer { shutdown.cancel() }
-        // C resumed from the drain's release, cancelled: J2c answers the drain first.
-        guard let errorC = await valueWithinHangBound(joinC) else {
-            Issue.record("tick=\(tick): C's join didn't end after the drain's release")
-            return
-        }
-        var shuttingDown = false
-        if case .landShuttingDown? = errorC as? JoinError { shuttingDown = true }
-        #expect(shuttingDown, "tick=\(tick): C's join \(describe(errorC))")
-        #expect(await f.keeper.leaveEndWaiterCountForTesting(f.player) == 0)
-        atCancel.open()
-        #expect(await cancelled.waitFor("cancelled"), "the cancel never ran")
-        let cancels = await f.keeper.leaveEndWaiterCancelsForTesting()
-        #expect(cancels.removed == 0 && cancels.foundGone == 1, "cancels \(cancels)")
-        gate.release()
-        _ = await valueWithinHangBound(leaveA)
-        _ = await valueWithinHangBound(shutdown)
-        #expect(await f.keeper.playerCount() == 0)
-    }
-
-    // `.actorPath`: holds `.leave` on the kick's leave; the core takes `.leave` only in the public `leave`, not in a kick
-    @Test("W3b: a join that decided its kick before the player's own leave started waits for that leave at J2c: join A, leave A, join C (#943)", .actorPath, arguments: [false, true], [false, true])
-    func kickDecidedBeforeTheOwnLeaveWaitsAtJ2c(tick: Bool, reporting: Bool) async throws {
-        let f = await ReplacedJoinFixture(tick: tick, reporting: reporting)
-        let key = ReplacedJoinGates.freshKey()
-        let gate = ReplacedJoinGates.gate(key)
-        defer { gate.release() }
-        let clientA = ClientID("lgate-\(key)"), sessionA = SessionID("s-a"), clientC = ClientID("c-c")
-        let keeper = f.keeper, player = f.player
-        let label = "tick=\(tick) reporting=\(reporting)"
-        try await f.join(clientA, sessionA)
-        await f.settle()
-
-        // C finds A's entry at J2b and decides the kick; its kick's leave is held before it starts.
-        let atKick = TestGate()
-        defer { atKick.open() }
-        await keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await atKick.arrive() }.hook)
-        let joinC = f.joinInTask(clientC, SessionID("s-c"))
-        #expect(await atKick.waitForArrivals(1), "C's kick never started")
-        // A's own leave starts first: it removes A's entry and parks in OnLeave's resolver.
-        let leaveA = Task { () -> (any Error)? in
-            do { try await keeper.leave(playerID: player, clientID: clientA, sessionID: sessionA); return nil } catch { return error }
-        }
-        guard await gate.waitUntilEntered("A's OnLeave") else { return }
-        // C's kick finds no entry and returns; J2c finds A's leave in flight and waits for it.
-        atKick.open()
-        guard await withinHangBound({ await keeper.waitForLeaveEndWaitersForTesting(player, count: 1) }) else {
-            Issue.record("\(label): C never waited for A's leave at J2c")
-            return
-        }
-        #expect(await keeper.playerCount() == 0, "C inserted during A's OnLeave")
-
-        gate.release()
-        guard await valueWithinHangBound(leaveA) != nil, let errorC = await valueWithinHangBound(joinC) else {
-            Issue.record("\(label): A's leave or C's join didn't end")
-            return
-        }
-        #expect(errorC == nil, "\(label): C's join \(describe(errorC))")
-        await f.settle()
-        let log = await f.log
-        #expect(log == ["join:\(clientA.rawValue)", "leave:\(clientA.rawValue)", "join:\(clientC.rawValue)"], "\(label): log \(log)")
-        #expect(await keeper.playerCount() == 1)
-    }
-
-    // `.actorPath`: ends a leave window by hand (`endLeaveInFlightForTesting`, which traps on the core: the core ends a window only in its leave's step)
-    @Test("W11: a window's end names the leaving entry's generation: an end for another generation leaves the marker and its waiter in place (#943)", .actorPath, arguments: [false, true])
-    func anEndOfAnotherGenerationLeavesTheWindowOpen(tick: Bool) async throws {
-        let f = await ReplacedJoinFixture(tick: tick, reporting: true)
-        let key = ReplacedJoinGates.freshKey()
-        let gate = ReplacedJoinGates.gate(key)
-        defer { gate.release() }
-        let clientA = ClientID("lgate-\(key)"), clientC = ClientID("c-c")
-        guard let (leaveA, joinC) = try await rejoinWaitingForTheLeave(f, clientA: clientA, sessionA: SessionID("s-a"), leaveGate: gate) else { return }
-        guard let marker = await f.keeper.leavesInFlightForTesting()[f.player] else {
-            Issue.record("tick=\(tick): no marker for A's leave")
-            return
-        }
-        // A stale end (another entry's leave) changes nothing.
-        await f.keeper.endLeaveInFlightForTesting(f.player, generation: Epoch(rawValue: marker.rawValue + 1))
-        #expect(await f.keeper.leavesInFlightForTesting()[f.player] == marker, "an end of another generation closed A's window")
-        #expect(await f.keeper.leaveEndWaiterCountForTesting(f.player) == 1, "an end of another generation released C")
-        #expect(await f.keeper.playerCount() == 0)
-
-        gate.release()
-        guard await valueWithinHangBound(leaveA) != nil, let errorC = await valueWithinHangBound(joinC) else {
-            Issue.record("tick=\(tick): A's leave or C's join didn't end")
-            return
-        }
-        #expect(errorC == nil, "C's join \(describe(errorC))")
-        await f.settle()
-        #expect(await f.log == ["join:\(clientA.rawValue)", "leave:\(clientA.rawValue)", "join:\(clientC.rawValue)"])
     }
 
     @Test("W9: W1's record replays: the recorded order is join A, leave A, join C, with no mismatch (#943)", arguments: [false, true])

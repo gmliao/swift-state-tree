@@ -300,14 +300,12 @@ public enum ReevaluationEngine {
         )
         
         let keeper = LandKeeper<State>(
-            definition: definition,
+            reevaluating: definition,
             initialState: initialState,
-            mode: .reevaluation,
-            reevaluationSource: source,
+            source: source,
             payloadDecoders: payloadDecoders,
-            reevaluationSink: capturingSink,
+            sink: capturingSink,
             services: resolvedServices,
-            autoStartLoops: false,
             // At construction, before the keeper's eager initialization can start: a replayed
             // OnInitialize, its resolvers' context and the RNG see the record's land ID (#593).
             landID: metadata.landID,

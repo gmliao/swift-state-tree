@@ -79,9 +79,11 @@ Keeper 透過掛載在它身上的 transport 送出 frame。Live keeper 建立�
 
 Live keeper 在掛載時檢查這一點；若在 `init(transport:)` 傳入 transport，也會在那裡檢查。回答 `runsSyncPhaseInTurn(of:) == false` 的 transport 會讓 process 停止，訊息中寫明 land 與 transport 的型別。Release build 也一樣。為其他 keeper 建立的 adapter 也會以同樣方式被拒絕。
 
-限制：可以不掛 transport（`nil`），此時 keeper 會記錄輸出，但不送出任何東西。Re-evaluation keeper 不受檢查，land 銷毀後的掛載也不受檢查。
+限制：可以不掛 transport（`nil`），此時 keeper 會記錄輸出，但不送出任何東西。Land 銷毀後的掛載不受檢查。Re-evaluation keeper 完全不接受 transport：它的 replay 在沒有 transport 的情況下執行，交給它 transport 會讓 process 停止。
 
-自己實作的 transport 必須親自實作 `LandKeeperTransport` 的五個需求，因為它們沒有預設：`sendEventToTransport(_:to:)`、`onLandDestroyed()`、`runsSyncPhaseInTurn(of:)`、`runSyncPhaseInTurn`（turn 的輸出步驟），以及 `waitForWriterDrainForInTurnSync()`（transport 因 back-pressure 延後 sync phase 時，keeper 重試前等待的對象）。少實作其中一個就無法編譯。其他需求都有預設，適用於在 turn 內執行的 transport。`syncNowFromTransport()` 與 `syncBroadcastOnlyFromTransport()` 預設什麼都不做：沒有 live keeper 會呼叫它們。只有持有 transport 的 re-evaluation keeper（`ReevaluationOutputMode.transportAndSink`）在 #612 之前仍會呼叫這兩者；用在那裡的自訂 transport 要自己實作。
+自己實作的 transport 必須親自實作 `LandKeeperTransport` 的六個需求，因為它們沒有預設：`sendEventToTransport(_:to:)`、`onLandDestroyed()`、`runsSyncPhaseInTurn(of:)`、`runSyncPhaseInTurn`（turn 的輸出步驟）、`waitForWriterDrainForInTurnSync()`（transport 因 back-pressure 延後 sync phase 時，keeper 重試前等待的對象），以及 `admitJoiningSessionInStep`（在 keeper 的 step 內接納 join；不在那裡接納 join 的 transport 回傳 `InStepJoinAdmission(.notAdmitted)`）。少實作其中一個就無法編譯。其他需求都有預設，適用於在 turn 內執行的 transport。
+
+從已移除的 `admitJoiningSession` 遷移：原本依賴其預設的 transport，在 `admitJoiningSessionInStep` 回傳 `InStepJoinAdmission(.notAdmitted)`；原本自己實作了 `admitJoiningSession` 的 transport，要把那段實作搬到 `admitJoiningSessionInStep`，否則它的接納會無聲地停止。
 
 ### Broadcast 與 Per-Player 更新
 

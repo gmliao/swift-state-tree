@@ -192,11 +192,9 @@ private func recordAction(form: ResolverReplayForm) async throws -> (path: Strin
 private func replayState(path: String, logs: ResolverReplayLogRecords? = nil) async throws -> ResolverReplayState {
     let source = try ReevaluationRecordFile.openSource(filePath: path)
     let keeper = LandKeeper<ResolverReplayState>(
-        definition: makeResolverReplayLand(),
+        reevaluating: makeResolverReplayLand(),
         initialState: ResolverReplayState(),
-        mode: .reevaluation,
-        reevaluationSource: source,
-        autoStartLoops: false,
+        source: source,
         logger: logs.map { records in Logger(label: "resolver-replay") { _ in ResolverReplayLogHandler(records: records) } }
     )
     await keeper.stepTickOnce()

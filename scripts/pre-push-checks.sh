@@ -25,6 +25,10 @@
 #   prose-readers  scripts/check-prose-readers.py --self-test, then the repository: every reader of
 #               a prose-looking file names the exclude of scripts/ci-prose-paths.txt that covers it
 #               (CI: build › Prose readers)
+#   workflow-permissions  scripts/check-workflow-permissions.py --self-test, then the workflows:
+#               every local reusable-workflow call grants what the called workflow's permissions
+#               blocks ask for, or GitHub fails the run at startup (#1079) (CI: build › Workflow
+#               call permissions)
 #   image-pin   scripts/check-ci-image-pin.sh --self-test, then the repository: one Swift image
 #               digest in the workflows and the Dockerfiles, named by every SwiftPM cache key
 #               (CI: the Image pin workflow)
@@ -51,8 +55,9 @@
 #   readers     deep-research didn't change: each deep-research test that reads files outside
 #               deep-research/ runs when one of the paths it reads changed (the table below): the
 #               server env list against Sources (#513), the pipefail-reader check against every
-#               tracked shell script, the sync-lag defaults against Sources and ws-loadtest, the
-#               state-shape fixtures, and the ignore rules the record paths rely on
+#               tracked shell script, `bash -n` over every workflow's bash `run:` blocks, the
+#               sync-lag defaults against Sources and ws-loadtest, the state-shape fixtures, and
+#               the ignore rules the record paths rely on
 # Not covered (the build-slot verification and the push's own CI): swift build and test (with
 # them the SwiftSyntax lint tests), E2E, generated schemas and codegen, the TypeScript SDK and
 # ws-loadtest tests.
@@ -252,6 +257,7 @@ run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-t
 run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh'
 run plan-probes plan_probes
 run prose-readers bash -c 'python3 -I scripts/check-prose-readers.py --self-test && python3 -I scripts/check-prose-readers.py'
+run workflow-permissions bash -c 'python3 -I scripts/check-workflow-permissions.py --self-test && python3 -I scripts/check-workflow-permissions.py'
 run image-pin bash -c 'scripts/check-ci-image-pin.sh --self-test && scripts/check-ci-image-pin.sh'
 run variant-selection variant_selection
 run text-encoding bash -c 'python3 scripts/lint-text-encoding.py --self-test && python3 scripts/lint-text-encoding.py'
@@ -269,6 +275,7 @@ fi
 readers="$(cat <<'EOF'
 serverenv	^Sources/	deep-research/test_serverenv.py	
 pipefail-readers	\.(sh|bash)$|^\.github/workflows/[^/]*\.ya?ml$	deep-research/test_pipefail_readers.py	
+workflow-bash-syntax	^\.github/workflows/[^/]*\.ya?ml$	deep-research/test_workflow_bash_syntax.py	
 sync-lag-defaults	^Sources/SwiftStateTreeTransport/(SyncLag|TransportEnvKeys)\.swift$|^Examples/GameDemo/ws-loadtest/src/worker\.ts$	deep-research/network-impairment-2026-11/test_topic.py	SyncLagDefaults
 stateshape-fixtures	^Examples/GameDemo/ws-loadtest/tests/fixtures/	deep-research/entity-delta-baseline/test_stateshape.py	
 runmeta-ignored	(^|/)\.gitignore$	deep-research/test_runmeta_dirty.py	

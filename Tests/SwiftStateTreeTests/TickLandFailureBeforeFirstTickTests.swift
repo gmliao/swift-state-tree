@@ -25,66 +25,34 @@ private func foldReportLandInitializing() -> LandDefinition<FoldReportState> {
     }
 }
 
+/// `foldReportLandEmitting` whose sync handler runs the hook registered for its land, once.
+private func foldReportLandSyncReentering() -> LandDefinition<FoldReportState> {
+    Land("fold-report-test", using: FoldReportState.self) {
+        ServerEvents { Register(FoldTickEvent.self) }
+        Lifetime {
+            Tick(every: .seconds(3600)) { state, ctx in
+                state.ticks += 1
+                ctx.emitEvent(FoldTickEvent(ticks: state.ticks), to: .all)
+            }
+            StateSync(every: .seconds(3600)) { _, ctx in SyncHandlerReentry.fire(ctx.landID) }
+        }
+    }
+}
+
+/// A sync handler's re-entry, by land ID (parallel cases have their own), one-shot.
+private enum SyncHandlerReentry {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var hooks: [String: @Sendable () -> Void] = [:]
+    static func register(_ landID: String, _ hook: @escaping @Sendable () -> Void) { lock.withLock { hooks[landID] = hook } }
+    static func fire(_ landID: String) {
+        let hook = lock.withLock { hooks.removeValue(forKey: landID) }
+        hook?()
+    }
+}
+
 @Suite("A tick land's failure before its first tick ends frame 0's inputs (#901)", .timeLimit(.minutes(1)))
 struct TickLandFailureBeforeFirstTickTests {
-    /// Where the land fails, outside any tick turn.
-    enum Site: String, CaseIterable {
-        /// A sync-only turn's re-entry at its first port call (the sync-phase query).
-        case syncOnlyFirstCall
-        /// A sync-only turn's re-entry at its second port call (the phase).
-        case syncOnlySecondCall
-        /// A failure a transport noted outside a turn, applied by the next sync-only turn.
-        case mailbox
-        /// A settle's re-entry at its first call out.
-        case settle
-        /// A body's re-entry outside any call out, applied after the body (the intakes' path).
-        case lateBackstop
-    }
-
     private static let failure = LandFailure(kind: .syncPlan, detail: "the transport's noted failure", position: LandFailurePosition(stage: .syncPhase))
-
-    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
-    @Test("a failure outside a tick turn replays as it ran, before and after the first tick", .actorPath,
-          arguments: Site.allCases, [false, true])
-    func failureOutsideATickReplays(site: Site, afterFirstTick: Bool) async throws {
-        let transport = FoldRecordingTransport(records: true)
-        let keeper = try await InTurnSyncFoldReportTests().makeKeeper(transport, definition: foldReportLandEmitting(), recording: true)
-        let deadline = ContinuousClock.now
-        if afterFirstTick { await keeper.stepTickOnceForTesting(at: deadline) }
-        switch site {
-        case .syncOnlyFirstCall, .syncOnlySecondCall:
-            transport.armNthCallInBody(site == .syncOnlyFirstCall ? 1 : 2, keeper: keeper, joinsWait: false)
-            await Self.runSyncOnlyTurn(keeper, deadline: deadline)
-            #expect(transport.reenteredAtNth)
-        case .mailbox:
-            keeper.notePendingFailure(Self.failure)
-            await Self.runSyncOnlyTurn(keeper, deadline: deadline)
-        case .settle:
-            try #require(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
-            transport.armNthCallInBody(1, keeper: keeper, joinsWait: false)
-            let outcome = await keeper.settleTurn(
-                via: transport,
-                fence: LandKeeper<FoldReportState>.SettleFence(generation: 1, deadline: .now + .seconds(10))
-            )
-            guard case .failed = outcome else {
-                Issue.record("the settle's outcome: \(outcome)")
-                return
-            }
-        case .lateBackstop:
-            try await keeper.runTestBodyForTesting(staging: 0, effect: { _ in }, observe: { _ in
-                keeper.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the synchronous callback the sentinel refuses
-            })
-            #expect(await keeper.lateReentriesAppliedForTesting == 1)
-        }
-
-        let failure = try #require(keeper.failure)
-        #expect(failure.kind == (site == .mailbox ? .syncPlan : .keeperReentry))
-        // Before the first tick no handler ran in frame 0, so the failure ended its inputs; after
-        // it, the frame is the committed tick, whose handler ran.
-        #expect(failure.position.endsInputs == (afterFirstTick ? nil : true))
-        #expect(await keeper.currentState().ticks == (afterFirstTick ? 1 : 0))
-        try await Self.expectReplayMatches(keeper)
-    }
 
     /// Initialization's first call out re-enters: the land fails before any tick (#901).
     @Test("a refused initialization replays as it ran")
@@ -119,35 +87,90 @@ struct TickLandFailureBeforeFirstTickTests {
         try await Self.expectReplayMatches(keeper, definition: foldReportLandInitializing())
     }
 
+    /// Where the land fails, outside any tick turn (#1090: the actor's sites, on the core). The
+    /// actor's sync-only turn made two port calls (the in-turn witness, then the phase); the
+    /// core's makes one, the phase, because it reads the witness once at the attach. The actor's
+    /// fifth site, a re-entry outside any call out applied by a backstop, is the sync handler's
+    /// on the core: it runs outside any frame, and the sync step applies its refusal after it
+    /// (Review on #1089).
+    enum Site: String, CaseIterable {
+        /// A sync-only turn's re-entry at its only port call, the phase.
+        case syncOnlyPhase
+        /// A failure a transport noted outside a turn, applied by the next sync-only turn.
+        case mailbox
+        /// A settle's re-entry at its first call out.
+        case settle
+        /// The sync handler calls the facade: the sync step's backstop applies the refusal.
+        case syncHandler
+    }
+
+    @Test("a failure outside a tick turn replays as it ran, before and after the first tick", arguments: Site.allCases, [false, true])
+    func failureOutsideATickReplays(site: Site, afterFirstTick: Bool) async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let definition = site == .syncHandler ? foldReportLandSyncReentering() : foldReportLandEmitting()
+        let keeper = try await InTurnSyncFoldReportTests().makeKeeper(transport, definition: definition, recording: true)
+        if afterFirstTick { await keeper.stepTickOnce() }
+        let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
+        switch site {
+        case .syncHandler:
+            let landID = try #require(keeper.behavior.config.actualLandID, "a recording keeper has its own land ID")
+            let phasesBefore = transport.phaseCount
+            SyncHandlerReentry.register(landID) { [keeper] in
+                keeper.assumeIsolated { _ = $0.currentState() } // lint-allow: turns-isolated: the sync handler calls the facade outside any frame, which refuses it
+            }
+            await turns.driveSyncDueForTesting(now: nil, tickDeadline: nil)
+            #expect(transport.phaseCount == phasesBefore, "a sync phase ran after the refusal")
+        case .syncOnlyPhase:
+            transport.armNthCallInBody(1, keeper: keeper, joinsWait: false)
+            await turns.driveSyncDueForTesting(now: nil, tickDeadline: nil)
+            #expect(transport.reenteredCall == "runSyncPhaseInTurn(state:events:includeSync:recording:)", "\(String(describing: transport.reenteredCall))")
+        case .mailbox:
+            keeper.notePendingFailure(Self.failure)
+            await turns.driveSyncDueForTesting(now: nil, tickDeadline: nil)
+        case .settle:
+            try #require(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
+            transport.armNthCallInBody(1, keeper: keeper, joinsWait: false)
+            let outcome = await keeper.settleTurn(
+                via: transport,
+                fence: LandKeeper<FoldReportState>.SettleFence(generation: 1, deadline: .now + .seconds(10))
+            )
+            guard case .failed = outcome else {
+                Issue.record("the settle's outcome: \(outcome)")
+                return
+            }
+        }
+
+        let failure = try #require(keeper.failure)
+        #expect(failure.kind == (site == .mailbox ? .syncPlan : .keeperReentry))
+        // Before the first tick no handler ran in frame 0, so the failure ended its inputs; after
+        // it, the frame is the committed tick, whose handler ran.
+        #expect(failure.position.endsInputs == (afterFirstTick ? nil : true))
+        #expect(await keeper.currentState().ticks == (afterFirstTick ? 1 : 0))
+        try await Self.expectReplayMatches(keeper, definition: site == .syncHandler ? foldReportLandSyncReentering() : foldReportLandEmitting())
+    }
+
     /// Controls: a failure inside the first tick turn keeps the flag its site passes. The fold
     /// report sits before the inputs (ended); the joins read after the tick's commit (the handler
     /// ran).
-    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
-    @Test("a failure inside the first tick turn replays as it ran", .actorPath, arguments: [
+    @Test("a failure inside the first tick turn replays as it ran", arguments: [
         FoldRecordingTransport.Reentry.foldNote, .joinsRead,
     ])
     func failureInsideTheFirstTickReplays(_ reentry: FoldRecordingTransport.Reentry) async throws {
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await InTurnSyncFoldReportTests().makeKeeper(transport, definition: foldReportLandEmitting(), recording: true)
-        let deadline = ContinuousClock.now
         transport.arm(reentry, keeper: keeper, joinsWait: reentry != .foldNote)
         if reentry == .foldNote {
-            await keeper.setNextTickDeadlineForTesting(deadline + .seconds(1))
-            await keeper.runSyncLoopIterationForTesting(at: deadline + .seconds(1) - .milliseconds(1))
+            let deadline = ContinuousClock.now + .seconds(1)
+            let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
+            await turns.driveSyncDueForTesting(now: deadline - .milliseconds(1), tickDeadline: deadline)
         }
-        await keeper.stepTickOnceForTesting(at: deadline + .seconds(1) + .milliseconds(1))
+        await keeper.stepTickOnce()
 
         let failure = try #require(keeper.failure)
         #expect(failure.kind == .keeperReentry)
         #expect(failure.position.endsInputs == (reentry == .foldNote ? true : nil))
         #expect(await keeper.currentState().ticks == (reentry == .foldNote ? 0 : 1))
         try await Self.expectReplayMatches(keeper)
-    }
-
-    /// One sync-only turn, well before the next tick's deadline.
-    private static func runSyncOnlyTurn(_ keeper: LandKeeper<FoldReportState>, deadline: ContinuousClock.Instant) async {
-        await keeper.setNextTickDeadlineForTesting(deadline + .seconds(5))
-        await keeper.runSyncLoopIterationForTesting(at: deadline - .seconds(10))
     }
 
     /// Saves the keeper's record, shuts it down, and replays the record: no server-event

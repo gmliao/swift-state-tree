@@ -37,14 +37,21 @@ extension LiveLandTurns {
     /// its call `.refused` and fails the land in that step. Every port call a core step makes
     /// goes through `callOut`, the two sync queries' witnesses included (Review r1 on #997,
     /// MF1). A callback from user code outside any frame (the sync handler, a payload's
-    /// `encode(to:)` for the fallback record) is applied right after that call, and the step's
-    /// own backstop applies any other one in the same step: `endOfStep`, from the count when
-    /// `handle` or `answer` began. `handleAbandoned` and `handleWaitEnded` take no baseline; their
-    /// port calls are all inside frames.
+    /// `encode(to:)` for the fallback record) is applied right after that call. A callback from
+    /// a handler (a tick or an input's body) is applied at the start of the turn's output step
+    /// (`runTurnOutputs`), before anything of that step goes out (#1089 r1, MF-1); a turn with no
+    /// output step (no transport, the shutdown turn, the CanJoin frame) gets it from the frame's
+    /// `lateReentry` backstop instead. The step's own backstop
+    /// applies any other one in the same step: `endOfStep`, from the count when `handle` or
+    /// `answer` began. `handleAbandoned` and `handleWaitEnded` take no baseline; their port calls
+    /// are all inside frames.
     func refusesDuringStep(_ entry: String) -> Bool {
-        guard core.isStepping else { return false }
+        // A body running on this sentinel is this core's in production. In tests the
+        // differential's twin shares its source's sentinel, so a call back into the source
+        // during a twin's body is refused here as well, and closes the twin's gate.
+        guard core.isStepping || sentinel.bodyDepth > 0 else { return false }
         let reported = sentinel.noteRefusal(through: entry)
-        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port, for: reported)
+        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port ?? sentinel.twinGateForTesting, for: reported)
         return true
     }
 
@@ -148,6 +155,11 @@ extension LiveLandTurns {
         } catch {
             throw JoinError.landShuttingDown
         }
+        // The keeper's `.join`. The core's steps are synchronous, so no hold can sit between a
+        // join's checks and its insert: the facade holds before the call goes in, as `.leave`
+        // does. The join hasn't inserted, and anything behind it in the adapter's queue waits
+        // (#555's harness on the core, K2-3).
+        await keeperHolds.holds.at(.join)
         let cancellation = KeeperCallerCancellation()
         let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation)
         let reply: KeeperReply<State>
@@ -214,7 +226,18 @@ extension LiveLandTurns {
     /// `LandKeeper.submitAction(…ticket:)`: the intake, with the job caps enforced, checked
     /// against the membership the transport admitted the sender under (#1055).
     func submitAction(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID, ticket: SenderTicket) async throws -> ActionSubmission {
-        try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket), enforcingLimits: true)
+        // The keeper's `.actionSubmitted`, after the intake (and a job's registration) and before
+        // the caller sees the answer or the error, as `.forceShutdownReturn` (K2-3: the adapter's
+        // disconnect-during-return tests on the core).
+        let submission: ActionSubmission
+        do {
+            submission = try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket), enforcingLimits: true)
+        } catch {
+            await keeperHolds.holds.at(.actionSubmitted)
+            throw error
+        }
+        await keeperHolds.holds.at(.actionSubmitted)
+        return submission
     }
 
     /// `LandKeeper.handleActionEnvelope(…)`: the intake without the job caps (an awaiting caller
@@ -375,19 +398,21 @@ extension LiveLandTurns {
         _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
     }
 
-    /// `LandKeeper.waitForInFlightWorkForTesting()`: the `.awaitInFlightWork` call, answered once
-    /// the core's work in flight is 0 (Review r1 on #1074, MF2).
+    /// `LandKeeper.waitForInFlightWorkForTesting()`: the `.awaitTest(.inFlightWorkIdle)` call,
+    /// answered once the core's work in flight is 0 (Review r1 on #1074, MF2). A cancelled
+    /// caller is withdrawn and returns (#953 W4).
     func waitForInFlightWorkForTesting() async {
-        _ = try? await callNoted(.awaitInFlightWork, cancellation: .ignoresCancel)
+        _ = try? await callNoted(.awaitTest(.inFlightWorkIdle), cancellation: .cancelsCall)
     }
 
-    /// `LandKeeper.waitForInputDrainIdleForTesting()`: the `.awaitInputDrainIdle` call, answered
-    /// once the core has no input drain scheduled (Review r2 on #1074).
+    /// `LandKeeper.waitForInputDrainIdleForTesting()`: the `.awaitTest(.inputDrainIdle)` call,
+    /// answered once the core has no input drain scheduled (Review r2 on #1074). A cancelled
+    /// caller is withdrawn and returns (#953 W4).
     func waitForInputDrainIdleForTesting() async {
         // Bound first: a deferred-initialization keeper's first entry has an unbound store, which
         // the step's side borrow traps on (Review r3 on #1074), as `waitForWaitCountForTesting`.
         bindOwned()
-        _ = try? await callNoted(.awaitInputDrainIdle, cancellation: .ignoresCancel)
+        _ = try? await callNoted(.awaitTest(.inputDrainIdle), cancellation: .cancelsCall)
     }
 
     /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in
@@ -400,18 +425,18 @@ extension LiveLandTurns {
         return n
     }
 
-    /// The keeper's waiter-count test waits (`.awaitWaitCount`, Review r1 on #1074): returns
+    /// The keeper's waiter-count test waits (`.awaitTest(.waitCount)`, Review r1 on #1074): returns
     /// once `kind`'s count is at least `count`, or when the core ended, `bound` ran out or the
     /// caller was cancelled. A cancelled or timed-out call is withdrawn from the core's barrier.
     func waitForWaitCountForTesting(_ kind: KeeperWaitCount, atLeast count: Int, within bound: Duration? = nil) async {
         bindOwned()
-        let call = Task { _ = try? await self.callNoted(.awaitWaitCount(kind, atLeast: count), cancellation: .cancelsCall) }
+        let call = Task { _ = try? await self.callNoted(.awaitTest(.waitCount(kind, atLeast: count)), cancellation: .cancelsCall) }
         let timer = bound.map { bound in Task { try? await safeTaskSleep(for: bound); call.cancel() } }
         defer { timer?.cancel() }
         await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() }
     }
 
-    /// The `.awaitWaitCount` counters (`KeeperWaitCount`): arrivals since the start.
+    /// The `.awaitTest(.waitCount)` counters (`KeeperWaitCount`): arrivals since the start.
     func waitArrivalsForTesting() -> (initialization: Int, freezes: Int) {
         (store.testHooks.initializationArrivals, store.testHooks.freezeArrivals)
     }
@@ -522,7 +547,7 @@ extension LiveLandTurns {
     }
 
     /// `LandKeeper.forceShutdown()`: the `.shutdown` call (`.control`). A stop that arrives
-    /// during the initialization begins at its end (`stopsAwaitingInitialization`), as the
+    /// during the initialization begins at its end (the barrier's `.stopAfterInitialization`), as the
     /// keeper's `forceShutdown` awaits `ensureInitialized` first; concurrent stops join one
     /// drain. Non-throwing, as the keeper's.
     func forceShutdown() async {
@@ -629,12 +654,12 @@ extension LiveLandTurns {
         return core.read { $0.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) } }
     }
 
-    /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitRequestedSyncWork`
+    /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitTest(.requestedSyncWork)`
     /// call. A cancelled caller returns, as the keeper's waiter does: the core's barrier
     /// withdraws it, whether it was cancelled before its wait (the wait is refused) or while
     /// parked, and leaves no entry (Review r2 and r3 on #1063: a pre-check here was equivalent).
     func waitForRequestedSyncWorkForTesting(atMost count: Int) async {
-        _ = try? await callNoted(.awaitRequestedSyncWork(atMost: count), cancellation: .cancelsCall)
+        _ = try? await callNoted(.awaitTest(.requestedSyncWork(atMost: count)), cancellation: .cancelsCall)
     }
 
     /// `LandKeeper.hasRequestedSyncWorkForTesting`: the core's count, read between steps.
@@ -647,6 +672,21 @@ extension LiveLandTurns {
     func serverInputCapRejections() -> Int {
         guard !refusesDuringStep("serverInputCapRejections") else { return 0 }
         return core.read { $0.serverInputCapRejections }
+    }
+
+    /// Tests (the differential's twin, K2-3): a copy of this core's model and the side fields a
+    /// twin takes from its source, between steps only.
+    func twinSourceForTesting() -> LandKeeper<State>.TwinSource {
+        precondition(!refusesDuringStep("twinSourceForTesting"), "twinSourceForTesting: read from inside a step")
+        bindOwned()
+        return store.withSide { side in
+            core.read { model in
+                LandKeeper<State>.TwinSource(
+                    model: copy model, hasTransport: side.attachedTransport != nil, playerServices: side.playerServices,
+                    holdPoints: side.holdPoints, auditOn: side.actions.auditOn
+                )
+            }
+        }
     }
 
     /// A test read of the model and the side together (`actionTableViolationsForTesting`,

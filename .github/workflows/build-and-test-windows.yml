@@ -297,6 +297,45 @@ jobs:
         fi
       timeout-minutes: 30
 
+    # The turn core's wall-clock stop tests (#1076, #1074), each in a process of its own: the
+    # parallel suite skips them (`WALL_CLOCK_TESTS`), and beside it CPU-heavy neighbours can
+    # starve them. Each invocation keeps its own status; the step fails after both ran.
+    - name: Wall-clock fairness tests
+      shell: bash
+      env:
+        WALL_CLOCK_TESTS: "1"
+      run: |
+        set -o pipefail
+        failed=0
+        status=0
+        log="$RUNNER_TEMP/wall-clock-fairness.log"
+        swift test --skip-build --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain 2>&1 | tee "$log" || status=$?
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer started beside a self-rescheduling chain stops it before the chain's cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 4 test cases passed" "$log.clean"; then
+          echo "::error title=Wall-clock fairness tests::the stop tests did not run their four paths"
+          status=1
+        fi
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Wall-clock fairness tests" || status=$?; }
+        [ "$status" = 0 ] || failed=1
+        status=0
+        log="$RUNNER_TEMP/wall-clock-launch-yield.log"
+        swift test --skip-build --no-parallel --filter LaunchYieldTests/timerRunsBesideTheChain 2>&1 | tee "$log" || status=$?
+        # The check reads a copy without carriage returns or NULs, as check-test-run.sh does (a
+        # Windows log), and grep reads that file itself, not a pipe (pipefail and SIGPIPE).
+        name="A timer armed by a running chain of never-suspending workers fires and stops it before its cap"
+        LC_ALL=C tr -d '\r\000' < "$log" > "$log.clean"
+        if [ "$status" = 0 ] && ! grep -qF "Test \"$name\" with 2 test cases passed" "$log.clean"; then
+          echo "::error title=Wall-clock fairness tests::the worker chain's stop test did not run its two paths"
+          status=1
+        fi
+        [ "$status" = 0 ] && { scripts/check-test-run.sh "$log" "Wall-clock fairness tests (launch yield)" || status=$?; }
+        [ "$status" = 0 ] || failed=1
+        exit "$failed"
+      timeout-minutes: 15
+
     - name: Keep the test log
       if: ${{ failure() }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -308,6 +347,8 @@ jobs:
           ${{ runner.temp }}/xunit-swift-testing.xml
           ${{ runner.temp }}/xunit-retry-swift-testing.xml
           ${{ runner.temp }}/retry-filters.txt
+          ${{ runner.temp }}/wall-clock-fairness.log
+          ${{ runner.temp }}/wall-clock-launch-yield.log
         retention-days: 3
         if-no-files-found: ignore
 

@@ -248,11 +248,9 @@ struct ReplayServerInputDecodeFailureTests {
         )
         let logs = ResolverReplayLogRecords()
         let keeper = LandKeeper<ReplaySIDecodeState>(
-            definition: definition(),
+            reevaluating: definition(),
             initialState: ReplaySIDecodeState(),
-            mode: .reevaluation,
-            reevaluationSource: JSONReevaluationSource(metadata: metadata(), frames: [frame]),
-            autoStartLoops: false,
+            source: JSONReevaluationSource(metadata: metadata(), frames: [frame]),
             logger: Logger(label: "replay-si-decode") { _ in ResolverReplayLogHandler(records: logs) }
         )
         // Hygiene (#872): removes the keeper's start-up tasks, which don't inherit the caller's

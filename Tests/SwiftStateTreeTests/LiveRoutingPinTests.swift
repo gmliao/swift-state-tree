@@ -116,6 +116,7 @@ private final class RoutingPinProbe: @unchecked Sendable {
 
 /// Opts in, and records the events each turn hands it (by their `entry`) and its sync phases.
 final class RoutingPinPort: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var entries: [String] = []
     private var phases = 0
@@ -125,8 +126,6 @@ final class RoutingPinPort: LandKeeperTransport, @unchecked Sendable {
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {
         lock.withLock { entries.append("legacy:\(Self.entry(of: event))") }
     }
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -247,15 +246,15 @@ struct LiveRoutingPinTests {
         #expect(keeper.failure?.detail == noted.detail)
     }
 
-    // `.actorPath`: trap: runs the actor's sync loop body or tick clock (`runSyncLoopIterationForTesting` / `stepTickOnceForTesting(at:)`)
-    @Test("No port: a sync loop iteration sets no due sync and runs no turn", .actorPath, arguments: [false, true])
+    @Test("No port: a sync loop iteration on the core sets no due sync and runs no turn (#1090)", arguments: [false, true])
     func syncLoopWithoutPort(tick: Bool) async throws {
         let keeper = await makePortlessKeeper(tick: tick)
         let probe = RoutingPinProbe()
         await keeper.setInTurnProbeForTesting(probe.append)
-        await keeper.runSyncLoopIterationForTesting()
+        let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
+        await turns.driveSyncDueForTesting(now: nil, tickDeadline: nil)
         #expect(await keeper.inTurnSyncDueForTesting == false)
-        #expect(probe.turnsBegun == 0)
+        #expect(probe.turnsBegun == 0, "\(probe.all)")
     }
 }
 

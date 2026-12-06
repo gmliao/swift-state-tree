@@ -36,7 +36,7 @@ struct KeeperJoinDecided: Sendable {
 package struct KeeperJoinOutcome: Sendable {
     package let decision: JoinDecision
     /// The transport admitted the session inside the join
-    /// (`LandKeeperTransport.admitJoiningSession` returned `true`). When `false`, the caller
+    /// (`LandKeeperTransport.admitJoiningSessionInStep` admitted it). When `false`, the caller
     /// admits it after the join returns, so a session is admitted exactly once.
     package let admitted: Bool
     /// The transport refused the join for the player CanJoin resolved, before anything
