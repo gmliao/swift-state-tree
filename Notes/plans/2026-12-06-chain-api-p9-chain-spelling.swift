@@ -22,10 +22,9 @@
 //   a validate that writes: WRITE_IN_VALIDATE;
 //   a known diagnostic gap (6.4.2): WRONG_SEAM_RETURNS_PLAN, a one-expression `apply` that returns
 //     its plan where the seam wants another type: refused, but as "failed to produce diagnostic".
-// The join follows the maintainer's rule of 2026-12-06 (#1097 rev 3.3 §4.6): the takeover (the old
-// session's leave, its save included) completes before the join's prepare and resolve; then
-// validate and apply run back to back, with no re-run. The insert hands the caller to the join
-// input's turn.
+// The join follows #1097 rev 3.3.1 §4.6: intake starts the takeover (the old entry's leave,
+// submitted as a leave) and claims the fence; a gate waits for that leave's end, applied or
+// dropped; then every resolver, and validate and apply in the join input's turn, one segment.
 
 // MARK: - Stand-ins (the probe checks the spelling's typing, not the engine)
 
@@ -50,6 +49,10 @@ struct Refused: Error { var reason: String }
 struct Gated<Value: Sendable>: Sendable { var value: Value; var waited: Bool }
 /// The cancel contract's commit point (D6): one per flow with a caller, and none in a flow without.
 enum CommitMark: Sendable { case cancelContract }
+/// Where a link's seam checks, `validate` and `apply` run, one segment either way: the step its
+/// result came back in, or the land's input turn its result is appended as (a tick turn on a tick
+/// land), in input order.
+enum LinkTurn: Sendable { case completion, inputTurn }
 
 /// The flow's phases: one case per link, the stable names a record and a log use (D2, D4).
 protocol FlowPhase: Hashable, Sendable, CaseIterable, Comparable {}
@@ -71,8 +74,7 @@ protocol WaitPolicy { associatedtype Key: Sendable }
 enum CallerWaits: WaitPolicy { typealias Key = WaitKey }
 enum NoCallerWaits: WaitPolicy { typealias Key = Never }
 enum GateStep<Next: Sendable, Waits: WaitPolicy>: Sendable { case open(Next), wait(Waits.Key), request(Effect), after(Duration) }
-/// `handOff`: the caller's answer is the input turn the flow appended (today's input-turn wait).
-enum Reply: Sendable { case done, refused(String), failed(any Error), none, handOff(Int64) }
+enum Reply: Sendable { case done, refused(String), failed(any Error), none }
 
 // MARK: - The chain
 
@@ -128,7 +130,7 @@ extension Flow {
     /// A link with no request that decides before it writes: `validate` and `apply` run back to
     /// back in one segment, as #1097's handler stages do.
     func validate<Plan, Next: Sendable>(
-        _ name: Phase, yields: Next.Type,
+        _ name: Phase, yields: Next.Type, supersedes: ((Carried) -> FlowScope)? = nil,
         _ validate: @escaping (State, Carried, ValidateContext) -> Verdict<Plan>,
         apply: @escaping (inout State, Carried, Plan, LandContext) -> Next
     ) -> Then<Next> { .init(links: links + [name]) }
@@ -158,7 +160,7 @@ extension Flow where Waits == CallerWaits {
         apply: @escaping (inout State, Carried, Plan, LandContext) -> Next
     ) -> Committed<Next> { .init(links: links + [name]) }
     func prepare<Resolved: Sendable, Plan, Next: Sendable>(
-        _ name: Phase, resolving: Resolved.Type, yields: Next.Type, commits: CommitMark,
+        _ name: Phase, resolving: Resolved.Type, yields: Next.Type, commits: CommitMark, runsIn: LinkTurn = .completion,
         _ prepare: @escaping (State, Carried, ValidateContext) -> Effect,
         validate: @escaping (State, Resolved, ValidateContext) -> Verdict<Plan>,
         apply: @escaping (inout State, Resolved, Plan, LandContext) -> Next
@@ -256,31 +258,45 @@ func Land<State: StateNodeProtocol, Services>(_ id: String, using: State.Type, s
 
 // MARK: - The keeper's join, standalone (v1: internal, declared on the model)
 
-struct KeeperModel { var players: [PlayerID: Int] = [:]; var reserved: Set<PlayerID> = []; var leaving: [PlayerID: Int] = [:]; var nextSequence: Int64 = 0 }
+struct KeeperModel { var players: [PlayerID: Int] = [:]; var reserved: Set<PlayerID> = []; var leaving: [PlayerID: Int] = [:]; var leaveEnded: [PlayerID: TakeoverOutcome] = [:] }
 enum NoServices {}
-struct JoinCall: FlowInput { typealias Origin = Caller; var player: PlayerID; var requested: Int }
+struct JoinCall: FlowInput { typealias Origin = Caller; var player: PlayerID; var verified: Bool; var requested: Int }
 /// Every join resolver's output, today's CanJoin's and OnJoin's together (#1097 §4.6).
 struct JoinOutputs: Sendable { var resolved: PlayerID?; var banned: Bool }
-enum JoinLink: FlowPhase { case takeover, join, afterJoin }
-/// The land's join validate (pure), with the framework's checks (stale, drain, limit, and the
-/// accepted player's slot: empty, with no leave in flight).
+/// The takeover the intake started, if any; the gate's release says whether its leave applied.
+/// How the takeover's old leave ended (`ValidateContext.takeover`, #1097 §4.6): a dropped leave's
+/// write didn't run, and the join proceeds; the land's validate decides.
+enum TakeoverOutcome: Sendable { case applied, dropped }
+/// The leave the intake found in flight or started: the one leave the gate waits for.
+struct Admitted: Sendable { var call: JoinCall; var leave: Int?; var takeover: TakeoverOutcome? }
+enum JoinLink: FlowPhase { case intake, takeover, join, afterJoin }
+/// The land's join validate (pure), then the framework's checks in the same segment: the accepted
+/// player's slot (`alreadyJoined`) and the limit.
 func joinVerdict(_ model: KeeperModel, _ outputs: JoinOutputs) -> Verdict<PlayerID> {
     guard !outputs.banned, let player = outputs.resolved else { return .refuse(Refused(reason: "denied")) }
-    guard model.players[player] == nil, model.leaving[player] == nil else { return .refuse(Refused(reason: "superseded")) }
+    guard model.players[player] == nil else { return .refuse(Refused(reason: "alreadyJoined")) }
     return .accept(player)
 }
 
 let join: CompletedFlow<KeeperModel, NoServices, JoinLink> = Flow(JoinLink.self, call: JoinCall.self)
-    // The takeover, before any resolver: the fence is the session's player, set when the gate
-    // first runs; the old session's leave (its OnLeave and save) ends before the gate opens.
-    .gate(.takeover, yields: JoinCall.self, maxRuns: 3, supersedes: { call in .player(call.player) }) { model, call, ctx in
-        if let leaving = model.leaving[call.player] { return .wait(.leaveEnd(leaving)) }
-        if model.players[call.player] != nil { return .request(.kick(call.player.raw)) }
-        return .open(call)
+    // Intake: the arrival fence on the session's player; an unverified rejoin of a live entry is
+    // refused; a live entry's leave is submitted (the takeover) and the place reserved.
+    .validate(.intake, yields: Admitted.self, supersedes: { call in .player(call.player) }) { model, call, ctx -> Verdict<Bool> in
+        if model.players[call.player] != nil, !call.verified { return .refuse(Refused(reason: "alreadyJoined")) }
+        return .accept(model.players[call.player] != nil)
+    } apply: { model, call, takesOver, ctx in
+        if takesOver { model.players[call.player] = nil; model.leaving[call.player] = 1 }
+        model.reserved.insert(call.player); return Admitted(call: call, leave: model.leaving[call.player], takeover: nil)
+    }
+    // The wait for that leave's end, applied or dropped: never a kick. Two runs at most: it waits for
+    // one leave, named at intake; a later entry or leave of the player is the commit link's check.
+    .gate(.takeover, yields: Admitted.self, maxRuns: 2) { model, admitted, ctx in
+        if let leave = admitted.leave, model.leaving[admitted.call.player] == leave { return .wait(.leaveEnd(leave)) }
+        return .open(Admitted(call: admitted.call, leave: admitted.leave, takeover: admitted.leave.flatMap { _ in model.leaveEnded[admitted.call.player] }))
     }
 #if WRONG_SEAM_TYPE || WRONG_SEAM_RETURNS_PLAN
     .prepare(.join, resolving: JoinOutputs.self, yields: Reply.self, commits: .cancelContract) { model, gated, ctx in
-        .resolvers(gated.value.requested)
+        .resolvers(gated.value.call.requested)
     } validate: { model, outputs, ctx -> Verdict<PlayerID> in
         joinVerdict(model, outputs)
     } apply: { model, outputs, player, ctx in
@@ -292,15 +308,15 @@ let join: CompletedFlow<KeeperModel, NoServices, JoinLink> = Flow(JoinLink.self,
     }
 #elseif WRITE_IN_VALIDATE
     .prepare(.join, resolving: JoinOutputs.self, yields: Reply.self, commits: .cancelContract) { model, gated, ctx in
-        .resolvers(gated.value.requested)
+        .resolvers(gated.value.call.requested)
     } validate: { model, outputs, ctx -> Verdict<PlayerID> in
         model.reserved.insert(PlayerID(raw: 0)); return joinVerdict(model, outputs)
     } apply: { model, outputs, player, ctx in
-        model.players[player] = 1; return .handOff(model.nextSequence)
+        model.players[player] = 1; return .done
     }
 #elseif WAIT_AFTER_COMMIT || COMMIT_TWICE
     .prepare(.join, resolving: JoinOutputs.self, yields: PlayerID.self, commits: .cancelContract) { model, gated, ctx in
-        .resolvers(gated.value.requested)
+        .resolvers(gated.value.call.requested)
     } validate: { model, outputs, ctx -> Verdict<PlayerID> in
         joinVerdict(model, outputs)
     } apply: { model, outputs, player, ctx in
@@ -313,18 +329,18 @@ let join: CompletedFlow<KeeperModel, NoServices, JoinLink> = Flow(JoinLink.self,
     .apply(.afterJoin, yields: Reply.self, commits: .cancelContract) { model, player, ctx in .done }
 #endif
 #else
-    // Every resolver, then validate and apply back to back in the result's segment: the insert
-    // and the join input's append (its apply runs when that input applies), and the caller is
-    // answered by that input's turn.
-    .prepare(.join, resolving: JoinOutputs.self, yields: Reply.self, commits: .cancelContract) { model, gated, ctx in
-        .resolvers(gated.value.requested)
+    // Every resolver; the result is appended as the join input, and its seam checks, validate and
+    // apply (the insert and the land's write) run back to back in that input's turn (a tick turn on
+    // a tick land), which answers the caller as today's input-turn wait does.
+    .prepare(.join, resolving: JoinOutputs.self, yields: Reply.self, commits: .cancelContract, runsIn: .inputTurn) { model, gated, ctx in
+        .resolvers(gated.value.call.requested)
     } validate: { model, outputs, ctx -> Verdict<PlayerID> in
         joinVerdict(model, outputs)
     } apply: { model, outputs, player, ctx in
 #if AWAIT_IN_LINK
         await Task.yield()
 #endif
-        model.players[player] = 1; model.nextSequence += 1; return .handOff(model.nextSequence)
+        model.players[player] = 1; return .done
     }
 #endif
 #if !MISSING_DRAIN
