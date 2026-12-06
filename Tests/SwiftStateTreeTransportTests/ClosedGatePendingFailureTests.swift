@@ -447,7 +447,7 @@ struct ClosedGatePendingFailureTests {
     /// the failure and B, in that order. An earlier action's turn is held at its record, so the
     /// drain stays scheduled and A queues behind it with its sequence (a freeze can't build this
     /// batch on the core: a frozen action has no sequence yet). Then the failure is submitted,
-    /// then B: B queues behind the failure item or is refused at its admission. The next pass
+    /// then B: B queues behind the failure item (the test waits for its third queued input). The next pass
     /// applies A and ends at the failure, so B never applies; both callers get landClosed, and
     /// nothing of the failing pass goes out (#1089 r1, S-2).
     @Test("A failure queued between two actions applies the first, drops the second, and closes both callers; no frame goes out (core)")
