@@ -274,7 +274,7 @@ enum JoinLink: FlowPhase { case intake, takeover, join, afterJoin }
 /// player's slot (`alreadyJoined`) and the limit.
 func joinVerdict(_ model: KeeperModel, _ outputs: JoinOutputs) -> Verdict<PlayerID> {
     guard !outputs.banned, let player = outputs.resolved else { return .refuse(Refused(reason: "denied")) }
-    guard model.players[player] == nil else { return .refuse(Refused(reason: "alreadyJoined")) }
+    guard model.players[player] == nil, model.leaving[player] == nil else { return .refuse(Refused(reason: "alreadyJoined")) }
     return .accept(player)
 }
 
