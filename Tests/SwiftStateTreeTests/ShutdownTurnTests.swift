@@ -97,7 +97,7 @@ private func makeShutdownDefinition(tick: Bool, destroyWhenEmpty: Bool = false) 
                 }
             }
             Lifetime {
-                // Started by the test (`runEmptyRoomShutdownForTesting`), not by the timer.
+                // Fired by the test (`destroyTimerFired` with the armed ticket), not by the clock.
                 DestroyWhenEmpty(after: .seconds(3600)) { _, _ in }
                 OnFinalize { state, _ in
                     state.log.append("finalize")

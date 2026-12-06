@@ -1691,8 +1691,7 @@ extension KeeperModel: TurnMachine {
             // draining, then the port's witness for the owner, then the binding. The witness is
             // asked through `callOut` in the step's frame (Review r1 on #997, MF1): a callback
             // from it is refused by the facade (`refusesDuringStep`), and the refusal ends the land
-            // here, before any binding. The keeper asks it at depth zero, where the callback is
-            // allowed. A state refusal runs no frame, as on the keeper.
+            // here, before any binding. A state refusal runs no frame.
             guard acceptsSyncTurnState(behavior, store) else { return .syncTurnTicket(nil) }
             return .syncTurnTicket(step(behavior, store) { m, side, outputs in
                 guard m.syncWitness(behavior, &side, &outputs, port, owner) else { return nil }
@@ -2044,8 +2043,7 @@ extension KeeperModel {
     /// then whether joins wait (the binding, then the port's `hasJoinsAwaitingSync`), then, with
     /// periodic sync, `periodicJoinSyncAllowed` (which reads the joins again, for the keeper's
     /// trace) and the coincident-sync guard, then one sync-only turn. The port's reads go through
-    /// `callOut`, so a re-entry from one ends the land here, where the keeper's method reads them
-    /// at depth zero.
+    /// `callOut`, so a re-entry from one ends the land here.
     mutating func requestJoinSyncTurnBody(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs) {
         guard !side.isDraining, side.failure == nil, let transport = side.attachedTransport else { return }
         // A refused read ends a tickless land's turn record, as `joinDecide`'s refusal does.
@@ -2667,10 +2665,9 @@ extension KeeperModel {
             case let .admit(made, joinSequence, entryGeneration):
                 // The transport's admission (K2-2 commit 3b), in its own step frame: the stored
                 // binding says whether the port syncs in the turn, and the port is called through
-                // `callOut`. The keeper admits at depth zero and allows a callback; on the core a
-                // re-entry from the admission ends the land in this step (a stated contract
-                // change, plan §3.6), and the join ends `landShuttingDown`, its reservation and
-                // arrival token with it (`finishJoin`).
+                // `callOut`. A re-entry from the admission ends the land in this step (plan
+                // §3.6), and the join ends `landShuttingDown`, its reservation and arrival token
+                // with it (`finishJoin`).
                 let admitted: JoinAdmission? = step(behavior, store) { m, side, outputs in
                     m.admitJoiningBody(behavior, &side, &outputs, made, joinSequence: joinSequence, entryGeneration: entryGeneration)
                 }

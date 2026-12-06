@@ -79,7 +79,7 @@ A keeper sends its frames through the transport attached to it. A live keeper is
 
 A live keeper checks this at the attach, and at `init(transport:)` when a transport is passed there. A transport that answers `runsSyncPhaseInTurn(of:) == false` stops the process with a message that names the land and the transport type. This happens in release builds too. An adapter built for another keeper is refused the same way.
 
-Limit: no transport (`nil`) is allowed; the keeper then records its outputs and delivers none. A re-evaluation keeper isn't checked, and neither is an attach after the land was destroyed.
+Limit: no transport (`nil`) is allowed; the keeper then records its outputs and delivers none. An attach after the land was destroyed isn't checked. A re-evaluation keeper takes no transport at all: its replay runs headless, and handing it one stops the process.
 
 A transport of your own implements six requirements of `LandKeeperTransport` itself, because they have no default: `sendEventToTransport(_:to:)`, `onLandDestroyed()`, `runsSyncPhaseInTurn(of:)`, `runSyncPhaseInTurn` (the turn's output step), `waitForWriterDrainForInTurnSync()` (what the keeper waits on before it retries a sync phase the transport deferred for back-pressure) and `admitJoiningSessionInStep` (a join's admission inside the keeper's step; a transport that doesn't admit joins there returns `InStepJoinAdmission(.notAdmitted)`). A transport that leaves one out doesn't compile. The other requirements have defaults that suit a transport that runs in turn.
 
