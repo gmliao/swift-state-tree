@@ -999,3 +999,147 @@ struct KeeperTurnSkeletonTests {
     }
 
 }
+
+/// The turn frame on its own (#1090: the actor's `runTestBodyForTesting` cases, ported to the
+/// frame both the keeper and a core step run). The flush is a recording keeper's own side's
+/// (`KeeperTurnSide.flush`), copied off its core, so the staged effects run as a step's do: in
+/// staging order, after the body.
+@Suite("The turn frame: depth, flush and backstop around a body (#865, #1090)")
+struct KeeperTurnFrameTests {
+    @Test("A throwing body flushes once, after the body, and its staged effect runs once; the depth is back at zero and the keeper still records")
+    func throwingBodyFlushes() async throws {
+        let keeper = makeKeeper(recording: true)
+        await keeper.awaitInitialization()
+        let side = await sideCopy(try #require(keeper.liveTurns))
+        let sentinel = keeper.behavior.reentrySentinel
+        let violationsBefore = await keeper.reentryViolationsForTesting
+        let order = OrderLog()
+        let applied = Counter()
+        var depthInside = -1
+        #expect(throws: BodyError.self) {
+            try KeeperTurnFrame.run(sentinel, flush: { outputs in
+                order.add("flush")
+                side.flush(&outputs)
+            }, lateReentry: { _ in order.add("backstop") }) { outputs in
+                depthInside = sentinel.bodyDepth
+                outputs.stage { applied.bump(); order.add("effect") }
+                order.add("body end")
+                throw BodyError()
+            }
+        }
+        #expect(depthInside == 1, "the body ran at depth 1")
+        #expect(sentinel.bodyDepth == 0)
+        #expect(applied.value == 1, "the staged effect ran once")
+        #expect(order.entries == ["body end", "flush", "effect", "backstop"], "\(order.entries)")
+
+        // The keeper's entry still records afterwards: no refusal, one sync-output submission.
+        let tracker = await keeper.recorderSubmissionsForTesting
+        tracker.startTraceForTesting()
+        await keeper.submitSyncStream([outputDraft(2)])
+        #expect(await keeper.reentryViolationsForTesting == violationsBefore)
+        #expect(tracker.traceForTesting == ["sync-output"])
+        await keeper.forceShutdown()
+    }
+
+    @Test("A body's staged effects wait for the flush and run in staging order; the backstop gets the refusal count from before the body")
+    func stagedEffectsRunInOrderAtTheFlush() async throws {
+        let keeper = makeKeeper(recording: false)
+        await keeper.awaitInitialization()
+        let side = await sideCopy(try #require(keeper.liveTurns))
+        let sentinel = KeeperReentrySentinel()
+        sentinel.reentryViolations = 3
+        let order = OrderLog()
+        var backstopBaseline: Int?
+        KeeperTurnFrame.run(sentinel, flush: { outputs in
+            order.add("flush")
+            side.flush(&outputs)
+        }, lateReentry: { before in backstopBaseline = before }) { outputs in
+            for index in 0..<3 { outputs.stage { order.add("effect-\(index)") } }
+            // A refusal counted during the body: the backstop compares against the count before.
+            sentinel.reentryViolations += 1
+            order.add("body end")
+        }
+        #expect(order.entries == ["body end", "flush", "effect-0", "effect-1", "effect-2"], "\(order.entries)")
+        #expect(backstopBaseline == 3)
+        await keeper.forceShutdown()
+    }
+}
+
+/// A copy of the core's side, taken on its executor (`withSide` checks it). Its `flush` is not
+/// mutating: it runs the staged actions and submits to the recorder's shared sink.
+private func sideCopy(_ core: isolated LiveLandTurns<TurnSkeletonState>) -> KeeperTurnSide {
+    core.store.withSide { $0 }
+}
+
+/// A batch's queued failure is applied before its join report (#884's second track), so a
+/// re-entry refused in that report can't take its place as the cause (#1090: the actor's
+/// `runInputTurnForTesting` case, on the differential's twin, which copies the queued join and
+/// the queued failure and applies them in one drain).
+@Suite("The turn skeleton on the core twin (#1090)", .timeLimit(.minutes(1)))
+struct KeeperTurnSkeletonTwinTests {
+    @Test("A queued failure in the batch stays the cause when the join report re-enters")
+    func queuedFailureOutranksAJoinReportReentry() async throws {
+        let source = makeKeeper(recording: true, onJoin: true)
+        await source.awaitInitialization()
+        let transport = TurnSkeletonReenteringTransport(reenter: .nthCallInBody, joinsWait: false)
+        transport.attach(source)
+        // The join report is the drain's only port call: the actor read the in-turn witness
+        // before it too (its call 1 of 2); the core reads the witness once, at the attach.
+        transport.armNthCallInBody(1)
+        await source.appendPendingItemForTesting(.lifecycle(LandKeeper<TurnSkeletonState>.PendingLifecycleItem(
+            sequence: 1_000, kind: .join, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"),
+            deviceID: nil, isGuest: nil, metadata: [:], resolverOutputs: [:], resolvedAtTick: -1
+        )))
+        // The failure queued behind the join, as one submitted after it (`queueLandFailureForTwinForTesting`
+        // would number it from the allocator, ahead of the synthetic join).
+        await source.appendPendingItemForTesting(.landFailure(LandKeeper<TurnSkeletonState>.PendingLandFailureItem(
+            sequence: 1_001, resolvedAtTick: -1, failure: TurnSkeletonFailingPhaseTransport.failure
+        )))
+        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
+        await harness.start()
+        #expect(await harness.differentialRead().model.readyPendingItemsInOrder().map(\.sequence) == [1_000, 1_001])
+        let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+
+        await harness.drive(.inputDrainDue)
+
+        #expect(transport.reenteredAtNth, "the report wasn't made")
+        let read = await harness.differentialRead()
+        #expect(read.failure?.kind == TurnSkeletonFailingPhaseTransport.failure.kind, "the cause: \(String(describing: read.failure))")
+        let after = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
+        #expect(after.0 - before.0 == 1 && after.1 - before.1 == 1 && after.2 == before.2, "before \(before), after \(after)")
+        #expect(read.model.state.value == 1, "the OnJoin applied before the failure item")
+    }
+
+    /// The actor's `teardownWaitsForTheFailingTurn` on the twin (Review on #1089: KCD's
+    /// `expectTrace(failed:)` never drives a queued failure with a join report). The batch's
+    /// queued failure fails the land, and its join report waits up to half a second for
+    /// `landDidFail`: a teardown that could start during the failing step would reach the port
+    /// first. Limit: a teardown off the step fails this only if it gets there within that wait.
+    @Test("A failed land's teardown starts after the failing step's join report")
+    func teardownWaitsForTheFailingStep() async throws {
+        let source = makeKeeper(recording: true, onJoin: true)
+        await source.awaitInitialization()
+        let transport = TurnSkeletonReenteringTransport(reenter: .nowhere)
+        transport.attach(source)
+        transport.armReportWaitsForTeardown()
+        await source.appendPendingItemForTesting(.lifecycle(LandKeeper<TurnSkeletonState>.PendingLifecycleItem(
+            sequence: 1_000, kind: .join, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"),
+            deviceID: nil, isGuest: nil, metadata: [:], resolverOutputs: [:], resolvedAtTick: -1
+        )))
+        await source.appendPendingItemForTesting(.landFailure(LandKeeper<TurnSkeletonState>.PendingLandFailureItem(
+            sequence: 1_001, resolvedAtTick: -1, failure: TurnSkeletonFailingPhaseTransport.failure
+        )))
+        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
+        await harness.start()
+
+        await harness.drive(.inputDrainDue)
+        let reached = await withinHangBound {
+            for await _ in transport.teardownReached.stream { break }
+        }
+        try #require(reached, "the teardown never reached landDidFail: \(transport.reportAndTeardownOrder)")
+
+        #expect(transport.reportAndTeardownOrder == ["joinReport", "landDidFail"])
+        #expect(await harness.differentialRead().failure?.kind == TurnSkeletonFailingPhaseTransport.failure.kind)
+    }
+}
+

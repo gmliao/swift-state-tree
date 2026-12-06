@@ -50,6 +50,12 @@ on:
         type: boolean
         default: false
 
+# The token's default for every job without its own block (#1082). A caller's grant reaches each
+# called job that has no `permissions:` of its own, so the Nightly's `actions: write` stops at the
+# prose gate, the one job that asks for it.
+permissions:
+  contents: read
+
 # A new push to a pull request cancels that pull request's run still in progress, and a new push
 # to main cancels main's older run still queued or in progress (one `main-push` group). Trade-off:
 # an intermediate main SHA may end unverified; its pull request's head was verified, and a red on
@@ -689,6 +695,14 @@ jobs:
       run: |
         python3 -I scripts/check-prose-readers.py --self-test
         python3 -I scripts/check-prose-readers.py
+
+    # Every local reusable-workflow call grants what the called workflow's `permissions:` blocks
+    # ask for (#1079): GitHub checks them all when the run starts, `if:` or not, and one asking
+    # more fails the caller's whole run (startup_failure, no jobs), as the Nightly did (#1078).
+    - name: Workflow call permissions
+      run: |
+        python3 -I scripts/check-workflow-permissions.py --self-test
+        python3 -I scripts/check-workflow-permissions.py
 
     # The draft gate's two scripts: the merge verdict (recorded API fixtures, a draft head with
     # every heavy job skipped must not pass) and the open-as-draft guard agent sessions' hook runs.
