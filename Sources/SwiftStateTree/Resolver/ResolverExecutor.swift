@@ -86,7 +86,7 @@ public enum ResolverExecutor {
         landContext: LandContext,
         abandonment: ResolverAbandonment
     ) async throws -> LandContext {
-        guard !executors.isEmpty, let deadline = ResolverDeadline.current else {
+        guard !executors.isEmpty, let deadline = ResolverDeadline.current(for: abandonment.kind) else {
             return try await runGroup(executors: executors, resolverContext: resolverContext, landContext: landContext, race: nil)
         }
         return try await runWithDeadline(deadline, executors: executors, resolverContext: resolverContext, landContext: landContext, abandonment: abandonment) {

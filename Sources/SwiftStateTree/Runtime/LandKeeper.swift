@@ -7542,6 +7542,7 @@ extension KeeperModel {
             // leaves them for the replay's flush to the sink.
             emitted = takeEmittedEvents(side, forTick: executingTickId)
             let wantsSync = takeSyncRequest(side, forTick: executingTickId, applied: applied)
+            var ranOutputs = false
             if let transport = side.attachedTransport {
                 switch callOut(behavior, &side, &outputs, { _, side in side.syncsInTurn(behavior) }) {
                 case .refused:
@@ -7550,9 +7551,17 @@ extension KeeperModel {
                     inTurnSyncDue = false
                 case .answered(true):
                     runTurnOutputs(behavior, &side, &outputs, transport: transport, events: emitted, wantsSync: wantsSync)
+                    ranOutputs = true
                 case .answered(false):
                     break
                 }
+            }
+            // With no output step (no port yet), a refusal stored earlier in this step (a handler
+            // calling the facade) still ends the land here, before the consumed outcomes are
+            // chosen: left to the frame's backstop, it would end the land after the callers got
+            // their handlers' results (Review on #1089, #1090).
+            if !ranOutputs, applyStoredRefusal(behavior, &side, &outputs) {
+                inTurnSyncDue = false
             }
         }
         side.probe?("turn-end")

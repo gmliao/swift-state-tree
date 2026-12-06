@@ -639,6 +639,8 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.currentState().log == ["init:1", "destroyWhenEmpty", "finalize:7"])
     }
 
@@ -656,6 +658,8 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.currentState().log == ["init:1", "destroyWhenEmpty", "finalize:7"], "OnFinalize's resolver was built from the state after OnDestroyWhenEmpty")
     }
 
@@ -673,9 +677,12 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished == false)
         #expect((await keeper.transportForTesting as AnyObject?) === transport)
         #expect(transport.destroyedCount == 0)
+        #expect(keeper.destroyHandlerOutputsDropped.count == 0, "held before its output")
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
         #expect(transport.destroyedCount == 1)
         #expect(await keeper.transportForTesting is ReleasedLandTransport)
@@ -698,6 +705,8 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
         #expect(await keeper.transportForTesting is ReleasedLandTransport, "the destruction wins")
         #expect(late.destroyedCount == 0, "the late transport never hears of the destruction (#698)")

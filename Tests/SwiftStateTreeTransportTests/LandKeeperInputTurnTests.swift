@@ -189,42 +189,6 @@ private func blockUntil(timeout: Duration = .milliseconds(500), _ condition: () 
     }
 }
 
-/// A value set once from any task (nil until then).
-private final class InputTurnCount: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Int?
-
-    func set(_ value: Int) { lock.lock(); stored = value; lock.unlock() }
-    var value: Int? { lock.lock(); defer { lock.unlock() }; return stored }
-    /// Adds one (from nil, 0) and returns the new value.
-    func increment() -> Int { lock.lock(); defer { lock.unlock() }; stored = (stored ?? 0) + 1; return stored! }
-}
-
-/// A one-shot latch: `wait` returns once `open` was called.
-private final class InputTurnLatch: @unchecked Sendable {
-    private let lock = NSLock()
-    private var isOpen = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func open() {
-        lock.lock()
-        isOpen = true
-        let toResume = waiters
-        waiters = []
-        lock.unlock()
-        toResume.forEach { $0.resume() }
-    }
-
-    func wait() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            lock.lock()
-            if isOpen { lock.unlock(); continuation.resume(); return }
-            waiters.append(continuation)
-            lock.unlock()
-        }
-    }
-}
-
 /// A thread-safe switch.
 private final class InputTurnSwitch: @unchecked Sendable {
     private let lock = NSLock()
@@ -307,7 +271,7 @@ private struct InputTurnFixture {
         let held = ClosedGateProbeCounter(label: "input-held-frozen")
         await keeper.setInTurnProbeForTesting { [log] in log.append($0); held.probe($0) }
         let started = start()
-        #expect(await withinHangBound { await held.wait(count: count) }, "inputs held by the freeze")
+        #expect(await held.wait(count: count), "inputs held by the freeze")
         let resumedAt = log.snapshot.count
         await keeper.debugResume(generation: generation)
         let sizes = { [log] in
@@ -436,11 +400,10 @@ struct LandKeeperInputTurnTests {
         let count = limit + 10
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(30)))
         let firstBatch = InputTurnSwitch()
-        let allHeld = InputTurnLatch()
-        let held = InputTurnCount()
+        let held = ClosedGateProbeCounter(label: "input-held-frozen")
         await keeper.setInTurnProbeForTesting { label in
             log.append(label)
-            if label == "input-held-frozen", held.increment() == count { allHeld.open() }
+            held.probe(label)
             if label == "input-batch-\(limit)" { firstBatch.set(true) }
         }
         // The first record after the first batch's step: that batch's.
@@ -457,8 +420,8 @@ struct LandKeeperInputTurnTests {
             }
         }
         // Every input is held by the freeze before the resume.
-        guard await withinHangBound({ await allHeld.wait() }) else {
-            Issue.record("the freeze never held all \(count) inputs: \(held.value ?? 0)"); return
+        guard await held.wait(count: count) else {
+            Issue.record("the freeze never held all \(count) inputs: \(held.seen)"); return
         }
         await keeper.debugResume(generation: 1)
         guard await record.waitForArrivals(1) else {
@@ -625,9 +588,9 @@ struct LandKeeperInputTurnTests {
         let held = ClosedGateProbeCounter(label: "input-held-frozen")
         await f.keeper.setInTurnProbeForTesting { [log = f.log] in log.append($0); held.probe($0) }
         let first = Task { try await f.add(1) }
-        #expect(await withinHangBound { await held.wait(count: 1) })
+        #expect(await held.wait(count: 1))
         let poison = Task { try await f.add(-5) }
-        #expect(await withinHangBound { await held.wait(count: 2) })
+        #expect(await held.wait(count: 2))
         await f.keeper.debugResume(generation: 1)
         let firstResult = (try? await first.value) ?? nil
         var failed = false

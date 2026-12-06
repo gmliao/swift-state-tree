@@ -245,6 +245,38 @@ struct TransportAdapterJoinFlipTests {
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
 
+    /// The actor's `flipWaitsForRegistration` on the core (Review on #1089: the covering test,
+    /// `registrationAfterOnJoinKeepsTheStamp`, lost its negative half). While the registration
+    /// is held, neither the tick that consumes OnJoin nor a sync loop iteration flips the join.
+    @Test("Not registered with the transport yet: a consumed join doesn't flip until it is; its registration then flips it in a sync-only turn (#1090)")
+    func flipWaitsForRegistration() async throws {
+        let fixture = await makeFixture(tick: true)
+        let gate = TestGate()
+        await fixture.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
+        let s1 = SessionID("s1")
+        let join = Task { try await joinInTurn(fixture, session: s1, player: PlayerID("p1")) }
+        try #require(await gate.waitForArrivals(1), "the join at keeperJoinReturned")
+        #expect(await fixture.adapter.admittedNotRegisteredForTesting(s1), "admitted, not registered (#555)")
+        await fixture.keeper.stepTickOnce()
+        let core = try #require(fixture.keeper.liveTurns)
+        await core.driveSyncDueForTesting(now: nil, tickDeadline: nil)
+        #expect(await fixture.adapter.isJoiningInTurn(s1), "flipped while its registration was held")
+        #expect(await withinHangBound { await fixture.adapter.waitForOutboundIdleForTesting() })
+        #expect(await fixture.sent.kinds(for: s1) == [], "a frame went to the unregistered joiner")
+        // No periodic sync or tick runs from here on: the registration requests the sync-only
+        // turn that flips it.
+        gate.open()
+        await fixture.adapter.installHolds(nil)
+        // Bounded: a stranded waiter fails the test instead of hanging it.
+        let ended = EventLog()
+        Task { _ = try? await join.value; ended.append("join returned") }
+        guard await ended.waitFor("join returned") else { Issue.record("the join never returned"); return }
+        _ = try await join.value
+        #expect(await !fixture.adapter.admittedNotRegisteredForTesting(s1))
+        #expect(await withinHangBound { await fixture.adapter.waitForOutboundIdleForTesting() })
+        #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
+    }
+
     @Test("Periodic land: the tick that consumes OnJoin flips the join in that turn's sync phase, after everyone's frames")
     func periodicJoinFlipsInTheConsumingTick() async throws {
         let fixture = await makeFixture(tick: true)
@@ -864,11 +896,15 @@ struct JoinFlipAfterNotedFailureTests {
         let flipsBefore = await f.adapter.inTurnJoinFlips
         let violationsBefore = await f.keeper.reentryViolationsForTesting
         let lateBefore = await f.keeper.lateReentriesAppliedForTesting
+        let joinTicksBefore = await f.keeper.joinSyncTicks
         await f.keeper.stepTickOnce()
         #expect(f.keeper.failure?.kind == .keeperReentry, "\(String(describing: f.keeper.failure))")
         // One refusal, applied before the output step, not by the frame's backstop after it.
         #expect(await f.keeper.reentryViolationsForTesting - violationsBefore == 1)
         #expect(await f.keeper.lateReentriesAppliedForTesting == lateBefore)
+        // Applied before the join-sync decision too: with a ready join waiting, a later
+        // application would have counted this tick as a join-sync tick (#1090).
+        #expect(await f.keeper.joinSyncTicks == joinTicksBefore, "the refused tick counted as a join-sync tick")
         // No phase ran: the ready join didn't flip, and no flip was committed.
         #expect(await f.adapter.isJoiningInTurn(s1), "the join didn't flip")
         #expect(await f.adapter.inTurnJoinFlips == flipsBefore, "no flip committed")

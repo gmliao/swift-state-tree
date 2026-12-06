@@ -14,37 +14,23 @@ import SwiftStateTreeTestSupport
 // MARK: - Fixtures
 
 /// Counts one label of the keeper's in-turn probe, so a test waits for that point instead of
-/// polling state. The probe runs synchronously on the keeper at the point it names.
+/// polling state. The probe runs synchronously on the keeper at the point it names. Backed by an
+/// `EventLog`, so a wait ends with `false` at the hang bound on its own instead of hanging past a
+/// `withinHangBound` that can't cancel it (Review on #1089, #1090).
 final class ClosedGateProbeCounter: @unchecked Sendable {
-    private let lock = NSLock()
     private let label: String
-    private var count = 0
-    private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
+    private let log = EventLog()
 
     init(label: String) { self.label = label }
 
-    var probe: @Sendable (String) -> Void { { [self] seen in if seen == label { signal() } } }
+    var probe: @Sendable (String) -> Void { { [self] seen in if seen == label { log.append(seen) } } }
 
-    private func signal() {
-        let ready = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            count += 1
-            let ready = waiters.filter { $0.0 <= count }.map(\.1)
-            waiters.removeAll { $0.0 <= count }
-            return ready
-        }
-        ready.forEach { $0.resume() }
-    }
+    /// How many times the label was seen so far.
+    var seen: Int { log.events.count }
 
-    /// Returns once the label was seen `count` times. Bound it with `withinHangBound`.
-    func wait(count target: Int) async {
-        await withCheckedContinuation { continuation in
-            let now = lock.withLock { () -> Bool in
-                if count >= target { return true }
-                waiters.append((target, continuation))
-                return false
-            }
-            if now { continuation.resume() }
-        }
+    /// Returns `true` once the label was seen `count` times, `false` at `testHangBound`.
+    func wait(count target: Int) async -> Bool {
+        await log.waitFor { $0.count >= target }
     }
 }
 
@@ -336,6 +322,24 @@ struct ClosedGatePendingFailureTests {
         await land.keeper.waitUntilDrained()
     }
 
+    @Test("with no port attached, a tickless action handler that calls the facade still ends the land in the input turn: the caller gets landClosed, the backstop applies nothing (#1090)")
+    func portlessActionHandlerReentryEndsTheLandInTheTurn() async throws {
+        let reentry = ClosedGateHandlerReentry()
+        let land = try await UntypedPayloadLand.make(makeClosedGateReentryLand(reentry), encoding: .messagepack)
+        await land.adapter.waitForOutboundIdleForTesting()
+        let keeper = land.keeper
+        // No output step follows the handler now.
+        await keeper.setTransport(nil)
+        reentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: an action handler calls the facade during its step, which refuses it
+        let violationsBefore = await keeper.reentryViolationsForTesting
+        let lateBefore = await keeper.lateReentriesAppliedForTesting
+        await #expect(throws: LandInputRejection.landClosed) { _ = try await land.okActionThroughKeeper(amount: 10) }
+        #expect(keeper.failure?.kind == .keeperReentry, "\(String(describing: keeper.failure))")
+        #expect(await keeper.reentryViolationsForTesting - violationsBefore == 1)
+        #expect(await keeper.lateReentriesAppliedForTesting == lateBefore, "applied by the frame's backstop, after the caller's outcome was chosen")
+        await keeper.waitUntilDrained()
+    }
+
     @Test("the keeper's failure mailbox keeps the first failure noted")
     func mailboxKeepsTheFirstFailure() {
         let mailbox = LandFailureMailbox()
@@ -478,14 +482,14 @@ struct ClosedGatePendingFailureTests {
         let earlier = Task { try await land.okActionThroughKeeper(amount: 1) }
         try #require(await record.waitForArrivals(1), "the earlier action's record is held")
         let a = Task { try await land.okActionThroughKeeper(amount: 10) }
-        try #require(await withinHangBound { await queued.wait(count: 2) }, "A is queued behind the held turn")
+        try #require(await queued.wait(count: 2), "A is queued behind the held turn")
         let sentBefore = await land.transport.sends
         await land.keeper.submitLandFailure(LandFailure(
             kind: .responseEncode, detail: "test", position: LandFailurePosition(stage: .actionResponse)))
         let b = Task { try await land.okActionThroughKeeper(amount: 100) }
         // B is queued behind the failure, in the same batch, before the record is released
         // (Review r2 on #1089, S-D): not refused at intake.
-        try #require(await withinHangBound { await queued.wait(count: 3) }, "B is queued behind the failure")
+        try #require(await queued.wait(count: 3), "B is queued behind the failure")
         await land.keeper.setInTurnProbeForTesting(nil)
         record.open()
         _ = try await earlier.value

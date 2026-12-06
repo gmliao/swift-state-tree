@@ -1085,5 +1085,37 @@ struct KeeperTurnSkeletonTwinTests {
         #expect(after.0 - before.0 == 1 && after.1 - before.1 == 1 && after.2 == before.2, "before \(before), after \(after)")
         #expect(read.model.state.value == 1, "the OnJoin applied before the failure item")
     }
+
+    /// The actor's `teardownWaitsForTheFailingTurn` on the twin (Review on #1089: KCD's
+    /// `expectTrace(failed:)` never drives a queued failure with a join report). The batch's
+    /// queued failure fails the land, and its join report waits up to half a second for
+    /// `landDidFail`: a teardown that could start during the failing step would reach the port
+    /// first. Limit: a teardown off the step fails this only if it gets there within that wait.
+    @Test("A failed land's teardown starts after the failing step's join report")
+    func teardownWaitsForTheFailingStep() async throws {
+        let source = makeKeeper(recording: true, onJoin: true)
+        await source.awaitInitialization()
+        let transport = TurnSkeletonReenteringTransport(reenter: .nowhere)
+        transport.attach(source)
+        transport.armReportWaitsForTeardown()
+        await source.appendPendingItemForTesting(.lifecycle(LandKeeper<TurnSkeletonState>.PendingLifecycleItem(
+            sequence: 1_000, kind: .join, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"),
+            deviceID: nil, isGuest: nil, metadata: [:], resolverOutputs: [:], resolvedAtTick: -1
+        )))
+        await source.appendPendingItemForTesting(.landFailure(LandKeeper<TurnSkeletonState>.PendingLandFailureItem(
+            sequence: 1_001, resolvedAtTick: -1, failure: TurnSkeletonFailingPhaseTransport.failure
+        )))
+        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
+        await harness.start()
+
+        await harness.drive(.inputDrainDue)
+        let reached = await withinHangBound {
+            for await _ in transport.teardownReached.stream { break }
+        }
+        try #require(reached, "the teardown never reached landDidFail: \(transport.reportAndTeardownOrder)")
+
+        #expect(transport.reportAndTeardownOrder == ["joinReport", "landDidFail"])
+        #expect(await harness.differentialRead().failure?.kind == TurnSkeletonFailingPhaseTransport.failure.kind)
+    }
 }
 

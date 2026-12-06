@@ -305,6 +305,11 @@ All 57 tests deleted in 6afdf38a (44) and e7e387da (13) were audited one by one,
 | Actor-only | `inputTurnResultSetterConsumesWhatItDisplaces`, `loopStartDeadlineOrder`, `cancelledWaiterWaitReturnsFalse`, `turnRecordAwaitsItsOwnSubmission` | stay deleted: the behavior has no counterpart on the core |
 | To decide | `drainHeldOnTickInFlight`, `emptyRoomDrainBeforeTheTurn`, `callOutFlushesFirst`, `reentryInTheFlushSkipsTheCall`, `replayRereadsAChangedQueue` | #1090: the two drain races are probed on the core first; the two `callOut` cases become `KeeperTurnFrame.run` unit tests; the replay one runs on a re-evaluation keeper |
 
+**Correction (Review's final round on #1089, done in #1090):** three covered rows overstated, and count as partly covered: 7 of the 15, not 4. Their missing checks were added in #1090:
+- `teardownWaitsForTheFailingTurn`: no `expectTrace(failed:)` caller drives a queued failure with a join report. Ported on the twin (`KeeperTurnSkeletonTwinTests.teardownWaitsForTheFailingStep`); `shutdownBatchThatFailsTheLand` now also checks that the report reaches the port before `landDidFail`.
+- `flipWaitsForRegistration`: `registrationAfterOnJoinKeepsTheStamp` lost the negative half (no flip and no frame while the registration is held, through a tick and a sync loop iteration). Ported on the core driver (`TransportAdapterJoinFlipTests.flipWaitsForRegistration`).
+- `drainHeldAtEachAwaitOnTheCore`: T5–T8 didn't count the output AfterFinalize makes after its await (m12). Each now expects `destroyHandlerOutputsDropped == 1` after the drain, and T7 expects 0 while held.
+
 The dead leftovers the audit found are deleted in this round: the actor-only hooks with no caller (S-6), `syncThenTick`, `runSyncOnlyTurn`, `Site`, `TickKind`, `HeldLoopStartClock` and the unused `ActionHandlerIndexTests` fixtures.
 
 ## Step 1: the refresh at 3c728337 (main after PR C)
