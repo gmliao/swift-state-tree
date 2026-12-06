@@ -2,6 +2,12 @@
 
 **Status:** rev 16.2 of #546's B1 and B2, plan only. **Under review: B1 (§3) and the cross-core seam (§4.2 with §4.2.1–§4.2.3), with §2's gate as it applies to them.** B2 (§4.1, §4.3–§4.7) is **deferred to #954, kept as its design input** (the maintainer, 2026-12-05, #546 issuecomment-7434494815). The plan replaces B1 and B2 of `2026-11-19-adapter-turn-core-rewrite.md` (rev 13: §3.2 "B1" and "B2", §3.3 as it applies to B2, §3.4). That plan stays the record of B0, E, L1 and the B3–B6 outlines; L2 has its own plan (`2026-11-20-remove-adapter-off-mode.md`, done). Code waits for K2-3 (#700) to merge (§7).
 
+**Rev 16.3 (2026-12-06), a note after #954's plan rev 0.2** (`plan/954-chain-api` @ cc019f34). It records decisions taken since rev 16.2; the reviewed text below is unchanged except where a bullet says so:
+- **B2 waits for #954's step 3** (the chain engine). B2 is written directly on the chain API as #954's first merged adopter (#954 §2.3, step 4). No hand-stitched B2 comes before it. §4.1 and §4.3–§4.7 stay B2's design input to #954, as rev 16 says.
+- **The adapter's actor is erased, decided in #954 §5.3** (the maintainer, 2026-12-05: decide it in the plan, with no later host A/B). This replaces #1097 rev 2b §5's measurement after its step 3. `LandOps` (#1097) is the land's one erasure point, shared by the keeper's model and the adapter's machine; B2 consumes it and adds no erasure of its own. Which adapter sites go through it is #1097 rev 3's adapter audit, which neither plan redoes.
+- **B1's machine is non-generic** (changes §3's second bullet, for Review). B1's machine is empty, so `AdapterMachine` carries no `State` and needs no parameter; #1097 §9 asks for a non-generic adapter machine from B1. §3's reason for `AdapterMachine<State>` was B2's State-typed queries, which now go through `LandOps`. The actor `TransportAdapter<State>` stays generic in B1, so if #1097's step 0 lint (no generic `TurnActor`) has landed, B1's PR takes an allow-list entry for it, stated as temporary; B2 removes the entry when it erases the actor.
+- **D27 (Review's #1099 round):** each output commit runs no user code after its final fail-stop check. B2's sync commit is #1099's site (the typed tables' owned copy, `SyncTables.swift`:1255, :1525–1557); #954 §4.8 sets the rule and the tripwire for B2's commit.
+
 **Rev 16.2 (2026-12-05)** answers Review r6's scoped read (rev 16.1 @ d0dfe552: 3 must-fix, 5 should, 2 nits). Closed in r6: the old MF-2 and MF-3, S-a, S-e, S-g and the nit. Each point was read at 3c728337, with #1089's head for the lint count:
 - **MF-1:** the guard is its own first statement at each nested site, before the view is built. The phase, the settle and the in-step supersede all use that order, and each busy fixture asserts zero view builds and zero keeper calls besides the refusal (§4.2).
 - **MF-2:** the in-step join's seam drives the real `performJoin`. Inside the adapter's real admission callback, it enters an adapter answer, `flush` or read synchronously, then admits. `joinInlineForTesting` and its reply box are gone (§4.2).
@@ -729,6 +735,8 @@ The first two risks are the seam's. The last three (a stale act, the splits' tim
 - **The A/B** (§2): above +400 instructions per phase, B2 stops for the maintainer.
 
 ## Probes
+
+- **Rev 16.3:** no new probe. It records decisions; the chain and `package` points are probed in #954's plan (P7, P8). The non-generic B1 machine is empty, so it holds no `State`-typed member to probe; B1's build is its check.
 
 Rev 16 adds no claim and runs no probe: it moves sections between "under review" and "deferred". The probes that back B2's deferred sections (P10's fence, P13) stay here as #954's inputs.
 
