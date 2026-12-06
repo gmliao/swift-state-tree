@@ -186,6 +186,8 @@ final class TestClock: TurnClock, @unchecked Sendable {
     private var inFlight = 0
     /// Instants whose woken sleeps are held, with how many wakes to let through first.
     private var held: [Int64: Int] = [:]
+    /// Every sleep's return is held, woken or cancelled (`holdEveryReturn`).
+    private var holdsEveryReturn = false
 
     init(fixture: Fixture) {
         self.fixture = fixture
@@ -263,6 +265,13 @@ final class TestClock: TurnClock, @unchecked Sendable {
         lock.withLock { held[TurnInstant.seconds(seconds).nanoseconds] = skipping }
     }
 
+    /// Every sleep, woken or cancelled, then waits at "return deadline N" before it returns, keyed
+    /// by its target, not by the order sleeps reach the clock. The wait isn't cancellable: a
+    /// cancelled sleeper's hop stays held until the test opens its target's gate (#1076).
+    func holdEveryReturn() {
+        lock.withLock { holdsEveryReturn = true }
+    }
+
     static func gate(for instant: TurnInstant) -> String {
         let nanoseconds = instant.nanoseconds
         if nanoseconds % 1_000_000_000 == 0 { return "deadline \(nanoseconds / 1_000_000_000)" }
@@ -308,6 +317,9 @@ final class TestClock: TurnClock, @unchecked Sendable {
         }
         if hold {
             _ = await fixture.waitUnlessCancelled("resume \(gate)")
+        }
+        if lock.withLock({ holdsEveryReturn }) {
+            await fixture.wait("return \(gate)")
         }
         lock.withLock { inFlight -= 1 }
     }

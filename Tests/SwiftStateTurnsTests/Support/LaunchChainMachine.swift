@@ -40,6 +40,9 @@ struct LaunchChainMachine: TurnMachine {
     static let chainKey = "chain"
     /// The output of the chain's first step.
     static let firstStep = 1
+    /// The outputs of the chain's terminal step, at its cap or at `.stop` (#1076's oracle).
+    static let cappedStep = 2
+    static let stoppedStep = 3
 
     var steps: Int = 0
     var cap: Int = 0
@@ -84,6 +87,7 @@ struct LaunchChainMachine: TurnMachine {
 
     private mutating func end(_ cause: StopCause, _ turn: inout Turn<LaunchChainMachine>) {
         stopped = cause
+        turn.emit(cause == .cap ? Self.cappedStep : Self.stoppedStep, for: Self.chainKey)
         if let starter { turn.reply(to: starter, .success(steps)) }
         starter = nil
     }

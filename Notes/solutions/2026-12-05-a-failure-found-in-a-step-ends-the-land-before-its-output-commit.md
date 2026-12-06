@@ -37,4 +37,5 @@ The output gate guards only the enqueue (`if !outputGate.isClosed`). The output 
 
 - When a failure can be found inside a step, list every commit that the step's output phase makes, not only its sends, and apply the failure before the first one. A closed gate that drops frames doesn't undo state commits made around them.
 - When a refusal moves from a mailbox to direct application, check that it is applied at the same point the mailbox was read, not at the next backstop.
+- The output phase can find a failure too: user code that the sync plan runs (a policy's closure) can call the facade, and the refusal closes the gate while the plan is built. Re-check the gate at the commit itself, after the last user code that runs before it, not only before the phase (#1095).
 - Pin it with a counter that tells the two application points apart (here `lateReentriesApplied` stays 0), not only with "the land failed".

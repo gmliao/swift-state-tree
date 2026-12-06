@@ -950,6 +950,55 @@ struct JoinFlipAfterNotedFailureTests {
         try #require(await withinHangBound { await f.keeper.waitUntilDrained() }, "the land never drained")
     }
 
+    @Test("a sync plan whose user code calls the facade commits nothing: the ready join doesn't flip, no frame goes out (#1095)")
+    func planTimeReentryCommitsNothing() async throws {
+        let f = await makeFixture(tick: true)
+        // A joined member, which would get the phase's diff.
+        let s0 = SessionID("s0"), s1 = SessionID("s1")
+        try await joinOnTickLand(f, session: s0, player: PlayerID("p0"))
+        // A second join, ready to flip in the next phase.
+        await f.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
+        let returned = TestGate(), joinGate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinReturned) { await returned.arrive() }
+            .on(.joinSyncRequested) { await joinGate.arrive() }
+            .hook)
+        let join = Task { try await joinInTurn(f, session: s1, player: PlayerID("p1")) }
+        try #require(await returned.waitForArrivals(1), "the keeper join didn't return")
+        await f.keeper.stepTickOnce()
+        returned.open()
+        try #require(await joinGate.waitForArrivals(1), "the join didn't register")
+        try #require(await f.adapter.hasJoinsAwaitingSyncForTesting(), "a ready, unflipped join")
+
+        // The next phase's plan runs user code that calls the facade (the plan's last step, as a
+        // policy closure would): the refusal closes the gate while the plan is built.
+        let reentry = TickReentry()
+        let keeper = f.keeper
+        reentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: user code a sync plan runs calls the facade, which refuses it
+        await f.adapter.setSyncPlanFaultForTesting { _ = reentry.fire() }
+        let framesBefore = await f.sent.frames.count
+        let flipsBefore = await f.adapter.inTurnJoinFlips
+        let commitsBefore = await f.adapter.syncPhaseCommitsForTesting
+        await f.keeper.stepTickOnce()
+        #expect(f.keeper.failure?.kind == .keeperReentry, "\(String(describing: f.keeper.failure))")
+        #expect(await f.keeper.reentriesAppliedInCallForTesting >= 1, "the phase's call out applied the refusal")
+        // The commit never ran, so the caches and the lag entries it writes didn't move.
+        #expect(await f.adapter.syncPhaseCommitsForTesting == commitsBefore, "the plan was committed")
+        // The plan was dropped: no flip committed, nothing enqueued.
+        #expect(await f.adapter.isJoiningInTurn(s1), "the join didn't flip")
+        #expect(await f.adapter.inTurnJoinFlips == flipsBefore, "no flip committed")
+        #expect(await withinHangBound { await f.adapter.waitForOutboundIdleForTesting() })
+        #expect(await f.sent.frames.count == framesBefore, "no frame of that phase went out")
+        #expect(await !f.sent.kinds(for: s1).contains("joinResponse"), "no JoinResponse")
+
+        joinGate.open()
+        await f.adapter.installHolds(nil)
+        await f.adapter.setSyncPlanFaultForTesting(nil)
+        let completed = try? await join.value.completedInTurn
+        #expect(completed != true, "the join's waiter isn't resolved as joined")
+        await f.keeper.waitUntilDrained()
+    }
+
     @Test("a rebind to another adapter during the hold doesn't escape the noted failure (#704, plan test 8)")
     func rebindDoesNotEscapeTheNote() async throws {
         let f = await makeFixture(tick: true)
