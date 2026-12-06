@@ -362,6 +362,13 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onResumeForTesting: ((InputID) -> Void)?
+    /// Tests: called in a deadline's entry right after it closed `request` with `.deadline`,
+    /// before its `handleAbandoned` steps, so a test can post mail that steps in between (#954
+    /// step 1, MF-2).
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var onDeadlineClosedForTesting: ((RequestID) -> Void)?
     /// The next boundary's ordinal, counted over every step the core dispatches (inputs,
     /// releases, follow-ups, answers, completions, timers, abandonments) and every entry's own
     /// work (an admission, a completion, a deadline, a timer, a gate's return; plan §3.9); a mailbox

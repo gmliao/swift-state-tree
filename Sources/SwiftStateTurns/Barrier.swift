@@ -253,6 +253,14 @@ extension Turn {
     @inlinable public func waiterCount(on key: M.BarrierKey) -> Int {
         core.rt.barrierCounts[key] ?? 0
     }
+
+    /// Whether `caller` still waits for its answer now: it has its continuation, no answer is
+    /// fixed for it, and its `.cancelsCall` task isn't cancelled. #954's flows read their caller's
+    /// cancel here, at the seam that acts on it, never from a snapshot carried into a later step
+    /// (#954 step 1, MF-1).
+    @inlinable package func callerWaits(_ caller: InputID) -> Bool {
+        core.waiters[caller] != nil && core.rt.settling[caller]?.answer == nil && !core.isCancelled(caller)
+    }
 }
 
 extension MailTurn {
