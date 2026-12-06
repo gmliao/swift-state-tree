@@ -299,3 +299,43 @@ extension ProbeOps {
         )
     }
 }
+
+// MARK: - CF, CFN, CFI: C behind a generic facade (#1097 rev 3, the maintainer's question)
+
+extension ErasedLand {
+    /// A no-op isolated call, as `LiveLandTurns.startOwned()`, which `LandKeeper.submitAction`
+    /// awaits before it forwards.
+    public func startOwned() {}
+}
+
+/// A generic facade over the non-generic core, as `LandKeeper<State>` is over `LiveLandTurns`:
+/// the table is built here, inside the generic facade (`libraryBuilt`), and every entry forwards.
+public actor FacadeLand<State: ProbeState & ProbeStateBase> {
+    @usableFromInline let core: ErasedLand
+
+    public init() {
+        core = ErasedLand(ops: .libraryBuilt(for: State.self))
+    }
+
+    public func setUp() async { await core.setUp() }
+
+    /// CF: isolated to the generic facade, with the two awaited hops `LandKeeper.submitAction`
+    /// makes (`startOwned`, then the submit).
+    public func act(_ action: State.Action) async throws -> State.Reply {
+        await core.startOwned()
+        return try await core.act(action) as! State.Reply
+    }
+
+    /// CFN: the same forward, nonisolated: no hop onto the facade itself.
+    public nonisolated func actNonisolated(_ action: State.Action) async throws -> State.Reply {
+        await core.startOwned()
+        return try await core.act(action) as! State.Reply
+    }
+
+    /// CFI: CFN, `@inlinable`: compiled in the caller's module, specialized there.
+    @inlinable
+    public nonisolated func actInlinable(_ action: State.Action) async throws -> State.Reply {
+        await core.startOwned()
+        return try await core.act(action) as! State.Reply
+    }
+}

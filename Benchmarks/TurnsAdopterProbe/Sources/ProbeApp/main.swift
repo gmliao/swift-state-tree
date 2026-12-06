@@ -1,10 +1,13 @@
 // The adopter: its own state, action and a wide reply (32 bytes, past an existential's inline
-// buffer). Usage: ProbeApp <G|E|EI|C|CL> [actions]
+// buffer). Usage: ProbeApp <G|E|EI|C|CL|CF|CFN|CFI> [actions]
 //   G: ProbeLib's generic actor, GenericLand<GameState>.
 //   E: the same actor declared here, concrete (as a macro would emit it).
 //   C: ProbeLib's non-generic ErasedLand, with this module's table.
 //   EI: as E, with the machine's hot path @inlinable (InlinableProbeMachine).
 //   CL: as C, with the table built in ProbeLib generically (ProbeOps.libraryBuilt).
+//   CF: CL behind ProbeLib's generic facade actor FacadeLand<GameState>, with the two awaited
+//   hops LandKeeper.submitAction makes (#1097 rev 3). CFN: CF's forward nonisolated. CFI: CFN
+//   @inlinable.
 
 import Foundation
 import ProbeLib
@@ -129,8 +132,29 @@ case "CL":
         let reply = try await land.act(GameAction(delta: i & 3)) as! GameReply
         checksum &+= reply.hp &+ reply.y
     }
+case "CF":
+    let land = FacadeLand<GameState>()
+    await land.setUp()
+    for i in 0 ..< n {
+        let reply = try await land.act(GameAction(delta: i & 3))
+        checksum &+= reply.hp &+ reply.y
+    }
+case "CFN":
+    let land = FacadeLand<GameState>()
+    await land.setUp()
+    for i in 0 ..< n {
+        let reply = try await land.actNonisolated(GameAction(delta: i & 3))
+        checksum &+= reply.hp &+ reply.y
+    }
+case "CFI":
+    let land = FacadeLand<GameState>()
+    await land.setUp()
+    for i in 0 ..< n {
+        let reply = try await land.actInlinable(GameAction(delta: i & 3))
+        checksum &+= reply.hp &+ reply.y
+    }
 default:
-    FileHandle.standardError.write(Data("usage: ProbeApp <G|E|EI|C|CL> [actions]\n".utf8))
+    FileHandle.standardError.write(Data("usage: ProbeApp <G|E|EI|C|CL|CF|CFN|CFI> [actions]\n".utf8))
     exit(2)
 }
 print("arm=\(arm) actions=\(n) checksum=\(checksum)")
