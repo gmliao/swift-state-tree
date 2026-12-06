@@ -492,6 +492,13 @@ extension LandKeeper {
         turnSide.replay?.recordedPassMismatches.removeValue(forKey: tickId)
     }
 
+    /// Tests only, re-evaluation keepers: removes the queued input with `sequence`, as a queue
+    /// that changed across a replay pass's await would (#1090).
+    func removePendingItemForTesting(sequence: Int64) {
+        precondition(liveTurns == nil, "removePendingItemForTesting writes a re-evaluation keeper's queue")
+        model.pendingItems.removeAll { $0.sequence == sequence }
+    }
+
     /// Re-evaluation only: move the shared sequence counter forward to a recorded watermark.
     ///
     /// The counter is never moved back. If replay has already taken more numbers than live did,

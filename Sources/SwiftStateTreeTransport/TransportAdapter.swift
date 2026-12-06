@@ -752,6 +752,9 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// Admissions made by the keeper's in-turn callback (tests only).
     private(set) var inTurnAdmissionCountForTesting = 0
+    /// Tests: how many in-turn sync phases the keeper entered (`runSyncPhaseInTurnIsolated`),
+    /// whether or not planning ran.
+    private(set) var syncPhasesEnteredForTesting = 0
 
     /// Set when a sync plan failed (its encodes may have allocated key slots in the encoders'
     /// dynamic key tables that no client learned, the frames were never sent).
@@ -3038,6 +3041,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         recording: InTurnSyncRecording? = nil
     ) -> InTurnSyncOutput {
         assert(inTurnSyncStreamDrafts.isEmpty, "sync-stream drafts left from an earlier phase")
+        syncPhasesEnteredForTesting += 1
         let result = runSyncPhaseInTurnResult(state: state, events: events, includeSync: includeSync, recording: recording)
         let drafts = inTurnSyncStreamDrafts
         inTurnSyncStreamDrafts = []

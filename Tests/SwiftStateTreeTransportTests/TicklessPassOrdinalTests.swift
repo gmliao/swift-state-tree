@@ -503,7 +503,7 @@ struct TicklessPassOrdinalTests {
         let earlier = Task { try? await f.emit(1, 1) }
         #expect(await record.waitForArrivals(1), "the earlier action's record is held")
         let action = Task { try? await f.emit(1, 7) }
-        #expect(await withinHangBound { await queued.wait(count: 2) }, "the action is queued behind the held turn")
+        #expect(await queued.wait(count: 2), "the action is queued behind the held turn")
         await f.keeper.submitLandFailure(LandFailure(
             kind: .syncEncode, detail: "test failure", position: LandFailurePosition(stage: .syncPhase)
         ))

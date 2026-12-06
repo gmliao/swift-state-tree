@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct ShutdownTurnState: StateNodeProtocol {
@@ -97,7 +98,7 @@ private func makeShutdownDefinition(tick: Bool, destroyWhenEmpty: Bool = false) 
                 }
             }
             Lifetime {
-                // Started by the test (`runEmptyRoomShutdownForTesting`), not by the timer.
+                // Fired by the test (`destroyTimerFired` with the armed ticket), not by the clock.
                 DestroyWhenEmpty(after: .seconds(3600)) { _, _ in }
                 OnFinalize { state, _ in
                     state.log.append("finalize")
@@ -413,6 +414,48 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
+    /// On the core (#1090; the actor drove its drain body under its `.inputDrain` hold). The stop
+    /// queues its shutdown input; at the end of the stop's step the empty-room timer's firing is
+    /// posted, so it steps before the queued input drain and starts the drain first. That drain
+    /// drops the shutdown input, which never applies, and the stop joins it: it stays parked
+    /// while the drain is held at its start and returns once the destruction completes. The cause
+    /// stays the empty-room timeout.
+    @Test("Tickless: an empty-room drain that starts before the shutdown turn drops its input; forceShutdown waits for that drain")
+    func emptyRoomDrainBeforeTheTurn() async throws {
+        let keeper = try await makeKeeper(.inTurn, destroyWhenEmpty: true)
+        let signals = KeeperProbeSignals()
+        await keeper.setInTurnProbeForTesting(signals.probe)
+        try await join(keeper, .inTurn, [(p1, c1, s1)])
+        try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
+        #expect(await keeper.playerCount() == 0)
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        await fireTimerAfterTheStopStep(core, ticket)
+        let drainStart = WatermarkGate()
+        defer { drainStart.release() }
+        await keeper.installHolds(holdsDrainStart: true) { point in
+            if point == .drainStart { await drainStart.enterAndWait() }
+        }
+
+        let stopReturned = EventLog()
+        let shutdown = Task { await keeper.forceShutdown(); stopReturned.append("stop returned") }
+        guard await drainStart.waitUntilEntered("the timer's drain starts") else { return }
+        #expect(signals.count("shutdown-queued") == 1, "the stop never queued its shutdown input")
+        #expect(await core.shutdownTurnAppliedForTesting() == false, "the shutdown input applied before the drain")
+        // Read on the core (Review r2 on #1092): the stop is parked, still waiting for its turn,
+        // with its caller among the drain's waiters; an empty log alone would also fit a stop
+        // answered early whose task hasn't run yet.
+        let parked = await core.parkedStopForTesting()
+        #expect(parked.awaitingItsTurn && parked.drainWaiters == 1, "the stop isn't parked: \(parked)")
+        #expect(stopReturned.events.isEmpty, "the stop returned before the destruction completed")
+        drainStart.release()
+        guard await stopReturned.waitFor("stop returned") else { Issue.record("the stop never returned"); return }
+        await shutdown.value
+        #expect(keeper.destructionCause == .emptyTimeout)
+        #expect(await core.shutdownTurnAppliedForTesting() == false, "the dropped shutdown input applied")
+        #expect(await keeper.currentState().log == ["join:p1", "leave:p1", "finalize"])
+    }
+
     /// The core's version (K2-3): the core takes no `.inputDrain` hold, so the failure is posted
     /// from the hook after the leave's own step (`onInputSteppedForTesting`, step "leave"). It
     /// is stepped before the leave's queued `.inputDrainDue`, which would apply its OnLeave.
@@ -572,6 +615,30 @@ private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns<ShutdownTurnSt
             guard name == "leave", fired.take() else { return }
             core.assumeIsolated { $0.sendNoted(.failLandForTesting(failure)) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the leave's step; it posts the failure as the next input
         }
+    }
+}
+
+/// At the end of the stop's step (`onInputSteppedForTesting`, step "shutdown"), posts the empty
+/// room timer's firing with `ticket` as the core's next input: it steps before the input drain the
+/// stop queued behind it.
+private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns<ShutdownTurnState>, _ ticket: DestroyTicket) {
+    let fired = LeaveStepOnce()
+    core.store.withSide { side in
+        side.onInputSteppedForTesting = { [unowned core] name in
+            guard name == "shutdown", fired.take() else { return }
+            core.assumeIsolated { $0.sendNoted(.destroyTimerFired(ticket)) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the stop's step; it posts the timer's firing as the next input
+        }
+    }
+}
+
+extension LiveLandTurns {
+    /// Whether the tickless shutdown input applied (`completeShutdownTurn`).
+    fileprivate func shutdownTurnAppliedForTesting() -> Bool { core.read { $0.shutdownTurnApplied } }
+
+    /// Whether the stop still waits for its shutdown turn, and how many callers wait for the
+    /// drain (the core's barrier, key `.drained`, #953).
+    fileprivate func parkedStopForTesting() -> (awaitingItsTurn: Bool, drainWaiters: Int) {
+        (core.read { $0.stopPhase == .awaitingShutdownTurn }, core.barrierKeysForTesting.filter { $0 == .drained }.count)
     }
 }
 

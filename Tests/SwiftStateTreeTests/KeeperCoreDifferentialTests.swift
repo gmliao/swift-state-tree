@@ -838,6 +838,8 @@ enum CoreDiffHandlerReentry {
     nonisolated(unsafe) private static var hooks: [String: @Sendable () -> Void] = [:]
     static func register(_ landID: String, _ hook: @escaping @Sendable () -> Void) { lock.withLock { hooks[landID] = hook } }
     static func clear(_ landID: String) { _ = lock.withLock { hooks.removeValue(forKey: landID) } }
+    /// Whether a registered hook is still unfired.
+    static func isArmed(_ landID: String) -> Bool { lock.withLock { hooks[landID] != nil } }
     static func fire(_ landID: String) {
         // One-shot.
         let hook = lock.withLock { hooks.removeValue(forKey: landID) }
@@ -876,6 +878,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
     /// How many phases answer `followUp`, then none. Finite by default: a follow-up answered on
     /// every phase chains sync-only turns that never suspend (#1074).
     var followUpPhasesLeft = 1
+    /// Drafts every sync phase returns, whatever its result: a phase that ran leaves them in the
+    /// record, so a case can tell a phase that didn't run from one that recorded nothing.
+    var phaseDrafts: [SyncStreamDraft] = []
     /// The writer-drain wait blocks until cancelled (K2-2 commit 3c), logging "drain entered"
     /// and "drain cancelled" in `drainEntered`.
     var drainBlocks = false
@@ -1053,7 +1058,8 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
             trace.append("re-enter submitSyncStream")
             keeper.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the synchronous callback the sentinel refuses
         }
-        guard includeSync else { return InTurnSyncOutput(.notRequested) }
+        let drafts = lock.withLock { phaseDrafts }
+        guard includeSync else { return InTurnSyncOutput(.notRequested, syncStream: drafts) }
         // The follow-up answers for `followUpPhasesLeft` phases, then none (a case that must
         // not chain follow-ups forever, K2-2 commit 3c).
         let followUp: FollowUp = lock.withLock {
@@ -1063,9 +1069,9 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
             return self.followUp
         }
         switch followUp {
-        case .deferred: return InTurnSyncOutput(.deferredBackPressure)
-        case .keptEvents: return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: [], keepsEvents: true)
-        case .none, .joinsAwaiting: return InTurnSyncOutput(.committed(clearDirtyFlags: true))
+        case .deferred: return InTurnSyncOutput(.deferredBackPressure, syncStream: drafts)
+        case .keptEvents: return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: drafts, keepsEvents: true)
+        case .none, .joinsAwaiting: return InTurnSyncOutput(.committed(clearDirtyFlags: true), syncStream: drafts)
         }
     }
 }
@@ -2662,6 +2668,15 @@ struct KeeperCoreDifferentialTests {
     @Test("The tokenless step: a .tickDue carries no binding token, its handler reaches a guarded entry outside callOut, the refusal closes the gate, and the land ends in that same step before its output step: no event and no sync phase (§4.2 point 3, plan §14.2; #1089 r1 MF-1)")
     func tokenlessStepBackstop() async throws {
         let pair = try await TracePair.make("tokenless")
+        // Control (Review on #1089, S-B): a tick whose phase runs records the phase's draft, so
+        // the refused tick's empty sync output below can fail.
+        pair.coreTransport.phaseDrafts = [outputDraft(1)]
+        await pair.tick()
+        let recorder = try #require(await pair.source.getReevaluationRecorder())
+        let controlFrames = await recorder.getAllFrames()
+        #expect(controlFrames.flatMap(\.syncOutputs).contains { $0.broadcastHash == 0xbeef_0001 }, "control: the phase's draft was recorded")
+        let tickIDsBefore = Set(controlFrames.map(\.tickId))
+        pair.coreTransport.phaseDrafts = [outputDraft(2)]
         CoreDiffHandlerReentry.register(pair.coreLandID) { [source = pair.source] in
             source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
         }
@@ -2672,7 +2687,7 @@ struct KeeperCoreDifferentialTests {
         // The land failed in the tick's own step: one tick stepped, and its record is the failure's.
         let coreFailure = await pair.harness.differentialRead().failure
         #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
-        #expect(await pair.harness.steppedCount("tickDue") == 1)
+        #expect(await pair.harness.steppedCount("tickDue") == 2, "the control tick, then the refused one")
         // One refusal, applied by the output step's check, not by the frame's backstop.
         #expect(await pair.source.reentryViolationsForTesting - violationsBefore == 1)
         #expect(await pair.source.lateReentriesAppliedForTesting == lateBefore)
@@ -2682,16 +2697,27 @@ struct KeeperCoreDifferentialTests {
         let close = try #require(trace.firstIndex { $0.hasPrefix("closeOutputs keeperReentry") }, "the refusal closed the gate: \(trace)")
         let after = trace[close...].filter { $0.hasPrefix("runSyncPhaseInTurn") }
         #expect(after.isEmpty, "the phase ran after the close: \(after)")
-        // The record (Review r2 on #1089, S-B): the refused tick's frame holds the terminal entry,
-        // with no `endsInputs` (the handler ran), and the tick's own record with its hash; no
-        // sync output, because no phase ran.
-        let recorder = try #require(await pair.source.getReevaluationRecorder())
+        // The record (Review r2 on #1089, S-B): the refused tick's frame, selected by its tick ID,
+        // holds the terminal entry, with no `endsInputs` (the handler ran), and the tick's own
+        // record: its hash and the handler's two events. No sync output and no seed or phase
+        // marker, because no phase ran.
         let frames = await recorder.getAllFrames()
-        let refusedTick = try #require(frames.last, "the refused tick has a frame")
+        let newFrames = frames.filter { !tickIDsBefore.contains($0.tickId) }
+        try #require(newFrames.count == 1, "one new frame, the refused tick's: \(newFrames.map(\.tickId))")
+        let refusedTick = newFrames[0]
         #expect(refusedTick.landFailure?.kind == .keeperReentry, "\(String(describing: refusedTick.landFailure))")
         #expect(refusedTick.landFailure?.position.endsInputs == nil, "the handler ran: the failure doesn't end the tick's inputs")
         #expect(refusedTick.stateHash != nil, "the tick's own record kept its hash")
+        let events = refusedTick.serverEvents
+        #expect(events.count == 2, "the handler's two events: \(events.map(\.sequence))")
+        #expect(events.allSatisfy { $0.tickId == refusedTick.tickId && $0.target.kind == "all" && $0.target.ids.isEmpty },
+                "\(events.map { ($0.tickId, $0.target.kind, $0.target.ids) })")
+        if events.count == 2, let before = refusedTick.sequenceBeforeTickHandler {
+            #expect(events[0].sequence >= before && events[0].sequence < events[1].sequence, "in emit order, after the handler began: \(before) \(events.map(\.sequence))")
+        }
+        #expect(refusedTick.syncMarkers.isEmpty, "no seed or phase marker: \(refusedTick.syncMarkers.map(\.kind))")
         #expect(refusedTick.syncOutputs.isEmpty, "no sync output for the refused tick: \(refusedTick.syncOutputs.count)")
+        #expect(!frames.flatMap(\.syncOutputs).contains { $0.broadcastHash == 0xbeef_0002 }, "the refused tick's phase draft was recorded")
     }
 
     /// The core's tick through a due sync. A sync due before the tick folds into it (as the fold round trip drives it), so the
@@ -2712,12 +2738,37 @@ struct KeeperCoreDifferentialTests {
         CoreDiffHandlerReentry.register(pair.landID) { [source] in
             source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
         }
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
         defer { CoreDiffHandlerReentry.clear(pair.landID) }
-        let coreLate = await source.lateReentriesAppliedForTesting - coreLateBefore
-        #expect(coreLate == 1, "backstop: core \(coreLate)")
-        let coreFailure = await pair.harness.differentialRead().failure
-        #expect(coreFailure != nil, "core \(String(describing: coreFailure))")
+        // The failure's teardown is held through the second half, so the core is still live and
+        // its second tick reaches the keeper's tick admission, not the closed intake of a core
+        // that has ended (Review r2 on #1092).
+        try await readHoldingFailureTeardown(pair, step: {
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        }, read: {
+            let coreLate = await source.lateReentriesAppliedForTesting - coreLateBefore
+            #expect(coreLate == 1, "backstop: core \(coreLate)")
+            let coreFailure = await pair.harness.differentialRead().failure
+            #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
+            // The actor's second half (#1090), as far as the core reaches it: a failed land steps
+            // no further handler. The hook is one-shot, so it is registered again: a second tick
+            // that ran its handler would fire it and refuse again.
+            let violationsAfter = await source.reentryViolationsForTesting
+            let lateAfter = await source.lateReentriesAppliedForTesting
+            let modelAfter = await pair.harness.differentialRead().model
+            let ticksStepped = await pair.harness.steppedCount("tickDue")
+            CoreDiffHandlerReentry.register(pair.landID) { [source] in
+                source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
+            }
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            #expect(await pair.harness.steppedCount("tickDue") == ticksStepped + 1, "the second tick didn't reach the core's step")
+            #expect(CoreDiffHandlerReentry.isArmed(pair.landID), "the failed land ran the tick handler")
+            let modelLater = await pair.harness.differentialRead().model
+            #expect(modelLater.lastCommittedTickId == modelAfter.lastCommittedTickId, "the failed land committed a tick")
+            #expect(modelLater.state.log == modelAfter.state.log, "the failed land's state changed: \(modelLater.state.log)")
+            #expect(await source.reentryViolationsForTesting == violationsAfter)
+            #expect(await source.lateReentriesAppliedForTesting == lateAfter)
+            #expect(await pair.harness.differentialRead().failure == coreFailure, "the first failure stays")
+        })
     }
 
     @Test("The core's flush sends an input and then asks a query: the query is answered in place, before the queued input steps (§16 item 5)")
@@ -3184,6 +3235,11 @@ extension KeeperCoreDifferentialTests {
         // The port hears of the failure, then of the end, once.
         let teardown = trace.all.filter { $0.hasPrefix("landDidFail") || $0 == "onLandDestroyed" }
         #expect(teardown.count == 2 && teardown.first?.hasPrefix("landDidFail") == true && teardown.last == "onLandDestroyed", "\(trace.all)")
+        // The report's refusal comes first, then the teardown (Review on #1089): `landDidFail`
+        // follows the batch's report, not a step that ran before it.
+        let report = trace.all.firstIndex { $0.hasPrefix("noteJoinInputsConsumed") }
+        let failed = trace.all.firstIndex { $0.hasPrefix("landDidFail") }
+        #expect(report != nil && failed != nil && report! < failed!, "the report, then landDidFail: \(trace.all)")
         #expect(await pair.harness.differentialRead().failure?.kind == .keeperReentry)
     }
 
@@ -6106,4 +6162,59 @@ struct KeeperFacadeDrainWaitTests {
         }
         #expect(await pair.harness.barrierWaitersForTesting(on: .drainEnded) == 0)
     }
+}
+
+/// The input kinds a drain requested before a queued input drain step must leave unapplied.
+enum CoreDiffQueuedInput: String, CaseIterable, Sendable {
+    case action
+    case clientEvent
+}
+
+extension KeeperCoreDifferentialTests {
+    /// Core gap found on #1092: an empty-room drain is requested in the timer's step, and the
+    /// owner starts it later (`.drainStart`, held here). An `.inputDrainDue` stepped in between
+    /// applied the pending inputs although intake was closed. The drain's start drops them
+    /// instead, and their callers get `.landClosed` (`dropPendingInputs`, as the actor's drain).
+    @Test("A drain requested before a queued input drain step: the step applies no pending input, and the drain drops it (#1092)", arguments: CoreDiffQueuedInput.allCases)
+    func drainRequestedBeforeTheInputDrainStep(_ kind: CoreDiffQueuedInput) async throws {
+        let n = 1_092_001
+        let item: LandKeeper<CoreDiffState>.PendingItem
+        switch kind {
+        case .action:
+            item = .action(LandKeeper<CoreDiffState>.PendingActionItem(
+                sequence: 1_000_000, decoded: .value(CoreDiffAction(n: n, fails: false)), handlerIndex: nil, recorded: nil,
+                playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), heldResolverOutputs: [:], resolvedAtTick: -1))
+        case .clientEvent:
+            item = .clientEvent(LandKeeper<CoreDiffState>.PendingClientEventItem(
+                sequence: 1_000_000, typeIdentifier: CoreDiffEvent._payloadWireName, payload: .decoded(CoreDiffEvent(n: n, fails: false)),
+                recorded: nil, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"), resolvedAtTick: -1))
+        }
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "drain-before-input-drain-\(kind)",
+                                           beforeTwin: { await $0.appendPendingItemForTesting(item) })
+        let queued = await pair.harness.differentialRead().model
+        #expect(queued.pendingItems.count == 1 && queued.players.isEmpty, "control: one input queued on an empty land")
+        let hold = WatermarkGate()
+        defer { hold.release() }
+        pair.harness.armedDrainStartGate.arm(hold)
+        let ticket = await armDestroyTicketForTesting(pair.harness)
+        await pair.harness.drive(.destroyTimerFired(ticket))
+        guard await hold.waitUntilEntered("the timer's drain start") else { return }
+        let drainSteps = await pair.harness.steppedCount("inputDrainDue")
+        await pair.harness.drive(.inputDrainDue)
+        guard await pair.harness.waitForInputs(named: "inputDrainDue", count: drainSteps + 1) else { return }
+        let held = await pair.harness.differentialRead().model
+        let applied = kind == .action ? "action:\(n)" : "event:\(n)"
+        #expect(!held.state.log.contains(applied), "the input applied after the drain was requested: \(held.state.log)")
+        #expect(held.pendingItems.count == 1, "the input is left for the drain to drop")
+        hold.release()
+        guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
+        let done = await pair.harness.differentialRead().model
+        #expect(done.pendingItems.isEmpty, "the drain dropped the input")
+        #expect(!done.state.log.contains(applied), "the dropped input applied: \(done.state.log)")
+    }
+}
+
+/// Arms the core's empty-room ticket, as a last leave does, on the core's executor.
+private func armDestroyTicketForTesting(_ core: isolated KeeperCoreHarness<CoreDiffState>) -> DestroyTicket {
+    core.store.withSide { $0.replaceDestroyTicket() }
 }
