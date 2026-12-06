@@ -115,7 +115,7 @@ private func makeDefinition(_ policy: InitializeResolverFailure?) -> LandDefinit
         return Land("init-failure", using: DeadlineTestState.self) {
             Rules { onJoin }
             Lifetime {
-                OnInitialize(resolvers: { _, ctx in InitFailureResolver(landID: ctx.landID) }, body)
+                OnInitialize().prepare({ _, ctx in InitFailureResolver(landID: ctx.landID) }, apply: body)
                 onFinalize
                 destroyWhenEmpty
             }
@@ -124,7 +124,7 @@ private func makeDefinition(_ policy: InitializeResolverFailure?) -> LandDefinit
     return Land("init-failure", using: DeadlineTestState.self) {
         Rules { onJoin }
         Lifetime {
-            OnInitialize(resolvers: { _, ctx in InitFailureResolver(landID: ctx.landID) }, onResolverFailure: policy, body)
+            OnInitialize(onResolverFailure: policy).prepare({ _, ctx in InitFailureResolver(landID: ctx.landID) }, apply: body)
             onFinalize
             destroyWhenEmpty
         }

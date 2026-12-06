@@ -79,9 +79,11 @@ private func makeInputTurnLand() -> LandDefinition<InputTurnTestState> {
                 state.joined -= 1
             }
             HandleAction(InputTurnAddAction.self).validate { _, action, _ in
-                // A negative amount is refused before anything is written (#586).
-                if action.amount < 0 {
-                    throw InputTurnHandlerError()
+                Verdict {
+                    // A negative amount is refused before anything is written (#586).
+                    if action.amount < 0 {
+                        throw InputTurnHandlerError()
+                    }
                 }
             } apply: { state, action, ctx in
                 state.total += action.amount
@@ -92,10 +94,12 @@ private func makeInputTurnLand() -> LandDefinition<InputTurnTestState> {
                 return InputTurnAddResponse(amount: action.amount)
             }
             HandleEvent(InputTurnBumpEvent.self).validate { _, event, _ in
-                // A negative bump is refused (its validate runs are counted).
-                if event.amount < 0 {
-                    InputTurnEventRuns.shared.increment(event.amount)
-                    throw InputTurnHandlerError()
+                Verdict {
+                    // A negative bump is refused (its validate runs are counted).
+                    if event.amount < 0 {
+                        InputTurnEventRuns.shared.increment(event.amount)
+                        throw InputTurnHandlerError()
+                    }
                 }
             } apply: { state, event, _ in
                 state.total += event.amount

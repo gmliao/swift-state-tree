@@ -649,7 +649,7 @@ struct KeeperCorePathTests {
         let definition = Land("core-path-sync-init-failure", using: RoutingPinState.self) {
             Rules {}
             Lifetime {
-                OnInitialize().validate { _, _ in throw SyncInitFailure() } apply: { _, _ in }
+                OnInitialize().validate { _, _ in Verdict { throw SyncInitFailure() } } apply: { _, _ in }
             }
         }
         let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {

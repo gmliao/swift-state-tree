@@ -444,19 +444,23 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
                 }
             }
             HandleAction(CoreDiffAction.self).validate { _, action, _ in
-                if action.fails { throw CoreDiffError(token: action.n) }
+                Verdict {
+                    if action.fails { throw CoreDiffError(token: action.n) }
+                }
             } apply: { state, action, _ in
                 state.log.append("action:\(action.n)")
                 return CoreDiffAck(n: action.n)
             }
             HandleAction(CoreDiffJobAction.self).prepare { _, action, ctx in
                 CoreDiffJobResolver(n: action.n, fails: action.fails, landID: ctx.landID)
-            } validate: { _, _, _, _ in } apply: { state, action, output, _ in
+            } validate: { _, _, _, _ in .accept } apply: { state, action, output, _ in
                 state.log.append("job:\(action.n):\(output?.value ?? -1)")
                 return CoreDiffAck(n: action.n)
             }
             HandleEvent(CoreDiffEvent.self).validate { _, event, _ in
-                if event.fails { throw CoreDiffError(token: event.n) }
+                Verdict {
+                    if event.fails { throw CoreDiffError(token: event.n) }
+                }
             } apply: { state, event, _ in
                 state.log.append("event:\(event.n)")
             }
@@ -467,8 +471,10 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
             Lifetime {
                 // `validate` fires the land's re-entry hook first, when a case registered one.
                 OnInitialize().validate { _, ctx in
-                    CoreDiffHandlerReentry.fire(ctx.landID)
-                    throw CoreDiffError(token: -2)
+                    Verdict {
+                        CoreDiffHandlerReentry.fire(ctx.landID)
+                        throw CoreDiffError(token: -2)
+                    }
                 } apply: { state, _ in state.log.append("init:applied") }
                 // Destroy handlers a failed initialization's drain must skip (#104), so a case
                 // can see that they didn't run (Review r2 on #969).

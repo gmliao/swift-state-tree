@@ -507,8 +507,10 @@ public enum VisibilityTest {
             // validate refuses an unknown id before anything is written (#586): before the
             // lazy spawn, by the id scheme `spawnEntitiesIfNeeded` uses.
             HandleAction(PlaceEntityAction.self).validate { state, action, _ in
-                guard entityExists(action.id, in: state, settings: settings) else {
-                    throw VisibilityTestError.unknownEntity(action.id)
+                Verdict {
+                    guard entityExists(action.id, in: state, settings: settings) else {
+                        throw VisibilityTestError.unknownEntity(action.id)
+                    }
                 }
             } apply: { state, action, _ in
                 spawnEntitiesIfNeeded(&state, settings: settings)

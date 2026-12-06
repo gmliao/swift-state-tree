@@ -73,7 +73,7 @@ private func markerLand() -> LandDefinition<MarkerState> {
                 ctx.services.get(MarkerStats.self)?.note()
             }
             HandleAction(MarkerBuy.self).validate { (_: MarkerState, _: MarkerBuy, ctx: ValidateContext) in
-                ctx.services.get(MarkerBoth.self)?.value ?? -1
+                .accept(ctx.services.get(MarkerBoth.self)?.value ?? -1)
             } apply: { (state: inout MarkerState, _: MarkerBuy, paid: Int, ctx: LandContext) in
                 state.bothInValidate = paid
                 ctx.services.get(MarkerStats.self)?.note()

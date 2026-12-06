@@ -407,10 +407,12 @@ public enum ResolverTest {
                 HandleAction(CallServiceAction.self).prepare { state, action, _ in
                     ServiceCallResolver(action: action, startTick: state.tickCount)
                 } validate: { _, _, serviceCall, _ in
-                    guard let call = serviceCall else {
-                        throw ResolverError.custom("ServiceCallResolver output missing")
+                    Verdict {
+                        guard let call = serviceCall else {
+                            throw ResolverError.custom("ServiceCallResolver output missing")
+                        }
+                        return call
                     }
-                    return call
                 } apply: { state, _, _, call, ctx in
                     state.applied += 1
                     state.lastTag = call.tag

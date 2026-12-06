@@ -16,8 +16,10 @@ private func makeThrowingActionLand() -> LandDefinition<UntypedPayloadState> {
     Land("error-reply", using: UntypedPayloadState.self) {
         ServerEvents { Register(UntypedPayloadTypedEvent.self) }
         Rules {
-            HandleAction(UntypedResponseAction.self).validate { _, _, _ throws in
-                throw ErrorReplyTestError()
+            HandleAction(UntypedResponseAction.self).validate { _, _, _ in
+                Verdict {
+                    throw ErrorReplyTestError()
+                }
             } apply: { _, _, _ in
                 UntypedResponseReply(count: 0)
             }

@@ -213,7 +213,9 @@ private func makeDefinition(ticking: Bool, box: SISubmitterBox? = nil) -> LandDe
                     appendEntry("server:\(input.tag):\(ctx.playerID.rawValue)", to: &state, ctx: ctx)
                 }
                 HandleServerInput(SIFailing.self).validate { _, _, _ in
-                    throw SIError()
+                    Verdict {
+                        throw SIError()
+                    }
                 } apply: { state, input, ctx in
                     appendEntry("failing:\(input.tag)", to: &state, ctx: ctx)
                 }

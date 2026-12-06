@@ -131,8 +131,10 @@ private func perSequenceRules() -> LandRules<PerSequenceTestState, NoServices> {
         }
         HandleAction(PerSequenceThrowingAction.self).validate {
             state, action, _ in
-            if state.refusedTags.contains(action.tag) || PerSequenceRefuseOnce.take(action.tag) {
-                throw PerSequenceHandlerFailure(tag: action.tag)
+            Verdict {
+                if state.refusedTags.contains(action.tag) || PerSequenceRefuseOnce.take(action.tag) {
+                    throw PerSequenceHandlerFailure(tag: action.tag)
+                }
             }
         } apply: { state, action, _ in
             state.total += action.amount
