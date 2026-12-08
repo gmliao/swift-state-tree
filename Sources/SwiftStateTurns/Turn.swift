@@ -182,9 +182,25 @@ public struct Turn<M: TurnMachine>: ~Copyable {
         core.rt.closeRequest(request, .cancelled)
     }
 
-    /// Untracked work. Its result comes back as a control input.
+    /// `TurnWork.effects`, read inside a step: the untracked effects in flight, this step's own
+    /// `run` calls included. In the step of a worker's result that worker is no longer counted:
+    /// the last result's step reads 0, and one that runs the next effect reads 0 before its
+    /// `run` and 1 after. For a machine's test wait that it answers in its steps (#1136), with
+    /// two limits:
+    /// - Such a wait is never re-checked for a worker that returns nothing, since no step runs
+    ///   for it. It needs every counted worker to return an input, or the actor's own
+    ///   `waitForQuiescence(.effects)`.
+    /// - It is for a test's wait only, never for state or outputs. A worker that returns nothing
+    ///   on a machine with a mailbox lowers it without an entry of its own, so a replay can read
+    ///   another value in the same step.
+    package var untrackedEffectsInFlight: Int { core.rt.untrackedEffects }
+
+    /// Untracked work: nothing owns it and nothing cancels it. Its result comes back as a
+    /// control input.
     @inlinable public mutating func run(_ effect: M.Effect) {
         core.rt.effects.append(PendingEffect(effect: effect, request: nil, deadline: nil))
+        // Counted from this step, not from the launch: a read between the two sees it.
+        core.rt.untrackedEffects &+= 1
         core.noteEffect()
         core.rt.dirty = true
     }

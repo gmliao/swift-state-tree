@@ -127,6 +127,18 @@ public struct TurnWork: OptionSet, Sendable {
     public static let requests = TurnWork(rawValue: 2)
     /// Armed timers.
     public static let timers = TurnWork(rawValue: 4)
+    /// Untracked effects (`Turn.run`) in flight (#1136): from the step that calls `run` until
+    /// the actor processes the worker's return, which for a worker with a result is right before
+    /// that result steps. For a test's settle: a machine that runs its work through `run` is
+    /// otherwise read as quiet while a worker is still out. Nothing owns such an effect and
+    /// nothing cancels it, but it can be counted. A follow-up's gate isn't one (`.followUps` has
+    /// it). An untracked effect has no key, so a keyed read counts none. `endAll` doesn't cancel
+    /// an untracked worker, and a control step can still call `run` after it, so a waiter on
+    /// this kind returns when the last worker's return is processed. `package`: its users are
+    /// the package's test drivers.
+    package static let effects = TurnWork(rawValue: TurnWork.effectsRawValue)
+    /// `effects`' bit, for the inlinable count.
+    @usableFromInline static let effectsRawValue: UInt8 = 8
 }
 
 /// Why a request closed without its completion.
