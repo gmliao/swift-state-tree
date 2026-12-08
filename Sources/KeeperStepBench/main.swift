@@ -1,6 +1,6 @@
 // KeeperStepBench (#1097 §8, §10): the keeper's action path, for the per-action instruction count
 // on the measurement host (Benchmarks/KeeperStepBench/run.sh, gate.sh) and, from #1097 PR C, the
-// symbol check of the concrete keeper. Usage: KeeperStepBench <plain|resolved> [actions] | canary
+// symbol check of the concrete keeper. Usage: KeeperStepBench <plain|resolved> [actions] | canary | layout
 // Release builds only: debug numbers mean nothing.
 //   canary: the detector's canary for the fatal job (scripts/check-turns-inlinable.sh). It runs
 //   `TurnsUnspecializedCanary`, a generic actor from SwiftStateTurns, and exits 0 only when the
@@ -16,6 +16,14 @@ import SwiftStateTurns
 TurnDiagnostics.unspecializedStepMode = .fatal
 
 let args = CommandLine.arguments
+if args.count > 1, args[1] == "layout" {
+    // The gate's record of whether the land's state fits an existential's inline buffer (three
+    // words) or lives in a box once the keeper holds it as `any StateNodeProtocol`.
+    let size = MemoryLayout<BenchState>.size
+    let buffer = 3 * MemoryLayout<Int>.size
+    print("layout: BenchState size=\(size) stride=\(MemoryLayout<BenchState>.stride) inline-buffer=\(buffer) \(size <= buffer ? "inline" : "boxed")")
+    exit(0)
+}
 if args.count > 1, args[1] == "canary" {
     // The canary must report, so the mode is `log`, with a hook that counts.
     TurnDiagnostics.unspecializedStepMode = .log
