@@ -115,13 +115,30 @@ Tests/SwiftStateTreeTests/SyncValueSemanticsTests.swift 9 classes in state for t
 
 RULES='plain-data|let-core|machine-file|isolated'
 
+# Runs one awk program of a check and fails when awk exits nonzero or writes to stderr: a syntax
+# error in a program does both. `lint` runs under `if`, where `set -e` is off, so a failed awk
+# would otherwise leave its output empty and the lint would pass without having checked.
+run_awk() {  # check awk args...
+  local check="$1" err rc=0
+  shift
+  err="$(mktemp)"
+  "$@" 2>"$err" || rc=$?
+  if [ "$rc" -ne 0 ] || [ -s "$err" ]; then
+    cat "$err" >&2
+    echo "lint-turns: awk failed in $check" >&2
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+}
+
 # Prints the corpus of one file: `path<TAB>line<TAB>allowed rules<TAB>code`, with `//` comments,
 # one-line `/* */` comments and string literals (one-line and `"""` blocks) removed. Allowed
 # rules: those of a well-formed marker on the line, comma-separated. A malformed marker prints a
 # line `path<TAB>line<TAB>!bad<TAB>` instead.
 strip() {  # path
   # shellcheck disable=SC2016 # awk program, not shell
-  awk -v path="$1" -v rules="$RULES" '
+  run_awk strip awk -v path="$1" -v rules="$RULES" '
     {
       line = $0
       allow = ""
@@ -167,7 +184,7 @@ strip() {  # path
 # next line starts with `&`.
 headers() {
   # shellcheck disable=SC2016 # awk program, not shell
-  awk -F'\t' '
+  run_awk headers awk -F'\t' '
     function flush() {
       if (pending) print hpath "\t" hline "\t" hallow "\t" hkind "\t" hname "\t" htext
       pending = 0
@@ -213,14 +230,14 @@ lint() {  # root
   trap "rm -f '$corpus' '$heads' '$findings'" RETURN
   while IFS= read -r file; do
     [ -n "$file" ] || continue
-    strip "$file" >> "$corpus"
+    strip "$file" >> "$corpus" || return 1
   done < <(find Sources Tests Examples -name '*.swift' -not -path '*/.build/*' -not -path '*/node_modules/*' 2>/dev/null | sort)
-  headers < "$corpus" > "$heads"
+  headers < "$corpus" > "$heads" || return 1
 
   # The rules over the corpus and its headers. A path in the core targets is exempt from
   # plain-data, let-core and machine-file.
   # shellcheck disable=SC2016 # awk program, not shell
-  LINT_ISOLATED="$ISOLATED_BOUNDARIES" LINT_MARKERS="$ALLOW_MARKERS" awk -F'\t' '
+  LINT_ISOLATED="$ISOLATED_BOUNDARIES" LINT_MARKERS="$ALLOW_MARKERS" run_awk rules awk -F'\t' '
     function core(p) { return p ~ /^Sources\/SwiftStateTurns(Macros)?\// }
     # The code (or header text) is everything after its field: a source line may hold tabs.
     function rest(n,   t, i) { t = $0; for (i = 1; i < n; i++) sub(/^[^\t]*\t/, "", t); return t }
@@ -343,17 +360,17 @@ lint() {  # root
         c = (p in markers) ? markers[p] : 0
         if (c + 0 < listedMarkers[p] + 0) print p ": [allow] " c " marker(s), listed " listedMarkers[p] ": lower ALLOW_MARKERS"
       }
-    }' RULES="$RULES" "$heads" "$corpus" > "$findings"
+    }' RULES="$RULES" "$heads" "$corpus" > "$findings" || return 1
 
   # isolated: unmarked assumeIsolated calls per file, against the list.
   # shellcheck disable=SC2016 # awk program, not shell
-  awk -F'\t' '
+  run_awk isolated-count awk -F'\t' '
     $3 != "" && index("," $3 ",", ",isolated,") > 0 { next }
     { code = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", code) }
     code ~ /(^|[^A-Za-z0-9_])assumeIsolated([^A-Za-z0-9_]|$)/ { count[$1]++ }
-    END { for (p in count) print p " " count[p] }' "$corpus" > "$findings.counts"
+    END { for (p in count) print p " " count[p] }' "$corpus" > "$findings.counts" || return 1
   # shellcheck disable=SC2016 # awk program, not shell
-  LINT_COUNTS="$(cat "$findings.counts")" LINT_LISTED="$ISOLATED_BOUNDARIES" awk '
+  LINT_COUNTS="$(cat "$findings.counts")" LINT_LISTED="$ISOLATED_BOUNDARIES" run_awk isolated-list awk '
     BEGIN {
       n = split(ENVIRON["LINT_LISTED"], rows, "\n")
       for (i = 1; i <= n; i++) { split(rows[i], f, " "); if (f[1] != "") listed[f[1]] = f[2] }
@@ -369,11 +386,11 @@ lint() {  # root
         if (c + 0 < listed[p] + 0)
           print p ": [isolated] " c " assumeIsolated call(s), listed " listed[p] ": lower the list in scripts/lint-turns.sh"
       }
-    }' >> "$findings"
+    }' >> "$findings" || return 1
   rm -f "$findings.counts"
 
-  unchecked_state >> "$findings"
-  facade_rule "$heads" "$corpus" >> "$findings"
+  unchecked_state >> "$findings" || return 1
+  facade_rule "$heads" "$corpus" >> "$findings" || return 1
 
   if [ -s "$findings" ]; then
     sort "$findings"
@@ -389,7 +406,7 @@ unchecked_state() {
     return
   fi
   # shellcheck disable=SC2016 # awk program, not shell
-  awk -v path="$file" '
+  run_awk unchecked-state awk -v path="$file" '
     function isVar(l) { return l ~ /^    (@?[A-Za-z_]+(\([^)]*\))? )*var [A-Za-z_]+/ }
     function unguarded(n) {
       print path ":" n ": [unchecked-state] a stored var of TurnCore without #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED / @exclusivity(unchecked) / #endif on the lines above it"
@@ -448,7 +465,7 @@ unchecked_state() {
 # `LandKeeper`'s declaration and extensions there (KeeperOwner.swift since K2-2).
 facade_rule() {  # heads corpus
   # shellcheck disable=SC2016 # awk program, not shell
-  LINT_FACADE="$FACADE_EXCEPTIONS" awk -F'\t' '
+  LINT_FACADE="$FACADE_EXCEPTIONS" run_awk facade awk -F'\t' '
     function rest(n,   t, i) { t = $0; for (i = 1; i < n; i++) sub(/^[^\t]*\t/, "", t); return t }
     function last(n) { sub(/.*\./, "", n); return n }
     function trim(t) { sub(/^[ \t\n]+/, "", t); sub(/[ \t\n]+$/, "", t); return t }
@@ -808,6 +825,17 @@ EOF
   if ! out="$(lint "$dir" 2>&1)"; then
     echo "self-test: the passing fixture failed:"; echo "$out"; return 1
   fi
+  # A check whose awk fails fails the lint instead of passing it (#1120). A shell function stands
+  # in for awk and breaks the unchecked-state program only. It is defined outside the `$( )` and
+  # its case patterns are parenthesized: bash 3.2 (macOS /bin/bash) ends a command substitution at
+  # the `)` of a bare case pattern.
+  # shellcheck disable=SC2329 # the lint's awk calls reach it
+  awk() { case "$*" in (*'[unchecked-state]'*) command awk 'BEGIN {' ;; (*) command awk "$@" ;; esac; }
+  local broken=0
+  out="$(lint "$dir" 2>&1)" || broken=$?
+  unset -f awk
+  [ "$broken" -ne 0 ] || { echo "self-test: a broken awk passed the lint"; echo "$out"; return 1; }
+  grep -q -F "lint-turns: awk failed in unchecked-state" <<<"$out" || { echo "self-test: no 'awk failed in unchecked-state' in:"; echo "$out"; return 1; }
   # Failing fixture: one hit per case.
   cat > "$dir/Sources/App/Bad.swift" <<'EOF'
 // (plain-data: PlainDataLintTests)
