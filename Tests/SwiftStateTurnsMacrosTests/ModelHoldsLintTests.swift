@@ -1266,9 +1266,9 @@ private let modelHoldsRepositoryRoot = URL(fileURLWithPath: #filePath)
 /// The self-test of the text helper this rule replaced (K1b-5a step 2), ported.
 private let modelHoldsFixture = #"""
 actor LandKeeper<State> {
-    private var model: KeeperModel<State>
+    private var model: KeeperModel
 
-    private func withTurn<R>(_ body: (inout KeeperModel<State>) -> R) -> R {
+    private func withTurn<R>(_ body: (inout KeeperModel) -> R) -> R {
         body(&model)
     }
 
@@ -1292,28 +1292,28 @@ actor LandKeeper<State> {
         Submitter { [weak self] in await self?.touches() }
     }
 
-    private func overloadAndAsync(_ m: inout KeeperModel<State>) {
+    private func overloadAndAsync(_ m: inout KeeperModel) {
         let x = lookup(of: 1, entry: 2)
         let s = submitter
     }
 
-    private func badLabelledOverload(_ m: inout KeeperModel<State>) {
+    private func badLabelledOverload(_ m: inout KeeperModel) {
         let x = lookup(of: 1)
     }
 
-    private func logsAName(_ m: inout KeeperModel<State>) {
+    private func logsAName(_ m: inout KeeperModel) {
         log("touches() reachesThroughACall")
     }
 
-    private func badInterpolation(_ m: inout KeeperModel<State>) {
+    private func badInterpolation(_ m: inout KeeperModel) {
         log("count: \(model.count)")
     }
 
     private func helper() { helper(&model) }
 
-    private func helper(_ m: inout KeeperModel<State>) { m.count += 1 }
+    private func helper(_ m: inout KeeperModel) { m.count += 1 }
 
-    private func goodHolder(_ m: inout KeeperModel<State>) {
+    private func goodHolder(_ m: inout KeeperModel) {
         // model is named in a comment only.
         helper(&m)
         clean()
@@ -1324,19 +1324,19 @@ actor LandKeeper<State> {
         }
     }
 
-    private func badDirect(_ m: inout KeeperModel<State>) {
+    private func badDirect(_ m: inout KeeperModel) {
         model.count += 1
     }
 
-    private func badTransitive(_ m: inout KeeperModel<State>) {
+    private func badTransitive(_ m: inout KeeperModel) {
         reachesThroughACall()
     }
 
-    private func badOverload(_ m: KeeperModel<State>) {
+    private func badOverload(_ m: KeeperModel) {
         helper()
     }
 
-    private func badProperty(_ m: inout KeeperModel<State>) {
+    private func badProperty(_ m: inout KeeperModel) {
         let n = readsTheModel
     }
 
@@ -1355,11 +1355,11 @@ actor LandKeeper<State> {
 private func holderFixture(_ body: String) -> String {
     """
     actor LandKeeper<State> {
-        private var model: KeeperModel<State>
+        private var model: KeeperModel
         private var maybe: Int? { nil }
         private func touches() { model.count += 1 }
         private var count: Int { model.count }
-        private func holder(_ m: inout KeeperModel<State>) {
+        private func holder(_ m: inout KeeperModel) {
     \(body)
         }
     }
@@ -1426,9 +1426,9 @@ struct ModelHoldsLintTests {
     func parametersAndClosuresBesideTheModel() {
         let parameter = ModelHoldsLint.check([(path: "LandKeeper.swift", source: """
         actor LandKeeper<State> {
-            private var model: KeeperModel<State>
+            private var model: KeeperModel
             private func touches() { model.count += 1 }
-            private func holder(_ m: inout KeeperModel<State>, touches: Int) { _ = touches }
+            private func holder(_ m: inout KeeperModel, touches: Int) { _ = touches }
         }
         """)])
         #expect(parameter.findings.isEmpty, "\(parameter.findings.joined(separator: "\n"))")
@@ -1436,10 +1436,10 @@ struct ModelHoldsLintTests {
         // the closure runs under the hold.
         let beside = ModelHoldsLint.check([(path: "LandKeeper.swift", source: """
         actor LandKeeper<State> {
-            private var model: KeeperModel<State>
+            private var model: KeeperModel
             private func touches() { model.count += 1 }
             private func plain() { other.run(&model) { touches() } }
-            private func two(_ a: (inout KeeperModel<State>) -> Void, then b: (Int, inout KeeperModel<State>) -> Void) {}
+            private func two(_ a: (inout KeeperModel) -> Void, then b: (Int, inout KeeperModel) -> Void) {}
             private func both() {
                 two({ m in touches() },
                     then: { n, m in touches() })
@@ -1455,12 +1455,12 @@ struct ModelHoldsLintTests {
     func overloadsAgainstTheHold() {
         let report = ModelHoldsLint.check([(path: "LandKeeper.swift", source: """
         actor LandKeeper<State> {
-            private var model: KeeperModel<State>
-            private func f(_ m: inout KeeperModel<State>) {}
+            private var model: KeeperModel
+            private func f(_ m: inout KeeperModel) {}
             private func f(_ n: Int, audit: Bool = false) -> Int { model.count + n }
-            private func g(_ m: inout KeeperModel<State>) {}
-            private func g(_ x: KeeperModel<State>.Snapshot, risky: Bool) -> Int { model.count }
-            private func holder(_ m: inout KeeperModel<State>) {
+            private func g(_ m: inout KeeperModel) {}
+            private func g(_ x: KeeperModel.Snapshot, risky: Bool) -> Int { model.count }
+            private func holder(_ m: inout KeeperModel) {
                 f(&m)
                 _ = f(0)
                 g(&m)
@@ -1504,15 +1504,15 @@ struct ModelHoldsLintTests {
     func barePort(body: String, expected: Int) {
         let source = """
         actor LandKeeper<State> {
-            private var model: KeeperModel<State>
+            private var model: KeeperModel
             private var transport: LandKeeperTransport?
             private var syncs: Bool { transport?.runs(of: self) ?? false }
             private func note() { transport?.note() }
             private func closeGate() {
                 transport?.close() \(ModelHoldsLint.portMarker) closing the gate can't call out again
             }
-            private func callOut<A>(_ m: inout KeeperModel<State>, _ call: (KeeperModel<State>) -> A) -> A { call(m) }
-            private func holder(_ m: inout KeeperModel<State>) {
+            private func callOut<A>(_ m: inout KeeperModel, _ call: (KeeperModel) -> A) -> A { call(m) }
+            private func holder(_ m: inout KeeperModel) {
         \(body)
             }
         }
@@ -1527,7 +1527,7 @@ struct ModelHoldsLintTests {
     private static let ownerFiles: [(path: String, source: String)] = [
         (path: "Sources/SwiftStateTree/Runtime/LandKeeper.swift", source: """
         actor LandKeeper<State> {
-            private var model: KeeperModel<State>
+            private var model: KeeperModel
             private var turnSide: KeeperTurnSide
         }
         """),
@@ -1556,7 +1556,7 @@ struct ModelHoldsLintTests {
         // A new Runtime/ file that never names the keeper: in scope by its declaration.
         let model = """
         extension KeeperModel {
-            mutating func callOut<A>(_ call: (KeeperModel<State>, KeeperTurnSide) -> A) -> A { fatalError() }
+            mutating func callOut<A>(_ call: (KeeperModel, KeeperTurnSide) -> A) -> A { fatalError() }
             mutating func body(_ side: inout KeeperTurnSide) {
         \(body)
             }
@@ -1589,9 +1589,9 @@ struct ModelHoldsLintTests {
     func sideByType(body: String, expected: Int) {
         let model = """
         extension KeeperModel {
-            mutating func callOut<A>(_ call: (KeeperModel<State>, KeeperTurnSide) -> A) -> A { fatalError() }
-            mutating func step(_ body: (inout KeeperModel<State>, inout KeeperTurnSide) -> Void) {}
-            mutating func pair(_ first: (inout KeeperModel<State>, inout KeeperTurnSide) -> Void, then: (KeeperTurnSide) -> Void) {}
+            mutating func callOut<A>(_ call: (KeeperModel, KeeperTurnSide) -> A) -> A { fatalError() }
+            mutating func step(_ body: (inout KeeperModel, inout KeeperTurnSide) -> Void) {}
+            mutating func pair(_ first: (inout KeeperModel, inout KeeperTurnSide) -> Void, then: (KeeperTurnSide) -> Void) {}
             mutating func body(_ s: inout KeeperTurnSide) {
         \(body)
             }
@@ -1625,7 +1625,7 @@ struct ModelHoldsLintTests {
     func sideStoreOnlyInTheFrame(body: String, expected: Int) {
         let model = """
         extension KeeperModel {
-            mutating func lend(_ body: (inout KeeperModel<State>, inout KeeperTurnSide) -> Void) {}
+            mutating func lend(_ body: (inout KeeperModel, inout KeeperTurnSide) -> Void) {}
             mutating func body(_ side: inout KeeperTurnSide, _ store: KeeperSideStore, turn: Turn, behavior: Behavior) {
         \(body)
             }
@@ -1680,10 +1680,10 @@ struct ModelHoldsLintTests {
     func turnSideIsHeld(body: String, expected: Int) {
         let report = ModelHoldsLint.check([(path: "Sources/SwiftStateTree/Runtime/LandKeeper.swift", source: """
         actor LandKeeper<State> {
-            private var model: KeeperModel<State>
+            private var model: KeeperModel
             private var turnSide: KeeperTurnSide
             private func opensScope() -> Int { turnSide.count }
-            private func holder(_ m: inout KeeperModel<State>, _ side: inout KeeperTurnSide) {
+            private func holder(_ m: inout KeeperModel, _ side: inout KeeperTurnSide) {
         \(body)
             }
         }
@@ -1695,10 +1695,10 @@ struct ModelHoldsLintTests {
     func turnSidePathEnd() {
         let report = ModelHoldsLint.check([(path: "Sources/SwiftStateTree/Runtime/LandKeeper.swift", source: """
         actor LandKeeper<State> {
-            private var model: KeeperModel<State>
+            private var model: KeeperModel
             private var turnSide: KeeperTurnSide
             private func opensScope() -> Int { turnSide.count }
-            private func holder(_ m: inout KeeperModel<State>) { _ = opensScope() }
+            private func holder(_ m: inout KeeperModel) { _ = opensScope() }
         }
         """)])
         #expect(report.findings.count == 1)
@@ -1709,7 +1709,7 @@ struct ModelHoldsLintTests {
     @Test("The scope is by declaration, not by a word in the text")
     func scopeByDeclaration() {
         #expect(ModelHoldsLint.inScope("Sources/SwiftStateTree/Runtime/X.swift", "extension KeeperTurnSide {}"))
-        #expect(ModelHoldsLint.inScope("Sources/SwiftStateTree/Runtime/X.swift", "struct KeeperModel<State> {}"))
+        #expect(ModelHoldsLint.inScope("Sources/SwiftStateTree/Runtime/X.swift", "struct KeeperModel {}"))
         #expect(!ModelHoldsLint.inScope("Sources/SwiftStateTree/Runtime/X.swift", "// LandKeeper, KeeperModel\nstruct Other {}"))
         #expect(!ModelHoldsLint.inScope("Tests/X.swift", "extension KeeperModel {}"))
     }
@@ -1718,11 +1718,11 @@ struct ModelHoldsLintTests {
     func barePortPath() {
         let report = ModelHoldsLint.check([(path: "LandKeeper.swift", source: """
         actor LandKeeper<State> {
-            private var model: KeeperModel<State>
+            private var model: KeeperModel
             private var transport: LandKeeperTransport?
             private var syncs: Bool { transport?.runs(of: self) ?? false }
             private var records: Bool { syncs }
-            private func holder(_ m: inout KeeperModel<State>) { _ = records }
+            private func holder(_ m: inout KeeperModel) { _ = records }
         }
         """)])
         #expect(report.findings.count == 1)

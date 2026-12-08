@@ -100,8 +100,8 @@ final class KeeperSideStore: @unchecked Sendable {
 
 /// What #700 K2-1's differential compares from a model and its side: a copy of the model, the
 /// action tables' violations, and the side's per-player service generations.
-struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
-    let model: KeeperModel<State>
+struct KeeperDifferentialRead: Sendable {
+    let model: KeeperModel
     let violations: [String]
     let serviceGenerations: [PlayerID: UInt64]
     let coreWaitsLeft: Int
@@ -130,7 +130,7 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
     /// `barrier` is the core's barrier as the harness reads it (`TurnCore.barrierKeysForTesting`):
     /// every waiter, and the parked `.test` and `.actionJobs` waits among them. The actor's own read
     /// has no barrier.
-    init(model: KeeperModel<State>, side: KeeperTurnSide, barrier: (waiters: Int, tests: Int, actionJobs: Int) = (0, 0, 0)) {
+    init(model: KeeperModel, side: KeeperTurnSide, barrier: (waiters: Int, tests: Int, actionJobs: Int) = (0, 0, 0)) {
         self.model = model
         attachedTransport = side.attachedTransport.map { String(describing: type(of: $0)) } ?? "-"
         attachedSyncsInTurn = side.attachedSyncsInTurn

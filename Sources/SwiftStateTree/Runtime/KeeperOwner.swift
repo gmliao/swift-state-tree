@@ -13,8 +13,8 @@ import Foundation
 /// The owner of a land's state behind the `LandKeeper` facade (K2 plan §3). `.live` holds the
 /// turn core. The replay owner (`.replay`, which keeps today's bodies until #612) is added with
 /// the cutover, where the facade first switches on it.
-enum KeeperOwner<State: StateNodeProtocol>: Sendable {
-    case live(LiveLandTurns<State>)
+enum KeeperOwner: Sendable {
+    case live(LiveLandTurns)
 }
 
 /// The facade's attach and sync queries on the live owner (plan §15, 4d-1). Each is the
@@ -90,7 +90,7 @@ extension LiveLandTurns {
     /// `LandKeeper.settleTurn(via:fence:)`: the `.settle` query. Refused during a step, it
     /// answers `.closed` with the land's failure now, as the keeper's refused settle does (the
     /// step applies the refusal's failure after the call returns).
-    func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome<State> {
+    func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
         guard !refusesDuringStep("settleTurn") else { return .closed(store.drainFlag.failure) }
         guard let owner = ownerKeeper else { return .closed(store.drainFlag.failure) }
         guard case let .settle(outcome) = query(.settle(port: port, owner: owner, generation: fence.generation, deadline: fence.deadline)) else {
@@ -163,7 +163,7 @@ extension LiveLandTurns {
         await keeperHolds.holds.at(.join)
         let cancellation = KeeperCallerCancellation()
         let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation)
-        let reply: KeeperReply<State>
+        let reply: KeeperReply
         do {
             reply = try await withTaskCancellationHandler {
                 try await callNoted(.join(call), cancellation: .ignoresCancel)
@@ -206,7 +206,7 @@ extension LiveLandTurns {
         // The keeper's `.leave`, at the seam the actor path takes it: after the initialization
         // wait, before any check (Review r1 on #1074).
         await keeperHolds.holds.at(.leave)
-        let reply: KeeperReply<State>
+        let reply: KeeperReply
         do {
             reply = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced)), cancellation: .ignoresCancel)
         } catch let error as TurnError where error == .closed {
@@ -271,7 +271,7 @@ extension LiveLandTurns {
             return try result.get()
         }
         let flag = ActionJobCallerCancellation()
-        let reply: KeeperReply<State>
+        let reply: KeeperReply
         do {
             reply = try await withTaskCancellationHandler {
                 try await callNoted(.action(envelope, caller, cancelled: cancelled, cancellation: flag, enforcingLimits: enforcingLimits), cancellation: .ignoresCancel)
@@ -319,7 +319,7 @@ extension LiveLandTurns {
             }
             return try result.get()
         }
-        let reply: KeeperReply<State>
+        let reply: KeeperReply
         do {
             reply = try await callNoted(.clientEvent(event, caller), cancellation: .ignoresCancel)
         } catch let error as TurnError where error == .closed {
@@ -366,7 +366,7 @@ extension LiveLandTurns {
         }
     }
 
-    private nonisolated var isTickless: Bool { definition.lifetimeHandlers.tickHandler == nil }
+    private nonisolated var isTickless: Bool { keeperBehavior.ops.tick == nil }
 }
 
 /// The facade's drain wait on the live owner (plan §15, 4d-4).
@@ -632,21 +632,21 @@ extension LiveLandTurns {
 
     /// `LandKeeper.currentState()`. Refused during a step (4d-5 plan, P-state): the core can't be
     /// read while a step holds it, where the keeper's own read traps. The refusal fails the land
-    /// (`keeperReentry`) and answers an empty `State()`, which no caller can mistake for the
-    /// land's. When the call returns, the land's gate is closed, so no later input is admitted;
+    /// (`keeperReentry`) and answers nil, which the facade turns into an empty `State()` that no
+    /// caller can mistake for the land's. When the call returns, the land's gate is closed, so no later input is admitted;
     /// the failure itself is applied once the step that made the call returns (Review r1 on
     /// #1074).
-    func currentState() -> State {
-        guard !refusesDuringStep("currentState") else { return State() }
+    func currentState() -> (any StateNodeProtocol)? {
+        guard !refusesDuringStep("currentState") else { return nil }
         return core.read { $0.state }
     }
 
     /// `LandKeeper.currentStateLocated()`: the state, its read position and whether the sync
-    /// stream is recorded, from one read. Refused during a step, as `currentState()`: an empty
-    /// state at the position of the last step's end, unrecorded.
-    func currentStateLocated() -> (state: State, position: SyncReadPosition, recordsSyncStream: Bool) {
+    /// stream is recorded, from one read. Refused during a step, as `currentState()`: no state
+    /// (the facade's empty one) at the position of the last step's end, unrecorded.
+    func currentStateLocated() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool) {
         guard !refusesDuringStep("currentStateLocated") else {
-            return (State(), SyncReadPosition(observedTickId: store.debugMirror.lastCommittedTickId, sequence: 0, afterPass: nil), false)
+            return (nil, SyncReadPosition(observedTickId: store.debugMirror.lastCommittedTickId, sequence: 0, afterPass: nil), false)
         }
         let records = recordsSyncStream()
         let position = store.withSide { side in core.read { $0.syncReadPosition(keeperBehavior, side) } }
@@ -727,12 +727,12 @@ extension LiveLandTurns {
 
     /// Tests (the differential's twin, K2-3): a copy of this core's model and the side fields a
     /// twin takes from its source, between steps only.
-    func twinSourceForTesting() -> KeeperTwinSource<State> {
+    func twinSourceForTesting() -> KeeperTwinSource {
         precondition(!refusesDuringStep("twinSourceForTesting"), "twinSourceForTesting: read from inside a step")
         bindOwned()
         return store.withSide { side in
             core.read { model in
-                KeeperTwinSource<State>(
+                KeeperTwinSource(
                     model: copy model, hasTransport: side.attachedTransport != nil, playerServices: side.playerServices,
                     holdPoints: side.holdPoints, auditOn: side.actions.auditOn
                 )
@@ -742,7 +742,7 @@ extension LiveLandTurns {
 
     /// A test read of the model and the side together (`actionTableViolationsForTesting`,
     /// `playerServiceGenerationsForTesting`), between steps only.
-    func modelAndSideForTesting<R>(_ name: String, _ body: (borrowing KeeperModel<State>, borrowing KeeperTurnSide) -> R) -> R {
+    func modelAndSideForTesting<R>(_ name: String, _ body: (borrowing KeeperModel, borrowing KeeperTurnSide) -> R) -> R {
         precondition(!refusesDuringStep(name), "\(name): read from inside a step")
         bindOwned()
         return store.withSide { side in core.read { body($0, side) } }
@@ -751,7 +751,7 @@ extension LiveLandTurns {
     /// `LandKeeper.foldedSyncs`, `supersededSenderRejections` and the model's other plain
     /// counters (4d-5 PR C): one read of the core's model. Refused during a step, it answers
     /// `refused`, as the other counters answer 0.
-    func modelCounter<R>(_ name: String, refused: R, _ body: (borrowing KeeperModel<State>) -> R) -> R {
+    func modelCounter<R>(_ name: String, refused: R, _ body: (borrowing KeeperModel) -> R) -> R {
         guard !refusesDuringStep(name) else { return refused }
         return core.read(body)
     }
@@ -773,7 +773,7 @@ extension LiveLandTurns {
 /// twin runs it on its core, started, on the executor the keeper and the core share (the
 /// keeper's `LandExecutorHost`), so no hop is needed. The async entries forward with `await`.
 extension LandKeeper {
-    nonisolated func forwardSync<R: Sendable>(to live: LiveLandTurns<State>, _ body: @Sendable (isolated LiveLandTurns<State>) -> R) -> R {
+    nonisolated func forwardSync<R: Sendable>(to live: LiveLandTurns, _ body: @Sendable (isolated LiveLandTurns) -> R) -> R {
         live.assumeIsolated { live in
             // The synchronous forwards (setTransport, the reads, the sync queries) don't
             // initialize on the actor path, so they bind only (Review MF1 on #1037).

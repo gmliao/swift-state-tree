@@ -1,7 +1,11 @@
 // KeeperStepBench (#1097 §8, §10): the keeper's action path, for the per-action instruction count
 // on the measurement host (Benchmarks/KeeperStepBench/run.sh, gate.sh) and, from #1097 PR C, the
-// symbol check of the concrete keeper. Usage: KeeperStepBench <plain|resolved> [actions]
+// symbol check of the concrete keeper. Usage: KeeperStepBench <plain|resolved> [actions] | canary | layout
 // Release builds only: debug numbers mean nothing.
+//   canary: the detector's canary for the fatal job (scripts/check-turns-inlinable.sh). It runs
+//   `TurnsUnspecializedCanary`, a generic actor from SwiftStateTurns, and exits 0 only when the
+//   detector is compiled in and reported it exactly once; else it exits 1. So it passes in the
+//   detector's build and fails in a plain release build (the job's negative leg).
 
 import Foundation
 import SwiftStateTurns
@@ -12,6 +16,30 @@ import SwiftStateTurns
 TurnDiagnostics.unspecializedStepMode = .fatal
 
 let args = CommandLine.arguments
+if args.count > 1, args[1] == "layout" {
+    // The gate's record of whether the land's state fits an existential's inline buffer (three
+    // words) or lives in a box once the keeper holds it as `any StateNodeProtocol`.
+    let size = MemoryLayout<BenchState>.size
+    let buffer = 3 * MemoryLayout<Int>.size
+    print("layout: BenchState size=\(size) stride=\(MemoryLayout<BenchState>.stride) inline-buffer=\(buffer) \(size <= buffer ? "inline" : "boxed")")
+    exit(0)
+}
+if args.count > 1, args[1] == "canary" {
+    // The canary must report, so the mode is `log`, with a hook that counts.
+    TurnDiagnostics.unspecializedStepMode = .log
+    let reported = CanaryReports()
+    TurnDiagnostics.unspecializedStep = { reported.add($0.actorType) }
+    let canary = TurnsUnspecializedCanary<Int>()
+    let answer = try await canary.ping(7)
+    let names = reported.names
+    guard TurnDiagnostics.unspecializedStepCheckCompiled, answer == 7, names.count == 1,
+          names[0].contains("TurnsUnspecializedCanary") else {
+        FileHandle.standardError.write(Data("canary: FAILED: compiled in \(TurnDiagnostics.unspecializedStepCheckCompiled), answer \(answer), reports \(names)\n".utf8))
+        exit(1)
+    }
+    print("canary: the detector is compiled in and reported \(names[0]) once")
+    exit(0)
+}
 guard args.count > 1, let kind = BenchKind(rawValue: args[1]) else {
     FileHandle.standardError.write(Data("usage: KeeperStepBench <plain|resolved> [actions]\n".utf8))
     exit(2)
@@ -19,3 +47,11 @@ guard args.count > 1, let kind = BenchKind(rawValue: args[1]) else {
 let actions = args.count > 2 ? Int(args[2]) ?? 200_000 : 200_000
 let checksum = try await keeperStepBenchRun(kind: kind, actions: actions)
 print("kind=\(kind.rawValue) actions=\(actions) checksum=\(checksum)")
+
+/// The canary's reports, from the detector's hook.
+final class CanaryReports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func add(_ name: String) { lock.withLock { stored.append(name) } }
+    var names: [String] { lock.withLock { stored } }
+}
