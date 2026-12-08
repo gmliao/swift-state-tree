@@ -379,6 +379,7 @@ struct SupersedeCloseOrderTests {
         }
         await adapter.waitForDetachedClosesForTesting()
         let closes = await transport.closes + transport.orderedCloses
+        #expect(await adapter.waitForOutboundDrain(), "the outbound writer did not drain")
         // Nothing is superseded or closed, as before step 6. The count is the adapter's own,
         // read in its isolation: a close wrongly queued might not have reached the transport yet.
         #expect(await adapter.supersededSessionCount == 0)
@@ -413,6 +414,33 @@ struct SupersedeCloseOrderTests {
         #expect(closes.isEmpty, "the session's own rejoin closed its socket: \(closes)")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
         await keeper.forceShutdown()
+    }
+
+    /// The retirement's fence, called directly: it acts only on the session that is still the
+    /// member its kicked entry was admitted as. A call that names another player, or another
+    /// generation of the entry (a late call, after the session was admitted again), ends nothing.
+    @Test("The retirement leaves alone a session bound to another player, and one admitted under another generation; the matching call retires it")
+    func retirementFenceByPlayerAndGeneration() async throws {
+        let f = await SupersedeFixture()
+        try await f.join(a, ca, HeldSendConnection())
+        let generation = try #require(await f.adapter.admittedEntryGenerationForTesting(a), "the session was registered without its entry's generation")
+        let joining = SessionID("joining")
+
+        await f.adapter.retireSessionForTesting(playerID: PlayerID("someone-else"), sessionID: a, entryGeneration: generation, joiningSessionID: joining)
+        #expect(await f.adapter.supersededSessionCount == 0, "a retirement for another player ended the session")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [a])
+
+        await f.adapter.retireSessionForTesting(playerID: f.player, sessionID: a, entryGeneration: Epoch(rawValue: generation.rawValue + 1), joiningSessionID: joining)
+        #expect(await f.adapter.supersededSessionCount == 0, "a retirement for another generation of the entry ended the session")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [a])
+
+        await f.adapter.retireSessionForTesting(playerID: f.player, sessionID: a, entryGeneration: generation, joiningSessionID: joining)
+        #expect(await f.adapter.supersededSessionCount == 1)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        // A repeated call finds nothing left.
+        await f.adapter.retireSessionForTesting(playerID: f.player, sessionID: a, entryGeneration: generation, joiningSessionID: joining)
+        #expect(await f.adapter.supersededSessionCount == 1)
+        await f.keeper.forceShutdown()
     }
 
     @Test("With the writer finished, the supersede still closes the old session, at once")

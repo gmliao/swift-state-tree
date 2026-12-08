@@ -253,8 +253,15 @@ extension TakeoverRetiresOldSessionTests {
         let first = await firstJoin.result
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p")).isEmpty, "the returning join admitted the retired session again: \(first)")
         #expect(await !adapter.isJoined(sessionID: old))
+        // The first join ends with no result (the stale refusal), and its session was superseded once.
+        if case .success(let result) = first { #expect(result == nil, "\(String(describing: result))") } else { Issue.record("the returning join threw: \(first)") }
+        #expect(await adapter.supersededSessionCount == 1)
         atLoad.open()
-        _ = try await takeover.value
+        guard case .allow = try await takeover.value else {
+            Issue.record("the kicking join didn't succeed")
+            return
+        }
+        #expect(await keeper.playerCount() == 1)
         await keeper.forceShutdown()
     }
 }
@@ -286,6 +293,8 @@ extension TakeoverRetiresOldSessionTests {
         let (_, _, container, join) = try await parkedRoutedTakeover(by: SessionID("bad-new"), log)
         let adapter = container.transportAdapter
         #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) != nil, "the slot is kept while the takeover is in flight")
+        try #require(await log.waitFor("old close \(SessionClose.Code.superseded)"), "\(log.events)")
+        let oldFramesAtTheKick = log.events.filter { $0 == "old frame" }.count
         await container.keeper.stepTickOnce()
         await join.value
         #expect(await log.waitFor("new error JOIN_DENIED"), "\(log.events)")
@@ -294,6 +303,11 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await container.keeper.currentState().players.isEmpty, "the old session's OnLeave didn't apply")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
         #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == nil, "the player's slot outlived the failed takeover")
+        // The old session: closed once, and no frame from the tick between its kick and the failure.
+        await adapter.waitForOutboundIdleForTesting()
+        let events = log.events
+        #expect(events.filter { $0.hasPrefix("old close") } == ["old close \(SessionClose.Code.superseded)"], "\(events)")
+        #expect(events.filter { $0 == "old frame" }.count == oldFramesAtTheKick, "the old session got a frame after its kick: \(events)")
         await container.keeper.forceShutdown()
     }
 
