@@ -52,6 +52,8 @@ private actor HostWaiterActor: TurnActor {
     var lostWaits: Int { core.read { $0.flows.lostWaits } }
     var strayFlowWaits: Int { core.read { $0.flows.strayFlowWaits } }
     var flowsOnRecord: Int { core.read { $0.flows.records.count } }
+    /// The removed registrations the core holds for the engine's lost-wait check.
+    var journaledRemovals: Int { core.barrierRemovalsForTesting }
     var hostUnanswered: Bool { core.read { $0.host }.map(core.hasWaiterForTesting) ?? false }
     /// Whether `caller` still has its continuation: read before a bounded result read, so a
     /// dropped answer fails at once instead of at the hang bound.
@@ -138,6 +140,28 @@ struct FlowHostWaiterTests {
         host.cancel() // cleanup: an unanswered host caller answers "cancelled" here instead of hanging
         let answer = await raceHangBound(host).map(outcome)
         #expect(answer == (hazard.ends ? "closed" : "success 1001"))
+    }
+
+    /// The lost-wait check's journal holds the removals of the waits the engine filed, and
+    /// nothing of the host's own: with a flow parked and no engine step, a host's waits coming
+    /// and going leave it empty (it would otherwise grow until the next engine step).
+    @Test("A host's own waits released while a flow is parked leave nothing in the lost-wait journal")
+    func hostsRemovalsAreNotJournaled() async throws {
+        let actor = HostWaiterActor()
+        let flow = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        for n in 2...4 {
+            let host = Task { try await actor.sendAndWait(.park(key: "k"), cancellation: .cancelsCall) }
+            try #require(await actor.fixture.reach("barrier wait #\(n)"))
+            await actor.send(.hostRelease(key: "k"))
+            try #require(await actor.hostUnanswered == false)
+            #expect(await raceHangBound(host).map(outcome) == "success 1001")
+        }
+        #expect(await actor.journaledRemovals == 0)
+        #expect(await actor.registered.count == 1)
+        await actor.send(.flowRelease)
+        #expect(await raceHangBound(flow).map(outcome) == "success 7")
+        #expect(await actor.lostWaits == 0)
     }
 
     @Test("The host's release of a shared key leaves the flow's waiter: the flow stays parked until its own release")

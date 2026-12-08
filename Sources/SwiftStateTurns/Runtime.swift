@@ -216,11 +216,14 @@ struct Runtime<M: TurnMachine> {
     @usableFromInline var barrierCountChanges: [(M.BarrierKey, Bool)] = []
     /// The last registration's serial (`BarrierRegistrationID`).
     @usableFromInline var nextBarrierSerial: UInt64 = 0
-    /// Whether removals are journaled (`barrierRemovals`): off unless a reader turned it on.
-    @usableFromInline var journalsBarrierRemovals = false
-    /// The registrations removed since the journal's reader last took it, each with its payload
-    /// (#1157: the flow engine's debug check for a wait lost outside it reads what changed
-    /// instead of walking its table).
+    /// The serials of the registrations whose removal is journaled (`barrierRemovals`): empty
+    /// unless a reader watches some. A removal takes its serial out, so the set holds only
+    /// watched registrations still in the table.
+    @usableFromInline var watchedBarriers: Set<UInt64> = []
+    /// The watched registrations removed since the journal's reader last took it, each with its
+    /// payload (#1157: the flow engine's debug check for a wait lost outside it watches the
+    /// waits it files and reads what changed, instead of walking its table). A registration
+    /// nobody watches (a host's own) is never journaled.
     @usableFromInline var barrierRemovals: [(BarrierRegistrationID, M.BarrierPayload)] = []
     /// The live barrier timeouts' generations, to their callers: a heap entry of kind `.barrier`
     /// is live while its generation is here. Fresh per registration, so a re-wait gets a new one.

@@ -827,6 +827,9 @@ extension FlowHost {
         // The wake releases the key's waits; the cancelled caller's instance ends, the others
         // wait again (`wakeCancelledCallers`), each with its own deadline (MF-2).
         // Picked here, where the key's `==` may run: the instances whose own wait is on the key.
+        // The key counts earlier commits left for later are applied here too, as at a gate and
+        // at a release, so the list holds one step's changes at most.
+        turn.core.rt.settleBarrierCounts()
         var others: [FlowInstanceID] = []
         if let own = ownWait(record, &turn) { staging.takes.append(own) }
         for (other, parked) in flows.records where other != id && parked.waitKey == key {
@@ -1384,10 +1387,11 @@ extension FlowHost {
     /// exit staged in part 1; in a step that settles the exit is dropped and the instance waits
     /// for the land's end, counted once.
     ///
-    /// It reads the core's journal of removed registrations (turned on at the engine's first
-    /// filing) instead of walking the table: each removal is looked at once, by its ID, so a
-    /// step costs what changed since the last one, and nothing when nothing did. It compares
-    /// the framework's numbers only.
+    /// It reads the core's journal of removed registrations instead of walking the table. The
+    /// engine watches each wait it files, so only a flow's wait is journaled (a host's own
+    /// removals leave nothing), and each removal is looked at once, by its ID: a step costs
+    /// what changed since the last one, and nothing when nothing did. It compares the
+    /// framework's numbers only.
     mutating func endLostWaits(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         if turn.core.rt.barrierRemovals.isEmpty { return }
         var removals: [(BarrierRegistrationID, BarrierPayload)] = []
@@ -1489,8 +1493,9 @@ extension FlowHost {
             // The registration just made: the record names it from here on.
             record.waitSerial = turn.core.rt.nextBarrierSerial
             #if DEBUG
-            // The lost-wait check reads the removals from now on (`endLostWaits`).
-            if flows.rules == .all, flows.mutations.isEmpty { turn.core.rt.journalsBarrierRemovals = true }
+            // The lost-wait check watches this registration: its removal is journaled, whoever
+            // removes it (`endLostWaits`).
+            if flows.rules == .all, flows.mutations.isEmpty { turn.core.rt.watchedBarriers.insert(turn.core.rt.nextBarrierSerial) }
             #endif
             flows.waitsToReport += 1
             return true
@@ -1603,10 +1608,11 @@ extension FlowHost {
                 closeUnfiled(record, id, &staging, &turn)
             }
         }
+        // Only a wait this commit took is filed again.
+        let takenCallers = staging.rewaits.isEmpty ? [] : Set(taken.map(\.caller))
         for id in staging.rewaits {
-            // Only a wait this commit took is filed again.
             guard var record = flows.records[id], let caller = record.caller, let key = record.waitKey,
-                  taken.contains(where: { $0.caller == caller }) else { continue }
+                  takenCallers.contains(caller) else { continue }
             // MF-2: the original absolute deadline, with no remaining-time subtraction.
             let limit: WaitLimit?
             if !rule(.waitKeepsItsOutcome) {

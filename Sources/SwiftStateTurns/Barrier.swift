@@ -204,7 +204,9 @@ extension Runtime {
             settleBarrierCounts()
             countBarrier(entry.key, added: false)
         }
-        if journalsBarrierRemovals { barrierRemovals.append((BarrierRegistrationID(caller: caller, serial: entry.serial), entry.payload)) }
+        if !watchedBarriers.isEmpty, watchedBarriers.remove(entry.serial) != nil {
+            barrierRemovals.append((BarrierRegistrationID(caller: caller, serial: entry.serial), entry.payload))
+        }
         if let timer = entry.timer, barrierTimers.removeValue(forKey: timer) != nil, entry.armed, !fired {
             // Its heap entry is stale now. A staged, unarmed one is filtered out at its arm.
             staleDeadlines &+= 1
@@ -223,7 +225,11 @@ extension Runtime {
     }
 
     /// Applies the count changes left for later, in order: before any read or direct update of
-    /// `barrierCounts`. It hashes the host's keys, so it runs only where the host's code may.
+    /// `barrierCounts`. It hashes the host's keys, so it never runs in part 3 of a flow engine
+    /// step. It runs in a host's own call (`wait`, `release(where:)`, `waiterCount(on:)`), in
+    /// part 1 of an engine step that parks, wakes or releases, and in the core's own removals
+    /// between steps (a withdraw, a timeout, a reply's claim, the end), which are no engine
+    /// step's part 3 and count directly.
     @inlinable mutating func settleBarrierCounts() {
         if barrierCountChanges.isEmpty { return }
         var changes: [(M.BarrierKey, Bool)] = []
@@ -338,8 +344,9 @@ extension Turn {
     /// waiter on the same key included. #954's flow engine releases its own waits with it on a host that also has
     /// waiters of its own (D36): a wait it would take and then not answer would never come back.
     package mutating func release(matching matches: (InputID, M.BarrierKey, M.BarrierPayload) -> Bool) -> [ReleasedWait<M>] {
-        if core.rt.barrierWaiters.isEmpty { return [] }
-        let ids = core.rt.barrierWaiters.filter { matches($0.key, $0.value.key, $0.value.payload) }.keys.sorted { $0.raw < $1.raw }
+        // Select, then apply at once: this call's own removals count directly.
+        let ids = registrations(matching: matches).map(\.caller)
+        if ids.isEmpty { return [] }
         let cancelled = core.cancelledCallers?.cancelled(among: ids) ?? []
         var released: [ReleasedWait<M>] = []
         released.reserveCapacity(ids.count)
@@ -360,11 +367,6 @@ extension Turn {
         return core.rt.barrierWaiters.filter { matches($0.key, $0.value.key, $0.value.payload) }
             .map { BarrierRegistrationID(caller: $0.key, serial: $0.value.serial) }
             .sorted { $0.caller.raw < $1.caller.raw }
-    }
-
-    /// `caller`'s registration now, if it waits.
-    package func registration(of caller: InputID) -> BarrierRegistrationID? {
-        core.rt.barrierWaiters[caller].map { BarrierRegistrationID(caller: caller, serial: $0.serial) }
     }
 
     /// Takes the registrations `picked` that are still registered out of the table, in the
@@ -466,6 +468,10 @@ extension TurnCore {
     /// Tests: the stale-entry count that decides compaction.
     package var staleDeadlinesForTesting: Int { rt.staleDeadlines }
 
+    /// Tests: the removed registrations in the journal (`Runtime.barrierRemovals`).
+    package var barrierRemovalsForTesting: Int { rt.barrierRemovals.count }
+    /// Tests: the key-count changes not yet applied (`Runtime.barrierCountChanges`).
+    package var barrierCountChangesForTesting: Int { rt.barrierCountChanges.count }
     /// Tests: the barrier waiters now, and the cancellation flags set now.
     package var barrierWaitersForTesting: Int { rt.barrierWaiters.count }
     /// Tests: each barrier waiter's key, in admission (`InputID`) order.

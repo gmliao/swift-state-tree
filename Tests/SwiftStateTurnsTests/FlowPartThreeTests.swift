@@ -69,6 +69,12 @@ actor MeteredFlowActor: TurnActor {
     var sequence: UInt64? { core.read { $0.pending.first } }
     var retiring: Int { core.read { $0.flows.retiring.count } }
     var strays: Int { core.read { $0.flows.strayFlowWaits } }
+    /// The key-count changes the core holds for later.
+    var pendingCountChanges: Int { core.barrierCountChangesForTesting }
+    /// The caller of an instance on record that isn't one of `known`.
+    func caller(notIn known: [InputID]) -> InputID? {
+        core.read { $0.flows.records.values.compactMap(\.caller).first { !known.contains($0) } }
+    }
     var lostWaitLooks: Int { core.read { $0.flows.lostWaitLooks } }
 
     func recordFailure() {
@@ -137,6 +143,40 @@ struct FlowPartThreeTests {
         try #require(await actor.fixture.reach("wait hook stepped"))
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(peer).map(outcome) == "\(FlowError.deadline(link: 0))")
+    }
+
+    /// Each wake's commit leaves its count changes for later (a take per wait on the key, a
+    /// filing per peer), and the next wake's part 1 applies them: the list holds one step's
+    /// changes, however many wakes follow each other with no other step between.
+    @Test("Consecutive wakes on one key leave only the last wake's count changes for later")
+    func wakesKeepTheDeferredCountsToOneStep() async throws {
+        let actor = MeteredFlowActor()
+        var calls: [Task<Int, any Error>] = []
+        var callers: [InputID] = []
+        for n in 1...3 {
+            calls.append(park(actor))
+            try #require(await actor.fixture.reach("barrier wait #\(n)"))
+            let known = callers
+            callers.append(try #require(await actor.caller(notIn: known)))
+        }
+        func wake(_ caller: InputID) async {
+            await actor.send(.step { host, turn in
+                host.cancelled = caller
+                host.flowCallerWake(caller, &turn)
+            })
+        }
+        await wake(callers[0])
+        // Three takes and two peers filed again.
+        #expect(await actor.pendingCountChanges == 5)
+        await wake(callers[1])
+        // The first wake's five were applied in this wake's part 1: two takes, one filing.
+        #expect(await actor.pendingCountChanges == 3)
+        try #require(await actor.registrations == 1)
+        #expect(await raceHangBound(calls[0]).map(outcome) == "cancelled")
+        #expect(await raceHangBound(calls[1]).map(outcome) == "cancelled")
+        await actor.end()
+        try #require(await actor.unanswered == 0)
+        #expect(await raceHangBound(calls[2]).map(outcome) == "\(TurnError.closed)")
     }
 
     @Test("A release runs its predicate once, before its final check, and takes with no key code after it")
