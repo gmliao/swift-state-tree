@@ -127,8 +127,8 @@ inside() {
   nm "${bin[m]}" | awk '{print $NF}' | swift demangle > "$out/symbols-m.txt" || die "nm or swift demangle on M"
   [ -s "$out/symbols-m.txt" ] || die "no symbols read from M"
   local handle runseg
-  handle=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of .*KeeperModel.*\.handle\(" "$out/symbols-m.txt" || true; } | wc -l)
-  runseg=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of .*TurnActor\.runSegment\(" "$out/symbols-m.txt" || true; } | wc -l)
+  handle=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of SwiftStateTree\.KeeperModel(<[^>]*>)?\.handle\(" "$out/symbols-m.txt" || true; } | wc -l)
+  runseg=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of \(extension in SwiftStateTurns\):SwiftStateTurns\.TurnActor\.runSegment\(" "$out/symbols-m.txt" || true; } | wc -l)
   echo "evidence (symbols): M has $handle specialization(s) of KeeperModel.handle and $runseg of TurnActor.runSegment on BenchState" | tee -a "$out/evidence.txt"
   if [ "$handle" -eq 0 ] || [ "$runseg" -eq 0 ]; then
     echo "gate: STOPPED: M didn't specialize (see symbols-m.txt)"; exit 1

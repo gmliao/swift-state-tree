@@ -6066,8 +6066,8 @@ extension KeeperModel {
     ///
     /// The body gets the model `inout`, once per step, and passes `&m.state` to the handler: the
     /// access covers the whole model, so the body reaches any other field through `m`, never
-    /// through `model`, and nothing the handler calls may read the keeper's model: the live
-    /// keeper refuses such a read (`keeperReentry`), and on the replay keeper's actor-stored
+    /// through `model`, and nothing the handler calls may read the keeper's model: on the live
+    /// keeper, the entries that reach the core during a step refuse it (`keeperReentry`), and on the replay keeper's actor-stored
     /// model it is a dynamic exclusivity trap, in release builds too. Calls don't nest.
     ///
     /// `m` is the model its caller holds: an input turn's body passes its own binding (#700
