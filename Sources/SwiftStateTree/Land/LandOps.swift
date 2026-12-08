@@ -105,6 +105,8 @@ package final class LandOps: Sendable {
     /// OnInitialize's stages; nil when the land declares none.
     package let initialize: (any StagedEntry)?
     package let onFinalize: (any StagedEntry)?
+    /// OnDestroyWhenEmpty's body, as a lifecycle entry (#1097 step 4).
+    package let onDestroyWhenEmpty: (any StagedEntry)?
     package let onJoin: (any StagedEntry)?
     package let onLeave: (any StagedEntry)?
     package let canJoin: (any CanJoinEntry)?
@@ -121,6 +123,7 @@ package final class LandOps: Sendable {
         let handlers = definition.lifetimeHandlers
         initialize = handlers.onInitialize?.entry
         onFinalize = handlers.onFinalizeEntry
+        onDestroyWhenEmpty = handlers.onDestroyWhenEmpty.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) }
         onJoin = handlers.onJoinEntry
         onLeave = handlers.onLeaveEntry
         canJoin = handlers.canJoinEntry
@@ -133,6 +136,16 @@ package final class LandOps: Sendable {
             servicesType: definition.servicesType,
             acceptsServices: definition.acceptsServices
         )
+    }
+
+    /// The destroy handler a drain step of `kind` runs in its turn: nil for AfterFinalize, which
+    /// runs outside a turn, and for a handler the land doesn't declare.
+    func destroyEntry(_ kind: KeeperDestroyHandlerKind) -> (any StagedEntry)? {
+        switch kind {
+        case .onDestroyWhenEmpty: return onDestroyWhenEmpty
+        case .onFinalize: return onFinalize
+        case .afterFinalize: return nil
+        }
     }
 
     /// The action handler for `type`, by identity.

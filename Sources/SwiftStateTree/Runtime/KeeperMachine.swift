@@ -233,7 +233,7 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// cancelled its loops (M7); the step runs `drainBegin`. A destroy handler's resolvers
     /// returned, with the step `nextDestroyStep` built (closures, a context: never the model's).
     case drainStart
-    case destroyHandlerResolved(KeeperDestroyHandlerStep<State>, Result<LandContext, any Error>)
+    case destroyHandlerResolved(KeeperDestroyHandlerStep, Result<LandContext, any Error>)
     /// AfterFinalize returned (its outputs dropped, #893).
     case afterFinalizeReturned
     /// A tick land's tick record was taken by the recorder: the tick's in-flight work ends here,
@@ -626,7 +626,7 @@ enum KeeperEffect<State: StateNodeProtocol>: Sendable {
     case initializeRecord(submission: RecorderSubmission?)
     /// A destroy handler's resolvers (`.runDestroyResolvers`): `perform` runs them without a
     /// deadline and returns `.destroyHandlerResolved` with the step (M8).
-    case destroyResolvers(KeeperDestroyHandlerStep<State>)
+    case destroyResolvers(KeeperDestroyHandlerStep)
     /// AfterFinalize (`.runAfterFinalize`), in the scope its step opened with the side's drop
     /// counter (M9): `perform` runs the handler, closes the scope, returns `.afterFinalizeReturned`.
     case afterFinalize(KeeperAfterFinalizeStep<State>, scoped: LandContext, scope: StepScope)
