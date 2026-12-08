@@ -28,11 +28,38 @@ mkdir -p "$noswift"
 printf '#!/bin/sh\nexit 127\n' > "$noswift/swift"
 chmod +x "$noswift/swift"
 
+# Runs `cmd...` bounded to `seconds`, with this shell's stdin, and exits 124 when the bound
+# expires, as GNU `timeout` does: a hang reads as a failure. Uses `timeout`, else `gtimeout`, else
+# a bash 3.2 watchdog (macOS has neither), so the bound is never dropped.
+bounded() {  # seconds cmd...
+  local seconds=$1 pid watcher rc=0 expired
+  shift
+  if command -v timeout > /dev/null; then timeout "$seconds" "$@"; return; fi
+  if command -v gtimeout > /dev/null; then gtimeout "$seconds" "$@"; return; fi
+  expired="$(mktemp "${TMPDIR:-/tmp}/bounded.XXXXXX")"
+  rm -f "$expired"
+  # An explicit `<&0`: an asynchronous command's stdin is /dev/null otherwise.
+  "$@" <&0 &
+  pid=$!
+  # The watcher ends its own sleep when it is stopped, so no `sleep` outlives the run.
+  ( trap 'kill "$s" 2> /dev/null; exit 0' TERM
+    sleep "$seconds" & s=$!
+    wait "$s"
+    : > "$expired"
+    kill -TERM "$pid" 2> /dev/null ) < /dev/null &
+  watcher=$!
+  wait "$pid" || rc=$?
+  kill -TERM "$watcher" 2> /dev/null
+  wait "$watcher" 2> /dev/null || true
+  if [ -e "$expired" ]; then rm -f "$expired"; return 124; fi
+  return "$rc"
+}
+
 case_() {  # name, expected exit, required output line (grep -E), setup command (run in the clone),
            # [PATH prefix], [GIT_DIR the checks inherit], [VAR=value the checks inherit],
            # [stdin mode]. The setup may write ref lines to "$stdinfile": they are the hook's stdin
            # (else empty). Mode "open-pipe": stdin is a pipe that stays open until the run ends,
-           # as for `ssh host cmd` or a background job, and the run is bounded by `timeout`.
+           # as for `ssh host cmd` or a background job, and the run is bounded by `bounded`.
   local name=$1 want=$2 pattern=$3 setup=$4 prefix=${5:-} gitdir=${6:-} extraenv=${7:-} stdinmode=${8:-} dir="$tmp/$1" out rc=0
   local stdinfile="$tmp/$1.stdin" done="$tmp/$1.done"
   [ -z "$only" ] || [[ $1 =~ $only ]] || return 0
@@ -48,7 +75,7 @@ case_() {  # name, expected exit, required output line (grep -E), setup command 
   [ -f "$stdinfile" ] || : > "$stdinfile"
   if [ "$stdinmode" = open-pipe ]; then
     # The holder keeps the pipe open until the run is over (the done file), then ends: no orphan.
-    out="$(cd "$dir" && timeout 240 env ${gitdir:+GIT_DIR="$gitdir"} ${extraenv:+"$extraenv"} PATH="${prefix:+$prefix:}$PATH" bash scripts/pre-push-checks.sh "$base" < <({ while [ ! -e "$done" ]; do sleep 1; done; } 2> /dev/null) 2>&1)" || rc=$?
+    out="$(cd "$dir" && bounded 240 env ${gitdir:+GIT_DIR="$gitdir"} ${extraenv:+"$extraenv"} PATH="${prefix:+$prefix:}$PATH" bash scripts/pre-push-checks.sh "$base" < <({ while [ ! -e "$done" ]; do sleep 1; done; } 2> /dev/null) 2>&1)" || rc=$?
     : > "$done"
   else
     out="$(cd "$dir" && env ${gitdir:+GIT_DIR="$gitdir"} ${extraenv:+"$extraenv"} PATH="${prefix:+$prefix:}$PATH" bash scripts/pre-push-checks.sh "$base" < "$stdinfile" 2>&1)" || rc=$?

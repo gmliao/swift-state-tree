@@ -28,6 +28,11 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     /// with `count`: set by `removeHead`, cleared by `closeCheck`.
     private var checking = false
     private var refusals = 0
+    #if DEBUG
+    /// Tests: how many appends returned true, each an edge wake `post` schedules (#1123
+    /// follow-up). Guarded by `lock`; debug builds only.
+    private var edgeWakesOwned = 0
+    #endif
     /// How much mail the mailbox holds at once; a post past it is refused. Also the budget of
     /// mail one entry steps (`TurnCore.init`'s `mailboxCapacity:`).
     public let capacity: Int
@@ -55,6 +60,9 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         lastSequence &+= 1
         slots[(head + count) % capacity] = mail
         count += 1
+        #if DEBUG
+        if needsWake { edgeWakesOwned += 1 }
+        #endif
         return needsWake
     }
 
@@ -129,6 +137,17 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         defer { lock.unlock() }
         return refusals
     }
+
+    #if DEBUG
+    /// Tests: the edge wakes posts have scheduled, counted where `append` hands one out rather
+    /// than when its job starts, so a test can pin an exact count (#1123 follow-up). Debug builds
+    /// only.
+    package var edgeWakesOwnedForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return edgeWakesOwned
+    }
+    #endif
 
     /// The slots the mailbox's storage holds, stepped or not: always `capacity`.
     package var slotCountForTesting: Int {
