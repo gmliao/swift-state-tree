@@ -45,7 +45,7 @@ struct InitializeResolversLandFailureHostedTests {
         let definition = Land("hosted-init-failure", using: HostedInitFailureState.self) {
             Rules {}
             Lifetime {
-                OnInitialize(resolvers: { _, _ in HostedInitStuckResolver() }) { _, _, _ in }
+                OnInitialize().prepare { _, _ in HostedInitStuckResolver() } apply: { _, _, _ in }
             }
         }
         #expect(ResolverDeadline.currentInit == nil, "the init deadline is on: the 30 s default would answer the join by the timeout")

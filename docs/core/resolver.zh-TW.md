@@ -8,7 +8,7 @@
 
 Resolver 是對外部資料的一個請求，寫成一個小型的值。land 在接收 input 時建立這個值，在 land 的 actor 之外執行它，並把結果，也就是 resolver 的**輸出**，作為參數交給 handler。
 
-Resolver 屬於 action（`HandleAction`）、`CanJoin`、`OnJoin`、`OnLeave` 與生命週期 handler `OnInitialize`、`OnFinalize`。Client event 是送出即不管（fire-and-forget），不帶 resolver：`HandleEvent` 沒有 `resolvers:` 參數。`DestroyWhenEmpty(after:)` 也不帶 resolver；它的 handler 的 executor（`onDestroyWhenEmptyResolverExecutors`）只能直接在 `LandDefinition` 上設定。
+Resolver 屬於 action（`HandleAction`）、`CanJoin`、`OnJoin`、`OnLeave` 與生命週期 handler `OnInitialize`、`OnFinalize`。Client event 不帶 resolver。Event 是通知，所以 `HandleEvent` 沒有 prepare 階段；需要 resolver 的工作改用 action。`DestroyWhenEmpty(after:)` 也不帶 resolver；它的 handler 的 executor（`onDestroyWhenEmptyResolverExecutors`）只能直接在 `LandDefinition` 上設定。
 
 - **handler 保持同步。** handler 不需要 await；它執行前資料已經到齊。
 - **並行載入。** 一個 entry 的 resolver 並行執行。
@@ -19,7 +19,7 @@ Resolver 屬於 action（`HandleAction`）、`CanJoin`、`OnJoin`、`OnLeave` �
 
 | Entry | 形式 |
 |---|---|
-| `HandleAction`、`OnInitialize`、`OnFinalize` | `Resolver` 值，由該 entry 的 `resolvers:` closure 建立 |
+| `HandleAction`、`OnInitialize`、`OnFinalize` | `Resolver` 值，由該 entry 的 `prepare` 階段建立 |
 | `CanJoin`、`OnJoin`、`OnLeave` | `ContextResolver` 型別，以 metatype 指定（`resolvers: UserProfileResolver.self`） |
 
 兩種形式中，handler 都以參數取得輸出。join 的 entry 之後會改用值；在那之前，它們的 resolver 讀取 join 的 context（[Join 的 Resolver](#join-的-resolver)）。
@@ -98,13 +98,13 @@ struct ProductInfoOutput: ResolverOutput {
 
 ### 在 Action Handler 中使用
 
-entry 的 `resolvers:` closure 用 State、action 與唯讀的 context 建立值。handler 在 action 之後取得輸出：
+帶 resolver 的 handler 是一條鏈（chain）。`HandleAction(X.self)` 開始這條鏈，`.prepare` 以 trailing closure 接收每個階段。`prepare` closure 用 State、action 與唯讀的 context 建立值。`apply` closure 在 action 之後取得輸出：
 
 ```swift
 Rules {
-    HandleAction(AddToCartAction.self, resolvers: { _, action, _ in
+    HandleAction(AddToCartAction.self).prepare { _, action, _ in
         ProductInfo(productID: action.productID)
-    }) { state, action, product, ctx in
+    } apply: { state, action, product, ctx in
         guard let product, product.stock > 0 else {
             return AddToCartResponse(success: false, message: "Out of stock")
         }
@@ -114,20 +114,20 @@ Rules {
 }
 ```
 
-輸出參數是 optional。closure 沒有建立值時它是 `nil`（見下方）；否則 handler 只在 resolver 成功後才執行。
+輸出參數是 optional。`prepare` 沒有建立值時它是 `nil`（見下方）；否則 `apply` 只在 resolver 成功後才執行。
 
 ### closure 何時執行
 
-closure 只執行一次，在接收該 input 的 turn 中：在 resolver 啟動之前，使用當下的 State。resolver 執行期間 State 的變動不會影響這個值。closure 只讀；它不能寫入 State（拿到的是常數），它的 context 也沒有隨機來源。
+`prepare` closure 只執行一次，在接收該 input 的 turn 中：在 resolver 啟動之前，使用當下的 State。resolver 執行期間 State 的變動不會影響這個值。`prepare` 只讀；它不能寫入 State（拿到的是常數），它的 context 也沒有隨機來源。它不能拋出錯誤。
 
-Action 的 closure 在檢查 [action 上限](#帶-resolver-的-action)之前執行，所以上限之後拒絕的 action，它的 closure 也已執行過。Replay 不執行 closure：replay 讀取 record 保存的輸出。因此 closure 不可改變任何東西。編譯器會阻止它寫入 State，但不會阻止它呼叫有副作用的程式碼，也不會阻止它改變持有參考的 State。這樣的副作用對被拒絕的 action 也會發生，而 replay 既不會撤銷它，也不會重現它。
+Action 的 `prepare` 在檢查 [action 上限](#帶-resolver-的-action)之前執行，所以上限之後拒絕的 action，它的 `prepare` 也已執行過。Replay 不執行 `prepare`：replay 讀取 record 保存的輸出。因此 `prepare` 不可改變任何東西。編譯器會阻止它寫入 State，但不會阻止它呼叫有副作用的程式碼，也不會阻止它改變持有參考的 State。這樣的副作用對被拒絕的 action 也會發生，而 replay 既不會撤銷它，也不會重現它。
 
-closure 可以回傳 `nil`。這時不會載入任何東西，handler 在該輸出得到 `nil`。若 action 的 closure 對每個 resolver 都回傳 `nil`，就沒有東西要等：它的處理方式與不帶 resolver 的 action 相同，action 上限也不計入它。State 已能回答時，用 `nil` 來略過一次載入：
+`prepare` 可以回傳 `nil`。這時不會載入任何東西，handler 在該輸出得到 `nil`。若 action 的 `prepare` 對每個 resolver 都回傳 `nil`，就沒有東西要等：它的處理方式與不帶 resolver 的 action 相同，action 上限也不計入它。State 已能回答時，用 `nil` 來略過一次載入：
 
 ```swift
-HandleAction(AddToCartAction.self, resolvers: { state, action, _ in
+HandleAction(AddToCartAction.self).prepare { state, action, _ in
     state.productCache[action.productID] == nil ? ProductInfo(productID: action.productID) : nil
-}) { state, action, fetched, _ in
+} apply: { state, action, fetched, _ in
     guard let product = fetched ?? state.productCache[action.productID] else {
         return AddToCartResponse(success: false)
     }
@@ -135,16 +135,16 @@ HandleAction(AddToCartAction.self, resolvers: { state, action, _ in
 }
 ```
 
-closure 沒有建立任何值的 action，與不需等待的輸入依序套用。因此它可能比同類型、較早送出、仍在等待 resolver 的 action 先套用。
+`prepare` 沒有建立任何值的 action，與不需等待的輸入依序套用。因此它可能比同類型、較早送出、仍在等待 resolver 的 action 先套用。
 
 ### 多個 Resolver
 
-closure 回傳一個 tuple。resolver 並行執行，handler 依相同順序得到由 optional 輸出組成的 tuple：
+`prepare` 回傳一個 tuple。resolver 並行執行，後續階段依相同順序得到由 optional 輸出組成的 tuple：
 
 ```swift
-HandleAction(PurchaseAction.self, resolvers: { _, action, ctx in
+HandleAction(PurchaseAction.self).prepare { _, action, ctx in
     (ProductInfo(productID: action.productID), UserBalance(playerID: ctx.playerID))
-}) { state, action, resolved, _ in
+} apply: { state, action, resolved, _ in
     guard let product = resolved.0, let balance = resolved.1 else {
         return PurchaseResponse(success: false)
     }
@@ -156,30 +156,33 @@ HandleAction(PurchaseAction.self, resolvers: { _, action, ctx in
 
 ### 兩段式 Handler
 
-使用 `validate` 與 `apply`（[兩段式 Handler](land-dsl.zh-TW.md#兩段式-handler)）時，兩個階段都會拿到輸出，位置在 action 之後、plan 之前：
+鏈可以在 `prepare` 與 `apply` 之間加入 `validate` 階段（[兩段式 Handler](land-dsl.zh-TW.md#兩段式-handler)）。兩個階段都會拿到輸出，位置在 action 之後、plan 之前：
 
 ```swift
-HandleAction(AdminAction.self, resolvers: { _, _, ctx in UserPermission(playerID: ctx.playerID) },
-    validate: { _, _, permission, _ in
-        guard let permission, permission.isAdmin else { throw AdminError.adminRequired }
-    },
-    apply: { state, action, _, ctx in
-        AdminResponse()
-    })
+HandleAction(AdminAction.self).prepare { _, _, ctx in
+    UserPermission(playerID: ctx.playerID)
+} validate: { _, _, permission, _ -> Verdict<Void> in
+    guard let permission, permission.isAdmin else { return .refuse(AdminError.adminRequired) }
+    return .accept
+} apply: { state, action, _, ctx in
+    AdminResponse()
+}
 ```
 
 ### 生命週期 Handler
 
-`OnInitialize` 的 closure 拿到初始 State 與唯讀的 context（`ctx.landID`）。`OnFinalize` 的 closure 拿到最終 State 與唯讀的 context。每個 body 在 State 之後拿到輸出，接著是 `LandContext`：
+`OnInitialize()` 與 `OnFinalize()` 也開始一條鏈。`OnInitialize` 的 `prepare` 拿到初始 State 與唯讀的 context（`ctx.landID`）。`OnFinalize` 的 `prepare` 拿到最終 State 與唯讀的 context。每個 `apply` 在 State 之後拿到輸出，接著是 `LandContext`：
 
 ```swift
 Lifetime {
-    OnInitialize(resolvers: { _, ctx in RoomConfig(roomID: ctx.landID) }) { state, config, _ in
+    OnInitialize().prepare { _, ctx in RoomConfig(roomID: ctx.landID) } apply: { state, config, _ in
         state.maxPlayers = config?.maxPlayers ?? 4
     }
-    OnFinalize(resolvers: { state, ctx in SaveResults(landID: ctx.landID, scores: state.scores) }) { _, _, _ in }
+    OnFinalize().prepare { state, ctx in SaveResults(landID: ctx.landID, scores: state.scores) } apply: { _, _, _ in }
 }
 ```
+
+`OnFinalize` 沒有 `validate` 階段：land 正在結束，拒絕也沒有對象可以作用。
 
 限制：在 `OnInitialize` 中，`ctx.metadata` 是空的。Land 的建立 metadata 不會傳到這裡。
 
@@ -219,7 +222,7 @@ sequenceDiagram
     participant R2 as UserBalance
     participant DB as Database
 
-    Land->>Land: resolvers: closure builds the values
+    Land->>Land: prepare builds the values
     Land->>Executor: run the values
     Executor->>R1: resolve(deps) (parallel)
     Executor->>R2: resolve(deps) (parallel)
@@ -235,7 +238,7 @@ sequenceDiagram
 
 ### 執行順序
 
-1. **建立。** 在接收 input 的 turn 中，`resolvers:` closure 建立值。`nil` 的值會被略過。
+1. **建立。** 在接收 input 的 turn 中，`prepare` closure 建立值。`nil` 的值會被略過。
 2. **執行。** 這些值的 `resolve(_:)` 在 land 的 actor 之外，帶著 land 的服務並行執行。
 3. **收集。** land 等待每個 resolver 完成，然後錄製輸出。
 4. **處理。** 在之後的 turn 中，handler 以輸出作為參數執行。
@@ -252,7 +255,7 @@ sequenceDiagram
 
 1. **所有 resolver 被取消**：如果任何 resolver 失敗，其他並行的 resolver 會被自動取消
 2. **錯誤被包裝**：錯誤會被包裝在 `ResolverExecutionError` 中，包含 resolver 名稱
-3. **Handler 不執行**：如果 resolver 失敗，handler 不會執行。例外是設定 `onResolverFailure: .continue` 的 OnInitialize，它會在沒有輸出的情況下執行（見[期限](#期限)）
+3. **Handler 不執行**：如果 resolver 失敗，handler 不會執行。例外是 `OnInitialize(onResolverFailure: .continue)`，它會在沒有輸出的情況下執行（見[期限](#期限)）
 4. **錯誤傳送到客戶端**：錯誤會自動轉換為 `ErrorPayload` 並發送到客戶端
 
 ### 錯誤類型
@@ -292,7 +295,7 @@ public enum ResolverExecutionError: Error, Sendable {
 | CanJoin、OnJoin | join 失敗，不會留下玩家；變空的 land 會重新排定銷毀計時 |
 | OnLeave | 玩家已被移除。OnLeave 會被**丟棄**，該玩家的遊戲狀態因此留下；會記錄日誌並計數（`onLeaveDropped`） |
 | OnInitialize（逾時） | 初始化**失敗**：OnInitialize 不執行，等待中與之後的 join 都收到 `JoinError.landShuttingDown`（可重試的 `JOIN_DENIED`），leave 與 action 丟出 `LandInitializationError`，land 會被拆除且不執行銷毀 handler，因為沒有已初始化的狀態可存。計數為 `initTimeouts` |
-| OnInitialize（resolver 丟錯） | 由各 definition 以 `OnInitialize(resolvers:onResolverFailure:)` 設定（#238）。`.failLand`（預設）：初始化如同逾時一樣失敗，計數為 `initFailures`。`.continue`：記錄日誌，OnInitialize 在沒有該組輸出的情況下執行，是整組的輸出都沒有，不只是丟錯那個 resolver 的；handler 必須檢查它讀取的每個輸出。這個檢查應放在兩段式 OnInitialize 的 `validate`，它可以拒絕，讓初始化失敗且什麼都不寫入（[Land DSL](land-dsl.zh-TW.md#可被拒絕的初始化)）。只有在 land 正在關閉時，`CancellationError` 才不適用 `.failLand`；resolver 自己的取消（例如被取消的 HTTP 請求）依設定處理 |
+| OnInitialize（resolver 丟錯） | 由各 definition 在鏈的開頭設定：`OnInitialize(onResolverFailure: .continue).prepare { … }`（#238）。`.failLand`（預設）：初始化如同逾時一樣失敗，計數為 `initFailures`。`.continue`：記錄日誌，OnInitialize 在沒有該組輸出的情況下執行，是整組的輸出都沒有，不只是丟錯那個 resolver 的；handler 必須檢查它讀取的每個輸出。這個檢查應放在兩段式 OnInitialize 的 `validate`，它可以拒絕，讓初始化失敗且什麼都不寫入（[Land DSL](land-dsl.zh-TW.md#可被拒絕的初始化)）。只有在 land 正在關閉時，`CancellationError` 才不適用 `.failLand`；resolver 自己的取消（例如被取消的 HTTP 請求）依設定處理 |
 | OnInitialize（land 的 drain 在 resolver 開始前或執行期間開始） | OnInitialize 的 resolver 執行期間，transport 回報的 land 失敗（tickless land；tick land 只在 tick 中套用，而那發生在初始化之後）會立刻啟動 land 的 drain：keeper 的 drain 不等初始化（#946）。這個失敗也會取消 resolver，初始化隨即以 land 的失敗結束，即使 `RESOLVER_INIT_TIMEOUT_MS=0`、resolver 忽略取消也一樣；這樣的 resolver 組在結束前計入 `abandonedOnInitialize`，不算逾時。drain 若在初始化開始前就已開始，resolver 一個都不會啟動；若 drain 恰在 resolver 啟動時開始，初始化會立刻結束，但忽略取消的 resolver 仍可能執行（#955）。drain 一旦開始，不論 resolver 回傳什麼（值、錯誤、逾時或取消），`onResolverFailure` 不論選哪一種：OnInitialize 都不執行、不記錄初始化（記錄中的 land 仍會記錄 `LandFailure`）、不啟動任何 loop，land 拆除時也不執行銷毀 handler，因為它的狀態從未建立。每個等待中與之後的 leave 和 action 都丟出 `LandInitializationError`，其 `underlying` 是 land 的 `LandFailure`；join 收到 `JoinError.landShuttingDown` |
 
 **至少一次（at-least-once）。** 取消無法停止忽略取消的 resolver，也無法撤銷已開始的外部動作（扣款、寫入）。這樣的 resolver 在逾時後會繼續執行，其結果會被丟棄。重試 join 或 action 會再執行一次 resolver，所以外部動作可能發生兩次。有副作用的 resolver 必須是冪等的，例如以請求作為 key。
@@ -316,7 +319,7 @@ public enum ResolverExecutionError: Error, Sendable {
 | `RESOLVER_ABANDONED_ACTIONS_MAX_PER_LAND` | 32 | 單一 land 中被放棄但 resolver 仍在執行的 action（#364）。只計 action：land 被放棄的 CanJoin、OnJoin、OnLeave 與 OnInitialize resolver 組只回報、不受上限，因此 join resolver 背後的服務中斷時，已在 land 中的玩家仍能送 action。其他 land 的 action 不受影響。訊息：`action rejected: abandoned-resolver limit reached (… in this land)` |
 | `RESOLVER_ABANDONED_ACTIONS_MAX` | 256 | 整個 process 中被放棄但 resolver 仍在執行的 action。join、leave 與 OnInitialize 不計入。訊息：`action rejected: abandoned-resolver limit reached (…)` |
 
-0 表示不設上限；負數或非整數使用預設值。不帶 resolver 的 action、closure 沒有建立任何值的 action，以及 client event，都不受上限限制。`ResolverDeadlineMetrics` 回報三個上限的狀況：`abandonedActions`（gauge）、`inFlightLimitRejections`、`landAbandonedLimitRejections` 與 `abandonedLimitRejections`。
+0 表示不設上限；負數或非整數使用預設值。不帶 resolver 的 action、`prepare` 沒有建立任何值的 action，以及 client event，都不受上限限制。`ResolverDeadlineMetrics` 回報三個上限的狀況：`abandonedActions`（gauge）、`inFlightLimitRejections`、`landAbandonedLimitRejections` 與 `abandonedLimitRejections`。
 
 ### 錯誤處理範例
 
@@ -341,20 +344,20 @@ struct ProductInfo<D: HasProductDatabase>: Resolver {
 
 ## 最佳實踐
 
-### 1. 在 closure 中檢查 State
+### 1. 在 prepare 中檢查 State
 
-closure 看得到 State；`resolve` 看不到。在 closure 中依 State 回答，State 已有資料時就不建立值：
+`prepare` 看得到 State；`resolve` 看不到。在 `prepare` 中依 State 回答，State 已有資料時就不建立值：
 
 ```swift
-HandleAction(AddToCartAction.self, resolvers: { state, action, _ in
+HandleAction(AddToCartAction.self).prepare { state, action, _ in
     state.productCache[action.productID] == nil ? ProductInfo(productID: action.productID) : nil
-}) { state, action, fetched, _ in
+} apply: { state, action, fetched, _ in
     if let fetched { state.productCache[action.productID] = fetched }
     ...
 }
 ```
 
-由 handler 寫入快取。closure 與 `resolve` 都不能寫。
+由 `apply` 寫入快取。`prepare` 與 `resolve` 都不能寫。
 
 ### 2. 提供清晰的錯誤訊息
 
@@ -370,9 +373,9 @@ guard product.stock > 0 else {
 
 ```swift
 // ✅ Two resolvers in parallel: total time = max(product, balance)
-HandleAction(PurchaseAction.self, resolvers: { _, action, ctx in
+HandleAction(PurchaseAction.self).prepare { _, action, ctx in
     (ProductInfo(productID: action.productID), UserBalance(playerID: ctx.playerID))
-}) { state, action, resolved, ctx in ... }
+} apply: { state, action, resolved, ctx in ... }
 
 // ❌ One resolver that loads both in sequence: total time = product + balance
 @PlainData
@@ -396,7 +399,7 @@ struct PurchaseData<D: HasProductDatabase & HasWallet>: Resolver {
 
 ### 場景 1：驗證使用者權限
 
-Handler body 不能拋出錯誤；要依 resolver 輸出拒絕 action，就在 `validate` 中讀取並拋出錯誤（[兩段式 Handler](land-dsl.zh-TW.md#兩段式-handler)）。
+Handler 的各階段不能拋出錯誤；要依 resolver 輸出拒絕 action，就在 `validate` 中讀取並回傳 `.refuse`（[兩段式 Handler](land-dsl.zh-TW.md#兩段式-handler)）。
 
 ```swift
 @PlainData
@@ -412,23 +415,24 @@ enum AdminError: Error {
     case adminRequired
 }
 
-HandleAction(AdminAction.self, resolvers: { _, _, ctx in UserPermission(playerID: ctx.playerID) },
-    validate: { _, _, permission, _ in
-        guard let permission, permission.isAdmin else {
-            throw AdminError.adminRequired  // nothing is written
-        }
-    },
-    apply: { state, action, _, ctx in
-        AdminResponse()
-    })
+HandleAction(AdminAction.self).prepare { _, _, ctx in
+    UserPermission(playerID: ctx.playerID)
+} validate: { _, _, permission, _ -> Verdict<Void> in
+    guard let permission, permission.isAdmin else {
+        return .refuse(AdminError.adminRequired)  // nothing is written
+    }
+    return .accept
+} apply: { state, action, _, ctx in
+    AdminResponse()
+}
 ```
 
 ### 場景 2：載入多個相關資料
 
 ```swift
-HandleAction(UpgradeItemAction.self, resolvers: { _, action, ctx in
+HandleAction(UpgradeItemAction.self).prepare { _, action, ctx in
     (UserProfile(playerID: ctx.playerID), UserInventory(playerID: ctx.playerID))
-}) { state, action, resolved, ctx in
+} apply: { state, action, resolved, ctx in
     guard let profile = resolved.0, let inventory = resolved.1 else { return UpgradeItemResponse(success: false) }
     ...
 }

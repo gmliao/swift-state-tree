@@ -54,26 +54,36 @@ extension TransportAdapter {
     /// it addressed is ended and disconnected: those clients missed frames that later diffs
     /// assume they have, so they must rejoin and get a fresh firstSync (#61 adds a per-session
     /// policy).
+    ///
+    /// Its log lines, the writer's included, wait for the end of the sync commit in progress
+    /// (`logAfterCommit`, #1105).
     func writeElement(_ frames: [SessionFrame], isSyncCycle: Bool = false) {
-        guard outboundWriter.enqueue(frames, isSyncCycle: isSyncCycle) == .droppedOverCeiling else { return }
+        let enqueued = outboundWriter.enqueue(frames, isSyncCycle: isSyncCycle, log: { logAfterCommit($0) })
+        guard enqueued == .droppedOverCeiling else { return }
         var addressed: [SessionID] = []
         var seen = Set<SessionID>()
         for frame in frames where seen.insert(frame.sessionID).inserted {
             addressed.append(frame.sessionID)
         }
         outboundCeilingDisconnects += addressed.count
-        outboundLogger.error("Disconnecting sessions after an outbound frame drop (writer ceiling)", metadata: [
-            "landID": .string(landIDForOutbound),
-            "sessions": .string(addressed.map(\.rawValue).joined(separator: ",")),
-            "serverInitiatedDisconnectsTotal": .stringConvertible(outboundCeilingDisconnects),
-        ])
+        let logger = outboundLogger, landID = landIDForOutbound, total = outboundCeilingDisconnects
+        logAfterCommit {
+            logger.error("Disconnecting sessions after an outbound frame drop (writer ceiling)", metadata: [
+                "landID": .string(landID),
+                "sessions": .string(addressed.map(\.rawValue).joined(separator: ",")),
+                "serverInitiatedDisconnectsTotal": .stringConvertible(total),
+            ])
+        }
         let transport = self.transport
         if !transport.supportsCloseSession, !warnedNoCloseSession {
             warnedNoCloseSession = true
-            outboundLogger.warning("Transport cannot close sessions: the ended sessions stay connected but get no frames until they reconnect", metadata: [
-                "landID": .string(landIDForOutbound),
-                "transport": .string(String(describing: type(of: transport))),
-            ])
+            let transportType = String(describing: type(of: transport))
+            logAfterCommit {
+                logger.warning("Transport cannot close sessions: the ended sessions stay connected but get no frames until they reconnect", metadata: [
+                    "landID": .string(landID),
+                    "transport": .string(transportType),
+                ])
+            }
         }
         for sessionID in addressed {
             endedSessions.insert(sessionID)

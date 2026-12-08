@@ -138,7 +138,9 @@ struct LoadSomething: Resolver {
 }
 
 Rules {
-    HandleAction(SomeAction.self, resolvers: { _, action, _ in LoadSomething(key: action.key) }) { state, action, output, ctx in
+    HandleAction(SomeAction.self).prepare { _, action, _ in
+        LoadSomething(key: action.key)
+    } apply: { state, action, output, ctx in
         state.someField = output?.value ?? 0
 
         ctx.emitEvent(SomeEvent(result: state.someField), to: .player(ctx.playerID))
@@ -149,7 +151,7 @@ Rules {
 
 ### Q: How do I handle errors?
 
-A: Handler bodies can't throw. To refuse an input, declare it in two stages and throw from `validate`: nothing is written and nothing is emitted, and `apply` runs only when `validate` returns. An action's caller gets the error as an `ErrorPayload` (`ACTION_HANDLER_ERROR`). Where an event's or a server input's error goes is described in [Two-Phase Handlers](core/land-dsl.md#two-phase-handlers).
+A: Handler bodies can't throw. To refuse an input, declare it in two stages and return `.refuse(error)` from `validate`: nothing is written and nothing is emitted, and `apply` runs only when `validate` returns `.accept`. `validate` and `apply` run back to back in one turn. An action's caller gets the error as an `ErrorPayload` (`ACTION_HANDLER_ERROR`). Where an event's or a server input's error goes is described in [Two-Phase Handlers](core/land-dsl.md#two-phase-handlers).
 
 ```swift
 enum JoinRoomError: Error {
@@ -158,23 +160,22 @@ enum JoinRoomError: Error {
 }
 
 Rules {
-    HandleAction(JoinAction.self,
-        validate: { state, action, ctx in
-            // Validation: a throw refuses the action
-            guard !action.name.isEmpty else {
-                throw JoinRoomError.nameRequired
-            }
+    HandleAction(JoinAction.self).validate { state, action, ctx -> Verdict<Void> in
+        // Validation: .refuse refuses the action
+        guard !action.name.isEmpty else {
+            return .refuse(JoinRoomError.nameRequired)
+        }
 
-            // Check if room is full
-            if state.players.count >= 4 {
-                throw JoinRoomError.roomFull
-            }
-        },
-        apply: { state, action, ctx in
-            // Normal processing
-            state.players[ctx.playerID] = PlayerState(name: action.name)
-            return JoinResponse(status: "ok")
-        })
+        // Check if room is full
+        if state.players.count >= 4 {
+            return .refuse(JoinRoomError.roomFull)
+        }
+        return .accept
+    } apply: { state, action, ctx in
+        // Normal processing
+        state.players[ctx.playerID] = PlayerState(name: action.name)
+        return JoinResponse(status: "ok")
+    }
 }
 ```
 

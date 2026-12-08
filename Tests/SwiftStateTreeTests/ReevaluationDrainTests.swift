@@ -102,10 +102,10 @@ private func makeReevalDrainDefinition(box: ReevalDrainBox) -> LandDefinition<Re
             DestroyWhenEmpty(after: .seconds(3600)) { state, _ in
                 state.log.append("destroyWhenEmpty")
             }
-            OnFinalize(resolvers: { _, _ in
+            OnFinalize().prepare { _, _ in
                 box.incrementFinalizeBuilder()
                 return CountingFinalizeResolver(boxKey: key)
-            }) { state, _, _ in
+            } apply: { state, _, _ in
                 state.log.append("finalize")
             }
             AfterFinalize { _, _ in

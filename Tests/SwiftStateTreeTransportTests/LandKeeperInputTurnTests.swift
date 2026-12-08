@@ -78,28 +78,32 @@ private func makeInputTurnLand() -> LandDefinition<InputTurnTestState> {
             OnLeave { state, _ in
                 state.joined -= 1
             }
-            HandleAction(InputTurnAddAction.self, validate: { _, action, _ in
-                // A negative amount is refused before anything is written (#586).
-                if action.amount < 0 {
-                    throw InputTurnHandlerError()
+            HandleAction(InputTurnAddAction.self).validate { _, action, _ in
+                Verdict {
+                    // A negative amount is refused before anything is written (#586).
+                    if action.amount < 0 {
+                        throw InputTurnHandlerError()
+                    }
                 }
-            }, apply: { state, action, ctx in
+            } apply: { state, action, ctx in
                 state.total += action.amount
                 ctx.emitEvent(InputTurnEvent(message: "added-\(action.amount)"), to: .all)
                 if action.sync {
                     ctx.requestSyncNow()
                 }
                 return InputTurnAddResponse(amount: action.amount)
-            })
-            HandleEvent(InputTurnBumpEvent.self, validate: { _, event, _ in
-                // A negative bump is refused (its validate runs are counted).
-                if event.amount < 0 {
-                    InputTurnEventRuns.shared.increment(event.amount)
-                    throw InputTurnHandlerError()
+            }
+            HandleEvent(InputTurnBumpEvent.self).validate { _, event, _ in
+                Verdict {
+                    // A negative bump is refused (its validate runs are counted).
+                    if event.amount < 0 {
+                        InputTurnEventRuns.shared.increment(event.amount)
+                        throw InputTurnHandlerError()
+                    }
                 }
-            }, apply: { state, event, _ in
+            } apply: { state, event, _ in
                 state.total += event.amount
-            })
+            }
         }
     }
 }

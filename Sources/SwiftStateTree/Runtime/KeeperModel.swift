@@ -276,6 +276,9 @@ struct KeeperModel<State: StateNodeProtocol> {
 /// `nonisolated let`.
 struct KeeperBehavior<State: StateNodeProtocol>: Sendable {
     let definition: LandDefinition<State>
+    /// The land's operations, built once from `definition` when the keeper is (#1097 step 3):
+    /// what the keeper runs its handlers' entries through.
+    let ops: LandOps
     let config: KeeperConfig
     /// The land's services, without a `DeterministicRngService`: the land's generator is
     /// `model.landRandom`, and contexts get it per handler call (`withHandlerStep`).

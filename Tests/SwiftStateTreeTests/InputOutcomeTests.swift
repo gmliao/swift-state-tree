@@ -2,7 +2,7 @@
 //
 // The keeper holds an input's success as `InputOutcome` and converts it at its exits to the
 // `AnyCodable` it returned before: an empty one for `.none`, the response's own value for
-// `.response`. The public `invoke` / `invokeErased` box the same value.
+// `.response`. The handler's entry returns the response unboxed.
 
 import Foundation
 import Logging
@@ -39,8 +39,8 @@ struct InputOutcomeTests {
         #expect(try CanonicalMessagePack.encode(converted) == CanonicalMessagePack.encode(AnyCodable(InputOutcomeReply(total: 7))))
     }
 
-    @Test("The public invoke and invokeErased return the response boxed, as before; invokeTyped returns it unboxed")
-    func invokeForms() throws {
+    @Test("The handler's run returns the response unboxed")
+    func runForms() throws {
         let handler = HandleAction(InputOutcomeAction.self) {
             (state: inout InputOutcomeTestState, action: InputOutcomeAction, _: LandContext) in
             state.total += action.amount
@@ -51,11 +51,7 @@ struct InputOutcomeTests {
             services: LandServices(), logger: Logger(label: "test"), deviceID: nil, metadata: [:],
             emitEventHandler: { _, _ in }, requestSyncNowHandler: {}, requestSyncBroadcastOnlyHandler: {})
         var state = InputOutcomeTestState()
-        let boxed = try handler.invoke(&state, action: InputOutcomeAction(amount: 2), ctx: ctx)
-        #expect((boxed.base as? InputOutcomeReply)?.total == 2)
-        let erased = try handler.invokeErased(&state, action: InputOutcomeAction(amount: 3), ctx: ctx)
-        #expect((erased.base as? InputOutcomeReply)?.total == 5)
-        let typed = try handler.invokeTyped(&state, action: InputOutcomeAction(amount: 4), ctx: ctx)
-        #expect((typed as? InputOutcomeReply)?.total == 9)
+        let typed = try handler.run(&state, action: InputOutcomeAction(amount: 4), ctx: ctx)
+        #expect((typed as? InputOutcomeReply)?.total == 4)
     }
 }

@@ -91,10 +91,10 @@ struct ResolverDocExamplesTests {
         let land = Land("room", using: ShopState.self) {
             // docs:begin
             Lifetime {
-                OnInitialize(resolvers: { _, ctx in RoomConfig(roomID: ctx.landID) }) { state, config, _ in
+                OnInitialize().prepare { _, ctx in RoomConfig(roomID: ctx.landID) } apply: { state, config, _ in
                     state.maxPlayers = config?.maxPlayers ?? 4
                 }
-                OnFinalize(resolvers: { state, ctx in SaveResults(landID: ctx.landID, scores: state.scores) }) { _, _, _ in }
+                OnFinalize().prepare { state, ctx in SaveResults(landID: ctx.landID, scores: state.scores) } apply: { _, _, _ in }
             }
             // docs:end
         }

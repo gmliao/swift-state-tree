@@ -25,21 +25,22 @@ struct ProductInfo<D: HasProductDatabase>: Resolver {
 }
 ```
 
-A cache check belongs in the entry's `resolvers:` closure, which sees the State: it returns `nil` when the State already has the data, and nothing is loaded.
+A cache check belongs in the handler's `prepare` closure, which sees the State: it returns `nil` when the State already has the data, and nothing is loaded.
 
 ## What the runtime does with the error
 
 1. **Wrap.** The error is wrapped in `ResolverExecutionError.resolverFailed(name:underlyingError:)`. `name` is the resolver's base type name, without generic arguments (`"ProductInfo"`, not `"ProductInfo<ShopServices>"`).
 2. **Cancel the rest.** The entry's other resolvers, running in parallel, are cancelled.
-3. **Skip the handler.** The handler doesn't run. The exception is `OnInitialize` with `onResolverFailure: .continue`, which runs without the outputs.
+3. **Skip the handler.** The handler doesn't run. The exception is `OnInitialize(onResolverFailure: .continue)`, which runs without the outputs.
 4. **Tell the caller.** For an action, the transport sends an `ErrorPayload` to the client.
 
 The handler needs no error handling for its resolvers: it runs only after they succeeded, or, with `.continue`, gets `nil` outputs.
 
 ```swift
-HandleAction(UpdateCart.self, resolvers: { _, action, _ in ProductInfo(productID: action.productID) }) {
-    state, action, productInfo, ctx in
-    // Reached only after the resolver succeeded; productInfo is nil only when the closure built no value.
+HandleAction(UpdateCart.self).prepare { _, action, _ in
+    ProductInfo(productID: action.productID)
+} apply: { state, action, productInfo, ctx in
+    // Reached only after the resolver succeeded; productInfo is nil only when prepare built no value.
     ...
 }
 ```
@@ -65,19 +66,17 @@ public enum ResolverExecutionError: Error, Sendable {
 
 ## Events
 
-Client events take no resolvers (`HandleEvent` has no `resolvers:` parameter). An event that can be refused is declared in two stages: `validate` throws to refuse, with nothing written, and `apply` writes and can't throw ([Land DSL: Two-Phase Handlers](../../../docs/core/land-dsl.md#two-phase-handlers)).
+Client events take no resolvers. An event is a notification, so `HandleEvent` has no `prepare` stage; work that needs a resolver uses an action. An event that can be refused is declared in two stages: `validate` returns `.refuse(error)` to refuse, with nothing written, and `apply` writes. Neither stage throws ([Land DSL: Two-Phase Handlers](../../../docs/core/land-dsl.md#two-phase-handlers)).
 
 ```swift
 enum ChatError: Error { case emptyMessage }
 
-HandleEvent(ChatEvent.self,
-    validate: { state, event, ctx in
-        guard let message = event.message, !message.isEmpty else { throw ChatError.emptyMessage }
-        return message
-    },
-    apply: { state, event, message, ctx in
-        state.messages.append(message)
-    })
+HandleEvent(ChatEvent.self).validate { state, event, ctx -> Verdict<String> in
+    guard let message = event.message, !message.isEmpty else { return .refuse(ChatError.emptyMessage) }
+    return .accept(message)
+} apply: { state, event, message, ctx in
+    state.messages.append(message)
+}
 ```
 
 On a tickless land the client gets an `ErrorPayload` for a refused event. On a tick land the event is applied in the next tick, so its refusal is only logged.
@@ -85,5 +84,5 @@ On a tickless land the client gets an `ErrorPayload` for a refused event. On a t
 ## Practices
 
 1. **Say what failed.** `ResolverError.dataLoadFailed("Product not found: \(productID)")`. The runtime adds the resolver's name.
-2. **Check the State in the closure, not in `resolve`.** `resolve` can't read the State.
+2. **Check the State in `prepare`, not in `resolve`.** `resolve` can't read the State.
 3. **Use the `ResolverError` case that fits**: `missingParameter` for a value built without what it needs, `dataLoadFailed` for a load that failed.

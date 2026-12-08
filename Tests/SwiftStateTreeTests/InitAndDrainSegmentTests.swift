@@ -132,7 +132,7 @@ private func makeSegmentDefinition(tick: Bool) -> LandDefinition<SegmentState> {
             }
             Lifetime {
                 Tick(every: .seconds(3600)) { state, _ in state.log.append("tick") }
-                OnInitialize(resolvers: { _, ctx in SegmentInitResolver(landID: ctx.landID) }) { state, output, ctx in
+                OnInitialize().prepare { _, ctx in SegmentInitResolver(landID: ctx.landID) } apply: { state, output, ctx in
                     state.log.append("init:\(output?.value ?? -1)")
                     reenterIfAsked(ctx)
                 }
@@ -140,7 +140,7 @@ private func makeSegmentDefinition(tick: Bool) -> LandDefinition<SegmentState> {
                     state.log.append("destroyWhenEmpty")
                     state.value = 7
                 }
-                OnFinalize(resolvers: { state, ctx in SegmentFinalizeResolver(landID: ctx.landID, seen: state.value) }) { state, output, _ in
+                OnFinalize().prepare { state, ctx in SegmentFinalizeResolver(landID: ctx.landID, seen: state.value) } apply: { state, output, _ in
                     state.log.append("finalize:\(output?.value ?? -1)")
                 }
                 AfterFinalize { _, ctx in
@@ -160,7 +160,7 @@ private func makeSegmentDefinition(tick: Bool) -> LandDefinition<SegmentState> {
                 }
             }
             Lifetime {
-                OnInitialize(resolvers: { _, ctx in SegmentInitResolver(landID: ctx.landID) }) { state, output, ctx in
+                OnInitialize().prepare { _, ctx in SegmentInitResolver(landID: ctx.landID) } apply: { state, output, ctx in
                     state.log.append("init:\(output?.value ?? -1)")
                     reenterIfAsked(ctx)
                 }
@@ -168,7 +168,7 @@ private func makeSegmentDefinition(tick: Bool) -> LandDefinition<SegmentState> {
                     state.log.append("destroyWhenEmpty")
                     state.value = 7
                 }
-                OnFinalize(resolvers: { state, ctx in SegmentFinalizeResolver(landID: ctx.landID, seen: state.value) }) { state, output, _ in
+                OnFinalize().prepare { state, ctx in SegmentFinalizeResolver(landID: ctx.landID, seen: state.value) } apply: { state, output, _ in
                     state.log.append("finalize:\(output?.value ?? -1)")
                 }
                 AfterFinalize { _, ctx in

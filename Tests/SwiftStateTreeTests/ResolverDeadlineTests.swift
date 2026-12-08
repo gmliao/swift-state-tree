@@ -150,7 +150,7 @@ private func makeInitDefinition() -> LandDefinition<DeadlineTestState> {
             }
         }
         Lifetime {
-            OnInitialize(resolvers: { _, ctx in DeadlineInitResolver(landID: ctx.landID) }) { state, _, _ in
+            OnInitialize().prepare { _, ctx in DeadlineInitResolver(landID: ctx.landID) } apply: { state, _, _ in
                 state.log.append("init")
             }
             OnFinalize { state, _ in

@@ -36,6 +36,13 @@ protocol LiveLandTurnsTestHooks<State>: AnyObject, Sendable {
     func afterFlush(_ turns: isolated LiveLandTurns<State>)
 }
 
+/// A land's turn-core limits, shared by the keeper's core (`LiveLandTurns`) and its adapter's
+/// (#546 B1): the normal-input queue's bound and the releases taken per batch.
+package enum LandTurnCoreLimits {
+    package static let queueLimit = 1024
+    package static let maxReleasesPerBatch = 64
+}
+
 /// The points `LiveLandTurnsTestHooks.hold` is awaited at.
 enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     /// Before an `.afterTurn` sync follow-up's wake returns.
@@ -196,7 +203,8 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         self.startLoops = startLoops
         self.hooks = hooks
         self.sentinel = behavior.reentrySentinel
-        self.core = TurnCore(machine: model, behavior: behavior, queueLimit: 1024, maxReleasesPerBatch: 64, clock: clock)
+        self.core = TurnCore(machine: model, behavior: behavior, queueLimit: LandTurnCoreLimits.queueLimit,
+                            maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock)
     }
 
     /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills

@@ -372,7 +372,7 @@ package struct KeeperTurnSide {
     /// once (the first error wins). A no-op on a live keeper, which has no replay fields.
     mutating func noteReplayedInitializeRefusal(_ error: any Error) {
         guard replay?.replayedInitializeRefusal == nil else { return }
-        replay?.replayedInitializeRefusal = "OnInitialize's validate threw in replay: \(error)"
+        replay?.replayedInitializeRefusal = "OnInitialize's validate refused in replay: \(error)"
     }
 
     /// Submits to the recorder's serial sink now, in the body's segment (an entry whose count

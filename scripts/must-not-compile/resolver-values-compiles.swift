@@ -29,9 +29,9 @@ struct Price<D: HasPriceCache>: Resolver {
 struct ShopLand {
     static var body: LandRules<SnippetState, ShopServices> {
         Rules {
-            HandleAction(SnippetAction.self, resolvers: { state, action, _ in
+            HandleAction(SnippetAction.self).prepare { state, action, _ in
                 state.total > 0 ? Price(item: action.amount) : nil
-            }) { state, action, price, _ in
+            } apply: { state, action, price, _ in
                 state.total += price?.price ?? action.amount
                 return SnippetResponse(total: state.total)
             }

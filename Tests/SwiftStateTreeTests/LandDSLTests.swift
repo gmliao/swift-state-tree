@@ -702,7 +702,7 @@ func testOnInitializeWithResolver() async throws {
         using: DemoLandState.self
     ) {
         Lifetime {
-            OnInitialize(resolvers: { _, _ in TestOnInitializeWithResolverFixtures.ConfigResolver() }) { state, config, _ in
+            OnInitialize().prepare { _, _ in TestOnInitializeWithResolverFixtures.ConfigResolver() } apply: { state, config, _ in
                 // The resolver's output, after the State
                 if let config {
                     state.ticks = config.maxPlayers
@@ -1240,7 +1240,7 @@ func testOnInitializeBeforeTick() async throws {
         using: DemoLandState.self
     ) {
         Lifetime {
-            OnInitialize(resolvers: { _, _ in InitOrderGatedResolver() }) { state, _, ctx in
+            OnInitialize().prepare { _, _ in InitOrderGatedResolver() } apply: { state, _, ctx in
                 // -1 marks a clean init; a tick that ran before it would have left ticks != 0.
                 state.ticks = state.ticks == 0 ? -1 : -1000
             }

@@ -53,7 +53,7 @@
 
 ## Resolver
 
-Resolver 機制允許在 action、join、leave 或生命週期 handler 執行前並行載入外部資料，讓 handler 保持同步。Client event handler 不帶 resolver。
+Resolver 機制允許在 action、join、leave 或生命週期 handler 執行前並行載入外部資料，讓 handler 保持同步。Client event handler 不帶 resolver：event 是通知，需要 resolver 的工作改用 action。
 
 ### 核心特性
 
@@ -64,13 +64,13 @@ Resolver 機制允許在 action、join、leave 或生命週期 handler 執行前
 
 ### 使用方式
 
-在 Land DSL 中宣告 resolver：
+在 Land DSL 中宣告 resolver。Handler 的 `prepare` 階段建立 resolver 值，`apply` 階段收到其輸出：
 
 ```swift
 Rules {
-    HandleAction(UpdateCartAction.self, resolvers: { _, action, _ in
+    HandleAction(UpdateCartAction.self).prepare { _, action, _ in
         ProductInfo(productID: action.productID)
-    }) { state, action, productInfo, ctx in
+    } apply: { state, action, productInfo, ctx in
         // Resolver 已經執行完成；productInfo 是它的輸出（ProductInfoOutput?）
         // ...
     }

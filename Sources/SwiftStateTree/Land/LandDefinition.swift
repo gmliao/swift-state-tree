@@ -102,7 +102,18 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
     ///
     /// This is called BEFORE the player is added to the state (read-only view).
     /// Can use resolvers to load validation data.
-    public var canJoin: (@Sendable (State, PlayerSession, LandContext) throws -> JoinDecision)?
+    public var canJoin: (@Sendable (State, PlayerSession, LandContext) throws -> JoinDecision)? {
+        get {
+            guard let entry = canJoinEntry else { return nil }
+            return { (state: State, session: PlayerSession, ctx: LandContext) throws -> JoinDecision in
+                try entry.decide(state, session, ctx)
+            }
+        }
+        set { canJoinEntry = newValue.map { TypedCanJoinEntry<State>($0) } }
+    }
+
+    /// CanJoin's closure, as the keeper runs it (#1097): `canJoin` reads and writes it.
+    package var canJoinEntry: (any CanJoinEntry)?
     
     /// Resolver executors for the canJoin handler (empty if no resolvers declared).
     public var canJoinResolverExecutors: [any AnyResolverExecutor]
@@ -111,7 +122,13 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
     ///
     /// This is called after the player has been added to the authoritative state.
     /// Use this to initialize player-specific state or broadcast welcome messages.
-    public var onJoin: (@Sendable (inout State, LandContext) -> Void)?
+    public var onJoin: (@Sendable (inout State, LandContext) -> Void)? {
+        get { onJoinEntry.map { lifecycleBody(of: $0) } }
+        set { onJoinEntry = newValue.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) } }
+    }
+
+    /// OnJoin's stages, as the keeper runs them (#1097): `onJoin` reads and writes them.
+    package var onJoinEntry: (any StagedEntry)?
     
     /// Resolver executors for the onJoin handler (empty if no resolvers declared).
     public var onJoinResolverExecutors: [any AnyResolverExecutor]
@@ -120,7 +137,13 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
     ///
     /// This is called just before the player is removed from the authoritative state.
     /// Use this to clean up player state or broadcast departure messages.
-    public var onLeave: (@Sendable (inout State, LandContext) -> Void)?
+    public var onLeave: (@Sendable (inout State, LandContext) -> Void)? {
+        get { onLeaveEntry.map { lifecycleBody(of: $0) } }
+        set { onLeaveEntry = newValue.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) } }
+    }
+
+    /// OnLeave's stages, as the keeper runs them (#1097): `onLeave` reads and writes them.
+    package var onLeaveEntry: (any StagedEntry)?
     
     /// Resolver executors for the onLeave handler (empty if no resolvers declared).
     public var onLeaveResolverExecutors: [any AnyResolverExecutor]
@@ -186,10 +209,16 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
     ///
     /// This is called before the Land is destroyed, while state is still mutable.
     /// It can use resolvers to save final state or perform cleanup.
-    public var onFinalize: (@Sendable (inout State, LandContext) -> Void)?
+    public var onFinalize: (@Sendable (inout State, LandContext) -> Void)? {
+        get { onFinalizeEntry.map { lifecycleBody(of: $0) } }
+        set { onFinalizeEntry = newValue.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) } }
+    }
+
+    /// OnFinalize's stages, as the keeper runs them (#1097): `onFinalize` reads and writes them.
+    package var onFinalizeEntry: (any StagedEntry)?
     
-    /// The onFinalize handler's resolvers (#769), built when the land finalizes. `nil` when it
-    /// declares none.
+    /// The onFinalize handler's resolvers (#769), built when the land finalizes through its
+    /// entry's prepare. `nil` when it declares none.
     package var onFinalizeResolvers: ResolverDeclaration<State>?
     
     /// Handler called after the Land is completely finalized (async cleanup).
@@ -218,11 +247,8 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
         onFinalize: (@Sendable (inout State, LandContext) -> Void)? = nil,
         afterFinalize: (@Sendable (State, LandContext) async -> Void)? = nil
     ) {
-        self.canJoin = canJoin
         self.canJoinResolverExecutors = canJoinResolverExecutors
-        self.onJoin = onJoin
         self.onJoinResolverExecutors = onJoinResolverExecutors
-        self.onLeave = onLeave
         self.onLeaveResolverExecutors = onLeaveResolverExecutors
         self.tickInterval = tickInterval
         self.tickHandler = tickHandler
@@ -234,54 +260,37 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
         self.persistInterval = persistInterval
         self.onInitialize = onInitialize
         self.onInitializeResolverFailure = onInitializeResolverFailure
-        self.onFinalize = onFinalize
         self.afterFinalize = afterFinalize
+        // The closures are stored as entries: set once every stored property is.
+        self.canJoin = canJoin
+        self.onJoin = onJoin
+        self.onLeave = onLeave
+        self.onFinalize = onFinalize
     }
 }
 
 // MARK: - OnInitialize Handler
 
-/// OnInitialize's handler (#593): a body that can't fail, or two stages, `validate` and `apply`,
-/// as for an input that can be refused (#586).
+/// OnInitialize's handler (#593, #1097): its stages, built by `OnInitialize`'s forms.
 ///
-/// `validate` reads the state (a constant) and the resolver outputs, may throw, and returns the
-/// plan; `apply` writes it and can't throw. They run back to back, in one synchronous segment. A
-/// `validate` throw fails the land's initialization, as an OnInitialize resolver that throws with
-/// `.failLand` does, with nothing written. There is no public init that takes a throwing body.
+/// `validate` reads the state (a constant) and the resolver outputs and returns a `Verdict`;
+/// `apply` writes and can't fail. They run back to back, in one call. A refusal fails the land's
+/// initialization, as an OnInitialize resolver that throws with `.failLand` does, with nothing
+/// written. It is built by the DSL only.
 public struct InitializeHandler<State: StateNodeProtocol>: Sendable {
-    /// The check and the write, as one call: it throws only from `validate`, before `apply`
-    /// writes.
-    package let invoke: @Sendable (inout State, LandContext) throws -> Void
+    /// The stages, erased.
+    package let entry: any StagedEntry
 
-    /// A handler that can't fail.
-    public init(_ body: @escaping @Sendable (inout State, LandContext) -> Void) {
-        invoke = { state, ctx in body(&state, ctx) }
+    package init(entry: some StagedEntry) {
+        self.entry = entry
     }
 
-    /// The DSL's form for the entries with resolvers (#769): `invoke` throws only from `validate`.
-    package init(invoke: @escaping @Sendable (inout State, LandContext) throws -> Void) {
-        self.invoke = invoke
-    }
-
-    /// A handler in two stages: `validate` returns the plan that `apply` writes.
-    public init<Plan>(
-        validate: @escaping @Sendable (State, ValidateContext) throws -> Plan,
-        apply: @escaping @Sendable (inout State, Plan, LandContext) -> Void
-    ) {
-        invoke = { state, ctx in
-            let plan = try validate(state, ValidateContext(ctx))
-            apply(&state, plan, ctx)
-        }
-    }
-
-    /// A handler in two stages, with nothing to pass from `validate` to `apply`.
-    public init(
-        validate: @escaping @Sendable (State, ValidateContext) throws -> Void,
-        apply: @escaping @Sendable (inout State, LandContext) -> Void
-    ) {
-        invoke = { state, ctx in
-            try validate(state, ValidateContext(ctx))
-            apply(&state, ctx)
+    /// Validates and, on an accept, applies. Throws the refusal, before anything is written.
+    package func run(_ state: inout State, _ ctx: LandContext) throws {
+        switch entry.validateApply(&state, NoEntryInput(), ctx) {
+        case .applied: return
+        case .refused(let error): throw error
+        case .wrongType: preconditionFailure("OnInitialize's entry refused its own input")
         }
     }
 }
@@ -298,52 +307,21 @@ public struct AnyActionHandler<State: StateNodeProtocol>: LandNode {
     private let responseType: Any.Type?
     /// Where the handler was declared (`HandleAction`'s `fileID:line`), for the duplicate check.
     package let site: String?
-    /// The handler's checks and its write, as one call: it throws only from the payload type
-    /// check or `validate`, before anything is written (#586).
-    private let handler: @Sendable (inout State, Any, LandContext) throws -> any ResponsePayload
-    /// The handler's resolvers (#769): built when the action is admitted. `nil` when it declares
-    /// none.
-    package let resolvers: ResolverDeclaration<(State, Any)>?
+    /// The handler's stages (#1097): prepare builds its resolvers when the action is admitted,
+    /// validate and apply run in one call.
+    package let entry: any StagedEntry
 
-    /// A handler in two stages (#586): `validate` reads the state, may throw, and returns the
-    /// plan; `apply` writes, can't throw, and returns the action's declared `Response` (#561).
-    /// There is no public form that takes a throwing body or answers with another type.
-    public init<A: ActionPayload, Plan>(
-        _ type: A.Type,
-        validate: @escaping @Sendable (State, A, ValidateContext) throws -> Plan,
-        apply: @escaping @Sendable (inout State, A, Plan, LandContext) -> A.Response,
-        fileID: String = #fileID,
-        line: Int = #line
-    ) {
-        self.init(
-            type: type,
-            responseType: A.Response.self,
-            site: "\(fileID):\(line)",
-            invoke: { state, anyAction, ctx in
-                guard let action = anyAction as? A else {
-                    throw LandError.invalidActionType
-                }
-                let plan = try validate(state, action, ValidateContext(ctx))
-                return apply(&state, action, plan, ctx)
-            },
-            resolvers: nil
-        )
-    }
-
-    /// The DSL's form: `invoke` may throw only before it writes (the payload type check, or
-    /// `validate`), and answers with `responseType`.
+    /// The DSL's form: every `HandleAction` builds its node through here.
     package init(
         type: Any.Type,
         responseType: Any.Type?,
         site: String? = nil,
-        invoke: @escaping @Sendable (inout State, Any, LandContext) throws -> any ResponsePayload,
-        resolvers: ResolverDeclaration<(State, Any)>?
+        entry: some StagedEntry
     ) {
         self.type = type
         self.responseType = responseType
         self.site = site
-        self.handler = invoke
-        self.resolvers = resolvers
+        self.entry = entry
     }
 
     /// The action type, for the one-handler-per-type check.
@@ -354,15 +332,15 @@ public struct AnyActionHandler<State: StateNodeProtocol>: LandNode {
     }
 
     /// The number of resolvers declared for this handler (0 when none).
-    public var resolverCount: Int { resolvers?.names.count ?? 0 }
-    
+    public var resolverCount: Int { entry.declaration?.names.count ?? 0 }
+
     /// Get the action type that this handler can handle.
     ///
     /// This is useful for schema generation and introspection.
     public func getActionType() -> Any.Type {
         return type
     }
-    
+
     /// Get the response type for this action handler.
     ///
     /// This is useful for schema generation.
@@ -370,30 +348,11 @@ public struct AnyActionHandler<State: StateNodeProtocol>: LandNode {
         return responseType
     }
 
-    public func invoke<A: ActionPayload>(
-        _ state: inout State,
-        action: A,
-        ctx: LandContext
-    ) throws -> AnyCodable {
-        AnyCodable(try handler(&state, action, ctx))
-    }
-    
-    /// Invoke using an already type-erased action payload.
-    public func invokeErased(
-        _ state: inout State,
-        action: Any,
-        ctx: LandContext
-    ) throws -> AnyCodable {
-        AnyCodable(try handler(&state, action, ctx))
-    }
-
-    /// The keeper's form: the response as the handler returned it, not boxed.
-    package func invokeTyped(
-        _ state: inout State,
-        action: Any,
-        ctx: LandContext
-    ) throws -> any ResponsePayload {
-        try handler(&state, action, ctx)
+    /// Validates and, on an accept, applies; returns the response as the handler returned it.
+    /// Throws only before it writes: the refusal, or `LandError.invalidActionType` for a payload
+    /// of another type.
+    package func run(_ state: inout State, action: any Sendable, ctx: LandContext) throws -> any ResponsePayload {
+        try LandOps.Action(actionType: type, entry: entry).run(&state, action, ctx)
     }
 }
 
@@ -407,57 +366,18 @@ public struct AnyClientEventHandler<State: StateNodeProtocol>: LandNode {
     private let eventType: Any.Type
     /// Where the handler was declared (`HandleEvent`'s `fileID:line`), for the duplicate check.
     package let site: String?
-    /// Throws only before it writes: from `validate` (#586).
-    private let handler: @Sendable (inout State, AnyClientEvent, LandContext) throws -> Void
-    /// The handler for a value decoded at intake (#521). Returns false, running nothing, when the
-    /// value isn't of the handler's type.
-    private let decodedHandler: @Sendable (inout State, any ClientEventPayload, LandContext) throws -> Bool
+    /// The handler's stages (#1097): validate and apply, in one call. An event has no prepare.
+    package let entry: any StagedEntry
 
-    /// A handler in two stages (#586): `validate` reads the state, may throw, and returns the
-    /// plan; `apply` writes and can't throw. There is no public form that takes a throwing body.
-    public init<E: ClientEventPayload, Plan>(
-        eventType: E.Type,
-        validate: @escaping @Sendable (State, E, ValidateContext) throws -> Plan,
-        apply: @escaping @Sendable (inout State, E, Plan, LandContext) -> Void
-    ) {
-        self.init(eventType: eventType, site: nil, invoke: { state, event, ctx in
-            let plan = try validate(state, event, ValidateContext(ctx))
-            apply(&state, event, plan, ctx)
-        })
-    }
-
-    /// The DSL's form: `invoke` may throw only before it writes (`validate`).
+    /// The DSL's form: every `HandleEvent` builds its node through here.
     package init<E: ClientEventPayload>(
         eventType: E.Type,
         site: String?,
-        invoke: @escaping @Sendable (inout State, E, LandContext) throws -> Void
+        entry: some StagedEntry
     ) {
         self.eventType = eventType
         self.site = site
-        self.decodedHandler = { state, value, ctx in
-            guard let event = value as? E else { return false }
-            try invoke(&state, event, ctx)
-            return true
-        }
-        self.handler = { state, anyEvent, ctx in
-            // Decode the event from AnyClientEvent, for a caller that hands one to `invoke`
-            // directly. The keeper decodes every event before apply (at intake live, when replay
-            // builds the item, #700 K1b-1) and runs `invokeDecoded`. A payload that doesn't decode
-            // drops the event here, as before; one nested too deep is also logged and counted (#362).
-            let event: E
-            do {
-                // The whole-tree check first, as the intake runs it: a MessagePack source refuses
-                // a non-finite number or a too-deep tree here, as the round trip did before.
-                try anyEvent.source.validateRecordable()
-                event = try anyEvent.source.decode(E.self)
-            } catch let tooDeep as PayloadNesting.TooDeep {
-                PayloadNesting.noteDroppedClientEvent(type: String(describing: E.self), tooDeep)
-                return
-            } catch {
-                return
-            }
-            try invoke(&state, event, ctx)
-        }
+        self.entry = entry
     }
 
     /// The event type this handler handles.
@@ -467,23 +387,12 @@ public struct AnyClientEventHandler<State: StateNodeProtocol>: LandNode {
         self.eventType == eventType
     }
 
-    public func invoke(
-        _ state: inout State,
-        event: AnyClientEvent,
-        ctx: LandContext
-    ) throws {
-        try handler(&state, event, ctx)
-    }
-
     /// Runs the handler on a value decoded at intake. Returns false, having run nothing, when the
     /// value isn't of this handler's type: a hand-built handler whose type differs from its
     /// descriptor's. That event is skipped, as when it was decoded here (A7 waits for A8).
-    package func invokeDecoded(
-        _ state: inout State,
-        event: any ClientEventPayload,
-        ctx: LandContext
-    ) throws -> Bool {
-        try decodedHandler(&state, event, ctx)
+    /// Throws the refusal, before anything is written.
+    package func run(_ state: inout State, event: any ClientEventPayload, ctx: LandContext) throws -> Bool {
+        try LandOps.ClientEvent(eventType: eventType, entry: entry).run(&state, event, ctx)
     }
 }
 

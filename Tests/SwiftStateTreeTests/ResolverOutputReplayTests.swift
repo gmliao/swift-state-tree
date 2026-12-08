@@ -117,7 +117,7 @@ private let resolverReplayLandID = "resolver-replay:local"
 func makeResolverReplayLand() -> LandDefinition<ResolverReplayState> {
     Land("resolver-replay", using: ResolverReplayState.self) {
         Rules {
-            HandleAction(ResolverReplayAction.self, resolvers: { _, _, _ in ResolverReplayStampFetch() }) {
+            HandleAction(ResolverReplayAction.self).prepare { _, _, _ in ResolverReplayStampFetch() } apply: {
                 state, _, stamp, ctx in
                 state.seen = resolverReplaySeen(stamp)
                 state.seenViaGetter = resolverReplaySeen(ctx.resolverOutput(ResolverReplayStamp.self, named: "resolverReplayStampFetch"))
@@ -129,7 +129,7 @@ func makeResolverReplayLand() -> LandDefinition<ResolverReplayState> {
             }
         }
         Lifetime {
-            OnInitialize(resolvers: { _, _ in ResolverReplayStampFetch() }) { state, stamp, _ in
+            OnInitialize().prepare { _, _ in ResolverReplayStampFetch() } apply: { state, stamp, _ in
                 state.seenAtInit = resolverReplaySeen(stamp)
             }
             Tick(every: .seconds(3600)) { _, _ in }

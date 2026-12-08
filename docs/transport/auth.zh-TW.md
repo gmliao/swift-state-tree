@@ -330,7 +330,7 @@ Rules {
 
 建議在 Guest 模式下實施一些限制：
 
-Handler body 不能拋出錯誤，因此 guest 檢查放在 action 的 `validate` 中（[兩段式 Handler](../core/land-dsl.zh-TW.md#兩段式-handler)）。
+Handler body 不能拋出錯誤，因此 guest 檢查放在 action 的 `validate` 中，對 guest 回傳 `.refuse(error)`（[兩段式 Handler](../core/land-dsl.zh-TW.md#兩段式-handler)）。
 
 ```swift
 struct GuestNotAllowed: Error {}
@@ -345,17 +345,16 @@ Rules {
         return .allow(playerID: PlayerID(session.playerID))
     }
     
-    HandleAction(PremiumAction.self,
-        validate: { state, action, ctx in
-            // Guest players cannot perform certain actions; the throw refuses it, nothing is written
-            if ctx.isGuest {
-                throw GuestNotAllowed()
-            }
-        },
-        apply: { state, action, ctx in
-            // Normal processing...
-            return PremiumResponse()
-        })
+    HandleAction(PremiumAction.self).validate { state, action, ctx -> Verdict<Void> in
+        // Guest players cannot perform certain actions; the refusal writes nothing
+        if ctx.isGuest {
+            return .refuse(GuestNotAllowed())
+        }
+        return .accept
+    } apply: { state, action, ctx in
+        // Normal processing...
+        return PremiumResponse()
+    }
 }
 ```
 

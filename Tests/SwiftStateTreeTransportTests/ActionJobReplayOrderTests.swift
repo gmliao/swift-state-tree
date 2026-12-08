@@ -116,7 +116,7 @@ struct ReplayOrderHeldResolver: Resolver {
 private func makeReplayOrderLand() -> LandDefinition<ReplayOrderJobState> {
     Land("action-job-replay-order", using: ReplayOrderJobState.self) {
         Rules {
-            HandleAction(ReplayOrderHeldAction.self, resolvers: { _, action, _ in ReplayOrderHeldResolver(key: action.key) }) {
+            HandleAction(ReplayOrderHeldAction.self).prepare { _, action, _ in ReplayOrderHeldResolver(key: action.key) } apply: {
                 state, action, _, _ in
                 state.applied.append(action.key)
                 return ReplayOrderAck(ok: true)

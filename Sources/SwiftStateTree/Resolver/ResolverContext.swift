@@ -43,7 +43,7 @@ public struct ResolverContext: Sendable {
     public let actionPayload: (any Sendable)?
 
     /// `nil` in every context the runtime builds: client events take no resolvers
-    /// (`HandleEvent` has no `resolvers:` parameter), so the runtime never sets it. Only a
+    /// (`HandleEvent` has no `prepare` stage), so the runtime never sets it. Only a
     /// context built by hand with
     /// `init(landContext:actionPayload:eventPayload:currentState:services:)` can carry a value.
     public let eventPayload: (any Sendable)?

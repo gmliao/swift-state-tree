@@ -352,9 +352,7 @@ extension LiveLandTurns {
             // the type check its intake runs first (`serverInputIntake`): an undeclared type is
             // `.unknownType` on a draining land too.
             let type = type(of: input)
-            guard let handler = definition.serverInputHandlers[String(describing: type)],
-                  ObjectIdentifier(handler.inputType) == ObjectIdentifier(type)
-            else { return .refused(.unknownType) }
+            guard keeperBehavior.ops.serverInput(declaring: type) != nil else { return .refused(.unknownType) }
             return .refused(.draining)
         } catch {
             // `.serverInput` replies with its outcome and never fails, and `.ignoresCancel` isn't

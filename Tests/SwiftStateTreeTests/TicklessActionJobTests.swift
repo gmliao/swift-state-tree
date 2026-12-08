@@ -117,11 +117,11 @@ private func makeDefinition() -> LandDefinition<TicklessJobState> {
             OnJoin { state, ctx in
                 append("join:\(ctx.playerID.rawValue)", to: &state, ctx: ctx)
             }
-            HandleAction(TicklessJobGatedAction.self, resolvers: { _, action, _ in TicklessJobGatedResolver(key: action.key) }) {
+            HandleAction(TicklessJobGatedAction.self).prepare { _, action, _ in TicklessJobGatedResolver(key: action.key) } apply: {
                 state, action, _, ctx in
                 append(action.tag, to: &state, ctx: ctx)
             }
-            HandleAction(TicklessJobFailingAction.self, resolvers: { _, action, _ in TicklessJobFailingResolver(key: action.key) }) {
+            HandleAction(TicklessJobFailingAction.self).prepare { _, action, _ in TicklessJobFailingResolver(key: action.key) } apply: {
                 state, action, _, ctx in
                 append("failing", to: &state, ctx: ctx)
             }
