@@ -484,25 +484,33 @@ struct KeeperCensusTests {
 
     @Test("init(withoutEagerInitialization:) has one caller in Sources: the keeper's test harness (#1136)")
     func initWithoutEagerInitializationHasOneCaller() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         var uses: [String] = []
-        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
+        let files = FileManager.default.enumerator(at: root.appendingPathComponent("Sources"), includingPropertiesForKeys: nil)
         while let file = files?.nextObject() as? URL {
             guard file.pathExtension == "swift" else { continue }
+            let path = String(file.standardizedFileURL.path.dropFirst(root.standardizedFileURL.path.count + 1))
             let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
             for (index, line) in lines.enumerated() {
                 let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? String(line)
-                guard code.contains("withoutEagerInitialization") || code.contains("startsInitialization: false") else { continue }
-                uses.append("\(file.lastPathComponent):\(index + 1): \(code.trimmingCharacters(in: .whitespaces))")
+                // The entry's label, the opt-out's type (which any reference to the entry spells,
+                // a typed `.init` without labels included), and the shared init's parameter
+                // with any argument.
+                guard code.contains("withoutEagerInitialization") || code.contains("KeeperEagerInitializationOptOut")
+                    || code.contains("startsInitialization") else { continue }
+                uses.append("\(path):\(index + 1): \(code.trimmingCharacters(in: .whitespaces))")
             }
         }
-        // The entry's declaration and its `startsInitialization: false` in LandKeeper.swift, and
-        // the harness's call. Another caller would be a production path that builds a land
-        // without its eager initialization.
-        #expect(uses.count == 3, "\(uses)")
-        #expect(uses.filter { $0.hasPrefix("LandKeeper.swift:") }.count == 2, "\(uses)")
-        #expect(uses.contains { $0.hasPrefix("KeeperTestHarness.swift:") && $0.contains("LandKeeper(withoutEagerInitialization:") }, "\(uses)")
+        // In LandKeeper.swift: the opt-out's declaration, the entry's label and its opt-out
+        // parameter, the `startsInitialization: false` it passes, the shared init's parameter
+        // and its read. Elsewhere: the harness's one call. Another use would be a production
+        // path that builds a land without its eager initialization.
+        let keeper = "Sources/SwiftStateTree/Runtime/LandKeeper.swift:"
+        let harness = "Sources/SwiftStateTreeTesting/KeeperTestHarness.swift:"
+        #expect(uses.filter { $0.hasPrefix(keeper) }.count == 6, "\(uses)")
+        #expect(uses.filter { !$0.hasPrefix(keeper) }.count == 1, "\(uses)")
+        #expect(uses.contains { $0.hasPrefix(harness) && $0.contains("LandKeeper(withoutEagerInitialization: definition, optOut: KeeperEagerInitializationOptOut(),") }, "\(uses)")
+        #expect(uses.contains { $0.hasPrefix(keeper) && $0.contains("startsInitialization: false") }, "\(uses)")
     }
 
     /// K2-3 deleted the actor path's test selector: a live keeper always builds its core. No
