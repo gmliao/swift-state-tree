@@ -68,7 +68,7 @@ case_ inherited-git-dir 0 '^pre-push-checks: passed' ':' '' "$tmp/inherited.git"
 case_ new-script-sc2164 1 '^FAIL  shellcheck' 'printf "#!/usr/bin/env bash\ncd /nonexistent\necho hi\n" > scripts/bad.sh'
 case_ held-script-now-clean 1 'has no findings now' 'printf "#!/usr/bin/env bash\necho clean\n" > deep-research/visibility/run.sh'
 case_ new-wall-clock-poll 1 '^FAIL  wall-clock' 'mkdir -p Tests/SwiftStateTreeTests && printf "import Testing\n@Test func poll() async {\n    let deadline = ContinuousClock.now + .seconds(1)\n    while ContinuousClock.now < deadline { await Task.yield() }\n}\n" > Tests/SwiftStateTreeTests/PrePushPollProbe.swift'
-case_ markdown-only-without-shellcheck 2 '^pre-push-checks: needs shellcheck 0.11.0, the version CI pins \(not found\)$' 'echo "probe" >> Notes/plans/README.md' "$noshellcheck"  # ci-prose: not read
+case_ markdown-only-without-shellcheck 0 '^skip  shellcheck \(no shell file changed\)' 'echo "probe" >> Notes/plans/README.md' "$noshellcheck"  # ci-prose: not read
 case_ script-change-without-shellcheck 2 '^pre-push-checks: needs shellcheck 0.11.0' 'echo "# probe" >> scripts/pre-push-checks.sh' "$noshellcheck"
 case_ new-unencoded-text-read 1 '^FAIL  text-encoding' 'printf "from pathlib import Path\nprint(Path(\"x\").read_text())\n" > deep-research/encoding_probe.py'
 case_ sources-change-runs-serverenv 0 '^ok    serverenv' 'echo "// probe" >> Sources/SwiftStateTree/Support/EnvHelpers.swift'

@@ -49,9 +49,10 @@
 #               recordPayload class for #700 K1a included, on fixtures. Not in CI yet.
 #   ShellCheck  every tracked script, plus new untracked ones, outside CI's exclusion; an excluded
 #               script with no findings fails (CI: shellcheck). The exclusion is read from the
-#               workflow, so it can't drift. Needs ShellCheck 0.11.0, the version CI pins (the
-#               preflight requires it on every run). Skipped when no .sh/.bash file and not the
-#               workflow changed: CI's result can't differ from the base's then.
+#               workflow, so it can't drift. Needs ShellCheck 0.11.0, the version CI pins: a missing or
+#               other version is refused up front (exit 2) when this topic is selected. Skipped
+#               when no .sh/.bash file and not the workflow changed: CI's result can't differ from
+#               the base's then, so a host without ShellCheck can push other changes.
 # When the change reaches them (files changed since the merge base with <base>, committed or not):
 #   deep-research  deep-research/** changed: deep-research/run-tests.sh (every test file, Linux-gated
 #               classes forced off Linux)
@@ -80,9 +81,10 @@
 # the pushed commit's files, so the helper scripts it calls (lint-*.sh, check-*.sh, the Python
 # checks) are the pushed commit's own: when a push changes them, one run mixes the two versions.
 #
-# Before any check, a preflight verifies the contributor tools (AGENTS.md, "Contributor tools"):
-# python3 >= 3.12, ShellCheck 0.11.0 and swift >= 6.4. One line per missing prerequisite, then exit 2,
-# instead of a traceback per check. It runs under macOS /bin/bash 3.2 (no bash 4 features) and
+# Before any check, a preflight verifies the contributor tools every run needs (AGENTS.md,
+# "Contributor tools"): python3 >= 3.12 and swift >= 6.4. ShellCheck 0.11.0 is checked the same way
+# but only when the shellcheck topic is selected, so a host without it can still push other changes.
+# One line per missing prerequisite, then exit 2, instead of a traceback per check. It runs under macOS /bin/bash 3.2 (no bash 4 features) and
 # needs no external command, so its self-test can run it with only shims on PATH.
 #
 # Usage: scripts/pre-push-checks.sh [base]   (default origin/main; run `git fetch` first)
@@ -116,16 +118,6 @@ preflight() {
     echo "pre-push-checks: needs python3 >= 3.12 (not found)"
     rc=1
   fi
-  re='version: ([0-9][0-9.]*)'
-  if out="$(shellcheck --version 2>&1)" && [[ $out =~ $re ]]; then
-    if [ "${BASH_REMATCH[1]}" != 0.11.0 ]; then
-      echo "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (found ${BASH_REMATCH[1]})"
-      rc=1
-    fi
-  else
-    echo "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (not found)"
-    rc=1
-  fi
   re='[Ss]wift version ([0-9]+)\.([0-9]+)'
   if out="$(swift --version 2>&1)" && [[ $out =~ $re ]]; then
     if [ "${BASH_REMATCH[1]}" -lt 6 ] || { [ "${BASH_REMATCH[1]}" -eq 6 ] && [ "${BASH_REMATCH[2]}" -lt 4 ]; }; then
@@ -134,6 +126,23 @@ preflight() {
     fi
   else
     echo "pre-push-checks: needs swift >= 6.4 first on PATH (not found)"
+    rc=1
+  fi
+  return $rc
+}
+
+# ShellCheck, needed only when the shellcheck topic runs (checked there, so a host without it, or
+# with another version, can still push changes that don't reach that topic).
+check_shellcheck() {
+  local out re rc=0
+  re='version: ([0-9][0-9.]*)'
+  if out="$(shellcheck --version 2>&1)" && [[ $out =~ $re ]]; then
+    if [ "${BASH_REMATCH[1]}" != 0.11.0 ]; then
+      echo "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (found ${BASH_REMATCH[1]})"
+      rc=1
+    fi
+  else
+    echo "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (not found)"
     rc=1
   fi
   return $rc
@@ -149,8 +158,8 @@ preflight_self_test() {
     printf '#!/bin/sh\necho "%s"\n' "$2" > "$bin/$1"
     chmod +x "$bin/$1"
   }
-  expect() {  # case, wanted exit, wanted output (whole)
-    out="$(PATH="$bin" preflight 2>&1)"
+  expect() {  # case, wanted exit, wanted output (whole), [function, default preflight]
+    out="$(PATH="$bin" "${4:-preflight}" 2>&1)"
     rc=$?
     if [ "$rc" -eq "$2" ] && [ "$out" = "$3" ]; then
       echo "ok   preflight $1"
@@ -168,18 +177,19 @@ preflight_self_test() {
   shim python3 'Python 3.13.18'
   expect newer-python 0 ""
   shim python3 "$good_py"
+  expect good-shellcheck 0 "" check_shellcheck
   rm "$bin/shellcheck"
-  expect missing-shellcheck 1 "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (not found)"
+  expect no-shellcheck-preflight-still-passes 0 ""
+  expect missing-shellcheck 1 "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (not found)" check_shellcheck
   shim shellcheck 'version: 0.10.0'
-  expect wrong-shellcheck 1 "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (found 0.10.0)"
+  expect wrong-shellcheck 1 "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (found 0.10.0)" check_shellcheck
   shim shellcheck "$good_sc"
   shim swift 'Apple Swift version 6.3.3 (swiftlang-6.3.3.1.1 clang-2100.0.1.1)'
   expect old-swift 1 "pre-push-checks: needs swift >= 6.4 first on PATH (found 6.3)"
   shim swift 'Apple Swift version 6.4.3 (swiftlang-6.4.3.1.1 clang-2100.0.1.1)'
   expect apple-swift-good 0 ""
-  shim python3 'Python 3.9.6'; rm "$bin/shellcheck"; rm "$bin/swift"
+  shim python3 'Python 3.9.6'; rm "$bin/swift"
   expect all-missing 1 "pre-push-checks: needs python3 >= 3.12 (found 3.9.6)
-pre-push-checks: needs shellcheck 0.11.0, the version CI pins (not found)
 pre-push-checks: needs swift >= 6.4 first on PATH (not found)"
   rm "$bin/python3"
   # The script itself, not just the function: nonzero and no check runs.
@@ -280,6 +290,9 @@ fi
 fork="$(git merge-base "$base" HEAD 2>/dev/null)" || { echo "pre-push-checks: no merge base with $base" >&2; exit 2; }
 changed="$( { git diff --name-only "$fork"; git ls-files --others --exclude-standard; } | sort -u)"
 touches() { grep -qE "$1" <<<"$changed"; }
+if touches '\.(sh|bash)$' || touches "^${workflow//./\\.}$"; then
+  check_shellcheck || exit 2
+fi
 
 run() {  # name, command...
   local name=$1 log rc=0
