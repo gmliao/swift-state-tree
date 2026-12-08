@@ -76,11 +76,13 @@ Registration and the flip are separate from the reply on purpose. With step 6 a 
 | waiting on a leave whose resolver is running | no |
 | queued for a tick; waiting on a leave that is queued for a tick | yes (`appendReady`) |
 | waiting on a resolver the harness holds | yes |
+| waiting on a timer or a deadline only (flows, §6) | yes: time moves only through `advance(time:)` |
+| a resume queued after a release (flows, §6) | no: it steps on its own |
 | ended | yes |
 
 **Holding a call before its apply.** On a tick land the test holds a call before its apply by not stepping. A tickless land applies in the drain its intake scheduled, so it needs a seam: `land.holdApply(of: call)`.
 - The held input is filtered out of the ready batch, together with every later input, so the drain finds an empty batch and ends. Filtering only the held one would make the drain loop on it (Review round 2, M7) or let later inputs pass it and reorder the pass.
-- The hold reports `call.parked(at: .apply)`.
+- The hold reports its own milestone, `call.applyHeld`. `parked(at:)` only ever names a stage of a join or a flow.
 - `land.releaseApply(of: call)` schedules the drain again, once.
 - DEBUG builds only, as the other hold points.
 
@@ -117,21 +119,21 @@ let call = try await land.begin(.join("alice"))
 try await land.advance(until: call.parked(at: "takeover"), within: .ticks(4))
 #expect(await land.flow(of: call)?.waitingOn == "leaveEnd(alice#4)")
 try await land.advance(until: call.ended, within: .ticks(4))
-#expect(call.reply == .success(...))
+#expect(await call.reply == .success(...))
 ```
 A test that doesn't care about stages calls `land.join` and never names one.
 
 **Where a test can stop: parking points only.** A flow is observable only between segments. It rests at four places (verified against `FlowRecord`: `inFlight`, `waitKey`, `inputTurn`, `resumeQueued`):
 1. a request in flight (a `.prepare` link's resolver);
 2. a gate's wait on a key (the takeover waiting for the old session's leave);
-3. a result delivered and waiting for its input turn (on a tick land it rests there until the next tick; on a tickless land it doesn't rest);
+3. a result delivered and waiting for its input turn (on a tick land it rests there until the next tick; on a tickless land it rests only under `holdApply`, §4);
 4. a resume queued after a release.
 
 The harness stops a flow at 1 by holding the resolver, at 2 by not supplying the event, at 3 by not stepping the tick. It doesn't stop at 4 or between a validate and its apply. Those are seams inside the engine, and their interleavings belong to the engine's seam driver (#954 plan §6).
 
 **The harness holds resolvers; tests never time them.** `land.hold(PriceResolver.self)` makes that resolver's runs wait on a harness gate. `land.release(...)` lets one finish, or fails it. Without a hold a resolver runs to completion on its own. This replaces per-test gates.
 
-**Settling with flows.** A flow's progress comes from worker completions and hops as well as ticks. Settled therefore means: the mailbox is empty, no resume is queued, and every request in flight is one the harness holds. Lesson applied: #1091 (a `.followUps` quiescence wait didn't cover a gate's result that steps after its follow-up closed), so the wait names every kind of pending work. Assumption: the keeper can report this in one read; today `waitForQuiescence` takes one kind at a time.
+**Settling with flows.** A flow's progress comes from worker completions and hops as well as ticks. Settled is §4's rule, read per call from the flow's record. A flow is at rest when its request is one the harness holds, when it waits on a key or a timer, or when its result is queued for a tick. It is not at rest while a resume is queued or an unheld request runs. Lesson applied: #1091 (a `.followUps` quiescence wait didn't cover a gate's result that steps after its follow-up closed), so the wait names every kind of pending work. Assumption: the keeper can report this in one read; today `waitForQuiescence` takes one kind at a time.
 
 **Time.** A link's deadline and a gate's timeout come from the turn's clock sample. The harness owns the manual clock: `land.advance(time: .seconds(5))` moves it and settles, and `land.advance(toDeadlineOf: call)` needs no literal. The two orders of a race are stated, not timed: release then advance time, or advance time then release.
 
@@ -216,6 +218,8 @@ What it shows:
 - **Verified:** settling on the keeper's idleness is not enough. On main a tick land's join needs no tick (mac-mini-3's probe P5 on the same commit: the join returns with the player inserted, and OnJoin's write applies at the next tick). The prototype still stepped 1 tick for it, and once 2: the keeper was idle because the call hadn't arrived yet, so the harness stepped on a guess. This is finding 12's hazard, and the reason §3's `begin` returns after intake and §4's rest is read from the call's phase.
 - **Assumption:** the keeper can report a call's phase and "all at rest" in one wait. The join's phase comes with step 6's attempt phase. It is tested by the step-6 PR's first commit: this probe's test, asserting exact tick counts (0 on main's timing, 1 on step 6's), red on the prototype's settle and green on the phase wait.
 - **Assumption:** the lockstep rule of §7, the adapter milestones' entry points, and the reevaluation harness. Not probed.
+
+**Probes (fold of Code-2's read, 2026-12-08).** None: wording of §4 and §6 only (two flow rows in the at-rest table, the flow's settle stated by §4's rule, `call.applyHeld` as the tickless hold's milestone).
 
 The prototype and the test are not in this change; they go into the step-6 PR as its harness's first test.
 
