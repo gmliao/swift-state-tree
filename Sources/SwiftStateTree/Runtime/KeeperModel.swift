@@ -263,6 +263,10 @@ struct KeeperModel {
     /// passed to a generic parameter, SE-0352), which is an access to the whole model: nothing
     /// may read another model field while it runs (one `inout` per step). The model is not
     /// generic, so every field's offset is fixed.
+    ///
+    /// The invariant: the machine's state is read only inside a step or through `TurnCore.read`.
+    /// The core's storage is `@exclusivity(unchecked)` in release builds, so Swift doesn't check
+    /// this on the live path; the core's re-entry refusal (`keeperReentry`) does.
     var state: any StateNodeProtocol
 
     init(state: any StateNodeProtocol, landRandom: DeterministicRng) {
