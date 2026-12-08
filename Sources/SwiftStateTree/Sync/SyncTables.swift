@@ -326,8 +326,9 @@ private func syncTableSyncedFieldTypes<N: StateNodeProtocol>(_: N.Type) -> [Any.
 private func syncTableEquality<V>(of type: V.Type) -> ((V, V) -> Bool)? {
     guard let equatable = type as? any Equatable.Type else { return nil }
     func open<E: Equatable>(_: E.Type) -> (V, V) -> Bool {
-        // `V` is `E`: the casts are the identity.
-        { lhs, rhs in unsafeBitCast(lhs, to: E.self) == unsafeBitCast(rhs, to: E.self) }
+        // `V` is `E`: the casts always succeed. Checked casts, not `unsafeBitCast`: SILCombine
+        // crashed folding the bitcast in the `Int` specialization (#1117).
+        { lhs, rhs in (lhs as! E) == (rhs as! E) }
     }
     return open(equatable)
 }
