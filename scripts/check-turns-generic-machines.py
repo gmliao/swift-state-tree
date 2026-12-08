@@ -41,6 +41,10 @@ PROTOCOLS = {"TurnMachine", "TurnActor"}
 ALLOWED = {
     ("Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift", "TransportAdapter"):
         "#1097 step 8 in #546 B2 erases it",
+    ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "TurnsUnspecializedCanary"):
+        "the unspecialized-step detector's canary: generic on purpose, never instantiated by library code",
+    ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "TurnsUnspecializedCanaryMachine"):
+        "the unspecialized-step detector's canary: generic on purpose, never instantiated by library code",
     ("Tests/SwiftStateTurnsTests/Support/OrderModel.swift", "OrderModel"):
         "the turn core's own generic test machine, which tests the core, not an adopter",
     ("Tests/SwiftStateTurnsTests/GeneratedOrderTests.swift", "OrderActor"):
