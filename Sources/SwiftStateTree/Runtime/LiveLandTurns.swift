@@ -152,7 +152,6 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     typealias M = KeeperModel<State>
     let core: TurnCore<KeeperModel<State>>
     let store: KeeperSideStore
-    nonisolated let definition: LandDefinition<State>
     /// The core's behavior (the machine's, fixed at init), for the facade's reads that need it.
     nonisolated let keeperBehavior: KeeperBehavior<State>
     /// The keeper this core is the owner for, held weak (plan rev 4): nil once it is released.
@@ -193,7 +192,6 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         guard let host = executorHost ?? owner?.executorHost else { preconditionFailure("LiveLandTurns: an executor host or an owner") }
         self.executorSource = .host(host)
         self.store = store
-        self.definition = behavior.definition
         self.keeperBehavior = behavior
         self.abandonmentCounter = store.abandonmentCounter
         self.startLoops = startLoops

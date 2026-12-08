@@ -215,7 +215,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// What the keeper is fixed with at init: the definition and its own configuration.
     nonisolated let behavior: KeeperBehavior<State>
 
-    public nonisolated var definition: LandDefinition<State> { behavior.definition }
+    /// The land's typed declaration. The facade's alone (#1097 step 4, plan §4.4): the machine
+    /// reads `behavior.ops`, built from it once.
+    public nonisolated let definition: LandDefinition<State>
 
 
     var transport: LandKeeperTransport?
@@ -977,8 +979,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 as: ReevaluationRecorderService.self
             )
         }
+        self.definition = definition
         self.behavior = KeeperBehavior(
-            definition: definition,
             ops: LandOps(definition),
             config: KeeperConfig(
                 autoStartLoops: autoStartLoops,
