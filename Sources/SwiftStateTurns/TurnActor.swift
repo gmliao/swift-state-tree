@@ -136,6 +136,12 @@ extension TurnActor {
         let core = self.core
         core.cachedNow = nil
         if TurnCore<M>.usesMailbox, let mailbox = core.mailbox {
+            #if DEBUG
+            // No span is open between entries, so none owes the mailbox's close (#1093).
+            if core.tookMailThisSpan || mailbox.checkingForTesting {
+                assertionFailure("TurnActor: an entry began with the mailbox's close owed by an earlier span (#1093)")
+            }
+            #endif
             core.mailBudget = mailbox.capacity
             takeMailBeforeStep()
         }
@@ -162,12 +168,13 @@ extension TurnActor {
     /// budget. A mail posted after a check's watermark, or while an entry is admitting its
     /// own input, steps after that step, at the next check. False when the mailbox is
     /// full: the mail isn't stored (the first pending mail wins) and the refusal is counted.
-    /// The post that finds the mailbox empty schedules one wake (`mailboxWoke`), an own job
-    /// charged when it starts on the actor (`ownJob`).
+    /// The post that finds the mailbox empty, with no span on the actor checking it, schedules one
+    /// wake (`mailboxWoke`), an own job charged when it starts on the actor (`ownJob`). A post
+    /// that a running span will take leaves it to that span's closing check (#1093).
     @inlinable public nonisolated func post(_ mail: M.Mail) -> Bool {
         guard let mailbox else { fatalError("TurnActor: post on an actor whose machine takes no mail") }
-        guard let wasEmpty = mailbox.append(mail) else { return false }
-        if wasEmpty { Task { await self.ownJob(.edgeWake) } }
+        guard let needsWake = mailbox.append(mail) else { return false }
+        if needsWake { Task { await self.ownJob(.edgeWake) } }
         return true
     }
 
@@ -181,9 +188,9 @@ extension TurnActor {
     ) async -> Bool {
         guard let mailbox else { fatalError("TurnActor: post on an actor whose machine takes no mail") }
         await beforeAppend()
-        guard let wasEmpty = mailbox.append(mail) else { return false }
+        guard let needsWake = mailbox.append(mail) else { return false }
         await afterAppend()
-        if wasEmpty { Task { await self.ownJob(.edgeWake) } }
+        if needsWake { Task { await self.ownJob(.edgeWake) } }
         return true
     }
 
@@ -200,6 +207,9 @@ extension TurnActor {
         case .edgeWake: core.ownJobStartsForTesting.edgeWakes &+= 1
         case .remainderWake: core.ownJobStartsForTesting.remainderWakes &+= 1
         }
+        #if DEBUG
+        if case .edgeWake = kind, let hold = core.onEdgeWakeHoldForTesting?() { await hold() }
+        #endif
         if takesOwnJobYield(core) { await Task.yield() }
         switch kind {
         case .continuation: continueBatch()
@@ -210,7 +220,8 @@ extension TurnActor {
 
     /// The mailbox's wake: an ordinary entry. It finds the mailbox empty when an entry took the
     /// mail first (`emptyMailboxWakes`), and ends through the epilogue either way. `remainder`:
-    /// the epilogue's wake for mail a spent budget left, which owns `mailboxWakeScheduled`; a
+    /// the epilogue's wake for mail left (by a spent budget, or found by a closing check), which
+    /// owns `mailboxWakeScheduled`; a
     /// post's wake leaves the flag alone, so it can't clear it while a remainder wake is pending.
     @inlinable func mailboxWoke(remainder: Bool = false) {
         let core = self.core
@@ -276,6 +287,9 @@ extension TurnActor {
             drainProducts()
             stepped = true
         }
+        // The removals handed this span the wake obligation (`TurnMailbox.checking`): its
+        // epilogue closes it.
+        if stepped { core.tookMailThisSpan = true }
         return stepped
     }
 
@@ -971,12 +985,30 @@ extension TurnActor {
         if TurnCore<M>.usesFollowUps, !core.rt.dueFollowUps.isEmpty, !core.continuationScheduled {
             scheduleContinuation()
         }
-        // Mail that the entry's spent budget left in the mailbox steps in a new batch, with a fresh
-        // budget. Only a spent budget leaves mail with no wake: while it lasts, every check
-        // steps up to its watermark and the loop comes round, so the first mail posted after
-        // the mailbox empties finds it empty and schedules its own wake. The budget test keeps the
-        // lock off an entry that spent none.
-        if TurnCore<M>.usesMailbox, core.mailBudget == 0, !core.mailboxWakeScheduled, let mailbox = core.mailbox, !mailbox.isEmpty {
+        // Mail left in the mailbox steps in a new batch, with a fresh budget (a remainder wake).
+        // A span that removed mail holds the wake obligation (#1093): a post meanwhile scheduled
+        // no wake, so its closing check clears the obligation and wakes for any mail left. A
+        // span that removed none keeps the spent-budget test: only a spent budget leaves mail
+        // with no wake then, and the test keeps the lock off an entry that spent none. A replay
+        // never removes physical mail, so it keeps that test too.
+        var mailLeft = false
+        if TurnCore<M>.usesMailbox, let mailbox = core.mailbox {
+            #if DEBUG
+            core.onBeforeCloseCheckForTesting?()
+            #endif
+            if core.tookMailThisSpan {
+                core.tookMailThisSpan = false
+                mailLeft = mailbox.closeCheck()
+            } else {
+                mailLeft = core.mailBudget == 0 && !mailbox.isEmpty
+            }
+        }
+        #if DEBUG
+        if TurnCore<M>.usesMailbox, let mailbox = core.mailbox, mailbox.checkingForTesting {
+            assertionFailure("TurnActor: a segment ended with the mailbox's close owed (#1093)")
+        }
+        #endif
+        if TurnCore<M>.usesMailbox, mailLeft, !core.mailboxWakeScheduled {
             core.mailboxWakeScheduled = true
             let hold = core.onRemainderWakeForTesting?()
             Task {

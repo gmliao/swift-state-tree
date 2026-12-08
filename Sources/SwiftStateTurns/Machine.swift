@@ -95,3 +95,11 @@ extension TurnMachine where Mail == Never {
         switch mail {}
     }
 }
+
+/// Writes a machine's `TurnMachine` conformance where it is declared, and refuses a generic one
+/// at compile time (#954 step 2, plan §5.2): a struct or an enum, with no generic clause of its
+/// own and none in its context (an enclosing generic type or function, or an extension, whose
+/// type the macro can't see). `instantiatedInModule: true` opts out, for a generic machine used
+/// only in the module that declares it: there its step path is specialized.
+@attached(extension, conformances: TurnMachine, names: named(_turnMachineCheck))
+public macro TurnMachine(instantiatedInModule: Bool = false) = #externalMacro(module: "SwiftStateTurnsMacros", type: "TurnMachineMacro")
