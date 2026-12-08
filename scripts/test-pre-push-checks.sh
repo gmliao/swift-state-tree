@@ -68,8 +68,8 @@ case_ inherited-git-dir 0 '^pre-push-checks: passed' ':' '' "$tmp/inherited.git"
 case_ new-script-sc2164 1 '^FAIL  shellcheck' 'printf "#!/usr/bin/env bash\ncd /nonexistent\necho hi\n" > scripts/bad.sh'
 case_ held-script-now-clean 1 'has no findings now' 'printf "#!/usr/bin/env bash\necho clean\n" > deep-research/visibility/run.sh'
 case_ new-wall-clock-poll 1 '^FAIL  wall-clock' 'mkdir -p Tests/SwiftStateTreeTests && printf "import Testing\n@Test func poll() async {\n    let deadline = ContinuousClock.now + .seconds(1)\n    while ContinuousClock.now < deadline { await Task.yield() }\n}\n" > Tests/SwiftStateTreeTests/PrePushPollProbe.swift'
-case_ markdown-only-without-shellcheck 0 '^skip  shellcheck \(no shell file changed\)' 'echo "probe" >> Notes/plans/README.md' "$noshellcheck"  # ci-prose: not read
-case_ script-change-without-shellcheck 1 'CI pins 0.11.0' 'echo "# probe" >> scripts/pre-push-checks.sh' "$noshellcheck"
+case_ markdown-only-without-shellcheck 2 '^pre-push-checks: needs shellcheck 0.11.0, the version CI pins \(not found\)$' 'echo "probe" >> Notes/plans/README.md' "$noshellcheck"  # ci-prose: not read
+case_ script-change-without-shellcheck 2 '^pre-push-checks: needs shellcheck 0.11.0' 'echo "# probe" >> scripts/pre-push-checks.sh' "$noshellcheck"
 case_ new-unencoded-text-read 1 '^FAIL  text-encoding' 'printf "from pathlib import Path\nprint(Path(\"x\").read_text())\n" > deep-research/encoding_probe.py'
 case_ sources-change-runs-serverenv 0 '^ok    serverenv' 'echo "// probe" >> Sources/SwiftStateTree/Support/EnvHelpers.swift'
 # A shell script outside deep-research/ reaches the pipefail-reader check (#608's examples failure
@@ -94,7 +94,7 @@ case_ devcontainer-digest-drift 1 '^FAIL  image-pin' 'sed -i.bak "1s/sha256:4ed5
 # pre-push) fails it, and a host without Swift fails the topic instead of skipping it.
 case_ variant-selection-runs 0 '^ok    variant-selection' ':'
 case_ variant-selection-r1-violation 1 '^FAIL  variant-selection' 'printf "import Testing\n@testable import SwiftStateTreeTransport\n@Suite struct VariantProbe {\n    func make(_ keeper: LandKeeper<S>, _ transport: T) { _ = TransportAdapter<S>(keeper: keeper, transport: transport, landID: \"x\") }\n}\n" > Tests/SwiftStateTreeTests/VariantSelectionProbe.swift'
-case_ variant-selection-without-swift 1 'swift not found on PATH' ':' "$noswift"
+case_ variant-selection-without-swift 2 '^pre-push-checks: needs swift >= 6.4 first on PATH \(not found\)$' ':' "$noswift"
 case_ gitignore-change-runs-ignore-readers 0 '^ok    multiroom-ignored' 'echo "# probe" >> .gitignore'
 # A pre-push hook gets the pushed refs on stdin (#856). `mkcommit <file> <content>` makes a commit on
 # top of the base and goes back to it, leaving the checkout clean and at the base; the commit's sha

@@ -49,9 +49,9 @@
 #               recordPayload class for #700 K1a included, on fixtures. Not in CI yet.
 #   ShellCheck  every tracked script, plus new untracked ones, outside CI's exclusion; an excluded
 #               script with no findings fails (CI: shellcheck). The exclusion is read from the
-#               workflow, so it can't drift. Needs ShellCheck 0.11.0, the version CI pins. Skipped
-#               when no .sh/.bash file and not the workflow changed: CI's result can't differ from
-#               the base's then, so a host without ShellCheck can push other changes.
+#               workflow, so it can't drift. Needs ShellCheck 0.11.0, the version CI pins (the
+#               preflight requires it on every run). Skipped when no .sh/.bash file and not the
+#               workflow changed: CI's result can't differ from the base's then.
 # When the change reaches them (files changed since the merge base with <base>, committed or not):
 #   deep-research  deep-research/** changed: deep-research/run-tests.sh (every test file, Linux-gated
 #               classes forced off Linux)
@@ -80,7 +80,13 @@
 # the pushed commit's files, so the helper scripts it calls (lint-*.sh, check-*.sh, the Python
 # checks) are the pushed commit's own: when a push changes them, one run mixes the two versions.
 #
+# Before any check, a preflight verifies the contributor tools (AGENTS.md, "Contributor tools"):
+# python3 >= 3.12, ShellCheck 0.11.0 and swift >= 6.4. One line per missing prerequisite, then exit 2,
+# instead of a traceback per check. It runs under macOS /bin/bash 3.2 (no bash 4 features) and
+# needs no external command, so its self-test can run it with only shims on PATH.
+#
 # Usage: scripts/pre-push-checks.sh [base]   (default origin/main; run `git fetch` first)
+#        scripts/pre-push-checks.sh --self-test   (the preflight against shim tools)
 # Tests: scripts/test-pre-push-checks.sh
 set -uo pipefail
 # git exports GIT_DIR to a hook run from a linked worktree. Drop git's repository variables, so
@@ -94,6 +100,109 @@ export PYTHONUTF8=1
 self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 # PRE_PUSH_CHECKS_ROOT is set only by this script's own worktree runs, below.
 root="${PRE_PUSH_CHECKS_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+
+# Prerequisites of the checks below. Prints one line per missing one and returns 1 if any is.
+# Pure bash (no sed, grep or awk): a tool that is absent can't be told apart from a missing
+# helper otherwise, and bash 3.2 has [[ =~ ]] with the pattern in a variable.
+preflight() {
+  local out re rc=0
+  re='Python ([0-9]+)\.([0-9]+)'
+  if out="$(python3 --version 2>&1)" && [[ $out =~ $re ]]; then
+    if [ "${BASH_REMATCH[1]}" -lt 3 ] || { [ "${BASH_REMATCH[1]}" -eq 3 ] && [ "${BASH_REMATCH[2]}" -lt 12 ]; }; then
+      echo "pre-push-checks: needs python3 >= 3.12 (found ${out#Python })"
+      rc=1
+    fi
+  else
+    echo "pre-push-checks: needs python3 >= 3.12 (not found)"
+    rc=1
+  fi
+  re='version: ([0-9][0-9.]*)'
+  if out="$(shellcheck --version 2>&1)" && [[ $out =~ $re ]]; then
+    if [ "${BASH_REMATCH[1]}" != 0.11.0 ]; then
+      echo "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (found ${BASH_REMATCH[1]})"
+      rc=1
+    fi
+  else
+    echo "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (not found)"
+    rc=1
+  fi
+  re='[Ss]wift version ([0-9]+)\.([0-9]+)'
+  if out="$(swift --version 2>&1)" && [[ $out =~ $re ]]; then
+    if [ "${BASH_REMATCH[1]}" -lt 6 ] || { [ "${BASH_REMATCH[1]}" -eq 6 ] && [ "${BASH_REMATCH[2]}" -lt 4 ]; }; then
+      echo "pre-push-checks: needs swift >= 6.4 first on PATH (found ${BASH_REMATCH[1]}.${BASH_REMATCH[2]})"
+      rc=1
+    fi
+  else
+    echo "pre-push-checks: needs swift >= 6.4 first on PATH (not found)"
+    rc=1
+  fi
+  return $rc
+}
+
+preflight_self_test() {
+  local tmp bin fail=0 out rc
+  tmp="$(mktemp -d)"
+  bin="$tmp/bin"
+  mkdir -p "$bin"
+  trap 'rm -rf "$tmp"' RETURN
+  shim() {  # name, first line of its --version output
+    printf '#!/bin/sh\necho "%s"\n' "$2" > "$bin/$1"
+    chmod +x "$bin/$1"
+  }
+  expect() {  # case, wanted exit, wanted output (whole)
+    out="$(PATH="$bin" preflight 2>&1)"
+    rc=$?
+    if [ "$rc" -eq "$2" ] && [ "$out" = "$3" ]; then
+      echo "ok   preflight $1"
+    else
+      echo "FAIL preflight $1: exit $rc (wanted $2), output:"
+      echo "$out"
+      fail=1
+    fi
+  }
+  good_py='Python 3.12.1'; good_sc='version: 0.11.0'; good_sw='Swift version 6.4.3 (swift-6.4.3-RELEASE)'
+  shim python3 "$good_py"; shim shellcheck "$good_sc"; shim swift "$good_sw"
+  expect all-good 0 ""
+  shim python3 'Python 3.9.6'
+  expect old-python 1 "pre-push-checks: needs python3 >= 3.12 (found 3.9.6)"
+  shim python3 'Python 3.13.18'
+  expect newer-python 0 ""
+  shim python3 "$good_py"
+  rm "$bin/shellcheck"
+  expect missing-shellcheck 1 "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (not found)"
+  shim shellcheck 'version: 0.10.0'
+  expect wrong-shellcheck 1 "pre-push-checks: needs shellcheck 0.11.0, the version CI pins (found 0.10.0)"
+  shim shellcheck "$good_sc"
+  shim swift 'Apple Swift version 6.3.3 (swiftlang-6.3.3.1.1 clang-2100.0.1.1)'
+  expect old-swift 1 "pre-push-checks: needs swift >= 6.4 first on PATH (found 6.3)"
+  shim swift 'Apple Swift version 6.4.3 (swiftlang-6.4.3.1.1 clang-2100.0.1.1)'
+  expect apple-swift-good 0 ""
+  shim python3 'Python 3.9.6'; rm "$bin/shellcheck"; rm "$bin/swift"
+  expect all-missing 1 "pre-push-checks: needs python3 >= 3.12 (found 3.9.6)
+pre-push-checks: needs shellcheck 0.11.0, the version CI pins (not found)
+pre-push-checks: needs swift >= 6.4 first on PATH (not found)"
+  rm "$bin/python3"
+  # The script itself, not just the function: nonzero and no check runs.
+  shim python3 'Python 3.9.6'; shim shellcheck "$good_sc"; shim swift "$good_sw"
+  out="$(PATH="$bin:$PATH" bash "$self" origin/main < /dev/null 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 2 ] && [ "$out" = "pre-push-checks: needs python3 >= 3.12 (found 3.9.6)" ]; then
+    echo "ok   preflight stops the script before any check"
+  else
+    echo "FAIL preflight in the script: exit $rc (wanted 2), output:"
+    echo "$out"
+    fail=1
+  fi
+  [ "$fail" -eq 0 ] && echo "pre-push-checks: self-test passed"
+  return "$fail"
+}
+
+if [ "${1:-}" = --self-test ]; then
+  preflight_self_test
+  exit $?
+fi
+preflight || exit 2
+
 cd "$root" || exit 1
 base="${1:-origin/main}"
 workflow=.github/workflows/build-and-test.yml
