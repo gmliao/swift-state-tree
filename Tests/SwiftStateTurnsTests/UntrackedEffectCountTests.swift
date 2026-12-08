@@ -10,10 +10,14 @@ import Testing
 @Suite("TurnWork.effects counts untracked effects in flight (#1136)", .timeLimit(.minutes(1)))
 struct UntrackedEffectCountTests {
     /// Starts the `n`-th waiter on `.effects` and returns once it is registered in the core, so
-    /// what the test does next can't run ahead of it. Nil: it never registered.
+    /// what the test does next can't run ahead of it. Nil: it never registered, and its task is
+    /// cancelled. A caller cancels the returned task on every exit (a defer).
     private func waiter<A: CountingActor>(_ a: A, _ n: Int = 1) async -> Task<Bool, Never>? {
         let task = Task { await a.quiet() }
-        guard await a.fixture.reach("registered #\(n)") else { return nil }
+        guard await a.fixture.reach("registered #\(n)") else {
+            task.cancel()
+            return nil
+        }
         return task
     }
 
@@ -43,6 +47,7 @@ struct UntrackedEffectCountTests {
         #expect(await a.lines() == ["done a at 1"])
         #expect(await a.effects() == 1)
         guard let quiet = await waiter(a, 2), await f.reach("entered b") else { return }
+        defer { quiet.cancel() }
         #expect(await a.waiters() == 1, "the waiter was answered with b still out")
         // b returns no input: nothing steps, and the waiter is still settled.
         f.open("release b")
@@ -66,6 +71,7 @@ struct UntrackedEffectCountTests {
         defer { f.open("release a"); f.open("release a2"); f.open("wake") }
         await a.go(.run("a", returns: true, chain: true))
         guard let quiet = await waiter(a), await f.reach("entered a") else { return }
+        defer { quiet.cancel() }
         let ahead = await beforeRelease(a)
         // a's result steps and runs a2 in that step: a waiter sees the count go 1 → 1, never 0.
         // Inside that step a is no longer counted: 0 before its own run, 1 after.
@@ -188,6 +194,7 @@ struct UntrackedEffectCountTests {
         await a.go(.parked("p1", runs: false))
         await a.go(.parked("p2", runs: true))
         guard let quiet = await waiter(a), await f.reach("entered a"), await f.reach("entered h") else { return }
+        defer { quiet.cancel() }
         // h's return releases the hold: its segment releases p1 and leaves p2 at the cap, for the
         // continuation job, which is held at its start.
         f.open("release h")
@@ -217,6 +224,7 @@ struct UntrackedEffectCountTests {
         // `endAll` doesn't cancel an untracked worker: it is still out, and still counted.
         #expect(await a.effects() == 1)
         guard let quiet = await waiter(a) else { return }
+        defer { quiet.cancel() }
         #expect(await a.waiters() == 1)
         f.open("release a")
         guard let reached = await firstOrBound(quiet) else { return }

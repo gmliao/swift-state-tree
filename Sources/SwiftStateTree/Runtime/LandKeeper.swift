@@ -809,6 +809,36 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         )
     }
 
+    /// A live keeper whose initialization the caller starts: no eager start, loops off. For the
+    /// keeper's test harness alone (`KeeperTestHarness`, #1136), which attaches its seams first
+    /// and then starts and awaits `initialize()` itself. `KeeperCensusTests` pins the harness as
+    /// this entry's one caller in Sources: any other would be a production path that builds a
+    /// land without its eager initialization.
+    package init(
+        withoutEagerInitialization definition: LandDefinition<State>,
+        initialState: State,
+        services: LandServices = LandServices(),
+        landID: String? = nil
+    ) {
+        self.init(
+            building: definition,
+            resolverServices: nil,
+            initialState: initialState,
+            mode: .live,
+            reevaluationSource: nil,
+            payloadDecoders: .jsonOnly,
+            reevaluationSink: nil,
+            services: services,
+            enableLiveStateHashRecording: false,
+            autoStartLoops: false,
+            enableLoopPhaseOffset: false,
+            landID: landID,
+            transport: nil,
+            logger: nil,
+            startsInitialization: false
+        )
+    }
+
     /// The designated init, private (K2-3, decision A): a live keeper comes from the live inits
     /// above, a re-evaluation keeper only from `init(reevaluating:…)`, the runner's shape with no
     /// transport and no loops. So no keeper reaches the actor body's live-shaped members a
@@ -827,7 +857,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         enableLoopPhaseOffset: Bool,
         landID: String?,
         transport: LandKeeperTransport?,
-        logger: Logger?
+        logger: Logger?,
+        startsInitialization: Bool = true
     ) {
         precondition(mode == .live || (transport == nil && !autoStartLoops),
                      "LandKeeper: a re-evaluation keeper has no transport and runs no loops (K2-3, decision A)")
@@ -1016,6 +1047,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // A failed initialization (#104) tears the land down itself; its callers get the error.
         // Tests that copy a model before its initialization defer it (`LandKeeperTesting`).
         if LandKeeperTesting.defersInitialization { return }
+        // The test harness's entry (`init(withoutEagerInitialization:)`) starts it itself.
+        guard startsInitialization else { return }
         if let liveTurns {
             // The core path's eager start, weak as the actor path's `[weak self]`: the keeper holds
             // its core, so a keeper dropped before this runs initializes nothing (Review r2 on

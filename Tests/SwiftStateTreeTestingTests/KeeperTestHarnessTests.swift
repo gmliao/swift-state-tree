@@ -1,0 +1,621 @@
+// Tests/SwiftStateTreeTestingTests/KeeperTestHarnessTests.swift
+//
+// The keeper's test harness (#1136): settle, check, step. Each case forces its interleaving with
+// a gate, never with time: the only durations here are hang bounds, which a passing run never
+// waits out.
+
+import Foundation
+import Synchronization
+import Testing
+@testable import SwiftStateTree
+import SwiftStateTreeTestSupport
+@testable import SwiftStateTreeTesting
+import SwiftStateTurnsTesting
+
+@StateNodeBuilder
+struct RigState: StateNodeProtocol {
+    /// What each join's OnJoin loaded from the store, "<player>:<client>=<value>", in order.
+    @Sync(.broadcast)
+    var loaded: [String] = []
+
+    public init() {}
+}
+
+@PlainData
+struct RigValue: ResolverOutput {
+    let value: String
+}
+
+/// One land's fake store. The OnLeave resolver's save waits on `gate` (open unless a test
+/// replaces it), then writes; the OnJoin resolver reads. Each save notes whether a resolver
+/// deadline was in effect for it.
+final class RigStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentGate: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
+    private var saved: [String: String] = [:]
+    private var readLog: [String] = []
+    private var deadlines: [Bool] = []
+    private var actionDeadlines: [Bool] = []
+    private var initDeadlines: [Bool] = []
+
+    var gate: TestGate {
+        get { lock.withLock { currentGate } }
+        set { lock.withLock { currentGate = newValue } }
+    }
+
+    func save(_ player: String, _ value: String, deadlineArmed: Bool) {
+        lock.withLock {
+            saved[player] = value
+            deadlines.append(deadlineArmed)
+        }
+    }
+
+    func load(_ player: String, by client: String) -> String {
+        lock.withLock {
+            let value = saved[player] ?? "none"
+            readLog.append("\(player):\(client)=\(value)")
+            return value
+        }
+    }
+
+    var reads: [String] { lock.withLock { readLog } }
+    /// Per save: whether a resolver deadline was armed for its run.
+    var deadlinesArmed: [Bool] { lock.withLock { deadlines } }
+    func noteInitDeadline(armed: Bool) { lock.withLock { initDeadlines.append(armed) } }
+    /// Per initialization run: whether its deadline was armed.
+    var initDeadlinesArmed: [Bool] { lock.withLock { initDeadlines } }
+    func noteActionDeadline(armed: Bool) { lock.withLock { actionDeadlines.append(armed) } }
+    /// Per `RigPing`: whether a resolver deadline was armed for its job.
+    var actionDeadlinesArmed: [Bool] { lock.withLock { actionDeadlines } }
+}
+
+enum RigStores {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var stores: [String: RigStore] = [:]
+
+    static func store(for landID: String) -> RigStore {
+        lock.withLock {
+            if let store = stores[landID] { return store }
+            let store = RigStore()
+            stores[landID] = store
+            return store
+        }
+    }
+}
+
+/// The old session's save: waits on the store's gate, then writes the leaving session's mark.
+struct RigSaveResolver: ContextResolver {
+    typealias Output = RigValue
+
+    static func resolve(ctx: ResolverContext) async throws -> RigValue {
+        let store = RigStores.store(for: ctx.landID)
+        let deadlineArmed = ResolverDeadline.current(for: .onLeave) != nil
+        await store.gate.arrive()
+        let mark = "saved-by-\(ctx.clientID.rawValue)"
+        store.save(ctx.playerID.rawValue, mark, deadlineArmed: deadlineArmed)
+        return RigValue(value: mark)
+    }
+}
+
+/// The new session's load: reads the store as it stands when the resolver runs.
+struct RigLoadResolver: ContextResolver {
+    typealias Output = RigValue
+
+    static func resolve(ctx: ResolverContext) async throws -> RigValue {
+        let store = RigStores.store(for: ctx.landID)
+        return RigValue(value: store.load(ctx.playerID.rawValue, by: ctx.clientID.rawValue))
+    }
+}
+
+/// An action whose resolver notes whether a deadline was armed for its job.
+@Payload
+struct RigPing: ActionPayload {
+    typealias Response = DetAck
+    let land: String
+}
+
+@PlainData
+struct RigDeadlineProbe: Resolver {
+    typealias Dependencies = NoServices
+    let land: String
+
+    func resolve(_ deps: NoServices) async throws -> DetFetchOutput {
+        RigStores.store(for: land).noteActionDeadline(armed: ResolverDeadline.current(for: .action) != nil)
+        return DetFetchOutput(value: 1)
+    }
+}
+
+/// CanJoin's resolver: nothing to read, a run for the CanJoin hold to park.
+struct RigAdmitResolver: ContextResolver {
+    typealias Output = RigValue
+
+    static func resolve(ctx: ResolverContext) async throws -> RigValue { RigValue(value: "ok") }
+}
+
+/// OnInitialize's resolver: notes whether the initialization's deadline was armed, then fails
+/// when told to.
+@PlainData
+struct RigInitProbe: Resolver {
+    typealias Dependencies = NoServices
+    let land: String
+    let fails: Bool
+
+    func resolve(_ deps: NoServices) async throws -> DetFetchOutput {
+        RigStores.store(for: land).noteInitDeadline(armed: ResolverDeadline.currentInit != nil)
+        if fails { throw DetFetchFailed() }
+        return DetFetchOutput(value: 7)
+    }
+}
+
+/// A tick land whose OnInitialize writes what its resolver returned.
+func rigInitLand(fails: Bool) -> LandDefinition<RigState> {
+    Land("harness-init", using: RigState.self) {
+        Lifetime {
+            Tick(every: .seconds(3600)) { _, _ in }
+            OnInitialize().prepare { _, ctx in RigInitProbe(land: ctx.landID, fails: fails) } apply: { state, output, _ in
+                state.loaded.append("init=\(output?.value ?? -1)")
+            }
+        }
+    }
+}
+
+func rigLand(tick: Bool) -> LandDefinition<RigState> {
+    Land("harness-rig", using: RigState.self) {
+        Rules {
+            CanJoin(resolvers: RigAdmitResolver.self) { _, session, _, _ in
+                .allow(playerID: PlayerID(session.playerID))
+            }
+            HandleAction(RigPing.self).prepare { _, action, _ in RigDeadlineProbe(land: action.land) } apply: { _, _, _, _ in
+                DetAck(count: 0, at: 0)
+            }
+            OnJoin(resolvers: RigLoadResolver.self) { state, loaded, ctx in
+                state.loaded.append("\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)=\(loaded?.value ?? "missing")")
+            }
+            OnLeave(resolvers: RigSaveResolver.self) { _, _, _ in }
+        }
+        if tick {
+            Lifetime {
+                Tick(every: .seconds(3600)) { _, _ in }
+            }
+        }
+    }
+}
+
+/// A test's own bound on a wait that a regression would leave hanging.
+private let rigGiveUp: @Sendable () async -> Void = { try? await safeTaskSleep(for: testHangBound) }
+
+@Suite("KeeperTestHarness: settle, check, step (#1136)", .timeLimit(.minutes(5)))
+struct KeeperTestHarnessTests {
+    /// A rig land with p1 joined as the client "a" and its OnJoin applied.
+    private func rig(tick: Bool, hangBound: Duration = testHangBound) async throws -> (land: KeeperTestHarness<RigState>, store: RigStore, landID: String) {
+        let landID = "harness-rig:\(tick ? "tick" : "tickless"):\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(rigLand(tick: tick), initialState: RigState(), landID: landID, hangBound: hangBound)
+        try await land.join("p1", client: "a")
+        try await land.advance(until: "p1's load as a", within: .ticks(2)) { $0.loaded == ["p1:a=none"] }
+        return (land, RigStores.store(for: landID), landID)
+    }
+
+    // MARK: What P5 showed
+
+    @Test("a run parked on a harness hold is at rest: the land settles, the state is read, no tick is stepped", arguments: [false, true])
+    func heldRunIsAtRest(tick: Bool) async throws {
+        let (land, store, _) = try await rig(tick: tick)
+        let before = land.ticksStepped
+        land.hold(.onLeave)
+        // The rejoin kicks the session "a", whose leave's save parks on the hold.
+        let rejoin = land.begin(join: "p1", client: "b")
+        #expect(try await land.state.loaded == ["p1:a=none"])
+        #expect(land.ticksStepped == before)
+        #expect(!rejoin.isEnded)
+        #expect(store.reads == ["p1:a=none"], "the rejoin read the store before the old session saved")
+        #expect(await land.port.standing().heldRuns == 1)
+        await land.release(.onLeave)
+        _ = try await land.reply(of: rejoin, within: .ticks(4))
+        try await land.advance(until: "p1's load as b", within: .ticks(2)) { $0.loaded.count == 2 }
+        #expect(try await land.state.loaded == ["p1:a=none", "p1:b=saved-by-a"])
+        #expect(await land.port.standing().heldRuns == 0)
+        try await land.leave("p1", client: "b")
+        try await land.finish()
+    }
+
+    /// P5's control, with its witness: the settle wait is parked in the keeper before the land
+    /// is read, and still parked after segments that would have answered it.
+    @Test("an unheld running resolver keeps the land unsettled", arguments: [false, true])
+    func unheldRunKeepsTheLandUnsettled(tick: Bool) async throws {
+        let (land, store, _) = try await rig(tick: tick)
+        let closed = TestGate()
+        store.gate = closed
+        let rejoin = land.begin(join: "p1", client: "b")
+        // The save runs, unheld, and waits on the test's own gate.
+        #expect(await closed.waitForArrivals(1))
+        let parked = HarnessGate()
+        await land.port.onSettleWaitParked { parked.open() }
+        let before = await land.port.standing()
+        let settle = Task { await land.settle() }
+        #expect(await parked.wait(giveUp: rigGiveUp), "the settle wait never parked in the keeper")
+        // Each of these is a segment of the keeper's core, whose end re-checks the wait.
+        for _ in 0 ..< 5 { _ = await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) }
+        let during = await land.port.standing()
+        #expect(during.settleWaitParks == before.settleWaitParks + 1)
+        #expect(during.settleWaitExits == before.settleWaitExits, "the settle was answered while the save ran")
+        #expect(during.effectsInFlight == 1)
+        closed.open()
+        #expect(await settle.value == .settled)
+        _ = try await land.reply(of: rejoin, within: .ticks(4))
+        try await land.finish()
+    }
+
+    // MARK: The hold's protocol
+
+    /// A release lands between a run's enrolment on the hold and its note to the keeper. The
+    /// release must account for that run, or the keeper's count of held runs stays one too high.
+    @Test("a release between a run's enrolment and its note leaves no run counted as held", arguments: [false, true])
+    func releaseBetweenEnrolmentAndNote(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        let atSeam = HarnessGate()
+        let go = HarnessGate()
+        land.onBeforeParkNote { _ in
+            atSeam.open()
+            await go.wait(giveUp: rigGiveUp)
+        }
+        land.hold(.onLeave)
+        let rejoin = land.begin(join: "p1", client: "b")
+        #expect(await atSeam.wait(giveUp: rigGiveUp), "the save never reached the hold")
+        await land.release(.onLeave)
+        go.open()
+        #expect(await land.settle() == .settled)
+        #expect(await land.port.standing().heldRuns == 0)
+        _ = try await land.reply(of: rejoin, within: .ticks(4))
+        try await land.advance(until: "p1's load as b", within: .ticks(2)) { $0.loaded == ["p1:a=none", "p1:b=saved-by-a"] }
+        try await land.finish()
+    }
+
+    @Test("two runs of one kind park on one hold, and one release lets both go", arguments: [false, true])
+    func twoRunsOfOneKind(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        try await land.join("p2", client: "c")
+        land.hold(.onLeave)
+        let first = land.begin(join: "p1", client: "b")
+        let second = land.begin(join: "p2", client: "d")
+        #expect(await land.settle() == .settled)
+        #expect(await land.port.standing().heldRuns == 2)
+        #expect(!first.isEnded && !second.isEnded)
+        await land.release(.onLeave)
+        _ = try await land.reply(of: first, within: .ticks(4))
+        _ = try await land.reply(of: second, within: .ticks(4))
+        #expect(await land.port.standing().heldRuns == 0)
+        try await land.finish()
+    }
+
+    @Test("held, released and held again: the second hold counts its own run only", arguments: [false, true])
+    func heldReleasedHeldAgain(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        land.hold(.onLeave)
+        let first = land.begin(join: "p1", client: "b")
+        #expect(await land.settle() == .settled)
+        await land.release(.onLeave)
+        // A second release of the same hold does nothing.
+        await land.release(.onLeave)
+        _ = try await land.reply(of: first, within: .ticks(4))
+        land.hold(.onLeave)
+        let second = land.begin(join: "p1", client: "e")
+        #expect(await land.settle() == .settled)
+        #expect(await land.port.standing().heldRuns == 1)
+        #expect(!second.isEnded)
+        await land.release(.onLeave)
+        _ = try await land.reply(of: second, within: .ticks(4))
+        #expect(await land.port.standing().heldRuns == 0)
+        try await land.finish()
+    }
+
+    @Test("a join's CanJoin run parks on the CanJoin hold, and its OnJoin run on the OnJoin hold", arguments: [false, true])
+    func canJoinAndOnJoinHolds(tick: Bool) async throws {
+        let (land, store, _) = try await rig(tick: tick)
+        land.hold(.canJoin)
+        let first = land.begin(join: "p2", client: "c")
+        #expect(await land.settle() == .settled)
+        #expect(await land.port.standing().heldRuns == 1)
+        #expect(await land.keeper.playerCount() == 1, "p2 was inserted before CanJoin's resolvers ran")
+        #expect(!first.isEnded)
+        land.hold(.onJoin)
+        await land.release(.canJoin)
+        // CanJoin is through; the join's OnJoin run parks next, before it reads the store.
+        #expect(await land.settle() == .settled)
+        #expect(await land.port.standing().heldRuns == 1)
+        #expect(store.reads == ["p1:a=none"])
+        await land.release(.onJoin)
+        _ = try await land.reply(of: first, within: .ticks(4))
+        try await land.advance(until: "p2's load", within: .ticks(2)) { $0.loaded.count == 2 }
+        #expect(await land.port.standing().heldRuns == 0)
+        try await land.finish()
+    }
+
+    @Test("a dropped harness lets its parked runs go")
+    func droppedHarnessLetsRunsGo() async throws {
+        var land: KeeperTestHarness<RigState>? = try await rig(tick: true).land
+        land?.hold(.onLeave)
+        let rejoin = try #require(land).begin(join: "p1", client: "b")
+        #expect(await land?.settle() == .settled)
+        #expect(!rejoin.isEnded)
+        // The call's task holds the keeper, not the harness; the parked run holds neither.
+        land = nil
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the parked run kept the harness alive, or was never let go")
+    }
+
+    @Test("a hold left armed fails finish by name, and its runs are let go")
+    func finishNamesAnOpenHold() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        land.hold(.onLeave)
+        let rejoin = land.begin(join: "p1", client: "b")
+        #expect(await land.settle() == .settled)
+        do {
+            try await land.finish()
+            Issue.record("finish passed with a hold armed")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("onLeave"))
+        }
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the parked run was not let go")
+    }
+
+    // MARK: The outcomes
+
+    @Test("a join begun on an ended land throws the join's own refusal")
+    func refusedJoinArrives() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        await land.keeper.forceShutdown()
+        do {
+            try await land.join("p2", client: "c")
+            Issue.record("the join was answered on an ended land")
+        } catch let refusal as JoinError {
+            guard case .landShuttingDown = refusal else {
+                Issue.record("refused with \(refusal)")
+                return
+            }
+        }
+    }
+
+    @Test("an ended land is told apart from a settled one")
+    func endedOutcome() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        await land.keeper.forceShutdown()
+        #expect(await land.settle() == .ended)
+        let before = land.ticksStepped
+        do {
+            try await land.advance(ticks: 1)
+            Issue.record("a tick was stepped on an ended land")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("the land ended"))
+        }
+        #expect(land.ticksStepped == before)
+    }
+
+    @Test("a land that never settles fails by its hang bound, naming what is in flight")
+    func hungOutcome() async throws {
+        let (land, store, _) = try await rig(tick: true)
+        let closed = TestGate()
+        store.gate = closed
+        let rejoin = land.begin(join: "p1", client: "b")
+        #expect(await closed.waitForArrivals(1))
+        // Shortened only now: the setup above ran under the full bound.
+        land.setHangBound(.milliseconds(200))
+        let before = land.ticksStepped
+        do {
+            try await land.advance(ticks: 1)
+            Issue.record("a tick was stepped with a save in flight")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("not settled after"))
+            #expect(failure.description.contains("1 effect(s) in flight, 0 held"))
+            #expect(failure.description.contains("join(p1 as b)"))
+        }
+        #expect(land.ticksStepped == before)
+        closed.open()
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp))
+    }
+
+    /// The step that fails a land hands its teardown to an owner task, which starts the drain
+    /// later. Between the two nothing is in flight, and the land must not read as settled.
+    @Test("a land whose teardown is requested and not started doesn't settle; it ends")
+    func teardownPendingIsNotSettled() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await land.keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        await land.keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "harness", position: LandFailurePosition(stage: .syncPhase)))
+        #expect(await teardown.waitForArrivals(1), "the teardown never reached its hold")
+        let parked = HarnessGate()
+        await land.port.onSettleWaitParked { parked.open() }
+        let before = land.ticksStepped
+        let settle = Task { await land.settle() }
+        #expect(await parked.wait(giveUp: rigGiveUp), "the settle answered with the teardown pending")
+        teardown.open()
+        #expect(await settle.value == .ended)
+        #expect(land.ticksStepped == before)
+    }
+
+    @Test("a frozen land is refused by name: it steps no tick until a resume, and the harness has none")
+    func frozenLandIsRefused() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        #expect(await land.keeper.debugFreeze(generation: 1, timeout: .seconds(3600)))
+        guard case let .unsupported(why) = await land.settle() else {
+            Issue.record("a frozen land answered a settle as something else")
+            return
+        }
+        #expect(why.contains("frozen"))
+        do {
+            try await land.advance(ticks: 1)
+            Issue.record("a tick was stepped on a frozen land")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("frozen"))
+        }
+    }
+
+    @Test("a join made on the keeper directly is refused by name at the next settle")
+    func foreignJoinIsRefused() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        try await land.keeper.join(playerID: PlayerID("p9"), clientID: ClientID("z"), sessionID: SessionID("z"))
+        guard case let .unsupported(why) = await land.settle() else {
+            Issue.record("a join the harness didn't begin went unnoticed")
+            return
+        }
+        #expect(why.contains("didn't begin"))
+    }
+
+    // MARK: Initialization
+
+    /// The harness builds its keeper without the eager start, then starts and awaits the
+    /// initialization itself: the resolver ran once, under the harness's seams (deadline off),
+    /// and the state is the initialized one.
+    @Test("the first read is of an initialized land, with its initialization's deadline off")
+    func firstReadIsOfAnInitializedLand() async throws {
+        let landID = "harness-init:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(rigInitLand(fails: false), initialState: RigState(), landID: landID, hangBound: testHangBound)
+        #expect(try await land.state.loaded == ["init=7"])
+        #expect(land.ticksStepped == 0)
+        #expect(RigStores.store(for: landID).initDeadlinesArmed == [false])
+        try await land.finish()
+    }
+
+    @Test("a land whose initialization fails gives no harness: the failure is named")
+    func failedInitializationIsNamed() async throws {
+        do {
+            _ = try await KeeperTestHarness(rigInitLand(fails: true), initialState: RigState(), landID: "harness-init:\(UUID().uuidString)")
+            Issue.record("a harness was returned for a land that failed its initialization")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("failed its initialization"))
+            #expect(failure.description.contains("harness-init"))
+        }
+    }
+
+    /// The land is shut down while a begun join's old-session save is parked on a hold. The
+    /// reply never steps a tick for it: it fails by name.
+    @Test("a reply awaited while the land ends with the call's run parked fails by name, with no tick stepped")
+    func replyWhenTheLandEndsUnderAHold() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        land.hold(.onLeave)
+        let rejoin = land.begin(join: "p1", client: "b")
+        #expect(await land.settle() == .settled)
+        let before = land.ticksStepped
+        let keeper = land.keeper
+        let stop = Task { await keeper.forceShutdown() }
+        // The shutdown's drain has started before the reply is awaited, so no settle of the
+        // reply's can precede it.
+        await keeper.waitUntilDrainStartedForTesting()
+        do {
+            _ = try await land.reply(of: rejoin, within: .ticks(4))
+            Issue.record("the join was answered on a land shut down under its hold")
+        } catch let failure as HarnessFailure {
+            // Named at once, by the hold: no bound is waited out.
+            #expect(failure.description.contains("the land ended with 1 run(s) on onLeave parked on a hold"), "\(failure.description)")
+        }
+        #expect(land.ticksStepped == before)
+        await land.release(.onLeave)
+        let stopped = HarnessGate()
+        Task {
+            await stop.value
+            stopped.open()
+        }
+        #expect(await stopped.wait(giveUp: rigGiveUp), "the shutdown never finished after the release")
+    }
+
+    // MARK: The requests
+
+    @Test("leave with the OnLeave hold armed is refused by name instead of waiting on the hold")
+    func leaveUnderItsHoldIsRefused() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        land.hold(.onLeave)
+        do {
+            try await land.leave("p1", client: "a")
+            Issue.record("leave returned with its hold armed")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("OnLeave hold is armed"))
+        }
+        await land.release(.onLeave)
+        try await land.leave("p1", client: "a")
+        try await land.finish()
+    }
+
+    /// `send` goes through `submitAction`, which answers at intake. The keeper's other entry
+    /// waits for the job's result, which needs a tick the harness hasn't stepped.
+    @Test("send on a tick land returns at intake, and the action applies at the next tick")
+    func sendOnATickLand() async throws {
+        let applied = DetAppliedTicks()
+        var services = LandServices()
+        services.register(applied, as: DetAppliedTicks.self)
+        let land = try await KeeperTestHarness(
+            detResolverLand(), initialState: DetState(), services: services,
+            landID: "harness-send:\(UUID().uuidString)", hangBound: testHangBound)
+        try await land.join("p1", client: "a")
+        let sent = Task { try await land.send(DetFetched(tag: "f"), from: "p1", client: "a") }
+        let returned = HarnessGate()
+        Task {
+            _ = await sent.result
+            returned.open()
+        }
+        guard await returned.wait(giveUp: rigGiveUp) else {
+            Issue.record("send did not return at intake")
+            return
+        }
+        guard case let .pending(sequence) = try await sent.value else {
+            Issue.record("an action with a resolver was answered at intake")
+            return
+        }
+        #expect(applied.all.isEmpty, "the action applied before a tick")
+        try await land.advance(ticks: 1)
+        #expect(applied.all.count == 1)
+        // On a tick land the job's outcome is the ACK; the handler's response goes to the sink.
+        guard case .none = try await land.jobAnswer(of: sequence) else {
+            Issue.record("the job's outcome on a tick land is not the ACK")
+            return
+        }
+        try await land.finish()
+    }
+
+    // MARK: Timers
+
+    @Test("a test's per-kind deadline override doesn't reach a run the harness drives")
+    func perKindOverridesAreOffToo() async throws {
+        try await ResolverDeadline.$kindOverridesForTesting.withValue([.onLeave: .seconds(600), .action: .seconds(600)]) {
+            let (land, store, landID) = try await rig(tick: true)
+            try await land.join("p1", client: "b")
+            #expect(store.deadlinesArmed == [false])
+            _ = try await land.send(RigPing(land: landID), from: "p1", client: "b")
+            #expect(store.actionDeadlinesArmed == [false])
+            try await land.finish()
+        }
+    }
+
+    @Test("a harness-built land runs its join, leave and action resolvers with no deadline, whichever task began the call", arguments: [false, true])
+    func resolverDeadlinesAreOff(tick: Bool) async throws {
+        // The suite binds no deadline override: the setting is the keeper's own.
+        #expect(ResolverDeadline.current != nil)
+        let (land, store, landID) = try await rig(tick: tick)
+        try await land.join("p1", client: "b")
+        #expect(store.deadlinesArmed == [false])
+        _ = try await land.send(RigPing(land: landID), from: "p1", client: "b")
+        #expect(store.actionDeadlinesArmed == [false])
+        try await land.finish()
+    }
+
+    @Test("a definition with an empty-room timer is refused by name")
+    func emptyRoomTimerIsRefused() async throws {
+        let definition = Land("harness-timer", using: RigState.self) {
+            Lifetime {
+                DestroyWhenEmpty(after: .seconds(1))
+            }
+        }
+        do {
+            _ = try await KeeperTestHarness(definition, initialState: RigState())
+            Issue.record("a definition with DestroyWhenEmpty was accepted")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("DestroyWhenEmpty"))
+            #expect(failure.description.contains("harness-timer"))
+        }
+    }
+}
