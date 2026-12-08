@@ -26,9 +26,11 @@
 #       must be reachable from HEAD or from a remote-tracking branch, so a commit an amend or a
 #       rebase left behind fails here as it does in CI.
 #     - `Notes/plans/probes/_example/` shows the form and is no plan's evidence.
-#     - Entries that defer by phrase (`red tests in the PR`, `will probe later`) are not probes: they
-#       fail, as does a `none` whose reason defers, and the failure prints the phrase it matched.
-#       Deferred acceptance tests belong in the plan's test section.
+#     - Entries that defer the probe by phrase (`red tests in the PR`, `will probe later`, `the probe
+#       is deferred`) are not probes: they fail, as does a `none` whose reason defers, and the
+#       failure prints the phrase it matched. A phrase is tied to the probe, so a status line that
+#       says a design step is `deferred to #612` passes. Deferred acceptance tests belong in the
+#       plan's test section. A `Probes: none` with no reason is told it needs one.
 #   Plans merged before #1137 keep their inline probes; the rule applies to the entries a revision adds.
 # - A Probes section starts at a heading of level 2 to 6 whose text is `Probes`, after an optional
 #   section number (`## Probes`, `## 7. Probes`, `### 13.5 Probes`), and ends at the next heading
@@ -81,7 +83,13 @@ PROBES_BOLD = re.compile(r"^\s*(?:[-*+]\s+)?(\*\*|__)Probes[ ,(.](?P<rest>.*)$")
 PROBE_PATH = re.compile(r"Notes/plans/probes/[A-Za-z0-9_.@+/-]+")
 OUT_HEADER = re.compile("# commit ([0-9a-f]{40}) \u00b7 \\S")
 NONE_LINE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Probes(?::(?:\\*\\*|__)?|(?:\\*\\*|__):)\\s*none\\s*(?:\u2014|\u2013|-|:)\\s*(?P<reason>\\S.*)$", re.IGNORECASE)
-DEFERRED = re.compile(r"\bwill (?:be )?probed?\b|\bprobed? later\b|\bprobes? later\b|\bto be probed\b|\btbd\b|\bdeferred to\b|\bred tests? in the (?:PR|pull request)\b|\badds? red tests?\b", re.IGNORECASE)
+# Deferral phrases, tied to the probe itself: a status update about design work may say a step is
+# `deferred to #612` or `tbd`, and that isn't a deferred probe. "The probe comes in a later PR" isn't
+# matched either, by design: whether that settles the point is Review's call.
+DEFERRED = re.compile(r"\bwill (?:be )?probed?\b|\bprobed? later\b|\bprobes? later\b|\bto be probed\b"
+                      r"|\bprobes?\b[^.;:]{0,40}\bdeferr(?:ed|al)\b|\bprobes?\b[^.;:]{0,20}\btbd\b|\btbd\b[^.;:]{0,20}\bprobes?\b"
+                      r"|\bred tests? in the (?:PR|pull request)\b|\bfirst commit adds? red tests?\b", re.IGNORECASE)
+NONE_BARE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Probes(?::(?:\\*\\*|__)?|(?:\\*\\*|__):)\\s*none\\s*(?:\u2014|\u2013|-|:)?\\s*$", re.IGNORECASE)
 PROBE_EXTS = (".swift", ".md", ".out")  # ci-prose: workflow plan-index.yml
 EXAMPLE_DIR = "Notes/plans/probes/_example/"
 # What an inline-output entry from before #1137 should become, in every "no probe file" failure.
@@ -275,6 +283,8 @@ def probe_errors(root, plan, entries, check_commit=True):
             return [f"{plan}: its Probes entries defer the probes to later work (matched `{m.group(0)}`), which is not a probe: "
                     "run one and add its files under Notes/plans/probes/, or write `Probes: none \u2014 <reason>` "
                     "(deferred acceptance tests belong in the plan's test section); " + MIGRATION]
+    if any(NONE_BARE.match(line) for line in entries):
+        return [f"{plan}: `Probes: none` needs a reason after the dash: `Probes: none \u2014 <reason>` (a hyphen or a colon may stand in for the dash)"]
     return [f"{plan}: its Probes entries name no probe file under Notes/plans/probes/ and have no line "
             "`Probes: none \u2014 <reason>`; " + MIGRATION]
 
@@ -577,7 +587,13 @@ def self_test():
          probe_plan("Probes: none \u2014 a rename of the deferred-leave test.\n", {}), []),
         ("`none` saying a red test is green passes", {plan: base_plan},
          probe_plan("Probes: none \u2014 status update: the red test from rev 2 is green at abc1234.\n", {}), []),
-        ("`none` with `deferred to` fails", {plan: base_plan}, probe_plan("Probes: none \u2014 deferred to the next revision.\n", {}), [plan]),
+        ("`none` saying the probe is deferred fails", {plan: base_plan}, probe_plan("Probes: none \u2014 the probe is deferred to step 3.\n", {}), [plan]),
+        ("`none` saying a probe is tbd fails", {plan: base_plan}, probe_plan("Probes: none \u2014 the probe is tbd.\n", {}), [plan]),
+        ("`none` about a step deferred to another issue passes", {plan: base_plan},
+         probe_plan("Probes: none \u2014 status update: the initialization step is deferred to #612.\n", {}), []),
+        ("`none` with a step that is tbd passes", {plan: base_plan}, probe_plan("Probes: none \u2014 status update: the naming is tbd.\n", {}), []),
+        ("`none` saying the probe comes in a later PR passes, by design (Review judges it)", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probe comes in a later PR.\n", {}), []),
         ("`none` with `red tests in the PR` fails", {plan: base_plan}, probe_plan("Probes: none \u2014 red tests in the PR.\n", {}), [plan]),
         # Review of #1140, should: reachable, not merely present; the example is no evidence; a directory.
         ("an `.out` naming a commit no ref reaches fails", {plan: base_plan},
@@ -631,7 +647,9 @@ def self_test():
     # What the failure messages say.
     for name, entries, want in (
         ("a deferral failure prints the phrase it matched", ["P2: will probe later.\n"], "matched `will probe`"),
-        ("a `none` that defers prints its phrase", ["Probes: none \u2014 deferred to the next revision.\n"], "matched `deferred to`"),
+        ("a `none` that defers prints its phrase", ["Probes: none \u2014 the probe is deferred to the next revision.\n"], "matched `probe is deferred`"),
+        ("a `none` without a reason says it needs one", ["Probes: none \u2014\n"], "needs a reason"),
+        ("a `none` without a dash or reason says it needs one", ["Probes: none\n"], "needs a reason"),
         ("an inline-output entry gets the migration hint", ["P2: output ok.\n"], "moves to the file form"),
         ("a missing `.out` names the pair", [f"P2: Notes/plans/probes/p/P1-x.swift.\n"], "no such file"),
     ):
