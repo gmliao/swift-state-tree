@@ -1,4 +1,4 @@
-# commit 7693305d13091ddf49e0278b9ddd79ea197a1298 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# commit 1ad3b1f580ebd81f5d859fdaaa3366598017b6d2 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
 $ swiftc -typecheck -swift-version 6 P11-gate-wake.swift
 exit 0
 
@@ -21,3 +21,4 @@ $ swiftc -typecheck -swift-version 6 -D RESULT_REPLACES_VALUE P11-gate-wake.swif
 P11-gate-wake.swift:102:55: error: cannot convert value of type 'Ticket' to expected argument type 'Int'
     |                                                       `- error: cannot convert value of type 'Ticket' to expected argument type 'Int'
 exit 1
+

@@ -1,4 +1,4 @@
-# commit 9ac0e413fcb0b493fdeedcb3f3bedce8c6204089 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# commit 1ad3b1f580ebd81f5d859fdaaa3366598017b6d2 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
 $ swiftc -typecheck -swift-version 6 P12-typed-start-and-ask.swift
 exit 0
 

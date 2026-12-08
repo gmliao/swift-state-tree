@@ -1,8 +1,8 @@
+// probe: swiftc
 // #954 P11 (plan 2026-12-05-chain-api.md, rev 0.3.7): a gate's body is told why it runs, and a
 // gate's request resolves to a type the gate declares (`resolving:`), as `.prepare` declares it.
 // The carried value stays the previous link's across every run; the result arrives as the wake.
-// Stand-ins for the engine's types, in P9's style: the probe checks the spelling's typing.
-// Run: swiftc -typecheck -swift-version 6 <this file>
+// Stand-ins for the engine's types, in P9's style. Run: swiftc -typecheck -swift-version 6 <this file>
 // Negative cases, one -D each:
 //   REQUEST_WITHOUT_RESOLVING: `.request` in a gate that declares no `resolving:`;
 //   RESULT_OF_ANOTHER_TYPE: the body reads the result as another type than `resolving:` names;

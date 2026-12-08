@@ -1,8 +1,8 @@
+// probe: swiftc
 // #954 P12 (plan 2026-12-05-chain-api.md, rev 0.3.8, D42): a typed flow keeps its types up to the
 // host boundary. Its start takes the flow's call type, and a caller exactly when the flow has
 // one; a typed link files only an ask of the type it resolves.
-// Stand-ins for the engine's types, in P9's style: the probe checks the spelling's typing.
-// Run: swiftc -typecheck -swift-version 6 <this file>
+// Stand-ins for the engine's types, in P9's style. Run: swiftc -typecheck -swift-version 6 <this file>
 // Negative cases, one -D each:
 //   BEGIN_WITH_ANOTHER_TYPE: a start begun with a value that isn't the flow's call type;
 //   CALLER_FLOW_WITHOUT_CALLER: a caller's flow begun with no caller;
