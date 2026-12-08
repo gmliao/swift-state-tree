@@ -150,7 +150,7 @@ func takeoverDefaultLand(alias: Bool = false, admitResolver: Bool = false, faili
     }
 }
 
-func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false) -> LandDefinition<TakeoverState> {
+func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false, destroyAfter: Duration? = nil) -> LandDefinition<TakeoverState> {
     Land("takeover-step6", using: TakeoverState.self) {
         AccessControl {
             UnverifiedTakeover(unverifiedTakeover)
@@ -163,7 +163,12 @@ func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false) -> LandDefinitio
                 state.left.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
             }
         }
-        if tick {
+        if tick, let destroyAfter {
+            Lifetime {
+                Tick(every: .seconds(3600)) { _, _ in }
+                DestroyWhenEmpty(after: destroyAfter)
+            }
+        } else if tick {
             Lifetime {
                 Tick(every: .seconds(3600)) { _, _ in }
             }
@@ -303,6 +308,8 @@ struct JoinTakeoverStep6Tests {
         let state = await keeper.currentState()
         #expect(state.left.isEmpty, "p1's session was kicked")
         #expect(state.joined.map { String($0.prefix(1)) } == ["a"])
+        // A keeper built by hand is ended by hand (the harness's `finish` does it elsewhere).
+        await keeper.forceShutdown()
     }
 
     /// The arrival token is what refuses now, so one left behind would refuse that player's
@@ -440,5 +447,106 @@ struct JoinTakeoverStep6Tests {
         try await land.advance(until: "p1's OnJoin as c", within: .ticks(2)) { $0.joined.count == 2 }
         #expect(TakeoverLoads.clients(landID) == ["a", "c"])
         try await land.finish()
+    }
+
+    // MARK: §4.7.1, the takeover waits for the leave's end
+
+    /// On a tick land with its loops off the old session's leave input waits for a tick. The
+    /// takeover's join starts its prepare only after that leave applied, so at the settled point
+    /// before the tick its resolver hasn't run, and its OnJoin applies in a later tick than the
+    /// leave's.
+    @Test("a takeover's resolver starts only after the old session's leave applied, and its join applies in a later tick")
+    func takeoverWaitsForTheLeavesApply() async throws {
+        let (land, landID) = try await land(tick: true)
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
+        // Settled: the leave is queued for a tick, and nothing can run without one.
+        #expect(try await land.state.left.isEmpty)
+        #expect(TakeoverLoads.clients(landID) == ["a"], "the takeover's resolver ran before the old session's leave applied")
+        #expect(!rejoin.isEnded)
+        _ = try await land.reply(of: rejoin, within: .ticks(4))
+        try await land.advance(until: "p1's OnJoin as b", within: .ticks(2)) { $0.joined.count == 2 }
+        let state = try await land.state
+        #expect(state.left.count == 1)
+        let leftAt = state.left.last.flatMap { Int($0.split(separator: "@").last ?? "") } ?? -1
+        let joinedAt = state.joined.last.flatMap { Int($0.split(separator: "@").last ?? "") } ?? -1
+        #expect(joinedAt > leftAt, "the join (tick \(joinedAt)) and the leave (tick \(leftAt)) shared a tick turn")
+        try await land.finish()
+    }
+
+    // MARK: The empty-room timer during a takeover (the plan's MF7)
+
+    /// A keeper built by hand, its loops off: the harness refuses a land with `DestroyWhenEmpty`
+    /// (a wall-clock timer), and these cases are about that timer. p1 is joined as "a", and a
+    /// verified takeover as "b" waits for the kick's leave, which needs a tick nobody stepped.
+    private func soleTakeoverWaitingForItsTick() async throws -> (LandKeeper<TakeoverState>, Task<JoinDecision, any Error>)? {
+        let keeper = LandKeeper<TakeoverState>(
+            definition: takeoverLand(tick: true, destroyAfter: .milliseconds(1)), initialState: TakeoverState(),
+            autoStartLoops: false, landID: "takeover-timer:\(UUID().uuidString)"
+        )
+        _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        let rejoin = Task {
+            try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
+        }
+        guard await withinHangBound({ await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }) else {
+            Issue.record("the takeover never waited for the kick's leave")
+            await keeper.forceShutdown()
+            return nil
+        }
+        #expect(await keeper.playerCount() == 0, "control: the kick removed the only player")
+        // The timer's task ends once its firing was answered: at once when it drains nothing.
+        let timer = try #require(await keeper.destroyTimerForTesting(), "the queued leave of the last player arms the timer")
+        guard case .finished = await raceDeadline(testHangBound, { await timer.value }) else {
+            Issue.record("the timer's firing wasn't answered: it waits for a drain it started")
+            return nil
+        }
+        return (keeper, rejoin)
+    }
+
+    /// A sole player's takeover on a tick land leaves the land with no player from the kick to
+    /// the tick that applies the kick's OnLeave; the join's reservation stands for the player
+    /// meanwhile. The empty-room timer armed when the OnLeave is queued fires in that window
+    /// when it is shorter than the tick, and must do nothing.
+    @Test("a sole player's takeover with the empty-room timer shorter than the tick: the timer's firing doesn't destroy the land while the join waits for the leave's tick")
+    func emptyRoomTimerRespectsTheTakeoversReservation() async throws {
+        guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick() else { return }
+        #expect(!keeper.isDraining, "the timer destroyed the land during a takeover")
+        await keeper.stepTickOnce()
+        guard case .finished(.success(.allow)) = await raceDeadline(testHangBound, { try await rejoin.value }) else {
+            Issue.record("the takeover didn't join after the leave's tick")
+            await keeper.forceShutdown()
+            return
+        }
+        #expect(await keeper.playerCount() == 1)
+        #expect(!keeper.isDraining)
+        await keeper.forceShutdown()
+    }
+
+    /// The other half: that firing is spent. When the takeover then ends without inserting
+    /// (its caller cancels while it waits for the leave's tick), the room is empty with no
+    /// reservation, and the reservation's end starts the timer over.
+    @Test("a sole player's takeover abandoned after the empty-room timer fired: the timer starts over at the reservation's end, and the land is destroyed")
+    func emptyRoomTimerStartsOverAfterAnAbandonedTakeover() async throws {
+        guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick() else { return }
+        #expect(!keeper.isDraining, "the timer destroyed the land during a takeover")
+        rejoin.cancel()
+        do {
+            _ = try await rejoin.value
+            Issue.record("the cancelled takeover joined")
+        } catch is CancellationError {
+        } catch {
+            Issue.record("the cancelled takeover threw \(error)")
+        }
+        // A second timer: its task ends after the drain its firing started.
+        guard let second = await keeper.destroyTimerForTesting(), !second.isCancelled else {
+            Issue.record("no empty-room timer is armed after the abandoned takeover")
+            await keeper.forceShutdown()
+            return
+        }
+        guard case .finished = await raceDeadline(testHangBound, { await second.value }) else {
+            Issue.record("the second timer never ended")
+            await keeper.forceShutdown()
+            return
+        }
+        #expect(keeper.isDraining, "the empty land wasn't destroyed after the abandoned takeover")
     }
 }

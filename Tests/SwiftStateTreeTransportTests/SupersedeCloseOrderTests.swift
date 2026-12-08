@@ -358,6 +358,35 @@ struct SupersedeCloseOrderTests {
         #expect(await transport.events == ["ordered a:\(SessionClose.Code.superseded)", "frame a2"])
     }
 
+    /// A transport must not reuse a session ID across connections (the stock one refuses it at
+    /// connect). For one that does: the kick's retirement is decided for the old connection, and
+    /// the session ID it names is the one joining now, so it ends nothing; the joining
+    /// connection is never closed by it (#1097 step 6, §4.7.4).
+    @Test("A takeover by a connection that reuses the old session's ID: the retirement doesn't close the joining connection")
+    func reusedSessionIDKeepsTheJoiningConnection() async throws {
+        let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
+        let transport = OrderedCloseRecordingTransport()
+        let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
+        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        for (client, generation) in [(ca, UInt64(5)), (ca2, UInt64(6))] {
+            await adapter.onConnect(sessionID: a, clientID: client)
+            _ = try await adapter.performJoin(
+                playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
+                clientID: client, sessionID: a, authInfo: nil, connectionGeneration: generation
+            )
+        }
+        await adapter.waitForDetachedClosesForTesting()
+        let closes = await transport.closes + transport.orderedCloses
+        // Nothing is closed, as before step 6: the retirement names the ID that is joining, so it
+        // stands back, and the admission keeps that ID.
+        #expect(closes.isEmpty, "the retirement acted on the session that is joining: \(closes)")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
+        #expect(await adapter.isJoined(sessionID: a))
+        await keeper.forceShutdown()
+    }
+
     @Test("With the writer finished, the supersede still closes the old session, at once")
     func finishedWriterFallsBack() async throws {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
@@ -367,17 +396,18 @@ struct SupersedeCloseOrderTests {
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         for (index, (session, client, generation)) in [(a, ca, UInt64(5)), (a2, ca2, UInt64(6))].enumerated() {
+            if index == 1 {
+                // Nothing more can be written: the writer refuses the close element. Finished
+                // before the second join: its kick retires the old session (#1097 step 6).
+                let writer = await adapter.outboundWriter
+                #expect(await writer.finish(timeout: .seconds(10)))
+                #expect(writer.isFinished)
+            }
             _ = try await keeper.join(
                 session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
                 clientID: client, sessionID: session, services: LandServices()
             )
             await adapter.onConnect(sessionID: session, clientID: client)
-            if index == 1 {
-                // Nothing more can be written: the writer refuses the close element.
-                let writer = await adapter.outboundWriter
-                #expect(await writer.finish(timeout: .seconds(10)))
-                #expect(writer.isFinished)
-            }
             await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: generation)
         }
         #expect(await transport.closeSignal.waitForArrivals(1))

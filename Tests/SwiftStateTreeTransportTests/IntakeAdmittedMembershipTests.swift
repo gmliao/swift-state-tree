@@ -454,7 +454,7 @@ struct IntakeAdmittedMembershipTests {
     }
 
     @Test(
-        "Tk: a frame of a session whose entry a second session's join kicked, sent while the kick's OnLeave resolvers run, isn't applied",
+        "Tk: a frame of a session whose entry a second session's join kicked, sent while the kick's OnLeave resolvers run, never reaches the keeper",
         arguments: IntakeFenceInput.allCases
     )
     func kickWindowOfSecondSessionJoin(_ input: IntakeFenceInput) async throws {
@@ -470,21 +470,23 @@ struct IntakeAdmittedMembershipTests {
         }
 
         // The player's second session joins: the keeper kicks the first session's entry, and the
-        // kick's leave waits in its OnLeave resolvers, after the removal. The adapter supersedes
-        // the first session only at the admission, after the insert.
+        // kick's leave waits in its OnLeave resolvers, after the removal. The removal step
+        // retires the first session at the adapter (#1097 step 6, §4.7.4), where before it stayed
+        // bound until the second session's admission and the keeper's intake had to refuse it.
         let s2 = SessionID("s2"), c2 = ClientID("c2")
         let second = Task { try await f.libraryJoin(s2, c2) }
         #expect(await gate.waitForArrivals(1), "control: the kick's leave waits in OnLeave's resolvers")
         #expect(await f.generation == nil, "control: the kicked entry is removed")
-        // The first session is still bound in the adapter, so #1053's check passes.
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the kicked session is still a member during the kick")
         let sender = try f.send(input, amount: 7)
-        #expect(await f.waitForIntake(), "control: the frame reached the intake")
+        // The adapter finds no player for the session and drops the frame: no intake sees it.
+        await sender.value
+        #expect(f.intakeTickets.isEmpty, "the kicked session's frame reached the keeper's intake")
         gate.open()
         try await second.value
-        await sender.value
 
-        #expect(await f.state.total == 0, "the kicked session's frame isn't applied as a non-member")
-        #expect(f.refusals == ["left"])
+        #expect(await f.state.total == 0, "the kicked session's frame isn't applied")
+        #expect(f.refusals.isEmpty)
     }
 
     @Test(
@@ -591,7 +593,12 @@ struct IntakeAdmittedMembershipTests {
                     ticket = .entry(first)
                 case .staleAfterRejoin:
                     try await f.keeperLeave()
-                    try await f.keeperJoin()
+                    // On the tick land the rejoin waits for the leave's apply (#1097 step 6).
+                    if land == .tick {
+                        try await joinSteppingTicks(f.keeper) { try await f.keeperJoin() }
+                    } else {
+                        try await f.keeperJoin()
+                    }
                     ticket = .entry(first)
                 case .unfencedAfterLeave:
                     try await f.keeperLeave()

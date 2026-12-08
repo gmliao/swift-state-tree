@@ -46,7 +46,25 @@ A session is verified when the server vouches for the player it names: the conne
 
 Limit: a client with no authentication that reconnects by name can be refused with `JOIN_ALREADY_JOINED` until the server has seen its old connection close. After a connection that dropped without closing, that can take up to about 50 seconds (the keepalive's ping interval plus its pong timeout). The client retries, or the land turns `UnverifiedTakeover` on.
 
-A retry has a budget. Each refused join counts as a refused frame for its connection, and a connection that passes the budget is closed (`HANDSHAKE_REFUSED_FRAME_BUDGET`, 8 by default). So a client that retries on the same connection waits between tries, or retries on a new connection. A refused connection can still join: once the old session has left, its next join succeeds.
+A retry has a budget. Each refused join counts as a refused frame for its connection, and the count never goes back down while the connection lives. A connection that passes the budget is closed (`HANDSHAKE_REFUSED_FRAME_BUDGET`, 8 by default). So a client gets at most eight refused tries on one connection; after that it retries on a new connection. A refused connection can still join: once the old session has left, its next join succeeds.
+
+### What a takeover looks like
+
+A takeover runs in a fixed order:
+
+1. The old session is removed, and its connection is closed with the code 4017 (`superseded`). From here on the old session receives no further update.
+2. The old session's `OnLeave` runs: its resolvers first, then its handler's write.
+3. The new session's join goes on: its `OnJoin` resolvers start only after step 2's write, so they read what `OnLeave` saved.
+4. The new session's `OnJoin` runs.
+
+On a land with a `Tick`, step 2's write and step 4's write happen in different ticks. The other players see the takeover as a leave and then a join, at least one tick apart. Example: on a scoreboard that lists the players in the land, the player's row disappears in one update and comes back in a later one.
+
+A land that wants to keep a player's data across a takeover has two ways:
+
+- Don't delete it in `OnLeave`. Keep the data under the player's ID and mark the player as away; `OnJoin` finds it there.
+- Save it in `OnLeave` and load it in `OnJoin`'s resolver. Step 3 guarantees the load runs after the save.
+
+Limit: step 1 doesn't wait for the new join to succeed. If the new join fails afterwards (for example its `OnJoin` resolver throws), the old session stays closed and its `OnLeave` has run, so the player is out of the land until a client joins again.
 
 ## ClientEvents / ServerEvents
 

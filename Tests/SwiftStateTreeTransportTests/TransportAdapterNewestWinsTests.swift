@@ -284,7 +284,7 @@ struct TransportAdapterNewestWinsTests {
         #expect(await f.keeper.currentState().bumps == 0)
     }
 
-    @Test("The old session's action between the keeper's kick and the admission is rejected")
+    @Test("The old session's action between the keeper's kick and the admission never reaches the keeper")
     func oldSessionActionInKickToAdmissionGap() async throws {
         let f = await makeFixture()
         let held = NewestWinsJoinHold.shared.fresh { ClientID("held-client-\($0)") }
@@ -293,15 +293,16 @@ struct TransportAdapterNewestWinsTests {
         try await f.join(s1, c1, as: player)
 
         // The second join is held in its OnJoin resolver: the keeper has left the old entry and
-        // inserted the new one, the adapter hasn't admitted it yet (in-turn it admits at the
-        // OnJoin input's append, after the resolvers), so S1 is still the member and its action
-        // reaches the keeper, whose intake rejects it.
+        // inserted the new one, and the adapter hasn't admitted it yet (in-turn it admits at the
+        // OnJoin input's append, after the resolvers). The kick's removal step retired S1 at the
+        // adapter (#1097 step 6, §4.7.4), so the player has no member in between and S1's action
+        // is dropped there; before, S1 stayed the member and the keeper's intake rejected it.
         await f.connect(s2, held)
         let second = Task { try await f.join(s2, held, as: player) }
         #expect(await gate.waitForArrivals(1))
-        #expect(await f.adapter.membershipSessionIDs(for: player) == [s1])
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
         try await f.bump(from: s1)
-        #expect(await f.keeper.supersededSenderRejections == 1)
+        #expect(await f.keeper.supersededSenderRejections == 0)
         #expect(await f.keeper.currentState().bumps == 0)
 
         gate.open()

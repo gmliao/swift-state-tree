@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
@@ -122,7 +123,9 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
     #expect(await keeper.recordsSyncStream)
 
     // A tickless join goes through the adapter's join path and flips in a sync-only turn; a
-    // tick land's join would wait for a tick, so it joins the direct way.
+    // tick land's join would wait for a tick, so it joins the direct way. A tick land's join
+    // behind a leave (the kick's, or the disconnect's) waits for the tick that applies that
+    // leave (#1097 step 6), stepped here at a settled point.
     func join(_ player: Int, session: String) async throws {
         let sessionID = SessionID(session), clientID = ClientID("c-\(session)")
         await adapter.onConnect(sessionID: sessionID, clientID: clientID)
@@ -139,9 +142,11 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
             )
             #expect(result?.completedInTurn == true)
         } else {
-            try await simulateRouterJoin(
-                adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: PlayerID("p\(player)")
-            )
+            try await joinSteppingTicks(keeper) {
+                try await simulateRouterJoin(
+                    adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: PlayerID("p\(player)")
+                )
+            }
         }
         await keeper.waitForRecorderSubmissionsForTesting()
     }

@@ -830,7 +830,10 @@ extension KeeperModel {
             // step. A stale ticket (a rejoin cancelled it, a later leave replaced it) drains nothing.
             let current = store.withSide { $0.destroyTicket === ticket }
             var drains = false
-            if current, players.isEmpty {
+            // A reservation is a player on its way back in (a takeover between its kick and its
+            // insert, #1097 step 6): the room isn't empty for the timer while one is held. The
+            // attempt's end re-arms the timer if it leaves the room empty (`finishJoin`).
+            if current, players.isEmpty, rejoinReservations.isEmpty {
                 startDrainIfIdle(behavior, store, &turn, cause: .emptyTimeout)
                 drains = drainRequested && drainPhase != .finished
             }
@@ -2036,6 +2039,25 @@ extension KeeperModel {
         }
     }
 
+    /// The old session's retirement at the transport, in the step that removed its entry for a
+    /// takeover (#1097 step 6, §4.7.4): through the attached port when it syncs in the turn (it
+    /// shares the executor), never through the transport's membership queue, which the joining
+    /// request holds across this join. The entries it made (the player's clear) are recorded
+    /// here. A re-entry from the port ends the land in this step, as an admission's does; the
+    /// kick's leave then finds the land draining.
+    mutating func retireKickedSessionBody(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch) {
+        guard side.storedSyncsInTurn, let port = side.attachedTransport else { return }
+        let recordsSyncStream = behavior.config.mode == .live && behavior.reevaluationRecorder != nil
+        guard case let .answered(retirement) = callOut(behavior, &side, &outputs, { _, _ in
+            port.retireSessionInStep(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, recordsSyncStream: recordsSyncStream)
+        }), !retirement.syncStreamDrafts.isEmpty else { return }
+        let before = behavior.reentrySentinel.reentryViolations
+        recordSyncStream(behavior, side, retirement.syncStreamDrafts)
+        if behavior.reentrySentinel.reentryViolations != before {
+            _ = applyReentryFailure(behavior, &side, &outputs)
+        }
+    }
+
     /// Makes the requests of the follow-ups this step armed (K2-2 commit 3c), each a tracked
     /// request under `.land`, and cancels the open writer-drain requests a port attach left
     /// waiting on the old port. A request the core can't make (`.land` not live) is undone: its
@@ -2788,8 +2810,15 @@ extension KeeperModel {
             case let .kick(made, oldClientID, oldSessionID, kickedGeneration):
                 // The kick is the leave flow, nested, of the kicked entry alone: L1 in this
                 // step; J2c runs when it ends.
+                // The removal segment also retires the old session at the transport (#1097 step
+                // 6, §4.7.4): from here on it owns no player, so no later sync addresses it,
+                // whether or not this join succeeds.
                 let leave = step(behavior, store) { m, side, outputs in
-                    m.leaveBegin(behavior, &side, &outputs, playerID: made.playerID, clientID: oldClientID, sessionID: oldSessionID, entryGeneration: kickedGeneration)
+                    let request = m.leaveBegin(behavior, &side, &outputs, playerID: made.playerID, clientID: oldClientID, sessionID: oldSessionID, entryGeneration: kickedGeneration)
+                    if let oldSessionID, m.players[made.playerID] == nil {
+                        m.retireKickedSessionBody(behavior, &side, &outputs, playerID: made.playerID, sessionID: oldSessionID, entryGeneration: kickedGeneration)
+                    }
+                    return request
                 }
                 leaveDrive(behavior, store, &turn, leave, .joinAfterKick(made, kickedGeneration: kickedGeneration, caller: caller))
                 return
@@ -3143,8 +3172,14 @@ extension KeeperModel {
         caller: InputID?
     ) {
         if let decided {
-            step(behavior, store) { m, _, _ in
-                if let reservation = decided.reservation { m.endRejoinReservation(reservation, of: decided.playerID) }
+            step(behavior, store) { m, side, outputs in
+                if let reservation = decided.reservation {
+                    m.endRejoinReservation(reservation, of: decided.playerID)
+                    // The last reservation of an empty room ended (a takeover that failed after
+                    // its kick): the empty-room timer starts over, since a firing during the
+                    // reservation did nothing (#1097 step 6, the plan's MF7).
+                    if m.rejoinReservations.isEmpty { m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
+                }
                 m.endJoinArrival(decided.arrival, of: decided.playerID)
             }
         }

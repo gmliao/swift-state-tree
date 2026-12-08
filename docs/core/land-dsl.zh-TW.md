@@ -46,7 +46,25 @@ Land("demo", using: GameState.self) {
 
 限制：沒有認證的 client 用同一個名字重連時，在伺服器看到舊連線關閉之前，可能被以 `JOIN_ALREADY_JOINED` 拒絕。連線沒有正常關閉就中斷時，這段時間最長約 50 秒（keepalive 的 ping 間隔加上 pong 逾時）。client 可以重試，或由 land 開啟 `UnverifiedTakeover`。
 
-重試有額度。每一次被拒絕的 join 都算作該連線的一個被拒絕 frame，超過額度的連線會被關閉（`HANDSHAKE_REFUSED_FRAME_BUDGET`，預設 8）。所以在同一條連線上重試的 client 要在每次嘗試之間等待，或改用新的連線重試。被拒絕過的連線仍然可以加入：舊的 session 離開之後，它的下一次 join 會成功。
+重試有額度。每一次被拒絕的 join 都算作該連線的一個被拒絕 frame，而且連線存在期間這個計數不會減少。超過額度的連線會被關閉（`HANDSHAKE_REFUSED_FRAME_BUDGET`，預設 8）。所以一條連線最多只有八次被拒絕的嘗試；之後 client 要改用新的連線重試。被拒絕過的連線仍然可以加入：舊的 session 離開之後，它的下一次 join 會成功。
+
+### 接管的過程
+
+接管依固定的順序進行：
+
+1. 舊的 session 被移除，它的連線以代碼 4017（`superseded`）關閉。從這裡開始，舊的 session 不會再收到任何更新。
+2. 舊 session 的 `OnLeave` 執行：先是它的 resolver，再是 handler 的寫入。
+3. 新 session 的 join 繼續：它的 `OnJoin` resolver 在第 2 步的寫入之後才開始，所以讀得到 `OnLeave` 存下的內容。
+4. 新 session 的 `OnJoin` 執行。
+
+在有 `Tick` 的 land 上，第 2 步的寫入與第 4 步的寫入發生在不同的 tick。其他玩家看到的接管是先離開、再加入，兩者至少相隔一個 tick。例：列出 land 內玩家的計分板上，這位玩家的那一列會在一次更新中消失，在之後的一次更新中回來。
+
+想在接管前後保留玩家資料的 land 有兩種做法：
+
+- 不在 `OnLeave` 裡刪除。把資料留在玩家 ID 之下，並把玩家標記為離開；`OnJoin` 會在那裡找到它。
+- 在 `OnLeave` 裡儲存，在 `OnJoin` 的 resolver 裡載入。第 3 步保證載入在儲存之後執行。
+
+限制：第 1 步不會等新的 join 成功。如果新的 join 之後失敗（例如它的 `OnJoin` resolver 丟出錯誤），舊的 session 仍然是關閉的，它的 `OnLeave` 也已經執行，所以這位玩家不在 land 裡，直到有 client 再次加入。
 
 ## ClientEvents / ServerEvents
 

@@ -2077,32 +2077,58 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     private func supersedeSessions(of playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) {
         let superseded = membershipCoordinator.sessionIDs(for: playerID).filter { $0 != sessionID }
         guard !superseded.isEmpty else { return }
-        for old in superseded {
-            // The close runs later, behind the frames queued for the session: it closes only
-            // this connection, never a later one that reuses the ID (#531).
-            let generation = connectionGenerations[old]
-            // Before the membership goes: its queued targeted events still match it, and are
-            // counted with its held ones.
-            failInTurnJoin(sessionID: old, reason: .superseded, removeRecord: true)
-            if let drain = inboundAfterFlip.removeValue(forKey: old) {
-                inboundDroppedForJoiningSessions += drain.frames.count
-            }
-            membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
-            membershipCoordinator.unregisterSession(sessionID: old)
-            sessionTickets.end(old)
-            syncLag.removeValue(forKey: old)
-            connectionGenerations.removeValue(forKey: old)
-            endedSessions.insert(old)
-            memberJoinAttempts.removeValue(forKey: old)
-            supersededSessionCount += 1
-            logger.info("Session superseded by a newer join of its player", metadata: [
-                "playerID": .string(playerID.rawValue),
-                "supersededSessionID": .string(old.rawValue),
-                "newSessionID": .string(sessionID.rawValue),
-                "supersededTotal": .stringConvertible(supersededSessionCount),
-            ])
-            closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded)
+        for old in superseded { endSupersededSession(old, of: playerID, newSessionID: sessionID) }
+        syncEngine.clearCacheForDisconnectedPlayer(playerID)
+        perPlayerTables?.clear(playerID)
+        recordSyncStreamClear(playerID, into: clears)
+        initialSyncingPlayers.removeValue(forKey: playerID)
+    }
+
+    /// Ends one superseded session: see `supersedeSessions`.
+    private func endSupersededSession(_ old: SessionID, of playerID: PlayerID, newSessionID: SessionID?) {
+        // The close runs later, behind the frames queued for the session: it closes only
+        // this connection, never a later one that reuses the ID (#531).
+        let generation = connectionGenerations[old]
+        // Before the membership goes: its queued targeted events still match it, and are
+        // counted with its held ones.
+        failInTurnJoin(sessionID: old, reason: .superseded, removeRecord: true)
+        if let drain = inboundAfterFlip.removeValue(forKey: old) {
+            inboundDroppedForJoiningSessions += drain.frames.count
         }
+        membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
+        membershipCoordinator.unregisterSession(sessionID: old)
+        sessionTickets.end(old)
+        syncLag.removeValue(forKey: old)
+        connectionGenerations.removeValue(forKey: old)
+        endedSessions.insert(old)
+        memberJoinAttempts.removeValue(forKey: old)
+        supersededSessionCount += 1
+        logger.info("Session superseded by a newer join of its player", metadata: [
+            "playerID": .string(playerID.rawValue),
+            "supersededSessionID": .string(old.rawValue),
+            "newSessionID": .string(newSessionID?.rawValue ?? "(the takeover in flight)"),
+            "supersededTotal": .stringConvertible(supersededSessionCount),
+        ])
+        closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded)
+    }
+
+    /// The keeper's retirement of a kicked entry's session (`retireSessionInStep`, #1097 step
+    /// 6), in the keeper's removal step: the same ending as `supersedeSessions`, for the one
+    /// session, at the kick instead of at the new session's admission. So a sync between the
+    /// two (a tick that applies the kick's OnLeave) doesn't address the old session, and a
+    /// takeover that fails later still leaves it ended.
+    ///
+    /// Acts only while the session is still the member the kicked entry was admitted as: bound
+    /// to `playerID`, with that entry's generation as its input ticket. A session whose
+    /// admission is in flight is the one joining now (a connection that reuses the old one's
+    /// ID, which a transport must not do): it is left to its own admission, so the retirement
+    /// never closes the joining connection. The admission's `supersedeSessions` then finds the
+    /// old session gone.
+    func retireSessionIsolated(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, clears: SyncStreamClearSink) {
+        guard membershipCoordinator.playerID(for: sessionID) == playerID,
+              membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration),
+              expectedAdmissions[sessionID] == nil else { return }
+        endSupersededSession(sessionID, of: playerID, newSessionID: nil)
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)
         recordSyncStreamClear(playerID, into: clears)

@@ -784,6 +784,7 @@ Today the adapter retires the old session (its membership, tickets, `closeSessio
   - The adapter retires that session when the entry generation and its connection generation are both still current (a `GenerationTable` ticket checked with `ifCurrent`). A late or duplicate retirement of a newer session is a no-op.
   - So the retirement precedes the join's prepare, and with it the admission in the join's apply segment, by construction: they are two segments of one turn order.
 - **`supersedeSessions`** on admission keeps its checks but finds the session already retired (idempotent).
+- **As built (slice 2).** The port method is `retireSessionInStep(playerID:sessionID:entryGeneration:recordsSyncStream:)`. It has no `connectionGeneration:` parameter: the keeper holds no connection generation. The adapter retires the session only while it is still a member of the player with the kicked entry's generation as its input ticket (stored at its admission, compared with the generation the kick captured), and not while an admission is in flight for that session ID (the reused-ID case). `recordsSyncStream:` tells the adapter whether to return the player's clear marker, as it does for an admission; the keeper records it in the same step. The method has a default that retires nothing, so another transport keeps the retirement at its admission.
 - **Tests, through the real routed join** (`LandRouter`, a real `TransportAdapter`):
   - a takeover that succeeds: the old socket is closed exactly once, before the new one's join reply, and the new socket stays open and joined;
   - a takeover whose validate refuses: the old socket is closed, its membership and tickets are gone, the new socket gets `JOIN_DENIED`, and the player has no session (rev 3.3's accepted cost 1);
@@ -1216,6 +1217,10 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 - **Q6 (closed, 2026-12-06).** "Framework-default exits" meant #954's chain exits, which a handler gets from the framework. The defaults for omitted stages are a separate point. §4.3 states both.
 
 ## Probes
+
+### Rev 4.1, as built in slice 2 (2026-12-09)
+
+Probes: none — one bullet of §4.7.4 records the port method as built and why it differs from the planned signature. The cases that pin it are slice 2's (`TakeoverRetiresOldSessionTests`, `SupersedeCloseOrderTests.reusedSessionIDKeepsTheJoiningConnection`).
 
 ### Rev 4.1, after the first review round on slice 1 (2026-12-09)
 

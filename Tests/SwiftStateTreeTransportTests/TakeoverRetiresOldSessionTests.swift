@@ -1,0 +1,182 @@
+// Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift
+//
+// A takeover retires the old session where the keeper removes its entry (#1097 step 6): the
+// kick's removal step calls the transport (`retireSessionInStep`), which ends the old session's
+// membership and tickets and closes its connection there, whether or not the join that
+// replaces it succeeds later. These cases go through the real routed join: a `LandRouter`, a
+// `LandManager` and each land's own `TransportAdapter`.
+
+import Foundation
+import Testing
+@testable import SwiftStateTree
+@testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
+
+private struct RetireJoinRefused: Error {}
+
+@PlainData
+struct RetireLoaded: ResolverOutput {}
+
+/// OnJoin's resolver: fails for a session whose ID starts with "bad".
+private struct RetireLoadResolver: ContextResolver {
+    typealias Output = RetireLoaded
+
+    static func resolve(ctx: ResolverContext) async throws -> RetireLoaded {
+        if ctx.sessionID.rawValue.hasPrefix("bad") { throw RetireJoinRefused() }
+        return RetireLoaded()
+    }
+}
+
+/// A connection that writes what the server sent it, and its closes, into one log shared by the
+/// test's connections, so the order across two sockets can be read.
+private actor RetireConnection: WebSocketConnection {
+    let name: String
+    let log: EventLog
+
+    init(_ name: String, _ log: EventLog) {
+        self.name = name
+        self.log = log
+    }
+
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws {
+        guard let message = try? JSONDecoder().decode(TransportMessage.self, from: data) else {
+            log.append("\(name) frame")
+            return
+        }
+        switch message.payload {
+        case .joinResponse(let payload): log.append("\(name) join \(payload.success ? "ok" : "failed")")
+        case .error(let payload): log.append("\(name) error \(payload.code)")
+        default: log.append("\(name) frame")
+        }
+    }
+
+    func close() async throws { log.append("\(name) close") }
+
+    func close(with close: SessionClose) async throws { log.append("\(name) close \(close.code)") }
+}
+
+private let retireToken = AuthenticatedInfo(playerID: "p1")
+
+private func retireJoin(_ requestID: String) -> Data {
+    try! JSONEncoder().encode(TransportMessage.join(
+        requestID: requestID, landType: "retire", landInstanceId: "one",
+        playerID: "p1", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+    ))
+}
+
+/// A router over tickless lands of the type "retire": OnJoin has a resolver, so a join can fail
+/// after its kick.
+private func retireRouter() async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
+    let transport = WebSocketTransport()
+    let registry = try LandTypeRegistry<RouterTestState>(
+        landFactory: { _, _ in
+            Land("retire", using: RouterTestState.self) {
+                Rules {
+                    OnJoin(resolvers: RetireLoadResolver.self) { state, _, ctx in
+                        state.players[ctx.playerID] = ctx.sessionID.rawValue
+                    }
+                    OnLeave { state, ctx in
+                        state.players.removeValue(forKey: ctx.playerID)
+                    }
+                }
+            }
+        },
+        initialStateFactory: { _, _ in RouterTestState() }
+    )
+    let manager = LandManager<RouterTestState>(
+        landFactory: { registry.getLandDefinition(landType: $0.landType, landID: $0) },
+        initialStateFactory: { registry.initialStateFactory($0.landType, $0) },
+        transport: transport
+    )
+    let router = LandRouter<RouterTestState>(landManager: manager, landTypeRegistry: registry, transport: transport, allowAutoCreateOnJoin: true)
+    await transport.setDelegate(router)
+    return (transport, router, manager)
+}
+
+@Suite("A takeover retires the old session at the kick (#1097 step 6)", .timeLimit(.minutes(1)))
+struct TakeoverRetiresOldSessionTests {
+    @Test("A takeover that succeeds: the old socket is closed once, before the new socket's join reply, and the new one stays joined")
+    func successfulTakeover() async throws {
+        let (transport, router, manager) = try await retireRouter()
+        let log = EventLog()
+        let old = SessionID("s-old"), new = SessionID("s-new")
+        await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
+        #expect(await log.waitFor("old join ok"))
+        let landID = try #require(await router.getBoundLandID(for: old))
+        let container = try #require(await manager.getLand(landID: landID))
+
+        await transport.handleConnection(sessionID: new, connection: RetireConnection("new", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: new, data: retireJoin("join-new"))
+        #expect(await log.waitFor("new join ok"))
+        #expect(await log.waitFor { $0.contains { $0.hasPrefix("old close") } }, "the old socket was never closed")
+
+        let events = log.events
+        let closes = events.filter { $0.hasPrefix("old close") }
+        #expect(closes == ["old close \(SessionClose.Code.superseded)"], "\(events)")
+        let closeAt = try #require(events.firstIndex { $0.hasPrefix("old close") })
+        let replyAt = try #require(events.firstIndex(of: "new join ok"))
+        #expect(closeAt < replyAt, "the old socket's close came after the new socket's join reply: \(events)")
+        #expect(!events.contains { $0.hasPrefix("new close") }, "\(events)")
+        #expect(await container.transportAdapter.isJoined(sessionID: new))
+        #expect(await container.transportAdapter.membershipSessionIDs(for: PlayerID("p1")) == [new])
+        #expect(await container.keeper.currentState().players == [PlayerID("p1"): "s-new"])
+    }
+
+    /// The plan's "a takeover whose validate refuses": the join fails after its kick. Until the
+    /// join handler's validate exists, the failure after the kick is OnJoin's resolver.
+    @Test("A takeover that fails after its kick: the old socket is closed, its membership and tickets are gone, the new socket gets JOIN_DENIED, and the player has no session")
+    func failedTakeover() async throws {
+        let (transport, router, manager) = try await retireRouter()
+        let log = EventLog()
+        let old = SessionID("s-old"), bad = SessionID("bad-new")
+        await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
+        #expect(await log.waitFor("old join ok"))
+        let landID = try #require(await router.getBoundLandID(for: old))
+        let container = try #require(await manager.getLand(landID: landID))
+        let adapter = container.transportAdapter
+
+        await transport.handleConnection(sessionID: bad, connection: RetireConnection("new", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: bad, data: retireJoin("join-new"))
+        #expect(await log.waitFor { $0.contains { $0.hasPrefix("new error") || $0 == "new join failed" } }, "the failed join was never answered: \(log.events)")
+        #expect(await log.waitFor { $0.contains { $0.hasPrefix("old close") } }, "the old socket was never closed")
+
+        let events = log.events
+        #expect(events.filter { $0.hasPrefix("old close") } == ["old close \(SessionClose.Code.superseded)"], "\(events)")
+        #expect(events.contains("new error JOIN_DENIED"), "\(events)")
+        #expect(!events.contains("new join ok"), "\(events)")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
+        #expect(await adapter.sessionTicketForTesting(old) == nil, "the old session's ticket outlived its retirement")
+        #expect(await !adapter.isJoined(sessionID: bad))
+        #expect(await container.keeper.playerCount() == 0)
+        #expect(await container.keeper.currentState().players.isEmpty, "the old session's OnLeave didn't apply")
+    }
+
+    /// Reusing a session ID across connections isn't a supported reconnect, and the stock
+    /// transport doesn't let a routed join reach it: a connection whose ID is still held is
+    /// closed at connect. The adapter's own guard for a transport that does reuse an ID is
+    /// `SupersedeCloseOrderTests.reusedSessionIDKeepsTheJoiningConnection`.
+    @Test("A connection that reuses a held session ID is refused at connect: the first session keeps the player")
+    func reusedSessionIDIsRefusedAtConnect() async throws {
+        let (transport, router, manager) = try await retireRouter()
+        let log = EventLog()
+        let session = SessionID("s-same")
+        await transport.handleConnection(sessionID: session, connection: RetireConnection("old", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: session, data: retireJoin("join-old"))
+        #expect(await log.waitFor("old join ok"))
+        let landID = try #require(await router.getBoundLandID(for: session))
+        let container = try #require(await manager.getLand(landID: landID))
+
+        let acceptance = await transport.handleConnection(sessionID: session, connection: RetireConnection("new", log), authInfo: retireToken)
+        guard case .rejected(.sessionIDInUse) = acceptance else {
+            Issue.record("the reused ID was \(acceptance)")
+            return
+        }
+        let events = log.events
+        #expect(events.contains("new close"), "\(events)")
+        #expect(!events.contains { $0.hasPrefix("old close") }, "\(events)")
+        #expect(await container.transportAdapter.membershipSessionIDs(for: PlayerID("p1")) == [session])
+        #expect(await container.transportAdapter.isJoined(sessionID: session))
+    }
+}

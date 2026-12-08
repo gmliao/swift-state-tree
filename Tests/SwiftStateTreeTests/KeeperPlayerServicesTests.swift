@@ -159,20 +159,26 @@ struct KeeperPlayerServicesTests {
         #expect(PlayerServicesLeaveLog.tags(land) == ["player"])
     }
 
-    @Test("The resolvers see the outgoing services; the queued OnLeave sees the entry current when it applies")
+    @Test("The resolvers see the outgoing services; the queued OnLeave applies before a rejoin's entry exists, and sees the land's services (#1097 step 6)")
     func resolverSnapshotAndQueuedLookup() async throws {
         let land = "ps-leave-rejoin"
         let keeper = await makeKeeper(land)
         try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("first"))
         await keeper.stepTickOnce()
         try await keeper.leave(playerID: player, clientID: client, sessionID: session)
-        // Rejoined before the queued OnLeave applies (at the next tick).
-        try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("second"))
+        // The rejoin waits for the queued OnLeave to apply (#1097 step 6): the tick is stepped.
+        let second = services("second")
+        try await joinSteppingTicks(keeper) {
+            try await keeper.join(playerID: player, clientID: client, sessionID: session, services: second)
+        }
         await expectAligned(keeper, "rejoined")
         await keeper.stepTickOnce()
         #expect(PlayerServicesLeaveLog.tags(land) == ["first"])
-        // The queued inputs apply in intake order, each with the entry current at the tick.
-        #expect(await keeper.currentState().seen == ["join:first", "leave:second", "join:second"])
+        // The leave applies with no entry for the player: the table dropped the outgoing services
+        // at the removal, and the rejoin's entry comes after the apply. Before step 6 the rejoin
+        // inserted first, and the old session's OnLeave ran with the new session's services.
+        let seen = await keeper.currentState().seen
+        #expect(seen == ["join:first", "leave:none", "join:second"], "\(seen)")
     }
 
     @Test("A failed join's rollback removes its services with its entry")
@@ -228,7 +234,11 @@ struct KeeperPlayerServicesTests {
         let keeper = await makeKeeper(land)
         _ = try await keeper.join(session: playerSession(), clientID: ClientID("c-old"), sessionID: SessionID("s-old"), services: services("older"))
         let older = await keeper.playerServiceGenerationsForTesting().services[player]
-        _ = try await keeper.join(session: playerSession(), clientID: client, sessionID: session, services: services("newer"))
+        // The kicking join is answered after the kick's OnLeave applied (#1097 step 6): a tick.
+        let newer = services("newer")
+        _ = try await joinSteppingTicks(keeper) {
+            try await keeper.join(session: playerSession(), clientID: client, sessionID: session, services: newer)
+        }
         await expectAligned(keeper, "rejoined")
         #expect(await keeper.playerServiceGenerationsForTesting().services[player] != older, "the newer entry's generation")
         #expect(PlayerServicesLeaveLog.tags(land) == ["older"], "the kick's OnLeave resolvers saw the older services")

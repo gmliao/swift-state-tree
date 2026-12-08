@@ -31,6 +31,20 @@ private func makeCompileTestBaseLand() -> LandDefinition<CompileTestState> {
 @Suite("GenericReplayLand compile check")
 struct GenericReplayLandCompileTests {
 
+    /// The replay land is a copy of the land it replays: a viewer joins it under the same
+    /// takeover rule (#1097 step 6).
+    @Test("GenericReplayLand.makeLand copies the land's unverified-takeover opt-in", arguments: [false, true])
+    func makeLandCopiesTheTakeoverOptIn(optIn: Bool) {
+        let base = Land("compile-test", using: CompileTestState.self) {
+            AccessControl {
+                AllowPublic(true)
+                UnverifiedTakeover(optIn)
+            }
+        }
+        #expect(base.config.unverifiedTakeover == optIn)
+        #expect(GenericReplayLand<CompileTestState>.makeLand(basedOn: base).config.unverifiedTakeover == optIn)
+    }
+
     @Test("GenericReplayLand type is accessible with StateFromSnapshotDecodable constraint")
     func genericReplayLandTypeExists() {
         // If this compiles, GenericReplayLand exists with the correct generic constraint.
