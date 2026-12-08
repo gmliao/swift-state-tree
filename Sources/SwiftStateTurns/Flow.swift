@@ -82,7 +82,7 @@ package struct FlowTypeCheck: Sendable {
         accepts = { $0 is T }
     }
 
-    func mismatch(_ value: any FlowValue, link: Int) -> FlowError? {
+    package func mismatch(_ value: any FlowValue, link: Int) -> FlowError? {
         accepts(value) ? nil : .mismatch(link: link, expected: name, got: "\(type(of: value))")
     }
 }
@@ -155,7 +155,7 @@ package enum FlowLink<M: FlowHost>: Sendable {
     /// A delay: the next link gets the same value in the timer's step, after the seam checks.
     case after(String, delay: Duration)
 
-    var name: String {
+    package var name: String {
         switch self {
         case .apply(let name, _), .validate(let name, _, _, _), .prepare(let name, _, _, _, _), .gate(let name, _, _, _), .after(let name, _): name
         }

@@ -12,7 +12,7 @@ package struct FlowDecision<M: FlowHost>: Sendable {
     /// The type the two stages take (nil: an erased decision, which takes any value). A
     /// `.prepare` link's input is its request's result, which the engine checks against this
     /// before `run`.
-    let input: FlowTypeCheck?
+    package let input: FlowTypeCheck?
 
     package init(
         validate: @escaping @Sendable (M, any FlowValue) -> FlowVerdict<any FlowValue>,
@@ -51,7 +51,7 @@ package struct FlowDecision<M: FlowHost>: Sendable {
 
     /// Validates `input` against `host` and, when accepted, applies the plan at once. Returns
     /// the value `apply` returned, or `validate`'s refusal.
-    func run(_ host: inout M, _ input: any FlowValue) -> Result<any FlowValue, any Error> {
+    package func run(_ host: inout M, _ input: any FlowValue) -> Result<any FlowValue, any Error> {
         decide(&host, input)
     }
 }
