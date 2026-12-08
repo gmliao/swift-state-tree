@@ -22,6 +22,13 @@ struct BarrierMachine {
         case releaseOdd(String?)
         /// Calls `endAll`, then releases the odd payloads on any key, in one step.
         case teardownThenReleaseOdd
+        /// A release in two halves (#1157): picks the callers on `key` whose payload is odd
+        /// (`registrations(matching:)`), takes them (`take`) and answers them, then logs the count.
+        case pickOddThenTake(String)
+        /// Picks every caller on `key`, then releases the key and waits each one again on it
+        /// with a budget of five seconds, then takes what it picked, in one step: each picked
+        /// registration is gone by then, and its caller's new one has another serial.
+        case pickRewaitThenTake(String)
         /// Logs `waiterCount(on: key)`.
         case count(String)
         /// Replies `value` to the caller that waits holding `payload`.
@@ -120,6 +127,15 @@ struct BarrierMachine {
         case .teardownThenReleaseOdd:
             turn.endAll()
             releaseEach(turn.release(matching: { _, _, payload in payload % 2 == 1 }), &turn)
+        case .pickOddThenTake(let key):
+            let picked = turn.registrations(matching: { _, waited, payload in waited == key && payload % 2 == 1 })
+            releaseEach(turn.take(picked), &turn)
+            log.append("count \(key)=\(turn.waiterCount(on: key))")
+        case .pickRewaitThenTake(let key):
+            let picked = turn.registrations(matching: { _, waited, _ in waited == key })
+            for wait in turn.release(where: { $0 == key }) { doWait(wait.caller, key, wait.payload, .seconds(5), &turn) }
+            let taken = turn.take(picked)
+            log.append("picked \(picked.count), took \(taken.count), count \(key)=\(turn.waiterCount(on: key))")
         case .count(let key):
             log.append("count \(key)=\(turn.waiterCount(on: key))")
         case .replyTo(let payload, let value):
