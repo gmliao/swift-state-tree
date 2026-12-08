@@ -154,6 +154,9 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             let finished = await self.port.standing().joinsFinished
             guard await self.callsEnded.wait(atLeast: finished, giveUp: giveUp) else { return false }
             return call.isEnded
+        } whenEnded: {
+            // An ended land refused it, or will: the call's own refusal is the answer.
+            await call.ended.wait(giveUp: giveUp)
         }
         return try await call.task.value
     }
@@ -178,9 +181,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     /// the harness doesn't step until this returns.
     package func send<A: ActionPayload>(_ action: A, from player: String, client: String) async throws -> ActionSubmission {
         let envelope = ActionEnvelope(typeIdentifier: String(describing: A.self), payload: AnyCodable(action))
-        _ = try await keeper.handleActionEnvelope(
+        let submission = try await keeper.submitAction(
             envelope, playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client))
-        let submission = ActionSubmission.completed(.none)
         try await settled("after send(\(A.self) from \(player))")
         return submission
     }
@@ -272,16 +274,14 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         // between them would open the gate without counting this run, and the keeper's count
         // of held runs would stay one too high.
         let enrolment: (gate: HarnessGate, beforeNote: (@Sendable (KeeperResolverRunKind) async -> Void)?)? = shared.withLock { shared in
-            guard let arming = shared.armings[kind] else { return nil }
-            return (arming.gate, shared.beforeParkNote)
-        }
-        guard let enrolment else { return }
-        await enrolment.beforeNote?(kind)
-        shared.withLock { shared in
+            guard shared.armings[kind] != nil else { return nil }
             let ticket = shared.nextTicket
             shared.nextTicket += 1
             shared.armings[kind]?.runs.insert(ticket)
+            return (shared.armings[kind]!.gate, shared.beforeParkNote)
         }
+        guard let enrolment else { return }
+        await enrolment.beforeNote?(kind)
         // Parked: told to the keeper in a step, where the settle is re-checked.
         await port.noteHeldRuns(1)
         await enrolment.gate.wait()

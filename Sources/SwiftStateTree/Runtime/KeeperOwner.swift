@@ -447,7 +447,7 @@ extension LiveLandTurns {
         } catch is CancellationError {
             return nil
         } catch {
-            return .settled
+            return .ended
         }
     }
 
