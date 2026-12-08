@@ -379,8 +379,9 @@ struct SupersedeCloseOrderTests {
         }
         await adapter.waitForDetachedClosesForTesting()
         let closes = await transport.closes + transport.orderedCloses
-        // Nothing is closed, as before step 6: the retirement names the ID that is joining, so it
-        // stands back, and the admission keeps that ID.
+        // Nothing is superseded or closed, as before step 6. The count is the adapter's own,
+        // read in its isolation: a close wrongly queued might not have reached the transport yet.
+        #expect(await adapter.supersededSessionCount == 0)
         #expect(closes.isEmpty, "the retirement acted on the session that is joining: \(closes)")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
         #expect(await adapter.isJoined(sessionID: a))
@@ -408,6 +409,7 @@ struct SupersedeCloseOrderTests {
         #expect(await adapter.waitForOutboundDrain(), "the outbound writer did not drain")
         await adapter.waitForDetachedClosesForTesting()
         let closes = await transport.closes + transport.orderedCloses
+        #expect(await adapter.supersededSessionCount == 0)
         #expect(closes.isEmpty, "the session's own rejoin closed its socket: \(closes)")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
         await keeper.forceShutdown()

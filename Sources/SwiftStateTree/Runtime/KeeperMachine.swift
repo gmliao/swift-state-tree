@@ -836,6 +836,8 @@ extension KeeperModel {
             if current, players.isEmpty, rejoinReservations.isEmpty {
                 startDrainIfIdle(behavior, store, &turn, cause: .emptyTimeout)
                 drains = drainRequested && drainPhase != .finished
+            } else if current, players.isEmpty {
+                store.withSide { $0.destroyFiringIgnoredForReservation = true }
             }
             // The keeper's timer task ends after the destruction it started (`shutdownIfIdle`
             // awaits the drain), and callers rely on it (`destroyTimerForTesting`'s value): a
@@ -3177,10 +3179,13 @@ extension KeeperModel {
             step(behavior, store) { m, side, outputs in
                 if let reservation = decided.reservation {
                     m.endRejoinReservation(reservation, of: decided.playerID)
-                    // The last reservation of an empty room ended (a takeover that failed after
-                    // its kick): the empty-room timer starts over, since a firing during the
-                    // reservation did nothing (#1097 step 6, the plan's MF7).
-                    if m.rejoinReservations.isEmpty { m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
+                    // The last reservation ended after a firing of the empty-room timer was
+                    // ignored for it (#1097 step 6, the plan's MF7): that firing is spent, so
+                    // the timer starts over if the room is empty. Only then: without an ignored
+                    // firing, the timer another path armed (or didn't) still answers.
+                    if m.rejoinReservations.isEmpty, side.destroyFiringIgnoredForReservation {
+                        m.scheduleDestroyIfNeeded(behavior, &side, &outputs)
+                    }
                 }
                 m.endJoinArrival(decided.arrival, of: decided.playerID)
             }

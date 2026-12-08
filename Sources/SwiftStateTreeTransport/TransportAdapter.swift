@@ -2140,17 +2140,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         guard membershipCoordinator.playerID(for: sessionID) == playerID,
               membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration) else { return }
         endSupersededSession(sessionID, of: playerID, newSessionID: nil)
-        // The player's slot: a takeover that succeeds keeps it, as a supersede does. One that
-        // fails leaves the player with no session, and then nothing else would release it (the
-        // old session's disconnect finds no membership). So the slot is kept only for a join
-        // this adapter will see end (the one whose admission is in flight, `performJoinQueued`),
-        // which releases it if it ends with no session for the player. A takeover the adapter
-        // can't see end (a join made on the keeper directly) releases it here; the allocation
-        // is by the player's key, so a later registration finds the same slot again.
+        // The player's slot is kept here, as a supersede keeps it: a takeover that succeeds
+        // never sees it released and allocated again (which could move it). One that fails
+        // leaves the player with no session, and then nothing else would release the slot (the
+        // old session's disconnect finds no membership). The join whose admission is in flight
+        // (`performJoinQueued`) is the takeover: its exit releases the slot if it ended with no
+        // session for the player. A takeover made on the keeper directly has no such exit
+        // here; its slot stays until the player's next session ends.
         if expectedAdmissions.count == 1, let joining = expectedAdmissions.keys.first {
             slotsKeptForTakeover[joining] = playerID
-        } else if membershipCoordinator.sessionIDs(for: playerID).isEmpty {
-            membershipCoordinator.releasePlayerSlot(playerID: playerID)
         }
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)
