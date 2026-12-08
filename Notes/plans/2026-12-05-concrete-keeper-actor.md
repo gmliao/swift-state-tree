@@ -1217,6 +1217,10 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 
 ## Probes
 
+### Rev 4.1, after the first review round on slice 1 (2026-12-09)
+
+Probes: none — two sentences of §4.7.3 changed: the prebuilt session's rule is marked confirmed, and the `AuthenticatedInfo` is said to be kept with the session's membership. The cases that pin it are slice 1's (`JoinByNameOnTheWireTests`).
+
 ### Rev 4.1 (2026-12-09)
 
 Probes: none — this revision folds a second reader's audit, whose six probes ran on main 991f5851 and whose results are quoted on #1097 (issuecomment-7523754027). §4.7.12 lists them with what step 6's tests assert in their place.
