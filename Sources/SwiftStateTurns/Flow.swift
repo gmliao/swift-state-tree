@@ -573,6 +573,9 @@ package struct FlowStaging<M: FlowHost> {
     var begun: [FlowInstanceID] = []
     var writes: [FlowInstanceID: FlowRecord<M>] = [:]
     var removed: [(FlowInstanceID, FlowRecord<M>)] = []
+    /// The instances in `removed`, for the membership tests (an exit's own guard, the
+    /// lost-wait check).
+    var removedIDs: Set<FlowInstanceID> = []
     var requests: [(FlowInstanceID, Int, M.FlowRequest, Duration?)] = []
     /// A gate's wait: its budget, and the limit part 1 computed (nil: computed at the commit).
     var waits: [(FlowInstanceID, InputID, M.BarrierKey, Duration?, WaitLimit?)] = []
@@ -1310,7 +1313,7 @@ extension FlowHost {
     /// An instance ends: its exit's answer, its holds, its fence and its key (§4.6).
     mutating func exit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ kind: FlowExitKind,
                        _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
-        if staging.removed.contains(where: { $0.0 == id }) {
+        if staging.removedIDs.contains(id) {
             flows.endedTwice += 1
             return
         }
@@ -1346,6 +1349,7 @@ extension FlowHost {
         }
         staging.writes.removeValue(forKey: id)
         staging.removed.append((id, record))
+        staging.removedIDs.insert(id)
     }
 }
 
@@ -1364,8 +1368,7 @@ extension FlowHost {
         if recorded == nil {
             endLostWaits(&staging, &turn)
         } else {
-            turn.core.rt.barrierRemovals.removeAll()
-            turn.core.rt.barrierRemovalsHeld.removeAll()
+            stopLostWaitCheck(&turn)
         }
         #endif
         // Rule off (rev 0.3.3): a release commits without a check.
@@ -1386,6 +1389,14 @@ extension FlowHost {
     }
 
     #if DEBUG
+    /// The lost-wait check stops for good (the end's step, a recorded failure): nothing is
+    /// watched from here on, and nothing it journaled is kept.
+    func stopLostWaitCheck(_ turn: inout Turn<Self>) {
+        turn.core.rt.watchedBarriers.removeAll()
+        turn.core.rt.barrierRemovals.removeAll()
+        turn.core.rt.barrierRemovalsHeld.removeAll()
+    }
+
     /// D36's tripwire, debug builds only, in part 1 of every engine step: an instance on record
     /// as parked whose registration left the core's table, and that no step of the engine took
     /// or ended, lost its wait outside the engine (a host's `Turn.release(where:)` on a shared
@@ -1396,21 +1407,25 @@ extension FlowHost {
     ///
     /// It reads the core's journal of removed registrations instead of walking the table. The
     /// engine watches each wait it files, so only a flow's wait is journaled (a host's own
-    /// removals leave nothing), and each removal is looked at once, by its ID: a step costs
-    /// what changed since the last one, and nothing when nothing did. It compares the
+    /// removals leave nothing), and each removal is read by its ID when it is journaled and
+    /// not again while it is held for its hook: a step costs what changed since the last one,
+    /// and nothing when nothing did. It compares the
     /// framework's numbers only.
     mutating func endLostWaits(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        // The end's walk ends every instance: nothing is lost from here on, and the check
+        // stops for good.
+        if staging.isEndStep {
+            stopLostWaitCheck(&turn)
+            return
+        }
         if turn.core.rt.barrierRemovals.isEmpty { return }
         var removals: [(BarrierRegistrationID, BarrierPayload)] = []
         swap(&removals, &turn.core.rt.barrierRemovals)
-        // The end's walk ends every instance: nothing is lost from here on.
-        guard flows.rules == .all, flows.mutations.isEmpty, !staging.isEndStep else {
+        guard flows.rules == .all, flows.mutations.isEmpty else {
             turn.core.rt.barrierRemovalsHeld.removeAll()
             return
         }
         flows.lostWaitLooks += removals.count
-        // What this step has in hand, as sets: the loop below asks once per removal.
-        let inHand = Set(staging.writes.keys).union(staging.removed.map(\.0)).union(staging.consumedWaits)
         var lost: [FlowInstanceID] = []
         for (registration, payload) in removals {
             // Only a removal of the registration a record still names can be a loss: a wait the
@@ -1424,10 +1439,11 @@ extension FlowHost {
             // before that reads it again. Or this step has the instance in hand: read again at
             // the next step.
             if turn.core.rt.settling[registration.caller] != nil {
-                turn.core.rt.barrierRemovalsHeld.append((registration, payload))
+                turn.core.rt.barrierRemovalsHeld[registration.caller, default: []].append((registration, payload))
                 continue
             }
-            if inHand.contains(id) {
+            // (`consumedWaits` holds this step's own event at most, and the losses found here.)
+            if staging.writes[id] != nil || staging.removedIDs.contains(id) || staging.consumedWaits.contains(id) {
                 turn.core.rt.barrierRemovals.append((registration, payload))
                 continue
             }
@@ -1656,6 +1672,11 @@ extension FlowHost {
     mutating func settle(_ staging: inout FlowStaging<Self>, _ failure: String, _ turn: inout Turn<Self>) {
         flows.settlements += 1
         recordFailure(failure)
+        #if DEBUG
+        // The lost-wait check doesn't run after a recorded failure: its watches and its lists
+        // go here, so what ends between this step and the land's end leaves nothing behind.
+        stopLostWaitCheck(&turn)
+        #endif
         // The provisional holds reached no record: released here.
         for (id, hold) in staging.provisionalHolds {
             flowReleaseHold(hold, of: id)

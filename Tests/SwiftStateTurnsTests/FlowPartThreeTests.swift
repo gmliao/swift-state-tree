@@ -74,6 +74,11 @@ actor MeteredFlowActor: TurnActor {
     var strays: Int { core.read { $0.flows.strayFlowWaits } }
     /// The key-count changes the core holds for later.
     var pendingCountChanges: Int { core.rt.barrierCountChanges.count }
+    /// What the lost-wait check holds in the core: its watches and both of its lists.
+    var lostWaitState: Int { core.rt.watchedBarriers.count + core.rt.barrierRemovals.count + core.rt.barrierRemovalsHeld.values.reduce(0) { $0 + $1.count } }
+    /// Whether the watched serials are exactly the serials of the waits registered now (every
+    /// wait of this host is a flow's).
+    var watchMatchesLiveWaits: Bool { core.rt.watchedBarriers == Set(core.rt.barrierWaiters.values.map(\.serial)) }
     /// The caller of an instance on record that isn't one of `known`.
     func caller(notIn known: [InputID]) -> InputID? {
         core.read { $0.flows.records.values.compactMap(\.caller).first { !known.contains($0) } }
@@ -128,7 +133,8 @@ actor MailStepFlowActor: TurnActor {
     /// Replies to `caller` from a step (the reply claims its wait, and the `.answered` hook is
     /// queued) and posts a mail in the same step. The driver publishes the reply, steps the
     /// mail, then the hook: so the mail's two begins run while the hook is pending.
-    func claimThenStepMail(_ caller: InputID) {
+    /// After the two begins the mail runs `then`, still before the hook.
+    func claimThenStepMail(_ caller: InputID, then: @escaping MailStepFlowMachine.Step = { _, _ in }) {
         send(.step { [self] _, turn in
             turn.reply(to: caller, .success(73))
             let posted = post { host, turn in
@@ -139,10 +145,15 @@ actor MailStepFlowActor: TurnActor {
                 host.flowBegin(1, caller: nil, value: 0, &turn)
                 host.looksInMail = [first - before, host.flows.lostWaitLooks - first]
                 host.lossesInMail = host.flows.lostWaits
+                then(&host, &turn)
             }
             #expect(posted)
         })
     }
+
+    var failure: String? { core.read { $0.flows.landFailure } }
+    /// What the lost-wait check holds in the core: its watches and both of its lists.
+    var lostWaitState: Int { core.rt.watchedBarriers.count + core.rt.barrierRemovals.count + core.rt.barrierRemovalsHeld.values.reduce(0) { $0 + $1.count } }
 }
 
 @Suite("#1157: part 3 runs nothing of the host's, and a recorded failure stops the seams", .timeLimit(.minutes(1)))
@@ -177,6 +188,8 @@ struct FlowPartThreeTests {
         // The walk took the wait itself: none was left for the driver to end through the hook.
         #expect(await actor.registrations == 0)
         #expect(await actor.strays == 0)
+        // The check stopped for good at the end: no watch and no journaled removal is left.
+        #expect(await actor.lostWaitState == 0)
     }
 
     @Test("A caller's wake takes its key's waits and files the peer's again with no key comparison or hash after its final check")
@@ -285,7 +298,11 @@ struct FlowPartThreeTests {
 
     /// The hook's other arm: the caller's cancellation withdraws its wait after the failure
     /// was recorded. The caller has its cancellation from the core; the instance waits for the
-    /// land's end like the timed-out one.
+    /// land's end like the timed-out one. What this pins is the arm's outcome and that the
+    /// meter is on in it. It doesn't tell the halted branch from its absence: a withdrawal runs
+    /// no seam either way (its exit is `.cancelled` with no seam read), and `exit` answers a
+    /// recorded failure without the definitions. The timed-out case
+    /// (`recordedFailureRunsNoSeamInTheWaitHook`) is the one that fails when the branch goes.
     @Test("After a recorded failure a withdrawn wait runs no seam either: the caller is cancelled, and the instance waits for the end")
     func recordedFailureRunsNoSeamForAWithdrawnWait() async throws {
         let actor = MeteredFlowActor()
@@ -507,7 +524,11 @@ struct FlowPartThreeTests {
         try #require(await actor.fixture.reach("barrier wait #1"))
         await actor.recordFailure()
         try #require(await actor.failure == "first failure")
+        // The step that recorded the failure dropped the watches: a wait that ends after it
+        // (here the host's release takes it) is journaled nowhere, with no engine step needed.
+        #expect(await actor.lostWaitState == 0)
         await actor.send(.step { _, turn in _ = turn.release(where: { $0.raw == 1 }) })
+        #expect(await actor.lostWaitState == 0)
         await actor.send(.step { host, turn in host.flowBegin(1, caller: nil, value: 0, &turn) })
         #expect(await actor.lost == 0)
         #expect(await actor.recordCount == 1)
@@ -578,6 +599,90 @@ struct FlowPartThreeTests {
         await actor.end()
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) == "success 73")
+    }
+
+    /// Where the check stops for good while a removal is held for its hook: the end's step, or
+    /// a step that records the first failure. The held removal goes with the rest, and the hook
+    /// that returns afterwards hands nothing back.
+    @Test("An end or a first failure while a removal is held for its hook drops it: the hook hands nothing back",
+          .enabled(if: lostWaitCheckIsBuilt), arguments: [false, true])
+    func aHeldRemovalIsDroppedWhereTheCheckStops(ends: Bool) async throws {
+        let actor = MailStepFlowActor()
+        let call = Task { try await actor.sendAndWait(.begin(1), cancellation: .ignoresCancel) }
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let caller = try #require(await actor.firstCaller)
+        await actor.claimThenStepMail(caller) { host, turn in
+            #expect(turn.core.rt.barrierRemovals.isEmpty)
+            #expect(turn.core.rt.barrierRemovalsHeld[caller]?.count == 1)
+            if ends {
+                host.flowEndAll(&turn)
+            } else {
+                host.failsCheck = true
+                host.flowBegin(1, caller: nil, value: 0, &turn)
+            }
+            #expect(turn.core.rt.barrierRemovalsHeld.isEmpty)
+        }
+        if !ends { #expect(await actor.failure == "mail failure") }
+        // The hook has returned by now.
+        #expect(await actor.lostWaitState == 0)
+        #expect(await actor.lost == 0)
+        if !ends { await actor.end() }
+        try #require(await actor.unanswered == 0)
+        #expect(await raceHangBound(call).map(outcome) == "success 73")
+    }
+
+    /// A removal held inside its own timeout's hook (the hook begins a flow before it forwards,
+    /// or instead of forwarding) is handed back once: read once in the hook, once at the next
+    /// engine step, and by no step after that. Forwarded, the timeout's exit answered and the
+    /// second read drops it; not forwarded, the second read finds the loss.
+    @Test("A removal held inside its timeout's hook is handed back exactly once",
+          .enabled(if: lostWaitCheckIsBuilt), arguments: [false, true])
+    func aHeldRemovalIsHandedBackOnce(forwards: Bool) async throws {
+        let actor = MeteredFlowActor()
+        let call = park(actor, value: 5)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.send(.step { host, _ in
+            host.beginsBeforeForwarding = true
+            host.forwardsWaitEnded = forwards
+        })
+        actor.clock.release(through: 5)
+        try #require(await actor.fixture.reach("wait hook stepped"))
+        #expect(await actor.lost == 0)
+        #expect(await actor.lostWaitLooks == 1)
+        #expect(await actor.watchMatchesLiveWaits)
+        await actor.send(.step { host, turn in
+            host.beginsBeforeForwarding = false
+            host.flowBegin(1, caller: nil, value: 0, &turn)
+        })
+        #expect(await actor.lostWaitLooks == 2)
+        #expect(await actor.lost == (forwards ? 0 : 1))
+        await actor.send(.step { host, turn in host.flowBegin(1, caller: nil, value: 0, &turn) })
+        #expect(await actor.lostWaitLooks == 2)
+        #expect(await actor.lost == (forwards ? 0 : 1))
+        try #require(await actor.unanswered == 0)
+        #expect(await raceHangBound(call).map(outcome) == (forwards ? "\(FlowError.deadline(link: 0))" : "\(FlowError.waitLost(link: 0))"))
+        await actor.end()
+    }
+
+    /// The timeout's own step records the first failure: its removal was held for the hook in
+    /// that step's part 1, and the settlement that records the failure drops it, so the hook's
+    /// return revives nothing.
+    @Test("A timeout whose step records the first failure leaves no journal entry behind",
+          .enabled(if: lostWaitCheckIsBuilt))
+    func aTimeoutThatRecordsTheFailureLeavesNoJournal() async throws {
+        let actor = MeteredFlowActor()
+        let call = park(actor, value: 5)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.send(.step { host, _ in host.failsCheck = true })
+        actor.clock.release(through: 5)
+        try #require(await actor.fixture.reach("wait hook stepped"))
+        #expect(await actor.failure == "first failure")
+        #expect(await actor.waitingForEnd)
+        #expect(await actor.lostWaitState == 0)
+        #expect(await actor.lost == 0)
+        await actor.end()
+        try #require(await actor.unanswered == 0)
+        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
     }
 
     /// A reply to a flow's caller from outside the engine claims its wait: the hook leaves the

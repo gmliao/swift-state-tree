@@ -442,9 +442,8 @@ extension TurnCore {
         machine.handleWaitEnded(released, why, &turn)
         leaveStep()
         // The hook has returned: a journaled removal held for it is ready for its reader.
-        if !rt.barrierRemovalsHeld.isEmpty {
-            rt.barrierRemovals.append(contentsOf: rt.barrierRemovalsHeld.filter { $0.0.caller == caller })
-            rt.barrierRemovalsHeld.removeAll { $0.0.caller == caller }
+        if !rt.barrierRemovalsHeld.isEmpty, let back = rt.barrierRemovalsHeld.removeValue(forKey: caller) {
+            rt.barrierRemovals.append(contentsOf: back)
         }
         if let settled = rt.settling.removeValue(forKey: caller), let answer = settled.answer {
             rt.releasing.insert(caller)

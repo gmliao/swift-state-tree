@@ -33,6 +33,8 @@ struct MailStepFlowMachine: FlowHost {
     /// counted by the mail's end.
     var looksInMail: [Int] = []
     var lossesInMail: Int = 0
+    /// True: the final check fails with "mail failure".
+    var failsCheck: Bool = false
 
     static func definitions() -> [FlowDefinition<MailStepFlowMachine>] {
         func definition(_ name: String, _ links: [FlowLink<MailStepFlowMachine>], caller: Bool) -> FlowDefinition<MailStepFlowMachine> {
@@ -78,7 +80,7 @@ struct MailStepFlowMachine: FlowHost {
     static func flowReply(_ value: any FlowValue) -> Int { value as? Int ?? -999 }
     func flowIsDraining() -> Bool { false }
     func flowCallerFlag(_: InputID, _: Behavior) -> Bool { false }
-    func flowFinalCheck(_: Behavior) -> String? { nil }
+    func flowFinalCheck(_: Behavior) -> String? { failsCheck ? "mail failure" : nil }
     mutating func flowReleaseHold(_: String, of _: FlowInstanceID) {}
     mutating func flowAppendInputTurn(_: UInt64) {}
     mutating func flowTakePendingInputTurns() -> [UInt64] { [] }

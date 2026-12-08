@@ -229,7 +229,8 @@ struct Runtime<M: TurnMachine> {
     /// here when it finds the caller still settling, and the hook's step moves it back to
     /// `barrierRemovals` when the hook returns, so the reader looks at it once more and no
     /// step in between does.
-    @usableFromInline var barrierRemovalsHeld: [(BarrierRegistrationID, M.BarrierPayload)] = []
+    /// By caller, so the hook's step takes its own without reading the others'.
+    @usableFromInline var barrierRemovalsHeld: [InputID: [(BarrierRegistrationID, M.BarrierPayload)]] = [:]
     /// The live barrier timeouts' generations, to their callers: a heap entry of kind `.barrier`
     /// is live while its generation is here. Fresh per registration, so a re-wait gets a new one.
     @usableFromInline var nextBarrierTimer: UInt64 = 0
