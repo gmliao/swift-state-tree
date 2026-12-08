@@ -629,7 +629,7 @@ enum KeeperEffect<State: StateNodeProtocol>: Sendable {
     case destroyResolvers(KeeperDestroyHandlerStep)
     /// AfterFinalize (`.runAfterFinalize`), in the scope its step opened with the side's drop
     /// counter (M9): `perform` runs the handler, closes the scope, returns `.afterFinalizeReturned`.
-    case afterFinalize(KeeperAfterFinalizeStep<State>, scoped: LandContext, scope: StepScope)
+    case afterFinalize(KeeperAfterFinalizeStep, scoped: LandContext, scope: StepScope)
     /// `onLandDestroyed` on the port the step read, `transport ?? boundSyncRequester` (M10):
     /// `perform` returns `.drainFinished`.
     case notifyTransport(port: (any LandKeeperTransport)?)
