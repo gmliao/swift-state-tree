@@ -162,9 +162,10 @@ package enum FlowLink<M: FlowHost>: Sendable {
     }
 }
 
-/// A `FlowSet`'s identity: one object per set, compared by identity. Its definitions and its
-/// starts carry it, so a start is matched to the set that made it and not to an index and a
-/// name another set may share. It is no model state and needs no counter.
+/// A registration's identity: one object per `FlowSet.add`, compared by identity. The stored
+/// definition and the start that `add` returns carry it, so a start is matched to the very
+/// definition it was made for, and not to an index and a name another set, or a diverged copy
+/// of the same set, may share. It is no model state and needs no counter.
 package final class FlowSetToken: Sendable {
     init() {}
 }
@@ -186,12 +187,13 @@ package enum FlowResultOrder: Sendable {
 }
 
 package struct FlowDefinition<M: FlowHost>: Sendable {
-    // Every part is fixed once built, so a definition can't be edited in place (its `call` or
-    // `hasCaller` cleared, its links swapped). That is all `let` gives: the parts are readable in
-    // the package and the init takes links, so `package` code can still build a second definition
-    // around a typed flow's links, with no `call`.
-    /// The set this definition was added to (`FlowSet.add` sets it, once; nil for a definition
-    /// used outside a set). A start is checked against it.
+    // Every part a flow's author writes is fixed once built (`let`), so a definition can't be
+    // edited in place (its `call` or `hasCaller` cleared, its links swapped). That is all `let`
+    // gives: the parts are readable in the package and the init takes links, so `package` code
+    // can still build a second definition around a typed flow's links, with no `call`.
+    /// The one part that isn't `let`: the token of this definition's registration, set once by
+    /// `FlowSet.add` on the copy it stores, and internal, so nothing outside the module writes
+    /// it (nil for a definition used outside a set). A start is checked against it.
     var owner: FlowSetToken?
     package let name: String
     package let links: [FlowLink<M>]

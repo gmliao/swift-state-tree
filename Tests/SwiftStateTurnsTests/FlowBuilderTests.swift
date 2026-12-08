@@ -888,7 +888,7 @@ struct FlowBuilderTests {
             await actor.send(.fire(foreign, value: 3))
         }
         let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
-        #expect(text.contains("flow TriggerLink") && text.contains("flow JoinLink of another set"), "\(text)")
+        #expect(text.contains("flow TriggerLink") && text.contains("flow JoinLink from another add"), "\(text)")
     }
 
     @Test("end() stops on a flow whose two validate links both claim a scope, one of each spelling, and names the count")
@@ -921,7 +921,7 @@ struct FlowBuilderTests {
             _ = try? await actor.sendAndWait(.call(foreign, value: 7), cancellation: .ignoresCancel)
         }
         let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
-        #expect(text.contains("flow JoinLink") && text.contains("flow TriggerLink of another set"), "\(text)")
+        #expect(text.contains("flow JoinLink") && text.contains("flow TriggerLink from another add"), "\(text)")
     }
 
     @Test("A start of a twin set stops the process: the same flow at the same index of another set isn't this host's")
@@ -936,17 +936,47 @@ struct FlowBuilderTests {
             await actor.send(.fire(foreign, value: 3))
         }
         let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
-        #expect(text.contains("flow TriggerLink of another set"), "\(text)")
+        #expect(text.contains("flow TriggerLink from another add"), "\(text)")
     }
 
-    @Test("A start's check: its index is in the host's flows, and the flow there is its set's")
+    @Test("A start of a diverged copy stops the process: two copies of a set that each added a flow afterwards don't share that start")
+    func startOfADivergedCopy() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            var base = FlowSet<FlowProbeMachine>()
+            _ = base.add(typedJoinFlow())
+            // Two copies, each adding its own flow at index 1.
+            var mine = base
+            _ = mine.add(triggeredTypedFlow())
+            var theirs = base
+            let foreign = theirs.add(triggeredTypedFlow())
+            let actor = FlowProbeActor(mine.definitions)
+            await actor.send(.fire(foreign, value: 3))
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow TriggerLink from another add"), "\(text)")
+    }
+
+    @Test("A copy of a set keeps the starts made before it: a flow added to the base begins in a copy that added more")
+    func startOfTheBaseInACopy() async {
+        var base = FlowSet<FlowProbeMachine>()
+        let trigger = base.add(triggeredTypedFlow())
+        var copy = base
+        _ = copy.add(typedJoinFlow())
+        let actor = FlowProbeActor(copy.definitions)
+        await actor.send(.fire(trigger, value: 3))
+        #expect(await theRecord(actor)?.definition == 0)
+        #expect(await theRecord(actor)?.timerAt != nil)
+        await actor.send(.end)
+    }
+
+    @Test("A start's check: its index is in the host's flows, and the flow there is the start's own")
     func startCheck() {
-        let mine = [(name: "join", sameSet: true), (name: "leave", sameSet: true)]
+        let mine = [(name: "join", sameAdd: true), (name: "leave", sameAdd: true)]
         #expect(flowStartError(index: 1, name: "leave", definitions: mine) == nil)
         let outOfRange = flowStartError(index: 2, name: "leave", definitions: mine) ?? ""
         #expect(outOfRange.contains("leave") && outOfRange.contains("2 flows"), "\(outOfRange)")
         // The same index and the same name, in another set: the name doesn't make it this set's.
-        let twin = flowStartError(index: 1, name: "leave", definitions: [(name: "join", sameSet: false), (name: "leave", sameSet: false)]) ?? ""
-        #expect(twin.contains("flow leave of another set"), "\(twin)")
+        let twin = flowStartError(index: 1, name: "leave", definitions: [(name: "join", sameAdd: false), (name: "leave", sameAdd: false)]) ?? ""
+        #expect(twin.contains("flow leave from another add"), "\(twin)")
     }
 }
