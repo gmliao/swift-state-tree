@@ -874,8 +874,10 @@ struct TransportAdapterSyncLagTests {
         #expect(f.keeper.failure?.kind == .keeperReentry, "\(String(describing: f.keeper.failure))")
         // The action's turn may run an in-turn sync before `syncNow`: at least one phase committed.
         #expect(await f.adapter.syncPhaseCommitsForTesting > commitsBefore, "the phase committed")
-        // The commit was whole: the gate was open when its frames were enqueued.
-        #expect(try await !f.stateFrames().isEmpty, "the committed phase sent no frame: the handler ran inside the commit")
+        // The commit was whole: the gate was open when its frames were enqueued. The silent
+        // session is closed by that phase, so its frame newer than `unacked` went to the second.
+        let sent = try await f.stateFrames()
+        #expect(sent.contains { $0.seq > unacked }, "the committed phase sent no frame newer than \(unacked): the handler ran inside the commit (\(sent.map(\.seq)))")
     }
 
     @Test("Silent past the ack timeout: closed as unresponsive")

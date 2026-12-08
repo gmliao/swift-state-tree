@@ -36,7 +36,6 @@ protocol LiveLandTurnsTestHooks<State>: AnyObject, Sendable {
     func afterFlush(_ turns: isolated LiveLandTurns<State>)
 }
 
-/// The points `LiveLandTurnsTestHooks.hold` is awaited at.
 /// A land's turn-core limits, shared by the keeper's core (`LiveLandTurns`) and its adapter's
 /// (#546 B1): the normal-input queue's bound and the releases taken per batch.
 package enum LandTurnCoreLimits {
@@ -44,6 +43,7 @@ package enum LandTurnCoreLimits {
     package static let maxReleasesPerBatch = 64
 }
 
+/// The points `LiveLandTurnsTestHooks.hold` is awaited at.
 enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     /// Before an `.afterTurn` sync follow-up's wake returns.
     case followUpWake

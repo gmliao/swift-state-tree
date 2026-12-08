@@ -231,9 +231,23 @@ final class OutboundWriter: @unchecked Sendable {
 
     /// Enqueues one element (frames in send order). Synchronous. `isSyncCycle` marks a sync
     /// cycle's frames, counted in `OutboundBacklog.syncCycleElements` (sync back-pressure).
+    /// `log` gets the ceiling's error line after the writer's lock is released: a log handler is
+    /// the server's code, and the adapter holds it until its sync commit ends (#1105).
     @discardableResult
-    func enqueue(_ frames: [SessionFrame], isSyncCycle: Bool = false, closingSessions: [ClosingSession] = []) -> OutboundEnqueueResult {
+    func enqueue(
+        _ frames: [SessionFrame], isSyncCycle: Bool = false, closingSessions: [ClosingSession] = [],
+        log: (@escaping () -> Void) -> Void = { $0() }
+    ) -> OutboundEnqueueResult {
         guard !frames.isEmpty else { return .accepted }
+        var ceilingLine: (() -> Void)?
+        let result = enqueueLocked(frames, isSyncCycle: isSyncCycle, closingSessions: closingSessions, ceilingLine: &ceilingLine)
+        if let ceilingLine { log(ceilingLine) }
+        return result
+    }
+
+    private func enqueueLocked(
+        _ frames: [SessionFrame], isSyncCycle: Bool, closingSessions: [ClosingSession], ceilingLine: inout (() -> Void)?
+    ) -> OutboundEnqueueResult {
         let bytes = frames.reduce(0) { $0 + $1.data.count }
 
         lock.lock()
@@ -255,12 +269,15 @@ final class OutboundWriter: @unchecked Sendable {
             let snapshot = (counters.elements, counters.bytes, counters.dropped)
             counters.lock.unlock()
             if shouldLog {
-                logger.error("Outbound writer backlog over its ceiling; dropping frames and disconnecting their sessions", metadata: [
-                    "queuedElements": .stringConvertible(snapshot.0),
-                    "queuedBytes": .stringConvertible(snapshot.1),
-                    "maxBytes": .stringConvertible(maxBytes),
-                    "droppedTotal": .stringConvertible(snapshot.2),
-                ])
+                let logger = self.logger, maxBytes = self.maxBytes
+                ceilingLine = {
+                    logger.error("Outbound writer backlog over its ceiling; dropping frames and disconnecting their sessions", metadata: [
+                        "queuedElements": .stringConvertible(snapshot.0),
+                        "queuedBytes": .stringConvertible(snapshot.1),
+                        "maxBytes": .stringConvertible(maxBytes),
+                        "droppedTotal": .stringConvertible(snapshot.2),
+                    ])
+                }
             }
             return .droppedOverCeiling
         }

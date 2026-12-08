@@ -101,6 +101,7 @@ Tests/SwiftStateTreeTests/TickLandFailureBeforeFirstTickTests.swift 1 a sync han
 Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift 2 an action handler calls the facade during a tickless input step, which refuses it and ends the land before the output step (#1089 r2, S-A) or, with no port, in the turn (#1090)
 Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift 3 a tick handler (#1089 r1, MF-1), a sync plan (#1095) or the hash of a map key in the table writes of the commit (#1101, #1105) call the facade during the step, which refuses it and ends the land
 Tests/SwiftStateTreeTransportTests/TransportAdapterSyncLagTests.swift 1 a log handler run by the sync commit calls the facade, which refuses it after the commit (#1105)
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoinHeldEventsTests.swift 1 a log handler run by the sync commit (the joining-event drop line, the error line of the lifecycle log) calls the facade, which refuses it after the commit (#1105)
 Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift 1 OnInitialize re-enters its keeper outside any call out, which the late backstop applies after the body (T11, #700 K2-1b)
 Tests/SwiftStateTreeTests/NestedNodePolicyTests.swift 1 a class in state for the runtime walk (#464), which keeps guarding hand-written witnesses
 Tests/SwiftStateTreeTests/SyncRegistrationTests.swift 3 a class, open types and an Any in state for the runtime walks (#464, #535), which keep guarding hand-written witnesses

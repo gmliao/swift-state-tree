@@ -733,9 +733,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// A join completed: called in the segment that ends the session's joining, where its
-    /// player mapping is current.
+    /// player mapping is current. Written after the sync commit in progress (`logAfterCommit`):
+    /// a failed write logs an error line, which runs a log handler (#1105).
     private func noteSessionJoined(_ sessionID: SessionID, playerID: PlayerID) {
-        lifecycleLog?.logSessionJoined(sessionID: sessionID, playerID: playerID, landID: landID, instance: lifecycleInstance)
+        guard let log = lifecycleLog else { return }
+        let landID = self.landID, instance = lifecycleInstance
+        logAfterCommit {
+            log.logSessionJoined(sessionID: sessionID, playerID: playerID, landID: landID, instance: instance)
+        }
     }
 
     /// Joins in `performJoinQueued` waiting for the keeper's in-turn admission callback, with
@@ -1954,12 +1959,9 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         failInTurnJoin(sessionID: sessionID, reason: .timeout)
     }
 
-    /// Fails an in-turn join with `reason`: its waiter resumes with it, and the session never
-    /// flips. The record stays (the session remains excluded from recipients) until the
-    /// session's disconnect removes it; `removeRecord` removes it now.
     /// `emit`, now, or when the sync commit in progress ends (#1105): a log handler runs no
     /// earlier than the end of the commit it reports from.
-    private func logAfterCommit(_ emit: @escaping () -> Void) {
+    func logAfterCommit(_ emit: @escaping () -> Void) {
         if commitLogs != nil {
             commitLogs?.append(emit)
         } else {
@@ -1967,6 +1969,9 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         }
     }
 
+    /// Fails an in-turn join with `reason`: its waiter resumes with it, and the session never
+    /// flips. The record stays (the session remains excluded from recipients) until the
+    /// session's disconnect removes it; `removeRecord` removes it now.
     private func failInTurnJoin(sessionID: SessionID, reason: JoinFlipError, removeRecord: Bool = false) {
         discardHeldEvents(of: sessionID, includingQueued: removeRecord)
         discardDeferredInbound(of: sessionID)
@@ -3942,7 +3947,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     private func endAndCloseSession(_ sessionID: SessionID, code: UInt16, reason: String) {
         // The decision, per session: the caller's counters count it; the session's
         // `sessionClosed` line says whether this close or another cause ended the connection.
-        lifecycleLog?.logSyncLagCloseDecided(sessionID: sessionID, code: code)
+        // After the sync commit in progress, as `noteSessionJoined` (#1105).
+        if let log = lifecycleLog {
+            logAfterCommit { log.logSyncLagCloseDecided(sessionID: sessionID, code: code) }
+        }
         let generation = connectionGenerations[sessionID]
         // Both directions end with the decision: no more frames to it, and nothing it sends
         // after reaches the keeper (its acks are ignored once closing).
@@ -4430,11 +4438,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// each dictionary key and set element (`syncTableOwnedCopy`), so a user `Hashable` key's
     /// `hash(into:)` and `==` run here, and a facade call from them is refused (#1101). The
     /// caches already written are the failing land's; nothing visible from outside follows.
-    /// The commit's log lines are emitted after it (`logAfterCommit`).
+    /// The commit's own log lines, its lifecycle-log records and the writer's ceiling lines
+    /// included, are emitted after it (`logAfterCommit`).
     private func commitSyncPhase(_ plan: SyncPhasePlan, isSyncCycle: Bool) throws {
         // A log handler is user code, which may call the keeper's facade and close the gate. The
         // log lines this commit produces wait until it ends, so none runs between the gate check
-        // below and the flips and frames after it (#1105).
+        // below and the flips and frames after it (#1105). Commits don't nest: a nested one would
+        // reset this buffer, and its `defer` would emit the outer commit's lines early.
+        assert(commitLogs == nil, "TransportAdapter: a sync commit inside a sync commit")
         commitLogs = []
         defer {
             let logs = commitLogs ?? []

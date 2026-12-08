@@ -121,6 +121,8 @@ public final class LandLifecycleLog: @unchecked Sendable {
     private var disabled = false
     private var lastInstance: UInt64 = 0
     private static let logger = Logger(label: "com.swiftstatetree.transport.lifecycle-log")
+    /// Where the failed write's error line goes (`logger`, or a test's).
+    private let errorLogger: Logger
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -128,10 +130,15 @@ public final class LandLifecycleLog: @unchecked Sendable {
     }()
 
     /// A log that hands each line (without its newline) to `write`; `close` runs once, when a
-    /// failed write disables it.
-    init(write: @escaping @Sendable (String) throws -> Void, close: @escaping @Sendable () -> Void = {}) {
+    /// failed write disables it, and `errorLogger` gets the one error line it writes then.
+    init(
+        write: @escaping @Sendable (String) throws -> Void,
+        close: @escaping @Sendable () -> Void = {},
+        errorLogger: Logger = LandLifecycleLog.logger
+    ) {
         self.write = write
         self.close = close
+        self.errorLogger = errorLogger
     }
 
     /// Whether a failed write has disabled this log.
@@ -308,20 +315,25 @@ public final class LandLifecycleLog: @unchecked Sendable {
     }
 
     private func append<Record: Encodable>(_ record: Record) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !disabled,
-              let data = try? encoder.encode(record),
-              let line = String(data: data, encoding: .utf8) else {
-            return
+        let failure: (any Error)? = lock.withLock {
+            guard !disabled,
+                  let data = try? encoder.encode(record),
+                  let line = String(data: data, encoding: .utf8) else {
+                return nil
+            }
+            do {
+                try write(line)
+                return nil
+            } catch {
+                disabled = true
+                close()
+                return error
+            }
         }
-        do {
-            try write(line)
-        } catch {
-            disabled = true
-            close()
-            Self.logger.error("Land lifecycle log disabled: a write failed; later events are not logged", metadata: [
-                "error": .string(String(describing: error)),
+        // A log handler is the server's code: it runs after the lock, never under it.
+        if let failure {
+            errorLogger.error("Land lifecycle log disabled: a write failed; later events are not logged", metadata: [
+                "error": .string(String(describing: failure)),
             ])
         }
     }
