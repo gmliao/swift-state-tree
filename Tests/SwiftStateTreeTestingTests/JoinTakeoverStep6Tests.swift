@@ -45,7 +45,7 @@ struct TakeoverLoadResolver: ContextResolver {
 func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false) -> LandDefinition<TakeoverState> {
     Land("takeover-step6", using: TakeoverState.self) {
         AccessControl {
-            if unverifiedTakeover { UnverifiedTakeover() } else { UnverifiedTakeover(false) }
+            UnverifiedTakeover(unverifiedTakeover)
         }
         Rules {
             OnJoin(resolvers: TakeoverLoadResolver.self) { state, _, ctx in
