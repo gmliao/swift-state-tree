@@ -13,12 +13,34 @@ public struct ReleasedWait<M: TurnMachine>: Sendable {
     /// `release(where:)` call, once for the whole array, or at the hook's step. Always false for
     /// an `.ignoresCancel` caller, whose cancellation is not observed.
     public let cancelled: Bool
+    /// The registration's serial (`BarrierRegistrationID`).
+    @usableFromInline let serial: UInt64
 
-    @inlinable init(caller: InputID, key: M.BarrierKey, payload: M.BarrierPayload, cancelled: Bool) {
+    @inlinable init(caller: InputID, key: M.BarrierKey, payload: M.BarrierPayload, cancelled: Bool, serial: UInt64) {
         self.caller = caller
         self.key = key
         self.payload = payload
         self.cancelled = cancelled
+        self.serial = serial
+    }
+
+    /// The registration this wait was (#1157).
+    package var registration: BarrierRegistrationID { BarrierRegistrationID(caller: caller, serial: serial) }
+}
+
+/// One registered barrier wait (#1157): its caller, and a serial that is fresh for every
+/// registration. A caller waits once at a time, so the caller finds the entry and the serial
+/// tells this registration from a later one of the same caller (a wait filed again): a handle
+/// per registration, as a timer's generation is. Both are the framework's own numbers, so a
+/// step can pick registrations where the host's code may run (its key's `==`, a predicate) and
+/// take them later by these alone (`Turn.registrations(matching:)`, `Turn.take(_:)`).
+@usableFromInline package struct BarrierRegistrationID: Hashable, Sendable {
+    @usableFromInline package let caller: InputID
+    @usableFromInline package let serial: UInt64
+
+    @inlinable package init(caller: InputID, serial: UInt64) {
+        self.caller = caller
+        self.serial = serial
     }
 }
 
@@ -87,11 +109,14 @@ struct BarrierEntry<M: TurnMachine> {
     @usableFromInline var timer: UInt64?
     /// Its timeout's heap entry was pushed: only then does its removal leave a stale entry.
     @usableFromInline var armed = false
+    /// This registration's serial (`BarrierRegistrationID`).
+    @usableFromInline var serial: UInt64
 
-    @inlinable init(key: M.BarrierKey, payload: M.BarrierPayload, timer: UInt64?) {
+    @inlinable init(key: M.BarrierKey, payload: M.BarrierPayload, timer: UInt64?, serial: UInt64) {
         self.key = key
         self.payload = payload
         self.timer = timer
+        self.serial = serial
     }
 }
 
@@ -168,19 +193,41 @@ final class CancelledCallers: @unchecked Sendable {
 
 extension Runtime {
     /// Takes `caller`'s entry out of the table, its timer invalidated. `fired`: its timeout's heap
-    /// entry is the one firing, already out of the heap.
-    @inlinable mutating func removeBarrier(_ caller: InputID, fired: Bool = false) -> BarrierEntry<M>? {
+    /// entry is the one firing, already out of the heap. `countsLater`: the key's count is
+    /// updated at its next read (`settleBarrierCounts`), so this call runs nothing of the
+    /// key type's (#1157).
+    @inlinable mutating func removeBarrier(_ caller: InputID, fired: Bool = false, countsLater: Bool = false) -> BarrierEntry<M>? {
         guard let entry = barrierWaiters.removeValue(forKey: caller) else { return nil }
-        if let count = barrierCounts[entry.key], count > 1 {
-            barrierCounts[entry.key] = count - 1
+        if countsLater {
+            barrierCountChanges.append((entry.key, false))
         } else {
-            barrierCounts.removeValue(forKey: entry.key)
+            settleBarrierCounts()
+            countBarrier(entry.key, added: false)
         }
         if let timer = entry.timer, barrierTimers.removeValue(forKey: timer) != nil, entry.armed, !fired {
             // Its heap entry is stale now. A staged, unarmed one is filtered out at its arm.
             staleDeadlines &+= 1
         }
         return entry
+    }
+
+    @inlinable mutating func countBarrier(_ key: M.BarrierKey, added: Bool) {
+        if added {
+            barrierCounts[key, default: 0] += 1
+        } else if let count = barrierCounts[key], count > 1 {
+            barrierCounts[key] = count - 1
+        } else {
+            barrierCounts.removeValue(forKey: key)
+        }
+    }
+
+    /// Applies the count changes left for later, in order: before any read or direct update of
+    /// `barrierCounts`. It hashes the host's keys, so it runs only where the host's code may.
+    @inlinable mutating func settleBarrierCounts() {
+        if barrierCountChanges.isEmpty { return }
+        var changes: [(M.BarrierKey, Bool)] = []
+        swap(&changes, &barrierCountChanges)
+        for (key, added) in changes { countBarrier(key, added: added) }
     }
 }
 
@@ -209,9 +256,13 @@ extension Turn {
     /// `now` or an absolute deadline (#954 step 1: a flow's commit files its waits here, runs no
     /// injected code, and reports them after the commit, D27). An absolute deadline at or before
     /// `now` is expired, like a budget under one nanosecond.
+    ///
+    /// `countsLater`: the key's count is updated at its next read, so a call that registers runs
+    /// nothing of the key type's (#1157: a flow's commit files here, after its final check).
     @inlinable
     package mutating func registerWait(
-        _ caller: InputID, on key: M.BarrierKey, holding payload: M.BarrierPayload, limit: WaitLimit?
+        _ caller: InputID, on key: M.BarrierKey, holding payload: M.BarrierPayload, limit: WaitLimit?,
+        countsLater: Bool = false
     ) -> WaitOutcome<M> {
         if TurnCore<M>.usesMailbox, core.mailReplay != nil {
             fatalError("TurnCore: a replaying core doesn't take barrier waits")
@@ -250,8 +301,14 @@ extension Turn {
             core.rt.barrierTimersToArm.append((generation, TurnInstant(nanoseconds: instant)))
             core.rt.dirty = true
         }
-        core.rt.barrierWaiters[caller] = BarrierEntry(key: key, payload: payload, timer: timer)
-        core.rt.barrierCounts[key, default: 0] += 1
+        core.rt.nextBarrierSerial &+= 1
+        core.rt.barrierWaiters[caller] = BarrierEntry(key: key, payload: payload, timer: timer, serial: core.rt.nextBarrierSerial)
+        if countsLater {
+            core.rt.barrierCountChanges.append((key, true))
+        } else {
+            core.rt.settleBarrierCounts()
+            core.rt.countBarrier(key, added: true)
+        }
         core.counters.barrierWaits += 1
         return .waiting
     }
@@ -270,7 +327,7 @@ extension Turn {
         for id in ids {
             guard let entry = core.rt.removeBarrier(id) else { continue }
             released.append(ReleasedWait(caller: id, key: entry.key, payload: entry.payload,
-                                     cancelled: cancelled.contains(id)))
+                                     cancelled: cancelled.contains(id), serial: entry.serial))
         }
         return released
     }
@@ -288,14 +345,51 @@ extension Turn {
         for id in ids {
             guard let entry = core.rt.removeBarrier(id) else { continue }
             released.append(ReleasedWait(caller: id, key: entry.key, payload: entry.payload,
-                                     cancelled: cancelled.contains(id)))
+                                     cancelled: cancelled.contains(id), serial: entry.serial))
+        }
+        return released
+    }
+
+    /// The registrations whose caller, key and payload `matches`, oldest first by `InputID`:
+    /// the selection half of a release (#1157). It runs the host's code (`matches`, and what it
+    /// compares), so a step calls it where that may run, and takes what it picked later with
+    /// `take(_:)`, which runs none.
+    package func registrations(matching matches: (InputID, M.BarrierKey, M.BarrierPayload) -> Bool) -> [BarrierRegistrationID] {
+        if core.rt.barrierWaiters.isEmpty { return [] }
+        return core.rt.barrierWaiters.filter { matches($0.key, $0.value.key, $0.value.payload) }
+            .map { BarrierRegistrationID(caller: $0.key, serial: $0.value.serial) }
+            .sorted { $0.caller.raw < $1.caller.raw }
+    }
+
+    /// `caller`'s registration now, if it waits.
+    package func registration(of caller: InputID) -> BarrierRegistrationID? {
+        core.rt.barrierWaiters[caller].map { BarrierRegistrationID(caller: caller, serial: $0.serial) }
+    }
+
+    /// Takes the registrations `picked` that are still registered out of the table, in the
+    /// order given, each with its timer invalidated and its `cancelled` read now, once for the
+    /// whole array: the apply half of a release (#1157). A registration that left since it was
+    /// picked is skipped, and so is one whose caller waits again: the later registration has
+    /// another serial and stays. It compares the framework's own numbers only and runs nothing
+    /// of the host's: the keys' counts are updated at their next read.
+    package mutating func take(_ picked: [BarrierRegistrationID]) -> [ReleasedWait<M>] {
+        if picked.isEmpty || core.rt.barrierWaiters.isEmpty { return [] }
+        let live = picked.filter { core.rt.barrierWaiters[$0.caller]?.serial == $0.serial }
+        let cancelled = core.cancelledCallers?.cancelled(among: live.map(\.caller)) ?? []
+        var released: [ReleasedWait<M>] = []
+        released.reserveCapacity(live.count)
+        for id in live {
+            guard let entry = core.rt.removeBarrier(id.caller, countsLater: true) else { continue }
+            released.append(ReleasedWait(caller: id.caller, key: entry.key, payload: entry.payload,
+                                     cancelled: cancelled.contains(id.caller), serial: entry.serial))
         }
         return released
     }
 
     /// The callers waiting on `key` now.
     @inlinable public func waiterCount(on key: M.BarrierKey) -> Int {
-        core.rt.barrierCounts[key] ?? 0
+        core.rt.settleBarrierCounts()
+        return core.rt.barrierCounts[key] ?? 0
     }
 
     /// Whether `caller` still waits for its answer now: it has its continuation, no answer is
@@ -341,7 +435,7 @@ extension TurnCore {
         enterStep(nil)
         var turn = Turn<M>(core: self, input: nil)
         let released = ReleasedWait<M>(caller: caller, key: entry.key, payload: entry.payload,
-                                   cancelled: isCancelled(caller))
+                                   cancelled: isCancelled(caller), serial: entry.serial)
         machine.handleWaitEnded(released, why, &turn)
         leaveStep()
         if let settled = rt.settling.removeValue(forKey: caller), let answer = settled.answer {

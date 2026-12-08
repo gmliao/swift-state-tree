@@ -53,6 +53,9 @@ private actor HostWaiterActor: TurnActor {
     var strayFlowWaits: Int { core.read { $0.flows.strayFlowWaits } }
     var flowsOnRecord: Int { core.read { $0.flows.records.count } }
     var hostUnanswered: Bool { core.read { $0.host }.map(core.hasWaiterForTesting) ?? false }
+    /// Whether `caller` still has its continuation: read before a bounded result read, so a
+    /// dropped answer fails at once instead of at the hang bound.
+    func holds(_ caller: InputID) -> Bool { core.hasWaiterForTesting(caller) }
 }
 
 /// Whether the engine's lost-wait check is compiled in (`FlowHost.endLostWaits`, debug builds).
@@ -102,6 +105,13 @@ struct FlowHostWaiterTests {
             let registered = await actor.registered
             #expect(registered == [.host(hostWaiterTicket)], "host waiter gone after \(hazard)")
             await actor.send(.hostRelease(key: hostKey))
+        }
+        if hazard.ends {
+            // Before any bounded read: a step after the end's segment, by which both callers
+            // were answered. An empty barrier table would also describe a dropped answer.
+            await actor.send(.noop)
+            try #require(await actor.holds(caller) == false, "the flow's caller was dropped unanswered after \(hazard)")
+            try #require(await actor.hostUnanswered == false, "the host's caller was dropped unanswered after \(hazard)")
         }
         // The flow's side: the hazard's own answer.
         let flowAnswer = await raceHangBound(flow).map(outcome)
@@ -261,10 +271,12 @@ struct FlowHostWaiterTests {
         #expect(await actor.registered == [])
     }
 
-    /// A `.flow` waiter is the engine's wherever it is: one filed on a second key for an
-    /// instance parked on "k" isn't that instance's wait (the record names "k"), so the end's
-    /// walk leaves it, the driver ends it `.ended`, and `flowWaitEnded` takes it (true) and
-    /// answers its caller. Without the key test in `ownsWait` the walk would take and drop it.
+    /// A `.flow` waiter is the engine's wherever it is: one filed for another caller on a
+    /// second key, for an instance parked on "k", isn't that instance's wait (the record names
+    /// its own registration), so the end's walk leaves it, the driver ends it `.ended`, and
+    /// `flowWaitEnded` takes it (true) and answers its caller. This stray differs from the
+    /// instance's wait in caller and key both; the case that isolates the registration (the
+    /// same caller, the same payload) is `FlowPartThreeTests.aWaitFiledAgainIsNotTheInstancesOwn`.
     @Test("A .flow waiter on another key than its instance's is left by the end's walk and answered once by the hook")
     func strayFlowWaiter() async throws {
         let actor = HostWaiterActor()

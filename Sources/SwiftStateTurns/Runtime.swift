@@ -209,6 +209,13 @@ struct Runtime<M: TurnMachine> {
     // Barrier waits (#953): the waiting callers, by caller, and how many wait on each key.
     @usableFromInline var barrierWaiters: [InputID: BarrierEntry<M>] = [:]
     @usableFromInline var barrierCounts: [M.BarrierKey: Int] = [:]
+    /// Count changes not yet applied to `barrierCounts` (the key, and whether a waiter was
+    /// added), in order: left by a registration or a removal that must run nothing of the key
+    /// type's (#1157), and applied before the counts are next read or written
+    /// (`settleBarrierCounts`).
+    @usableFromInline var barrierCountChanges: [(M.BarrierKey, Bool)] = []
+    /// The last registration's serial (`BarrierRegistrationID`).
+    @usableFromInline var nextBarrierSerial: UInt64 = 0
     /// The live barrier timeouts' generations, to their callers: a heap entry of kind `.barrier`
     /// is live while its generation is here. Fresh per registration, so a re-wait gets a new one.
     @usableFromInline var nextBarrierTimer: UInt64 = 0
