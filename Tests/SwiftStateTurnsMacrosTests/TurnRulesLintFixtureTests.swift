@@ -222,6 +222,24 @@ public final class TurnCore<M: TurnMachine> {
     var debugDocumented = 0
     var debugDocumentedSecond = 0
     #endif
+    #if DEBUG
+
+    var debugAfterBlank = 0
+    #endif
+    #if DEBUG
+    #else
+    var releaseOnly = 0
+    #endif
+    #if DEBUG
+    #if X
+    var nested = 0
+    #endif
+    #endif
+    #if DEBUG
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    var underBoth = 0
+    #endif
+    #endif
 }
 
 """
@@ -318,6 +336,7 @@ struct TurnRulesFixtureTests {
             (18, "@exclusivity(unchecked) on a line of its own only"), (19, "a stored var"), (20, "a stored var"),
             (21, "a stored var"), (22, "a stored var"), (25, "a stored var"), (26, "a stored var"),
             (34, "a stored var"), (35, "a stored var"), (39, "a stored var"), (44, "a stored var"),
+            (52, "a stored var"), (56, "a stored var"), (61, "a stored var"),
         ].map { "Sources/SwiftStateTurns/TurnCore.swift:\($0.0): [unchecked-state] \($0.1)" }
         let report = TurnRulesLint.check(files)
         for want in wants {
