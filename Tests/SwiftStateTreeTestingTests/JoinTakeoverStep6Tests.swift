@@ -76,6 +76,14 @@ enum TakeoverGates {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
 
+    nonisolated(unsafe) private static var admitRuns: [String: Int] = [:]
+
+    /// Counts a run of CanJoin's resolver on the land.
+    static func noteAdmitRun(_ landID: String) { lock.withLock { admitRuns[landID, default: 0] += 1 } }
+
+    /// How many times CanJoin's resolver ran on the land.
+    static func admitRunCount(_ landID: String) -> Int { lock.withLock { admitRuns[landID] ?? 0 } }
+
     static func gate(for landID: String) -> TestGate {
         lock.withLock {
             if let gate = gates[landID] { return gate }
@@ -88,11 +96,12 @@ enum TakeoverGates {
 
 struct TakeoverJoinFailed: Error {}
 
-/// CanJoin's resolver: the client "held" waits on the land's gate.
+/// CanJoin's resolver: counts its runs by land; the client "held" waits on the land's gate.
 struct TakeoverAdmitResolver: ContextResolver {
     typealias Output = RigValue
 
     static func resolve(ctx: ResolverContext) async throws -> RigValue {
+        TakeoverGates.noteAdmitRun(ctx.landID)
         if ctx.clientID.rawValue == "held" { await TakeoverGates.gate(for: ctx.landID).arrive() }
         return RigValue(value: "ok")
     }
@@ -233,6 +242,21 @@ struct JoinTakeoverStep6Tests {
         await refusedAlreadyJoined("p1 as b") { try await land.join("p1", client: "b") }
         #expect(try await land.state.left.isEmpty)
         #expect(try await land.state.joined.map { String($0.prefix(1)) } == ["a"])
+        try await land.finish()
+    }
+
+    /// The refusal at intake comes before CanJoin: a join that can't succeed runs none of the
+    /// land's code and none of its resolvers' work (a lookup, a rate limit's count). The decision
+    /// repeats the check, so only this count tells the intake's refusal from the decision's.
+    @Test("an unverified join of a joined player is refused before CanJoin's resolver runs")
+    func refusedAtIntakeRunsNoCanJoin() async throws {
+        let landID = "takeover-intake:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(takeoverDefaultLand(admitResolver: true), initialState: TakeoverState(), landID: landID)
+        try await land.join("p1", client: "a", verified: true)
+        #expect(TakeoverGates.admitRunCount(landID) == 1, "the first join ran CanJoin's resolver once")
+        await refusedAlreadyJoined("p1 as b") { try await land.join("p1", client: "b") }
+        #expect(TakeoverGates.admitRunCount(landID) == 1, "the refused join ran CanJoin's resolver")
+        #expect(try await land.state.left.isEmpty)
         try await land.finish()
     }
 
