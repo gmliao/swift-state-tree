@@ -22,6 +22,36 @@ probe[tick, settle by phase]: 300 x  join a 0, load a 1, join b 0, load b 1
 probe[tick, settle by idleness]: 20 x  settle returned while the save was held: true
 probe[tick, settle by phase]: 20 x  settle returned while the save was held: false
 ✔ Test run with 2 tests in 1 suite passed after 4.257 seconds.
-# Run B repeated 9 more times: the three "settle by phase" lines were the same in every run (10 x 300 per land kind).
-# One of those runs failed, on the idleness variant only:
+# Run B, three more batches as kept (the other six were read on the terminal and not kept; the "settle by phase" lines were the same in each).
+# Batch 2 (one issue, on the idleness variant, which ran its 4-tick bound out):
+probe[tickless, settle by idleness]: 300 x  join a 0, load a 0, join b 0, load b 0
+probe[tickless, settle by phase]: 300 x  join a 0, load a 0, join b 0, load b 0
 ✘ Test "tick counts over 300 runs" recorded an issue with 2 arguments tick → true, byPhase → false at TakeoverHandoffTests.swift:197:6: Caught error: awaited join(p1 as a)'s reply; unanswered after 4 tick(s); pending input sequences []
+probe[tick, settle by phase]: 300 x  join a 0, load a 1, join b 0, load b 1
+✘ Test "tick counts over 300 runs" with 4 test cases failed after 2.806 seconds with 1 issue.
+probe[tick, settle by idleness]: 20 x  settle returned while the save was held: true
+probe[tick, settle by phase]: 20 x  settle returned while the save was held: false
+✘ Suite "PROBE harness tick counts" failed after 5.104 seconds with 1 issue.
+✘ Test run with 2 tests in 1 suite failed after 5.104 seconds with 1 issue.
+# Batch 3:
+probe[tickless, settle by idleness]: 300 x  join a 0, load a 0, join b 0, load b 0
+probe[tickless, settle by phase]: 300 x  join a 0, load a 0, join b 0, load b 0
+probe[tick, settle by idleness]: 273 x  join a 1, load a 0, join b 1, load b 0
+probe[tick, settle by idleness]: 11 x  join a 1, load a 0, join b 1, load b 1
+probe[tick, settle by idleness]: 16 x  join a 1, load a 1, join b 1, load b 0
+probe[tick, settle by phase]: 300 x  join a 0, load a 1, join b 0, load b 1
+probe[tick, settle by idleness]: 20 x  settle returned while the save was held: true
+probe[tick, settle by phase]: 20 x  settle returned while the save was held: false
+✔ Test run with 2 tests in 1 suite passed after 4.511 seconds.
+# Batch 10:
+probe[tickless, settle by idleness]: 300 x  join a 0, load a 0, join b 0, load b 0
+probe[tickless, settle by phase]: 300 x  join a 0, load a 0, join b 0, load b 0
+probe[tick, settle by idleness]: 284 x  join a 1, load a 0, join b 1, load b 0
+probe[tick, settle by idleness]: 10 x  join a 1, load a 0, join b 1, load b 1
+probe[tick, settle by idleness]: 1 x  join a 1, load a 0, join b 2, load b 0
+probe[tick, settle by idleness]: 3 x  join a 1, load a 1, join b 1, load b 0
+probe[tick, settle by idleness]: 2 x  join a 1, load a 1, join b 2, load b 0
+probe[tick, settle by phase]: 300 x  join a 0, load a 1, join b 0, load b 1
+probe[tick, settle by idleness]: 20 x  settle returned while the save was held: true
+probe[tick, settle by phase]: 20 x  settle returned while the save was held: false
+✔ Test run with 2 tests in 1 suite passed after 4.180 seconds.
