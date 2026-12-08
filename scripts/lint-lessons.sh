@@ -64,7 +64,10 @@ scan() {
   local root=$1 rule=$2 pattern=$3 err matches rc=0
   err=$(mktemp)
   # shellcheck disable=SC2016 # sh program, not this shell's
-  matches=$(xargs -0 sh -c 'grep -anHE -e "$0" -- "$@"; s=$?; [ "$s" -le 1 ] && exit 0; exit 255' "$pattern" 2>"$err") || rc=$?
+  # `tr -d '\000'` drops a NUL byte a matching line holds: bash 3.2 drops it silently, but bash 4.4 and
+  # later warn "ignored null byte in input" into the output. LC_ALL=C, since macOS tr rejects invalid
+  # UTF-8. Under pipefail a grep error still reaches rc through xargs' 255.
+  matches=$(xargs -0 sh -c 'grep -anHE -e "$0" -- "$@"; s=$?; [ "$s" -le 1 ] && exit 0; exit 255' "$pattern" 2>"$err" | LC_ALL=C tr -d '\000') || rc=$?
   if [[ $rc -ne 0 || -s $err ]]; then
     cat "$err" >&2
     rm -f "$err"
@@ -93,7 +96,7 @@ scan() {
 scan_ticket_after_await() {
   local root=$1
   # shellcheck disable=SC2016 # awk program, not shell
-  run_rule_awk ticket-after-await xargs -0 awk -v root="$root/" '
+  LC_ALL=C run_rule_awk ticket-after-await xargs -0 awk -v root="$root/" '
     FNR == 1 { awaited = 0 }
     {
       text = $0
@@ -262,6 +265,15 @@ OUT
       return 1
     fi
   done
+  # The ticket-after-await rule reads such a file too: an awk that fails on invalid UTF-8 would fail
+  # the lint (and fail closed) on a line a human can't see is wrong.
+  mkdir -p "$tmp/tickets/Sources/SwiftStateTreeTransport"
+  printf 'func f() async {\n    await work() // \377\376\n    let t = tickets.issue(1)\n}\n' > "$tmp/tickets/Sources/SwiftStateTreeTransport/BadUtf8.swift"
+  set +e; out=$(lint "$tmp/tickets" 2>&1); status=$?; set -e
+  if [[ $status -eq 0 ]] || ! grep -q -F "BadUtf8.swift:3: [ticket-after-await] let t = tickets.issue(1)" <<<"$out" || grep -q -F "awk failed" <<<"$out"; then
+    echo "lint-lessons self-test FAILED: ticket-after-await didn't give its plain finding on invalid UTF-8 (exit $status)"; echo "$out"
+    return 1
+  fi
   echo "lint-lessons self-test passed"
 }
 
