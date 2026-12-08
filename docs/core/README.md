@@ -53,7 +53,7 @@ For detailed operation mechanisms, please refer to [Runtime Operation](runtime.m
 
 ## Resolver
 
-Resolver mechanism allows parallel loading of external data before an action, join, leave or lifecycle handler runs, keeping handlers synchronous. Client event handlers take no resolvers.
+Resolver mechanism allows parallel loading of external data before an action, join, leave or lifecycle handler runs, keeping handlers synchronous. Client event handlers take no resolvers: an event is a notification, and work that needs a resolver uses an action.
 
 ### Core Features
 
@@ -64,13 +64,13 @@ Resolver mechanism allows parallel loading of external data before an action, jo
 
 ### Usage
 
-Declare resolver in Land DSL:
+Declare a resolver in the Land DSL. The handler's `prepare` stage builds the resolver value, and its `apply` stage gets the output:
 
 ```swift
 Rules {
-    HandleAction(UpdateCartAction.self, resolvers: { _, action, _ in
+    HandleAction(UpdateCartAction.self).prepare { _, action, _ in
         ProductInfo(productID: action.productID)
-    }) { state, action, productInfo, ctx in
+    } apply: { state, action, productInfo, ctx in
         // The resolver has already run; productInfo is its output (ProductInfoOutput?)
         // ...
     }

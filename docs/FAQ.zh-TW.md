@@ -138,7 +138,9 @@ struct LoadSomething: Resolver {
 }
 
 Rules {
-    HandleAction(SomeAction.self, resolvers: { _, action, _ in LoadSomething(key: action.key) }) { state, action, output, ctx in
+    HandleAction(SomeAction.self).prepare { _, action, _ in
+        LoadSomething(key: action.key)
+    } apply: { state, action, output, ctx in
         state.someField = output?.value ?? 0
 
         ctx.emitEvent(SomeEvent(result: state.someField), to: .player(ctx.playerID))
@@ -149,7 +151,7 @@ Rules {
 
 ### Q: 如何處理錯誤？
 
-A: Handler body 不能拋出錯誤。要拒絕一個 input，就分兩段宣告並在 `validate` 中拋出錯誤：什麼都不寫入、什麼都不發出，`apply` 只在 `validate` 正常回傳時才執行。Action 的呼叫者以 `ErrorPayload`（`ACTION_HANDLER_ERROR`）收到錯誤。Event 與 server input 的錯誤去向請見[兩段式 Handler](core/land-dsl.zh-TW.md#兩段式-handler)。
+A: Handler body 不能拋出錯誤。要拒絕一個 input，就分兩段宣告並從 `validate` 回傳 `.refuse(error)`：什麼都不寫入、什麼都不發出，`apply` 只在 `validate` 回傳 `.accept` 時才執行。`validate` 與 `apply` 在同一個 turn 內接連執行。Action 的呼叫者以 `ErrorPayload`（`ACTION_HANDLER_ERROR`）收到錯誤。Event 與 server input 的錯誤去向請見[兩段式 Handler](core/land-dsl.zh-TW.md#兩段式-handler)。
 
 ```swift
 enum JoinRoomError: Error {
@@ -158,23 +160,22 @@ enum JoinRoomError: Error {
 }
 
 Rules {
-    HandleAction(JoinAction.self,
-        validate: { state, action, ctx in
-            // 驗證：拋出錯誤即拒絕此 action
-            guard !action.name.isEmpty else {
-                throw JoinRoomError.nameRequired
-            }
+    HandleAction(JoinAction.self).validate { state, action, ctx -> Verdict<Void> in
+        // 驗證：回傳 .refuse 即拒絕此 action
+        guard !action.name.isEmpty else {
+            return .refuse(JoinRoomError.nameRequired)
+        }
 
-            // 檢查房間是否已滿
-            if state.players.count >= 4 {
-                throw JoinRoomError.roomFull
-            }
-        },
-        apply: { state, action, ctx in
-            // 正常處理
-            state.players[ctx.playerID] = PlayerState(name: action.name)
-            return JoinResponse(status: "ok")
-        })
+        // 檢查房間是否已滿
+        if state.players.count >= 4 {
+            return .refuse(JoinRoomError.roomFull)
+        }
+        return .accept
+    } apply: { state, action, ctx in
+        // 正常處理
+        state.players[ctx.playerID] = PlayerState(name: action.name)
+        return JoinResponse(status: "ok")
+    }
 }
 ```
 
