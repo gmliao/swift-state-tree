@@ -66,6 +66,9 @@ struct FlowProbeMachine: FlowHost {
     enum Input: Sendable {
         /// A normal call: begins `definition` with `value`, the call's caller as its caller.
         case begin(definition: Int, value: Int)
+        /// A begin as a control input: it still steps after `.end` (the core takes control inputs
+        /// after `endAll`), so a test can begin a flow on an ended core.
+        case beginControl(definition: Int, value: Int)
         case resume(FlowInstanceID)
         case result(FlowSeam, Result<Int, any Error>)
         /// Releases the barrier key: the event a gate waits for (a leave's end).
@@ -123,6 +126,8 @@ struct FlowProbeMachine: FlowHost {
     mutating func handle(_ input: Input, _ turn: inout Turn<FlowProbeMachine>) {
         switch input {
         case .begin(let definition, let value):
+            flowBegin(definition, caller: turn.input, value: value, &turn)
+        case .beginControl(let definition, let value):
             flowBegin(definition, caller: turn.input, value: value, &turn)
         case .resume(let id):
             flowResume(id, &turn)
@@ -244,7 +249,9 @@ actor FlowProbeActor: TurnActor {
             "handlerLosesLoneFailure": .handlerLosesLoneFailure, "rewaitEarliestDeadline": .rewaitEarliestDeadline,
             "actSkipsBody": .actSkipsBody, "settleSkipsInputTurns": .settleSkipsInputTurns,
             "failStopResumesOnly": .failStopResumesOnly, "requestDeadlineInCommit": .requestDeadlineInCommit,
-            "releaseTrustsCheck": .releaseTrustsCheck,
+            "releaseTrustsCheck": .releaseTrustsCheck, "actIgnoresFailure": .actIgnoresFailure,
+            "finishTrustsCheck": .finishTrustsCheck, "wakeIgnoresFailure": .wakeIgnoresFailure,
+            "unfiledLeftParked": .unfiledLeftParked,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {

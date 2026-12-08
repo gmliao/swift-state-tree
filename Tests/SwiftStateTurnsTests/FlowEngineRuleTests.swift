@@ -35,7 +35,7 @@ private func intake(scope: String? = nil) -> FlowLink<FlowProbeMachine> {
         model.reservations += 1
         return value
     }
-    return .validate("intake", supersedes: supersedes, takesHold: "reservation", validate: validate, apply: apply)
+    return .validate("intake", supersedes: supersedes, takesHold: "reservation", decision: FlowDecision(validate: validate, apply: apply))
 }
 
 /// The takeover's gate: waits once on "leave" (with `timeout`), then opens. `runs` counts its body.
@@ -50,11 +50,10 @@ private func join(runsIn: FlowRunsIn = .completion, deadline: Duration? = nil, f
                   validates: Count = Count()) -> FlowLink<FlowProbeMachine> {
     .prepare("join", deadline: deadline, runsIn: runsIn,
              prepare: { _, value in ProbeRequest(gate: "g\(value)", value: value, fails: fails, acts: acts) },
-             validate: { _, value in
+             decision: FlowDecision(validate: { _, value in
                  validates.bump()
                  return .accept(value)
-             },
-             apply: { model, value, _ in model.committed.append(value); return value })
+             }, apply: { model, value, _ in model.committed.append(value); return value }))
 }
 
 private func definition(_ links: [FlowLink<FlowProbeMachine>], commitLink: Int? = nil, kind: FlowKind = .flow) -> FlowDefinition<FlowProbeMachine> {
@@ -72,9 +71,9 @@ private func joinFlow(runsIn: FlowRunsIn = .completion, deadline: Duration? = ni
     return definition(links)
 }
 
-private let insert: FlowLink<FlowProbeMachine> = .validate("insert", supersedes: nil, takesHold: nil,
-                                                          validate: { _, value in .accept(value) },
-                                                          apply: { model, value, _ in model.committed.append(value); return value })
+private let insert: FlowLink<FlowProbeMachine> = .validate("insert", supersedes: nil, takesHold: nil, decision: FlowDecision(
+    validate: { _, value in .accept(value) },
+    apply: { model, value, _ in model.committed.append(value); return value }))
 
 /// The join with a synchronous commit link right after the gate: the resume's step runs both.
 private func syncCommitFlow() -> FlowDefinition<FlowProbeMachine> {
@@ -110,11 +109,9 @@ private func caller(of value: Int, _ actor: FlowProbeActor) async -> InputID? {
 
 /// Whether the actor's requests all close within the hang bound.
 private func quiesces(_ actor: FlowProbeActor) async -> Bool {
-    let wait = Task { () -> Int in
-        await actor.waitForQuiescence(.requests)
-        return 0
-    }
-    return await raceHangBound(wait) != nil
+    let wait = Task { await actor.waitForQuiescence(.requests) }
+    if case .success(true)? = await raceHangBound(wait) { return true }
+    return false
 }
 
 private func cancelIgnoringCaller(of value: Int, _ actor: FlowProbeActor) async -> Bool {
@@ -141,8 +138,10 @@ struct FlowEngineRuleTests {
         if actor.fixture.isOpen("at g7") { actor.fixture.open("g7") }
         await actor.send(.end)
         #expect(await actor.committed == [], "the flow advanced past the seam and committed")
+        #if DEBUG
         let exitLog = await actor.flows.exitLog
         #expect(exitLog.contains("f1 cancelled"), "\(exitLog)")
+        #endif
         #expect(await actor.reservations == 0)
     }
 
@@ -160,7 +159,9 @@ struct FlowEngineRuleTests {
         guard await actor.fixture.reach("unblocked #1") else { return }
         await actor.send(.noop)
         #expect(await actor.pendingWork(.requests) == 0, "the resume filed the join's request: the flow advanced past the seam")
+        #if DEBUG
         #expect(await actor.flows.exitLog == ["f1 cancelled"])
+        #endif
         if actor.fixture.isOpen("at g7") { actor.fixture.open("g7") }
         await actor.send(.end)
         #expect(await actor.committed == [])
@@ -181,10 +182,11 @@ struct FlowEngineRuleTests {
     }
 
     @Test("MF-1: the commit point: a cancel set before the resume's step is read there; one set after it isn't")
-    func cancelAtTheCommitPoint() async {
+    func cancelAtTheCommitPoint() async throws {
         let before = FlowProbeActor([syncCommitFlow()])
         let early = call(before, 7)
-        guard await before.fixture.reach("barrier wait #1"), let id = await caller(of: 7, before) else { return }
+        guard await before.fixture.reach("barrier wait #1") else { return }
+        let id = try #require(await caller(of: 7, before))
         before.board.cancel(id)
         await before.send(.release("leave"))
         #expect(await answer(early) == "cancelled")
@@ -192,11 +194,12 @@ struct FlowEngineRuleTests {
 
         let after = FlowProbeActor([syncCommitFlow()])
         let late = call(after, 8)
-        guard await after.fixture.reach("barrier wait #1"), let id = await caller(of: 8, after) else { return }
+        guard await after.fixture.reach("barrier wait #1") else { return }
+        let lateID = try #require(await caller(of: 8, after))
         await after.send(.release("leave"))
         #expect(await answer(late) == "success 8")
-        after.board.cancel(id)
-        await after.send(.wake(id))
+        after.board.cancel(lateID)
+        await after.send(.wake(lateID))
         #expect(await after.committed == [8])
         #expect(await after.flows.records.isEmpty)
         await before.send(.end)
@@ -204,10 +207,11 @@ struct FlowEngineRuleTests {
     }
 
     @Test("MF-1: a cancel while a link after the commit runs isn't read: the flow completes and files nothing more")
-    func cancelPastTheCommit() async {
+    func cancelPastTheCommit() async throws {
         let actor = FlowProbeActor([definition([intake(), insert, join()], commitLink: 1)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("at g7"), let id = await caller(of: 7, actor) else { return }
+        guard await actor.fixture.reach("at g7") else { return }
+        let id = try #require(await caller(of: 7, actor))
         #expect(await actor.committed == [7])
         actor.board.cancel(id)
         actor.fixture.open("g7")
@@ -219,12 +223,13 @@ struct FlowEngineRuleTests {
     }
 
     @Test("MF-1 (rev 0.3.4): a handler delivered to its input turn and cancelled before that turn applies and answers")
-    func deliveryEndsAHandlersCancel() async {
+    func deliveryEndsAHandlersCancel() async throws {
         let actor = FlowProbeActor([handler(runsIn: .inputTurn, fails: false)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("at g7"), let id = await caller(of: 7, actor) else { return }
+        guard await actor.fixture.reach("at g7") else { return }
+        let id = try #require(await caller(of: 7, actor))
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         #expect(await actor.read { $0.pendingLand.count } == 1, "delivered")
         actor.board.cancel(id)
         await actor.send(.tick)
@@ -234,12 +239,13 @@ struct FlowEngineRuleTests {
     }
 
     @Test("MF-1 (rev 0.3.4) control: a flow (the join) delivered to its input turn still reads the cancel there")
-    func deliveryKeepsAFlowsCancel() async {
+    func deliveryKeepsAFlowsCancel() async throws {
         let actor = FlowProbeActor([joinFlow(runsIn: .inputTurn, gate: false)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("at g7"), let id = await caller(of: 7, actor) else { return }
+        guard await actor.fixture.reach("at g7") else { return }
+        let id = try #require(await caller(of: 7, actor))
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         actor.board.cancel(id)
         await actor.send(.tick)
         #expect(await answer(task) == "cancelled")
@@ -265,11 +271,12 @@ struct FlowEngineRuleTests {
     // MARK: Fail-stop (rev 0.3.5 MF-1): once the land's failure is recorded, no link runs
 
     @Test("Fail-stop: a resume queued by a successful release, run after the failure was recorded, runs no gate and settles")
-    func failStopHaltsAQueuedResume() async {
+    func failStopHaltsAQueuedResume() async throws {
         let gateRuns = Count()
         let actor = FlowProbeActor([joinFlow(gateRuns: gateRuns)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("barrier wait #1"), let (id, _) = await instance(of: 7, actor) else { return }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let (id, _) = try #require(await instance(of: 7, actor))
         // A successful release: the resume queues behind the instance's key, held at "hold".
         await actor.send(.releaseHeld("leave", gate: "hold"))
         guard await actor.fixture.reach("at hold") else { return }
@@ -299,7 +306,7 @@ struct FlowEngineRuleTests {
         actor.board.fail("gate closed")
         await actor.send(.check)
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         #expect(validates.count == 0, "validate ran after the land failed")
         #expect(await actor.committed == [], "apply ran after the land failed")
         await actor.send(.end)
@@ -314,7 +321,7 @@ struct FlowEngineRuleTests {
         let task = call(actor, 7)
         guard await actor.fixture.reach("at g7") else { return }
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         actor.board.fail("gate closed")
         await actor.send(.check)
         await actor.send(.tick)
@@ -323,6 +330,79 @@ struct FlowEngineRuleTests {
         await actor.send(.end)
         #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
         #expect(await actor.reservations == 0)
+    }
+
+    @Test("Fail-stop: a worker's act after the failure was recorded is refused, and its body doesn't run")
+    func failStopRefusesAnAct() async throws {
+        let actor = FlowProbeActor([joinFlow(gate: false, acts: true)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("at g7") else { return }
+        actor.board.fail("gate closed")
+        await actor.send(.check)
+        #expect(await actor.flows.landFailure == "gate closed", "a step recorded the failure")
+        actor.fixture.open("g7")
+        guard await actor.fixture.reach("acted 1") else { return }
+        #expect(await actor.acts == [false], "the worker acted on a failed land")
+        #expect(!actor.fixture.isOpen("act body f1"), "the act's body ran on a failed land")
+        await actor.send(.end)
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await actor.reservations == 0)
+    }
+
+    @Test("Fail-stop: a result after the failure was recorded settles even when the check reads clear again: its record waits for the end")
+    func failStopSettlesWithARecoveredCheck() async throws {
+        let validates = Count()
+        let actor = FlowProbeActor([joinFlow(gate: false, validates: validates)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("at g7") else { return }
+        let (id, _) = try #require(await instance(of: 7, actor))
+        actor.board.fail("gate closed")
+        await actor.send(.check)
+        // The check reads clear again: only the recorded failure makes the step a settlement.
+        actor.board.recover()
+        actor.fixture.open("g7")
+        #expect(await quiesces(actor), "a request never finished")
+        #expect(validates.count == 0, "validate ran after the land failed")
+        let record = await actor.flows.records[id]
+        #expect(record?.awaitingEnd == true, "the step committed its exit: the live check alone decided")
+        await actor.send(.end)
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await actor.reservations == 0)
+    }
+
+    @Test("Fail-stop: a caller's wake after the failure was recorded takes no step and releases nothing, even when the check reads clear again")
+    func failStopWakeTakesNoStep() async throws {
+        let gateRuns = Count()
+        let actor = FlowProbeActor([joinFlow(gateRuns: gateRuns)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let (id, _) = try #require(await instance(of: 7, actor))
+        actor.board.fail("gate closed")
+        await actor.send(.check)
+        actor.board.recover()
+        let settlementsBefore = await actor.flows.settlements
+        #expect(await cancelIgnoringCaller(of: 7, actor))
+        #expect(await actor.flows.settlements == settlementsBefore, "the wake stepped on the failed land")
+        #expect(await actor.barrierWaiters == 1, "the wake released the wait after the land failed")
+        #expect(await actor.flows.records[id]?.waitKey == "leave")
+        #expect(gateRuns.count == 1)
+        await actor.send(.end)
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await actor.reservations == 0)
+    }
+
+    // MARK: After the end: a filing the ended core refuses
+
+    @Test("A begin that steps after the end is answered landClosed in its commit, and its hold is released", arguments: [true, false])
+    func beginAfterTheEndIsClosed(gate: Bool) async throws {
+        let actor = FlowProbeActor([joinFlow(gate: gate)])
+        await actor.send(.end)
+        // A gate's wait (`gate`) or the join's request: the ended core refuses either filing.
+        let late = Task { try await actor.sendAndWait(.beginControl(definition: 0, value: 9), cancellation: .ignoresCancel) }
+        #expect(await answer(late) == "\(FlowError.landClosed)")
+        #expect(await actor.reservations == 0, "the intake's hold was never released")
+        #expect(await actor.flows.records.isEmpty, "the instance stayed parked with no answer")
+        #expect(await actor.flows.unfiledClosed == 1)
     }
 
     @Test("MF-2: a deadline serviced first keeps the completion from validate and apply")
@@ -385,8 +465,10 @@ struct FlowEngineRuleTests {
         actor.fixture.open("g7")
         guard await actor.fixture.reach("late #1") else { return }
         let flows = await actor.flows
+        #if DEBUG
         #expect(flows.retiredBy.count == 1 && flows.retiredBy.allSatisfy { $0.hasSuffix(" walk") },
                 "the end step didn't retire the request: \(flows.retiredBy)")
+        #endif
         #expect(flows.endedTwice == 0, "the instance ended twice")
         #expect(flows.isEmpty, "\(flows.retiring) \(flows.inFlight)")
     }
@@ -402,8 +484,10 @@ struct FlowEngineRuleTests {
         actor.fixture.open("g7")
         guard await actor.fixture.reach("late #1") else { return }
         let flows = await actor.flows
+        #if DEBUG
         #expect(flows.retiredBy.count == 1 && flows.retiredBy.allSatisfy { $0.hasSuffix(" walk") },
                 "the request wasn't retired once, by the walk: \(flows.retiredBy)")
+        #endif
         #expect(flows.isEmpty, "\(flows.retiring) \(flows.inFlight)")
     }
 
@@ -436,12 +520,14 @@ struct FlowEngineRuleTests {
         #expect(await answer(third) == "cancelled")
         // The wake at 4 s filed the other two again, each with its own absolute deadline: not a
         // fresh budget, not one shared deadline, not none.
+        #if DEBUG
         let filed = Array(await actor.flows.waitLimits.suffix(2))
         #expect(filed == ["f1 until 5s", "f2 until 7s"], "\(filed)")
         guard filed == ["f1 until 5s", "f2 until 7s"] else {
             await actor.send(.end)
             return
         }
+        #endif
         actor.clock.advance(to: 5)
         #expect(await answer(first) == "\(FlowError.deadline(link: 1))")
         actor.clock.advance(to: 7)
@@ -482,7 +568,7 @@ struct FlowEngineRuleTests {
         guard await actor.fixture.reach("at g7") else { return }
         actor.board.fail("gate closed")
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         #expect(await actor.committed == [7], "apply ran before the check (the land keeps it, #1089)")
         let before = await actor.flows
         #expect(before.inFlight.isEmpty, "a consumed request is still in flight")
@@ -510,8 +596,8 @@ struct FlowEngineRuleTests {
     func failedCheckFilesNoNextRequest() async {
         let notify: FlowLink<FlowProbeMachine> = .prepare("notify", deadline: nil, runsIn: .completion,
                                                            prepare: { _, value in ProbeRequest(gate: "n\(value)", value: value) },
-                                                           validate: { _, value in .accept(value) },
-                                                           apply: { _, value, _ in value })
+                                                           decision: FlowDecision(validate: { _, value in .accept(value) },
+                                                                                  apply: { _, value, _ in value }))
         let actor = FlowProbeActor([definition([intake(), join(), notify], commitLink: 1)])
         let task = call(actor, 7)
         guard await actor.fixture.reach("at g7") else { return }
@@ -526,11 +612,12 @@ struct FlowEngineRuleTests {
     }
 
     @Test("MF-3: a release after the land failed releases nothing and runs no gate; a stray resume runs none either")
-    func releaseAfterAFailureSettles() async {
+    func releaseAfterAFailureSettles() async throws {
         let gateRuns = Count()
         let actor = FlowProbeActor([joinFlow(gateRuns: gateRuns)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("barrier wait #1"), let (id, _) = await instance(of: 7, actor) else { return }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let (id, _) = try #require(await instance(of: 7, actor))
         actor.board.fail("gate closed")
         await actor.send(.release("leave"))
         await actor.send(.resume(id))
@@ -547,11 +634,12 @@ struct FlowEngineRuleTests {
     }
 
     @Test("Fail-stop: a release after the failure was recorded releases nothing, even when its final check passes again")
-    func releaseReadsTheRecordedFailure() async {
+    func releaseReadsTheRecordedFailure() async throws {
         let gateRuns = Count()
         let actor = FlowProbeActor([joinFlow(gateRuns: gateRuns)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("barrier wait #1"), let (id, _) = await instance(of: 7, actor) else { return }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let (id, _) = try #require(await instance(of: 7, actor))
         actor.board.fail("gate closed")
         await actor.send(.check)
         #expect(await actor.flows.landFailure == "gate closed", "a step recorded the failure")
@@ -569,10 +657,11 @@ struct FlowEngineRuleTests {
     }
 
     @Test("MF-3: a gate's timeout whose step fails its check clears the wait from the record before the end")
-    func failedCheckInATimeoutStep() async {
+    func failedCheckInATimeoutStep() async throws {
         let actor = FlowProbeActor([joinFlow(gateTimeout: .seconds(5))])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("barrier wait #1"), let (id, _) = await instance(of: 7, actor) else { return }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let (id, _) = try #require(await instance(of: 7, actor))
         actor.board.fail("gate closed")
         actor.clock.advance(to: 5)
         guard await actor.fixture.reach("wait ended #1") else { return }
@@ -592,19 +681,20 @@ struct FlowEngineRuleTests {
         guard await actor.fixture.reach("at g7") else { return }
         actor.board.fail("gate closed")
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         #expect(await actor.barrierWaiters == 0, "a wait was filed in a step that didn't commit")
         await actor.send(.end)
         #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
     }
 
     @Test("MF-3: an input turn whose step fails its check takes the input turn off the record before the end")
-    func failedCheckInAnInputTurnStep() async {
+    func failedCheckInAnInputTurnStep() async throws {
         let actor = FlowProbeActor([joinFlow(runsIn: .inputTurn, gate: false)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("at g7"), let (id, _) = await instance(of: 7, actor) else { return }
+        guard await actor.fixture.reach("at g7") else { return }
+        let (id, _) = try #require(await instance(of: 7, actor))
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         actor.board.fail("gate closed")
         await actor.send(.tick)
         let flows = await actor.flows
@@ -623,7 +713,7 @@ struct FlowEngineRuleTests {
         let task = call(actor, 7)
         guard await actor.fixture.reach("at g7") else { return }
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         #expect(await actor.read { $0.pendingLand.count } == 1, "the result was appended as the land's input")
         await actor.send(.drain)
         #expect(await answer(task) == "\(FlowError.landClosed)", "the drop step didn't answer")
@@ -635,7 +725,9 @@ struct FlowEngineRuleTests {
         await actor.send(.end)
         let ended = await actor.flows
         #expect(ended.endedTwice == 0)
+        #if DEBUG
         #expect(ended.holdsReleased.count == 1, "\(ended.holdsReleased)")
+        #endif
         #expect(await actor.committed == [])
     }
 
@@ -645,7 +737,7 @@ struct FlowEngineRuleTests {
         let task = call(actor, 7)
         guard await actor.fixture.reach("at g7") else { return }
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         #expect(actor.post(.end))
         #expect(await answer(task) == "\(FlowError.landClosed)")
         #expect(await actor.read { $0.pendingLand }.isEmpty, "the mail's end left the input with the land")
@@ -660,7 +752,7 @@ struct FlowEngineRuleTests {
         let task = call(actor, 7)
         guard await actor.fixture.reach("at g7") else { return }
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         actor.board.fail("gate closed")
         await actor.send(.drain)
         #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
@@ -675,7 +767,7 @@ struct FlowEngineRuleTests {
         let task = call(actor, 7)
         guard await actor.fixture.reach("at g7") else { return }
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
         await actor.send(.tick)
         #expect(await answer(task) == "success 7")
         #expect(await actor.committed == [7])
@@ -685,10 +777,11 @@ struct FlowEngineRuleTests {
     // MARK: MF-5: the result's precedence
 
     @Test("MF-5: a handler whose resolver fails and whose caller cancelled answers the failure, as today", arguments: [FlowRunsIn.completion, .inputTurn])
-    func handlerFailureBeatsCancel(_ runsIn: FlowRunsIn) async {
+    func handlerFailureBeatsCancel(_ runsIn: FlowRunsIn) async throws {
         let actor = FlowProbeActor([handler(runsIn: runsIn, fails: true)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("at g7"), let id = await caller(of: 7, actor) else { return }
+        guard await actor.fixture.reach("at g7") else { return }
+        let id = try #require(await caller(of: 7, actor))
         actor.board.cancel(id)
         actor.fixture.open("g7")
         #expect(await answer(task) == "\(ProbeFailure(value: 7))")
@@ -701,18 +794,21 @@ struct FlowEngineRuleTests {
         let task = call(actor, 7)
         guard await actor.fixture.reach("at g7") else { return }
         actor.fixture.open("g7")
-        await actor.waitForQuiescence(.requests)
+        #expect(await quiesces(actor), "a request never finished")
+        #if DEBUG
         let exitLog = await actor.flows.exitLog
         #expect(exitLog == ["f1 failure(\(ProbeFailure(value: 7)))"], "the failure was lost: \(exitLog)")
+        #endif
         await actor.send(.end)
         #expect(await answer(task) == "\(ProbeFailure(value: 7))")
     }
 
     @Test("MF-5 (rev 0.3.5): a handler's request deadline is routed before its caller's cancel, as a failed resolution is today")
-    func handlerDeadlineBeatsCancel() async {
+    func handlerDeadlineBeatsCancel() async throws {
         let actor = FlowProbeActor([handler(runsIn: .completion, fails: false, deadline: .seconds(5))])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("at g7"), let id = await caller(of: 7, actor) else { return }
+        guard await actor.fixture.reach("at g7") else { return }
+        let id = try #require(await caller(of: 7, actor))
         actor.board.cancel(id)
         actor.clock.advance(to: 5)
         #expect(await answer(task) == "\(FlowError.deadline(link: 0))")
@@ -721,10 +817,11 @@ struct FlowEngineRuleTests {
     }
 
     @Test("MF-5 control: a handler whose resolver succeeds and whose caller cancelled before delivery answers the cancel", arguments: [FlowRunsIn.completion, .inputTurn])
-    func handlerCancelOnSuccess(_ runsIn: FlowRunsIn) async {
+    func handlerCancelOnSuccess(_ runsIn: FlowRunsIn) async throws {
         let actor = FlowProbeActor([handler(runsIn: runsIn, fails: false)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("at g7"), let id = await caller(of: 7, actor) else { return }
+        guard await actor.fixture.reach("at g7") else { return }
+        let id = try #require(await caller(of: 7, actor))
         actor.board.cancel(id)
         actor.fixture.open("g7")
         #expect(await answer(task) == "cancelled")
@@ -733,10 +830,11 @@ struct FlowEngineRuleTests {
     }
 
     @Test("MF-5 control: a flow (the join) whose resolver fails and whose caller cancelled answers the cancel, as today's KCD:1745")
-    func flowCancelBeatsFailure() async {
+    func flowCancelBeatsFailure() async throws {
         let actor = FlowProbeActor([joinFlow(fails: true, gate: false)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("at g7"), let id = await caller(of: 7, actor) else { return }
+        guard await actor.fixture.reach("at g7") else { return }
+        let id = try #require(await caller(of: 7, actor))
         actor.board.cancel(id)
         actor.fixture.open("g7")
         #expect(await answer(task) == "cancelled")
@@ -767,10 +865,11 @@ struct FlowEngineRuleTests {
     #if DEBUG
     // Debug only: the act runs from the core's debug-only deadline hook (see above).
     @Test("Should 2: an act between the deadline's close and its abandonment is refused: the core's record, not the table's")
-    func actAfterTheCloseIsRefused() async {
+    func actAfterTheCloseIsRefused() async throws {
         let actor = FlowProbeActor([joinFlow(deadline: .seconds(5), gate: false)])
         let task = call(actor, 7)
-        guard await actor.fixture.reach("at g7"), let seam = await actor.flows.inFlight.values.first else { return }
+        guard await actor.fixture.reach("at g7") else { return }
+        let seam = try #require(await actor.flows.inFlight.values.first)
         await actor.actWhenTheDeadlineCloses(seam)
         actor.clock.advance(to: 5)
         #expect(await answer(task) == "\(FlowError.deadline(link: 1))")
