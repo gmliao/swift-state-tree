@@ -25,6 +25,8 @@ An effect's result, a deadline or a timer comes back as a new input. Each entry 
 - **What a step can't own, the core owns.** Keys and their generations say which work is still wanted. Holds queue later inputs behind work in flight, with a deadline. Withdraw tokens withdraw an input that was given up before it stepped. The core checks all of them, so a handler holds no tickets.
 - **A supersede ends the old generation's queued inputs too.** Calling ``Turn/start(_:)`` on a key that is still live *supersedes* it. That closes the old generation's requests, drops its timer, and withdraws the inputs queued under that key's scope, as ``Turn/end(_:)`` does. A queued input carries no generation, so without this, an input sent under the old binding would step under the new one. Its caller gets ``TurnError/withdrawn`` and can retry. That includes an input sent while a batch runs and admitted after the supersede. Limit: an input that arrives while the key isn't live (before its first `start`, or after an `end`) steps under the next generation; use a fresh key per binding, such as a connection or session id, when that matters.
 
+- **Machines and actors are non-generic.** A machine and its actor are non-generic, and an app's own types are erased at the machine's edge: a table of operations, or `any P` with `P: PlainData` for values. The core's step path is `@inlinable` and is specialized only where the actor's type is concrete. A generic actor declared in a library and used from an app runs the step path's generic copy, several times slower per step, and nothing fails. A generic machine's `handle` compiled in a library runs generic too, even under a concrete actor. ``TurnDiagnostics`` reports a generic actor in a build made for it; it can't see a generic machine behind a concrete actor.
+
 `@PlainData` checks at compile time that a machine stores only plain values, so a step can't call through anything it holds. Only a `PlainData` machine can be run (``TurnCore/init(_:queueLimit:maxReleasesPerBatch:clock:)``).
 
 ## How it's tested
@@ -81,5 +83,6 @@ The tests are also examples. Each one below shows a way to check a turn-based ac
 
 - ``TurnStats``
 - ``TurnDiagnostic``
+- ``TurnDiagnostics``
 - ``InputID``
 - ``Generation``

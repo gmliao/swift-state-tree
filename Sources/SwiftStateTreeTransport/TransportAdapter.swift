@@ -2406,7 +2406,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // otherwise it is admitted below, right after the join returns, before any await.
         expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline, joinAttempt: joinAttempt, attemptEnd: attemptEnd)
         defer { expectedAdmissions.removeValue(forKey: sessionID) }
-        let outcome: LandKeeper<State>.JoinOutcome
+        let outcome: KeeperJoinOutcome
         do {
             outcome = try await keeper.joinReportingAdmission(
                 session: playerSession,
@@ -6600,7 +6600,7 @@ extension TransportAdapter {
         // A land that ended while the drain waited names that, not a timeout (#730).
         case .closed(let failure): throw failure ?? LandInputRejection.landClosed
         }
-        let fence = LandKeeper<State>.SettleFence(generation: generation, deadline: deadline)
+        let fence = KeeperSettleFence(generation: generation, deadline: deadline)
         var found: DebugFreezeState<State>.Settled?
         while found == nil {
             // Wait until earlier phases' frames left the writer, so the settle frames are not

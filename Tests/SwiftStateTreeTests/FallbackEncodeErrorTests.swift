@@ -63,8 +63,8 @@ private func fallbackEncodeLand() -> LandDefinition<FallbackEncodeState> {
 }
 
 /// A queued action that holds no record bytes, as one queued before the land recorded.
-private func unrecordedAction(sequence: Int64, n: Int) -> LandKeeper<FallbackEncodeState>.PendingItem {
-    .action(LandKeeper<FallbackEncodeState>.PendingActionItem(
+private func unrecordedAction(sequence: Int64, n: Int) -> KeeperPendingItem {
+    .action(KeeperPendingActionItem(
         sequence: sequence,
         decoded: .value(FallbackEncodeAction(n: n)),
         handlerIndex: nil,

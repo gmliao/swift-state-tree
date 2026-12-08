@@ -274,7 +274,7 @@ private func saveRecord(_ keeper: LandKeeper<RoomState>, dropInitializeRecord: B
             let from = try #require(frames.firstIndex { ($0["tickId"] as? Int) == 0 })
             let to = try #require(frames.firstIndex { ($0["tickId"] as? Int) == 1 })
             var events = try #require(frames[from]["lifecycleEvents"] as? [[String: Any]])
-            let item = try #require(events.firstIndex { ($0["kind"] as? String) == LandKeeper<RoomState>.LifecycleKind.initialize.rawValue })
+            let item = try #require(events.firstIndex { ($0["kind"] as? String) == LifecycleKind.initialize.rawValue })
             var moved = events.remove(at: item)
             moved["tickId"] = 1
             frames[from]["lifecycleEvents"] = events

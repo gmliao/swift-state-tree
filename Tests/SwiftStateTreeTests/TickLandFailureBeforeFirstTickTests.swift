@@ -132,7 +132,7 @@ struct TickLandFailureBeforeFirstTickTests {
             transport.armNthCallInBody(1, keeper: keeper, joinsWait: false)
             let outcome = await keeper.settleTurn(
                 via: transport,
-                fence: LandKeeper<FoldReportState>.SettleFence(generation: 1, deadline: .now + .seconds(10))
+                fence: KeeperSettleFence(generation: 1, deadline: .now + .seconds(10))
             )
             guard case .failed = outcome else {
                 Issue.record("the settle's outcome: \(outcome)")

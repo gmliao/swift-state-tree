@@ -20,7 +20,7 @@ extension LandKeeper {
     /// holds the model, because the encode runs the payload's `encode(to:)`, user code that must
     /// not run inside the hold (#700 K1b-5a, MF1). An action whose payload didn't decode gets no
     /// entry: its apply throws on the decode first.
-    func prepareFallbackRecordBytes(_ batch: [PendingItem]) -> [Int64: Result<Data, any Error>] {
+    func prepareFallbackRecordBytes(_ batch: [KeeperPendingItem]) -> [Int64: Result<Data, any Error>] {
         Self.prepareFallbackRecordBytes(behavior, batch)
     }
 
@@ -226,7 +226,7 @@ extension LandKeeper {
     }
 
     /// Returns the entry's error and leaves it; a miss as `takeFailure`.
-    func failure(for id: FailureID, path: FailurePath, sequence: Int64?) -> any Error {
+    func failure(for id: FailureID, path: KeeperFailurePath, sequence: Int64?) -> any Error {
         if let error = turnSide.failures[id] { return error }
         return model.noteFailureMiss(behavior, id, path: path, sequence: sequence)
     }
@@ -309,7 +309,7 @@ extension LandKeeper {
     /// order can't be trusted is never replayed in some other order.
     func replayRecordedPasses(_ passes: [ReevaluationRecordedPass], tickId: Int64) async -> Bool {
         await holds.at(.inputDrain)
-        let isInitialize: (PendingItem) -> Bool = { item in
+        let isInitialize: (KeeperPendingItem) -> Bool = { item in
             if case let .lifecycle(lifecycle) = item, lifecycle.kind == .initialize { return true }
             return false
         }
@@ -318,7 +318,7 @@ extension LandKeeper {
         let inputs = model.pendingItems.filter { !isInitialize($0) }.sorted { $0.sequence < $1.sequence }
 
         var mismatch: String?
-        var bySequence: [Int64: PendingItem] = [:]
+        var bySequence: [Int64: KeeperPendingItem] = [:]
         for item in inputs where mismatch == nil {
             if bySequence.updateValue(item, forKey: item.sequence) != nil {
                 mismatch = "the tick holds more than one input with sequence \(item.sequence)"
@@ -373,7 +373,7 @@ extension LandKeeper {
                 let still = Set(model.pendingItems.map(\.sequence))
                 queued = queued.filter { still.contains($0.key) }
             }
-            var batch: [PendingItem] = []
+            var batch: [KeeperPendingItem] = []
             for sequence in pass.inputs {
                 guard let item = queued.removeValue(forKey: sequence) else {
                     mismatch = "pass \(index) names sequence \(sequence), which is no longer queued"
@@ -597,7 +597,7 @@ extension LandKeeper {
                     }
                 }
 
-                // Convert recorded actions to PendingItem
+                // Convert recorded actions to KeeperPendingItem
                 for recordedAction in recordedActions {
                     // Find the action type handler by matching type identifier
                     guard let handlerPosition = definition.actionHandlers.firstIndex(where: { handler in
@@ -646,8 +646,8 @@ extension LandKeeper {
                         try source.validateRecordable()
                         return try source.decodeAction(actionType)
                     })
-                    let pendingItem = PendingItem.action(
-                        PendingActionItem(
+                    let pendingItem = KeeperPendingItem.action(
+                        KeeperPendingActionItem(
                             sequence: recordedAction.sequence,
                             decoded: decoded,
                             handlerIndex: ActionHandlerIndex(handlerPosition),
@@ -662,14 +662,14 @@ extension LandKeeper {
                     model.pendingItems.append(pendingItem)
                 }
 
-                // Convert recorded client events to PendingItem: decoded here, as an action is.
+                // Convert recorded client events to KeeperPendingItem: decoded here, as an action is.
                 // A descriptor without the decode is decoded with its type, as at intake.
                 for recordedClientEvent in recordedClientEvents {
                     let recorded = RecordedPayloadBytes(
                         bytes: recordedClientEvent.payload,
                         encoding: recordedClientEvent.payloadEncoding ?? turnSide.replay!.replayHeaderPayloadEncoding
                     )
-                    let payload: PendingClientEventPayload
+                    let payload: KeeperPendingClientEventPayload
                     do {
                         let source = try behavior.payloadDecoders.makeSource(recorded.bytes, recorded.encoding)
                         let descriptor = definition.clientEventRegistry.findDescriptor(for: recordedClientEvent.typeIdentifier)
@@ -686,8 +686,8 @@ extension LandKeeper {
                     } catch {
                         payload = .failed(RecordedPayloadDecodeFailure(error))
                     }
-                    let pendingItem = PendingItem.clientEvent(
-                        PendingClientEventItem(
+                    let pendingItem = KeeperPendingItem.clientEvent(
+                        KeeperPendingClientEventItem(
                             sequence: recordedClientEvent.sequence,
                             typeIdentifier: recordedClientEvent.typeIdentifier,
                             payload: payload,
@@ -717,7 +717,7 @@ extension LandKeeper {
                     // record, #700 K1a). A payload that doesn't decode is still queued: it fails
                     // alone when it is applied, with the error a decode there would throw.
                     let decoded = DecodedServerInput(catching: { try handler.decode(recorded.payload) })
-                    model.pendingItems.append(.serverInput(PendingServerInputItem(
+                    model.pendingItems.append(.serverInput(KeeperPendingServerInputItem(
                         sequence: recorded.sequence,
                         typeIdentifier: recorded.typeIdentifier,
                         bytes: recorded.payload,
@@ -726,10 +726,10 @@ extension LandKeeper {
                     )))
                 }
 
-                // Convert recorded lifecycle events to PendingItem
+                // Convert recorded lifecycle events to KeeperPendingItem
                 for recordedLifecycleEvent in recordedLifecycleEvents {
                     if recordedLifecycleEvent.kind == Self.shutdownLifecycleKind {
-                        model.pendingItems.append(.shutdown(PendingShutdownItem(
+                        model.pendingItems.append(.shutdown(KeeperPendingShutdownItem(
                             sequence: recordedLifecycleEvent.sequence,
                             resolvedAtTick: recordedLifecycleEvent.resolvedAtTick
                         )))
@@ -749,7 +749,7 @@ extension LandKeeper {
 
                     let resolverOutputs = replayedResolverOutputs(recordedLifecycleEvent.resolverOutputs)
 
-                    let pendingItem = PendingItem.lifecycle(
+                    let pendingItem = KeeperPendingItem.lifecycle(
                         PendingLifecycleItem(
                             sequence: recordedLifecycleEvent.sequence,
                             kind: kind,
@@ -951,7 +951,7 @@ extension LandKeeper {
     /// outside the turn, or a failed sync phase) sends nothing, and every consumed caller gets
     /// `landClosed` instead of its outcome. The record keeps those inputs as applied: a recorded
     /// input carries no outcome, so replay has none to compare.
-    func runInputTurn(_ batch: [PendingItem], removingFromQueue: Bool = true) -> InputTurnOutcome {
+    func runInputTurn(_ batch: [KeeperPendingItem], removingFromQueue: Bool = true) -> KeeperInputTurnOutcome {
         // The record's bytes for an input that holds none are encoded here, before the body
         // holds the model: the encode runs the payload's own `encode(to:)` (#700 K1b-5a, MF1).
         let preparedRecordBytes = prepareFallbackRecordBytes(batch)

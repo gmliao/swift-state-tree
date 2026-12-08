@@ -43,10 +43,10 @@ struct KeeperModel<State: StateNodeProtocol> {
     var leavesInFlight: [PlayerID: Epoch] = [:]
 
     // Queues, jobs and results.
-    var pendingItems: [LandKeeper<State>.PendingItem] = []
+    var pendingItems: [KeeperPendingItem] = []
     /// Server inputs accepted during a debug freeze, in submission order: queued at the resume
     /// (`releaseServerInputsHeldWhileFrozen`), dropped if the land drains first.
-    var serverInputsHeldWhileFrozen: [LandKeeper<State>.PendingItem] = []
+    var serverInputsHeldWhileFrozen: [KeeperPendingItem] = []
     /// Queue elements visited by whole-queue scans (removals, replay's frame reads): the work a
     /// frame's replay does on the queue, for a bound on it in tests.
     var pendingItemScans: Int = 0
@@ -521,7 +521,7 @@ struct KeeperActionTicket: Sendable {
 @PlainData
 struct KeeperActionJob<State: StateNodeProtocol>: Sendable {
     /// The action as taken in; its resolver outputs are filled in at delivery.
-    let item: LandKeeper<State>.PendingActionItem
+    let item: KeeperPendingActionItem
     let ticket: KeeperActionTicket
     let input: String
     /// The completion ran; the job stays registered only while its abandoned resolvers run.
@@ -578,7 +578,7 @@ enum DrainPhase: Equatable, Sendable {
     case notStarted
     /// `.waitForTick`: the tick in flight's `.tickRecordTaken` resumes the drain.
     case waitingForTick
-    /// A destroy handler's resolvers run (its `DestroyHandlerKind.rawValue`).
+    /// A destroy handler's resolvers run (its `KeeperDestroyHandlerKind.rawValue`).
     case destroyResolving(kind: Int)
     case afterFinalize
     /// `onLandDestroyed` runs.

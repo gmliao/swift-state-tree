@@ -275,9 +275,9 @@ private final class SegmentHolds: @unchecked Sendable {
 /// The flags a test read last, set from any task.
 private final class SegmentLatestFlags: @unchecked Sendable {
     private let lock = NSLock()
-    private var latest: LandKeeper<SegmentState>.LifecycleFlagsForTesting?
-    func set(_ value: LandKeeper<SegmentState>.LifecycleFlagsForTesting) { lock.withLock { latest = value } }
-    var value: LandKeeper<SegmentState>.LifecycleFlagsForTesting? { lock.withLock { latest } }
+    private var latest: KeeperLifecycleFlagsForTesting?
+    func set(_ value: KeeperLifecycleFlagsForTesting) { lock.withLock { latest = value } }
+    var value: KeeperLifecycleFlagsForTesting? { lock.withLock { latest } }
 }
 
 private let segP1 = PlayerID("p1")
