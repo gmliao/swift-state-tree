@@ -259,8 +259,9 @@ struct TurnRulesFixtureTests {
         for row in boundaries { files[row.path] = boundaryFile(row.count) }
         files["Sources/SwiftStateTurns/TurnCore.swift"] = goodTurnCore
         files["Sources/App/Good.swift"] = goodSource
-        // Neither a conformance clause nor a turn parameter: a file that only declares a
-        // machine's data, and holds a task and a shared class.
+        // The rule's stated limit, not wanted behaviour: a file that only declares a machine's
+        // stored data (no conformance clause, no turn) isn't read as a machine's file, so the
+        // task and the shared class in it go unreported.
         files["Sources/App/Declared.swift"] = """
         @PlainData
         @TurnMachine
@@ -324,6 +325,23 @@ struct TurnRulesFixtureTests {
         final class Shared: @unchecked Sendable {}
 
         """
+        // The turn parameter on a line of its own (the keeper's long signatures).
+        files["Sources/App/SplitSignature.swift"] = """
+        extension Declared {
+            mutating func step(
+                _ input: Int,
+                _ turn: inout Turn<Declared>
+            ) {}
+        }
+        func later() { Task { } }
+
+        """
+        // A turn in a closure type.
+        files["Sources/App/TurnClosure.swift"] = """
+        typealias MailStep = (inout MailTurn<Declared>) -> Void
+        final class Kept: @unchecked Sendable {}
+
+        """
         files["Sources/App/BadFacade.swift"] = "actor LandKeeper {\n    package func crossed() {\n        transport.assumeIsolated { _ in }\n    }\n    public func bareSelf() { assumeIsolated { _ in } }\n}\n"
         files["Tests/Marked.swift"] = """
         let y = 0 // \(marker)isolated:
@@ -357,6 +375,8 @@ struct TurnRulesFixtureTests {
             "Sources/App/BadMachine.swift:12: [machine-file]",
             "Sources/App/AttributeMachine.swift:4: [machine-file]",
             "Sources/App/StepFile.swift:5: [machine-file]",
+            "Sources/App/SplitSignature.swift:7: [machine-file]",
+            "Sources/App/TurnClosure.swift:2: [machine-file]",
             "Tests/Marked.swift:1: [allow] a lint-allow marker names a rule",
             "Tests/Marked.swift:3: [allow] one lint-allow marker per line",
             "Tests/Marked.swift: [allow] 1 marker(s), 0 listed",

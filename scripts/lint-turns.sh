@@ -33,15 +33,17 @@
 #                `nonisolated(unsafe)` or `@unchecked Sendable` in a machine's file, outside
 #                Sources/SwiftStateTurns: a machine's file holds its steps, and its steps start
 #                no work and share nothing. A file is a machine's when it spells a `TurnMachine`
-#                conformance in a declaration's or an extension's clause, or declares a function
-#                that takes a turn (`inout Turn<…>` or `inout MailTurn<…>`): only a step is handed
-#                one. `@TurnMachine` writes the conformance, so most machines spell no clause
+#                conformance in a declaration's or an extension's clause, or names a turn as an
+#                `inout` type on any line (`inout Turn<…>` or `inout MailTurn<…>`, qualified or
+#                not: a step's parameter, also on a line of its own, a closure type, a
+#                typealias): only a step is handed one. `@TurnMachine` writes the conformance, so most machines spell no clause
 #                (#954 step 2b); the rule reads the turn parameter, never the attribute, so no
 #                spelling of the attribute (qualified, with arguments, a modifier after it) can
 #                hide a machine, and a machine whose steps live in another file than its
 #                declaration (the keeper: `KeeperModel.swift` declares it, `KeeperMachine.swift`
-#                holds `handle`) is covered where its steps are. A file that only declares the
-#                machine's stored data is not a machine's file.
+#                holds `handle`) is covered where its steps are. The limit: a file that only
+#                declares a machine's stored data, with its steps elsewhere, is not a machine's
+#                file.
 #   isolated     no `assumeIsolated` outside the boundary files listed below, and no more calls in
 #                a listed file than its count.
 #   unchecked-state  every stored `var` of `TurnCore` (Sources/SwiftStateTurns/TurnCore.swift)
@@ -687,8 +689,9 @@ public final class TurnCore<M: TurnMachine> {
     }
 }
 EOF
-  # Neither a conformance clause nor a turn: a file that only declares a machine's data (the
-  # keeper's `KeeperModel.swift`), and a file with a task and no machine.
+  # The rule's stated limit, not wanted behaviour: a file that only declares a machine's stored
+  # data (no conformance clause, no turn) isn't read as a machine's file, so the task and the
+  # shared class in it go unreported.
   cat > "$dir/Sources/App/Declared.swift" <<'EOF'
 @PlainData
 @TurnMachine
@@ -985,6 +988,21 @@ extension Declared {
 }
 final class Shared: @unchecked Sendable {}
 EOF
+  # The turn parameter on a line of its own (the keeper's long signatures).
+  cat > "$dir/Sources/App/SplitSignature.swift" <<'EOF'
+extension Declared {
+    mutating func step(
+        _ input: Int,
+        _ turn: inout Turn<Declared>
+    ) {}
+}
+func later() { Task { } }
+EOF
+  # A turn in a closure type.
+  cat > "$dir/Sources/App/TurnClosure.swift" <<'EOF'
+typealias MailStep = (inout MailTurn<Declared>) -> Void
+final class Kept: @unchecked Sendable {}
+EOF
   cat > "$dir/Tests/Marked.swift" <<'EOF'
 let y = 0 // lint-allow: turns-isolated:
 let z = 0 // lint-allow: turns-isolated: unlisted file, but a reason
@@ -1083,6 +1101,8 @@ BadMachine.swift:9: [machine-file]
 BadMachine.swift:12: [machine-file]
 AttributeMachine.swift:4: [machine-file]
 StepFile.swift:5: [machine-file]
+SplitSignature.swift:7: [machine-file]
+TurnClosure.swift:2: [machine-file]
 Marked.swift:1: [allow] a lint-allow marker names a rule
 Marked.swift:3: [allow] one lint-allow marker per line
 Tests/Marked.swift: [allow] 1 marker(s), 0 listed
@@ -1132,6 +1152,7 @@ TurnCore.swift:61: [unchecked-state] a stored var'
   # A listed count that went down must be lowered.
   rm "$dir/Sources/App/Bad.swift" "$dir/Sources/App/BadConformance.swift" "$dir/Sources/App/BadMachine.swift" \
      "$dir/Sources/App/AttributeMachine.swift" "$dir/Sources/App/StepFile.swift" \
+     "$dir/Sources/App/SplitSignature.swift" "$dir/Sources/App/TurnClosure.swift" \
      "$dir/Sources/App/BadFacade.swift" \
      "$dir/Sources/App/Calls.swift" "$dir/Tests/Marked.swift"
   mv "$dir/GoodTurnCore.swift" "$dir/Sources/SwiftStateTurns/TurnCore.swift"
