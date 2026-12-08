@@ -197,7 +197,7 @@ extension LiveLandTurns {
     /// `LandKeeper.join(playerID:clientID:sessionID:services:)`: a denied join throws, as the
     /// keeper's does.
     func join(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, services: LandServices = LandServices()) async throws {
-        let decision = try await join(session: PlayerSession(playerID: playerID.rawValue), clientID: clientID, sessionID: sessionID, services: services)
+        let decision = try await join(session: PlayerSession(playerID: playerID.rawValue, isVerified: true), clientID: clientID, sessionID: sessionID, services: services)
         if case .deny(let reason) = decision { throw JoinError.custom(reason ?? "join denied") }
     }
 

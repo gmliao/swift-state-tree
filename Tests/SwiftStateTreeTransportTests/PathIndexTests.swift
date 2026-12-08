@@ -292,12 +292,12 @@ struct PathIndexTests {
         return (transport, router, manager)
     }
 
-    static func join(features: [String]?) throws -> Data {
+    static func join(features: [String]?, playerID: String = "p1") throws -> Data {
         try JSONEncoder().encode(TransportMessage.join(
             requestID: "join-1",
             landType: landType,
             landInstanceId: "handshake",
-            playerID: "p1",
+            playerID: playerID,
             deviceID: nil,
             metadata: features.map { ["stateUpdateFeatures": AnyCodable($0)] }
         ))
@@ -343,7 +343,9 @@ struct PathIndexTests {
             let session = SessionID("s-new-\(features?.count ?? 0)")
             let connection = PathIndexReplyConnection()
             await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
-            await transport.handleIncomingMessage(sessionID: session, data: try Self.join(features: features))
+            // A player of its own per connection: the two joins share a land, and a second
+            // join by the first one's name would be a takeover without a token (#1097 step 6).
+            await transport.handleIncomingMessage(sessionID: session, data: try Self.join(features: features, playerID: "p-\(features?.count ?? 0)"))
             let message = try await Self.waitForReply(connection)
             guard case .joinResponse(let payload) = message.payload else {
                 Issue.record("not a joinResponse: \(message)")

@@ -33,6 +33,11 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         var ticks = 0
         var hangBound: Duration
         var beforeParkNote: (@Sendable (KeeperResolverRunKind) async -> Void)?
+        /// Replies that waited on their call's end after the land ended, and the hook told when
+        /// one does: the harness's own tests read them, so a reply that waits instead of
+        /// answering fails at once rather than at the hang bound.
+        var repliesWaitingOnEnd = 0
+        var onReplyWaitsOnEnd: (@Sendable () -> Void)?
     }
 
     /// The lock's box: a call's task holds it, not the harness, so a parked call doesn't keep
@@ -71,7 +76,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         // Built without the eager start: the keeper otherwise starts its initialization from a
         // task of its own, which a first settle could answer ahead of, and which would run
         // before the seams below are attached.
-        let keeper = LandKeeper(withoutEagerInitialization: definition, initialState: initialState, services: services, landID: landID)
+        let keeper = LandKeeper(withoutEagerInitialization: definition, optOut: KeeperEagerInitializationOptOut(), initialState: initialState, services: services, landID: landID)
         self.keeper = keeper
         hasTicks = definition.lifetimeHandlers.tickHandler != nil
         port = keeper.testPort
@@ -82,7 +87,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         // task takes the setting, whichever task began the call.
         // The seam holds the lock's box and the keeper weakly, never the harness: a run parked on
         // a hold doesn't keep the harness alive, so dropping the harness lets its runs go.
-        await port.attach(KeeperHarnessSeams(
+        port.attach(KeeperHarnessSeams(
             resolverHold: { [shared, weak keeper] kind in await Self.park(kind, shared, keeper) },
             resolverDeadlinesOff: true))
         do {
@@ -99,6 +104,13 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     /// setup, so the setup keeps the full bound).
     package func setHangBound(_ bound: Duration) { shared.withLock { $0.hangBound = bound } }
 
+    /// Replies that, after their land ended, waited on their call's own end: what the harness's
+    /// own tests read to fail at once where a reply would otherwise wait out the hang bound.
+    package var repliesWaitingOnEnd: Int { shared.withLock { $0.repliesWaitingOnEnd } }
+
+    /// Called when a reply, after its land ended, starts waiting on its call's own end.
+    package func onReplyWaitsOnEnd(_ hook: (@Sendable () -> Void)?) { shared.withLock { $0.onReplyWaitsOnEnd = hook } }
+
     deinit {
         // Runs still parked are let go: a parked worker keeps its core alive.
         for arming in shared.withLock({ $0.armings.values.map { $0 } }) { arming.gate.open() }
@@ -114,8 +126,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         case .settled:
             // The keeper counts every join that reaches it, the harness's or not. A join the
             // test made on the keeper directly would stand in for one of the harness's own in
-            // "the begun joins arrived", so it is refused by name: at this settle, or at the
-            // a later one when it arrived while one of the harness's own was still on its way.
+            // "the begun joins arrived", so it is refused by name: at this settle, or at a later
+            // one when it arrived while one of the harness's own was still on its way.
             let arrived = await port.standing().joinsArrived
             return arrived <= begun ? .settled : .unsupported("\(arrived - begun) join(s) reached the keeper that the harness didn't begin; join through the harness")
         case .frozen:
@@ -156,11 +168,11 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     // MARK: Joins
 
     /// Submits a join without waiting for its reply. `client` names the session too, and is the
-    /// harness's own when nil. Two joins begun with no settle between them reach the keeper in
-    /// either order: settle between them when their order matters. Cancelling a begun call isn't
-    /// driven in this version: the call's task isn't reachable, and the reply is read through
-    /// `reply(of:)`.
-    package func begin(join player: String, client: String? = nil, services: LandServices = LandServices()) -> HarnessCall<JoinDecision> {
+    /// harness's own when nil. `verified`: the session's `isVerified`. Two joins begun with no
+    /// settle between them reach the keeper in either order: settle between them when their
+    /// order matters. Cancelling a begun call isn't driven in this version: the call's task isn't
+    /// reachable, and the reply is read through `reply(of:)`.
+    package func begin(join player: String, client: String? = nil, verified: Bool = false, services: LandServices = LandServices()) -> HarnessCall<JoinDecision> {
         let ended = HarnessGate()
         let (ticket, client): (Int, String) = shared.withLock { shared in
             shared.joinsBegun += 1
@@ -180,7 +192,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
                 callsEnded.add()
             }
             return try await keeper.join(
-                session: PlayerSession(playerID: player), clientID: ClientID(client),
+                session: PlayerSession(playerID: player, isVerified: verified), clientID: ClientID(client),
                 sessionID: SessionID(client), services: services)
         }
         return HarnessCall(label: label, ended: ended, task: task)
@@ -207,6 +219,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             }
             return call.isEnded
         } whenEnded: {
+            // A call that already ended has its own answer, whatever else is parked.
+            if call.isEnded { return true }
             // The land ended with runs parked on a hold: the call may be waiting on one of them,
             // and only the test can let it go. Named at once, as `finish` names an open hold.
             let parked = self.shared.withLock { shared in
@@ -216,6 +230,11 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
                 throw HarnessFailure("awaited \(call.label)'s reply; the land ended with \(parked.joined(separator: ", ")) parked on a hold; release the hold, then await the reply")
             }
             // An ended land refused it, or will: the call's own refusal is the answer.
+            let hook = self.shared.withLock { shared in
+                shared.repliesWaitingOnEnd += 1
+                return shared.onReplyWaitsOnEnd
+            }
+            hook?()
             return await call.ended.wait(giveUp: giveUp)
         }
         return try await call.reply
@@ -223,8 +242,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
 
     /// `begin`, then the reply.
     @discardableResult
-    package func join(_ player: String, client: String? = nil, services: LandServices = LandServices(), within bound: StepBound = .ticks(8)) async throws -> JoinDecision {
-        try await reply(of: begin(join: player, client: client, services: services), within: bound)
+    package func join(_ player: String, client: String? = nil, verified: Bool = false, services: LandServices = LandServices(), within bound: StepBound = .ticks(8)) async throws -> JoinDecision {
+        try await reply(of: begin(join: player, client: client, verified: verified, services: services), within: bound)
     }
 
     // MARK: The other requests, awaited
@@ -371,7 +390,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     package func finish() async throws {
         let (open, held) = shared.withLock { ($0.openCalls.values.sorted(), Array($0.armings.keys)) }
         for kind in held { await release(kind) }
-        await port.attach(nil)
+        port.attach(nil)
         if !held.isEmpty {
             throw HarnessFailure("finish: the hold on \(held.map { "\($0)" }.sorted().joined(separator: ", ")) was never released; it is released now")
         }

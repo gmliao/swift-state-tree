@@ -117,7 +117,7 @@ struct TakeoverHandoffTests {
 
         // The rejoin kicks session a, whose save parks on the hold before it writes.
         land.hold(.onLeave)
-        let rejoin = land.begin(join: "p1", client: "b")
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(try await land.state.loaded == ["p1:a=none"])
         #expect(await land.keeper.playerCount() == 0, "the rejoin was admitted before the old session's leave completed")
         #expect(store.reads == ["p1:a=none"], "the rejoin read the store before the old session saved")

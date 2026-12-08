@@ -83,6 +83,13 @@ public func MaxPlayers(_ value: Int) -> AccessControlDirective {
     { $0.maxPlayers = value }  // Single-expression: omit return
 }
 
+/// Lets a join whose session isn't verified take over a player's live entry by naming the
+/// player (`AccessControlConfig.unverifiedTakeover`, #1097 step 6). For a land whose clients
+/// are trusted.
+public func UnverifiedTakeover(_ allowed: Bool = true) -> AccessControlDirective {
+    { $0.unverifiedTakeover = allowed }
+}
+
 // MARK: - Rules
 
 /// Part of a land's rules, in the game sense: who can join, how inputs change the state, how time

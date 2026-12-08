@@ -88,7 +88,7 @@ private let client = ClientID("c1")
 private let session = SessionID("s1")
 
 private func playerSession() -> PlayerSession {
-    PlayerSession(playerID: player.rawValue, deviceID: nil, metadata: [:])
+    PlayerSession(playerID: player.rawValue, deviceID: nil, metadata: [:], isVerified: true)
 }
 
 private func action() -> ActionEnvelope {

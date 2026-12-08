@@ -16,6 +16,9 @@ public enum HeroDefense {
             AccessControl {
                 AllowPublic(true)
                 MaxPlayers(maxPlayers)
+                // The demo's clients name their player with no authentication, and reconnect
+                // or open a second client by that name.
+                UnverifiedTakeover()
             }
 
             ClientEvents {

@@ -32,7 +32,10 @@ func simulateRouterJoin<State: StateNodeProtocol>(
     let playerSession = PlayerSession(
         playerID: playerID.rawValue,
         deviceID: "dev-mock-\(playerID.rawValue)",
-        metadata: authInfo?.metadata ?? [:]
+        metadata: authInfo?.metadata ?? [:],
+        // As the adapter does (#1097 step 6): verified only with authentication. A test that
+        // takes over by name without it opts its land in.
+        isVerified: authInfo != nil
     )
     
     // 1. Join Keeper (executes OnJoin rules)

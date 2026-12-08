@@ -39,5 +39,10 @@ struct AdapterErrorMappingTests {
         let denied = AdapterErrorMapping.mapJoinFailure(MappingError(text: "not invited"))
         #expect(denied.0 == .joinDenied)
         #expect(denied.1 == "MappingError(not invited)")
+
+        // The keeper's refusal of a join by name (#1097 step 6): the router's code and text.
+        let alreadyJoined = AdapterErrorMapping.mapJoinFailure(JoinError.alreadyJoined)
+        #expect(alreadyJoined.0 == .joinAlreadyJoined)
+        #expect(alreadyJoined.1 == "The player is already joined from another session")
     }
 }

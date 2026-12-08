@@ -16,6 +16,9 @@ public struct LandConfig: Sendable {
     public var destroyWhenEmptyAfter: Duration?
     /// Persist snapshot interval.
     public var persistInterval: Duration?
+    /// Whether an unverified session may take over a player's live entry by name
+    /// (`AccessControlConfig.unverifiedTakeover`, #1097 step 6).
+    public var unverifiedTakeover: Bool
 
     public init(
         allowPublic: Bool = true,
@@ -23,8 +26,10 @@ public struct LandConfig: Sendable {
         allowedClientEvents: Set<AllowedEventIdentifier> = [],
         tickInterval: Duration? = nil,
         destroyWhenEmptyAfter: Duration? = nil,
-        persistInterval: Duration? = nil
+        persistInterval: Duration? = nil,
+        unverifiedTakeover: Bool = false
     ) {
+        self.unverifiedTakeover = unverifiedTakeover
         self.allowPublic = allowPublic
         self.maxPlayers = maxPlayers
         self.allowedClientEvents = allowedClientEvents
@@ -42,13 +47,22 @@ public struct AccessControlConfig: Sendable {
     public var maxPlayers: Int?
     /// Whether the land is public.
     public var allowPublic: Bool
+    /// Whether a join whose session isn't verified (`PlayerSession.isVerified`) may take over a
+    /// player's live entry by naming the player (#1097 step 6). Off by default: such a join is
+    /// refused with `JoinError.alreadyJoined`, and so is an unverified join for a player
+    /// while a join for that player has passed CanJoin and is still on its way in. A land whose clients are
+    /// trusted (behind an authenticating gateway, a demo, a test) turns it on: a join by name
+    /// takes over, and the newest join wins.
+    public var unverifiedTakeover: Bool
 
     public init(
         maxPlayers: Int? = nil,
-        allowPublic: Bool = true
+        allowPublic: Bool = true,
+        unverifiedTakeover: Bool = false
     ) {
         self.maxPlayers = maxPlayers
         self.allowPublic = allowPublic
+        self.unverifiedTakeover = unverifiedTakeover
     }
 }
 

@@ -114,7 +114,11 @@ func makeDiffLand(_ kind: DiffLandKind) -> LandDefinition<DiffState> {
     switch kind {
     case .tick:
         return Land(diffLandType, using: DiffState.self) {
-            AccessControl { MaxPlayers(diffMaxPlayers) }
+            AccessControl {
+                MaxPlayers(diffMaxPlayers)
+                // The `second-session` scenario takes over by name, without a token (#1097 step 6).
+                UnverifiedTakeover()
+            }
             ServerEvents { Register(DiffBumped.self) }
             Rules {
                 CanJoin { _, session, _ in
@@ -150,7 +154,11 @@ func makeDiffLand(_ kind: DiffLandKind) -> LandDefinition<DiffState> {
         }
     case .tickless:
         return Land(diffLandType, using: DiffState.self) {
-            AccessControl { MaxPlayers(diffMaxPlayers) }
+            AccessControl {
+                MaxPlayers(diffMaxPlayers)
+                // The `second-session` scenario takes over by name, without a token (#1097 step 6).
+                UnverifiedTakeover()
+            }
             ServerEvents { Register(DiffBumped.self) }
             Rules {
                 CanJoin { _, session, _ in

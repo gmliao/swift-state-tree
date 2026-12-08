@@ -90,7 +90,7 @@ private struct SupersedeFixture {
         _ = await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
         let generation = try #require(await transport.connectionGeneration(for: session))
         _ = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client, sessionID: session, services: LandServices()
         )
         await adapter.onConnect(sessionID: session, clientID: client)
@@ -254,7 +254,7 @@ struct SupersedeCloseOrderTests {
         await keeper.setTransport(adapter)
         for (session, client, generation) in [(a, ca, UInt64(5)), (a2, ca2, UInt64(6))] {
             _ = try await keeper.join(
-                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
+                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
                 clientID: client, sessionID: session, services: LandServices()
             )
             await adapter.onConnect(sessionID: session, clientID: client)
@@ -305,7 +305,7 @@ struct SupersedeCloseOrderTests {
         await keeper.setTransport(adapter)
         func join(_ session: SessionID, _ client: ClientID, generation: UInt64) async throws {
             _ = try await keeper.join(
-                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
+                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
                 clientID: client, sessionID: session, services: LandServices()
             )
             await adapter.onConnect(sessionID: session, clientID: client)
@@ -368,7 +368,7 @@ struct SupersedeCloseOrderTests {
         await keeper.setTransport(adapter)
         for (index, (session, client, generation)) in [(a, ca, UInt64(5)), (a2, ca2, UInt64(6))].enumerated() {
             _ = try await keeper.join(
-                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
+                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
                 clientID: client, sessionID: session, services: LandServices()
             )
             await adapter.onConnect(sessionID: session, clientID: client)

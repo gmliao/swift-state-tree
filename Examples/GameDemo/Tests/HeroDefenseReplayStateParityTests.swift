@@ -54,6 +54,8 @@ struct HeroDefenseReplayStateParityTests {
         #expect(replayLand.id == liveLand.id)
         #expect(replayLand.config.allowPublic == liveLand.config.allowPublic)
         #expect(replayLand.config.maxPlayers == liveLand.config.maxPlayers)
+        #expect(replayLand.config.unverifiedTakeover == liveLand.config.unverifiedTakeover)
+        #expect(replayLand.config.unverifiedTakeover, "hero-defense opts in")
         #expect(replayLand.lifetimeHandlers.tickInterval == liveLand.lifetimeHandlers.tickInterval)
     }
 

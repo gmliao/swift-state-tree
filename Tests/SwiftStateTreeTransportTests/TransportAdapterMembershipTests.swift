@@ -70,6 +70,7 @@ private func frameContainsString(_ data: Data, _ needle: String) -> Bool {
 @Test("Queued targeted event is dropped after leave + rejoin")
 func testQueuedTargetedEventDroppedAfterRejoin() async throws {
     let definition = Land("membership-test", using: MembershipTestState.self) {
+        AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
         ServerEvents {
             Register(MembershipMessageEvent.self)
         }
@@ -133,6 +134,7 @@ func testQueuedTargetedEventDroppedAfterRejoin() async throws {
 @Test("Queued targeted event is dropped after duplicate login kicks stale session")
 func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
     let definition = Land("membership-test", using: MembershipTestState.self) {
+        AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
         ServerEvents {
             Register(MembershipMessageEvent.self)
         }

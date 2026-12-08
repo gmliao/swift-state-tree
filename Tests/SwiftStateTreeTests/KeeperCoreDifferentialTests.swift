@@ -1349,7 +1349,7 @@ struct CoreDiffPair {
 
 // MARK: - The calls
 
-private func session(_ player: String) -> PlayerSession { PlayerSession(playerID: player) }
+private func session(_ player: String) -> PlayerSession { PlayerSession(playerID: player, isVerified: true) }
 
 /// Whether `task` ends within `seconds`, so a task that never ends fails an expectation instead
 /// of hanging the suite.
@@ -1457,7 +1457,7 @@ struct LiveCoreKeeper {
         let keeper = keeper
         return ResolverDeadline.$metricsForTesting.withValue(ResolverDeadlineMetrics()) {
             ResolverDeadline.$overrideForTesting.withValue(.seconds(120)) {
-                Task { try await keeper.joinReportingAdmission(session: PlayerSession(playerID: player), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: false) }
+                Task { try await keeper.joinReportingAdmission(session: PlayerSession(playerID: player, isVerified: true), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: false) }
             }
         }
     }
