@@ -811,9 +811,17 @@ struct FlowBuilderTests {
     func triggersFlowBegunWithACaller() async {
         let actor = FlowProbeActor([triggeredFlow()])
         let task = call(actor, 3)
-        #expect(await answer(task) == "\(FlowError.callerOfATrigger)")
-        #expect(await actor.flows.isEmpty)
+        guard await actor.fixture.reach("begun #1") else { return }
+        // Read the begin's step first: a caller that was let in parks on the flow's timer, and
+        // its answer would only come at the hang bound.
+        let refused = await actor.flows.isEmpty
+        #expect(refused, "the trigger's flow began with a caller")
         #expect(await actor.flows.mismatches == 1)
+        guard refused else {
+            await actor.send(.end)
+            return
+        }
+        #expect(await answer(task) == "\(FlowError.callerOfATrigger)")
         #expect(await actor.committed == [])
         await actor.send(.end)
     }
@@ -843,6 +851,29 @@ struct FlowBuilderTests {
         #expect(await actor.flows.exitLog == ["f1 framework(noCaller(link: 0))"])
         #endif
         await actor.send(.end)
+    }
+
+    @Test("A flow's claims check: at most one link claims a scope")
+    func claimsCheck() {
+        #expect(flowClaimsError(claims: 0, flow: "join") == nil)
+        #expect(flowClaimsError(claims: 1, flow: "join") == nil)
+        let message = flowClaimsError(claims: 2, flow: "join") ?? ""
+        #expect(message.contains("join") && message.contains("2 links"), "\(message)")
+    }
+
+    @Test("A start made by another set stops the process, naming its flow and the flow at its index")
+    func startOfAnotherSet() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            var mine = FlowSet<FlowProbeMachine>()
+            _ = mine.add(typedJoinFlow())
+            var other = FlowSet<FlowProbeMachine>()
+            let foreign = other.add(triggeredTypedFlow())
+            // `foreign` is at index 0 of its own set, where this host has the join.
+            let actor = FlowProbeActor(mine.definitions)
+            await actor.send(.fire(foreign, value: 3))
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow TriggerLink") && text.contains("flow JoinLink"), "\(text)")
     }
 
     @Test("A start's check: its index is in the host's flows, and the flow there has its name")

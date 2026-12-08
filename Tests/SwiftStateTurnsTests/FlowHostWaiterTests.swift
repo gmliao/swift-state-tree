@@ -23,14 +23,16 @@ private actor HostWaiterActor: TurnActor {
     let core: TurnCore<HostWaiterMachine>
     nonisolated let fixture: Fixture
     nonisolated let flags: HostWaiterFlags
+    nonisolated let clock: TestClock
 
     init() {
         let fixture = Fixture()
         let flags = HostWaiterFlags()
         self.fixture = fixture
         self.flags = flags
-        core = TurnCore(machine: HostWaiterMachine(), behavior: flags, queueLimit: 64, maxReleasesPerBatch: 16,
-                        clock: TestClock(fixture: fixture))
+        let clock = TestClock(fixture: fixture)
+        self.clock = clock
+        core = TurnCore(machine: HostWaiterMachine(), behavior: flags, queueLimit: 64, maxReleasesPerBatch: 16, clock: clock)
         core.onDiagnostic = { fixture.observe($0) }
     }
 
@@ -42,6 +44,8 @@ private actor HostWaiterActor: TurnActor {
     var log: [String] { core.read { $0.log } }
     var flowCaller: InputID? { core.read { $0.flows.records.first?.value.caller } }
     var lostWaits: Int { core.read { $0.flows.lostWaits } }
+    var strayFlowWaits: Int { core.read { $0.flows.strayFlowWaits } }
+    var flowsOnRecord: Int { core.read { $0.flows.records.count } }
     var hostUnanswered: Bool { core.read { $0.host }.map(core.hasWaiterForTesting) ?? false }
 }
 
@@ -65,7 +69,7 @@ enum HostWaiterHazard: String, CaseIterable, Sendable {
 struct FlowHostWaiterTests {
     /// `hostKey` "k" is the flow's key; "h" is the host's own (the end's walks are key-blind, so
     /// the end cases must hold there too).
-    @Test("a host waiter survives the engine's take and gets its own outcome once",
+    @Test("each side gets its own outcome once: a host waiter survives the engine's take, and the flow gets the hazard's answer",
           arguments: HostWaiterHazard.allCases, ["k", "h"])
     func hostWaiter(_ hazard: HostWaiterHazard, hostKey: String) async throws {
         let actor = HostWaiterActor()
@@ -93,7 +97,18 @@ struct FlowHostWaiterTests {
             #expect(registered == [.host(hostWaiterTicket)], "host waiter gone after \(hazard)")
             await actor.send(.hostRelease(key: hostKey))
         }
-        _ = await raceHangBound(flow)
+        // The flow's side: the hazard's own answer.
+        let flowAnswer = await raceHangBound(flow).map(outcome)
+        let expected: String
+        switch hazard {
+        case .flowRelease: expected = "success 7"
+        case .wake: expected = "cancelled"
+        case .flowEnd: expected = "\(TurnError.closed)"
+        case .flowEndSettled: expected = "\(FlowError.landFailed("land failed"))"
+        // The core's plain end: the driver ends the flow's wait `.ended`, through the hook.
+        case .coreEnd: expected = "\(TurnError.closed)"
+        }
+        #expect(flowAnswer == expected, "the flow's answer after \(hazard)")
         await actor.send(.noop)
 
         let log = await actor.log
@@ -116,12 +131,73 @@ struct FlowHostWaiterTests {
 
         await actor.send(.hostRelease(key: "k"))
         #expect(await raceHangBound(host).map(outcome) == "success 1001")
-        #expect(await actor.registered == [.flow(instance)], "the host's release took the flow's waiter")
+        // Stop here if the release took it: `flowRelease` would then find nobody, and the read
+        // below would wait out its bound.
+        try #require(await actor.registered == [.flow(instance)], "the host's release took the flow's waiter")
         #expect(await actor.log == ["host 1001 released"])
         #expect(await actor.lostWaits == 0)
 
         await actor.send(.flowRelease)
         #expect(await raceHangBound(flow).map(outcome) == "success 7")
+        #expect(await actor.registered == [])
+    }
+
+    @Test("A flow's wait that times out next to a host waiter on the same key: the hook takes it as the flow's, and the host's waiter keeps its registration")
+    func flowsWaitTimesOut() async throws {
+        let actor = HostWaiterActor()
+        let flow = Task { try await actor.sendAndWait(.beginTimed, cancellation: .ignoresCancel) }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let host = Task { try await actor.sendAndWait(.park(key: "k"), cancellation: .cancelsCall) }
+        guard await actor.fixture.reach("barrier wait #2") else { return }
+
+        actor.clock.release(through: 5)
+        #expect(await raceHangBound(flow).map(outcome) == "\(FlowError.deadline(link: 0))")
+        #expect(await actor.registered == [.host(hostWaiterTicket)])
+        #expect(await actor.log == [], "the host's hook handled the flow's wait")
+        #expect(await actor.flowsOnRecord == 0)
+
+        await actor.send(.hostRelease(key: "k"))
+        #expect(await raceHangBound(host).map(outcome) == "success 1001")
+    }
+
+    @Test("A host waiter that times out next to a parked flow on the same key: the hook leaves it to the host, and the flow stays parked")
+    func hostsWaitTimesOut() async throws {
+        let actor = HostWaiterActor()
+        let flow = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let host = Task { try await actor.sendAndWait(.park(key: "k", timeoutSeconds: 5), cancellation: .cancelsCall) }
+        guard await actor.fixture.reach("barrier wait #2") else { return }
+        let instance = try #require(await actor.flowInstance)
+
+        actor.clock.release(through: 5)
+        #expect(await raceHangBound(host).map(outcome) == "timedOut")
+        #expect(await actor.log == ["host 1001 timedOut"])
+        try #require(await actor.registered == [.flow(instance)], "the host's timeout took the flow's waiter")
+        #expect(await actor.lostWaits == 0)
+
+        await actor.send(.flowRelease)
+        #expect(await raceHangBound(flow).map(outcome) == "success 7")
+    }
+
+    /// A `.flow` waiter is the engine's wherever it is: one filed on a second key for an
+    /// instance parked on "k" isn't that instance's wait (the record names "k"), so the end's
+    /// walk leaves it, the driver ends it `.ended`, and `flowWaitEnded` takes it (true) and
+    /// answers its caller. Without the key test in `ownsWait` the walk would take and drop it.
+    @Test("A .flow waiter on another key than its instance's is left by the end's walk and answered once by the hook")
+    func strayFlowWaiter() async throws {
+        let actor = HostWaiterActor()
+        let flow = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let stray = Task { try await actor.sendAndWait(.fileFlowWait(key: "z"), cancellation: .cancelsCall) }
+        guard await actor.fixture.reach("barrier wait #2") else { return }
+
+        await actor.send(.flowEnd)
+        #expect(await raceHangBound(flow).map(outcome) == "\(TurnError.closed)")
+        await actor.send(.noop)
+        try #require(await actor.hostUnanswered == false, "the stray .flow waiter's caller still holds its continuation")
+        #expect(await raceHangBound(stray).map(outcome) == "\(TurnError.closed)")
+        #expect(await actor.strayFlowWaits == 1)
+        #expect(await actor.log == [], "the host was handed a .flow wait")
         #expect(await actor.registered == [])
     }
 
@@ -147,8 +223,14 @@ struct FlowHostWaiterTests {
         // The next engine step: another flow begins.
         let next = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
         guard await actor.fixture.reach("barrier wait #3") else { return }
+        // The check ran in the step that filed the second flow's wait: read its count before
+        // the first flow's answer, which nobody sends without it.
+        guard await actor.lostWaits == 1 else {
+            Issue.record("the lost wait wasn't found")
+            await actor.send(.flowEnd)
+            return
+        }
         #expect(await raceHangBound(flow).map(outcome) == "\(FlowError.waitLost(link: 0))")
-        #expect(await actor.lostWaits == 1)
         await actor.send(.flowEnd)
         _ = await raceHangBound(next)
     }

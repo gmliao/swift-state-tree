@@ -178,9 +178,11 @@ package enum FlowResultOrder: Sendable {
 }
 
 package struct FlowDefinition<M: FlowHost>: Sendable {
-    package var name: String
-    /// Fixed once built, like `call` and `hasCaller`: a typed flow's links can't be moved into
-    /// another definition that checks nothing.
+    // Every part is fixed once built, so a definition can't be edited in place (its `call` or
+    // `hasCaller` cleared, its links swapped). That is all `let` gives: the parts are readable in
+    // the package and the init takes links, so `package` code can still build a second definition
+    // around a typed flow's links, with no `call`.
+    package let name: String
     package let links: [FlowLink<M>]
     /// What the flow begins with, checked by `flowBegin` (nil: a hand-built definition, which
     /// takes any value).
@@ -189,17 +191,17 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     /// which may be begun either way).
     package let hasCaller: Bool?
     /// The link that carries `commits: .cancelContract`: past it the caller's cancel isn't read.
-    package var commitLink: Int?
+    package let commitLink: Int?
     /// The holds the flow's links take (`takesHold:`), as declared. The engine releases what an
     /// instance's record holds; it doesn't read this list.
-    package var holds: [String]
-    package var kind: FlowKind
+    package let holds: [String]
+    package let kind: FlowKind
     /// A flow checks the cancel first; a handler routes a failure first.
     package var resultOrder: FlowResultOrder { kind == .handler ? .failureFirst : .cancelFirst }
-    package var onDrain: @Sendable (M, Int) -> FlowExit<any FlowValue>
-    package var onSuperseded: @Sendable (M, Int) -> FlowExit<any FlowValue>
-    package var onCancelled: @Sendable (M, Int) -> FlowExit<any FlowValue>
-    package var onFailure: @Sendable (M, Int, any Error) -> FlowExit<any FlowValue>
+    package let onDrain: @Sendable (M, Int) -> FlowExit<any FlowValue>
+    package let onSuperseded: @Sendable (M, Int) -> FlowExit<any FlowValue>
+    package let onCancelled: @Sendable (M, Int) -> FlowExit<any FlowValue>
+    package let onFailure: @Sendable (M, Int, any Error) -> FlowExit<any FlowValue>
 
     package init(
         name: String,
@@ -416,6 +418,9 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// Instances a debug build's check found parked on a wait nobody holds any more, and ended
     /// (`FlowError.waitLost`). A release build doesn't run the check and leaves this at zero.
     package var lostWaits = 0
+    /// `.flow` waits that ended with no instance on record for them (`flowWaitEnded`): the
+    /// engine leaves none, so one is a wait the host filed as a flow's.
+    package var strayFlowWaits = 0
     #if DEBUG
     /// String witnesses the tests read: debug builds only, so a release build formats and keeps
     /// none of them (`witness`).
@@ -694,10 +699,13 @@ extension FlowHost {
         }
     }
 
-    /// The host's release of its own waiters on the keys that match: every waiter there that
-    /// isn't a flow's, for the host to answer or continue. A flow's waiter stays registered.
+    /// The host's release of its own waiters on the keys that match: the `.host` waiters there,
+    /// for the host to answer or continue. A `.flow` waiter stays registered, whatever its
+    /// instance.
     package mutating func flowHostRelease(where matches: (BarrierKey) -> Bool, _ turn: inout Turn<Self>) -> [ReleasedWait<Self>] {
-        turn.release(matching: { key, payload in matches(key) && !ownsWait(key, payload) })
+        turn.release(matching: { key, payload in
+            if case .host = payload { matches(key) } else { false }
+        })
     }
 
     /// A queued resume: the seam, then the gate runs again. A resume input the engine didn't
@@ -928,10 +936,20 @@ extension FlowHost {
 
     /// `handleWaitEnded`'s forward. A flow's wait ends by its timeout or a withdraw here; the
     /// end's walk takes every flow wait, so `.ended` and `.answered` never come for one (§4.6).
-    /// False: the wait isn't a flow's, nothing was done, and the host ends its own waiter. A
-    /// host's `handleWaitEnded` calls this first and returns when it is true (`FlowHost`).
+    /// False: the wait is the host's own (`.host`), nothing was done, and the host ends its
+    /// waiter. True: a `.flow` wait, which the engine handled. A host's `handleWaitEnded` calls
+    /// this first and returns when it is true (`FlowHost`).
     package mutating func flowWaitEnded(_ ended: ReleasedWait<Self>, _ why: WaitEnd, _ turn: inout Turn<Self>) -> Bool {
-        guard case .flow(let instance) = ended.payload, let record = flows.records[instance] else { return false }
+        // False is exactly `.host`: a `.flow` wait is the engine's, on record or not.
+        guard case .flow(let instance) = ended.payload else { return false }
+        guard let record = flows.records[instance] else {
+            // A `.flow` wait no instance owns (a host filed one itself; the engine leaves none):
+            // counted, and its caller answered where the hook owes the answer, as the default
+            // hook does.
+            flows.strayFlowWaits += 1
+            if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
+            return true
+        }
         switch why {
         case .ended, .answered:
             flows.waitEndedForAFlow += 1
@@ -1067,6 +1085,10 @@ extension FlowHost {
         supersedes: ((any FlowValue) -> FlowScope)?, takesHold: String?,
         _ staging: inout FlowStaging<Self>
     ) -> (any Error)? {
+        // The first claim wins: a link whose instance already has a scope claims nothing. The
+        // builder refuses a flow with two claiming links (`flowClaimsError`, D46), so this is
+        // reached twice only by a gate's link running again, or by a hand-built definition,
+        // which keeps the first.
         if let supersedes, record.scope == nil {
             let scope = supersedes(input)
             record.scope = scope
@@ -1220,14 +1242,17 @@ extension FlowHost {
 
 extension FlowHost {
     mutating func finishStep(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
-        #if DEBUG
-        endLostWaits(&staging, &turn)
-        #endif
         // Fail-stop: a recorded failure settles the step, whatever the check reads now.
         let recorded = rule(.failStop) && !mutant(.finishTrustsCheck) ? flows.landFailure : nil
         if let failure = recorded ?? flowFinalCheck(turn.behavior) {
             settle(&staging, failure, &turn)
         } else {
+            #if DEBUG
+            // Only in a step that commits: an exit staged in a step that settles is dropped, and
+            // the same lost wait would be found and counted again at every later step. The exit
+            // is the framework's answer, so it runs no user code after the check.
+            endLostWaits(&staging, &turn)
+            #endif
             // D27: the commit runs no injected code. It files its waits without their diagnostic
             // and reads no clock (part 1 took the sample); the witness counts a commit that did.
             let sampled = turn.core.hasSampledClock
@@ -1245,16 +1270,24 @@ extension FlowHost {
     /// on record as parked whose waiter is no longer registered, and that this step didn't
     /// touch, lost its wait outside the engine (a host's `Turn.release(where:)` on a shared key,
     /// or a `handleWaitEnded` that didn't forward). A released wait steps no hook, so nothing
-    /// else can see it. The instance ends here with `FlowError.waitLost`, in part 1, like any
-    /// framework exit.
+    /// else can see it. The instance ends here with `FlowError.waitLost`, a framework exit
+    /// staged right before the commit.
     mutating func endLostWaits(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         guard flows.rules == .all, flows.mutations.isEmpty, !staging.isEndStep else { return }
-        for id in flows.records.keys.sorted() {
-            guard var record = flows.records[id], let key = record.waitKey, let caller = record.caller,
+        var lost: [FlowInstanceID] = []
+        for (id, record) in flows.records {
+            guard let key = record.waitKey, let caller = record.caller,
                   !record.awaitingEnd, !record.resumeQueued,
                   staging.writes[id] == nil, !staging.removed.contains(where: { $0.0 == id }),
                   !staging.consumedWaits.contains(id) else { continue }
             if let entry = turn.core.rt.barrierWaiters[caller], entry.key == key, case .flow(id) = entry.payload { continue }
+            // A wait that ended and whose hook hasn't stepped yet isn't lost: the hook comes.
+            if turn.core.rt.settling[caller] != nil { continue }
+            lost.append(id)
+        }
+        // Empty on a correct host; only what was found is ordered.
+        for id in lost.sorted() {
+            guard var record = flows.records[id] else { continue }
             flows.lostWaits += 1
             record.waitKey = nil
             record.waitDeadline = nil
@@ -1573,6 +1606,7 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.mismatches)
             PlainDataCheck.field(table.staleTimers)
             PlainDataCheck.field(table.lostWaits)
+            PlainDataCheck.field(table.strayFlowWaits)
             PlainDataCheck.field(table.nextInstance)
             PlainDataCheck.field(table.nextFiling)
             PlainDataCheck.field(table.nextInputTurn)

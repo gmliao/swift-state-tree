@@ -13,8 +13,13 @@ struct HostWaiterMachine: FlowHost {
     enum Input: Sendable {
         /// A normal call: begins the one-gate flow, which waits on "k".
         case begin
-        /// A normal call: the host's own waiter on `key`.
-        case park(key: String)
+        /// A normal call: begins the flow whose gate waits on "k" for five seconds at most.
+        case beginTimed
+        /// A normal call: the host's own waiter on `key`, with a budget in seconds if given.
+        case park(key: String, timeoutSeconds: Int64? = nil)
+        /// A normal call that waits on `key` holding `.flow` of the instance on record: a wait
+        /// the host files as a flow's, which the engine never does on a second key.
+        case fileFlowWait(key: String)
         case flowRelease
         case flowEnd
         /// The core's plain `endAll`, without the engine's walk (control 2).
@@ -45,7 +50,7 @@ struct HostWaiterMachine: FlowHost {
 
     func inputPolicy(for input: Input) -> InputPolicy<String> {
         switch input {
-        case .begin, .park: .normal(waitsFor: nil, belongsTo: nil)
+        case .begin, .beginTimed, .park, .fileFlowWait: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
     }
@@ -54,9 +59,14 @@ struct HostWaiterMachine: FlowHost {
         switch input {
         case .begin:
             flowBegin(0, caller: turn.input, value: 7, &turn)
-        case .park(let key):
+        case .beginTimed:
+            flowBegin(1, caller: turn.input, value: 7, &turn)
+        case .park(let key, let seconds):
             host = turn.input
-            _ = turn.wait(turn.input!, on: key, holding: .host(hostWaiterTicket))
+            _ = turn.wait(turn.input!, on: key, holding: .host(hostWaiterTicket), timeout: seconds.map { .seconds($0) })
+        case .fileFlowWait(let key):
+            host = turn.input
+            if let instance = flows.records.keys.first { _ = turn.wait(turn.input!, on: key, holding: .flow(instance)) }
         case .flowRelease:
             flowRelease(where: { $0 == "k" }, &turn)
         case .flowEnd:
@@ -93,14 +103,17 @@ struct HostWaiterMachine: FlowHost {
     }
 
     static func flowDefinitions(_: HostWaiterFlags) -> [FlowDefinition<HostWaiterMachine>] {
-        let gate: FlowLink<HostWaiterMachine> = .gate("g", maxRuns: 2) { _, value, wake in
-            wake.isFirst ? .wait("k", timeout: nil) : .open(value)
+        func flow(_ name: String, timeout: Duration?) -> FlowDefinition<HostWaiterMachine> {
+            let gate: FlowLink<HostWaiterMachine> = .gate("g", maxRuns: 2) { _, value, wake in
+                wake.isFirst ? .wait("k", timeout: timeout) : .open(value)
+            }
+            return FlowDefinition(name: name, links: [gate], commitLink: 0,
+                                  onDrain: { _, _ in .refused(TurnError.closed) },
+                                  onSuperseded: { _, _ in .refused(TurnError.closed) },
+                                  onCancelled: { _, _ in .failed(CancellationError()) },
+                                  onFailure: { _, _, error in .failed(error) })
         }
-        return [FlowDefinition(name: "d36", links: [gate], commitLink: 0,
-                               onDrain: { _, _ in .refused(TurnError.closed) },
-                               onSuperseded: { _, _ in .refused(TurnError.closed) },
-                               onCancelled: { _, _ in .failed(CancellationError()) },
-                               onFailure: { _, _, error in .failed(error) })]
+        return [flow("d36", timeout: nil), flow("d36 timed", timeout: .seconds(5))]
     }
     static func flowKey(_ instance: FlowInstanceID) -> String { "\(instance)" }
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
