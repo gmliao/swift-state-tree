@@ -4182,7 +4182,17 @@ extension KeeperCoreDifferentialTests {
         if settleCase == .settleCheck {
             corePort.armWitnessReentry(source)
         }
-        func describe(_ outcome: KeeperSettleTurnOutcome<CoreDiffState>) -> String {
+        func describe(_ outcome: KeeperSettleTurnOutcome) -> String {
+            switch outcome {
+            case .settled(_, _, _, let planned): "settled planned=\(planned)"
+            case .timedOut: "timedOut"
+            case .released: "released"
+            case .closed(let failure): "closed \(failure.map { "\($0.kind)" } ?? "-")"
+            case .refused(let refusal): "refused \(refusal)"
+            case .failed(let failure): "failed \(failure.kind)"
+            }
+        }
+        func describe(_ outcome: LandSettleTurnOutcome<CoreDiffState>) -> String {
             switch outcome {
             case .settled(_, _, _, let planned): "settled planned=\(planned)"
             case .timedOut: "timedOut"
@@ -5477,7 +5487,18 @@ struct KeeperFacadeSyncEntryTests {
         var testDescription: String { rawValue }
     }
 
-    private static func describe(_ outcome: KeeperSettleTurnOutcome<CoreDiffState>) -> String {
+    private static func describe(_ outcome: KeeperSettleTurnOutcome) -> String {
+        switch outcome {
+        case .settled(_, _, _, let planned): "settled planned=\(planned)"
+        case .timedOut: "timedOut"
+        case .released: "released"
+        case .closed(let failure): "closed \(failure.map { "\($0.kind)" } ?? "-")"
+        case .refused(let refusal): "refused \(refusal)"
+        case .failed(let failure): "failed \(failure.kind)"
+        }
+    }
+
+    private static func describe(_ outcome: LandSettleTurnOutcome<CoreDiffState>) -> String {
         switch outcome {
         case .settled(_, _, _, let planned): "settled planned=\(planned)"
         case .timedOut: "timedOut"

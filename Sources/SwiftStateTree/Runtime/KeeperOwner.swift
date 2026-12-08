@@ -90,7 +90,7 @@ extension LiveLandTurns {
     /// `LandKeeper.settleTurn(via:fence:)`: the `.settle` query. Refused during a step, it
     /// answers `.closed` with the land's failure now, as the keeper's refused settle does (the
     /// step applies the refusal's failure after the call returns).
-    func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome<State> {
+    func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
         guard !refusesDuringStep("settleTurn") else { return .closed(store.drainFlag.failure) }
         guard let owner = ownerKeeper else { return .closed(store.drainFlag.failure) }
         guard case let .settle(outcome) = query(.settle(port: port, owner: owner, generation: fence.generation, deadline: fence.deadline)) else {

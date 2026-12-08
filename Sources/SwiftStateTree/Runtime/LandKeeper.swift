@@ -1417,7 +1417,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// the adapter's kept-events check own those). A plan that throws ends the land in this turn,
     /// as does a callback into the keeper during the settle's port calls (`.failed`); a settle
     /// requested from such a callback is refused (#700 K1b-5a).
-    package func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome<State> {
+    package func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> LandSettleTurnOutcome<State> {
+        LandSettleTurnOutcome(coreSettleTurn(via: port, fence: fence))
+    }
+
+    private func coreSettleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.settleTurn(via: port, fence: fence) } }
         // A settle requested while a turn body runs (a callback during a port call) would nest a
@@ -3368,11 +3372,28 @@ package struct KeeperSettleFence: Sendable {
     }
 }
 
-/// What `settleTurn(via:fence:)` did.
-package enum KeeperSettleTurnOutcome<State: StateNodeProtocol>: Sendable {
+/// What the core's settle did (#1097 step 4: not generic; the facade's
+/// `LandSettleTurnOutcome<State>` gives the state back typed).
+package enum KeeperSettleTurnOutcome: Sendable {
     /// The settle phase ran on `state`, the copy taken in the turn, with the last committed
     /// tick and the transport's membership epoch read in the same segment. `planned`: false
     /// for a land with no members (nothing was planned and the dirty flags stay).
+    case settled(state: any StateNodeProtocol, tickId: Int64, membershipEpoch: UInt64, planned: Bool)
+    /// The settle's deadline passed.
+    case timedOut
+    /// `generation` is no longer the active freeze, or the land isn't frozen.
+    case released
+    /// The land isn't live, failed (its failure) or is draining (nil).
+    case closed(LandFailure?)
+    /// The transport refused the settle; nothing was planned.
+    case refused(InTurnSettleRefusal)
+    /// The settle's plan threw; the land ended in this turn on this failure.
+    case failed(LandFailure)
+}
+
+/// What `LandKeeper.settleTurn(via:fence:)` did: the core's outcome with the state typed.
+package enum LandSettleTurnOutcome<State: StateNodeProtocol>: Sendable {
+    /// See `KeeperSettleTurnOutcome.settled`.
     case settled(state: State, tickId: Int64, membershipEpoch: UInt64, planned: Bool)
     /// The settle's deadline passed.
     case timedOut
@@ -3384,6 +3405,19 @@ package enum KeeperSettleTurnOutcome<State: StateNodeProtocol>: Sendable {
     case refused(InTurnSettleRefusal)
     /// The settle's plan threw; the land ended in this turn on this failure.
     case failed(LandFailure)
+
+    /// The core's outcome, one case for one; the only map. The core's state is this land's.
+    init(_ outcome: KeeperSettleTurnOutcome) {
+        switch outcome {
+        case let .settled(state, tickId, membershipEpoch, planned):
+            self = .settled(state: state as! State, tickId: tickId, membershipEpoch: membershipEpoch, planned: planned)
+        case .timedOut: self = .timedOut
+        case .released: self = .released
+        case let .closed(failure): self = .closed(failure)
+        case let .refused(refusal): self = .refused(refusal)
+        case let .failed(failure): self = .failed(failure)
+        }
+    }
 }
 
 /// What a join carries from its insert to its OnJoin append (J3 → J4).
@@ -7567,7 +7601,7 @@ extension KeeperModel {
         port: any LandKeeperTransport,
         fence: KeeperSettleFence,
         owner: (any AnyObject & Sendable)? = nil
-    ) -> KeeperSettleTurnOutcome<State> {
+    ) -> KeeperSettleTurnOutcome {
         requestedSyncTurnsForTesting[.settle, default: 0] += 1
         // The drain's closing rule (Review r2 on #987): a failed initialization whose teardown
         // hasn't set the drain flag yet is closed too.
@@ -7618,7 +7652,7 @@ extension KeeperModel {
         case .answered(let answer):
             recording = answer
         }
-        let outcome: KeeperSettleTurnOutcome<State>
+        let outcome: KeeperSettleTurnOutcome
         switch callOut(behavior, &side, &outputs, { _, _ in
             settlePort.runSettlePhaseInTurn(state: copy, settle: InTurnSettle(generation: fence.generation), recording: recording)
         }) {
