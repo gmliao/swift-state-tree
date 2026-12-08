@@ -376,7 +376,7 @@ public final class TurnCore<M: TurnMachine> {
     #endif
     @usableFromInline package var onMailboxWakeForTesting: (() -> Void)?
     /// Tests: called on the actor when the epilogue schedules a remainder wake (for mail a spent
-    /// budget left), so a test counts it as it is scheduled. The closure it returns is awaited at
+    /// budget left, or that a closing check found, #1093), so a test counts it as it is scheduled. The closure it returns is awaited at
     /// the start of that wake's task, before it hops onto the actor, so a test can hold the wake.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
@@ -769,9 +769,9 @@ public final class TurnCore<M: TurnMachine> {
 @usableFromInline enum OwnJobKind: Sendable {
     /// A continuation job (`continueBatch`).
     case continuation
-    /// The mailbox wake a post that found the mailbox empty scheduled.
+    /// The mailbox wake a post scheduled: it found the mailbox empty and no span checking it.
     case edgeWake
-    /// The epilogue's wake for mail a spent budget left.
+    /// The epilogue's wake for mail left: by a spent budget, or found by a closing check (#1093).
     case remainderWake
 }
 

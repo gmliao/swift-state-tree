@@ -2,9 +2,12 @@
 // for mail left (plan `Notes/plans/2026-12-05-mailbox-scheduled-state.md`, rev 1.4).
 
 import Foundation
-@testable import SwiftStateTurns
+import SwiftStateTurns
 import Testing
 
+#if DEBUG
+// The seams these set are called in debug builds only, so the helpers exist only there: a
+// release-built test can't call them and silently get no hold (#1112 r2).
 extension MailboxActor {
     /// Holds every edge wake at its job start, after its count: each opens "edge #n", then
     /// waits for "edge go". Debug builds only call the seam.
@@ -24,6 +27,7 @@ extension MailboxActor {
         core.onBeforeCloseCheckForTesting = { once.take()?() }
     }
 }
+#endif
 
 @Suite("Turn core: a post the running span will take needs no wake (#1093)", .timeLimit(.minutes(1)))
 struct MailboxCloseCheckTests {
@@ -41,6 +45,8 @@ struct MailboxCloseCheckTests {
         await a.holdEdgeWakes()
         await a.send(.script([.postChain("c", from: 1, through: n)]))
         await a.fixture.reach("flushed end c")
+        // The seed's task starts off the actor: its arrival is reached, not assumed.
+        await a.fixture.reach("edge #1")
         let starts = await a.ownJobStarts
         #expect(starts.edgeWakes == 1, "a self-post made its own wake")
         #expect(starts.remainderWakes == (n + 7) / 8 - 1)
@@ -62,9 +68,14 @@ struct MailboxCloseCheckTests {
         await a.atNextClose { [a] in _ = a.post(MailNote("M2", then: [.note("M2 stepped")])) }
         await a.send(.script([.postChain("c", from: 1, through: 1)]))
         await a.fixture.reach("flushed M2 stepped")
-        #expect(await a.ownJobStarts.remainderWakes == 1, "M2 stepped without the close's wake")
-        #expect(a.fixture.isOpen("edge #1") && !a.fixture.isOpen("wake #2"), "the seed's wake ran first")
+        // The seed arrived and is held short of its entry ("edge go" is closed), so it took no mail.
+        await a.fixture.reach("edge #1")
+        let starts = await a.ownJobStarts
+        #expect(starts.remainderWakes == 1, "M2 stepped without the close's wake")
+        #expect(starts.edgeWakes == 1, "M2 made a wake of its own: its post didn't see the span checking")
+        #expect(!a.fixture.isOpen("wake #2"), "the seed's wake ran first")
         a.fixture.open("edge go")
+        await a.fixture.reach("wake #2")
     }
     #endif
 
@@ -80,11 +91,14 @@ struct MailboxCloseCheckTests {
         await a.send(.script([.postChain("c", from: 1, through: 1)]))
         await a.fixture.reach("flushed end c")
         // The seed's wake (for `c1`, which the span took) runs and finds the mailbox empty, so only
-        // B's own wake can take B.
+        // B's own wake can take B. "wake #1" opens at the top of that entry: the hop below lets it
+        // finish before B appends.
         await a.fixture.reach("wake #1")
+        #expect(await a.stats.emptyMailboxWakes == 1, "the seed's wake took mail")
         a.fixture.open("append go")
         #expect(await late.value)
         await a.fixture.reach("flushed B stepped")
+        #expect(await a.ownJobStarts.edgeWakes == 2, "B stepped without a wake of its own")
         #expect(a.mailbox?.checkingForTesting == false)
     }
 
@@ -100,11 +114,13 @@ struct MailboxCloseCheckTests {
         let record = live.records.entries
         #expect(record.count == 20)
         let replay = await MailboxActor.started(mailboxCapacity: 8, replay: record)
+        // Counted where the epilogue schedules it, not when its task starts.
+        await replay.holdRemainderWakes()
         await replay.send(.script([.postChain("c", from: 1, through: 20)]))
         await replay.finishReplay()
         let liveLog = await live.log
         #expect(await replay.log == liveLog)
         #expect(replay.records.diverged.isEmpty, "\(replay.records.diverged)")
-        #expect(await replay.ownJobStarts.remainderWakes == 0, "a replay segment woke for physical mail")
+        #expect(!replay.fixture.isOpen("remainder #1"), "a replay segment scheduled a wake for physical mail")
     }
 }

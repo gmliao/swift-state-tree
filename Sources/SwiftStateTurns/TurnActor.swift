@@ -220,7 +220,8 @@ extension TurnActor {
 
     /// The mailbox's wake: an ordinary entry. It finds the mailbox empty when an entry took the
     /// mail first (`emptyMailboxWakes`), and ends through the epilogue either way. `remainder`:
-    /// the epilogue's wake for mail a spent budget left, which owns `mailboxWakeScheduled`; a
+    /// the epilogue's wake for mail left (by a spent budget, or found by a closing check), which
+    /// owns `mailboxWakeScheduled`; a
     /// post's wake leaves the flag alone, so it can't clear it while a remainder wake is pending.
     @inlinable func mailboxWoke(remainder: Bool = false) {
         let core = self.core

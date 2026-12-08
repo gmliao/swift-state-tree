@@ -90,7 +90,9 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
 
     /// The closing check of a span that removed mail (#1093), in one critical section: it clears
     /// `checking` and returns whether mail is left, which a post that saw `checking` scheduled
-    /// no wake for. The span then wakes for it.
+    /// no wake for. The span then wakes for it. One section matters in one direction only: a
+    /// count read before the clear could miss a post made between the two, and lose its wake; a
+    /// clear before the read only lets a post between them wake as well (a redundant wake).
     @usableFromInline package func closeCheck() -> Bool {
         lock.lock()
         defer { lock.unlock() }
