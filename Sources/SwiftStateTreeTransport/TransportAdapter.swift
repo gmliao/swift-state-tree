@@ -4440,6 +4440,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// caches already written are the failing land's; nothing visible from outside follows.
     /// The commit's own log lines, its lifecycle-log records and the writer's ceiling lines
     /// included, are emitted after it (`logAfterCommit`).
+    ///
+    /// After it, but still inside the keeper's call out for the phase (the in-turn phase, a
+    /// sync-only turn, a freeze's settle). A deferred handler that calls the facade there is a
+    /// re-entry in that call, so the keeper takes the call as refused and records nothing of
+    /// the phase, while this commit has already flipped its joins and enqueued its frames: the
+    /// wire has a phase the sync stream doesn't (#1105). The land fails right after either
+    /// way. The aligned shape, log lines staged in the plan and emitted by the keeper after it
+    /// records and applies the phase, is #1105's follow-up.
     private func commitSyncPhase(_ plan: SyncPhasePlan, isSyncCycle: Bool) throws {
         // A log handler is user code, which may call the keeper's facade and close the gate. The
         // log lines this commit produces wait until it ends, so none runs between the gate check
