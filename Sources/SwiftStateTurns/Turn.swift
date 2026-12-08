@@ -184,12 +184,13 @@ public struct Turn<M: TurnMachine>: ~Copyable {
 
     /// `TurnWork.effects`, read inside a step: the untracked effects in flight, this step's own
     /// `run` calls included. In the step of a worker's result that worker is no longer counted:
-    /// the last result's step reads 0, and one that runs the next effect reads 0 before its
-    /// `run` and 1 after. For a machine's test wait that it answers in its steps (#1136), with
-    /// two limits:
-    /// - Such a wait is never re-checked for a worker that returns nothing, since no step runs
-    ///   for it. It needs every counted worker to return an input, or the actor's own
-    ///   `waitForQuiescence(.effects)`.
+    /// when it was the only untracked effect out, its result's step reads 0, and one that runs
+    /// the next effect reads 0 before its `run` and 1 after. For a machine's test wait that it
+    /// answers in its steps (#1136), with two limits:
+    /// - Such a wait isn't guaranteed a re-check when a worker returns nothing: no step runs
+    ///   for that return (on a machine without a mailbox its entry's segment may step other
+    ///   inputs, which is not a re-check to rely on). It needs every counted worker to return an
+    ///   input; otherwise use the actor's own `waitForQuiescence(.effects)`.
     /// - It is for a test's wait only, never for state or outputs. A worker that returns nothing
     ///   on a machine with a mailbox lowers it without an entry of its own, so a replay can read
     ///   another value in the same step.
