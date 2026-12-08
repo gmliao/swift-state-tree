@@ -69,6 +69,7 @@ actor MeteredFlowActor: TurnActor {
     var sequence: UInt64? { core.read { $0.pending.first } }
     var retiring: Int { core.read { $0.flows.retiring.count } }
     var strays: Int { core.read { $0.flows.strayFlowWaits } }
+    var lostWaitLooks: Int { core.read { $0.flows.lostWaitLooks } }
 
     func recordFailure() {
         send(.step { host, turn in
@@ -276,7 +277,7 @@ struct FlowPartThreeTests {
         #expect(await raceHangBound(call).map(outcome) == "\(FlowError.waitLost(link: 0))")
     }
 
-    @Test("2,000 begins next to 2,000 intact parked callers compare no more than one key each")
+    @Test("2,000 begins next to 2,000 intact parked callers compare no more than one key each: the lost-wait check reads what changed")
     func idleStepsDontWalkTheParkedWaits() async throws {
         let actor = MeteredFlowActor()
         let n = 2_000
@@ -291,6 +292,8 @@ struct FlowPartThreeTests {
         let counts = actor.behavior.meter.snapshot
         try #require(counts.checks == n)
         #expect(counts.comparisons <= n)
+        // Nothing was removed, so the check had nothing to look at: no walk of the parked waits.
+        #expect(await actor.lostWaitLooks == 0)
         await actor.end()
         try #require(await actor.unanswered == 0)
         for task in parked { _ = await task.result }

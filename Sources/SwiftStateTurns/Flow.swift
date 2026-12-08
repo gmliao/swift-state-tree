@@ -441,6 +441,9 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// after a plain `endAll` a flow's own wait has its `.ended` hook queued, and a mail that
     /// steps first (the engine's end) removes the record before the hook finds it.
     package var strayFlowWaits = 0
+    /// Removed registrations the debug lost-wait check looked at (`endLostWaits`): what its
+    /// steps cost, for the test that pins it to what changed. A release build leaves it at zero.
+    package var lostWaitLooks = 0
     #if DEBUG
     /// String witnesses the tests read: debug builds only, so a release build formats and keeps
     /// none of them (`witness`).
@@ -1347,8 +1350,13 @@ extension FlowHost {
         let recorded = rule(.failStop) && !trustsCheck ? flows.landFailure : nil
         #if DEBUG
         // Part 1: the lost-wait check stages a framework exit, so it runs before the final
-        // check. Not after a recorded failure: the end's walk owns every instance from then on.
-        if recorded == nil { endLostWaits(&staging, &turn) }
+        // check. Not after a recorded failure: the end's walk owns every instance from then on,
+        // and what the journal holds is dropped.
+        if recorded == nil {
+            endLostWaits(&staging, &turn)
+        } else {
+            turn.core.rt.barrierRemovals.removeAll()
+        }
         #endif
         // Rule off (rev 0.3.3): a release commits without a check.
         let checks = !staging.isRelease || rule(.settleClearsEvents)
@@ -1368,25 +1376,41 @@ extension FlowHost {
     }
 
     #if DEBUG
-    /// D36's tripwire, debug builds only (it walks the table in part 1 of every engine step): an
-    /// instance on record as parked whose own registration is no longer in the core's table,
-    /// and that this step didn't touch, lost its wait outside the engine (a host's
-    /// `Turn.release(where:)` on a shared key, or a `handleWaitEnded` that didn't forward). A
-    /// released wait steps no hook, so nothing else can see it. The instance ends here with
-    /// `FlowError.waitLost`, a framework exit staged in part 1; in a step that settles the exit
-    /// is dropped and the instance waits for the land's end, counted once. It compares the
-    /// framework's numbers only.
+    /// D36's tripwire, debug builds only, in part 1 of every engine step: an instance on record
+    /// as parked whose registration left the core's table, and that no step of the engine took
+    /// or ended, lost its wait outside the engine (a host's `Turn.release(where:)` on a shared
+    /// key, or a `handleWaitEnded` that didn't forward). A released wait steps no hook, so
+    /// nothing else can see it. The instance ends here with `FlowError.waitLost`, a framework
+    /// exit staged in part 1; in a step that settles the exit is dropped and the instance waits
+    /// for the land's end, counted once.
+    ///
+    /// It reads the core's journal of removed registrations (turned on at the engine's first
+    /// filing) instead of walking the table: each removal is looked at once, by its ID, so a
+    /// step costs what changed since the last one, and nothing when nothing did. It compares
+    /// the framework's numbers only.
     mutating func endLostWaits(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        if turn.core.rt.barrierRemovals.isEmpty { return }
+        var removals: [(BarrierRegistrationID, BarrierPayload)] = []
+        swap(&removals, &turn.core.rt.barrierRemovals)
+        // The end's walk ends every instance: nothing is lost from here on.
         guard flows.rules == .all, flows.mutations.isEmpty, !staging.isEndStep else { return }
+        flows.lostWaitLooks += removals.count
         var lost: [FlowInstanceID] = []
-        for (id, record) in flows.records {
-            guard record.waitKey != nil, let caller = record.caller,
-                  !record.awaitingEnd, !record.resumeQueued,
-                  staging.writes[id] == nil, !staging.removed.contains(where: { $0.0 == id }),
-                  !staging.consumedWaits.contains(id) else { continue }
-            if ownWait(record, &turn) != nil { continue }
-            // A wait that ended and whose hook hasn't stepped yet isn't lost: the hook comes.
-            if turn.core.rt.settling[caller] != nil { continue }
+        for (registration, payload) in removals {
+            // Only a removal of the registration a record still names can be a loss: a wait the
+            // engine took or ended has its serial cleared or its record removed, and a wait
+            // filed again has another serial.
+            guard let id = payload.flow, let record = flows.records[id],
+                  record.caller == registration.caller, record.waitSerial == registration.serial,
+                  !record.awaitingEnd, !record.resumeQueued else { continue }
+            // Not decided yet, so it stays in the journal: its hook hasn't returned (the hook
+            // comes, and `flowWaitEnded` ends the wait there), or this step has the instance in
+            // hand.
+            if turn.core.rt.settling[registration.caller] != nil || staging.writes[id] != nil
+                || staging.removed.contains(where: { $0.0 == id }) || staging.consumedWaits.contains(id) {
+                turn.core.rt.barrierRemovals.append((registration, payload))
+                continue
+            }
             lost.append(id)
         }
         // Empty on a correct host; only what was found is ordered.
@@ -1464,6 +1488,10 @@ extension FlowHost {
         case .waiting:
             // The registration just made: the record names it from here on.
             record.waitSerial = turn.core.rt.nextBarrierSerial
+            #if DEBUG
+            // The lost-wait check reads the removals from now on (`endLostWaits`).
+            if flows.rules == .all, flows.mutations.isEmpty { turn.core.rt.journalsBarrierRemovals = true }
+            #endif
             flows.waitsToReport += 1
             return true
         case .refused(_, .ended):
@@ -1739,6 +1767,7 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.staleTimers)
             PlainDataCheck.field(table.lostWaits)
             PlainDataCheck.field(table.strayFlowWaits)
+            PlainDataCheck.field(table.lostWaitLooks)
             PlainDataCheck.field(table.nextInstance)
             PlainDataCheck.field(table.nextFiling)
             PlainDataCheck.field(table.nextInputTurn)

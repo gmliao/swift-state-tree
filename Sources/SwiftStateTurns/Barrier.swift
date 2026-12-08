@@ -204,6 +204,7 @@ extension Runtime {
             settleBarrierCounts()
             countBarrier(entry.key, added: false)
         }
+        if journalsBarrierRemovals { barrierRemovals.append((BarrierRegistrationID(caller: caller, serial: entry.serial), entry.payload)) }
         if let timer = entry.timer, barrierTimers.removeValue(forKey: timer) != nil, entry.armed, !fired {
             // Its heap entry is stale now. A staged, unarmed one is filtered out at its arm.
             staleDeadlines &+= 1
