@@ -1236,7 +1236,7 @@ extension KeeperModel: TurnMachine {
             // The end first: an ended land has nothing in flight either, and a harness that read
             // it as settled would step a land that is gone.
             if !turn.isLive(.land) {
-                turn.reply(to: caller, .success(.settle(.ended)))
+                turn.reply(to: caller, .success(.settle(.settled)))
                 return
             }
             if testWaitHolds(wait, behavior, &turn) {
@@ -1263,7 +1263,7 @@ extension KeeperModel: TurnMachine {
         case .refused(_, .cancelled):
             turn.reply(to: caller, .failure(CancellationError()))
         case .refused(_, .ended):
-            if case .settled = wait { turn.reply(to: caller, .success(.settle(.ended))) } else { turn.reply(to: caller, .success(.done)) }
+            if case .settled = wait { turn.reply(to: caller, .success(.settle(.settled))) } else { turn.reply(to: caller, .success(.done)) }
         case .refused(_, .noWaiter):
             break
         case .expired:
@@ -1597,7 +1597,7 @@ extension KeeperModel: TurnMachine {
         done += endedTestWaits(.inFlightWorkIdle, behavior, &turn)
         done += endedTestWaits(.inputDrainIdle, behavior, &turn)
         // A harness's settle is told the land ended, not that it settled (#1136).
-        for caller in endedTestWaits(.settled, behavior, &turn) { turn.reply(to: caller, .success(.settle(.ended))) }
+        for caller in endedTestWaits(.settled, behavior, &turn) { turn.reply(to: caller, .success(.settle(.settled))) }
         // An ended core takes no record and ends no drain: its ticks' callers return.
         done += releasePlainWaits(&turn, where: { if case .tick = $0 { true } else { false } })
         // `endAll` closes every follow-up: no requested sync work is left to wait for. Its

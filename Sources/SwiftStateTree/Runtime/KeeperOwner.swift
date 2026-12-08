@@ -447,7 +447,7 @@ extension LiveLandTurns {
         } catch is CancellationError {
             return nil
         } catch {
-            return .ended
+            return .settled
         }
     }
 
@@ -456,9 +456,13 @@ extension LiveLandTurns {
         store.testHooks.settleWaitParked = hook
     }
 
-    /// The harness's join counts: arrived, and finished.
-    func harnessJoinCounts() -> (arrived: Int, finished: Int) {
-        (store.testHooks.harnessJoinsArrived, store.testHooks.harnessJoinsFinished)
+    /// Where the land stands for a harness, read between steps.
+    func standingForHarness() -> KeeperHarnessStanding {
+        let hooks = store.testHooks
+        return KeeperHarnessStanding(
+            joinsArrived: hooks.harnessJoinsArrived, joinsFinished: hooks.harnessJoinsFinished,
+            effectsInFlight: pendingWork(.effects), heldRuns: hooks.harnessHeldRuns,
+            settleWaitParks: hooks.testWaitParks[.settled, default: 0], settleWaitExits: hooks.testWaitExits[.settled, default: 0])
     }
 
     /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in

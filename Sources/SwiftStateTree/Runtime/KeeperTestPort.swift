@@ -29,11 +29,10 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         return await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() } ?? .hung
     }
 
-    /// The joins that arrived (taken at intake, or returned without being taken) and the joins
-    /// that ended, since the keeper started.
-    package func joinCounts() async -> (arrived: Int, finished: Int) {
-        guard let core = keeper.liveTurns else { return (0, 0) }
-        return await core.harnessJoinCounts()
+    /// Where the land stands, read between steps.
+    package func standing() async -> KeeperHarnessStanding {
+        guard let core = keeper.liveTurns else { return KeeperHarnessStanding() }
+        return await core.standingForHarness()
     }
 
     /// Tells the keeper, in a step, that resolver runs parked on a harness hold (positive) or
@@ -48,6 +47,32 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     package func onSettleWaitParked(_ hook: (@Sendable () -> Void)?) async {
         guard let core = keeper.liveTurns else { return }
         await core.setSettleWaitParkedHook(hook)
+    }
+}
+
+/// Where a land stands for a test harness (`KeeperTestPort.standing`).
+package struct KeeperHarnessStanding: Sendable, Equatable {
+    /// Joins that arrived: their input stepped, or they returned without being taken.
+    package var joinsArrived = 0
+    /// Joins that ended: answered by a step, or returned without being taken.
+    package var joinsFinished = 0
+    /// Untracked effects in flight (`TurnWork.effects`).
+    package var effectsInFlight = 0
+    /// Resolver runs parked on a harness hold, as the keeper was told.
+    package var heldRuns = 0
+    /// Settle waits that parked, and that left (answered, withdrawn or ended), since the start.
+    package var settleWaitParks = 0
+    package var settleWaitExits = 0
+
+    package init() {}
+
+    init(joinsArrived: Int, joinsFinished: Int, effectsInFlight: Int, heldRuns: Int, settleWaitParks: Int, settleWaitExits: Int) {
+        self.joinsArrived = joinsArrived
+        self.joinsFinished = joinsFinished
+        self.effectsInFlight = effectsInFlight
+        self.heldRuns = heldRuns
+        self.settleWaitParks = settleWaitParks
+        self.settleWaitExits = settleWaitExits
     }
 }
 
