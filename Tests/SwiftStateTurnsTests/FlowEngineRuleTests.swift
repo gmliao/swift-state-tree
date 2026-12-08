@@ -19,19 +19,22 @@ private final class Count: @unchecked Sendable {
     var count: Int { lock.withLock { value } }
 }
 
+/// The carried value as the probe's `Int` (the engine holds it erased, plan §4.1).
+private func int(_ value: any FlowValue) -> Int { value as! Int }
+
 /// The probe's exits: the join's answers (plan §3.1).
 private struct ProbeExits {
-    let onDrain: @Sendable (FlowProbeMachine, Int) -> FlowExit<Int> = { _, _ in .refused(ProbeRefusal.landShuttingDown) }
-    let onSuperseded: @Sendable (FlowProbeMachine, Int) -> FlowExit<Int> = { _, _ in .refused(ProbeRefusal.superseded) }
-    let onCancelled: @Sendable (FlowProbeMachine, Int) -> FlowExit<Int> = { _, _ in .failed(CancellationError()) }
-    let onFailure: @Sendable (FlowProbeMachine, Int, any Error) -> FlowExit<Int> = { _, _, error in .failed(error) }
+    let onDrain: @Sendable (FlowProbeMachine, Int) -> FlowExit<any FlowValue> = { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+    let onSuperseded: @Sendable (FlowProbeMachine, Int) -> FlowExit<any FlowValue> = { _, _ in .refused(ProbeRefusal.superseded) }
+    let onCancelled: @Sendable (FlowProbeMachine, Int) -> FlowExit<any FlowValue> = { _, _ in .failed(CancellationError()) }
+    let onFailure: @Sendable (FlowProbeMachine, Int, any Error) -> FlowExit<any FlowValue> = { _, _, error in .failed(error) }
 }
 
 private func intake(scope: String? = nil) -> FlowLink<FlowProbeMachine> {
-    var supersedes: (@Sendable (Int) -> FlowScope)?
+    var supersedes: (@Sendable (any FlowValue) -> FlowScope)?
     if let scope { supersedes = { _ in FlowScope(scope) } }
-    let validate: @Sendable (FlowProbeMachine, Int) -> FlowVerdict<Int> = { _, value in .accept(value) }
-    let apply: @Sendable (inout FlowProbeMachine, Int, Int) -> Int = { model, value, _ in
+    let validate: @Sendable (FlowProbeMachine, any FlowValue) -> FlowVerdict<any FlowValue> = { _, value in .accept(value) }
+    let apply: @Sendable (inout FlowProbeMachine, any FlowValue, any FlowValue) -> any FlowValue = { model, value, _ in
         model.reservations += 1
         return value
     }
@@ -40,20 +43,20 @@ private func intake(scope: String? = nil) -> FlowLink<FlowProbeMachine> {
 
 /// The takeover's gate: waits once on "leave" (with `timeout`), then opens. `runs` counts its body.
 private func takeover(timeout: Duration? = nil, runs: Count = Count()) -> FlowLink<FlowProbeMachine> {
-    .gate("takeover", maxRuns: 2) { _, value, waited in
+    .gate("takeover", maxRuns: 2) { _, value, wake in
         runs.bump()
-        return waited ? .open(value) : .wait("leave", timeout: timeout)
+        return wake.isFirst ? .wait("leave", timeout: timeout) : .open(value)
     }
 }
 
 private func join(runsIn: FlowRunsIn = .completion, deadline: Duration? = nil, fails: Bool = false, acts: Bool = false,
                   validates: Count = Count()) -> FlowLink<FlowProbeMachine> {
     .prepare("join", deadline: deadline, runsIn: runsIn,
-             prepare: { _, value in ProbeRequest(gate: "g\(value)", value: value, fails: fails, acts: acts) },
+             prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value), fails: fails, acts: acts) },
              decision: FlowDecision(validate: { _, value in
                  validates.bump()
                  return .accept(value)
-             }, apply: { model, value, _ in model.committed.append(value); return value }))
+             }, apply: { model, value, _ in model.committed.append(int(value)); return value }))
 }
 
 private func definition(_ links: [FlowLink<FlowProbeMachine>], commitLink: Int? = nil, kind: FlowKind = .flow) -> FlowDefinition<FlowProbeMachine> {
@@ -73,7 +76,7 @@ private func joinFlow(runsIn: FlowRunsIn = .completion, deadline: Duration? = ni
 
 private let insert: FlowLink<FlowProbeMachine> = .validate("insert", supersedes: nil, takesHold: nil, decision: FlowDecision(
     validate: { _, value in .accept(value) },
-    apply: { model, value, _ in model.committed.append(value); return value }))
+    apply: { model, value, _ in model.committed.append(int(value)); return value }))
 
 /// The join with a synchronous commit link right after the gate: the resume's step runs both.
 private func syncCommitFlow() -> FlowDefinition<FlowProbeMachine> {
@@ -123,7 +126,7 @@ private func answer(_ task: Task<Int, any Error>) async -> String {
 
 /// The instance that `value` began, and its caller.
 private func instance(of value: Int, _ actor: FlowProbeActor) async -> (FlowInstanceID, FlowRecord<FlowProbeMachine>)? {
-    await actor.flows.records.first { $0.value.value == value }.map { ($0.key, $0.value) }
+    await actor.flows.records.first { int($0.value.value) == value }.map { ($0.key, $0.value) }
 }
 
 private func caller(of value: Int, _ actor: FlowProbeActor) async -> InputID? {
@@ -618,7 +621,7 @@ struct FlowEngineRuleTests {
     @Test("MF-3: a completion step whose final check fails files no next request: requests are filed at the commit")
     func failedCheckFilesNoNextRequest() async {
         let notify: FlowLink<FlowProbeMachine> = .prepare("notify", deadline: nil, runsIn: .completion,
-                                                           prepare: { _, value in ProbeRequest(gate: "n\(value)", value: value) },
+                                                           prepare: { _, value in ProbeRequest(gate: "n\(value)", value: int(value)) },
                                                            decision: FlowDecision(validate: { _, value in .accept(value) },
                                                                                   apply: { _, value, _ in value }))
         let actor = FlowProbeActor([definition([intake(), join(), notify], commitLink: 1)])
