@@ -1,0 +1,85 @@
+// `@testable`: the cases' steps read the core's own state (`turn.core`) inside a step.
+@testable import SwiftStateTurns
+
+// #1157: a flow host that takes mail, for the order the driver alone makes: a mail's step runs
+// between a wait's removal and its queued hook. The machine alone is in this file; its actor
+// and the cases are in FlowPartThreeTests.swift.
+
+/// Flow 0 parks its caller on the key it is begun with; flow 1 is a trigger's with no link. A
+/// `.step` input and a mail both run the test's closure as the step.
+@PlainData
+@TurnMachine
+struct MailStepFlowMachine: FlowHost {
+    typealias Step = @Sendable (inout MailStepFlowMachine, inout Turn<MailStepFlowMachine>) -> Void
+    enum Input: Sendable {
+        case step(Step)
+        case begin(Int)
+        case resume(FlowInstanceID)
+        case timer(FlowInstanceID, TurnInstant)
+    }
+
+    typealias Effect = Never
+    typealias Output = Never
+    typealias Mail = Step
+    typealias Key = FlowInstanceID
+    typealias Reply = Int
+    typealias BarrierKey = MeteredKey
+    typealias BarrierPayload = FlowWait<Never>
+    typealias FlowRequest = Never
+    typealias Behavior = [FlowDefinition<MailStepFlowMachine>]
+
+    var flows: FlowTable<MailStepFlowMachine> = FlowTable()
+    /// What the lost-wait check read in each of a mail's two begins, and the losses it had
+    /// counted by the mail's end.
+    var looksInMail: [Int] = []
+    var lossesInMail: Int = 0
+
+    static func definitions() -> [FlowDefinition<MailStepFlowMachine>] {
+        func definition(_ name: String, _ links: [FlowLink<MailStepFlowMachine>], caller: Bool) -> FlowDefinition<MailStepFlowMachine> {
+            FlowDefinition(name: name, links: links, call: FlowTypeCheck(Int.self), hasCaller: caller,
+                           onDrain: { _, _ in .failed(TurnError.closed) },
+                           onSuperseded: { _, _ in .failed(TurnError.closed) },
+                           onCancelled: { _, _ in .failed(CancellationError()) },
+                           onFailure: { _, _, error in .failed(error) })
+        }
+        return [
+            definition("wait", [
+                .gate("park", maxRuns: 2) { _, value, wake in
+                    guard let key = value as? Int, wake.isFirst else { return .open(value) }
+                    return .wait(MeteredKey(raw: key), timeout: nil)
+                },
+            ], caller: true),
+            definition("unrelated", [], caller: false),
+        ]
+    }
+
+    func inputPolicy(for _: Input) -> InputPolicy<FlowInstanceID> { .control }
+
+    mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {
+        switch input {
+        case .step(let step): step(&self, &turn)
+        case .begin(let key): flowBegin(0, caller: turn.input, value: key, &turn)
+        case .resume(let id): flowResume(id, &turn)
+        case .timer(let id, let at): flowTimer(id, at: at, &turn)
+        }
+    }
+
+    mutating func handleMail(_ mail: Mail, _ turn: inout MailTurn<Self>) { mail(&self, &turn.turn) }
+
+    mutating func handleWaitEnded(_ wait: ReleasedWait<Self>, _ why: WaitEnd, _ turn: inout Turn<Self>) {
+        _ = flowWaitEnded(wait, why, &turn)
+    }
+
+    static func flowDefinitions(_ behavior: Behavior) -> [FlowDefinition<Self>] { behavior }
+    static func flowKey(_ instance: FlowInstanceID) -> FlowInstanceID { instance }
+    static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
+    static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at) }
+    static func flowEffect(_: FlowSeam, _ request: Never) -> Never { switch request {} }
+    static func flowReply(_ value: any FlowValue) -> Int { value as? Int ?? -999 }
+    func flowIsDraining() -> Bool { false }
+    func flowCallerFlag(_: InputID, _: Behavior) -> Bool { false }
+    func flowFinalCheck(_: Behavior) -> String? { nil }
+    mutating func flowReleaseHold(_: String, of _: FlowInstanceID) {}
+    mutating func flowAppendInputTurn(_: UInt64) {}
+    mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
+}

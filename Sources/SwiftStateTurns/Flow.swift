@@ -435,14 +435,16 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// (`FlowError.waitLost`). A release build doesn't run the check and leaves this at zero.
     package var lostWaits = 0
     /// Flow waits that ended and weren't their instance's own (`flowWaitEnded`'s tripwire: no
-    /// instance on record, or another caller or key than its record's). Only the engine builds
+    /// instance on record, or another registration than its record names). Only the engine builds
     /// a flow's payload, so this stays at zero unless the engine is wrong, a host waited a
-    /// handed payload again for another caller, or the host ended the core around the engine:
+    /// handed payload again, or the host ended the core around the engine:
     /// after a plain `endAll` a flow's own wait has its `.ended` hook queued, and a mail that
     /// steps first (the engine's end) removes the record before the hook finds it.
     package var strayFlowWaits = 0
-    /// Removed registrations the debug lost-wait check looked at (`endLostWaits`): what its
-    /// steps cost, for the test that pins it to what changed. A release build leaves it at zero.
+    /// Journal entries the debug lost-wait check read (`endLostWaits`): one per removal of a
+    /// wait the engine filed, and one more for a removal that waited for its hook or that its
+    /// step had in hand. What the check's steps cost, for the tests that pin it to what
+    /// changed. A release build leaves it at zero.
     package var lostWaitLooks = 0
     #if DEBUG
     /// String witnesses the tests read: debug builds only, so a release build formats and keeps
@@ -745,9 +747,12 @@ extension FlowHost {
         turn.core.rt.settleBarrierCounts()
         // Only the flows' own waits: a host's waiter on those keys stays registered. The
         // records are walked, not the core's table, and `matches` runs once per parked instance.
-        for record in flows.records.values {
-            guard let key = record.waitKey, let own = ownWait(record, &turn), matches(key) else { continue }
-            staging.takes.append(own)
+        // With nobody waiting there is nothing to pick; the release is still a step.
+        if !turn.core.rt.barrierWaiters.isEmpty {
+            for record in flows.records.values {
+                guard let key = record.waitKey, let own = ownWait(record, &turn), matches(key) else { continue }
+                staging.takes.append(own)
+            }
         }
         // Oldest caller first, as the core's release orders them.
         staging.takes.sort { $0.caller.raw < $1.caller.raw }
@@ -1054,7 +1059,8 @@ extension FlowHost {
             if halted(resume: false) {
                 // D48: the wait is consumed and no seam runs (the drain predicate, the caller's
                 // flag and the exit bodies are the host's): the settlement parks the instance
-                // for the land's end, which answers it the failure.
+                // for the land's end. A timed-out caller is answered the failure there; a
+                // withdrawn one already has its cancellation from the core.
                 exit(parked, instance, landFailedExit, &staging, &turn)
             } else {
                 let timeout: FlowExitKind = .failure(FlowError.deadline(link: record.link))
@@ -1359,6 +1365,7 @@ extension FlowHost {
             endLostWaits(&staging, &turn)
         } else {
             turn.core.rt.barrierRemovals.removeAll()
+            turn.core.rt.barrierRemovalsHeld.removeAll()
         }
         #endif
         // Rule off (rev 0.3.3): a release commits without a check.
@@ -1397,8 +1404,13 @@ extension FlowHost {
         var removals: [(BarrierRegistrationID, BarrierPayload)] = []
         swap(&removals, &turn.core.rt.barrierRemovals)
         // The end's walk ends every instance: nothing is lost from here on.
-        guard flows.rules == .all, flows.mutations.isEmpty, !staging.isEndStep else { return }
+        guard flows.rules == .all, flows.mutations.isEmpty, !staging.isEndStep else {
+            turn.core.rt.barrierRemovalsHeld.removeAll()
+            return
+        }
         flows.lostWaitLooks += removals.count
+        // What this step has in hand, as sets: the loop below asks once per removal.
+        let inHand = Set(staging.writes.keys).union(staging.removed.map(\.0)).union(staging.consumedWaits)
         var lost: [FlowInstanceID] = []
         for (registration, payload) in removals {
             // Only a removal of the registration a record still names can be a loss: a wait the
@@ -1407,11 +1419,15 @@ extension FlowHost {
             guard let id = payload.flow, let record = flows.records[id],
                   record.caller == registration.caller, record.waitSerial == registration.serial,
                   !record.awaitingEnd, !record.resumeQueued else { continue }
-            // Not decided yet, so it stays in the journal: its hook hasn't returned (the hook
-            // comes, and `flowWaitEnded` ends the wait there), or this step has the instance in
-            // hand.
-            if turn.core.rt.settling[registration.caller] != nil || staging.writes[id] != nil
-                || staging.removed.contains(where: { $0.0 == id }) || staging.consumedWaits.contains(id) {
+            // Not decided yet. Its hook hasn't returned (the hook comes, and `flowWaitEnded`
+            // ends the wait there): held aside, and the hook's step hands it back, so no step
+            // before that reads it again. Or this step has the instance in hand: read again at
+            // the next step.
+            if turn.core.rt.settling[registration.caller] != nil {
+                turn.core.rt.barrierRemovalsHeld.append((registration, payload))
+                continue
+            }
+            if inHand.contains(id) {
                 turn.core.rt.barrierRemovals.append((registration, payload))
                 continue
             }
@@ -1547,10 +1563,8 @@ extension FlowHost {
                 record.waitKey = nil
                 record.waitSerial = nil
                 record.waitDeadline = nil
-                if waitsForEnd(record) {
-                    flows.records[id] = record
-                    continue
-                }
+                // (An instance that waits for the land's end has no wait to take: the
+                // settlement that marked it consumed its wait.)
                 record.resumeQueued = true
                 record.releasedCancelled = wait.cancelled
                 flows.records[id] = record

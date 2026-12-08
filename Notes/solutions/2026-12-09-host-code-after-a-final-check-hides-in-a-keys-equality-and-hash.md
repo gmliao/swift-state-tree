@@ -47,7 +47,9 @@ The commit both chose and removed. Choosing needs the host's values (which key, 
 - **Ownership is the handle.** "Is this wait the instance's own" used to be a comparison of instance, caller and key at every site that received a payload. It is now "is this the registration the record names", so no site compares a key.
 - **Bookkeeping that needs the host's hash is left for a place where it may run.** The per-key counts are updated from a short list at their next read.
 - **The guard comes first.** A recorded failure is read before any lookup, and the shared exit reads the definitions only in the arms that call them.
-- **The debug check reads what changed.** The core journals removed registrations; the check looks at each once, by ID.
+- **The debug check reads what changed.** The engine watches the registrations it files; the core journals a watched registration's removal; the check looks at each once, by ID.
+
+What #1157 leaves, measured by Review on #1162: the host's `Key` (the instance's queue key) is still hashed in part 3, where the commit queues a resume, starts a key, arms a timer or files a request; and the core's own removals between steps (a reply's claim, a timeout, a withdrawal, the waits ended after `endAll`) still hash the barrier key. The rule as implemented is about the barrier seam of an engine step.
 
 ## Prevention
 
@@ -56,3 +58,5 @@ The commit both chose and removed. Choosing needs the host's values (which key, 
 - **When a commit must not run someone's code, split choose from apply and give the applied thing a framework identity.** If the apply step takes a predicate or a value of theirs, the split isn't done.
 - **Put the fail-stop guard above every lookup, and keep lookups out of the shared tail.** A helper that every branch calls (`exit`) and that begins with a lookup undoes each branch's care.
 - **A per-step check over a whole table is a product.** If it runs every step, it must cost what changed, not what exists; keep a journal keyed by identity.
+- **A list that a later reader drains keeps what its reader would filter out.** The first journal here took every removal and let the reader drop the host's own: it grew while no engine step ran and kept the host's payloads alive past their release, in a debug-only check. Register the interest at the producer (a watch on what the reader filed), so what the reader doesn't want never enters.
+- **A deferred list stays bounded only if every producer's step has a drain.** The per-key count changes were applied at a park and at a release and not at a wake, which also produces them: a run of wakes left about 2N changes each. For each list, name every step that appends and check that each one drains first.

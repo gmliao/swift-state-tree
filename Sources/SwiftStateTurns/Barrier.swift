@@ -23,9 +23,6 @@ public struct ReleasedWait<M: TurnMachine>: Sendable {
         self.cancelled = cancelled
         self.serial = serial
     }
-
-    /// The registration this wait was (#1157).
-    package var registration: BarrierRegistrationID { BarrierRegistrationID(caller: caller, serial: serial) }
 }
 
 /// One registered barrier wait (#1157): its caller, and a serial that is fresh for every
@@ -228,8 +225,9 @@ extension Runtime {
     /// `barrierCounts`. It hashes the host's keys, so it never runs in part 3 of a flow engine
     /// step. It runs in a host's own call (`wait`, `release(where:)`, `waiterCount(on:)`), in
     /// part 1 of an engine step that parks, wakes or releases, and in the core's own removals
-    /// between steps (a withdraw, a timeout, a reply's claim, the end), which are no engine
-    /// step's part 3 and count directly.
+    /// between steps (a withdraw, a timeout, a reply's claim, the waits the driver ends after
+    /// `endAll`), which are no engine step's part 3 and count directly: those still hash the
+    /// barrier key after a step's check, and after a recorded failure too (D47's boundary).
     @inlinable mutating func settleBarrierCounts() {
         if barrierCountChanges.isEmpty { return }
         var changes: [(M.BarrierKey, Bool)] = []
@@ -341,8 +339,10 @@ extension Turn {
 
     /// `release(where:)` with the caller and the payload in the predicate: takes only the waits
     /// whose caller, key and payload `matches`, and leaves every other waiter registered, a
-    /// waiter on the same key included. #954's flow engine releases its own waits with it on a host that also has
-    /// waiters of its own (D36): a wait it would take and then not answer would never come back.
+    /// waiter on the same key included. A flow host releases its own waits with it
+    /// (`flowHostRelease`), and leaves the flows' (D36): a wait it would take and then not
+    /// answer would never come back. Select and apply in one call: `registrations(matching:)`,
+    /// then the removals, which count directly.
     package mutating func release(matching matches: (InputID, M.BarrierKey, M.BarrierPayload) -> Bool) -> [ReleasedWait<M>] {
         // Select, then apply at once: this call's own removals count directly.
         let ids = registrations(matching: matches).map(\.caller)
@@ -441,6 +441,11 @@ extension TurnCore {
                                    cancelled: isCancelled(caller), serial: entry.serial)
         machine.handleWaitEnded(released, why, &turn)
         leaveStep()
+        // The hook has returned: a journaled removal held for it is ready for its reader.
+        if !rt.barrierRemovalsHeld.isEmpty {
+            rt.barrierRemovals.append(contentsOf: rt.barrierRemovalsHeld.filter { $0.0.caller == caller })
+            rt.barrierRemovalsHeld.removeAll { $0.0.caller == caller }
+        }
         if let settled = rt.settling.removeValue(forKey: caller), let answer = settled.answer {
             rt.releasing.insert(caller)
             rt.released.append((caller, answer))
@@ -468,10 +473,6 @@ extension TurnCore {
     /// Tests: the stale-entry count that decides compaction.
     package var staleDeadlinesForTesting: Int { rt.staleDeadlines }
 
-    /// Tests: the removed registrations in the journal (`Runtime.barrierRemovals`).
-    package var barrierRemovalsForTesting: Int { rt.barrierRemovals.count }
-    /// Tests: the key-count changes not yet applied (`Runtime.barrierCountChanges`).
-    package var barrierCountChangesForTesting: Int { rt.barrierCountChanges.count }
     /// Tests: the barrier waiters now, and the cancellation flags set now.
     package var barrierWaitersForTesting: Int { rt.barrierWaiters.count }
     /// Tests: each barrier waiter's key, in admission (`InputID`) order.

@@ -23,7 +23,10 @@ struct MeteredKey: Hashable, Sendable {
     }
 
     func hash(into hasher: inout Hasher) {
-        HostCallMeter.current?.update { if $0.checks > 0 { $0.lateHashes += 1 } }
+        HostCallMeter.current?.update {
+            $0.hashes += 1
+            if $0.checks > 0 { $0.lateHashes += 1 }
+        }
         hasher.combine(raw)
     }
 }
@@ -87,6 +90,9 @@ struct MeteredFlowMachine: FlowHost {
     var failsCheck: Bool = false
     /// False: `handleWaitEnded` doesn't forward to the engine, the mistake `FlowHost` names.
     var forwardsWaitEnded: Bool = true
+    /// True: `handleWaitEnded` begins the trigger's flow before it forwards, an engine step
+    /// that runs while the ended wait's caller is still settling.
+    var beginsBeforeForwarding: Bool = false
     var cancelled: InputID?
     var pending: [UInt64] = []
 
@@ -118,6 +124,7 @@ struct MeteredFlowMachine: FlowHost {
 
     mutating func handleWaitEnded(_ ended: ReleasedWait<Self>, _ why: WaitEnd, _ turn: inout Turn<Self>) {
         HostCallMeter.$current.withValue(flows.landFailure == nil ? nil : turn.behavior.meter) {
+            if beginsBeforeForwarding { flowBegin(1, caller: nil, value: 0, &turn) }
             if forwardsWaitEnded { _ = flowWaitEnded(ended, why, &turn) }
         }
         turn.behavior.fixture.open("wait hook stepped")

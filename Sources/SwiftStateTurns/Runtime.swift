@@ -225,6 +225,11 @@ struct Runtime<M: TurnMachine> {
     /// waits it files and reads what changed, instead of walking its table). A registration
     /// nobody watches (a host's own) is never journaled.
     @usableFromInline var barrierRemovals: [(BarrierRegistrationID, M.BarrierPayload)] = []
+    /// Journaled removals whose hook (`handleWaitEnded`) hasn't returned: the reader puts one
+    /// here when it finds the caller still settling, and the hook's step moves it back to
+    /// `barrierRemovals` when the hook returns, so the reader looks at it once more and no
+    /// step in between does.
+    @usableFromInline var barrierRemovalsHeld: [(BarrierRegistrationID, M.BarrierPayload)] = []
     /// The live barrier timeouts' generations, to their callers: a heap entry of kind `.barrier`
     /// is live while its generation is here. Fresh per registration, so a re-wait gets a new one.
     @usableFromInline var nextBarrierTimer: UInt64 = 0
