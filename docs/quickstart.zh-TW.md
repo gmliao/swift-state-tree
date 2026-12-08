@@ -456,7 +456,7 @@ let lobbyLand = Land("lobby", using: LobbyState.self) {
 
 ### 範例 3：錯誤處理
 
-這個範例展示如何處理各種錯誤情況。Handler body 不能拋出錯誤，因此可被拒絕的 action 分成 `validate` 與 `apply`：`validate` 檢查狀態，拋出錯誤表示拒絕（什麼都不寫入）；`apply` 寫入狀態並回傳 response（[兩段式 Handler](core/land-dsl.zh-TW.md#兩段式-handler)）：
+這個範例展示如何處理各種錯誤情況。Handler body 不能拋出錯誤，因此可被拒絕的 action 分成 `validate` 與 `apply`：`validate` 檢查狀態，回傳 `.refuse(error)` 表示拒絕（什麼都不寫入）；`apply` 寫入狀態並回傳 response（[兩段式 Handler](core/land-dsl.zh-TW.md#兩段式-handler)）：
 
 ```swift
 // Custom errors
@@ -505,48 +505,45 @@ struct PurchaseResponse: ResponsePayload {
 // Land
 let resourceGameLand = Land("resource-game", using: ResourceGameState.self) {
     Rules {
-        HandleAction(PurchaseAction.self,
-            // validate: checks only; a throw refuses the action and nothing is written
-            validate: { state, action, ctx in
-                // Validate player exists
-                guard state.players[action.playerID] != nil else {
-                    throw GameError.playerNotFound
-                }
+        HandleAction(PurchaseAction.self).validate { state, action, ctx -> Verdict<ResourceState> in
+            // validate: checks only; a refusal writes nothing
+            guard state.players[action.playerID] != nil else {
+                return .refuse(GameError.playerNotFound)
+            }
 
-                // Get current resources
-                guard let currentResources = state.resources[action.playerID] else {
-                    throw GameError.invalidAction
-                }
-                return currentResources
-            },
+            // Get current resources
+            guard let currentResources = state.resources[action.playerID] else {
+                return .refuse(GameError.invalidAction)
+            }
+            return .accept(currentResources)
+        } apply: { state, action, currentResources, ctx in
             // apply: writes the state; it can't throw
-            apply: { state, action, currentResources, ctx in
-                // Check if player has enough resources (an answer, not a refusal)
-                guard currentResources.gold >= action.cost.gold,
-                      currentResources.wood >= action.cost.wood,
-                      currentResources.stone >= action.cost.stone else {
-                    return PurchaseResponse(
-                        success: false,
-                        message: "Insufficient resources",
-                        newResources: nil
-                    )
-                }
-
-                // Deduct resources
-                var newResources = currentResources
-                newResources.gold -= action.cost.gold
-                newResources.wood -= action.cost.wood
-                newResources.stone -= action.cost.stone
-
-                state.resources[action.playerID] = newResources
-
-                // Return success with updated resources
+            // Check if player has enough resources (an answer, not a refusal)
+            guard currentResources.gold >= action.cost.gold,
+                  currentResources.wood >= action.cost.wood,
+                  currentResources.stone >= action.cost.stone else {
                 return PurchaseResponse(
-                    success: true,
-                    message: "Purchase successful",
-                    newResources: newResources
+                    success: false,
+                    message: "Insufficient resources",
+                    newResources: nil
                 )
-            })
+            }
+
+            // Deduct resources
+            var newResources = currentResources
+            newResources.gold -= action.cost.gold
+            newResources.wood -= action.cost.wood
+            newResources.stone -= action.cost.stone
+
+            state.resources[action.playerID] = newResources
+
+            // Return success with updated resources
+            return PurchaseResponse(
+                success: true,
+                message: "Purchase successful",
+                newResources: newResources
+            )
+        }
     }
 }
 ```
@@ -603,10 +600,9 @@ struct PurchaseAction: ActionPayload {
 // Land with Resolver
 let shopLand = Land("shop", using: ShopState.self, services: ShopServices.self) {
     Rules {
-        HandleAction(
-            PurchaseAction.self,
-            resolvers: { _, action, _ in ProductInfo(productID: action.productID) }
-        ) { state, action, product, ctx in
+        HandleAction(PurchaseAction.self).prepare { _, action, _ in
+            ProductInfo(productID: action.productID)
+        } apply: { state, action, product, ctx in
             // The resolver has already run; product is its output
             guard let product else {
                 return PurchaseResponse(success: false, message: "Product not found")

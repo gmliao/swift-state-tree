@@ -1,5 +1,5 @@
 // expect-error: 'state' is a 'let' constant
-// #769 §3.2: the resolvers closure reads State; it gets it as a constant.
+// #769 §3.2: prepare reads State; it gets it as a constant.
 import SwiftStateTree
 
 @PlainData
@@ -16,10 +16,10 @@ struct Price: Resolver {
 
 let land = Land("snippet", using: SnippetState.self) {
     Rules {
-        HandleAction(SnippetAction.self, resolvers: { state, action, _ in
+        HandleAction(SnippetAction.self).prepare { (state: SnippetState, action: SnippetAction, _: ValidateContext) -> Price? in
             state.total += 1
             return Price(item: action.amount)
-        }) { state, _, _, _ in
+        } apply: { (state: inout SnippetState, _: SnippetAction, _: PriceOutput?, _: LandContext) in
             SnippetResponse(total: state.total)
         }
     }

@@ -74,7 +74,7 @@ func withHandlerStep<T>(_ ctx: LandContext, _ operation: (inout KeeperModel<Stat
 
 The state lives inside the keeper's model: one value that also holds the players, the queued inputs and the keeper's counters. A handler gets the model's state `inout`, and that borrows the whole model until the handler returns.
 
-**A handler must not call back into its keeper synchronously.** While the handler runs, the keeper can't read its own model. So a handler, and anything it calls, must not reach its keeper directly, for example through `assumeIsolated` on a captured keeper. Swift checks this at run time, in release builds too, and stops the process with an exclusivity error. Work that needs the keeper goes through the context: emit an event, request a sync, or submit a server input. None of these touch the model during the handler. The same holds for a hand-written `clearDirty()`, and for two closures that get the state by value while the keeper holds its model: CanJoin, and an action's `resolvers:` closure (the one that returns the value to resolve, run when the action is admitted).
+**A handler must not call back into its keeper synchronously.** While the handler runs, the keeper can't read its own model. So a handler, and anything it calls, must not reach its keeper directly, for example through `assumeIsolated` on a captured keeper. Swift checks this at run time, in release builds too, and stops the process with an exclusivity error. Work that needs the keeper goes through the context: emit an event, request a sync, or submit a server input. None of these touch the model during the handler. The same holds for a hand-written `clearDirty()`, and for two closures that get the state by value while the keeper holds its model: CanJoin, and an action's `prepare` stage (the closure that returns the values to resolve, run when the action is admitted).
 
 The land's generator is keeper state. A handler that replay repeats from the record draws from it, and the keeper writes it back when the handler returns. CanJoin, the sync handler and the destroy-phase handlers aren't repeated from the record, so they draw from a copy that is never written back ([`ctx.random`](#landcontext-functions)).
 
@@ -106,16 +106,18 @@ func handleAction<A: ActionPayload>(_ action: A, ...) async throws -> AnyCodable
         sessionID: sessionID
     )
 
-    // In the turn that admits the action: build the resolver values
-    // from the State and the action
-    let resolvers = handler.resolvers?.build((state, action), ValidateContext(ctx)) ?? []
+    // In the turn that admits the action: the prepare stage builds
+    // the resolver values from the State and the action
+    let resolvers = handler.entry.prepare(state, action, ValidateContext(ctx))
 
-    // Off the actor: run them in parallel with the land's services
-    let outputs = try await run(resolvers)
+    // Off the actor: run them in parallel with the land's services;
+    // their outputs are recorded
+    try await run(resolvers)
 
-    // In a later turn: the handler gets the outputs as a typed parameter
+    // In a later turn: validate, then apply with the outputs, in one call
+    // with no await between them. A refusal throws before anything is written
     return try withHandlerStep(ctx) { m, ctx in
-        try handler.invoke(&m.state, action: action, outputs: outputs, ctx: ctx)
+        try handler.run(&m.state, action, ctx)
     }
 }
 ```
@@ -149,7 +151,7 @@ sequenceDiagram
     Keeper->>Keeper: makeContext(...)
     Keeper->>Resolver: executeResolvers(...)
     Resolver-->>Keeper: Update ctx
-    Keeper->>Handler: invoke(&m.state, action, ctx)
+    Keeper->>Handler: run(&m.state, action, ctx): validate, then apply
     Handler->>State: Modify state
     State-->>Handler: Complete
     Handler-->>Keeper: Return Response
@@ -161,10 +163,10 @@ sequenceDiagram
 
 Handlers (actions, client events, server inputs, lifecycle, `Tick`) are synchronous: `(inout State, …, LandContext)`. State changes only inside them, one input at a time, in the order the keeper applied them, and that order is what the reevaluation record keeps. A handler cannot await. Async work (a database read, a call to another service) goes in a resolver: resolvers run before the handler, outside the turn, and their outputs reach the handler as a typed parameter and are recorded, so replay reuses them instead of calling the service again. See [Resolver Mechanism](resolver.md).
 
-A handler can't throw after it writes (#586). The bodies of `HandleAction`, `HandleEvent`, `HandleServerInput`, `OnJoin` and `OnLeave` don't throw. An input that can be refused declares `validate` and `apply` ([Land DSL: Two-Phase Handlers](land-dsl.md#two-phase-handlers)): `validate` reads the state and may throw, `apply` writes and can't, and the two run back to back in the same turn. An input whose `validate` throws fails alone, with nothing written:
+A handler can't throw after it writes (#586). The bodies of `HandleAction`, `HandleEvent`, `HandleServerInput`, `OnJoin` and `OnLeave` don't throw. An input that can be refused declares `validate` and `apply` ([Land DSL: Two-Phase Handlers](land-dsl.md#two-phase-handlers)): `validate` reads the state and returns a `Verdict`, `.accept(plan)` or `.refuse(error)`; `apply` writes and can't throw. The framework never awaits between the two: they run back to back in the same turn. An input whose `validate` refuses fails alone, with nothing written:
 
 - the inputs after it are applied in the same pass;
-- on a tickless land the action's caller gets the error (`ACTION_HANDLER_ERROR`). On a tick land the caller already got its acknowledgement when the action was queued (the handler runs in a later tick), so the failure is logged (`Input refused: its validate threw`) and doesn't reach the caller. A client event's error goes to the client as an error payload; a server input's is logged. Errors at intake (an unknown action, a decode failure, a resolver's error, a rejected delivery) reach the caller on both;
+- on a tickless land the action's caller gets the error (`ACTION_HANDLER_ERROR`). On a tick land the caller already got its acknowledgement when the action was queued (the handler runs in a later tick), so the failure is logged (`Input refused by its validate`) and doesn't reach the caller. A client event's error goes to the client as an error payload; a server input's is logged. Errors at intake (an unknown action, a decode failure, a resolver's error, a rejected delivery) reach the caller on both;
 - it emits nothing: `validate` can't emit, and `apply` doesn't run;
 - it is recorded like any other input and listed as rejected, so replay runs its `validate` again and checks that it refuses the same inputs ([Reevaluation: Rejected Inputs](reevaluation.md#rejected-inputs-35)).
 
@@ -176,12 +178,12 @@ Event handler flow is similar, but has no return value, and a client event takes
 
 ```swift
 // Event handler execution: a client event takes no resolvers
-func handleEvent<E: EventPayload>(_ event: E, ...) {
+func handleEvent<E: EventPayload>(_ event: E, ...) throws {
     let ctx = makeContext(...)
 
-    // Execute handler (no return value)
-    withHandlerStep(ctx) { m, ctx in
-        handler.invoke(&m.state, event: event, ctx: ctx)
+    // validate, then apply (no return value); a refusal throws before anything is written
+    _ = try withHandlerStep(ctx) { m, ctx in
+        try handler.run(&m.state, event, ctx)
     }
 }
 ```
@@ -411,7 +413,7 @@ A join completes in the sync phase of the turn it flips in (#69, #194). The join
 Stated limits:
 
 - The debug freeze's settle is a sync-only turn of its own. It first checks, in this order, that the land is live and has neither failed nor started closing, that the settle's deadline hasn't passed, that the same freeze is still in effect, and that it runs through the keeper's sync adapter: the one attached to the keeper or, on a keeper that was never attached, the adapter whose sync requests the keeper accepts. Then it plans and commits a sync phase from the frozen state in the same turn, with no writer back-pressure deferral and no join flips; an ordinary phase that runs while frozen still leaves its sync to the resume. A settle that finds a check failed plans nothing: a released freeze answers `released`, a failed land its failure, a closing one `LandInputRejection.landClosed`. Its plan's first throw ends the land in that turn, as any sync phase's does. It doesn't take the pending sync work of other turns: the resume delivers that. The resume then makes two requests. First, the sync deferred while frozen runs as a sync-only turn. Second, joins that are ready but haven't flipped get a sync-only turn of their own. The second request is skipped when the first was deferred by writer back-pressure (the retry, or the next periodic phase, flips them), when the land failed, or when the land was frozen again in between (that freeze's resume makes it).
-- An input whose `validate` throws fails alone: its caller gets the error on a tickless land (on a tick land it was acknowledged at intake, and the failure is logged), it is removed and recorded as rejected, and the other inputs of the turn are applied. It wrote nothing, so the next sync has nothing of it to send ([Inputs and Turns](#inputs-and-turns)).
+- An input whose `validate` refuses fails alone: its caller gets the error on a tickless land (on a tick land it was acknowledged at intake, and the failure is logged), it is removed and recorded as rejected, and the other inputs of the turn are applied. It wrote nothing, so the next sync has nothing of it to send ([Inputs and Turns](#inputs-and-turns)).
 - A live keeper with no transport runs the same turns. A benchmark worker pool or a test that drives a keeper directly is such a keeper. Its turns take and record their events and sync requests, but deliver them nowhere.
 - A live keeper refuses a transport that can't run the sync phase in its turns, and stops the process ([Attaching a transport](../transport/README.md#attaching-a-transport)).
 - A re-evaluation keeper replays recorded inputs and doesn't run these turns. A live join or leave on a tickless re-evaluation keeper stops the process; its actions and client events are ignored, and its server inputs refused (`notLive`).

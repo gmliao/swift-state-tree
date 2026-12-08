@@ -158,7 +158,7 @@ private func makeScalarOutputLand() -> LandDefinition<PlainFormsState> {
             Tick(every: .seconds(3600)) { _, _ in }
         }
         Rules {
-            HandleAction(PlainFormsCounted.self, resolvers: { _, action, _ in PlainFormsCount(n: action.n) }) {
+            HandleAction(PlainFormsCounted.self).prepare { _, action, _ in PlainFormsCount(n: action.n) } apply: {
                 state, _, output, _ in
                 state.applied.append(output.map { "count:\($0)" } ?? "nil")
                 return PlainFormsAck(count: state.applied.count)

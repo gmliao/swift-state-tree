@@ -2,7 +2,7 @@
 
 The rules that shape how a land's handlers and multi-step flows are written and run. The maintainer decided them on 2026-12-06. Each rule gives why it holds and where it comes from.
 
-Status: the target. Today's code follows rules 1 and 4 only in part, and rules 2, 3 and 5 not yet. #1097 (the concrete keeper and the four-stage handlers) and #954 (the chain API for flows) bring the code to them. Each rule ends with what is still missing.
+Status: the target. Since #1097 PR B (#1116) the handlers follow rules 1, 3 and 4; the join follows rule 2 only after #1097 step 6, and flows (rule 5) come with #954. Each rule ends with what is still missing.
 
 ## 1. Data and structure in the DSL, process in the chaining API
 
@@ -16,7 +16,7 @@ Describe data and structure with the result-builder DSL: `Land`, `Rules`, `Acces
 
 **Source.** #1097 plan §4.3, "The spelling" (rev 3.1); #954 plan rev 0.3 (chain spelling by first stage, `Flow` in `Rules`), D26. P13 type-checks the full overload set in this spelling: a 26-node land inside `Rules {}` and `Lifetime {}`, with no expression over 4 ms.
 
-**Not yet.** Today's handlers take labelled closures (`HandleAction(X.self, validate:, apply:)`, `resolvers:`). #1097 PR B brings the chain spelling; #954 brings flows.
+**Not yet.** The handlers use the chain spelling since #1097 PR B; #954 brings flows.
 
 ## 2. Validate and apply run back-to-back in one turn segment
 
@@ -55,7 +55,7 @@ A handler or a link has four stages, each with one job.
 
 **Source.** #1097 plan §4.2 (the four stages and `Verdict`) and §4.4 (one erased entry per handler); #954 plan §3.4 and D26 (a link is #1097's four stages, with its verdict type and labels).
 
-**Not yet.** Today's validate throws instead of returning a verdict, and resolvers are declared per handler, not returned by a `prepare`. #1097 PR B adds the stages; step 6 brings the join (CanJoin and OnJoin become one `HandleJoin`).
+**Not yet.** Since #1097 PR B, validate returns a verdict and resolvers come from a `prepare` stage. The join still has two handlers: step 6 makes CanJoin and OnJoin one `HandleJoin`.
 
 ## 4. Client events are notifications: no resolvers
 
@@ -65,7 +65,7 @@ A client event has no `prepare` and no resolvers. An event that needs data from 
 
 **Source.** #1097 plan §4.3, the `HandleEvent` row (Q4): `EventChain` has no `prepare`. P13's `MNC_EVENT_PREPARE` shows the compiler refuses one: "value of type 'EventChain<Chat>' has no member 'prepare'".
 
-**Not yet.** Today's `HandleEvent` takes no resolvers either; the rule makes that permanent, and #1097 PR B gives `EventChain` no `prepare`.
+**Not yet.** Nothing missing: since #1097 PR B, `EventChain` has no `prepare`.
 
 ## 5. A multi-link flow writes its verdict types
 

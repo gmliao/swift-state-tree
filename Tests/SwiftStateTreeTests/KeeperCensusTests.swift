@@ -121,6 +121,7 @@ enum KeeperCensus {
             "behavior.config.systemSessionID": .behavior,
             "behavior.definition": .behavior,
             "behavior.logger": .behavior,
+            "behavior.ops": .behavior,
             "behavior.payloadDecoders": .behavior,
             "behavior.resolverServices": .behavior,
             "behavior.services": .behavior,

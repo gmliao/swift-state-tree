@@ -72,13 +72,13 @@ private func markerLand() -> LandDefinition<MarkerState> {
                 state.priceAtJoin = ctx.services.get(MarkerPrice.self)?.value ?? -1
                 ctx.services.get(MarkerStats.self)?.note()
             }
-            HandleAction(MarkerBuy.self, validate: { (_: MarkerState, _: MarkerBuy, ctx: ValidateContext) in
-                ctx.services.get(MarkerBoth.self)?.value ?? -1
-            }, apply: { (state: inout MarkerState, _: MarkerBuy, paid: Int, ctx: LandContext) in
+            HandleAction(MarkerBuy.self).validate { (_: MarkerState, _: MarkerBuy, ctx: ValidateContext) in
+                .accept(ctx.services.get(MarkerBoth.self)?.value ?? -1)
+            } apply: { (state: inout MarkerState, _: MarkerBuy, paid: Int, ctx: LandContext) in
                 state.bothInValidate = paid
                 ctx.services.get(MarkerStats.self)?.note()
                 return MarkerBought(paid: paid)
-            })
+            }
         }
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in

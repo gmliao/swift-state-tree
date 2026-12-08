@@ -52,7 +52,7 @@ private func makeInitRecordLand() -> LandDefinition<InitRecordTestState> {
     Land("init-record-test", using: InitRecordTestState.self) {
         ServerEvents { Register(InitRecordEvent.self) }
         Lifetime {
-            OnInitialize(resolvers: { _, ctx in GatedInitResolver(landID: ctx.landID) }) { state, gatedInit, ctx in
+            OnInitialize().prepare { _, ctx in GatedInitResolver(landID: ctx.landID) } apply: { state, gatedInit, ctx in
                 let resolved: InitRecordResolverOutput? = gatedInit
                 state.value = resolved?.value ?? -1
                 ctx.emitEvent(InitRecordEvent(message: "initialized"), to: .all)

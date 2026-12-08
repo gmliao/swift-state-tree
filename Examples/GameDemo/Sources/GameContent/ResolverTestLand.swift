@@ -404,14 +404,16 @@ public enum ResolverTest {
                 }
 
                 // validate checks the resolver output and hands it to apply as the plan (#586).
-                HandleAction(CallServiceAction.self, resolvers: { state, action, _ in
+                HandleAction(CallServiceAction.self).prepare { state, action, _ in
                     ServiceCallResolver(action: action, startTick: state.tickCount)
-                }, validate: { _, _, serviceCall, _ in
-                    guard let call = serviceCall else {
-                        throw ResolverError.custom("ServiceCallResolver output missing")
+                } validate: { _, _, serviceCall, _ in
+                    Verdict {
+                        guard let call = serviceCall else {
+                            throw ResolverError.custom("ServiceCallResolver output missing")
+                        }
+                        return call
                     }
-                    return call
-                }, apply: { state, _, _, call, ctx in
+                } apply: { state, _, _, call, ctx in
                     state.applied += 1
                     state.lastTag = call.tag
                     state.lastResult = call.result
@@ -419,7 +421,7 @@ public enum ResolverTest {
                     // Outside the state: the response doesn't reach the client (`TickProbe`).
                     ctx.services.get(TickProbe.self)?.noteTickAdvance(state.lastTickAdvance)
                     return CallServiceResponse(applied: state.applied, tickAdvance: state.lastTickAdvance)
-                })
+                }
             }
 
             Lifetime {

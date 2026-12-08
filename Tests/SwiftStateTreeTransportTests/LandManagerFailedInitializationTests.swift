@@ -39,7 +39,7 @@ private func stuckInitLand(_ landID: LandID) -> LandDefinition<FailedInitTestSta
     Land(landID.landType, using: FailedInitTestState.self) {
         Rules {}
         Lifetime {
-            OnInitialize(resolvers: { _, _ in FailedInitStuckResolver() }) { _, _, _ in }
+            OnInitialize().prepare { _, _ in FailedInitStuckResolver() } apply: { _, _, _ in }
         }
     }
 }

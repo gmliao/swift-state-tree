@@ -155,7 +155,7 @@ extension LandKeeper {
         do {
             // `invoke` throws only from `validate`, before `apply` writes (#593).
             try model.withHandlerStep(behavior, turnSide, ctx) { m, ctx in
-                try handler.invoke(&m.state, ctx)
+                try handler.run(&m.state, ctx)
             }
         } catch {
             noteReplayedInitializeRefusal(error)
@@ -167,7 +167,7 @@ extension LandKeeper {
     /// A replayed OnInitialize's `validate` threw (#593): logged, and kept for the initialize
     /// check (`replayedInitializeRefusal`). Nothing was written, and `validate` emits nothing.
     func noteReplayedInitializeRefusal(_ error: any Error) {
-        behavior.logger.error("❌ OnInitialize's validate threw during re-evaluation: nothing is written", metadata: [
+        behavior.logger.error("❌ OnInitialize's validate refused during re-evaluation: nothing is written", metadata: [
             "error": .string(String(describing: error)),
         ])
         turnSide.noteReplayedInitializeRefusal(error)
@@ -600,9 +600,8 @@ extension LandKeeper {
                 // Convert recorded actions to KeeperPendingItem
                 for recordedAction in recordedActions {
                     // Find the action type handler by matching type identifier
-                    guard let handlerPosition = definition.actionHandlers.firstIndex(where: { handler in
-                        let actionType = handler.getActionType()
-                        let actionTypeName = String(describing: actionType)
+                    guard let handlerPosition = behavior.ops.actions.firstIndex(where: { handler in
+                        let actionTypeName = String(describing: handler.actionType)
 
                         // Direct type name match (e.g., "AddGoldAction" == "AddGoldAction")
                         if actionTypeName == recordedAction.typeIdentifier {
@@ -622,9 +621,8 @@ extension LandKeeper {
                         continue
                     }
 
-                    let handler = definition.actionHandlers[handlerPosition]
                     // Get the action type from handler (we know it's ActionPayload.Type)
-                    let actionTypeAny = handler.getActionType()
+                    let actionTypeAny = behavior.ops.actions[handlerPosition].actionType
                     guard let actionType = actionTypeAny as? any ActionPayload.Type else {
                         behavior.logger.warning("Action type is not ActionPayload", metadata: [
                             "typeIdentifier": .string(recordedAction.typeIdentifier),
@@ -677,7 +675,7 @@ extension LandKeeper {
                             try source.validateRecordable()
                             payload = .decoded(try decode(source))
                         } else if let descriptor,
-                                  definition.eventHandlers.contains(where: { $0.canHandle(descriptor.type) }) {
+                                  behavior.ops.clientEvent(for: descriptor.type) != nil {
                             payload = Self.decodeWithDescriptorType(descriptor, source)
                         } else {
                             // No handler: apply skips the event at its lookup, so nothing decodes it.
@@ -704,7 +702,7 @@ extension LandKeeper {
                 // Recorded server inputs (#387): replay needs none of the outside work. One this
                 // land doesn't declare can't be reproduced: it fails the tick.
                 for recorded in recordedServerInputs {
-                    guard let handler = definition.serverInputHandlers[recorded.typeIdentifier] else {
+                    guard let handler = behavior.ops.serverInputs[recorded.typeIdentifier] else {
                         let reason = "recorded server input \(recorded.sequence) has type \(recorded.typeIdentifier), which the land doesn't declare"
                         turnSide.replay!.recordedPassMismatches[tickId] = turnSide.replay!.recordedPassMismatches[tickId] ?? reason
                         behavior.logger.error("Re-evaluation: a recorded server input can't be applied", metadata: [

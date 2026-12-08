@@ -8,7 +8,7 @@
 
 A resolver is a request for outside data, written as a small value. The land builds the value when it admits an input, runs it off the land's actor, and hands its result, the resolver's **output**, to the handler as a parameter.
 
-Resolvers belong to actions (`HandleAction`), `CanJoin`, `OnJoin`, `OnLeave` and the lifecycle handlers `OnInitialize` and `OnFinalize`. Client events are fire-and-forget and take no resolvers: `HandleEvent` has no `resolvers:` parameter. `DestroyWhenEmpty(after:)` takes none either; its handler's executors (`onDestroyWhenEmptyResolverExecutors`) can be set only on `LandDefinition` directly.
+Resolvers belong to actions (`HandleAction`), `CanJoin`, `OnJoin`, `OnLeave` and the lifecycle handlers `OnInitialize` and `OnFinalize`. Client events take no resolvers. An event is a notification, so `HandleEvent` has no prepare stage; work that needs a resolver uses an action. `DestroyWhenEmpty(after:)` takes none either; its handler's executors (`onDestroyWhenEmptyResolverExecutors`) can be set only on `LandDefinition` directly.
 
 - **Handlers stay synchronous.** A handler doesn't await; its data has arrived before it runs.
 - **Parallel loading.** An entry's resolvers run in parallel.
@@ -19,7 +19,7 @@ Two forms exist today:
 
 | Entries | Form |
 |---|---|
-| `HandleAction`, `OnInitialize`, `OnFinalize` | A `Resolver` value, built by the entry's `resolvers:` closure |
+| `HandleAction`, `OnInitialize`, `OnFinalize` | A `Resolver` value, built by the entry's `prepare` stage |
 | `CanJoin`, `OnJoin`, `OnLeave` | A `ContextResolver` type, named by metatype (`resolvers: UserProfileResolver.self`) |
 
 In both forms the handler gets the outputs as parameters. The join entries move to values later; until then, their resolvers read the join's context ([Join Resolvers](#join-resolvers)).
@@ -98,13 +98,13 @@ The output is recorded, so a replay hands the handler the same output without ca
 
 ### Using in an Action Handler
 
-The entry's `resolvers:` closure builds the value from the State, the action and a read-only context. The handler gets the output after the action:
+A handler with resolvers is a chain. `HandleAction(X.self)` starts it, and `.prepare` takes every stage as a trailing closure. The `prepare` closure builds the value from the State, the action and a read-only context. The `apply` closure gets the output after the action:
 
 ```swift
 Rules {
-    HandleAction(AddToCartAction.self, resolvers: { _, action, _ in
+    HandleAction(AddToCartAction.self).prepare { _, action, _ in
         ProductInfo(productID: action.productID)
-    }) { state, action, product, ctx in
+    } apply: { state, action, product, ctx in
         guard let product, product.stock > 0 else {
             return AddToCartResponse(success: false, message: "Out of stock")
         }
@@ -114,20 +114,20 @@ Rules {
 }
 ```
 
-The output parameter is optional. It is `nil` when the closure built no value (see below); otherwise the handler runs only after the resolver succeeded.
+The output parameter is optional. It is `nil` when `prepare` built no value (see below); otherwise `apply` runs only after the resolver succeeded.
 
 ### When the Closure Runs
 
-The closure runs once, in the turn that admits the input: before the resolvers start, with the State as it is at that moment. A change to the State while the resolvers run doesn't reach the value. The closure reads; it can't write the State (it gets it as a constant), and its context has no random source.
+The `prepare` closure runs once, in the turn that admits the input: before the resolvers start, with the State as it is at that moment. A change to the State while the resolvers run doesn't reach the value. `prepare` reads; it can't write the State (it gets it as a constant), and its context has no random source. It can't throw.
 
-An action's closure runs before the [action caps](#actions-with-resolvers) are checked, so it also runs for an action the caps then refuse. Replay doesn't run it: replay reads the outputs the record holds. So the closure must not change anything. The compiler stops it from writing the State, but not from calling code that has effects, or from changing a State that holds a reference. Such an effect would happen for a refused action too, and replay would neither undo it nor repeat it.
+An action's `prepare` runs before the [action caps](#actions-with-resolvers) are checked, so it also runs for an action the caps then refuse. Replay doesn't run it: replay reads the outputs the record holds. So `prepare` must not change anything. The compiler stops it from writing the State, but not from calling code that has effects, or from changing a State that holds a reference. Such an effect would happen for a refused action too, and replay would neither undo it nor repeat it.
 
-The closure may return `nil`. Then nothing is fetched, and the handler gets `nil` for that output. An action whose closure returns `nil` for every resolver has nothing to wait for: it is handled like an action without resolvers, and the action caps don't count it. Use `nil` to skip a load the State already answers:
+`prepare` may return `nil`. Then nothing is fetched, and the handler gets `nil` for that output. An action whose `prepare` returns `nil` for every resolver has nothing to wait for: it is handled like an action without resolvers, and the action caps don't count it. Use `nil` to skip a load the State already answers:
 
 ```swift
-HandleAction(AddToCartAction.self, resolvers: { state, action, _ in
+HandleAction(AddToCartAction.self).prepare { state, action, _ in
     state.productCache[action.productID] == nil ? ProductInfo(productID: action.productID) : nil
-}) { state, action, fetched, _ in
+} apply: { state, action, fetched, _ in
     guard let product = fetched ?? state.productCache[action.productID] else {
         return AddToCartResponse(success: false)
     }
@@ -135,16 +135,16 @@ HandleAction(AddToCartAction.self, resolvers: { state, action, _ in
 }
 ```
 
-An action whose closure built no value is applied in order with the inputs that don't wait. So it can be applied before an earlier action of the same type that is still waiting for its resolvers.
+An action whose `prepare` built no value is applied in order with the inputs that don't wait. So it can be applied before an earlier action of the same type that is still waiting for its resolvers.
 
 ### Multiple Resolvers
 
-The closure returns a tuple. The resolvers run in parallel, and the handler gets a tuple of optional outputs in the same order:
+`prepare` returns a tuple. The resolvers run in parallel, and the later stages get a tuple of optional outputs in the same order:
 
 ```swift
-HandleAction(PurchaseAction.self, resolvers: { _, action, ctx in
+HandleAction(PurchaseAction.self).prepare { _, action, ctx in
     (ProductInfo(productID: action.productID), UserBalance(playerID: ctx.playerID))
-}) { state, action, resolved, _ in
+} apply: { state, action, resolved, _ in
     guard let product = resolved.0, let balance = resolved.1 else {
         return PurchaseResponse(success: false)
     }
@@ -156,30 +156,33 @@ An action takes one or two resolvers; `OnInitialize`, `OnFinalize` and the join 
 
 ### Two-Phase Handlers
 
-With `validate` and `apply` ([Two-Phase Handlers](land-dsl.md#two-phase-handlers)), both stages get the outputs, after the action and before the plan:
+A chain can put a `validate` stage between `prepare` and `apply` ([Two-Phase Handlers](land-dsl.md#two-phase-handlers)). Both stages get the outputs, after the action and before the plan:
 
 ```swift
-HandleAction(AdminAction.self, resolvers: { _, _, ctx in UserPermission(playerID: ctx.playerID) },
-    validate: { _, _, permission, _ in
-        guard let permission, permission.isAdmin else { throw AdminError.adminRequired }
-    },
-    apply: { state, action, _, ctx in
-        AdminResponse()
-    })
+HandleAction(AdminAction.self).prepare { _, _, ctx in
+    UserPermission(playerID: ctx.playerID)
+} validate: { _, _, permission, _ -> Verdict<Void> in
+    guard let permission, permission.isAdmin else { return .refuse(AdminError.adminRequired) }
+    return .accept
+} apply: { state, action, _, ctx in
+    AdminResponse()
+}
 ```
 
 ### Lifecycle Handlers
 
-`OnInitialize`'s closure gets the initial State and a read-only context (`ctx.landID`). `OnFinalize`'s gets the final State and a read-only context. Each body gets its output after the State, then a `LandContext`:
+`OnInitialize()` and `OnFinalize()` start chains too. `OnInitialize`'s `prepare` gets the initial State and a read-only context (`ctx.landID`). `OnFinalize`'s gets the final State and a read-only context. Each `apply` gets its output after the State, then a `LandContext`:
 
 ```swift
 Lifetime {
-    OnInitialize(resolvers: { _, ctx in RoomConfig(roomID: ctx.landID) }) { state, config, _ in
+    OnInitialize().prepare { _, ctx in RoomConfig(roomID: ctx.landID) } apply: { state, config, _ in
         state.maxPlayers = config?.maxPlayers ?? 4
     }
-    OnFinalize(resolvers: { state, ctx in SaveResults(landID: ctx.landID, scores: state.scores) }) { _, _, _ in }
+    OnFinalize().prepare { state, ctx in SaveResults(landID: ctx.landID, scores: state.scores) } apply: { _, _, _ in }
 }
 ```
+
+`OnFinalize` has no `validate` stage: the land is ending, so a refusal would have nothing to act on.
 
 Limit: in `OnInitialize`, `ctx.metadata` is empty. The land's creation metadata doesn't reach it.
 
@@ -219,7 +222,7 @@ sequenceDiagram
     participant R2 as UserBalance
     participant DB as Database
 
-    Land->>Land: resolvers: closure builds the values
+    Land->>Land: prepare builds the values
     Land->>Executor: run the values
     Executor->>R1: resolve(deps) (parallel)
     Executor->>R2: resolve(deps) (parallel)
@@ -235,7 +238,7 @@ sequenceDiagram
 
 ### Execution Order
 
-1. **Build.** In the turn that admits the input, the `resolvers:` closure builds the values. A `nil` value is skipped.
+1. **Build.** In the turn that admits the input, the `prepare` closure builds the values. A `nil` value is skipped.
 2. **Run.** The values' `resolve(_:)` run in parallel, off the land's actor, with the land's services.
 3. **Collect.** The land waits for every resolver, then records the outputs.
 4. **Handle.** In a later turn, the handler runs with the outputs as parameters.
@@ -252,7 +255,7 @@ When resolver execution fails:
 
 1. **All resolvers cancelled**: If any resolver fails, other parallel resolvers are automatically cancelled
 2. **Error wrapped**: Error is wrapped in `ResolverExecutionError`, including resolver name
-3. **Handler not executed**: If resolver fails, handler doesn't execute. The exception is OnInitialize with `onResolverFailure: .continue`, which runs without the outputs (see [Deadline](#deadline))
+3. **Handler not executed**: If resolver fails, handler doesn't execute. The exception is `OnInitialize(onResolverFailure: .continue)`, which runs without the outputs (see [Deadline](#deadline))
 4. **Error sent to client**: Error is automatically converted to `ErrorPayload` and sent to client
 
 ### Error Types
@@ -292,7 +295,7 @@ One resolver group, meaning the resolvers of one action, join or leave, has a de
 | CanJoin, OnJoin | The join fails and no player is left; an empty land gets its destroy timer back |
 | OnLeave | The player is already removed. OnLeave is **dropped**, so the player's game state stays behind; it is logged and counted (`onLeaveDropped`) |
 | OnInitialize (timeout) | The initialization **fails**: OnInitialize doesn't run, every waiting and later join gets `JoinError.landShuttingDown` (a retryable `JOIN_DENIED`), leaves and actions throw `LandInitializationError`, and the land is torn down without its destroy handlers, since there is no initialized state for them to save. Counted as `initTimeouts` |
-| OnInitialize (a resolver throws) | Set per definition with `OnInitialize(resolvers:onResolverFailure:)` (#238). `.failLand`, the default: the initialization fails as for a timeout. Counted as `initFailures`. `.continue`: logged, and OnInitialize runs without the group's outputs, all of them, not only the failing resolver's; the handler must check every output it reads. The place for that check is a two-stage OnInitialize's `validate`, which may refuse, failing the initialization with nothing written ([Land DSL](land-dsl.md#an-initialization-that-can-be-refused)). A `CancellationError` is exempt from `.failLand` only while the land is shutting down; a resolver's own cancellation, such as a cancelled HTTP request, follows the policy |
+| OnInitialize (a resolver throws) | Set per definition at the start of the chain: `OnInitialize(onResolverFailure: .continue).prepare { … }` (#238). `.failLand`, the default: the initialization fails as for a timeout. Counted as `initFailures`. `.continue`: logged, and OnInitialize runs without the group's outputs, all of them, not only the failing resolver's; the handler must check every output it reads. The place for that check is a two-stage OnInitialize's `validate`, which may refuse, failing the initialization with nothing written ([Land DSL](land-dsl.md#an-initialization-that-can-be-refused)). A `CancellationError` is exempt from `.failLand` only while the land is shutting down; a resolver's own cancellation, such as a cancelled HTTP request, follows the policy |
 | OnInitialize (the land's drain starts before or during its resolvers) | A land failure the transport reports while OnInitialize's resolvers run (a tickless land; a tick land applies it only in a tick, after the initialization) starts the land's drain at once: the keeper's drain doesn't wait for the initialization (#946). The failure also cancels the resolvers, and the initialization ends with the land's failure at once, also with `RESOLVER_INIT_TIMEOUT_MS=0` and a resolver that ignores the cancellation; such a group counts in `abandonedOnInitialize` until it ends, never as a timeout. A drain that started before the initialization began starts none of them; one that starts as they start ends the initialization at once, though a resolver that ignores the cancellation may still run (#955). Once the drain has started, whatever the resolvers return (a value, an error, a timeout or the cancellation) and under either `onResolverFailure` choice: OnInitialize doesn't run, the initialization isn't recorded (a recording land still records the `LandFailure`), no loop starts, and the land is torn down without its destroy handlers, since its state was never set up. Every waiting and later leave and action throws `LandInitializationError` with the land's `LandFailure` as its `underlying`; a join gets `JoinError.landShuttingDown` |
 
 **At-least-once.** Cancellation doesn't stop a resolver that ignores it, and it doesn't undo an external effect already started (a charge, a write). Such a resolver keeps running after the timeout, and its result is dropped. A retry of the join or action runs the resolver again, so its effect can happen twice. A resolver with side effects must be idempotent, for example keyed by the request.
@@ -316,7 +319,7 @@ Three caps bound the actions in their resolvers. Over any of them, the action is
 | `RESOLVER_ABANDONED_ACTIONS_MAX_PER_LAND` | 32 | One land's abandoned actions still in their resolvers (#364). Only actions count: a land's abandoned CanJoin, OnJoin, OnLeave and OnInitialize groups are reported, not capped, so an outage behind the join resolvers doesn't stop the actions of players already in. Other lands' actions still run. Message: `action rejected: abandoned-resolver limit reached (… in this land)` |
 | `RESOLVER_ABANDONED_ACTIONS_MAX` | 256 | The process's abandoned actions still in their resolvers. Joins, leaves and OnInitialize don't count. Message: `action rejected: abandoned-resolver limit reached (…)` |
 
-0 removes a cap; a negative or non-integer value gives the default. Resolver-free actions, actions whose closure built no value, and client events are never capped. `ResolverDeadlineMetrics` reports the caps: `abandonedActions` (a gauge), `inFlightLimitRejections`, `landAbandonedLimitRejections` and `abandonedLimitRejections`.
+0 removes a cap; a negative or non-integer value gives the default. Resolver-free actions, actions whose `prepare` built no value, and client events are never capped. `ResolverDeadlineMetrics` reports the caps: `abandonedActions` (a gauge), `inFlightLimitRejections`, `landAbandonedLimitRejections` and `abandonedLimitRejections`.
 
 ### Error Handling Example
 
@@ -341,20 +344,20 @@ struct ProductInfo<D: HasProductDatabase>: Resolver {
 
 ## Best Practices
 
-### 1. Check the State in the Closure
+### 1. Check the State in prepare
 
-The closure sees the State; `resolve` doesn't. Answer from the State there, and build no value when it already has the data:
+`prepare` sees the State; `resolve` doesn't. Answer from the State there, and build no value when it already has the data:
 
 ```swift
-HandleAction(AddToCartAction.self, resolvers: { state, action, _ in
+HandleAction(AddToCartAction.self).prepare { state, action, _ in
     state.productCache[action.productID] == nil ? ProductInfo(productID: action.productID) : nil
-}) { state, action, fetched, _ in
+} apply: { state, action, fetched, _ in
     if let fetched { state.productCache[action.productID] = fetched }
     ...
 }
 ```
 
-The handler writes the cache. Neither the closure nor `resolve` can.
+`apply` writes the cache. Neither `prepare` nor `resolve` can.
 
 ### 2. Provide Clear Error Messages
 
@@ -370,9 +373,9 @@ Split independent loads into separate resolvers, so they run in parallel:
 
 ```swift
 // ✅ Two resolvers in parallel: total time = max(product, balance)
-HandleAction(PurchaseAction.self, resolvers: { _, action, ctx in
+HandleAction(PurchaseAction.self).prepare { _, action, ctx in
     (ProductInfo(productID: action.productID), UserBalance(playerID: ctx.playerID))
-}) { state, action, resolved, ctx in ... }
+} apply: { state, action, resolved, ctx in ... }
 
 // ❌ One resolver that loads both in sequence: total time = product + balance
 @PlainData
@@ -396,7 +399,7 @@ Make a resolver generic over the protocols it needs (`D: HasProductDatabase`), n
 
 ### Use Case 1: Verify User Permissions
 
-Handler bodies can't throw. To refuse an action on a resolver's output, read it in `validate` and throw there ([Two-Phase Handlers](land-dsl.md#two-phase-handlers)).
+Handler stages can't throw. To refuse an action on a resolver's output, read it in `validate` and return `.refuse` there ([Two-Phase Handlers](land-dsl.md#two-phase-handlers)).
 
 ```swift
 @PlainData
@@ -412,23 +415,24 @@ enum AdminError: Error {
     case adminRequired
 }
 
-HandleAction(AdminAction.self, resolvers: { _, _, ctx in UserPermission(playerID: ctx.playerID) },
-    validate: { _, _, permission, _ in
-        guard let permission, permission.isAdmin else {
-            throw AdminError.adminRequired  // nothing is written
-        }
-    },
-    apply: { state, action, _, ctx in
-        AdminResponse()
-    })
+HandleAction(AdminAction.self).prepare { _, _, ctx in
+    UserPermission(playerID: ctx.playerID)
+} validate: { _, _, permission, _ -> Verdict<Void> in
+    guard let permission, permission.isAdmin else {
+        return .refuse(AdminError.adminRequired)  // nothing is written
+    }
+    return .accept
+} apply: { state, action, _, ctx in
+    AdminResponse()
+}
 ```
 
 ### Use Case 2: Load Several Related Records
 
 ```swift
-HandleAction(UpgradeItemAction.self, resolvers: { _, action, ctx in
+HandleAction(UpgradeItemAction.self).prepare { _, action, ctx in
     (UserProfile(playerID: ctx.playerID), UserInventory(playerID: ctx.playerID))
-}) { state, action, resolved, ctx in
+} apply: { state, action, resolved, ctx in
     guard let profile = resolved.0, let inventory = resolved.1 else { return UpgradeItemResponse(success: false) }
     ...
 }

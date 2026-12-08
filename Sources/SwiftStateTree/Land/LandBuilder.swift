@@ -19,11 +19,11 @@ enum LandBuilder {
         var lifetimeConfig = LifetimeConfig<State>()
         var hasLifetimeConfig = false
 
-        var canJoin: (@Sendable (State, PlayerSession, LandContext) throws -> JoinDecision)?
+        var canJoin: (any CanJoinEntry)?
         var canJoinResolverExecutors: [any AnyResolverExecutor] = []
-        var onJoin: (@Sendable (inout State, LandContext) -> Void)?
+        var onJoin: (any StagedEntry)?
         var onJoinResolverExecutors: [any AnyResolverExecutor] = []
-        var onLeave: (@Sendable (inout State, LandContext) -> Void)?
+        var onLeave: (any StagedEntry)?
         var onLeaveResolverExecutors: [any AnyResolverExecutor] = []
         var actionHandlers: [AnyActionHandler<State>] = []
         var eventHandlers: [AnyClientEventHandler<State>] = []
@@ -62,17 +62,17 @@ enum LandBuilder {
                     allowedClientEvents.formUnion(allowed.allowed)
                 case let canJoinNode as CanJoinNode<State>:
                     if claimOnce("CanJoin", at: canJoinNode.site) {
-                        canJoin = canJoinNode.handler
+                        canJoin = canJoinNode.entry
                         canJoinResolverExecutors = canJoinNode.resolverExecutors
                     }
                 case let join as OnJoinNode<State>:
                     if claimOnce("OnJoin", at: join.site) {
-                        onJoin = join.handler
+                        onJoin = join.entry
                         onJoinResolverExecutors = join.resolverExecutors
                     }
                 case let leave as OnLeaveNode<State>:
                     if claimOnce("OnLeave", at: leave.site) {
-                        onLeave = leave.handler
+                        onLeave = leave.entry
                         onLeaveResolverExecutors = leave.resolverExecutors
                     }
                 case let action as AnyActionHandler<State>:
@@ -217,7 +217,7 @@ enum LandBuilder {
         checkContextResolvers("OnLeave", onLeaveResolverExecutors)
         checkContextResolvers("OnDestroyWhenEmpty", lifetimeConfig.onDestroyWhenEmptyResolverExecutors)
         for handler in actionHandlers {
-            if let declaration = handler.resolvers {
+            if let declaration = handler.entry.declaration {
                 check("HandleAction(\(String(describing: handler.handledType)))", declaration.names, declaration.servicesType, declaration.site)
             }
         }
@@ -238,11 +238,8 @@ enum LandBuilder {
         )
 
         var lifetimeHandlers = LifetimeHandlers<State>(
-            canJoin: canJoin,
             canJoinResolverExecutors: canJoinResolverExecutors,
-            onJoin: onJoin,
             onJoinResolverExecutors: onJoinResolverExecutors,
-            onLeave: onLeave,
             onLeaveResolverExecutors: onLeaveResolverExecutors,
             tickInterval: lifetimeConfig.tickInterval,
             tickHandler: lifetimeConfig.tickHandler,
@@ -254,11 +251,15 @@ enum LandBuilder {
             persistInterval: lifetimeConfig.persistInterval,
             onInitialize: lifetimeConfig.onInitialize,
             onInitializeResolverFailure: lifetimeConfig.onInitializeResolverFailure,
-            onFinalize: lifetimeConfig.onFinalize,
             afterFinalize: lifetimeConfig.afterFinalize
         )
         lifetimeHandlers.onInitializeResolvers = lifetimeConfig.onInitializeResolvers
         lifetimeHandlers.onFinalizeResolvers = lifetimeConfig.onFinalizeResolvers
+        // The entries as the nodes built them, with their resolvers (#1097).
+        lifetimeHandlers.canJoinEntry = canJoin
+        lifetimeHandlers.onJoinEntry = onJoin
+        lifetimeHandlers.onLeaveEntry = onLeave
+        lifetimeHandlers.onFinalizeEntry = lifetimeConfig.onFinalizeEntry
 
         // The registries are keyed by event name: two registered types with one name would leave
         // one of them unreachable, so they are refused (#599). A type registered twice is kept once.

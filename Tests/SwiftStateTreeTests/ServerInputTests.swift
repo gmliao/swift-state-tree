@@ -212,11 +212,13 @@ private func makeDefinition(ticking: Bool, box: SISubmitterBox? = nil) -> LandDe
                 HandleServerInput(SIProgress.self) { state, input, ctx in
                     appendEntry("server:\(input.tag):\(ctx.playerID.rawValue)", to: &state, ctx: ctx)
                 }
-                HandleServerInput(SIFailing.self, validate: { _, _, _ in
-                    throw SIError()
-                }, apply: { state, input, ctx in
+                HandleServerInput(SIFailing.self).validate { _, _, _ in
+                    Verdict {
+                        throw SIError()
+                    }
+                } apply: { state, input, ctx in
                     appendEntry("failing:\(input.tag)", to: &state, ctx: ctx)
-                })
+                }
                 HandleServerInput(SIDated.self) { state, input, ctx in
                     appendEntry("dated:\(input.label.text):\(input.ratio):\(input.count)", to: &state, ctx: ctx)
                 }

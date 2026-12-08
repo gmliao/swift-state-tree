@@ -179,7 +179,7 @@ private struct Fixture {
 private func makeFixture() async -> Fixture {
     let definition = Land("adapter-job", using: AdapterJobTestState.self) {
         Rules {
-            HandleAction(AdapterJobHeldAction.self, resolvers: { _, action, _ in AdapterJobHeldResolver(key: action.key) }) {
+            HandleAction(AdapterJobHeldAction.self).prepare { _, action, _ in AdapterJobHeldResolver(key: action.key) } apply: {
                 _, _, _, _ in
                 AdapterJobAck(ok: true)
             }

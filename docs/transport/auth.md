@@ -330,7 +330,7 @@ Rules {
 
 It's recommended to implement some limitations in Guest mode:
 
-Handler bodies can't throw, so the guest check goes in the action's `validate` ([Two-Phase Handlers](../core/land-dsl.md#two-phase-handlers)).
+Handler bodies can't throw, so the guest check goes in the action's `validate`, which returns `.refuse(error)` for a guest ([Two-Phase Handlers](../core/land-dsl.md#two-phase-handlers)).
 
 ```swift
 struct GuestNotAllowed: Error {}
@@ -345,17 +345,16 @@ Rules {
         return .allow(playerID: PlayerID(session.playerID))
     }
     
-    HandleAction(PremiumAction.self,
-        validate: { state, action, ctx in
-            // Guest players cannot perform certain actions; the throw refuses it, nothing is written
-            if ctx.isGuest {
-                throw GuestNotAllowed()
-            }
-        },
-        apply: { state, action, ctx in
-            // Normal processing...
-            return PremiumResponse()
-        })
+    HandleAction(PremiumAction.self).validate { state, action, ctx -> Verdict<Void> in
+        // Guest players cannot perform certain actions; the refusal writes nothing
+        if ctx.isGuest {
+            return .refuse(GuestNotAllowed())
+        }
+        return .accept
+    } apply: { state, action, ctx in
+        // Normal processing...
+        return PremiumResponse()
+    }
 }
 ```
 
