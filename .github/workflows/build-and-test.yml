@@ -389,7 +389,7 @@ jobs:
     container:
       image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
     # The script took 16 minutes inside build, plus a cold library build here. It also runs when
-    # the library doesn't compile, and then tries every snippet with no early exit.
+    # the library doesn't compile; the script then stops after its library build, with the errors.
     timeout-minutes: 60
 
     steps:
