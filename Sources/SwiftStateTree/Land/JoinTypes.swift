@@ -32,7 +32,8 @@ public struct PlayerSession: Sendable {
     /// Whether the session's `playerID` is the player's, by an identity the host verified (a
     /// validated token) or because server code names the player (#1097 step 6). Only a verified
     /// session takes over a player's live entry, unless the land opts in with
-    /// `AccessControlConfig.unverifiedTakeover`. A guest is never verified.
+    /// `AccessControlConfig.unverifiedTakeover`. A guest session the transport builds is never
+    /// verified.
     public let isVerified: Bool
 
     public init(
@@ -58,7 +59,8 @@ public struct PlayerSession: Sendable {
 // MARK: - Join Errors
 
 /// Errors a join can fail with: thrown by the CanJoin handler to refuse it (`roomIsFull`,
-/// `levelTooLow`, `banned`, `custom`), or by the keeper (`landShuttingDown`, `superseded`).
+/// `levelTooLow`, `banned`, `custom`), or by the keeper (`landShuttingDown`, `alreadyJoined`,
+/// `superseded`).
 public enum JoinError: Error, Sendable {
     /// The room has reached its maximum player capacity.
     case roomIsFull
@@ -71,9 +73,11 @@ public enum JoinError: Error, Sendable {
     /// The Land is shutting down (it became empty and is being destroyed). Retry the join:
     /// `LandManager.getOrCreateLand` creates a fresh instance for the same ID.
     case landShuttingDown
-    /// The player's slot is held by another session (#1097 step 6): an unverified join of a
-    /// player with a live entry, or a join whose accepted `PlayerID` has an entry or a leave in
-    /// flight. Nothing was displaced. Through the router the session gets `JOIN_ALREADY_JOINED`.
+    /// Another session holds the player (#1097 step 6): a join whose session isn't verified
+    /// (`PlayerSession.isVerified`), on a land without `AccessControlConfig.unverifiedTakeover`,
+    /// for a player who has an entry or an active join attempt. Checked on the player the
+    /// session names and again on the player CanJoin accepted. Nothing was displaced. On the
+    /// wire the session gets `JOIN_ALREADY_JOINED`.
     case alreadyJoined
     /// A newer join of the same player took the player first (#860). Two stages refuse a join
     /// this way:

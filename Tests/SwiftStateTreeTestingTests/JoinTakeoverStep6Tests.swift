@@ -70,6 +70,77 @@ func takeoverLandWithALeaveResolver(unverifiedTakeover: Bool) -> LandDefinition<
     }
 }
 
+/// Gates for the decision cases, keyed by land: CanJoin's resolver waits on its land's gate
+/// when the joining client is "held".
+enum TakeoverGates {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
+
+    static func gate(for landID: String) -> TestGate {
+        lock.withLock {
+            if let gate = gates[landID] { return gate }
+            let gate = TestGate()
+            gates[landID] = gate
+            return gate
+        }
+    }
+}
+
+struct TakeoverJoinFailed: Error {}
+
+/// CanJoin's resolver: the client "held" waits on the land's gate.
+struct TakeoverAdmitResolver: ContextResolver {
+    typealias Output = RigValue
+
+    static func resolve(ctx: ResolverContext) async throws -> RigValue {
+        if ctx.clientID.rawValue == "held" { await TakeoverGates.gate(for: ctx.landID).arrive() }
+        return RigValue(value: "ok")
+    }
+}
+
+/// OnJoin's resolver: fails for the client "bad", after the attempt published its token.
+struct TakeoverFailingLoadResolver: ContextResolver {
+    typealias Output = RigValue
+
+    static func resolve(ctx: ResolverContext) async throws -> RigValue {
+        if ctx.clientID.rawValue == "bad" { throw TakeoverJoinFailed() }
+        return RigValue(value: ctx.clientID.rawValue)
+    }
+}
+
+/// Lands that say nothing about takeovers (no `UnverifiedTakeover`), for the default and for the
+/// decision's check. Tickless.
+/// - `alias`: CanJoin maps a session named "alias-<p>" to the player "<p>".
+/// - `admitResolver`: CanJoin has a resolver, so the decision runs after an await.
+/// - `failingLoad`: OnJoin's resolver fails for the client "bad".
+func takeoverDefaultLand(alias: Bool = false, admitResolver: Bool = false, failingLoad: Bool = false) -> LandDefinition<TakeoverState> {
+    Land("takeover-step6-default", using: TakeoverState.self) {
+        Rules {
+            if admitResolver {
+                CanJoin(resolvers: TakeoverAdmitResolver.self) { _, session, _, _ in
+                    .allow(playerID: PlayerID(session.playerID))
+                }
+            } else if alias {
+                CanJoin { _, session, _ in
+                    .allow(playerID: PlayerID(session.playerID.hasPrefix("alias-") ? String(session.playerID.dropFirst(6)) : session.playerID))
+                }
+            }
+            if failingLoad {
+                OnJoin(resolvers: TakeoverFailingLoadResolver.self) { state, _, ctx in
+                    state.joined.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+                }
+            } else {
+                OnJoin { state, ctx in
+                    state.joined.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+                }
+            }
+            OnLeave { state, ctx in
+                state.left.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+        }
+    }
+}
+
 func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false) -> LandDefinition<TakeoverState> {
     Land("takeover-step6", using: TakeoverState.self) {
         AccessControl {
@@ -143,6 +214,91 @@ struct JoinTakeoverStep6Tests {
         try await land.finish()
     }
 
+    // MARK: §4.7.3, the default and the decision's check
+
+    private func refusedAlreadyJoined(_ what: String, _ join: () async throws -> Void) async {
+        do {
+            try await join()
+            Issue.record("\(what): the join wasn't refused")
+        } catch JoinError.alreadyJoined {
+        } catch {
+            Issue.record("\(what): refused with \(error)")
+        }
+    }
+
+    @Test("a land that says nothing about takeovers refuses an unverified join of a joined player")
+    func theDefaultRefuses() async throws {
+        let land = try await KeeperTestHarness(takeoverDefaultLand(), initialState: TakeoverState(), landID: "takeover-default:\(UUID().uuidString)")
+        try await land.join("p1", client: "a", verified: true)
+        await refusedAlreadyJoined("p1 as b") { try await land.join("p1", client: "b") }
+        #expect(try await land.state.left.isEmpty)
+        #expect(try await land.state.joined == ["a@-1"])
+        try await land.finish()
+    }
+
+    /// Intake sees only the name the session gives. The decision checks the player CanJoin
+    /// accepted, in the segment that would kick.
+    @Test("a CanJoin that maps an unverified session to a joined player doesn't push that player out")
+    func mappedJoinIsRefusedAtTheDecision() async throws {
+        let land = try await KeeperTestHarness(takeoverDefaultLand(alias: true), initialState: TakeoverState(), landID: "takeover-alias:\(UUID().uuidString)")
+        try await land.join("p1", client: "a", verified: true)
+        await refusedAlreadyJoined("alias-p1 as b") { try await land.join("alias-p1", client: "b") }
+        #expect(try await land.state.left.isEmpty, "p1's session was kicked")
+        #expect(await land.keeper.playerCount() == 1)
+        // A verified session mapped to the player takes over, as before.
+        try await land.join("alias-p1", client: "c", verified: true)
+        #expect(try await land.state.left.count == 1)
+        try await land.finish()
+    }
+
+    /// The await between intake and the decision: an unverified join passes intake while the
+    /// player is absent; the player joins while its CanJoin resolver runs.
+    @Test("a player who joins while an unverified join's CanJoin resolver runs isn't pushed out by it")
+    func entryAppearingDuringCanJoinIsKept() async throws {
+        let landID = "takeover-window:\(UUID().uuidString)"
+        let keeper = LandKeeper<TakeoverState>(definition: takeoverDefaultLand(admitResolver: true), initialState: TakeoverState(), landID: landID)
+        let gate = TakeoverGates.gate(for: landID)
+        defer { gate.open() }
+        let unverified = Task {
+            try await keeper.join(session: PlayerSession(playerID: "p1"), clientID: ClientID("held"), sessionID: SessionID("held"), services: LandServices())
+        }
+        #expect(await gate.waitForArrivals(1), "the unverified join never reached its CanJoin resolver")
+        #expect(await keeper.playerCount() == 0)
+        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a"))
+        gate.open()
+        do {
+            _ = try await unverified.value
+            Issue.record("the unverified join took over the player who joined meanwhile")
+        } catch JoinError.alreadyJoined {
+        } catch {
+            Issue.record("refused with \(error)")
+        }
+        let state = await keeper.currentState()
+        #expect(state.left.isEmpty, "p1's session was kicked")
+        #expect(state.joined == ["a@-1"])
+    }
+
+    /// The arrival token is what refuses now, so one left behind would refuse that player's
+    /// unverified joins for the land's life.
+    @Test("a claim ends with its attempt: after an unverified join fails past its decision, a later one joins")
+    func aFailedAttemptLeavesNoClaim() async throws {
+        let land = try await KeeperTestHarness(takeoverDefaultLand(failingLoad: true), initialState: TakeoverState(), landID: "takeover-claim:\(UUID().uuidString)")
+        do {
+            try await land.join("p1", client: "bad")
+            Issue.record("the join whose resolver fails was answered")
+        } catch is TakeoverJoinFailed {
+        } catch {
+            Issue.record("failed with \(error)")
+        }
+        #expect(await land.keeper.latestJoinArrivalsForTesting().isEmpty)
+        guard case .allow = try await land.join("p1", client: "d") else {
+            Issue.record("the later join was denied")
+            return
+        }
+        #expect(try await land.state.joined == ["d@-1"])
+        try await land.finish()
+    }
+
     // MARK: §4.7.3, an attempt's claim against a second unverified join
 
     /// p1 joined as "a"; its ordinary leave is parked on the OnLeave hold, so p1 has no entry
@@ -193,6 +349,24 @@ struct JoinTakeoverStep6Tests {
         try await land.finish()
     }
 
+    @Test("an unverified join while a verified attempt waits behind a leave is refused; the verified one joins")
+    func verifiedAttemptKeepsItsClaim() async throws {
+        let (land, landID, leave) = try await landWithALeaveInFlight(unverifiedTakeover: false)
+        let first = land.begin(join: "p1", client: "b", verified: true)
+        #expect(await land.settle() == .settled)
+        #expect(!first.isEnded)
+        await refusedAlreadyJoined("p1 as c") { try await land.join("p1", client: "c") }
+        await land.release(.onLeave)
+        try await leave.value
+        guard case .allow = try await land.reply(of: first, within: .ticks(4)) else {
+            Issue.record("the verified join was denied")
+            return
+        }
+        try await land.advance(until: "p1's OnJoin as b", within: .ticks(2)) { $0.joined.count == 2 }
+        #expect(TakeoverLoads.clients(landID) == ["a", "b"])
+        try await land.finish()
+    }
+
     @Test("with the land's opt-in, a second unverified join supersedes the first (newest wins)")
     func optInKeepsNewestWins() async throws {
         let (land, landID, leave) = try await landWithALeaveInFlight(unverifiedTakeover: true)
@@ -211,7 +385,7 @@ struct JoinTakeoverStep6Tests {
             Issue.record("the older join wasn't superseded")
         } catch is HarnessFailure {
             Issue.record("the older join never ended")
-        } catch {}
+        } catch JoinError.superseded {}
         try await land.advance(until: "p1's OnJoin as c", within: .ticks(2)) { $0.joined.count == 2 }
         #expect(TakeoverLoads.clients(landID) == ["a", "c"])
         try await land.finish()
@@ -235,7 +409,7 @@ struct JoinTakeoverStep6Tests {
             Issue.record("the unverified join wasn't superseded")
         } catch is HarnessFailure {
             Issue.record("the unverified join never ended")
-        } catch {}
+        } catch JoinError.superseded {}
         try await land.advance(until: "p1's OnJoin as c", within: .ticks(2)) { $0.joined.count == 2 }
         #expect(TakeoverLoads.clients(landID) == ["a", "c"])
         try await land.finish()

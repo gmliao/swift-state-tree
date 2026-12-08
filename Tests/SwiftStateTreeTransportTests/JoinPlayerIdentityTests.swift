@@ -242,3 +242,122 @@ private func authenticatingRouter() async throws -> (WebSocketTransport, LandRou
     return (transport, router, manager)
 }
 
+
+private func reply(_ connection: PathIndexReplyConnection) async throws -> TransportMessage {
+    try #require(try? JSONDecoder().decode(TransportMessage.self, from: await connection.firstMessage()))
+}
+
+/// The rule of #1097 step 6 where a real join gets its flag: `preparePlayerSession` marks a
+/// session verified only with authenticated info, and both wire paths carry that to the keeper.
+/// The lands here declare no `AccessControl`, so they also pin the default (no takeover by name).
+@Suite("A join by name on the wire doesn't push a joined player out (#1097 step 6)", .timeLimit(.minutes(2)))
+struct JoinByNameOnTheWireTests {
+    @Test("preparePlayerSession: verified with authenticated info, not with a requested name alone, not for a guest")
+    func whoIsVerified() async throws {
+        let (_, router, manager) = try await LandRouterTests().setupRouter()
+        _ = router
+        let landID = LandID(landType: "basic-test", instanceId: "verified")
+        let definition = Land("basic-test", using: RouterTestState.self) { Rules {} }
+        let adapter = try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: RouterTestState(), metadata: [:]).transportAdapter
+        let session = SessionID("s-verified")
+        let client = ClientID("c-verified")
+
+        let withToken = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p1", deviceID: nil, metadata: nil, authInfo: token)
+        #expect(withToken.isVerified)
+        let tokenOnly = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: token)
+        #expect(tokenOnly.isVerified)
+        let nameOnly = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p2", deviceID: nil, metadata: nil, authInfo: nil)
+        #expect(!nameOnly.isVerified)
+        let guest = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        #expect(guest.isGuest)
+        #expect(!guest.isVerified)
+    }
+
+    @Test("Router, no authentication: a second connection naming a joined player gets JOIN_ALREADY_JOINED, and the first stays joined")
+    func routerRefusesAJoinByName() async throws {
+        let (transport, router, manager) = try await LandRouterTests().setupRouter()
+        let first = SessionID("s-first")
+        await transport.handleConnection(sessionID: first, connection: IdentityReplyConnection(), authInfo: nil)
+        await transport.handleIncomingMessage(sessionID: first, data: routerJoin(playerID: "p2"))
+        let landID = try #require(await router.getBoundLandID(for: first))
+
+        let second = SessionID("s-second")
+        let connection = PathIndexReplyConnection()
+        await transport.handleConnection(sessionID: second, connection: connection, authInfo: nil)
+        await transport.handleIncomingMessage(sessionID: second, data: routerJoin(playerID: "p2"))
+        guard case .error(let payload) = try await reply(connection).payload else {
+            Issue.record("the join by name wasn't refused")
+            return
+        }
+        #expect(payload.code == ErrorCode.joinAlreadyJoined.rawValue)
+        #expect(payload.message == "The player is already joined from another session")
+        #expect(await router.getBoundLandID(for: second) == nil)
+        #expect(await router.getBoundLandID(for: first) == landID, "the joined session was displaced")
+        let container = try #require(await manager.getLand(landID: landID))
+        #expect(await container.transportAdapter.isJoined(sessionID: first))
+        #expect(await container.keeper.currentState().players == [PlayerID("p2"): "Joined"])
+    }
+
+    @Test("Router, authenticated: a second connection with the player's token takes over")
+    func routerLetsATokenTakeOver() async throws {
+        let (transport, router, manager) = try await LandRouterTests().setupRouter()
+        let first = SessionID("s-token-first")
+        await transport.handleConnection(sessionID: first, connection: IdentityReplyConnection(), authInfo: token)
+        await transport.handleIncomingMessage(sessionID: first, data: routerJoin(playerID: "p1"))
+        let landID = try #require(await router.getBoundLandID(for: first))
+
+        let second = SessionID("s-token-second")
+        let connection = PathIndexReplyConnection()
+        await transport.handleConnection(sessionID: second, connection: connection, authInfo: token)
+        await transport.handleIncomingMessage(sessionID: second, data: routerJoin(playerID: "p1"))
+        guard case .joinResponse(let payload) = try await reply(connection).payload else {
+            Issue.record("the token's join was refused")
+            return
+        }
+        #expect(payload.success)
+        #expect(await router.getBoundLandID(for: second) == landID)
+        let container = try #require(await manager.getLand(landID: landID))
+        #expect(await container.transportAdapter.isJoined(sessionID: second))
+        #expect(await container.keeper.currentState().players == [PlayerID("p1"): "Joined"])
+    }
+
+    @Test("Legacy adapter join, no authentication: a second connection naming a joined player gets JOIN_ALREADY_JOINED")
+    func legacyRefusesAJoinByName() async throws {
+        let definition = Land("identity-legacy", using: RouterTestState.self) {
+            Rules {
+                OnJoin { state, ctx in state.players[ctx.playerID] = "Joined" }
+            }
+        }
+        let transport = WebSocketTransport()
+        let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
+        let adapter = TransportAdapter<RouterTestState>(keeper: keeper, transport: transport, landID: "identity-legacy", enableLegacyJoin: true)
+        await keeper.setTransport(adapter)
+        await transport.setDelegate(adapter)
+        func legacyJoin() -> Data {
+            try! JSONEncoder().encode(TransportMessage.join(requestID: "join-1", landID: "identity-legacy", playerID: "p2", deviceID: nil, metadata: StateUpdateFeature.joinMetadata))
+        }
+
+        let first = SessionID("s-legacy-first")
+        let firstConnection = PathIndexReplyConnection()
+        await transport.handleConnection(sessionID: first, connection: firstConnection, authInfo: nil)
+        await transport.handleIncomingMessage(sessionID: first, data: legacyJoin())
+        guard case .joinResponse = try await reply(firstConnection).payload else {
+            Issue.record("the first join didn't succeed")
+            return
+        }
+
+        let second = SessionID("s-legacy-second")
+        let connection = PathIndexReplyConnection()
+        await transport.handleConnection(sessionID: second, connection: connection, authInfo: nil)
+        await transport.handleIncomingMessage(sessionID: second, data: legacyJoin())
+        guard case .error(let payload) = try await reply(connection).payload else {
+            Issue.record("the join by name wasn't refused")
+            return
+        }
+        #expect(payload.code == ErrorCode.joinAlreadyJoined.rawValue)
+        #expect(payload.message == "The player is already joined from another session")
+        #expect(await adapter.isJoined(sessionID: first))
+        #expect(await adapter.isJoined(sessionID: second) == false)
+        #expect(await keeper.currentState().players == [PlayerID("p2"): "Joined"])
+    }
+}

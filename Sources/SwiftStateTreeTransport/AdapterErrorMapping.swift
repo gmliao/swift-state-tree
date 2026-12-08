@@ -22,6 +22,9 @@ enum AdapterErrorMapping {
         if case .superseded? = error as? JoinError {
             return (.joinDenied, "Join superseded by a newer join of the player")
         }
+        if case .alreadyJoined? = error as? JoinError {
+            return (.joinAlreadyJoined, "The player is already joined from another session")
+        }
         if error.localizedDescription.localizedCaseInsensitiveContains("full") {
             return (.joinRoomFull, "Room is full")
         }

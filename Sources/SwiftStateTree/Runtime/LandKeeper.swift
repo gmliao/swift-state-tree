@@ -7656,10 +7656,11 @@ extension KeeperModel {
         // A destroyed land refuses a late join as shutting down (retryable elsewhere), not as full.
         guard !side.isDraining else { throw JoinError.landShuttingDown }
 
-        // The same rule on the accepted ID, before this attempt's own token is published: an
-        // attempt that passed intake while the first was still in its CanJoin resolvers, or a
-        // CanJoin that mapped the session to another player.
-        if refusesSecondUnverifiedAttempt(behavior, call, for: playerID) {
+        // Eligibility again, where it is used: on the player CanJoin accepted, in the segment
+        // that publishes the token and picks the kick target. CanJoin may have mapped the
+        // session to another player, and its resolvers are an await: the player's entry or
+        // another attempt may have appeared since intake.
+        if refusesUnverifiedJoin(behavior, call, of: playerID) {
             throw JoinError.alreadyJoined
         }
 
@@ -7694,15 +7695,26 @@ extension KeeperModel {
         return .holdThenKickCheck(KeeperJoinDecided(call: call, decision: decision, playerID: playerID, reservation: reservation, arrival: arrival))
     }
 
-    /// The first unverified attempt keeps its claim (#1097 step 6, §4.7.3, decided on #1097):
-    /// while `playerID` has an active join attempt (one that published its arrival token and
-    /// hasn't ended), an unverified join for that player is refused, unless the land opted in.
-    /// A verified join isn't refused here: it supersedes by newest-wins.
+    /// Who may take a player another session holds (#1097 step 6, §4.7.3). A session that isn't
+    /// verified, on a land that didn't opt in, is refused when `playerID`:
+    /// - has an entry (a join by name doesn't push a player out), or
+    /// - has an active join attempt (`refusesSecondUnverifiedAttempt`).
+    ///
+    /// One function for both sites, so they can't drift: intake calls it with the player the
+    /// session names, the decision with the player CanJoin accepted. A verified join isn't
+    /// refused: it takes over, and supersedes an active attempt by newest-wins.
+    func refusesUnverifiedJoin(_ behavior: KeeperBehavior, _ call: KeeperJoinCall, of playerID: PlayerID) -> Bool {
+        guard !call.session.isVerified, !behavior.ops.config.unverifiedTakeover else { return false }
+        return players[playerID] != nil || refusesSecondUnverifiedAttempt(for: playerID)
+    }
+
+    /// The first unverified attempt keeps its claim (decided on #1097): `playerID` has an
+    /// active join attempt, one that published its arrival token and hasn't ended. Every exit
+    /// of an attempt ends its token (`endJoinArrival`), so the claim ends with the attempt.
     /// The one switch for this rule: returning false gives back newest-wins among unverified
     /// joins.
-    func refusesSecondUnverifiedAttempt(_ behavior: KeeperBehavior, _ call: KeeperJoinCall, for playerID: PlayerID) -> Bool {
-        guard !call.session.isVerified, !behavior.ops.config.unverifiedTakeover else { return false }
-        return latestJoinArrivals[playerID] != nil
+    func refusesSecondUnverifiedAttempt(for playerID: PlayerID) -> Bool {
+        latestJoinArrivals[playerID] != nil
     }
 
     /// CanJoin's context, under a temporary player ID. A core's J2 builds it again with the
@@ -7730,13 +7742,11 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ call: KeeperJoinCall
     ) throws -> KeeperJoinRequest {
-        // Eligibility, at intake (#1097 step 6, §4.7.3): before any resolver, before the arrival
-        // token and before anything is displaced. A session that only names a player doesn't
-        // take over that player's live entry, unless the land opted in.
-        if players[PlayerID(call.session.playerID)] != nil, !call.session.isVerified, !behavior.ops.config.unverifiedTakeover {
-            throw JoinError.alreadyJoined
-        }
-        if refusesSecondUnverifiedAttempt(behavior, call, for: PlayerID(call.session.playerID)) {
+        // Eligibility, at intake (#1097 step 6, §4.7.3), on the player the session names: before
+        // any resolver, before the arrival token and before anything is displaced. An early
+        // refusal that saves CanJoin and its resolvers; the decision's check is the one that
+        // guards the act.
+        if refusesUnverifiedJoin(behavior, call, of: PlayerID(call.session.playerID)) {
             throw JoinError.alreadyJoined
         }
         // Call CanJoin handler if defined
