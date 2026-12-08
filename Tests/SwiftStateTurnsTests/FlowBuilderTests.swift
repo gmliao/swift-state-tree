@@ -29,8 +29,8 @@ private func typedJoin(_ seen: Seen = Seen(), scope: String? = nil) -> FlowDefin
             model.reservations += 1
             return call
         }
-        .gate(.takeover, yields: Int.self, maxRuns: 2) { _, admitted, waited in
-            waited ? .open(admitted) : .wait("leave")
+        .gate(.takeover, yields: Int.self, maxRuns: 2) { _, admitted, wake in
+            wake.isFirst ? .wait("leave") : .open(admitted)
         }
         .prepare(.join, resolving: Int.self, yields: Int.self, commits: .cancelContract) { _, gated in
             seen.note("gate waited \(gated.waited)")
@@ -53,6 +53,90 @@ private func typedJoin(_ seen: Seen = Seen(), scope: String? = nil) -> FlowDefin
         }
         .holds("reservation")
         .end()
+}
+
+private enum PauseLink: FlowPhase { case intake, pause, done }
+
+/// A flow with a delay between two links: intake, five seconds, then the write.
+private func pausedFlow() -> FlowDefinition<FlowProbeMachine> {
+    Flow(PauseLink.self, on: FlowProbeMachine.self, call: Int.self)
+        .apply(.intake, yields: Int.self) { _, call in call + 1 }
+        .after(.pause, delay: .seconds(5))
+        .apply(.done, yields: Int.self) { model, value in
+            model.committed.append(value)
+            return value
+        }
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .unsuperseded()
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, _, error in .failed(error) }
+        .end()
+}
+
+private enum GateLink: FlowPhase { case check, done }
+
+/// A gate that checks again after two seconds, then opens.
+private func recheckingFlow(_ seen: Seen = Seen()) -> FlowDefinition<FlowProbeMachine> {
+    Flow(GateLink.self, on: FlowProbeMachine.self, call: Int.self)
+        .gate(.check, yields: Int.self, maxRuns: 2) { _, value, wake in
+            seen.note("gate \(value) \(wake)")
+            return wake.isFirst ? .after(.seconds(2)) : .open(value)
+        }
+        .apply(.done, yields: Int.self) { model, gated in
+            model.committed.append(gated.value)
+            return gated.value
+        }
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .unsuperseded()
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, _, error in .failed(error) }
+        .end()
+}
+
+/// A gate that files a request and opens on its result: the carried value plus what the request
+/// resolved to. `fails`: the request fails. `always`: it files a request on every run.
+private func requestingFlow(_ seen: Seen = Seen(), fails: Bool = false, always: Bool = false,
+                            deadline: Duration? = nil) -> FlowDefinition<FlowProbeMachine> {
+    Flow(GateLink.self, on: FlowProbeMachine.self, call: Int.self)
+        .gate(.check, resolving: Int.self, yields: Int.self, maxRuns: 2) { _, value, wake in
+            seen.note("gate \(value) \(wake)")
+            if case .result(let resolved) = wake, !always { return .open(value + resolved) }
+            return .request(ProbeRequest(gate: "r\(value)", value: 100, fails: fails), deadline: deadline)
+        }
+        .apply(.done, yields: Int.self) { model, gated in
+            model.committed.append(gated.value)
+            return gated.value
+        }
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .unsuperseded()
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, phase, error in
+            seen.note("failure at \(phase.flowName)")
+            return .failed(error)
+        }
+        .end()
+}
+
+private enum TriggerLink: FlowPhase { case wait, write }
+
+/// A flow with no caller: a delay, then a write.
+private func triggeredFlow() -> FlowDefinition<FlowProbeMachine> {
+    Flow(TriggerLink.self, on: FlowProbeMachine.self, trigger: Int.self)
+        .after(.wait, delay: .seconds(1))
+        .apply(.write, yields: Int.self) { model, value in
+            model.committed.append(value)
+            return value
+        }
+        .onDrain { _, _ in .done(0) }
+        .unsuperseded()
+        .uncancellable()
+        .onFailure { _, _, error in .failed(error) }
+        .end()
+}
+
+/// The one instance's record, once it exists.
+private func theRecord(_ actor: FlowProbeActor) async -> FlowRecord<FlowProbeMachine>? {
+    await actor.flows.records.values.first
 }
 
 private func call(_ actor: FlowProbeActor, _ value: Int) -> Task<Int, any Error> {
@@ -162,6 +246,181 @@ struct FlowBuilderTests {
         actor.fixture.open("g8")
         #expect(await answer(second) == "success 8")
         #expect(await actor.committed == [8])
+        await actor.send(.end)
+    }
+
+    // MARK: Delays, a gate's request and timer, flows with no caller
+
+    @Test("An .after link: the instance parks on its timer, and the next link runs in the timer's step with the same value")
+    func afterLink() async {
+        let actor = FlowProbeActor([pausedFlow()])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("begun #1") else { return }
+        let parked = await theRecord(actor)
+        #expect(parked?.link == 1)
+        #expect(parked?.timerAt == TurnInstant(nanoseconds: 5_000_000_000))
+        #expect(await actor.committed == [])
+        actor.clock.advance(to: 5)
+        #expect(await answer(task) == "success 8")
+        #expect(await actor.committed == [8])
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("A resume input that steps before the timer's instant isn't the timer's: the instance stays parked")
+    func earlyResumeIsIgnored() async throws {
+        let actor = FlowProbeActor([pausedFlow()])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("begun #1") else { return }
+        let id = try #require(await actor.flows.records.keys.first)
+        actor.clock.advance(to: 4)
+        await actor.send(.resume(id))
+        guard await actor.fixture.reach("resumed #1") else { return }
+        #expect(await theRecord(actor)?.timerAt != nil)
+        #expect(await actor.committed == [])
+        actor.clock.advance(to: 5)
+        #expect(await answer(task) == "success 8")
+        await actor.send(.end)
+    }
+
+    @Test("The end while an instance is parked on an .after timer: the walk answers onDrain and leaves no record")
+    func endWhileParkedOnATimer() async {
+        let actor = FlowProbeActor([pausedFlow()])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("begun #1") else { return }
+        #expect(await theRecord(actor)?.timerAt != nil)
+        await actor.send(.end)
+        #expect(await answer(task) == "\(ProbeRefusal.landShuttingDown)")
+        #expect(await actor.committed == [])
+        #expect(await actor.flows.isEmpty)
+    }
+
+    @Test("MF-3 for a timer: a timer's step whose final check fails takes the timer off the record, which waits for the end")
+    func failedCheckInATimerStep() async {
+        let actor = FlowProbeActor([pausedFlow()])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("begun #1") else { return }
+        actor.board.fail("timer closed")
+        actor.clock.advance(to: 5)
+        guard await actor.fixture.reach("resumed #1") else { return }
+        let record = await theRecord(actor)
+        #expect(record?.timerAt == nil, "the record names a timer that already fired")
+        #expect(record?.awaitingEnd == true)
+        await actor.send(.end)
+        #expect(await answer(task) == "\(FlowError.landFailed("timer closed"))")
+        #expect(await actor.flows.isEmpty)
+    }
+
+    @Test("A gate's .after: the gate runs again in the timer's step, told it was the timer, and hands on that it waited")
+    func gateAfter() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([recheckingFlow(seen)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("begun #1") else { return }
+        #expect(await theRecord(actor)?.timerAt == TurnInstant(nanoseconds: 2_000_000_000))
+        #expect(seen.all == ["gate 7 first"], "the gate ran again in the step that ran it")
+        actor.clock.advance(to: 2)
+        #expect(await answer(task) == "success 7")
+        #expect(seen.all == ["gate 7 first", "gate 7 timer"])
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("A gate's .request: the gate runs again with the result as its wake, and the carried value is still the previous link's")
+    func gateRequest() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([requestingFlow(seen)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("at r7") else { return }
+        #expect(await theRecord(actor)?.inFlight != nil)
+        actor.fixture.open("r7")
+        #expect(await answer(task) == "success 107")
+        #expect(seen.all == ["gate 7 first", "gate 7 result(100)"])
+        #expect(await actor.committed == [107])
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("A gate's request, (i): the seam checks run in the result's step before the body runs again: a drain that began meanwhile answers onDrain")
+    func gateRequestSeamFirst() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([requestingFlow(seen)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("at r7") else { return }
+        await actor.send(.drain)
+        actor.fixture.open("r7")
+        #expect(await answer(task) == "\(ProbeRefusal.landShuttingDown)")
+        #expect(seen.all == ["gate 7 first"], "the body ran again past the drain")
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("A gate's request, (ii): a failed request takes onFailure with the gate's phase, and the body doesn't see it")
+    func gateRequestFailure() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([requestingFlow(seen, fails: true)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("at r7") else { return }
+        actor.fixture.open("r7")
+        #expect(await answer(task) == "\(ProbeFailure(value: 100))")
+        #expect(seen.all == ["gate 7 first", "failure at check"])
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("A gate's request, (ii): one past its deadline takes onFailure with the deadline, and its late result only retires it")
+    func gateRequestDeadline() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([requestingFlow(seen, deadline: .seconds(5))])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("at r7") else { return }
+        actor.clock.advance(to: 5)
+        #expect(await answer(task) == "\(FlowError.deadline(link: 0))")
+        #expect(seen.all == ["gate 7 first", "failure at check"])
+        actor.fixture.open("r7")
+        guard await actor.fixture.reach("late #1") else { return }
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.committed == [])
+        await actor.send(.end)
+    }
+
+    @Test("A gate's request, (iii): each run counts toward maxRuns, a run woken by a result included")
+    func gateRequestCountsRuns() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([requestingFlow(seen, always: true)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("at r7") else { return }
+        actor.fixture.open("r7")
+        #expect(await answer(task) == "\(FlowError.gateBound(link: 0))")
+        #expect(seen.all == ["gate 7 first", "gate 7 result(100)", "failure at check"])
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("A gate's request, (iv): the end while it is in flight answers onDrain, and its late result only retires it")
+    func endWhileAGateRequestIsInFlight() async {
+        let actor = FlowProbeActor([requestingFlow()])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("at r7") else { return }
+        await actor.send(.end)
+        #expect(await answer(task) == "\(ProbeRefusal.landShuttingDown)")
+        #expect(await actor.flows.records.isEmpty)
+        actor.fixture.open("r7")
+        guard await actor.fixture.reach("late #1") else { return }
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.committed == [])
+    }
+
+    @Test("A flow with no caller: a trigger begins it, its timer and its write run, and nobody is answered")
+    func triggeredFlowRuns() async {
+        let actor = FlowProbeActor([triggeredFlow()])
+        await actor.send(.trigger(definition: 0, value: 3))
+        #expect(await theRecord(actor)?.caller == nil)
+        #expect(await theRecord(actor)?.timerAt != nil)
+        actor.clock.advance(to: 1)
+        guard await actor.fixture.reach("resumed #1") else { return }
+        #expect(await actor.committed == [3])
+        #expect(await actor.flows.isEmpty)
         await actor.send(.end)
     }
 }

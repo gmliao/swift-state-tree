@@ -43,9 +43,9 @@ private func intake(scope: String? = nil) -> FlowLink<FlowProbeMachine> {
 
 /// The takeover's gate: waits once on "leave" (with `timeout`), then opens. `runs` counts its body.
 private func takeover(timeout: Duration? = nil, runs: Count = Count()) -> FlowLink<FlowProbeMachine> {
-    .gate("takeover", maxRuns: 2) { _, value, waited in
+    .gate("takeover", maxRuns: 2) { _, value, wake in
         runs.bump()
-        return waited ? .open(value) : .wait("leave", timeout: timeout)
+        return wake.isFirst ? .wait("leave", timeout: timeout) : .open(value)
     }
 }
 

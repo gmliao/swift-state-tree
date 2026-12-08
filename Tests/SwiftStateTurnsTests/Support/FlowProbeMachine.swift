@@ -69,6 +69,8 @@ struct FlowProbeMachine: FlowHost {
         /// A begin as a control input: it still steps after `.end` (the core takes control inputs
         /// after `endAll`), so a test can begin a flow on an ended core.
         case beginControl(definition: Int, value: Int)
+        /// A flow with no caller (a trigger): nobody is answered.
+        case trigger(definition: Int, value: Int)
         case resume(FlowInstanceID)
         case result(FlowSeam, Result<Int, any Error>)
         /// Releases the barrier key: the event a gate waits for (a leave's end).
@@ -126,10 +128,14 @@ struct FlowProbeMachine: FlowHost {
         switch input {
         case .begin(let definition, let value):
             flowBegin(definition, caller: turn.input, value: value, &turn)
+            turn.behavior.board.event("begun")
         case .beginControl(let definition, let value):
             flowBegin(definition, caller: turn.input, value: value, &turn)
+        case .trigger(let definition, let value):
+            flowBegin(definition, caller: nil, value: value, &turn)
         case .resume(let id):
             flowResume(id, &turn)
+            turn.behavior.board.event("resumed")
         case .result(let seam, let result):
             flowResult(seam, result.map { $0 }, &turn)
         case .release(let key):
