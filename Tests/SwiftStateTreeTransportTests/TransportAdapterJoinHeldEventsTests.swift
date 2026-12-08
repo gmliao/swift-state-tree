@@ -7,6 +7,7 @@
 // doesn't encode is not flipped: it keeps its events to a later flip.
 
 import Foundation
+import Logging
 import Testing
 import SwiftStateTreeMessagePack
 @testable import SwiftStateTree
@@ -130,8 +131,8 @@ private func heldEventsOnJoin(_ state: inout HeldEventsTestState, _ ctx: LandCon
 }
 
 /// `tick`: a land with an hourly tick and its loops started (periodic sync, stepped by hand);
-/// otherwise tickless with no periodic sync. OnJoin is `heldEventsOnJoin`.
-private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true) async -> Fixture {
+/// otherwise tickless with no periodic sync. OnJoin is `heldEventsOnJoin`. `logger`: the adapter's.
+private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true, logger: Logger? = nil) async -> Fixture {
     let definition: LandDefinition<HeldEventsTestState>
     if tick {
         definition = Land("held-events", using: HeldEventsTestState.self) {
@@ -161,7 +162,8 @@ private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true) async -> F
         keeper: keeper,
         transport: sent,
         landID: "held-events",
-        encodingConfig: config
+        encodingConfig: config,
+        logger: logger
     )
     await sent.setDelegate(adapter)
     await keeper.setTransport(adapter)
@@ -349,6 +351,49 @@ struct TransportAdapterJoinHeldEventsTests {
         #expect(await fixture.adapter.inTurnJoinFailures[.eventOverflow] == 1)
     }
 
+    /// #1105: two log lines the sync commit writes before its frames are enqueued, each run by a
+    /// handler that calls the keeper's facade:
+    /// - the joining-event drop line: the overflow's discard counts the dropped events in the
+    ///   commit's held-event loop, before the flips;
+    /// - the lifecycle log's error line: the flip writes `sessionJoined`, and the write fails.
+    ///
+    /// Both wait for the commit's end, so the other joiner's flip goes out whole, and the
+    /// refusal then fails the land. Logged at once, the handler would close the gate before the
+    /// enqueue: the join would flip and resolve with no frame sent.
+    @Test("A log handler that calls the facade runs after the sync commit: the other joiner's flip still goes out (#1105)", arguments: CommitLogSite.allCases)
+    func commitLogHandlerRunsAfterTheCommit(site: CommitLogSite) async throws {
+        let reentry = CommitLogReentry()
+        let logger = Logger(label: "held-events-log") { _ in CommitLogReentryHandler(reentry: reentry, message: site.message) }
+        let fixture = await makeFixture(.messagepack, logger: logger)
+        try await joinMember(fixture)
+        if site == .lifecycleLogError {
+            struct WriteFault: Error {}
+            let log = LandLifecycleLog(write: { _ in throw WriteFault() }, errorLogger: logger)
+            await fixture.adapter.attachLifecycleLog(log, instance: 1)
+        }
+        // "many" gets 3 events against a bound of 2: its join fails with eventOverflow in the
+        // commit that flips "ok".
+        await fixture.adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let sMany = SessionID("s-many"), sOK = SessionID("s-ok")
+        let many = Task { try await joinInTurn(fixture, session: sMany, player: PlayerID("many")) }
+        // wall-clock: no registration event to await; the file's join tests wait the same way (#458)
+        await eventually("many registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(sMany) }
+        let ok = Task { try await joinInTurn(fixture, session: sOK, player: PlayerID("ok")) }
+        // wall-clock: no registration event to await; the file's join tests wait the same way (#458)
+        await eventually("ok registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(sOK) }
+        let keeper = fixture.keeper
+        reentry.arm { keeper.assumeIsolated { _ = $0.currentState() } } // lint-allow: turns-isolated: a log handler run by the sync commit calls the facade, which refuses it
+        await fixture.keeper.stepTickOnce()
+        await #expect(throws: JoinFlipError.eventOverflow) { try await many.value }
+        try await ok.value
+        #expect(reentry.fired == 1, "the \(site) didn't run the handler")
+        #expect(fixture.keeper.failure?.kind == .keeperReentry, "\(String(describing: fixture.keeper.failure))")
+        let adapter = fixture.adapter
+        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() })
+        let kinds = await fixture.sent.kinds(for: sOK)
+        #expect(Array(kinds.prefix(2)) == ["joinResponse", "firstSync"], "the flip sent nothing: the handler ran inside the commit (\(kinds))")
+    }
+
     @Test("A joiner whose firstSync doesn't encode ends the land: nothing is sent to it, no retry (#535 row 13)", arguments: [true, false])
     func unencodableFirstSyncEndsTheLand(tick: Bool) async throws {
         let fixture = await makeFixture(.messagepack, tick: tick)
@@ -423,5 +468,62 @@ struct MembershipKeptStampTests {
         #expect(rejoined.version > first.version)
         #expect(!membership.isSessionCurrent(s, expected: first.version), "an event stamped before the leave is rejected")
         #expect(!membership.isPlayerCurrent(p, expected: first.version))
+    }
+}
+
+/// A log line the sync commit writes before its frames are enqueued (#1105).
+enum CommitLogSite: String, CaseIterable, Sendable, CustomStringConvertible {
+    case joiningEventDrop
+    case lifecycleLogError
+
+    var message: String {
+        switch self {
+        case .joiningEventDrop: "Targeted events to a joining session were not delivered"
+        case .lifecycleLogError: "Land lifecycle log disabled: a write failed; later events are not logged"
+        }
+    }
+
+    var description: String { rawValue }
+}
+
+/// Runs its armed body once, from a log handler (#1105).
+private final class CommitLogReentry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+    private var fires = 0
+
+    func arm(_ body: @escaping @Sendable () -> Void) { lock.withLock { self.body = body } }
+
+    func fire() {
+        guard let body = lock.withLock({ () -> (@Sendable () -> Void)? in defer { self.body = nil }; return self.body }) else { return }
+        lock.withLock { fires += 1 }
+        body()
+    }
+
+    var fired: Int { lock.withLock { fires } }
+}
+
+/// Fires `reentry` on the log line `message`: a handler that calls the keeper's facade.
+private struct CommitLogReentryHandler: LogHandler {
+    let reentry: CommitLogReentry
+    let message: String
+    var logLevel: Logger.Level = .trace
+    var metadata: Logger.Metadata = [:]
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+        get { metadata[key] }
+        set { metadata[key] = newValue }
+    }
+
+    func log(
+        level: Logger.Level,
+        message: Logger.Message,
+        metadata: Logger.Metadata?,
+        source: String,
+        file: String,
+        function: String,
+        line: UInt
+    ) {
+        if message.description == self.message { reentry.fire() }
     }
 }
