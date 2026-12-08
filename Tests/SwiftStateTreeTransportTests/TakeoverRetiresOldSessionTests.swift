@@ -183,3 +183,63 @@ struct TakeoverRetiresOldSessionTests {
         #expect(await container.transportAdapter.isJoined(sessionID: session))
     }
 }
+
+/// The gate of `RetireHeldLoadResolver`.
+private enum RetireHeldLoad {
+    static let gate = TestGate()
+}
+
+/// OnJoin's resolver that waits on a gate for a session whose ID starts with "held".
+private struct RetireHeldLoadResolver: ContextResolver {
+    typealias Output = RetireLoaded
+
+    static func resolve(ctx: ResolverContext) async throws -> RetireLoaded {
+        if ctx.sessionID.rawValue.hasPrefix("held") { await RetireHeldLoad.gate.arrive() }
+        return RetireLoaded()
+    }
+}
+
+extension TakeoverRetiresOldSessionTests {
+    /// The keeper admits a session in the step of its join; the adapter's join then returns
+    /// later, after an await. A takeover that retires the session in between leaves no admission
+    /// record, and the returning join must not admit the session a second time: it was a member,
+    /// and it was retired.
+    @Test("A session retired while its own join is still returning isn't admitted again")
+    func aRetiredSessionIsNotAdmittedAgainByItsReturningJoin() async throws {
+        let definition = Land("retire-returning", using: RouterTestState.self) {
+            Rules {
+                OnJoin(resolvers: RetireHeldLoadResolver.self) { _, _, _ in }
+            }
+        }
+        let transport = WebSocketTransport()
+        let keeper = LandKeeper(definition: definition, initialState: RouterTestState(), autoStartLoops: false)
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "retire-returning")
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        let atRecord = TestGate(), atLoad = RetireHeldLoad.gate
+        defer { atRecord.open(); atLoad.open() }
+        await keeper.installHolds(HoldRegistry.at(.turnRecord) { await atRecord.arrive() })
+        let player = PlayerSession(playerID: "p", isVerified: true)
+        let old = SessionID("first"), replacement = SessionID("held-replacement")
+        await adapter.onConnect(sessionID: old, clientID: ClientID("c-first"))
+        // The first join: admitted in its step, its return parked at the turn's record.
+        let firstJoin = Task {
+            try await adapter.performJoin(playerSession: player, clientID: ClientID("c-first"), sessionID: old, authInfo: nil)
+        }
+        try #require(await atRecord.waitForArrivals(1))
+        try #require(await adapter.membershipSessionIDs(for: PlayerID("p")) == [old], "control: the first session was admitted in its step")
+        // The takeover: its kick retires the first session; its own OnJoin resolver is held.
+        let takeover = Task {
+            try await keeper.join(session: player, clientID: ClientID("c-new"), sessionID: replacement, services: LandServices())
+        }
+        try #require(await atLoad.waitForArrivals(1))
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p")).isEmpty, "control: the kick retired the first session")
+        atRecord.open()
+        let first = await firstJoin.result
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p")).isEmpty, "the returning join admitted the retired session again: \(first)")
+        #expect(await !adapter.isJoined(sessionID: old))
+        atLoad.open()
+        _ = try await takeover.value
+        await keeper.forceShutdown()
+    }
+}

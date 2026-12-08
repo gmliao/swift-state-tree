@@ -2504,7 +2504,19 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             let senderTicket = SenderTicket.entry(entryGeneration)
             // Admission: membership, slot and the `.joining` mark (exactly once).
             let slot: Int32
-            if outcome.admitted, let joining = joiningSessions[sessionID] {
+            if outcome.admitted {
+                // The keeper admitted the session in its join's step, and this join returned
+                // after an await. The admission must still stand: its record here, and the
+                // session a member under this entry's ticket. Otherwise it ended meanwhile (a
+                // takeover's kick retired the session, #1097 step 6, or it was torn down), and
+                // admitting it again would bring back a member whose entry is gone. Answered as
+                // the stale refusal.
+                guard let joining = joiningSessions[sessionID],
+                      membershipCoordinator.admittedTicket(for: sessionID) == senderTicket else {
+                    memberJoinAttempts.removeValue(forKey: sessionID)
+                    staleJoinAttemptsRefused += 1
+                    return nil
+                }
                 slot = joining.playerSlot
             } else {
                 slot = admitJoining(sessionID: sessionID, playerID: playerID, authInfo: authInfo, ticket: senderTicket)
