@@ -1,0 +1,16 @@
+# commit ea8b2a15d351c6a2172a01f8d3d12ce28c992508 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Build complete! (161.91 s); 7 runs, each: Test run with 1 test in 1 suite passed
+harness[tick]: join(p1 as a) answered after 1 tick(s)
+harness[tick]: p1:a loaded held after 1 tick(s)
+harness[tick]: join(p1 as b) answered after 1 tick(s)
+harness[tick]: p1:b loaded held after 0 tick(s)
+harness[tick]: bound message: awaited a third load; not reached after 3 tick(s); state: HandoffState(_loaded: SwiftStateTree.Sync<Swift.Array<Swift.String>>(_wrappedValue: ["p1:a=none", "p1:b=saved-by-a"], _isDirty: true))
+harness[tickless]: join(p1 as a) answered after 0 tick(s)
+harness[tickless]: p1:a loaded held after 0 tick(s)
+harness[tickless]: join(p1 as b) answered after 0 tick(s)
+harness[tickless]: p1:b loaded held after 0 tick(s)
+harness[tickless]: bound message: awaited a third load; the tickless land is settled and nothing can run; state: HandoffState(_loaded: SwiftStateTree.Sync<Swift.Array<Swift.String>>(_wrappedValue: ["p1:a=none", "p1:b=saved-by-a"], _isDirty: true))
+
+# the join lines of the tick land over six more runs
+join(p1 as a) answered after 1 tick(s)   join(p1 as b) answered after 1 tick(s)    (5 runs)
+join(p1 as a) answered after 1 tick(s)   join(p1 as b) answered after 2 tick(s)    (1 run)

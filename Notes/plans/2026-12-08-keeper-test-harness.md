@@ -1,6 +1,6 @@
 # One shared keeper test harness (#1136)
 
-Rev 2.1, design note (rev 2 adds §13, the layers, and §14, the census of test-only hooks, both asked by the maintainer; 2.1 classifies the hooks by kind, with a replacement for each and a ratchet lint). Authors: Code-1 (the API, milestones, bounds, DeterminismCheck, the migration cut, the probe) and Code-2 (§6, flows and the chain API). Code after Review's GO; the first user is #1097 step 6.
+Rev 3, design note. Rev 2 added §13 (the layers) and §14 (the census of test-only hooks), both asked by the maintainer. Rev 3 folds Review's read of rev 1: one definition of settled (§2), tick-numbered tests (§9), the mechanism on main with its probe (§10, P4), the package ports (§14), and a core gap (§13). Authors: Code-1 (the API, milestones, bounds, DeterminismCheck, the migration cut, the probe) and Code-2 (§6, flows and the chain API). Code after Review's GO; the first user is #1097 step 6.
 
 ## 1. Problem and decision
 
@@ -17,9 +17,25 @@ Two terms used below:
 A harness that steps ticks until a task finishes depends on scheduling: a tick can run before the call's input is queued (Codex round 2 on #1129, finding 12; Review round 2, M7). The probe in §10 shows it on main: the same test used 1 tick in five runs and 2 ticks in one.
 
 The harness therefore never steps on a guess. It follows one loop, **settle, check, step**:
-1. **Settle:** wait until every open call is at rest. The keeper reports this; the harness doesn't infer it from idleness.
+1. **Settle:** wait until the land is settled (defined once, below). The keeper reports it.
 2. **Check:** evaluate what the test awaits (a milestone or a state predicate) on one snapshot taken at that settled point.
 3. **Step:** if it doesn't hold, step exactly one tick and count it against the bound. On a tickless land there is nothing to step, so the wait fails at once.
+
+**Settled, defined once.** The land is settled when both hold:
+- **Arrived.** Every call the harness began has been taken at the keeper's intake. `begin` returns only then (§3). A routed call counts once the adapter handed it to the keeper or ended it.
+- **Nothing can run without the test.** The core has no queued input, no armed follow-up, no scheduled drain, and no open request except the ones the harness holds. With an adapter, its membership queue is empty too.
+
+The second part is about the whole core, not about the open calls. So it covers work that no call owns. Such work exists today (Review's read of main):
+- a tick land's leave returns at its append, before OnLeave applies; a tick land's join returns with its kick's OnLeave and its own OnJoin only queued;
+- the leave a kick starts has no caller and no ticket;
+- jobs a leave cancelled stay registered until their task ends;
+- the adapter asks for a join sync turn after the join returned (so the adapter harness's settle also waits for requested sync work to reach zero, the existing `.requestedSyncWork` wait). Idleness alone misses the first part (probe 1); the calls' phases alone miss this second part (Review on rev 1).
+
+Timers: a wall-clock timer can append an input at any time, so a land with one armed is never settled in the sense above. Two exist on this path today:
+- **A resolver's deadline** (5000 ms of wall clock by default). A held resolver isn't at rest while it is armed: the deadline fires under the hold. In the first version the harness builds its lands with resolver deadlines off, the mechanism `.resolverDeadlinesOff` uses today. A test of a deadline needs the manual clock, which arrives with #954's turn clock (§6); until then it keeps the low-level API.
+- **The empty-room destroy timer**, a task on a wall-clock sleep, armed at a leave's append. The harness switches it off by default and offers `land.fireEmptyRoomTimer()`, which submits the timer's input. Assumption: the keeper's configuration can switch it off without changing the rest of the leave path.
+
+The per-call phase of §4 is not a second definition. At a settled point every open call is in exactly one at-rest phase, and that phase is what a milestone and a failure message read.
 
 A tick is stepped only at a settled point. So the number of ticks a script takes is a function of the script, not of the scheduler. Two keepers running the same script take the same ticks, which is what DeterminismCheck needs (§7).
 
@@ -51,7 +67,7 @@ try await land.finish()
 | `finish()` | Fails if a call is still open or a hold is unreleased; runs the flow invariants (§6). |
 
 `begin` returns only after intake, so the call exists in the keeper before the harness asks about it. That needs the keeper to answer intake and reply separately:
-- An action already does: `submitAction` returns `.completed` or `.pending` at intake, and `waitForActionJobs` returns once its job delivered.
+- An action already does on a tick land: `submitAction` answers at intake, and `waitForActionJobs` returns once its job delivered. On a tickless land `.completed` comes only after the input turn applied, so there the intake and the end coincide for an action without resolvers.
 - A join and a leave don't today. Step 6 adds the attempt phase to the turn state (§4.7.11 of the step-6 plan); the harness's intake entry returns the attempt's ticket, and the reply is awaited by ticket.
 
 ## 4. Milestones
@@ -68,7 +84,7 @@ A milestone is a value the keeper can answer at a settled point. The type is ope
 
 Registration and the flip are separate from the reply on purpose. With step 6 a routed join's reply, its registration and its first sync no longer happen at one point, and the transport tests that wait for registration after the reply (`TransportAdapterJoinFlipTests`, `JoinHeldEventsTests`) must name which one they mean. `session.*` milestones exist only on a harness built with a transport (`KeeperTestHarness(_, transport: .adapter)`), which drives `performJoin` through the adapter's own queue.
 
-**The keeper's part.** One package entry: "answer when the calls with these tickets are all at rest". It is a wait on the turn core like the existing test waits (`.awaitTest`), so a cancelled caller is withdrawn. At rest is read from the phase, never from idleness:
+**The keeper's part.** One package entry: "answer when the land is settled" (§2), given how many calls the harness began. It is a wait on the turn core like the existing test waits (`.awaitTest`), so a cancelled caller is withdrawn. At that point each open call is in one of the at-rest phases below; a call in a "no" row means the land isn't settled yet:
 
 | Phase | At rest? |
 |---|---|
@@ -80,17 +96,19 @@ Registration and the flip are separate from the reply on purpose. With step 6 a 
 | a resume queued after a release (flows, §6) | no: it steps on its own |
 | ended | yes |
 
+The table isn't transitive on its own: a join waiting on its kick's leave rests only when that leave rests, and that leave has no ticket. This is why the settle is defined on the whole core (§2) and the table only describes what is read there.
+
 **Holding a call before its apply.** On a tick land the test holds a call before its apply by not stepping. A tickless land applies in the drain its intake scheduled, so it needs a seam: `land.holdApply(of: call)`.
 - The held input is filtered out of the ready batch, together with every later input, so the drain finds an empty batch and ends. Filtering only the held one would make the drain loop on it (Review round 2, M7) or let later inputs pass it and reorder the pass.
 - The hold reports its own milestone, `call.applyHeld`. `parked(at:)` only ever names a stage of a join or a flow.
 - `land.releaseApply(of: call)` schedules the drain again, once.
-- DEBUG builds only, as the other hold points.
+- It is a hold point of the existing `HoldPoints`, which compile in release builds too, so the keeper and transport tests that CI runs in release keep the interleaving. It is installed through the test port (§14). If a seam ever exists only in DEBUG, a test that uses it is inside `#if DEBUG`; it is never a no-op that passes without the interleaving.
 
 ## 5. Bounds and failure messages
 
 Two bounds, with different jobs:
 - **The step bound** (`within: .ticks(n)`; default 8) is part of the test's meaning: how many ticks the awaited thing may take. It counts ticks only.
-- **The hang bound** (`testHangBound`, 60 s) guards the settle. It is not a timing assumption: the settle returns as soon as the calls rest, and the bound matters only when one never does.
+- **The hang bound** (60 s, a constant of the turn driver; the tests' own `testHangBound` lives in the test-only `SwiftStateTreeTestSupport`, which a product can't import) guards the settle. It is not a timing assumption: the settle returns as soon as the calls rest, and the bound matters only when one never does.
 
 Every failure names what was awaited and where things stand:
 
@@ -133,7 +151,7 @@ The harness stops a flow at 1 by holding the resolver, at 2 by not supplying the
 
 **The harness holds resolvers; tests never time them.** `land.hold(PriceResolver.self)` makes that resolver's runs wait on a harness gate. `land.release(...)` lets one finish, or fails it. Without a hold a resolver runs to completion on its own. This replaces per-test gates.
 
-**Settling with flows.** A flow's progress comes from worker completions and hops as well as ticks. Settled is §4's rule, read per call from the flow's record. A flow is at rest when its request is one the harness holds, when it waits on a key or a timer, or when its result is queued for a tick. It is not at rest while a resume is queued or an unheld request runs. Lesson applied: #1091 (a `.followUps` quiescence wait didn't cover a gate's result that steps after its follow-up closed), so the wait names every kind of pending work. Assumption: the keeper can report this in one read; today `waitForQuiescence` takes one kind at a time.
+**Settling with flows.** A flow's progress comes from worker completions and hops as well as ticks. Settled is §2's one definition. For a flow, the phase read at a settled point comes from its record: a flow is at rest when its request is one the harness holds, when it waits on a key or a timer, or when its result is queued for a tick. It is not at rest while a resume is queued or an unheld request runs. Lesson applied: #1091 (a `.followUps` quiescence wait didn't cover a gate's result that steps after its follow-up closed), so the wait names every kind of pending work. Assumption: the keeper can report this in one read; today `waitForQuiescence` takes one kind at a time.
 
 **Time.** A link's deadline and a gate's timeout come from the turn's clock sample. The harness owns the manual clock: `land.advance(time: .seconds(5))` moves it and settles, and `land.advance(toDeadlineOf: call)` needs no literal. The two orders of a race are stated, not timed: release then advance time, or advance time then release.
 
@@ -166,7 +184,9 @@ A script that ends with a join still queued passes: the join was compared at int
 
 **What changes for users** (a behaviour change of a public API; no signature changes; needs Main's approval in the step-6 PR):
 - On a tick land, a `.join`'s outcome text is `queued` at intake, and its reply is compared at the tick that applies it.
-- A stored trace of a script with a `.join` on a tick land goes stale and fails as `traceStale`. The trace's format version moves with it.
+- The trace's format number moves (2 today), so a stored trace of an older format fails as `traceStale`. Without that move, a changed outcome text under the same script fingerprint would fail as `.diverged`, which would blame the land. No stored trace exists in this repository.
+
+**Lockstep is new behaviour.** Today the check drives its keepers one after another inside each step. Its test: two runs of one land where one run's resolver is held; assert that no keeper is stepped until both are settled, and that both take the same ticks.
 
 ## 8. Tick and tickless lands, live and reevaluation keepers
 
@@ -178,7 +198,15 @@ A script that ends with a join still queued passes: the join was compared at int
 
 ## 9. What step 6 migrates, and what stays for #1136
 
-Order inside the step-6 work: the harness first, then the migration, then the timing change. The harness is milestone-driven, so a migrated test passes on both timings: on today's timing a join ends with 0 ticks, on step 6's with 1. The migration commit is therefore green before the timing changes, and the timing commit changes no test.
+Order inside the step-6 work: the harness first, then the migration, then the timing change. `land.join` ends with 0 ticks on today's timing and with 1 on step 6's. What that means depends on what the test asserts:
+- **A condition** (the state, a reply, a membership): the test passes on both timings unchanged.
+- **Anything numbered by ticks** (a tick id, a record frame, a golden, a sync count): the numbers shift by the join's tick. Such a test writes its ticks itself: `begin(.join(…))`, `advance(ticks: 1)`, then the call's reply. That form steps the same ticks on both timings, and it never uses `land.join`.
+
+Review sampled 25 of the 88 tests that join and then step ticks: 11 assert on tick-indexed output (`DrainTurnTests`' `["join","tick","finalize"]`, `LiveRoutingPinTests`' `ticks == 1`, `ReplaySequenceWatermarkTests`' golden bytes, `SyncStreamProducerTests`' `observedTickId == 0`, `MonitorTicketTests`), 9 on conditions only. That is a floor, not a rate.
+
+**Finding the second kind.** The harness has a switch, for main's timing only: a tick land's `land.join` steps one tick after its reply, as step 6 will. The migrated suite runs once with the switch on, and each test that fails is rewritten in the explicit form. The switch is deleted by the timing change. Limit: it models the plain join's one tick. A takeover's join takes two under step 6 (the old leave's tick, then its own), so the tick-numbered takeover tests are checked by hand; they are in the "fully migrated" list below.
+
+So the migration commit is green before the timing changes. The timing commit should change no migrated test; a test it does have to change is one the switch missed, and is listed in that pull request.
 
 Step 6 migrates what its timing breaks:
 - **Fully, onto a harness-built land:** the tests whose subject is the join, the leave or the takeover (step 6's own order tests, the differential's join cases, `RejoinHoldsPlaceTests`, `IntakeAdmittedMembershipTests`, `JoinReplacedDuringOnJoinTests`, `TakeoverHandoffTests`, the transport flip tests).
@@ -187,75 +215,39 @@ Step 6 migrates what its timing breaks:
 
 Left for #1136, in small batches by area: replacing the 16 fixtures and the `makeKeeper`/`makeFixture` helpers, tickless-only files, and tests that already step before they await. The end state is #1136's: direct `stepTickOnce` and `join` calls remain only in the harness and in tests of the keeper's internals.
 
-**Where it lives.** In `SwiftStateTreeTesting`, next to `DeterminismCheck`, with `package` access. Making it public for land authors is a separate decision, after the API has carried the migration.
+**Where it lives.** See §14's last paragraph. Access is `package`; making the harness public for land authors is a separate decision, after the API has carried the migration.
 
 ## 10. Probes
 
-**Probe 1 (run 2026-12-08, origin/main ea8b2a15, macOS arm64, Swift 6.4.2, debug).** A 120-line prototype (`KeeperTestHarness` with `begin`, `reply(of:within:)`, `join`, `settle`, `advance(ticks:)`, `advance(until:)`), and `TakeoverHandoffTests`' test rewritten on it, with one body for the tickless and the tick land. The prototype's settle uses what main has: `waitForInFlightWorkForTesting` and `waitForInputDrainIdleForTesting`. Build: `Build complete!`, no `error:` line. Run: `swift test --filter HarnessProbeTests`, 7 runs, each `Test run with 1 test in 1 suite passed`. Output of one run, sorted by land kind:
+Sources and observed output are files under `Notes/plans/probes/2026-12-08-keeper-test-harness/`. All ran on origin/main ea8b2a15, macOS arm64, Swift 6.4.2, debug. The test code and the Sources patch of P1 and P4 are throwaway: they were never committed to a branch, and the Sources patch was reverted right after P4's run.
 
-```
-harness[tick]: join(p1 as a) answered after 1 tick(s)
-harness[tick]: p1:a loaded held after 1 tick(s)
-harness[tick]: join(p1 as b) answered after 1 tick(s)
-harness[tick]: p1:b loaded held after 0 tick(s)
-harness[tick]: bound message: awaited a third load; not reached after 3 tick(s); state: HandoffState(_loaded: SwiftStateTree.Sync<Swift.Array<Swift.String>>(_wrappedValue: ["p1:a=none", "p1:b=saved-by-a"], _isDirty: true))
-harness[tickless]: join(p1 as a) answered after 0 tick(s)
-harness[tickless]: p1:a loaded held after 0 tick(s)
-harness[tickless]: join(p1 as b) answered after 0 tick(s)
-harness[tickless]: p1:b loaded held after 0 tick(s)
-harness[tickless]: bound message: awaited a third load; the tickless land is settled and nothing can run; state: HandoffState(_loaded: SwiftStateTree.Sync<Swift.Array<Swift.String>>(_wrappedValue: ["p1:a=none", "p1:b=saved-by-a"], _isDirty: true))
-```
+| Probe | Files | Answer |
+|---|---|---|
+| P1 | `P1-prototype-on-main.md`, `.out` | **Verified:** the API's shape compiles against main and drives `TakeoverHandoffTests`' test on a tickless and a tick land with one body; a bound that runs out throws a message naming what was awaited. **Verified:** settling on the keeper's idleness steps ticks on a guess (1 tick for a join that needs none, 2 in one run of 7). |
+| P2 | `P2-fortesting-census.py`, `.out` | **Verified:** 385 `…ForTesting` declarations in Sources; by group 148 keeper, 99 adapter and router, 33 turn core, 105 elsewhere. |
+| P3 | `P3-fortesting-kinds.py`, `.out` | **Verified:** 359 distinct names. **Assumption:** the split by name into five kinds (37, 51, 80, 186, 5). |
+| P4 | `P4-settle-by-phase.md`, `.out` | **Verified:** with the settle of §2 built from three keeper counts (below), the script takes the same ticks in every run of 10 batches of 300, on each land kind, and a held resolver keeps the land unsettled (20 of 20). **Verified:** the core's `waitForQuiescence([.followUps, .requests])` does not see the keeper's resolvers: 6 of 300 runs stepped a tick on a guess, and a held resolver read as settled (20 of 20). |
 
-The `join` lines of the tick land over six more runs:
+**What P4 ran.** One script, 300 runs per batch, on a tickless and a tick land: p1 joins; p1 rejoins on a second session, which kicks the first (a leave that no call owns) while that leave's OnLeave resolver is held; the hold opens; the rejoin's OnJoin resolver reads the save. It records the ticks each wait stepped. A second case leaves the resolver held and asks whether the settle returns.
 
-```
-join(p1 as a) answered after 1 tick(s)   join(p1 as b) answered after 1 tick(s)    (5 runs)
-join(p1 as a) answered after 1 tick(s)   join(p1 as b) answered after 2 tick(s)    (1 run)
-```
+| Settle | Tick land: ticks for (join a, its load, join b, its load) | Held resolver read as settled |
+|---|---|---|
+| The keeper's idleness (P1's) | 1, 0, 1, 0 in 284 to 299 of 300; four other patterns; one batch ran its 4-tick bound out | 20 of 20 |
+| Arrival, plus the core's quiescence of requests and follow-ups | 0, 1, 0, 1 in 294 of 300; three other patterns | 20 of 20 |
+| Arrival, plus no join or leave resolver effect in flight, plus no drain scheduled | 0, 1, 0, 1 in 300 of 300, ten batches | 0 of 20 |
 
-What it shows:
-- **Verified:** the API's shape compiles against main and drives an existing test on both land kinds with one body. A bound that runs out throws a message that names the awaited thing; nothing hangs.
-- **Verified:** settling on the keeper's idleness is not enough. On main a tick land's join needs no tick (mac-mini-3's probe P5 on the same commit: the join returns with the player inserted, and OnJoin's write applies at the next tick). The prototype still stepped 1 tick for it, and once 2: the keeper was idle because the call hadn't arrived yet, so the harness stepped on a guess. This is finding 12's hazard, and the reason §3's `begin` returns after intake and §4's rest is read from the call's phase.
-- **Assumption:** the keeper can report a call's phase and "all at rest" in one wait. The join's phase comes with step 6's attempt phase. It is tested by the step-6 PR's first commit: this probe's test, asserting exact tick counts (0 on main's timing, 1 on step 6's), red on the prototype's settle and green on the phase wait.
-- **Assumption:** the lockstep rule of §7, the adapter milestones' entry points, and the reevaluation harness. Not probed.
+On the tickless land every variant took 0 ticks in every run. The exact pattern matches main's timing: a join is answered without a tick, and its OnJoin write lands at the next tick (mac-mini-3's P5 on the same commit).
 
-**Probe 2 (run 2026-12-08, origin/main ea8b2a15): the census of test-only hooks.** Command: `git grep -n -E "(func|var|let) +[A-Za-z_0-9]*ForTesting[A-Za-z_0-9]*" origin/main -- Sources`, minus doc-comment lines, then a script that groups by file and classifies by the name's first word (waits, holds and steps; inputs such as `set…`, `append…`, `mark…`; everything else is a read). Output:
+**The mechanism on main, which P4's last row is** (answers Review's point on rev 1: the phase wait must exist before step 6):
+- **Arrived:** a count of join inputs the keeper stepped, compared with the harness's count of joins begun. Awaited through the existing `.awaitTest(.waitCount)` wait, so it is an event, not a poll.
+- **Nothing can run:** no join or leave resolver effect is in flight (a count raised where the machine runs the effect and lowered where its result steps), and no input drain is scheduled.
+- **Ended:** a count of finished joins. When it has reached the begun count, the harness awaits the reply and steps nothing.
 
-```
-adapter+router  a wait/hold/step         13
-adapter+router  b read                   64
-adapter+router  c input/config           22
-keeper          a wait/hold/step         43
-keeper          b read                   80
-keeper          c input/config           25
-other           c outside the harness   105
-turn core       b read                   32
-turn core       c input/config            1
-other           distinct names   99
-keeper          distinct names  132
-adapter+router  distinct names   99
-turn core       distinct names   33
-totals: {'a': 56, 'b': 176, 'c': 153} all 385
-```
+That is three integers on the model and one wait kind. It is enough for main's join path and for §4's at-rest rows that main can show: a held resolver (the effect count stays up) and a join waiting on its kick's leave (the leave's effect count, which needs no ticket). Step 6 replaces the two join counts by its attempt phase; the effect count becomes the core's (§13).
 
-Per file, the largest: LandKeeper 103, TransportAdapter 87, TurnCore 21, KeeperOwner 16, WebSocketTransport 13, KeeperTurnSide 13, ReevaluationRecorder 11, LandRouter 10. **Verified:** the counts. **Assumption:** the classification is by name, so a count can be off by a few; each batch checks its own hooks' callers before it deletes one.
+**Still assumptions, not probed:** the lockstep rule of §7; the adapter milestones and the adapter queue's settle; the reevaluation harness; cancelled jobs that stay registered until their task ends (P4's script has no action); the empty-room timer's switch.
 
-**Probe 3 (run 2026-12-08, origin/main ea8b2a15): the distinct names by kind.** Command: `git grep -h -oE "(func|var) [A-Za-z0-9_]*ForTesting[A-Za-z0-9_]*" origin/main -- Sources | sort -u`, then a script where the first matching name pattern wins (counters, waits, hooks, knobs; the rest are peeks). Output:
-
-```
-1 waits                  37   e.g. afterRaceSettledForTesting, latestJoinArrivalsForTesting, leaveEndWaiterCancelsForTesting
-2 hooks and holds        51   e.g. afterDestroyForTesting, afterSessionsClosedForTesting, beforeRaceWaitForTesting
-3 faults and knobs       80   e.g. abandonedActionsOverrideForTesting, abandonedActionsPerLandOverrideForTesting, appendPendingItemForTesting
-4 peeks                 186   e.g. abandonedGroupEndedForTesting, actionJobCountsForTesting, actionResponseTaskCountForTesting
-5 invariant counters      5   e.g. actionTableViolationsForTesting, alignmentViolationsForTesting, failureTableMissesForTesting
-distinct names 359
-```
-
-**Verified:** 359 distinct names. **Assumption:** the split by name; the examples show its edges (`latestJoinArrivalsForTesting` is a peek that the wait pattern caught).
-
-**Probes (fold of Code-2's read, 2026-12-08).** None: wording of §4 and §6 only (two flow rows in the at-rest table, the flow's settle stated by §4's rule, `call.applyHeld` as the tickless hold's milestone).
-
-The prototype and the test are not in this change; they go into the step-6 PR as its harness's first test.
+**Probes (rev 3, 2026-12-08).** P4 above, and the P1 to P3 outputs moved into files.
 
 ## 11. Prior art
 
@@ -268,7 +260,8 @@ The prototype and the test are not in this change; they go into the step-6 PR as
 1. Where the harness lives (§14, last paragraph), and `package` first, public later (§9).
 2. The behaviour change of `DeterminismCheck`'s `.join` outcome and trace (§7).
 3. `holdApply` holds the held input and every later one (§4), rather than letting later inputs pass.
-4. Whether the harness and the migration go in a pull request of their own before step 6's timing change, since they are green on main's timing (§9). Recommended: yes, it takes about 335 sites out of the step-6 diff. Its cost: that pull request must add a minimal call phase for the join on main's timing (arrived, ended), which step 6 then extends.
+4. The core gap of §13: a `TurnWork` kind for untracked effects in flight, as a public addition to SwiftStateTurns.
+5. Whether the harness and the migration go in a pull request of their own before step 6's timing change, since they are green on main's timing (§9). Recommended: yes, it takes about 335 sites out of the step-6 diff. Its cost: that pull request adds the three counts of §10 on main's join path, which step 6 replaces by its attempt phase.
 
 ## 13. Layers
 
@@ -288,6 +281,7 @@ The test framework sits at the turn-core level. The keeper harness and the adapt
 
 **Who says a call is at rest.** Not a requirement of `TurnMachine`: that protocol is public, and a test-only requirement would land on every machine. The driver requires a separate package protocol, and the answer comes from three places:
 - **The core** answers what it already records, for any machine: an open request of the caller (running, or held when the driver holds its worker), a registered barrier wait, an armed timer or deadline, a reply already fixed.
+- **Core gap: untracked effects.** The keeper runs its join, leave, initialize and destroy resolvers and its action jobs through `turn.run`, which the core documents as untracked work. `pendingWork` and `waitForQuiescence` don't count it (P4: a held OnLeave resolver read as quiescent). The driver needs the core to count effects in flight: raised when the driver starts a worker, lowered when its result steps or the worker ends without one. That is a new `TurnWork` kind, in the turn driver's pull request. Until then the keeper counts its own (P4's patch).
 - **The flow engine** answers for flows from its table: a queued resume is running; a result waiting for its input turn needs a step.
 - **The machine** adds only what neither knows. For the keeper: "queued for a tick", and, until #954 step 5, the join's own stages.
 
@@ -328,4 +322,12 @@ Sources on main declare 385 `…ForTesting` hooks under 359 distinct names (prob
 
 **A ratchet lint.** `scripts/check-fortesting-count.sh` counts the `…ForTesting` declarations in Sources outside the port files and compares the count with a committed baseline, as `wall-clock-baseline.txt` does for wall-clock waits. A pull request that raises the count fails; one that lowers it updates the baseline in the same change. So the number only goes down. It lands with the harness pull request, at 385.
 
-**Where the harness lives.** Two constraints pull apart: tests import `SwiftStateTreeTestSupport`, but `DeterminismCheck` is in the `SwiftStateTreeTesting` product and needs the lockstep driver, and a product can't depend on a test-support target. Proposed: the turn driver in SwiftStateTurns and the keeper harness in `SwiftStateTreeTesting`, both `package`; `SwiftStateTreeTestSupport` holds the adapter harness and what only tests need (gates, the hang bound). Open point 1 of §12.
+**Where the harness lives, and through what it reaches the types.** Two constraints pull apart: tests import `SwiftStateTreeTestSupport`, but `DeterminismCheck` is in the `SwiftStateTreeTesting` product and needs the lockstep driver, and a product can't depend on a test-support target. `SwiftStateTreeTesting` depends only on `SwiftStateTree` and imports it without `@testable`. Proposed:
+
+| Piece | Target | Reaches production through |
+|---|---|---|
+| The turn driver | SwiftStateTurns, `package` | the core's own package entries |
+| The keeper harness, lockstep | `SwiftStateTreeTesting`, `package` | `KeeperTestPort`, a `package` type in SwiftStateTree: the settle wait, the call's phase, the hooks value (hold points included), the model snapshot. Most of these entries are internal today (the in-flight wait, `installHolds`); the port is where they become `package`. |
+| The adapter harness | `SwiftStateTreeTestSupport` (it already depends on Transport) | `AdapterTestPort`, a `package` type in SwiftStateTreeTransport: `session.registered`, `session.flipped`, the flip hold (`setJoinFlipHeldForTesting` today), the queue's settle. |
+
+Open point 1 of §12.

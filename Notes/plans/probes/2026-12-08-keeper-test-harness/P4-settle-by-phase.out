@@ -1,0 +1,27 @@
+# commit ea8b2a15d351c6a2172a01f8d3d12ce28c992508 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Run A: settle by phase = arrival + the core's waitForQuiescence([.followUps, .requests]) + drain idle (no effect count yet)
+probe[tickless, settle by idleness]: 300 x  join a 0, load a 0, join b 0, load b 0
+probe[tickless, settle by phase]: 300 x  join a 0, load a 0, join b 0, load b 0
+probe[tick, settle by idleness]: 299 x  join a 1, load a 0, join b 1, load b 0
+probe[tick, settle by idleness]: 1 x  join a 1, load a 0, join b 1, load b 1
+probe[tick, settle by phase]: 294 x  join a 0, load a 1, join b 0, load b 1
+probe[tick, settle by phase]: 3 x  join a 0, load a 1, join b 1, load b 1
+probe[tick, settle by phase]: 1 x  join a 1, load a 1, join b 0, load b 1
+probe[tick, settle by phase]: 2 x  join a 1, load a 1, join b 1, load b 1
+probe[tick, settle by idleness]: 20 x  settle returned while the save was held: true
+probe[tick, settle by phase]: 20 x  settle returned while the save was held: true
+✔ Test run with 2 tests in 1 suite passed after 4.177 seconds.
+# Run B: settle by phase = arrival + no join/leave resolver effect in flight + drain idle (the patch above). Build complete! (115.38 s)
+probe[tickless, settle by idleness]: 300 x  join a 0, load a 0, join b 0, load b 0
+probe[tickless, settle by phase]: 300 x  join a 0, load a 0, join b 0, load b 0
+probe[tick, settle by idleness]: 284 x  join a 1, load a 0, join b 1, load b 0
+probe[tick, settle by idleness]: 5 x  join a 1, load a 0, join b 1, load b 1
+probe[tick, settle by idleness]: 1 x  join a 1, load a 0, join b 2, load b 1
+probe[tick, settle by idleness]: 10 x  join a 1, load a 1, join b 1, load b 0
+probe[tick, settle by phase]: 300 x  join a 0, load a 1, join b 0, load b 1
+probe[tick, settle by idleness]: 20 x  settle returned while the save was held: true
+probe[tick, settle by phase]: 20 x  settle returned while the save was held: false
+✔ Test run with 2 tests in 1 suite passed after 4.257 seconds.
+# Run B repeated 9 more times: the three "settle by phase" lines were the same in every run (10 x 300 per land kind).
+# One of those runs failed, on the idleness variant only:
+✘ Test "tick counts over 300 runs" recorded an issue with 2 arguments tick → true, byPhase → false at TakeoverHandoffTests.swift:197:6: Caught error: awaited join(p1 as a)'s reply; unanswered after 4 tick(s); pending input sequences []
