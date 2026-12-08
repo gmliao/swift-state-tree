@@ -178,6 +178,8 @@ struct Runtime<M: TurnMachine> {
     @usableFromInline var releasable: [M.Key] = []
     // What a step leaves for the driver.
     @usableFromInline var effects: [PendingEffect<M>] = []
+    /// Untracked effects (`Turn.run`) whose worker hasn't returned: `TurnWork.effects`.
+    @usableFromInline var untrackedEffects: Int = 0
     @usableFromInline var outputs: [M.Output] = []
     @usableFromInline var replies: [(InputID, Result<M.Reply, any Error>)] = []
     @usableFromInline var repliesAfter: [RequestID: [(InputID, Result<M.Reply, any Error>)]] = [:]
@@ -263,6 +265,8 @@ struct Runtime<M: TurnMachine> {
         if kinds.contains(.timers) {
             count += key.map { timers[$0] == nil ? 0 : 1 } ?? timers.count
         }
+        // `TurnWork.effects`: an untracked effect has no key.
+        if kinds.rawValue & TurnWork.effectsRawValue != 0, key == nil { count += untrackedEffects }
         return count
     }
 

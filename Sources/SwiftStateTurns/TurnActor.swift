@@ -459,7 +459,16 @@ extension TurnActor {
             return
         }
         // The worker has returned: its handle leaves, on every path below (a stale result too).
-        if let id { core.workers.removeValue(forKey: id) }
+        if let id {
+            core.workers.removeValue(forKey: id)
+        } else {
+            // An untracked effect's worker (`TurnWork.effects`). Lowered before its result steps:
+            // a step that runs the next effect raises it again before any waiter is checked, at
+            // the segment's end. With no result nothing steps, so the waiters are checked here.
+            core.rt.untrackedEffects -= 1
+            assert(core.rt.untrackedEffects >= 0, "TurnCore: an untracked effect returned twice")
+            if input == nil, !core.quiescenceWaiters.isEmpty { settleQuiescence() }
+        }
         if TurnCore<M>.usesMailbox {
             // A nil result that changes nothing (a `run` with nothing to mail, a closed request's
             // late nil with no hold to retire) is no entry and takes no ordinal, as a stale

@@ -185,6 +185,8 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     /// Untracked work. Its result comes back as a control input.
     @inlinable public mutating func run(_ effect: M.Effect) {
         core.rt.effects.append(PendingEffect(effect: effect, request: nil, deadline: nil))
+        // Counted from this step, not from the launch: a read between the two sees it.
+        core.rt.untrackedEffects &+= 1
         core.noteEffect()
         core.rt.dirty = true
     }
