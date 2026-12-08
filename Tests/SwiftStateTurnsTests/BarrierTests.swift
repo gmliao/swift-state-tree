@@ -42,6 +42,69 @@ struct BarrierTests {
         #expect(await a.stats.pendingWaiters == 0)
     }
 
+    // `release(matching:)` (#954 D36): the payload in the predicate. `release(where:)` can't say it:
+    // it removes every waiter on a matching key before the machine sees a payload, and waiting one
+    // again is a new registration (a new timer, a place after the others, and a refusal once the
+    // caller is cancelled or the core has ended).
+
+    @Test("release(matching:) on a key with mixed payloads takes the matching ones, oldest first, and leaves the others registered")
+    func releaseMatchingOnAMixedKey() async {
+        let f = Fixture()
+        let a = BarrierActor(fixture: f)
+        let first = await waiting(a, f, "a", payload: 1, registration: 1)
+        let even = await waiting(a, f, "a", payload: 2, timeout: 5, registration: 2)
+        let third = await waiting(a, f, "a", payload: 3, registration: 3)
+        await a.send(.releaseOdd("a"))
+        #expect(outcome(await boundedResult(first)) == "success 1")
+        #expect(outcome(await boundedResult(third)) == "success 3")
+        await a.send(.count("a"))
+        #expect(Array(await a.log.suffix(3)) == [
+            "released 1 from a cancelled=false", "released 3 from a cancelled=false", "count a=1",
+        ])
+        // The one it left is the registration it was: its budget still times it out.
+        a.clock.release(through: 5)
+        #expect(outcome(await boundedResult(even)) == "timedOut")
+        #expect(await a.log.contains("ended 2 timedOut cancelled=false"))
+        #expect(await a.table == [0, 0])
+    }
+
+    @Test("release(matching:) orders across keys as release(where:) does: by call, not by key")
+    func releaseMatchingOrder() async {
+        let f = Fixture()
+        let a = BarrierActor(fixture: f)
+        let first = await waiting(a, f, "b", payload: 1, registration: 1)
+        let even = await waiting(a, f, "a", payload: 2, registration: 2)
+        let third = await waiting(a, f, "a", payload: 3, registration: 3)
+        let fifth = await waiting(a, f, "c", payload: 5, registration: 4)
+        await a.send(.releaseOdd(nil))
+        let results = [outcome(await boundedResult(first)), outcome(await boundedResult(third)), outcome(await boundedResult(fifth))]
+        #expect(results == ["success 1", "success 3", "success 5"])
+        #expect(Array(await a.log.suffix(3)) == [
+            "released 1 from b cancelled=false", "released 3 from a cancelled=false", "released 5 from c cancelled=false",
+        ])
+        // `release(where:)` then takes what is left, on its key.
+        await a.send(.release("a"))
+        #expect(outcome(await boundedResult(even)) == "success 2")
+        #expect(await a.table == [0, 0])
+        #expect(await a.stats.pendingWaiters == 0)
+    }
+
+    @Test("release(matching:) after endAll in one step: what it takes is released, and the driver ends only what it left")
+    func releaseMatchingOnAnEndedCore() async {
+        let f = Fixture()
+        let a = BarrierActor(fixture: f)
+        let odd = await waiting(a, f, "a", payload: 1, registration: 1)
+        let even = await waiting(a, f, "a", payload: 2, registration: 2)
+        await a.send(.teardownThenReleaseOdd)
+        #expect(outcome(await boundedResult(odd)) == "success 1")
+        #expect(outcome(await boundedResult(even)) == "closed")
+        let log = await a.log
+        #expect(log.contains("released 1 from a cancelled=false"))
+        #expect(log.contains("ended 2 ended cancelled=false"))
+        #expect(!log.contains { $0.hasPrefix("ended 1") }, "a released payload came back a second time")
+        #expect(await a.table == [0, 0])
+    }
+
     @Test("A keyed release takes only its key")
     func keyedRelease() async {
         let f = Fixture()

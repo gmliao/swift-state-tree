@@ -4,8 +4,8 @@ import SwiftStateTurns
 // is in this file (its steps start no work and share nothing); its flags, its actor and the cases
 // are in FlowHostWaiterTests.swift.
 
-/// The instance the host's own waiter holds: one no flow owns.
-let hostWaiterInstance = FlowInstanceID(raw: 1001)
+/// What the host's own waiter holds.
+let hostWaiterTicket = 1001
 
 @PlainData
 @TurnMachine
@@ -20,8 +20,11 @@ struct HostWaiterMachine: FlowHost {
         /// The core's plain `endAll`, without the engine's walk (control 2).
         case coreEnd
         case wake(InputID)
-        /// The host releases its own waiters on `key` and answers them.
+        /// The host releases its own waiters on `key` (`flowHostRelease`) and answers them.
         case hostRelease(key: String)
+        /// The host releases `key` with the core's `release(where:)` and answers its own waiters:
+        /// the wrong call on a key a flow waits on, since it takes the flow's waiter too.
+        case hostReleaseByKeyAlone(key: String)
         case resume(FlowInstanceID)
         case noop
     }
@@ -31,7 +34,8 @@ struct HostWaiterMachine: FlowHost {
     typealias Key = String
     typealias Reply = Int
     typealias BarrierKey = String
-    typealias BarrierPayload = FlowInstanceID
+    typealias HostWait = Int
+    typealias BarrierPayload = FlowWait<Int>
     typealias Behavior = HostWaiterFlags
     typealias FlowRequest = Int
 
@@ -52,7 +56,7 @@ struct HostWaiterMachine: FlowHost {
             flowBegin(0, caller: turn.input, value: 7, &turn)
         case .park(let key):
             host = turn.input
-            _ = turn.wait(turn.input!, on: key, holding: hostWaiterInstance)
+            _ = turn.wait(turn.input!, on: key, holding: .host(hostWaiterTicket))
         case .flowRelease:
             flowRelease(where: { $0 == "k" }, &turn)
         case .flowEnd:
@@ -62,10 +66,9 @@ struct HostWaiterMachine: FlowHost {
         case .wake(let caller):
             flowCallerWake(caller, &turn)
         case .hostRelease(let key):
-            for wait in turn.release(where: { $0 == key }) where flows.records[wait.payload] == nil {
-                log.append("host \(wait.payload) released")
-                turn.reply(to: wait.caller, .success(Int(wait.payload.raw)))
-            }
+            answerOwn(flowHostRelease(where: { $0 == key }, &turn), &turn)
+        case .hostReleaseByKeyAlone(let key):
+            answerOwn(turn.release(where: { $0 == key }), &turn)
         case .resume(let id):
             flowResume(id, &turn)
         case .noop:
@@ -73,12 +76,19 @@ struct HostWaiterMachine: FlowHost {
         }
     }
 
-    mutating func handleWaitEnded(_ ended: ReleasedWait<HostWaiterMachine>, _ why: WaitEnd, _ turn: inout Turn<HostWaiterMachine>) {
-        guard flows.records[ended.payload] == nil else {
-            flowWaitEnded(ended, why, &turn)
-            return
+    /// Answers the host's own waiters among `released`; a flow's, if the release took one, is dropped.
+    mutating func answerOwn(_ released: [ReleasedWait<HostWaiterMachine>], _ turn: inout Turn<HostWaiterMachine>) {
+        for wait in released {
+            guard case .host(let ticket) = wait.payload else { continue }
+            log.append("host \(ticket) released")
+            turn.reply(to: wait.caller, .success(ticket))
         }
-        log.append("host \(ended.payload) \(why)")
+    }
+
+    mutating func handleWaitEnded(_ ended: ReleasedWait<HostWaiterMachine>, _ why: WaitEnd, _ turn: inout Turn<HostWaiterMachine>) {
+        if flowWaitEnded(ended, why, &turn) { return }
+        guard case .host(let ticket) = ended.payload else { return }
+        log.append("host \(ticket) \(why)")
         if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
     }
 

@@ -17,6 +17,10 @@ struct BarrierMachine: TurnMachine {
         case release(String)
         /// Releases every caller.
         case releaseAll
+        /// `release(matching:)`: releases the callers on `key` (nil: on any key) whose payload is odd.
+        case releaseOdd(String?)
+        /// Calls `endAll`, then releases the odd payloads on any key, in one step.
+        case teardownThenReleaseOdd
         /// Logs `waiterCount(on: key)`.
         case count(String)
         /// Replies `value` to the caller that waits holding `payload`.
@@ -110,6 +114,11 @@ struct BarrierMachine: TurnMachine {
             releaseEach(turn.release(where: { $0 == key }), &turn)
         case .releaseAll:
             releaseEach(turn.release(where: { _ in true }), &turn)
+        case .releaseOdd(let key):
+            releaseEach(turn.release(matching: { waited, payload in (key == nil || waited == key) && payload % 2 == 1 }), &turn)
+        case .teardownThenReleaseOdd:
+            turn.endAll()
+            releaseEach(turn.release(matching: { _, payload in payload % 2 == 1 }), &turn)
         case .count(let key):
             log.append("count \(key)=\(turn.waiterCount(on: key))")
         case .replyTo(let payload, let value):

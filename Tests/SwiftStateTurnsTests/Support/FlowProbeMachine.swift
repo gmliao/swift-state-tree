@@ -108,7 +108,7 @@ struct FlowProbeMachine: FlowHost {
     typealias Key = ProbeKey
     typealias Reply = Int
     typealias BarrierKey = String
-    typealias BarrierPayload = FlowInstanceID
+    typealias BarrierPayload = FlowWait<Never>
     typealias Behavior = ProbeBehavior
     typealias Mail = ProbeMail
     typealias FlowRequest = ProbeRequest
@@ -198,7 +198,8 @@ struct FlowProbeMachine: FlowHost {
     }
 
     mutating func handleWaitEnded(_ ended: ReleasedWait<FlowProbeMachine>, _ why: WaitEnd, _ turn: inout Turn<FlowProbeMachine>) {
-        flowWaitEnded(ended, why, &turn)
+        // Every barrier wait of this host is a flow's.
+        _ = flowWaitEnded(ended, why, &turn)
         turn.behavior.board.event("wait ended")
     }
 

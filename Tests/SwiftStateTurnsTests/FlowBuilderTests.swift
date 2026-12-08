@@ -791,20 +791,66 @@ struct FlowBuilderTests {
         await actor.send(.end)
     }
 
-    @Test("A caller's flow begun with no caller ends where its gate would park one: the framework's answer, its hold released")
+    @Test("A caller's flow begun with no caller is refused at the begin: the framework's answer, and no link runs")
     func callersFlowBegunWithNoCaller() async {
         let seen = Seen()
         let actor = FlowProbeActor([typedJoin(seen)])
         await actor.send(.trigger(definition: 0, value: 7))
         #expect(await actor.flows.isEmpty)
-        // The intake ran; the gate's wait ended the instance, and no exit body ran for it.
-        #expect(seen.all == ["intake plan 70"])
+        #expect(seen.all == [], "a link ran before the origin was checked")
         #if DEBUG
-        #expect(await actor.flows.exitLog == ["f1 framework(noCaller(link: 1))"])
+        #expect(await actor.flows.exitLog == ["f1 framework(noCaller(link: 0))"])
         #endif
         #expect(await actor.flows.mismatches == 1)
         #expect(await actor.reservations == 0)
         #expect(await actor.flows.landFailure == nil)
         await actor.send(.end)
+    }
+
+    @Test("A trigger's flow begun with a caller is refused at the begin: the caller gets the framework's answer, not the flow's value")
+    func triggersFlowBegunWithACaller() async {
+        let actor = FlowProbeActor([triggeredFlow()])
+        let task = call(actor, 3)
+        #expect(await answer(task) == "\(FlowError.callerOfATrigger)")
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.mismatches == 1)
+        #expect(await actor.committed == [])
+        await actor.send(.end)
+    }
+
+    @Test("A hand-built definition states no origin: begun with no caller, it ends where its gate would park one")
+    func handBuiltGateWithNoCaller() async {
+        let seen = Seen()
+        let gate: FlowLink<FlowProbeMachine> = .gate("takeover", maxRuns: 2) { _, value, wake in
+            seen.note("gate ran")
+            return wake.isFirst ? .wait("leave", timeout: nil) : .open(value)
+        }
+        let definition = FlowDefinition<FlowProbeMachine>(
+            name: "handBuilt", links: [gate],
+            onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+            onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+            onCancelled: { _, _ in .failed(CancellationError()) },
+            onFailure: { _, _, error in
+                seen.note("onFailure ran")
+                return .failed(error)
+            })
+        let actor = FlowProbeActor([definition])
+        await actor.send(.trigger(definition: 0, value: 7))
+        #expect(await actor.flows.isEmpty)
+        #expect(seen.all == ["gate ran"])
+        #expect(await actor.flows.mismatches == 1)
+        #if DEBUG
+        #expect(await actor.flows.exitLog == ["f1 framework(noCaller(link: 0))"])
+        #endif
+        await actor.send(.end)
+    }
+
+    @Test("A start's check: its index is in the host's flows, and the flow there has its name")
+    func startCheck() {
+        #expect(flowStartError(index: 1, name: "leave", definitions: ["join", "leave"]) == nil)
+        let outOfRange = flowStartError(index: 2, name: "leave", definitions: ["join", "leave"]) ?? ""
+        #expect(outOfRange.contains("leave") && outOfRange.contains("2 flows"), "\(outOfRange)")
+        let another = flowStartError(index: 0, name: "leave", definitions: ["join", "leave"]) ?? ""
+        #expect(another.contains("leave") && another.contains("join"), "\(another)")
     }
 }

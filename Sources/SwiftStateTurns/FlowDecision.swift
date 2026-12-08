@@ -33,7 +33,7 @@ package struct FlowDecision<M: FlowHost>: Sendable {
     /// `.validate` link's input was written by the previous link of the same chain, whose types
     /// the builder checked, and a `.prepare` link's input (a request's result, which the host
     /// fills) has passed the engine's check against `input` before `run`.
-    package init<Input, Plan: Sendable, Output: FlowValue>(
+    init<Input, Plan: Sendable, Output: FlowValue>(
         input: Input.Type,
         mismatch: @escaping @Sendable (any FlowValue) -> String,
         validate: @escaping @Sendable (M, Input) -> FlowVerdict<Plan>,

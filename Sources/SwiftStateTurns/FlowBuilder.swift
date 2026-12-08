@@ -111,6 +111,8 @@ struct FlowParts<M: FlowHost, Phase: FlowPhase>: Sendable {
     var name: String
     /// What the flow begins with: the engine checks the host's value against it.
     var call: FlowTypeCheck?
+    /// Whether the flow has a caller: the engine checks the begin against it.
+    var hasCaller: Bool?
     var phases: [Phase] = []
     var links: [FlowLink<M>] = []
     var commitLink: Int?
@@ -213,7 +215,7 @@ package struct Flow<M: FlowHost, Phase: FlowPhase, Origin, Call: FlowValue, Carr
 extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, Call == Carried {
     /// A flow started by a caller's `call`. `name` defaults to the phase enum's name.
     package init(_ phase: Phase.Type, on machine: M.Type, call: Call.Type, name: String? = nil) {
-        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self))
+        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self), hasCaller: true)
     }
 }
 
@@ -253,7 +255,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, Call == Carrie
     /// A flow started by a trigger, with no caller: nobody is answered, no gate parks a caller
     /// and there is no commit link. It declares `.uncancellable()` in place of `onCancelled`.
     package init(_ phase: Phase.Type, on machine: M.Type, trigger: Call.Type, name: String? = nil) {
-        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self))
+        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self), hasCaller: false)
     }
 }
 
@@ -499,7 +501,7 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
             preconditionFailure("flow \(parts.name): an exit is missing")
         }
         return TypedFlow(definition: FlowDefinition(
-            name: parts.name, links: parts.links, call: parts.call, commitLink: parts.commitLink, holds: parts.holds,
+            name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller, commitLink: parts.commitLink, holds: parts.holds,
             onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure))
     }
 }
@@ -519,26 +521,48 @@ package struct FlowSet<M: FlowHost>: Sendable {
     /// Adds `flow` and returns its start: the typed way to begin it.
     package mutating func add<Origin, Call>(_ flow: TypedFlow<M, Origin, Call>) -> FlowStart<M, Origin, Call> {
         definitions.append(flow.definition)
-        return FlowStart(index: definitions.count - 1)
+        return FlowStart(index: definitions.count - 1, name: flow.definition.name)
     }
 }
 
 /// A flow's start in its host's `FlowSet`: it carries the flow's origin and the type it begins
 /// with, so `flowBegin` takes a caller exactly for a caller's flow, and the flow's own call
 /// type. A start is used with the set that made it, and is kept where the definitions are (the
-/// behavior, built once): it is an index, not model state.
+/// behavior, built once): it is an index and the flow's name, not model state. `flowBegin`
+/// checks both against the host's definitions, so a start handed to another set's host stops
+/// with both flows named instead of beginning whichever flow sits at its index.
 package struct FlowStart<M: FlowHost, Origin, Call: FlowValue>: Sendable {
     let index: Int
+    let name: String
+}
+
+/// What is wrong with a start used against `definitions`, or nil: its index is in range and the
+/// flow there has its name.
+package func flowStartError(index: Int, name: String, definitions: [String]) -> String? {
+    guard definitions.indices.contains(index) else {
+        return "flow \(name): its start is at \(index), and the host has \(definitions.count) flows: a start is used with the set that made it"
+    }
+    if definitions[index] == name { return nil }
+    return "flow \(name): its start is at \(index), where the host has flow \(definitions[index]): a start is used with the set that made it"
 }
 
 extension FlowHost {
     /// Begins a caller's flow for `caller` with `value`.
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ turn: inout Turn<Self>) {
+        checkStart(start.index, start.name, turn.behavior)
         flowBegin(start.index, caller: caller, value: value, &turn)
     }
 
     /// Begins a trigger's flow with `value`: nobody is answered.
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ turn: inout Turn<Self>) {
+        checkStart(start.index, start.name, turn.behavior)
         flowBegin(start.index, caller: nil, value: value, &turn)
+    }
+
+    /// A start from another set is the host's own wiring, not a value a worker sent: it stops
+    /// the process, naming both flows.
+    func checkStart(_ index: Int, _ name: String, _ behavior: Behavior) {
+        let names = Self.flowDefinitions(behavior).map(\.name)
+        if let error = flowStartError(index: index, name: name, definitions: names) { preconditionFailure(error) }
     }
 }
