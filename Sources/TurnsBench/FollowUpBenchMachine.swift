@@ -5,7 +5,8 @@
 import SwiftStateTurns
 
 @PlainData
-struct FollowUpBenchMachine: TurnMachine {
+@TurnMachine
+struct FollowUpBenchMachine {
     enum Input: Sendable {
         case setup
         case arm

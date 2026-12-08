@@ -2,7 +2,8 @@
 import SwiftStateTurns
 
 // A machine without @PlainData that stores a class: the core can't run it.
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

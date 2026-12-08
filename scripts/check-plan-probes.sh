@@ -32,6 +32,19 @@
 #       says a design step is `deferred to #612` passes. Deferred acceptance tests belong in the
 #       plan's test section. A `Probes: none` with no reason is told it needs one.
 #   Plans merged before #1137 keep their inline probes; the rule applies to the entries a revision adds.
+# - A change to probe files alone checks the plans that name them (#1137 part 2): when a file under
+#   `Notes/plans/probes/<dir>/` is added, edited or deleted, every plan with a line naming a path in
+#   that directory has those lines checked as above (each named path exists, pairs, headers), so a
+#   probe-only push can't delete or break a merged plan's evidence. Only those lines are checked:
+#   a plan from before #1137 keeps its inline probes. A plan the change also edits is checked this
+#   way too, so a revision whose own entry passes can't drop a probe it named. A changed file no plan
+#   names passes: it is no plan's evidence yet, and the revision that names it is checked then. Per
+#   push (`--since`), only the probe files the push changed itself count, as for plans.
+#   A line names a directory's file only when the file sits directly in it (or names the directory):
+#   a change directly in probes/, where the legacy probes from before #1137 live, checks only the
+#   plans that name a file there, and such a plan's lines must then pass the same checks (its
+#   legacy `.swift` needs an `.out`). A nested probes/<dir>/<sub>/ isn't matched by a plan naming
+#   probes/<dir>/ alone; none exists.
 # - A Probes section starts at a heading of level 2 to 6 whose text is `Probes`, after an optional
 #   section number (`## Probes`, `## 7. Probes`, `### 13.5 Probes`), and ends at the next heading
 #   of the same or a higher level. Lines inside fenced code blocks are never headings, so a
@@ -100,7 +113,8 @@ NONE_BARE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Probes(?::(?:\\*\\*|__)
 # A probe source is Swift, a Markdown note, or a Python or shell script; its output is the `.out`.
 SOURCE_EXTS = (".swift", ".md", ".py", ".sh")  # ci-prose: workflow plan-index.yml
 PROBE_EXTS = SOURCE_EXTS + (".out",)
-EXAMPLE_DIR = "Notes/plans/probes/_example/"
+PROBES_DIR = "Notes/plans/probes/"
+EXAMPLE_DIR = PROBES_DIR + "_example/"
 # What an inline-output entry from before #1137 should become, in every "no probe file" failure.
 MIGRATION = ("an inline-output entry from before #1137 moves to the file form: put the probe at "
              "Notes/plans/probes/<plan-file-stem>/P1-<slug>.swift and its output beside it as P1-<slug>.out, under the header "
@@ -302,9 +316,54 @@ def probe_errors(root, plan, entries, check_commit=True):
             "`Probes: none \u2014 <reason>`; " + MIGRATION]
 
 
+def changed_probe_dirs(root, base):
+    """The directories under Notes/plans/probes/ with a file changed (added, edited or deleted) in
+    the working tree against base, each with its changed paths."""
+    names = git(root, "diff", "--no-renames", "--name-only", "-z", base, "--", PROBES_DIR).split("\0")
+    names += git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", PROBES_DIR).split("\0")
+    dirs = {}
+    for name in names:
+        if name:
+            dirs.setdefault(posixpath.dirname(name) + "/", set()).add(name)
+    return dirs
+
+
+def probe_dir(named):
+    """The directory a named probe path is in, or the directory itself when it names one."""
+    path = named.rstrip(".,;:")
+    return path if path.endswith("/") else posixpath.dirname(path) + "/"
+
+
+def probe_change_errors(root, base, only=None):
+    """#1137 part 2: a change to probe files checks the plans that name a path in the changed
+    directories, so a probe-only push can't delete or break a plan's evidence. Only the lines that
+    name such a path are checked (a plan from before #1137 keeps its inline probes); a changed file
+    no plan names passes: it's no plan's evidence yet, and the revision that names it checks it.
+    A plan the change also edits is checked here too: its revision's own entry can pass alone
+    (`Probes: none — a prose revision`) while the probe it named is gone. A line names a
+    directory's file when the file sits directly in it, so a change directly in probes/ (the legacy
+    probes from before #1137) doesn't check a plan that names probes/<dir>/ files."""
+    dirs = {d: paths for d, paths in changed_probe_dirs(root, base).items()
+            if only is None or paths & only}
+    errors, checked = [], []
+    if not dirs:
+        return errors, checked
+    for plan in sorted(str(p.relative_to(root)).replace("\\", "/") for p in (pathlib.Path(root) / PLANS).glob("*.md")):  # ci-prose: workflow plan-index.yml
+        if not is_plan(plan):
+            continue
+        lines = (pathlib.Path(root) / plan).read_text(encoding="utf-8", errors="replace").splitlines()
+        naming = [line for line in lines
+                  if any(probe_dir(m.group(0)) in dirs for m in PROBE_PATH.finditer(line))]
+        if naming:
+            checked.append(plan)
+            errors += probe_errors(root, plan, naming)
+    return errors, checked
+
+
 def errors_in(root, base, only=None):
-    """The plans changed against base without their Probes entry. With `only`, a plan outside it
-    isn't checked (the per-push gate: a plan the push didn't change itself)."""
+    """The plans changed against base without their Probes entry, and the plans that name a probe
+    file changed against base. With `only`, a plan or a probe file outside it isn't checked (the
+    per-push gate: what the push didn't change itself)."""
     errors, checked = [], []
     for path, status in changed_plans(root, base):
         if only is not None and path not in only:
@@ -327,7 +386,8 @@ def errors_in(root, base, only=None):
                           "the probe files run (Notes/plans/probes/), or a line `Probes: none \u2014 <reason>`")
         else:
             errors += probe_errors(root, path, entries)
-    return errors, checked
+    more, also = probe_change_errors(root, base, only)
+    return list(dict.fromkeys(errors + more)), list(dict.fromkeys(checked + also))
 
 
 def commit_of(root, rev):
@@ -644,6 +704,21 @@ def self_test():
         ("a directory named beside its files passes", {plan: base_plan}, probe_plan(f"P2: in Notes/plans/probes/p/: {pf}.swift and {pf}.out.\n"), []),
         ("a directory named alone fails", {plan: base_plan}, probe_plan("P2: see Notes/plans/probes/p/.\n"), [plan]),
         ("a plan-relative link fails (paths are from the repository root)", {plan: base_plan}, probe_plan("P2: [output](probes/p/P1-x.out).\n"), [plan]),
+        # #1137 part 2: a change to probe files alone checks the plans that name them.
+        ("a probe-only deletion of a named `.out` fails its plan", probe_plan(entry), {pf + ".out": None}, [plan]),
+        ("a probe-only `.out` header edit to no header fails its plan", probe_plan(entry), {pf + ".out": "ok\n"}, [plan]),
+        ("deleting a named `.out` with a prose revision of its plan fails (the revision's entry passes alone)",
+         probe_plan(entry), {**{k: v for k, v in probe_plan(entry).items() if k == plan},
+                             plan: probe_plan(entry)[plan] + "\n- Probes: none \u2014 a prose revision.\n", pf + ".out": None}, [plan]),
+        # (Its committed `.out` keeps the literal `{BASE}`, an invalid header: a check of the plan would fail.)
+        ("a change directly in probes/ doesn't check a plan naming a subdirectory's files",
+         {**probe_plan(entry), "Notes/plans/probes/legacy.swift": "// old\n"},
+         {"Notes/plans/probes/legacy.swift": "// edited\n"}, []),
+        ("a probe-only re-run with a valid `.out` passes", probe_plan(entry), {pf + ".out": out_ok}, []),
+        ("a probe-only deletion of a file no plan names passes", {**probe_plan(entry), "Notes/plans/probes/q/P1-y.out": out_ok},
+         {"Notes/plans/probes/q/P1-y.out": None}, []),
+        ("a probe added that no plan names passes (a later revision names and checks it)", {plan: base_plan},
+         {"Notes/plans/probes/q/P1-y.swift": "// probe: swiftc\n", "Notes/plans/probes/q/P1-y.out": out_ok}, []),
     # ci-prose: fixtures end
         ("a deleted plan is skipped", {plan: base_plan}, {plan: None}, []),
         ("no plan changed passes", {"a.txt": "x\n"}, {"a.txt": "y\n"}, []),
@@ -775,6 +850,6 @@ errors, checked = errors_in(".", fork, only)
 for e in errors:
     print(f"::error::{e}")
 if not errors:
-    print(f"plan probes: {len(checked)} plan(s) changed since {fork[:12]}, each with a Probes entry")
+    print(f"plan probes: {len(checked)} plan(s) changed, or naming a changed probe, since {fork[:12]}: all pass")
 sys.exit(1 if errors else 0)
 PY

@@ -6,7 +6,8 @@ final class Coordinator {
 }
 
 // A machine is Sendable, so it can't store a class with mutable state.
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

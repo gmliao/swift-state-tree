@@ -63,7 +63,8 @@ enum Trigger: Sendable {
 }
 
 @PlainData
-struct FollowUpMachine: TurnMachine {
+@TurnMachine
+struct FollowUpMachine {
     enum Input: Sendable {
         case script([Op])
         /// A script as a control input: it steps after `close` and `endAll`.

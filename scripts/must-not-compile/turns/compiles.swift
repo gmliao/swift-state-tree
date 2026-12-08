@@ -3,7 +3,8 @@ import SwiftStateTurns
 
 // The control: a plain machine, a holding request with its deadline, and an actor.
 @PlainData
-struct Counter: TurnMachine {
+@TurnMachine
+struct Counter {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

@@ -8,7 +8,8 @@ import SwiftStateTurns
 /// Non-generic: it holds no `State`-typed value. B2's `State`-typed reads go through the land's
 /// one erasure point (`LandOps`, #1097), not through this type.
 @PlainData
-package struct AdapterMachine: TurnMachine {
+@TurnMachine
+package struct AdapterMachine {
     package enum Input: Sendable {}
     package enum Effect: Sendable {}
     package enum Output {}

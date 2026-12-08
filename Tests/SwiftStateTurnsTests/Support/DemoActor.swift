@@ -312,6 +312,9 @@ final class ClassMachine: TurnMachine, PlainData { // lint-allow: turns-plain-da
     typealias Reply = Int
 
     static func _plainDataCheck() {} // lint-allow: turns-plain-data: the requirement only @PlainData writes, here by hand
+    /// The requirement only `@TurnMachine` writes, here by hand: the macro refuses a class, and the
+    /// hand-written witness is the backstop #954 §5.2 keeps for an outside adopter.
+    static func _turnMachineCheck() {}
 
     init() {}
 

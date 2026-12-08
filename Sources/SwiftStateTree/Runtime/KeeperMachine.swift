@@ -710,7 +710,7 @@ enum KeeperReply: Sendable {
     case serverInput(ServerInputOutcome)
 }
 
-extension KeeperModel: TurnMachine {
+extension KeeperModel {
     typealias Input = KeeperInput
     typealias Effect = KeeperEffect
     typealias Output = KeeperOutput

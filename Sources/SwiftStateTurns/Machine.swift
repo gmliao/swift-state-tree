@@ -70,6 +70,11 @@ public protocol TurnMachine: Sendable {
     /// answer, and a reply from here is dropped. Default: answers `.failure(error)` when
     /// `why.error` has one.
     mutating func handleWaitEnded(_ ended: ReleasedWait<Self>, _ why: WaitEnd, _ turn: inout Turn<Self>)
+    /// Written by `@TurnMachine`, never called (#954 step 2, plan §5.2): a machine's conformance
+    /// comes from the macro, which checked where it is declared that it is a non-generic value type.
+    /// A conformance without the macro doesn't compile. It can still be written by hand, as
+    /// `_plainDataCheck` can; `TurnDiagnostics` stays the runtime backstop for that case.
+    static func _turnMachineCheck()
 }
 
 extension TurnMachine {

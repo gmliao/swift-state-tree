@@ -10,6 +10,7 @@ import SwiftStateTurns
 /// The keeper's machine: the land's state and the keeper's plain bookkeeping. The keeper holds
 /// it as `model`; field names are the ones the keeper's stored properties had.
 @PlainData
+@TurnMachine
 struct KeeperModel {
     /// The land's generator: keeper state, advanced by the handlers that replay repeats from the
     /// record (#700 K1b-3, #765).

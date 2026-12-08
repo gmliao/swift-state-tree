@@ -5,7 +5,8 @@ import SwiftStateTurns
 /// a release by mail, a claim by mail, a cancellation's mailbox take, and the ordinals a barrier's
 /// entries take.
 @PlainData
-struct BarrierMailMachine: TurnMachine {
+@TurnMachine
+struct BarrierMailMachine {
     enum Input: Sendable {
         /// Waits its caller on `key` holding `payload`, with an optional budget in seconds.
         case wait(String, payload: Int, timeoutSeconds: Int64?)

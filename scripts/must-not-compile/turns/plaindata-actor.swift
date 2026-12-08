@@ -3,7 +3,8 @@ import SwiftStateTurns
 
 // A machine field that is an actor.
 @PlainData
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

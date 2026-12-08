@@ -15,7 +15,8 @@ import SwiftStateTurns
 // and stay in the probe file.
 
 @PlainData
-struct SelfChainMachine: TurnMachine {
+@TurnMachine
+struct SelfChainMachine {
     @PlainData
     enum Via: Sendable, Equatable, CustomStringConvertible {
         case afterBatch

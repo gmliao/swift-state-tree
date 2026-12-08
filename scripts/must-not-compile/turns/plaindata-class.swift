@@ -3,7 +3,8 @@ import SwiftStateTurns
 
 // A machine field that is a class (Sendable, so the protocol alone lets it through).
 @PlainData
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

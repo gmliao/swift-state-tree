@@ -3,7 +3,8 @@
 import SwiftStateTurns
 
 @PlainData
-struct BenchMachine: TurnMachine {
+@TurnMachine
+struct BenchMachine {
     enum Input: Sendable {
         case setup
         case noop

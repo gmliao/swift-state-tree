@@ -15,8 +15,10 @@
 #               Swift block of the Turns docs appears in a tested file, the comparison
 #               SwiftStateTurnsTests makes after a build (CI: build › swift test)
 #   turns-generic  scripts/check-turns-generic-machines.py --self-test, then the repository: no
-#               generic type conforms to TurnMachine or TurnActor outside its exact allow-list
-#               (#1097 §8.1) (CI: build › Generic turn machines)
+#               generic type conforms to TurnActor, and every TurnMachine conformer carries
+#               @TurnMachine, each outside its exact list, as does each use of the macro's
+#               opt-out (#1097 §8.1, #954 step 2b)
+#               (CI: build › Generic turn machines)
 #   plan-index  scripts/check-plan-index.sh --self-test, then Notes/plans/README.md: one row per plan
 #               and no conflict marker, after a union merge (CI: the Plan index workflow)
 #   plan-probes scripts/check-plan-probes.sh --self-test, then the plans this push changes: as a

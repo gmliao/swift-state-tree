@@ -79,7 +79,8 @@ struct MailNote: Sendable {
 }
 
 @PlainData
-struct MailboxMachine: TurnMachine {
+@TurnMachine
+struct MailboxMachine {
     enum Input: Sendable {
         case script([MailOp])
         /// A script as a control input: it steps after `close` and `endAll`.
