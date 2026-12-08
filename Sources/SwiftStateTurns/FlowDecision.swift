@@ -8,25 +8,41 @@
 /// `run`, which takes no `Turn`: nothing can be requested, armed, queued or answered between
 /// the two.
 package struct FlowDecision<M: FlowHost>: Sendable {
-    private let validate: @Sendable (M, M.FlowValue) -> FlowVerdict<M.FlowValue>
-    private let apply: @Sendable (inout M, M.FlowValue, M.FlowValue) -> M.FlowValue
+    private let decide: @Sendable (inout M, any FlowValue) -> Result<any FlowValue, any Error>
 
     package init(
-        validate: @escaping @Sendable (M, M.FlowValue) -> FlowVerdict<M.FlowValue>,
-        apply: @escaping @Sendable (inout M, M.FlowValue, M.FlowValue) -> M.FlowValue
+        validate: @escaping @Sendable (M, any FlowValue) -> FlowVerdict<any FlowValue>,
+        apply: @escaping @Sendable (inout M, any FlowValue, any FlowValue) -> any FlowValue
     ) {
-        self.validate = validate
-        self.apply = apply
+        decide = { host, input in
+            switch validate(host, input) {
+            case .accept(let plan): .success(apply(&host, input, plan))
+            case .refuse(let error): .failure(error)
+            }
+        }
+    }
+
+    /// A typed link's two stages (`Flow`): `input` is cast from the carried value, and the plan
+    /// stays typed between the two, since it never leaves the segment. `mismatch` names the link
+    /// for the trap a carried value of another type takes (a bug in the flow's lowering).
+    package init<Input, Plan: Sendable, Output: FlowValue>(
+        input: Input.Type,
+        mismatch: @escaping @Sendable (any FlowValue) -> String,
+        validate: @escaping @Sendable (M, Input) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Input, Plan) -> Output
+    ) {
+        decide = { host, erased in
+            guard let input = erased as? Input else { preconditionFailure(mismatch(erased)) }
+            switch validate(host, input) {
+            case .accept(let plan): return .success(apply(&host, input, plan))
+            case .refuse(let error): return .failure(error)
+            }
+        }
     }
 
     /// Validates `input` against `host` and, when accepted, applies the plan at once. Returns
     /// the value `apply` returned, or `validate`'s refusal.
-    func run(_ host: inout M, _ input: M.FlowValue) -> Result<M.FlowValue, any Error> {
-        switch validate(host, input) {
-        case .accept(let plan):
-            return .success(apply(&host, input, plan))
-        case .refuse(let error):
-            return .failure(error)
-        }
+    func run(_ host: inout M, _ input: any FlowValue) -> Result<any FlowValue, any Error> {
+        decide(&host, input)
     }
 }

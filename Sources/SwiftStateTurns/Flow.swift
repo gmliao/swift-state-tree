@@ -58,7 +58,7 @@ package enum FlowVerdict<Value: Sendable>: Sendable {
 }
 
 package enum FlowGateStep<M: FlowHost> {
-    case open(M.FlowValue)
+    case open(any FlowValue)
     case wait(M.BarrierKey, timeout: Duration?)
 }
 
@@ -71,13 +71,13 @@ package enum FlowExit<Value: Sendable>: Sendable {
 
 /// A link: named by its first stage (plan §3.2). `validate` reads, `apply` writes and can't fail.
 package enum FlowLink<M: FlowHost>: Sendable {
-    case apply(String, apply: @Sendable (inout M, M.FlowValue) -> M.FlowValue)
+    case apply(String, apply: @Sendable (inout M, any FlowValue) -> any FlowValue)
     /// `supersedes`: the scope this link's first run claims, read from the link's input, before
     /// its validate. `takesHold`: a hold its apply takes, provisional until the step commits.
     /// `decision`: the link's validate and apply, run only together (D32).
     case validate(
         String,
-        supersedes: (@Sendable (M.FlowValue) -> FlowScope)?,
+        supersedes: (@Sendable (any FlowValue) -> FlowScope)?,
         takesHold: String?,
         decision: FlowDecision<M>
     )
@@ -86,10 +86,10 @@ package enum FlowLink<M: FlowHost>: Sendable {
         String,
         deadline: Duration?,
         runsIn: FlowRunsIn,
-        prepare: @Sendable (M, M.FlowValue) -> M.FlowRequest,
+        prepare: @Sendable (M, any FlowValue) -> M.FlowRequest,
         decision: FlowDecision<M>
     )
-    case gate(String, maxRuns: Int, body: @Sendable (M, M.FlowValue, _ waited: Bool) -> FlowGateStep<M>)
+    case gate(String, maxRuns: Int, body: @Sendable (M, any FlowValue, _ waited: Bool) -> FlowGateStep<M>)
 
     var name: String {
         switch self {
@@ -124,10 +124,10 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     package var kind: FlowKind
     /// A flow checks the cancel first; a handler routes a failure first.
     package var resultOrder: FlowResultOrder { kind == .handler ? .failureFirst : .cancelFirst }
-    package var onDrain: @Sendable (M, Int) -> FlowExit<M.FlowValue>
-    package var onSuperseded: @Sendable (M, Int) -> FlowExit<M.FlowValue>
-    package var onCancelled: @Sendable (M, Int) -> FlowExit<M.FlowValue>
-    package var onFailure: @Sendable (M, Int, any Error) -> FlowExit<M.FlowValue>
+    package var onDrain: @Sendable (M, Int) -> FlowExit<any FlowValue>
+    package var onSuperseded: @Sendable (M, Int) -> FlowExit<any FlowValue>
+    package var onCancelled: @Sendable (M, Int) -> FlowExit<any FlowValue>
+    package var onFailure: @Sendable (M, Int, any Error) -> FlowExit<any FlowValue>
 
     package init(
         name: String,
@@ -135,10 +135,10 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
         commitLink: Int? = nil,
         holds: [String] = [],
         kind: FlowKind = .flow,
-        onDrain: @escaping @Sendable (M, Int) -> FlowExit<M.FlowValue>,
-        onSuperseded: @escaping @Sendable (M, Int) -> FlowExit<M.FlowValue>,
-        onCancelled: @escaping @Sendable (M, Int) -> FlowExit<M.FlowValue>,
-        onFailure: @escaping @Sendable (M, Int, any Error) -> FlowExit<M.FlowValue>
+        onDrain: @escaping @Sendable (M, Int) -> FlowExit<any FlowValue>,
+        onSuperseded: @escaping @Sendable (M, Int) -> FlowExit<any FlowValue>,
+        onCancelled: @escaping @Sendable (M, Int) -> FlowExit<any FlowValue>,
+        onFailure: @escaping @Sendable (M, Int, any Error) -> FlowExit<any FlowValue>
     ) {
         self.name = name
         self.links = links
@@ -273,7 +273,7 @@ package struct FlowRecord<M: FlowHost>: Sendable {
     /// The link the instance is at.
     package var link: Int
     package var caller: InputID?
-    package var value: M.FlowValue
+    package var value: any FlowValue
     package var scope: FlowScope?
     /// The current gate's runs, and whether it waited before this run.
     package var runs: Int = 0
@@ -352,16 +352,27 @@ package struct FlowTable<M: FlowHost>: Sendable {
     package var isEmpty: Bool { records.isEmpty && retiring.isEmpty && inFlight.isEmpty }
 }
 
+/// What a flow carries across a seam and answers with: plain data, so an instance's record
+/// stays plain data in the host's model (plan §4.1). The table holds it as `any FlowValue`; a
+/// typed flow (`Flow`) casts it back at each link.
+package protocol FlowValue: PlainData, Sendable {}
+
+extension Bool: FlowValue {}
+extension Int: FlowValue {}
+extension UInt64: FlowValue {}
+extension String: FlowValue {}
+extension Optional: FlowValue where Wrapped: FlowValue {}
+extension Array: FlowValue where Element: FlowValue {}
+
 /// A machine that hosts flows. Its barrier waits are the flows' (payload: the instance).
 package protocol FlowHost: TurnMachine where BarrierPayload == FlowInstanceID {
-    associatedtype FlowValue: Sendable
     associatedtype FlowRequest: Sendable
     var flows: FlowTable<Self> { get set }
     static func flowDefinitions(_ behavior: Behavior) -> [FlowDefinition<Self>]
     static func flowKey(_ instance: FlowInstanceID) -> Key
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input
     static func flowEffect(_ seam: FlowSeam, _ request: FlowRequest) -> Effect
-    static func flowReply(_ value: FlowValue) -> Reply
+    static func flowReply(_ value: any FlowValue) -> Reply
     /// The drain predicate (seam check 2).
     func flowIsDraining() -> Bool
     /// An `.ignoresCancel` caller's set-once flag, written outside the core.
@@ -474,7 +485,7 @@ extension FlowHost {
     }
 
     /// Begins `definition` for `caller` (nil: a trigger) with `value`, in the host's step.
-    package mutating func flowBegin(_ definition: Int, caller: InputID?, value: FlowValue, _ turn: inout Turn<Self>) {
+    package mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValue, _ turn: inout Turn<Self>) {
         var staging = FlowStaging<Self>()
         flows.nextInstance += 1
         let id = FlowInstanceID(raw: flows.nextInstance)
@@ -578,7 +589,7 @@ extension FlowHost {
     }
 
     /// A `.prepare` link's result, in its completion's step.
-    package mutating func flowResult(_ seam: FlowSeam, _ result: Result<FlowValue, any Error>, _ turn: inout Turn<Self>) {
+    package mutating func flowResult(_ seam: FlowSeam, _ result: Result<any FlowValue, any Error>, _ turn: inout Turn<Self>) {
         guard var record = flows.records[seam.instance], record.generation == seam.generation,
               let request = record.inFlight, flows.inFlight[request] == seam, !waitsForEnd(record) else {
             flows.lateUnmatched += 1
@@ -832,9 +843,9 @@ extension FlowHost {
     /// be filed, armed, queued or answered between the two. Returns the refusal, which the
     /// caller routes to the exit; nil: applied.
     mutating func decide(
-        _ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ input: FlowValue,
+        _ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ input: any FlowValue,
         _ decision: FlowDecision<Self>,
-        supersedes: ((FlowValue) -> FlowScope)?, takesHold: String?,
+        supersedes: ((any FlowValue) -> FlowScope)?, takesHold: String?,
         _ staging: inout FlowStaging<Self>
     ) -> (any Error)? {
         if let supersedes, record.scope == nil {
@@ -925,7 +936,7 @@ extension FlowHost {
             return
         }
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
-        let answer: FlowExit<FlowValue>
+        let answer: FlowExit<any FlowValue>
         if let failure = flows.landFailure {
             answer = .failed(FlowError.landFailed(failure))
         } else {

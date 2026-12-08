@@ -104,7 +104,6 @@ struct FlowProbeMachine: FlowHost {
     typealias BarrierPayload = FlowInstanceID
     typealias Behavior = ProbeBehavior
     typealias Mail = ProbeMail
-    typealias FlowValue = Int
     typealias FlowRequest = ProbeRequest
 
     var flows: FlowTable<FlowProbeMachine>
@@ -132,7 +131,7 @@ struct FlowProbeMachine: FlowHost {
         case .resume(let id):
             flowResume(id, &turn)
         case .result(let seam, let result):
-            flowResult(seam, result, &turn)
+            flowResult(seam, result.map { $0 }, &turn)
         case .release(let key):
             flowRelease(where: { $0 == key }, &turn)
             // An output, so the actor's flush runs between this step and the resumes it queued.
@@ -192,7 +191,7 @@ struct FlowProbeMachine: FlowHost {
     static func flowKey(_ instance: FlowInstanceID) -> ProbeKey { .flow(instance) }
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowEffect(_ seam: FlowSeam, _ request: ProbeRequest) -> Effect { .flow(seam, request) }
-    static func flowReply(_ value: Int) -> Int { value }
+    static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining() -> Bool { draining }
     func flowCallerFlag(_ caller: InputID, _ behavior: ProbeBehavior) -> Bool { behavior.board.isCancelled(caller) }
     func flowFinalCheck(_ behavior: ProbeBehavior) -> String? { behavior.board.landFailure }
