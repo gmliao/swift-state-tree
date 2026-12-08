@@ -126,7 +126,7 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
         await adapter.onConnect(sessionID: sessionID, clientID: clientID)
         if !tick {
             let result = try await adapter.performJoin(
-                playerSession: PlayerSession(playerID: "p\(player)", deviceID: "dev", metadata: [:]),
+                playerSession: PlayerSession(playerID: "p\(player)", deviceID: "dev", metadata: [:], isVerified: true),
                 clientID: clientID, sessionID: sessionID, authInfo: nil,
                 joinResponse: { playerID, slot in
                     try? JSONEncoder().encode(TransportMessage.joinResponse(
@@ -237,7 +237,7 @@ struct SyncStreamLeaveReplayTests {
         // p2's first session joins the adapter's way (tickless: it flips in a sync-only turn).
         await adapter.onConnect(sessionID: SessionID("s2"), clientID: ClientID("c-s2"))
         let joined = try await adapter.performJoin(
-            playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
+            playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:], isVerified: true),
             clientID: ClientID("c-s2"), sessionID: SessionID("s2"), authInfo: nil,
             joinResponse: { playerID, slot in
                 try? JSONEncoder().encode(TransportMessage.joinResponse(

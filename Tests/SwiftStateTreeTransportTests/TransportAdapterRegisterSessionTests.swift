@@ -86,7 +86,7 @@ private struct RegisterSessionFixture {
     /// A host's keeper join, without the adapter.
     func keeperJoin(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws {
         let decision = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client, sessionID: session, services: LandServices()
         )
         guard case .allow = decision else {
@@ -107,7 +107,7 @@ private struct RegisterSessionFixture {
     func libraryJoin(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws {
         await adapter.onConnect(sessionID: session, clientID: client)
         let result = try await adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client, sessionID: session, authInfo: nil
         )
         _ = try #require(result)
@@ -503,7 +503,7 @@ struct TransportAdapterGenerationCloseTests {
     ) async throws {
         if keeperJoin {
             _ = try await keeper.join(
-                session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
                 clientID: client, sessionID: session, services: LandServices()
             )
         }

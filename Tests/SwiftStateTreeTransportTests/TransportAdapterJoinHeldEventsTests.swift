@@ -185,7 +185,7 @@ private func joinInTurn(_ fixture: Fixture, session: SessionID, player: PlayerID
     let client = ClientID("c-\(session.rawValue)")
     await fixture.adapter.onConnect(sessionID: session, clientID: client)
     _ = try await fixture.adapter.performJoin(
-        playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+        playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
         clientID: client,
         sessionID: session,
         authInfo: nil,

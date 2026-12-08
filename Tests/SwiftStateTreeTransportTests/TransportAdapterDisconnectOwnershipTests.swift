@@ -43,7 +43,7 @@ private func join(
 ) async throws -> TransportAdapter<DisconnectOwnershipTestState>.JoinResult {
     await adapter.onConnect(sessionID: session, clientID: client)
     let result = try await adapter.performJoin(
-        playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev-\(client.rawValue)", metadata: [:]),
+        playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev-\(client.rawValue)", metadata: [:], isVerified: true),
         clientID: client,
         sessionID: session,
         authInfo: nil

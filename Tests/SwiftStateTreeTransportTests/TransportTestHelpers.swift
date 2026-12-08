@@ -32,7 +32,10 @@ func simulateRouterJoin<State: StateNodeProtocol>(
     let playerSession = PlayerSession(
         playerID: playerID.rawValue,
         deviceID: "dev-mock-\(playerID.rawValue)",
-        metadata: authInfo?.metadata ?? [:]
+        metadata: authInfo?.metadata ?? [:],
+        // The helper stands for a host that names the player (#1097 step 6): verified, so a
+        // second join of a joined player takes over as these tests expect.
+        isVerified: true
     )
     
     // 1. Join Keeper (executes OnJoin rules)

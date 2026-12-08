@@ -206,7 +206,7 @@ struct SyncStreamProducerTests {
         let newer = SessionID("sst-session-2"), newerClient = ClientID("sst-client-2")
         await f.adapter.onConnect(sessionID: newer, clientID: newerClient)
         let joined = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: f.player.rawValue, deviceID: "dev-2", metadata: [:]),
+            playerSession: PlayerSession(playerID: f.player.rawValue, deviceID: "dev-2", metadata: [:], isVerified: true),
             clientID: newerClient,
             sessionID: newer,
             authInfo: nil
@@ -258,7 +258,7 @@ struct SyncStreamProducerTests {
         // and its position come from one keeper job, so the seed names tick 0, never -1.
         await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
         _ = try await f.keeper.join(
-            session: PlayerSession(playerID: f.player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: f.player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: f.client,
             sessionID: f.session,
             services: LandServices()
@@ -402,7 +402,7 @@ extension SyncStreamFixture where S == SyncStreamDropState {
     func joinWithoutFirstSync() async throws {
         await adapter.onConnect(sessionID: session, clientID: client)
         _ = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client,
             sessionID: session,
             services: LandServices()

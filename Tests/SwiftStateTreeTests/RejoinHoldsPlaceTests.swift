@@ -94,7 +94,7 @@ private enum Outcome: Equatable {
 private func join(_ keeper: LandKeeper<RejoinState>, _ player: String, client: String) async throws -> Outcome {
     do {
         let decision = try await keeper.join(
-            session: PlayerSession(playerID: player),
+            session: PlayerSession(playerID: player, isVerified: true),
             clientID: ClientID(client),
             sessionID: SessionID(client),
             services: LandServices()

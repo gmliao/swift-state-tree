@@ -148,7 +148,7 @@ private struct NewestWinsFixture {
     @discardableResult
     func join(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws -> TransportAdapter<NewestWinsTestState>.JoinResult {
         let result = try await adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client,
             sessionID: session,
             authInfo: nil
@@ -171,6 +171,7 @@ private struct NewestWinsFixture {
 
 private func makeFixture(legacyJoin: Bool = false) async -> NewestWinsFixture {
     let definition = Land("newest-wins", using: NewestWinsTestState.self) {
+        AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
         Rules {
             OnJoin(resolvers: NewestWinsJoinResolver.self) { state, _, _ in
                 state.joins += 1
@@ -373,7 +374,7 @@ struct TransportAdapterNewestWinsTests {
         )
         // A join, then sends with the same client and session.
         _ = try await f.keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: c1, sessionID: s1, services: LandServices()
         )
         _ = try await f.keeper.handleActionEnvelope(envelope, playerID: player, clientID: c1, sessionID: s1)
@@ -403,7 +404,7 @@ struct TransportAdapterNewestWinsTests {
     func leaveChecksSession() async throws {
         let f = await makeFixture()
         _ = try await f.keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: c1, sessionID: s1, services: LandServices()
         )
         try await f.keeper.leave(playerID: player, clientID: c1, sessionID: s2)
@@ -427,7 +428,7 @@ struct TransportAdapterNewestWinsTests {
 
         await f.connect(s1, c1)
         let firstJoin = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: c1, sessionID: s1, authInfo: nil
         ))
         let firstSync = Task { await f.adapter.syncStateForNewPlayer(playerID: firstJoin.playerID, sessionID: s1) }
@@ -436,7 +437,7 @@ struct TransportAdapterNewestWinsTests {
         // S2 supersedes S1 and starts its initial sync (marked, held).
         await f.connect(s2, c2)
         let secondJoin = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: c2, sessionID: s2, authInfo: nil
         ))
         let secondSync = Task { await f.adapter.syncStateForNewPlayer(playerID: secondJoin.playerID, sessionID: s2) }

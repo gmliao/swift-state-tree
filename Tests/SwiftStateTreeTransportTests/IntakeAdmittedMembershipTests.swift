@@ -226,7 +226,7 @@ private struct IntakeFenceFixture {
         let session = session ?? self.session, client = client ?? self.client
         await adapter.onConnect(sessionID: session, clientID: client)
         let result = try await adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client, sessionID: session, authInfo: nil
         )
         _ = try #require(result)
@@ -244,7 +244,7 @@ private struct IntakeFenceFixture {
     func keeperJoin(_ player: PlayerID? = nil, _ client: ClientID? = nil) async throws {
         let player = player ?? self.player, client = client ?? self.client
         let decision = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client, sessionID: session, services: LandServices()
         )
         guard case .allow = decision else {

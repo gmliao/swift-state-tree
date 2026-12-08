@@ -815,7 +815,7 @@ struct TransportAdapterSyncLagTests {
         let newer = SessionID("sess-lag-new")
         await f.adapter.onConnect(sessionID: newer, clientID: ClientID("cli-lag-new"))
         let joined = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: f.playerID.rawValue, deviceID: "dev", metadata: [:]),
+            playerSession: PlayerSession(playerID: f.playerID.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: ClientID("cli-lag-new"),
             sessionID: newer,
             authInfo: nil
