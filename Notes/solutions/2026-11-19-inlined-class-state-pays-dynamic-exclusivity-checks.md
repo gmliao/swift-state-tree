@@ -21,6 +21,7 @@ related:
   - "#621"
   - "#608"
   - "2026-11-19-a-cross-module-generic-wrapper-runs-unspecialized"
+  - "#954"
 ---
 
 # Inlined class state pays a dynamic exclusivity check on every use
@@ -50,3 +51,4 @@ Grouping the hot state into one struct, with one access per step and per read, w
 - `@exclusivity(unchecked)` is sound only where something else serializes every access (an actor, here) and the overlaps the check would catch are stopped by hand. List those overlaps, and test each one in a child process, nesting included. Keep the borrow state as a count (readers) or a writing mark, not a flag per kind: a flag cleared by an inner call's `defer` reopens the outer one.
 - Also list the user code that runs inside the type's own accesses (`Hashable` conformances, deinits of values it drops). No guard sees it, so it becomes a documented requirement with a checked build to test it.
 - Keep the checks in debug builds and behind a flag in release builds, so a suspected overlap can be checked in production code.
+- The rule has two readers, the script's line reader and `TurnRulesLint`'s syntax tree (#954 step 1a). They must agree on every shape the rule exempts. A var that exists only in debug builds, the first member under `#if DEBUG`, is exempt, and the syntax tree reads its doc comment as trivia. At first the script reset its guard on that `///` line, so the two readers disagreed. Each exempt shape gets a fixture line in both readers' fixtures, and so does the shape next to it that is still flagged (a second var under the same `#if DEBUG`).
