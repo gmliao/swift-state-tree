@@ -41,6 +41,9 @@ target_name() {
     if is_turns "$1"; then echo "Turns_${base//-/_}"; else echo "Snippet_${base//-/_}"; fi
 }
 
+# A target with no code that depends on both libraries: building it builds them once.
+library_target="MustNotCompileLibraries"
+
 rm -rf "$package"
 mkdir -p "$package/Sources"
 {
@@ -64,6 +67,8 @@ mkdir -p "$package/Sources"
             echo "        .target(name: \"$name\", dependencies: [.product(name: \"SwiftStateTree\", package: \"$identity\")], swiftSettings: [${strict#, }]),"
         fi
     done
+    # The libraries the snippets import, built once before them (`library_target`).
+    echo "        .target(name: \"$library_target\", dependencies: [.product(name: \"SwiftStateTree\", package: \"$identity\"), .product(name: \"SwiftStateTurns\", package: \"$identity\")]),"
     echo '    ],'
     echo '    swiftLanguageModes: [.v5]'
     echo ')'
@@ -76,6 +81,21 @@ for snippet in "${snippets[@]}"; do
     cp "$(dirname "$snippet")/Prelude.swift" "$package/Sources/$name/Prelude.swift"
     cp "$snippet" "$package/Sources/$name/$(basename "$snippet")"
 done
+
+mkdir -p "$package/Sources/$library_target"
+echo '// The libraries the snippets import; no code of its own.' > "$package/Sources/$library_target/Libraries.swift"
+
+# The libraries first: if they don't build, every snippet would fail for that one reason, slowly,
+# with a misleading line each. Stop with the build's own errors instead.
+set +e
+output="$(swift build --package-path "$package" --scratch-path "$scratch" --target "$library_target" 2>&1)"
+status=$?
+set -e
+if [[ $status -ne 0 ]]; then
+    echo "must-not-compile: the library doesn't build; not checking snippets"
+    { grep -F -- "error:" <<<"$output" || echo "$output"; } | sed -n 1,10p
+    exit 1
+fi
 
 failures=0
 for snippet in "${snippets[@]}"; do
