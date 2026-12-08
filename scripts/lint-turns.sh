@@ -814,12 +814,15 @@ EOF
     echo "self-test: the passing fixture failed:"; echo "$out"; return 1
   fi
   # A check whose awk fails fails the lint instead of passing it (#1120). A shell function stands
-  # in for awk in this subshell and breaks the unchecked-state program only.
-  out="$(
-    # shellcheck disable=SC2329 # the lint's awk calls reach it
-    awk() { case "$*" in *'[unchecked-state]'*) command awk 'BEGIN {' ;; *) command awk "$@" ;; esac; }
-    lint "$dir" 2>&1
-  )" && { echo "self-test: a broken awk passed the lint"; echo "$out"; return 1; }
+  # in for awk and breaks the unchecked-state program only. It is defined outside the `$( )` and
+  # its case patterns are parenthesized: bash 3.2 (macOS /bin/bash) ends a command substitution at
+  # the `)` of a bare case pattern.
+  # shellcheck disable=SC2329 # the lint's awk calls reach it
+  awk() { case "$*" in (*'[unchecked-state]'*) command awk 'BEGIN {' ;; (*) command awk "$@" ;; esac; }
+  local broken=0
+  out="$(lint "$dir" 2>&1)" || broken=$?
+  unset -f awk
+  [ "$broken" -ne 0 ] || { echo "self-test: a broken awk passed the lint"; echo "$out"; return 1; }
   grep -q -F "lint-turns: awk failed in unchecked-state" <<<"$out" || { echo "self-test: no 'awk failed in unchecked-state' in:"; echo "$out"; return 1; }
   # Failing fixture: one hit per case.
   cat > "$dir/Sources/App/Bad.swift" <<'EOF'
