@@ -778,9 +778,11 @@ struct SyncOutputVerifierTests {
         }
         let f = await VerifierFixture.make(encoding: .messagepack)
         await f.adapter.setSyncOutputDigestFaultForTesting { fault.run(&$0) }
-        try await f.join(1)
+        // A player outside the script's three: the script joins 1, 2 and 3 itself, and a second
+        // join of 1 by name would be a takeover without a token (#1097 step 6).
+        try await f.join(4)
         // An action payload with an NFD string: the record holds text that is not NFC.
-        try await f.set(1, "e\u{301}")
+        try await f.set(4, "e\u{301}")
         try await playScript(f)
         #expect(fault.hasFired)
 
