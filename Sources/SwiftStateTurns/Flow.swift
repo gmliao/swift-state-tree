@@ -858,11 +858,16 @@ extension FlowHost {
         var staging = FlowStaging<Self>()
         staging.consumedRequests.append((request, seam.instance))
         record.inFlight = nil
-        let definition = Self.flowDefinitions(turn.behavior)[record.definition]
-        let failure: (any Error)? = if case .failure(let error) = result { error } else { nil }
+        // D48: the event is consumed first; a recorded failure then ends the step before the
+        // host's definitions are read.
         if halted(resume: false) {
             exit(record, seam.instance, landFailedExit, &staging, &turn)
-        } else if let kind = seamExit(record, seam.instance, failure: failure, order: order(of: definition), &turn) {
+            finishStep(&staging, &turn)
+            return
+        }
+        let definition = Self.flowDefinitions(turn.behavior)[record.definition]
+        let failure: (any Error)? = if case .failure(let error) = result { error } else { nil }
+        if let kind = seamExit(record, seam.instance, failure: failure, order: order(of: definition), &turn) {
             exit(record, seam.instance, kind, &staging, &turn)
         } else if case .success(let value) = result,
                   let error = resolves(definition.links[record.link])?.mismatch(value, link: record.link) {
@@ -912,14 +917,17 @@ extension FlowHost {
         var staging = FlowStaging<Self>()
         staging.consumedInputTurns.append((sequence, id))
         record.inputTurn = nil
+        if halted(resume: false) {
+            exit(record, id, landFailedExit, &staging, &turn)
+            finishStep(&staging, &turn)
+            return
+        }
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
         // Rev 0.3.4 MF-1: delivery ended a handler's cancel window, so its turn reads none; a
         // flow (the join) still reads it here, before its commit link (§4.2 item 4).
         let delivered = rule(.deliveryEndsCancel)
             && (definition.kind == .handler || mutant(.deliveryEndsCancelForFlows))
-        if halted(resume: false) {
-            exit(record, id, landFailedExit, &staging, &turn)
-        } else if let kind = seamExit(record, id, failure: nil, readsCancel: !delivered, &turn) {
+        if let kind = seamExit(record, id, failure: nil, readsCancel: !delivered, &turn) {
             exit(record, id, kind, &staging, &turn)
         } else if case .prepare(_, _, _, _, let decision) = definition.links[record.link] {
             if let refusal = decide(&record, id, record.value, decision, supersedes: nil, takesHold: nil, &staging) {
@@ -977,6 +985,13 @@ extension FlowHost {
         flows.inFlight.removeValue(forKey: request)
         flows.retiring.insert(seam)
         witness(.retiredBy, "\(request) abandonment")
+        // D48: the request is retired and its event consumed; a recorded failure then runs no
+        // seam (the drain predicate, the caller's flag) and reads no definition.
+        if halted(resume: false) {
+            exit(record, seam.instance, landFailedExit, &staging, &turn)
+            finishStep(&staging, &turn)
+            return true
+        }
         let deadline = FlowError.deadline(link: seam.link)
         // §4.4's table: a request's deadline takes the kind's order (a handler routes it first).
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
@@ -1030,10 +1045,17 @@ extension FlowHost {
             }
             var staging = FlowStaging<Self>()
             staging.consumedWaits.append(instance)
-            let timeout: FlowExitKind = .failure(FlowError.deadline(link: record.link))
-            let kind: FlowExitKind = why == .withdrawn ? .cancelled
-                : (rule(.oneTerminalPerRequest) ? (seamExit(parked, instance, failure: nil, &turn) ?? timeout) : timeout)
-            exit(parked, instance, kind, &staging, &turn)
+            if halted(resume: false) {
+                // D48: the wait is consumed and no seam runs (the drain predicate, the caller's
+                // flag and the exit bodies are the host's): the settlement parks the instance
+                // for the land's end, which answers it the failure.
+                exit(parked, instance, landFailedExit, &staging, &turn)
+            } else {
+                let timeout: FlowExitKind = .failure(FlowError.deadline(link: record.link))
+                let kind: FlowExitKind = why == .withdrawn ? .cancelled
+                    : (rule(.oneTerminalPerRequest) ? (seamExit(parked, instance, failure: nil, &turn) ?? timeout) : timeout)
+                exit(parked, instance, kind, &staging, &turn)
+            }
             finishStep(&staging, &turn)
         }
         return true
@@ -1280,18 +1302,24 @@ extension FlowHost {
             flows.endedTwice += 1
             return
         }
-        let definition = Self.flowDefinitions(turn.behavior)[record.definition]
+        // The host's definitions are read only by an exit that runs one of their bodies: a
+        // recorded failure, a framework answer and a finished flow have their answer already (D48).
         let answer: FlowExit<any FlowValue>
         if let failure = flows.landFailure {
             answer = .failed(FlowError.landFailed(failure))
         } else {
             switch kind {
-            case .drain: answer = definition.onDrain(self, record.link)
-            case .superseded: answer = definition.onSuperseded(self, record.link)
-            case .cancelled: answer = definition.onCancelled(self, record.link)
-            case .failure(let error): answer = definition.onFailure(self, record.link, error)
             case .done: answer = .done(record.value)
             case .framework(let error): answer = .failed(error)
+            case .drain, .superseded, .cancelled, .failure:
+                let definition = Self.flowDefinitions(turn.behavior)[record.definition]
+                switch kind {
+                case .drain: answer = definition.onDrain(self, record.link)
+                case .superseded: answer = definition.onSuperseded(self, record.link)
+                case .cancelled: answer = definition.onCancelled(self, record.link)
+                case .failure(let error): answer = definition.onFailure(self, record.link, error)
+                case .done, .framework: preconditionFailure("#954 flow engine: an exit with its answer reached the bodies")
+                }
             }
         }
         #if DEBUG
@@ -1313,13 +1341,15 @@ extension FlowHost {
 
 extension FlowHost {
     mutating func finishStep(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
-        #if DEBUG
-        // Part 1: the lost-wait check stages a framework exit, so it runs before the final check.
-        endLostWaits(&staging, &turn)
-        #endif
-        // Fail-stop: a recorded failure settles the step, whatever the check reads now.
+        // Fail-stop: a recorded failure settles the step, whatever the check reads now, and it
+        // is read first: nothing else of the step runs after it (D48).
         let trustsCheck = mutant(.finishTrustsCheck) || (staging.isRelease && mutant(.releaseTrustsCheck))
         let recorded = rule(.failStop) && !trustsCheck ? flows.landFailure : nil
+        #if DEBUG
+        // Part 1: the lost-wait check stages a framework exit, so it runs before the final
+        // check. Not after a recorded failure: the end's walk owns every instance from then on.
+        if recorded == nil { endLostWaits(&staging, &turn) }
+        #endif
         // Rule off (rev 0.3.3): a release commits without a check.
         let checks = !staging.isRelease || rule(.settleClearsEvents)
         if let failure = recorded ?? (checks ? flowFinalCheck(turn.behavior) : nil) {

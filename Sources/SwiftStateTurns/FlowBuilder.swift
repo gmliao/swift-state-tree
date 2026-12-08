@@ -575,13 +575,14 @@ package func flowStartError(index: Int, name: String, definitions: [(name: Strin
 extension FlowHost {
     /// Begins a caller's flow for `caller` with `value`.
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ turn: inout Turn<Self>) {
-        checkStart(start.index, start.name, start.owner, turn.behavior)
+        // D48: a recorded failure reads no definition; the begin below answers the failure.
+        if !halted(resume: false) { checkStart(start.index, start.name, start.owner, turn.behavior) }
         flowBegin(start.index, caller: caller, value: value, &turn)
     }
 
     /// Begins a trigger's flow with `value`: nobody is answered.
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ turn: inout Turn<Self>) {
-        checkStart(start.index, start.name, start.owner, turn.behavior)
+        if !halted(resume: false) { checkStart(start.index, start.name, start.owner, turn.behavior) }
         flowBegin(start.index, caller: nil, value: value, &turn)
     }
 

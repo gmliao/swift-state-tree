@@ -158,6 +158,103 @@ struct FlowPartThreeTests {
         #expect(await raceHangBound(call).map(outcome) == "success 7")
     }
 
+    @Test("After a recorded failure a wait's timeout runs no seam: no drain predicate, caller flag or definition; the instance waits for the end")
+    func recordedFailureRunsNoSeamInTheWaitHook() async throws {
+        let actor = MeteredFlowActor()
+        let call = park(actor, value: 5)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.recordFailure()
+        try #require(await actor.failure == "first failure")
+        actor.clock.release(through: 5)
+        try #require(await actor.fixture.reach("wait hook stepped"))
+        let counts = actor.behavior.meter.snapshot
+        #expect(counts.drains == 0)
+        #expect(counts.flags == 0)
+        #expect(counts.definitions == 0)
+        try #require(await actor.waitingForEnd)
+        await actor.end()
+        try #require(await actor.unanswered == 0)
+        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
+    }
+
+    @Test("After a recorded failure a later begin compares no barrier key")
+    func recordedFailureRunsNoKeyCodeInALaterBegin() async throws {
+        let actor = MeteredFlowActor()
+        let call = park(actor)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.recordFailure()
+        try #require(await actor.failure == "first failure")
+        await actor.send(.measured { host, turn in host.flowBegin(1, caller: nil, value: 0, &turn) })
+        #expect(actor.behavior.meter.snapshot.comparisons == 0)
+        await actor.end()
+        try #require(await actor.unanswered == 0)
+        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
+    }
+
+    // Use a real open request, its worker's delivered input, or its deadline. Each event must
+    // reach the live-record branch. An unmatched result would also make zero definition calls.
+    enum Delivery: CaseIterable, Sendable { case result, inputTurn, abandoned }
+
+    @Test("After a recorded failure a live delivery is consumed with no definition read and no drain predicate", arguments: Delivery.allCases)
+    func recordedFailureReadsNoDefinitionForADelivery(_ delivery: Delivery) async throws {
+        let actor = MeteredFlowActor()
+        await actor.send(.step { host, turn in host.flowBegin(2, caller: nil, value: 7, &turn) })
+        try #require(await actor.fixture.reach("worker started"))
+        defer { actor.fixture.open("return result") }
+        if delivery == .inputTurn {
+            actor.fixture.open("return result")
+            try #require(await actor.fixture.reach("result stepped"))
+        }
+        await actor.recordFailure()
+        try #require(await actor.failure == "first failure")
+        switch delivery {
+        case .result:
+            actor.fixture.open("return result")
+            try #require(await actor.fixture.reach("result stepped"))
+        case .inputTurn:
+            let sequence = try #require(await actor.sequence)
+            await actor.send(.measured { host, turn in
+                host.pending.removeAll()
+                host.flowInputTurn(sequence, &turn)
+            })
+        case .abandoned:
+            actor.clock.release(through: 10)
+            try #require(await actor.fixture.reach("abandonment stepped"))
+        }
+        try #require(await actor.waitingForEnd)
+        let counts = actor.behavior.meter.snapshot
+        #expect(counts.definitions == 0)
+        #expect(counts.drains == 0)
+        if delivery == .abandoned {
+            try #require(await actor.retiring == 1)
+            actor.fixture.open("return result")
+            try #require(await actor.fixture.reach("late result stepped"))
+            #expect(await actor.retiring == 0)
+        }
+        await actor.end()
+    }
+
+    @Test("After a recorded failure a typed start reads no definition, and a caller's is answered the failure", arguments: [false, true])
+    func recordedFailureReadsNoDefinitionForATypedStart(caller: Bool) async throws {
+        let actor = MeteredFlowActor()
+        await actor.recordFailure()
+        try #require(await actor.failure == "first failure")
+        if caller {
+            let call = Task {
+                try await actor.sendAndWait(.measured { host, turn in
+                    if let id = turn.input { host.flowBegin(turn.behavior.callerStart, caller: id, value: 7, &turn) }
+                    turn.behavior.fixture.open("typed call stepped")
+                }, cancellation: .ignoresCancel)
+            }
+            try #require(await actor.fixture.reach("typed call stepped"))
+            try #require(await actor.unanswered == 0)
+            #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
+        } else {
+            await actor.send(.measured { host, turn in host.flowBegin(turn.behavior.triggerStart, value: 7, &turn) })
+        }
+        #expect(actor.behavior.meter.snapshot.definitions == 0)
+    }
+
     @Test("A release that commits finds a wait lost before it: the instance ends waitLost in the release's step", .enabled(if: lostWaitCheckIsBuilt))
     func releaseFindsALostWait() async throws {
         let actor = MeteredFlowActor()
