@@ -376,8 +376,9 @@ public final class TurnCore<M: TurnMachine> {
     #endif
     @usableFromInline package var onMailboxWakeForTesting: (() -> Void)?
     /// Tests: called on the actor when the epilogue schedules a remainder wake (for mail a spent
-    /// budget left, or that a closing check found, #1093), so a test counts it as it is scheduled. The closure it returns is awaited at
-    /// the start of that wake's task, before it hops onto the actor, so a test can hold the wake.
+    /// budget left, or that a closing check found, #1093), so a test counts it as it is
+    /// scheduled. The closure it returns is awaited at the start of that wake's task, before it
+    /// hops onto the actor, so a test can hold the wake.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif

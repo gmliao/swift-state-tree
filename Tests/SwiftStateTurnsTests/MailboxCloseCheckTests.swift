@@ -48,14 +48,15 @@ struct MailboxCloseCheckTests {
         // The seed's task starts off the actor: its arrival is reached, not assumed.
         await a.fixture.reach("edge #1")
         let starts = await a.ownJobStarts
-        #expect(starts.edgeWakes == 1, "a self-post made its own wake")
+        // Counted where `post` schedules them, so a wake that hasn't started yet counts too.
+        #expect(a.mailbox?.edgeWakesOwnedForTesting == 1, "a self-post made its own wake")
         #expect(starts.remainderWakes == (n + 7) / 8 - 1)
         #expect(await a.stats.emptyMailboxWakes == 0)
         // The seed's wake then finds the mailbox empty.
         a.fixture.open("edge go")
         await a.fixture.reach("wake #\((n + 7) / 8)")
         #expect(await a.stats.emptyMailboxWakes == 1)
-        #expect(await a.ownJobStarts.edgeWakes == 1)
+        #expect(a.mailbox?.edgeWakesOwnedForTesting == 1)
     }
 
     /// Test (a): a post after the segment's last check and before its close, with budget left. The
@@ -72,7 +73,7 @@ struct MailboxCloseCheckTests {
         await a.fixture.reach("edge #1")
         let starts = await a.ownJobStarts
         #expect(starts.remainderWakes == 1, "M2 stepped without the close's wake")
-        #expect(starts.edgeWakes == 1, "M2 made a wake of its own: its post didn't see the span checking")
+        #expect(a.mailbox?.edgeWakesOwnedForTesting == 1, "M2 made a wake of its own: its post didn't see the span checking")
         #expect(!a.fixture.isOpen("wake #2"), "the seed's wake ran first")
         a.fixture.open("edge go")
         await a.fixture.reach("wake #2")
