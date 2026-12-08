@@ -1,0 +1,41 @@
+# commit fdb3b6a206ce25bfc2ef8aa2759aa2233ccae6b0 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# P15: Codex's design probes for #1157, on main after #1152. arm64 macOS 27.2, debug. The two files dropped into Tests/SwiftStateTurnsTests/
+# (the machine under Support/), then: swift build --build-tests; swift test --skip-build --filter Design1157Probe
+# Every issue line and the closing lines:
+✘ Test "Design1157Probe halted typed starts skip their owner lookup" recorded an issue with 1 argument caller → false at Design1157ProbeTests.swift:248:9: Expectation failed: actor.behavior.meter.snapshot.definitions == 0
+✘ Test "Design1157Probe release predicate runs before the final check" recorded an issue at Design1157ProbeTests.swift:147:9: Expectation failed: counts.latePredicates == 0
+✘ Test "Design1157Probe release predicate runs before the final check" recorded an issue at Design1157ProbeTests.swift:148:9: Expectation failed: counts.lateComparisons == 0
+✘ Test "Design1157Probe release predicate runs before the final check" recorded an issue at Design1157ProbeTests.swift:149:9: Expectation failed: counts.lateHashes == 0
+✘ Test "Design1157Probe distinguishes keys for the same caller and handed-back payload" recorded an issue with 1 argument refiledKey → 2 at Design1157ProbeTests.swift:316:9: Expectation failed: counts.lateComparisons == 0
+✘ Test "Design1157Probe distinguishes keys for the same caller and handed-back payload" recorded an issue with 1 argument refiledKey → 1 at Design1157ProbeTests.swift:316:9: Expectation failed: counts.lateComparisons == 0
+✘ Test "Design1157Probe a successful release detects a lost wait" recorded an issue at Design1157ProbeTests.swift:266:9: Expectation failed: lost == 1
+✘ Test "Design1157Probe a successful release detects a lost wait" recorded an issue at Design1157ProbeTests.swift:267:9: Expectation failed: records == 0
+✘ Test "Design1157Probe intact wait through either end walk" recorded an issue with 1 argument settles → true at Design1157ProbeTests.swift:98:9: Expectation failed: counts.lateComparisons == 0
+✘ Test "Design1157Probe a successful release detects a lost wait" recorded an issue at Design1157ProbeTests.swift:268:13: Expectation failed: unanswered == 0
+✘ Test "Design1157Probe recorded failure stops key comparisons in a later begin" recorded an issue at Design1157ProbeTests.swift:181:9: Expectation failed: actor.behavior.meter.snapshot.comparisons == 0
+✘ Test "Design1157Probe intact wait through either end walk" recorded an issue with 1 argument settles → true at Design1157ProbeTests.swift:99:9: Expectation failed: counts.lateHashes == 0
+✘ Test "Design1157Probe intact wait through either end walk" recorded an issue with 1 argument settles → false at Design1157ProbeTests.swift:98:9: Expectation failed: counts.lateComparisons == 0
+✘ Test "Design1157Probe intact wait through either end walk" recorded an issue with 1 argument settles → false at Design1157ProbeTests.swift:99:9: Expectation failed: counts.lateHashes == 0
+✘ Test "Design1157Probe halted typed starts skip their owner lookup" recorded an issue with 1 argument caller → true at Design1157ProbeTests.swift:248:9: Expectation failed: actor.behavior.meter.snapshot.definitions == 0
+✘ Test "Design1157Probe recorded failure stops user code in the wait hook" recorded an issue at Design1157ProbeTests.swift:164:9: Expectation failed: counts.drains == 0
+✘ Test "Design1157Probe a successful release detects a lost wait" failed after 0.004 seconds with 3 issues.
+✘ Test "Design1157Probe halted typed starts skip their owner lookup" with 2 test cases failed after 0.004 seconds with 2 issues.
+✘ Test "Design1157Probe intact wait through either end walk" with 2 test cases failed after 0.005 seconds with 4 issues.
+✘ Test "Design1157Probe release predicate runs before the final check" failed after 0.004 seconds with 3 issues.
+✘ Test "Design1157Probe live deliveries skip eager definition lookups after failure" recorded an issue with 1 argument delivery → .result at Design1157ProbeTests.swift:219:9: Expectation failed: counts.definitions == 0
+✘ Test "Design1157Probe recorded failure stops user code in the wait hook" recorded an issue at Design1157ProbeTests.swift:165:9: Expectation failed: counts.flags == 0
+✘ Test "Design1157Probe live deliveries skip eager definition lookups after failure" recorded an issue with 1 argument delivery → .inputTurn at Design1157ProbeTests.swift:219:9: Expectation failed: counts.definitions == 0
+✘ Test "Design1157Probe distinguishes keys for the same caller and handed-back payload" with 2 test cases failed after 0.005 seconds with 2 issues.
+✘ Test "Design1157Probe recorded failure stops user code in the wait hook" recorded an issue at Design1157ProbeTests.swift:166:9: Expectation failed: counts.definitions == 0
+✘ Test "Design1157Probe recorded failure stops key comparisons in a later begin" failed after 0.005 seconds with 1 issue.
+✘ Test "Design1157Probe recorded failure stops user code in the wait hook" failed after 0.005 seconds with 3 issues.
+✘ Test "Design1157Probe wake takes and re-files without calling the host key" recorded an issue at Design1157ProbeTests.swift:119:9: Expectation failed: counts.lateComparisons == 0
+✘ Test "Design1157Probe live deliveries skip eager definition lookups after failure" recorded an issue with 1 argument delivery → .abandoned at Design1157ProbeTests.swift:219:9: Expectation failed: counts.definitions == 0
+✘ Test "Design1157Probe wake takes and re-files without calling the host key" recorded an issue at Design1157ProbeTests.swift:120:9: Expectation failed: counts.lateHashes == 0
+✘ Test "Design1157Probe live deliveries skip eager definition lookups after failure" recorded an issue with 1 argument delivery → .abandoned at Design1157ProbeTests.swift:220:9: Expectation failed: counts.drains == 0
+✘ Test "Design1157Probe live deliveries skip eager definition lookups after failure" with 3 test cases failed after 0.005 seconds with 4 issues.
+✘ Test "Design1157Probe wake takes and re-files without calling the host key" failed after 0.005 seconds with 2 issues.
+✘ Test "Design1157Probe scan cost with 2,000 intact parked callers" recorded an issue at Design1157ProbeTests.swift:286:9: Expectation failed: counts.comparisons <= n
+✘ Test "Design1157Probe scan cost with 2,000 intact parked callers" failed after 5.773 seconds with 1 issue.
+✘ Suite "Design1157Probe" failed after 5.773 seconds with 25 issues.
+✘ Test run with 10 tests in 1 suite failed after 5.774 seconds with 25 issues.
