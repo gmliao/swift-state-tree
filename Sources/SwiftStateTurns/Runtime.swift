@@ -209,6 +209,27 @@ struct Runtime<M: TurnMachine> {
     // Barrier waits (#953): the waiting callers, by caller, and how many wait on each key.
     @usableFromInline var barrierWaiters: [InputID: BarrierEntry<M>] = [:]
     @usableFromInline var barrierCounts: [M.BarrierKey: Int] = [:]
+    /// Count changes not yet applied to `barrierCounts` (the key, and whether a waiter was
+    /// added), in order: left by a registration or a removal that must run nothing of the key
+    /// type's (#1157), and applied before the counts are next read or written
+    /// (`settleBarrierCounts`).
+    @usableFromInline var barrierCountChanges: [(M.BarrierKey, Bool)] = []
+    /// The last registration's serial (`BarrierRegistrationID`).
+    @usableFromInline var nextBarrierSerial: UInt64 = 0
+    /// The serials of the registrations whose removal is journaled (`barrierRemovals`): empty
+    /// unless a reader watches some. A removal takes its serial out, so the set holds only
+    /// watched registrations still in the table.
+    @usableFromInline var watchedBarriers: Set<UInt64> = []
+    /// The watched registrations removed since the journal's reader last took it, each with its
+    /// payload (#1157: the flow engine's debug check for a wait lost outside it watches the
+    /// waits it files and reads what changed, instead of walking its table). A registration
+    /// nobody watches (a host's own) is never journaled.
+    @usableFromInline var barrierRemovals: [(BarrierRegistrationID, M.BarrierPayload)] = []
+    /// Journaled removals whose hook (`handleWaitEnded`) hasn't returned: the reader puts one
+    /// here when it finds the caller still settling, and the hook's step moves it back to
+    /// `barrierRemovals` when the hook returns, so the reader looks at it once more and no
+    /// step in between does.
+    @usableFromInline var barrierRemovalsHeld: [(BarrierRegistrationID, M.BarrierPayload)] = []
     /// The live barrier timeouts' generations, to their callers: a heap entry of kind `.barrier`
     /// is live while its generation is here. Fresh per registration, so a re-wait gets a new one.
     @usableFromInline var nextBarrierTimer: UInt64 = 0

@@ -48,13 +48,15 @@ struct BarrierTests {
     // caller is cancelled or the core has ended).
 
     @Test("release(matching:) on a key with mixed payloads takes the matching ones, oldest first, and leaves the others registered")
-    func releaseMatchingOnAMixedKey() async {
+    func releaseMatchingOnAMixedKey() async throws {
         let f = Fixture()
         let a = BarrierActor(fixture: f)
         let first = await waiting(a, f, "a", payload: 1, registration: 1)
         let even = await waiting(a, f, "a", payload: 2, timeout: 5, registration: 2)
         let third = await waiting(a, f, "a", payload: 3, registration: 3)
         await a.send(.releaseOdd("a"))
+        // Before any bounded read: exactly the odd callers were answered.
+        try #require(await [a.holds(1), a.holds(2), a.holds(3)] == [false, true, false])
         #expect(outcome(await boundedResult(first)) == "success 1")
         #expect(outcome(await boundedResult(third)) == "success 3")
         await a.send(.count("a"))
@@ -69,7 +71,7 @@ struct BarrierTests {
     }
 
     @Test("release(matching:) orders across keys as release(where:) does: by call, not by key")
-    func releaseMatchingOrder() async {
+    func releaseMatchingOrder() async throws {
         let f = Fixture()
         let a = BarrierActor(fixture: f)
         let first = await waiting(a, f, "b", payload: 1, registration: 1)
@@ -77,6 +79,7 @@ struct BarrierTests {
         let third = await waiting(a, f, "a", payload: 3, registration: 3)
         let fifth = await waiting(a, f, "c", payload: 5, registration: 4)
         await a.send(.releaseOdd(nil))
+        try #require(await [a.holds(1), a.holds(2), a.holds(3), a.holds(5)] == [false, true, false, false])
         let results = [outcome(await boundedResult(first)), outcome(await boundedResult(third)), outcome(await boundedResult(fifth))]
         #expect(results == ["success 1", "success 3", "success 5"])
         #expect(Array(await a.log.suffix(3)) == [
@@ -84,24 +87,79 @@ struct BarrierTests {
         ])
         // `release(where:)` then takes what is left, on its key.
         await a.send(.release("a"))
+        try #require(await a.holds(2) == false)
         #expect(outcome(await boundedResult(even)) == "success 2")
         #expect(await a.table == [0, 0])
         #expect(await a.stats.pendingWaiters == 0)
     }
 
     @Test("release(matching:) after endAll in one step: what it takes is released, and the driver ends only what it left")
-    func releaseMatchingOnAnEndedCore() async {
+    func releaseMatchingOnAnEndedCore() async throws {
         let f = Fixture()
         let a = BarrierActor(fixture: f)
         let odd = await waiting(a, f, "a", payload: 1, registration: 1)
         let even = await waiting(a, f, "a", payload: 2, registration: 2)
         await a.send(.teardownThenReleaseOdd)
+        // Before either bounded read: both callers were answered, the released one and the
+        // one the driver ended.
+        try #require(await [a.holds(1), a.holds(2)] == [false, false])
         #expect(outcome(await boundedResult(odd)) == "success 1")
         #expect(outcome(await boundedResult(even)) == "closed")
         let log = await a.log
         #expect(log.contains("released 1 from a cancelled=false"))
         #expect(log.contains("ended 2 ended cancelled=false"))
         #expect(!log.contains { $0.hasPrefix("ended 1") }, "a released payload came back a second time")
+        #expect(await a.table == [0, 0])
+    }
+
+    // #1157: a release in two halves. `registrations(matching:)` picks, where the host's code
+    // may run; `take(_:)` removes what was picked by the registrations' own numbers (the caller
+    // and a serial that is fresh for every registration) and runs nothing of the host's.
+
+    @Test("take(_:) removes exactly the picked registrations, oldest first, and the key's count follows")
+    func pickThenTake() async throws {
+        let f = Fixture()
+        let a = BarrierActor(fixture: f)
+        let first = await waiting(a, f, "a", payload: 1, registration: 1)
+        let even = await waiting(a, f, "a", payload: 2, timeout: 5, registration: 2)
+        let third = await waiting(a, f, "a", payload: 3, registration: 3)
+        await a.send(.pickOddThenTake("a"))
+        try #require(await [a.holds(1), a.holds(2), a.holds(3)] == [false, true, false])
+        #expect(outcome(await boundedResult(first)) == "success 1")
+        #expect(outcome(await boundedResult(third)) == "success 3")
+        #expect(Array(await a.log.suffix(3)) == [
+            "released 1 from a cancelled=false", "released 3 from a cancelled=false", "count a=1",
+        ])
+        #expect(await a.table == [1, 0])
+        // The one it left is the registration it was: a release by key still takes it.
+        await a.send(.release("a"))
+        try #require(await a.holds(2) == false)
+        #expect(outcome(await boundedResult(even)) == "success 2")
+        await a.send(.count("a"))
+        #expect(await a.log.last == "count a=0")
+        #expect(await a.table == [0, 0])
+    }
+
+    @Test("A registration that was picked and then replaced isn't taken: the caller's later wait has another serial, and keeps its count and its timeout")
+    func staleTakeLeavesTheReplacement() async throws {
+        let f = Fixture()
+        let a = BarrierActor(fixture: f)
+        let one = await waiting(a, f, "a", payload: 1, registration: 1)
+        let two = await waiting(a, f, "a", payload: 2, registration: 2)
+        await a.send(.pickRewaitThenTake("a"))
+        #expect(await a.log.last == "picked 2, took 0, count a=2")
+        try #require(await [a.holds(1), a.holds(2)] == [true, true])
+        #expect(await a.table == [2, 0])
+        #expect(await a.liveDeadlines == 2)
+        // The replacements are whole registrations: their budgets time them out.
+        // (The timer's step has no event to wait at: the bounded reads are the sync point.)
+        a.clock.release(through: 5)
+        #expect(outcome(await boundedResult(one)) == "timedOut")
+        #expect(outcome(await boundedResult(two)) == "timedOut")
+        await a.send(.count("a"))
+        let log = await a.log
+        #expect(log.contains("ended 1 timedOut cancelled=false") && log.contains("ended 2 timedOut cancelled=false"))
+        #expect(log.last == "count a=0")
         #expect(await a.table == [0, 0])
     }
 
