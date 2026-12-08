@@ -97,7 +97,8 @@ if [[ $status -ne 0 ]]; then
     # The located `file:line:col: error:` lines first: swift-build's `error: SwiftCompile …
     # failed` summaries could crowd them out of the first 10. The compiler colours its
     # diagnostics (`…:130:27: \e[1;31merror:`), so the colour codes go before matching.
-    output="$(sed -E $'s/\x1b\\[[0-9;]*m//g' <<<"$output")"
+    # LC_ALL=C: in a UTF-8 locale BSD sed aborts on a byte that isn't valid UTF-8.
+    output="$(LC_ALL=C sed -E $'s/\x1b\\[[0-9;]*m//g' <<<"$output")"
     errors="$({ grep -E -- ':[0-9]+:[0-9]+: error:' <<<"$output"; grep -F -- "error:" <<<"$output" | grep -v -E -- ':[0-9]+:[0-9]+: error:'; } || true)"
     if [[ -n "$errors" ]]; then
         echo "must-not-compile: the library doesn't build; not checking snippets"
