@@ -137,7 +137,7 @@ extension LandKeeper {
     func replayInitializeBeforeTickZero() async {
         guard behavior.config.mode == .reevaluation,
               let source = turnSide.replay?.reevaluationSource,
-              let handler = definition.lifetimeHandlers.onInitialize,
+              let entry = behavior.ops.initialize,
               let record = try? await source.getInitializeRecord(),
               let recorded = try? await source.getLifecycleEvents(for: 0)
                 .first(where: { $0.kind == LifecycleKind.initialize.rawValue })
@@ -155,7 +155,7 @@ extension LandKeeper {
         do {
             // `invoke` throws only from `validate`, before `apply` writes (#593).
             try model.withHandlerStep(behavior, turnSide, ctx) { m, ctx in
-                try handler.run(&m.state, ctx)
+                try runInitialize(entry, &m.state, ctx)
             }
         } catch {
             noteReplayedInitializeRefusal(error)

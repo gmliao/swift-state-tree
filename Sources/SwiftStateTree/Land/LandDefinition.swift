@@ -287,11 +287,7 @@ public struct InitializeHandler<State: StateNodeProtocol>: Sendable {
 
     /// Validates and, on an accept, applies. Throws the refusal, before anything is written.
     package func run(_ state: inout State, _ ctx: LandContext) throws {
-        switch entry.validateApply(&state, NoEntryInput(), ctx) {
-        case .applied: return
-        case .refused(let error): throw error
-        case .wrongType: preconditionFailure("OnInitialize's entry refused its own input")
-        }
+        try runInitialize(entry, &state, ctx)
     }
 }
 

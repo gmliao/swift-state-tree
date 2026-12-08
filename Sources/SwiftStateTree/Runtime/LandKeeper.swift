@@ -3455,7 +3455,7 @@ enum KeeperInitializeRequest<State: StateNodeProtocol> {
     case checkReplayHeader(any ReevaluationSource)
     /// Re-evaluation: OnInitialize replayed before tick 0 (legacy, until #612).
     case runReplayBeforeTickZero
-    case runResolvers(KeeperInitializeResolving<State>)
+    case runResolvers(KeeperInitializeResolving)
     case submitRecord(ReevaluationTickRecord)
     /// The driver configures the loops, then runs `initializeDone`.
     case startLoops
@@ -3463,8 +3463,8 @@ enum KeeperInitializeRequest<State: StateNodeProtocol> {
 }
 
 /// A live OnInitialize whose resolvers run: what `initializeBegin` built for it.
-struct KeeperInitializeResolving<State: StateNodeProtocol>: Sendable {
-    let handler: InitializeHandler<State>
+/// OnInitialize's stages are read from `LandOps.initialize` when the turn applies (#1097 step 4).
+struct KeeperInitializeResolving: Sendable {
     let ctx: LandContext
     let sequence: Int64
     /// `sequence.next` right after the take. During the resolvers only a failure the
@@ -6264,7 +6264,7 @@ extension KeeperModel {
 
         switch lifecycleItem.kind {
         case .initialize:
-            guard let handler = behavior.definition.lifetimeHandlers.onInitialize,
+            guard let entry = behavior.ops.initialize,
                   !(side.replay?.replayedInitializeBeforeTickZero ?? false) else { break }
             // Only a record without an initialize record reaches this fallback, and a live run
             // writes one whenever it records: records before 2.1 no longer open
@@ -6285,7 +6285,7 @@ extension KeeperModel {
             // before `apply` writes and with nothing emitted (#593).
             do {
                 try withHandlerStep(behavior, side, ctx) { m, ctx in
-                    try handler.run(&m.state, ctx)
+                    try runInitialize(entry, &m.state, ctx)
                 }
             } catch {
                 behavior.logger.error("❌ OnInitialize's validate refused during re-evaluation: nothing is written", metadata: [
@@ -6887,7 +6887,7 @@ extension KeeperModel {
         destroyHandlersStarted = true
         // OnInitialize must have applied (#946): a drain that beat it (a land failure during its
         // resolvers) would otherwise run the handlers on, and save, a state never set up.
-        let stateIsSetUp = initializationApplied || behavior.definition.lifetimeHandlers.onInitialize == nil
+        let stateIsSetUp = initializationApplied || behavior.ops.initialize == nil
         guard initializationFailure == nil, stateIsSetUp, behavior.config.mode == .live else { return .notifyTransport }
         // The drain's handlers aren't repeated from the record, so their draws come from one
         // copy of the land's generator, never written back: OnDestroyWhenEmpty, OnFinalize and
@@ -7068,7 +7068,7 @@ extension KeeperModel {
         // Execute OnInitialize immediately in live mode (preserve existing semantics). Record it
         // as a lifecycle event under tick 0 so replay can apply it deterministically before the
         // first tick handler runs.
-        guard behavior.config.mode == .live, let handler = definition.lifetimeHandlers.onInitialize else {
+        guard behavior.config.mode == .live, behavior.ops.initialize != nil else {
             initializationPhase = .finishing
             return initializeFinish(behavior, &side, &outputs)
         }
@@ -7092,8 +7092,7 @@ extension KeeperModel {
             initializationPhase = .resolving(sequence: taken)
             let cancellation = KeeperInitializeResolversTask()
             side.initializeResolversTask = cancellation
-            return .runResolvers(KeeperInitializeResolving<State>(
-                handler: handler,
+            return .runResolvers(KeeperInitializeResolving(
                 ctx: ctx,
                 sequence: taken,
                 sequenceAfterTake: sequence.next,
@@ -7102,7 +7101,7 @@ extension KeeperModel {
                 cancellation: cancellation
             ))
         }
-        return initializeApply(behavior, &side, &outputs, handler: handler, ctx: ctx, sequence: taken)
+        return initializeApply(behavior, &side, &outputs, ctx: ctx, sequence: taken)
     }
 
     /// Re-evaluation, after the header's reads: the payload encoding the record declares, or the
@@ -7135,7 +7134,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ resolving: KeeperInitializeResolving<State>,
+        _ resolving: KeeperInitializeResolving,
         _ result: Result<LandContext, any Error>,
         initializationTaskCancelled: Bool
     ) -> KeeperInitializeRequest<State> {
@@ -7187,7 +7186,7 @@ extension KeeperModel {
                 "error": .string(String(describing: error)),
             ])
         }
-        return initializeApply(behavior, &side, &outputs, handler: resolving.handler, ctx: ctx, sequence: resolving.sequence)
+        return initializeApply(behavior, &side, &outputs, ctx: ctx, sequence: resolving.sequence)
     }
 
     /// Whether every sequence number taken since `start` was taken by a failure the transport
@@ -7217,13 +7216,12 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        handler: InitializeHandler<State>,
         ctx: LandContext,
         sequence taken: Int64
     ) -> KeeperInitializeRequest<State> {
         guard !side.isDraining else { return initializeEndedByDrain(behavior, &side, &outputs) }
         let output: KeeperInitializeTurnOutput
-        switch initializeTurnBody(behavior, &side, &outputs, handler: handler, ctx: ctx, sequence: taken) {
+        switch initializeTurnBody(behavior, &side, &outputs, ctx: ctx, sequence: taken) {
         case let .failure(error):
             // A refusal fails the initialization, as a resolver failure with `.failLand` does:
             // nothing was written, `validate` emitted nothing, and nothing is recorded.
@@ -7375,14 +7373,16 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        handler: InitializeHandler<State>,
         ctx: LandContext,
         sequence: Int64
     ) -> Result<KeeperInitializeTurnOutput, any Error> {
+        guard let entry = behavior.ops.initialize else {
+            preconditionFailure("OnInitialize's turn on a land that declares none")
+        }
         do {
-            // `invoke` throws only from `validate`, before `apply` writes (#593).
+            // Throws only from `validate`, before `apply` writes (#593).
             try withHandlerStep(behavior, side, ctx) { m, ctx in
-                try handler.run(&m.state, ctx)
+                try runInitialize(entry, &m.state, ctx)
             }
         } catch {
             return .failure(error)

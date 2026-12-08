@@ -25,7 +25,7 @@ protocol LiveLandTurnsTestHooks<State>: AnyObject, Sendable {
     /// What a flush received, in order (before the owner work it asks for).
     func noteFlush(_ outputs: [KeeperOutput])
     /// The `.initializeResolvers` effect's request, as it starts.
-    func noteInitializeResolving(_ resolving: KeeperInitializeResolving<State>)
+    func noteInitializeResolving(_ resolving: KeeperInitializeResolving)
     /// The `.initializeRecord` effect, as it starts its wait: whether the step gave it a
     /// submission.
     func noteInitializeRecord(hasSubmission: Bool)

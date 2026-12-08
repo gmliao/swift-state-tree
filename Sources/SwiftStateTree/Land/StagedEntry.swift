@@ -155,6 +155,16 @@ func lifecycleBody<State: StateNodeProtocol>(
     { state, ctx in runLifecycle(entry, &state, ctx) }
 }
 
+/// Runs OnInitialize's entry: validates and, on an accept, applies. Throws the refusal, before
+/// anything is written (#593).
+func runInitialize<State: StateNodeProtocol>(_ entry: any StagedEntry, _ state: inout State, _ ctx: LandContext) throws {
+    switch entry.validateApply(&state, NoEntryInput(), ctx) {
+    case .applied: return
+    case .refused(let error): throw error
+    case .wrongType: preconditionFailure("OnInitialize's entry refused its own input")
+    }
+}
+
 /// Runs a lifecycle entry, which always accepts: a refusal or a wrong type is a framework bug,
 /// as for `InitializeHandler.run`, never a skipped apply.
 func runLifecycle<State: StateNodeProtocol>(_ entry: any StagedEntry, _ state: inout State, _ ctx: LandContext) {
