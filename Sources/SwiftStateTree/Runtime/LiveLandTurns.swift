@@ -717,7 +717,11 @@ actor LiveLandTurns: TurnActor {
     /// bound in the run's own task, so it holds whichever task began the call.
     private nonisolated static func withResolverDeadlines<T: Sendable>(off: Bool, _ run: @Sendable () async throws -> T) async rethrows -> T {
         guard off else { return try await run() }
-        return try await ResolverDeadline.$overrideForTesting.withValue(.zero) { try await run() }
+        // The per-kind overrides are read ahead of the general one, so they are emptied too: a
+        // test's short deadline for one kind doesn't reach a run the harness drives.
+        return try await ResolverDeadline.$kindOverridesForTesting.withValue([:]) {
+            try await ResolverDeadline.$overrideForTesting.withValue(.zero) { try await run() }
+        }
     }
 
     func flush(_ outputs: consuming [KeeperOutput]) {

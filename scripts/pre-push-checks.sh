@@ -304,6 +304,9 @@ run() {  # name, command...
   "$@" > "$log" 2>&1 || rc=$?
   if [ $rc -eq 0 ]; then
     echo "ok    $name"
+    # A passing check's warnings that the change's description must answer (the ForTesting
+    # ratchet's raised files).
+    grep '^BASELINE RAISED' "$log" | sed 's/^/      /' || true
   else
     echo "FAIL  $name (exit $rc)"
     tail -25 "$log" | sed 's/^/      /'

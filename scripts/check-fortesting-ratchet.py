@@ -17,8 +17,9 @@ a count the baseline doesn't match.
 Not counted: the `…ForHarness` entries behind `KeeperTestPort`. They are the port's backing, the
 sanctioned way in; what the ratchet holds down is hooks that tests reach directly.
 
-With `--base-baseline <file>` (the base branch's baseline), a total above the base's prints
-`BASELINE RAISED` and a warning, so the change's description states the reason.
+With `--base-baseline <file>` (the base branch's baseline), each file above its line in the
+base's table prints `BASELINE RAISED: <file> a -> b` and a warning, so the change's description
+states the reason. It warns and doesn't fail: a needed hook is allowed, and its reason is read.
 
 Usage: scripts/check-fortesting-ratchet.py [--self-test | --write-baseline]
            [--base-baseline <file>] [repo root]
@@ -99,12 +100,14 @@ def check(root: pathlib.Path, base_baseline=None) -> int:
     if base_baseline is not None:
         base = parse(base_baseline.read_text(encoding="utf-8")) if base_baseline.is_file() else None
         # An empty base (the base branch has no baseline yet) is no base to compare with.
-        if base and total > sum(base.values()):
-            print(f"BASELINE RAISED: {sum(base.values())} -> {total}")
-            print(
-                f"::warning file={BASELINE}::the ForTesting baseline rose from {sum(base.values())} to {total}; "
-                "the change's description states the reason"
-            )
+        # Per file, not by total: a hook added in one file and one removed in another is a raise.
+        for name in sorted(now) if base else []:
+            if now[name] > base.get(name, 0):
+                print(f"BASELINE RAISED: {name} {base.get(name, 0)} -> {now[name]}")
+                print(
+                    f"::warning file={BASELINE}::the ForTesting baseline of {name} rose from {base.get(name, 0)} to {now[name]}; "
+                    "the change's description states the reason"
+                )
     print(f"check-fortesting-ratchet: {total} ForTesting declarations in {len(now)} files, at the baseline")
     return 0
 
@@ -127,6 +130,7 @@ def self_test() -> int:
         ("a baseline line that isn't a count", {"Sources/M/A.swift": [hook]}, "one Sources/M/A.swift\n", None, 1, None),
         ("a raise over the base's baseline warns", {"Sources/M/A.swift": [hook, hook]}, "2 Sources/M/A.swift\n", "1 Sources/M/A.swift\n", 0, True),
         ("an empty base baseline is no base", {"Sources/M/A.swift": [hook]}, "1 Sources/M/A.swift\n", "", 0, False),
+        ("one file up and one down against the base warns for the raised one", {"Sources/M/A.swift": [hook, hook], "Sources/M/B.swift": []}, "2 Sources/M/A.swift\n", "1 Sources/M/A.swift\n1 Sources/M/B.swift\n", 0, "BASELINE RAISED: Sources/M/A.swift 1 -> 2"),
         ("no raise, no warning", {"Sources/M/A.swift": [hook]}, "1 Sources/M/A.swift\n", "1 Sources/M/A.swift\n", 0, False),
     ]
     failed = 0
@@ -149,9 +153,11 @@ def self_test() -> int:
             if got != expected:
                 failed += 1
                 print(f"self-test FAIL: {name}: exit {got}, expected {expected}", file=sys.stderr)
-            if raised is not None and ("BASELINE RAISED" in out.getvalue()) != raised:
+            printed = out.getvalue()
+            wrong = (raised not in printed) if isinstance(raised, str) else (raised is not None and ("BASELINE RAISED" in printed) != raised)
+            if wrong:
                 failed += 1
-                print(f"self-test FAIL: {name}: BASELINE RAISED printed: {not raised}, expected {raised}", file=sys.stderr)
+                print(f"self-test FAIL: {name}: BASELINE RAISED lines: {printed!r}, expected {raised!r}", file=sys.stderr)
     if failed:
         return 1
     print(f"check-fortesting-ratchet: self-test passed ({len(cases)} cases)")

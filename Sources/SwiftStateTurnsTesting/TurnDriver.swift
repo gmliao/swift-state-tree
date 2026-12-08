@@ -127,7 +127,9 @@ package final class HarnessCount: Sendable {
 /// A submitted call and its reply, read apart: the call was begun without waiting for its reply.
 package final class HarnessCall<Reply: Sendable>: Sendable {
     package let label: String
-    package let task: Task<Reply, any Error>
+    /// Private: a test reaches the reply through the harness, never the task, so it can't
+    /// cancel a begun call (a cancellation isn't driven in this version).
+    private let task: Task<Reply, any Error>
     /// Open once the call's task has ended, with a reply or a refusal.
     package let ended: HarnessGate
 
@@ -138,6 +140,11 @@ package final class HarnessCall<Reply: Sendable>: Sendable {
     }
 
     package var isEnded: Bool { ended.isOpen }
+
+    /// The call's reply, or the error it threw. For the harness: awaited once the call ended.
+    package var reply: Reply {
+        get async throws { try await task.value }
+    }
 }
 
 /// The loop every harness advance runs: settle, check, step. A step happens only at a settled

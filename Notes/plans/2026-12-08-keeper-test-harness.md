@@ -311,13 +311,14 @@ A refused site isn't migrated by one call: its fixture changes, or it moves to a
 - the harness builds its keeper through `LandKeeper.init(withoutEagerInitialization:)`, whose one caller in Sources a census test pins, then starts and awaits the land's initialization itself, with its deadline off, and names a failed one;
 - the settle refuses while a teardown is requested and not started;
 - a frozen land is refused by name, read in the settle's own step from the keeper's freeze state: it holds its intakes and steps no tick until a resume, and the harness has none. Rev 5.1's first form read the core's armed timers, which don't include a barrier wait's timeout; that read is gone;
-- a join the harness didn't begin is refused by name; `leave` refuses under its own hold; a dropped harness lets its parked runs go.
+- a join the harness didn't begin is refused by name, at that settle or a later one; the per-kind deadline overrides are emptied for a run the harness drives; `leave` refuses under its own hold; a dropped harness lets its parked runs go.
 
 Deferred to the pull requests that follow, each with its first test:
 - `init(adopting:)`, its refusals and the one-call migration;
 - `event` and `serverInput`, and the table rows of §3 they confirm;
-- tests that arm the CanJoin and OnJoin holds (the points are in);
 - the generation between a settle and a step;
+- cancelling a begun call: the keeper's join hands its cancellation to a task that sends the wake later, a hand-off no count covers yet. This version closes the door instead: a call's task isn't reachable from a test. The counted form (a count raised at the cancellation and lowered in the wake's step, with a `cancel` on the harness) comes with its first test;
+- a join the test makes on the keeper directly while one of the harness's own is on its way can stand in for it at one settle, and is refused at a later one; counting the harness's own arrivals waits on step 6's join ticket;
 - `finish()`'s "never ended" case, which no join can reach before step 6.
 
 One case in the list above was never red: a join begun on an ended land. Its task ends on its own, so the reply read the refusal whichever way the settle answered. The case pins the behaviour.

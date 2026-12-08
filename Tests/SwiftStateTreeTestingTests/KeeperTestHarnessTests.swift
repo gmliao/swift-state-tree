@@ -93,7 +93,7 @@ struct RigSaveResolver: ContextResolver {
 
     static func resolve(ctx: ResolverContext) async throws -> RigValue {
         let store = RigStores.store(for: ctx.landID)
-        let deadlineArmed = ResolverDeadline.current != nil
+        let deadlineArmed = ResolverDeadline.current(for: .onLeave) != nil
         await store.gate.arrive()
         let mark = "saved-by-\(ctx.clientID.rawValue)"
         store.save(ctx.playerID.rawValue, mark, deadlineArmed: deadlineArmed)
@@ -124,7 +124,7 @@ struct RigDeadlineProbe: Resolver {
     let land: String
 
     func resolve(_ deps: NoServices) async throws -> DetFetchOutput {
-        RigStores.store(for: land).noteActionDeadline(armed: ResolverDeadline.current != nil)
+        RigStores.store(for: land).noteActionDeadline(armed: ResolverDeadline.current(for: .action) != nil)
         return DetFetchOutput(value: 1)
     }
 }
@@ -469,15 +469,13 @@ struct KeeperTestHarnessTests {
 
     // MARK: Initialization
 
-    /// The keeper starts its initialization from a task of its own. The deferral binds that
-    /// task away, as a scheduler that runs it late would: the harness must start and await the
-    /// initialization itself.
+    /// The harness builds its keeper without the eager start, then starts and awaits the
+    /// initialization itself: the resolver ran once, under the harness's seams (deadline off),
+    /// and the state is the initialized one.
     @Test("the first read is of an initialized land, with its initialization's deadline off")
     func firstReadIsOfAnInitializedLand() async throws {
         let landID = "harness-init:\(UUID().uuidString)"
-        let land = try await LandKeeperTesting.$defersInitialization.withValue(true) {
-            try await KeeperTestHarness(rigInitLand(fails: false), initialState: RigState(), landID: landID, hangBound: testHangBound)
-        }
+        let land = try await KeeperTestHarness(rigInitLand(fails: false), initialState: RigState(), landID: landID, hangBound: testHangBound)
         #expect(try await land.state.loaded == ["init=7"])
         #expect(land.ticksStepped == 0)
         #expect(RigStores.store(for: landID).initDeadlinesArmed == [false])
@@ -580,6 +578,18 @@ struct KeeperTestHarnessTests {
     }
 
     // MARK: Timers
+
+    @Test("a test's per-kind deadline override doesn't reach a run the harness drives")
+    func perKindOverridesAreOffToo() async throws {
+        try await ResolverDeadline.$kindOverridesForTesting.withValue([.onLeave: .seconds(600), .action: .seconds(600)]) {
+            let (land, store, landID) = try await rig(tick: true)
+            try await land.join("p1", client: "b")
+            #expect(store.deadlinesArmed == [false])
+            _ = try await land.send(RigPing(land: landID), from: "p1", client: "b")
+            #expect(store.actionDeadlinesArmed == [false])
+            try await land.finish()
+        }
+    }
 
     @Test("a harness-built land runs its join, leave and action resolvers with no deadline, whichever task began the call", arguments: [false, true])
     func resolverDeadlinesAreOff(tick: Bool) async throws {

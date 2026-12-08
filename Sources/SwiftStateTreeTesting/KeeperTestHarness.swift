@@ -7,6 +7,9 @@
 //
 // First version: joins through `begin`, the other requests awaited, resolver runs held by the
 // handler's kind, tick and tickless lands. A definition with an empty-room timer is refused.
+// Not driven in this version: cancelling a begun call (its task isn't reachable), and a call
+// the test makes on the keeper in a task of its own (`forceShutdown` in a `Task`, say): the
+// test orders such an input itself, with the keeper's holds, before it settles.
 
 import Foundation
 import Synchronization
@@ -112,7 +115,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             // The keeper counts every join that reaches it, the harness's or not. A join the
             // test made on the keeper directly would stand in for one of the harness's own in
             // "the begun joins arrived", so it is refused by name: at this settle, or at the
-            // next when it arrived while one of the harness's own was still on its way.
+            // a later one when it arrived while one of the harness's own was still on its way.
             let arrived = await port.standing().joinsArrived
             return arrived <= begun ? .settled : .unsupported("\(arrived - begun) join(s) reached the keeper that the harness didn't begin; join through the harness")
         case .frozen:
@@ -154,7 +157,9 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
 
     /// Submits a join without waiting for its reply. `client` names the session too, and is the
     /// harness's own when nil. Two joins begun with no settle between them reach the keeper in
-    /// either order: settle between them when their order matters.
+    /// either order: settle between them when their order matters. Cancelling a begun call isn't
+    /// driven in this version: the call's task isn't reachable, and the reply is read through
+    /// `reply(of:)`.
     package func begin(join player: String, client: String? = nil, services: LandServices = LandServices()) -> HarnessCall<JoinDecision> {
         let ended = HarnessGate()
         let (ticket, client): (Int, String) = shared.withLock { shared in
@@ -195,6 +200,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             // answers `ended` and `whenEnded` below reads the call itself.
             let finished = await self.port.standing().joinsFinished
             guard await self.callsEnded.wait(atLeast: finished, giveUp: giveUp) else {
+                // A backstop: a call's task ends right after the keeper answers it, so this wait
+                // expires only if that task is starved for the whole bound.
                 // Never a step: an expired wait says nothing about whether a tick is due.
                 throw HarnessFailure("awaited \(call.label)'s reply; the keeper answered \(finished) join(s) but only \(self.callsEnded.value) of the harness's calls ended within \(self.hangBound); \(await self.standing())")
             }
@@ -211,7 +218,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             // An ended land refused it, or will: the call's own refusal is the answer.
             return await call.ended.wait(giveUp: giveUp)
         }
-        return try await call.task.value
+        return try await call.reply
     }
 
     /// `begin`, then the reply.
@@ -248,7 +255,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     /// A pending action's job answer, as production's `awaitActionResult` gives it: an ACK on a
     /// tick land (the handler's response goes to the sender through the transport, after the
     /// tick that applies the action), the handler's response on a tickless one, or the
-    /// rejection or resolver error.
+    /// rejection or resolver error. One read per sequence: after a read that timed out, the
+    /// answer's slot is taken, and a second read of the same sequence finds none.
     package func jobAnswer(of sequence: Int64) async throws -> InputOutcome {
         let keeper = keeper
         let call = Task { try await keeper.awaitActionResult(sequence: sequence) }
