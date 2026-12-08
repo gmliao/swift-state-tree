@@ -40,11 +40,13 @@ Land("demo", using: GameState.self) {
 
 - 已驗證的 session 可以接管。例：已登入的玩家在第二台裝置開啟遊戲，第一台裝置會被斷線。
 - 未驗證的 session 會被以 `JoinError.alreadyJoined` 拒絕（線上的錯誤碼是 `JOIN_ALREADY_JOINED`）。land 裡的玩家保持不變。沒有這條規則時，任何知道玩家 ID 的 client 都能把那位玩家擠出去。
-- 某位玩家已有一個未驗證的 join 正在加入途中時，同一位玩家的第二個未驗證 join 也會被同樣地拒絕。先到的那一個保有位置。
+- 某位玩家已有一個 join 正在加入途中時，同一位玩家的未驗證 join 也會被同樣地拒絕。先到的那一個保有位置。
 
 `UnverifiedTakeover(true)` 會關閉這兩項拒絕：指名的 join 可以接管，而且最新的 join 勝出。適用於 client 可信任的場合，例如前面有負責認證的 gateway、demo，或測試。
 
 限制：沒有認證的 client 用同一個名字重連時，在伺服器看到舊連線關閉之前，可能被以 `JOIN_ALREADY_JOINED` 拒絕。連線沒有正常關閉就中斷時，這段時間最長約 50 秒（keepalive 的 ping 間隔加上 pong 逾時）。client 可以重試，或由 land 開啟 `UnverifiedTakeover`。
+
+重試有額度。每一次被拒絕的 join 都算作該連線的一個被拒絕 frame，超過額度的連線會被關閉（`HANDSHAKE_REFUSED_FRAME_BUDGET`，預設 8）。所以在同一條連線上重試的 client 要在每次嘗試之間等待，或改用新的連線重試。被拒絕過的連線仍然可以加入：舊的 session 離開之後，它的下一次 join 會成功。
 
 ## ClientEvents / ServerEvents
 

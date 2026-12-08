@@ -298,6 +298,62 @@ struct JoinByNameOnTheWireTests {
         #expect(await container.keeper.currentState().players == [PlayerID("p2"): "Joined"])
     }
 
+    /// A refused join by name leaves its connection able to join: after the joined session's
+    /// leave, the same connection's next join succeeds.
+    @Test("Router, no authentication: the refused connection joins on its retry after the joined session left")
+    func routerRetryAfterTheLeaveJoins() async throws {
+        let (transport, router, manager) = try await LandRouterTests().setupRouter()
+        let first = SessionID("s-retry-first")
+        await transport.handleConnection(sessionID: first, connection: IdentityReplyConnection(), authInfo: nil)
+        await transport.handleIncomingMessage(sessionID: first, data: routerJoin(playerID: "p2"))
+        let landID = try #require(await router.getBoundLandID(for: first))
+
+        let second = SessionID("s-retry-second")
+        let connection = IdentityReplyConnection()
+        await transport.handleConnection(sessionID: second, connection: connection, authInfo: nil)
+        await transport.handleIncomingMessage(sessionID: second, data: routerJoin(playerID: "p2"))
+        #expect(await router.getBoundLandID(for: second) == nil)
+
+        await transport.handleDisconnection(sessionID: first)
+        await router.waitForDisconnectForwardsForTesting()
+        await transport.handleIncomingMessage(sessionID: second, data: routerJoin(playerID: "p2"))
+        #expect(await router.getBoundLandID(for: second) == landID, "the retry was refused")
+        let container = try #require(await manager.getLand(landID: landID))
+        #expect(await container.transportAdapter.isJoined(sessionID: second))
+        #expect(await container.keeper.currentState().players == [PlayerID("p2"): "Joined"])
+    }
+
+    /// `performJoin` takes a prebuilt session and an `AuthenticatedInfo` as two arguments. The
+    /// session is the caller's assertion: the authentication isn't read for identity or
+    /// eligibility (the plan's §4.7.3).
+    @Test("performJoin: the prebuilt session decides who joins and whether it may take over, not the AuthenticatedInfo beside it")
+    func prebuiltSessionIsAuthoritative() async throws {
+        let (_, router, manager) = try await LandRouterTests().setupRouter()
+        _ = router
+        let landID = LandID(landType: "basic-test", instanceId: "prebuilt")
+        let definition = Land("basic-test", using: RouterTestState.self) {
+            Rules { OnJoin { state, ctx in state.players[ctx.playerID] = "Joined" } }
+        }
+        let container = try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: RouterTestState(), metadata: [:])
+        let adapter = container.transportAdapter
+        let other = AuthenticatedInfo(playerID: "b")
+        func join(_ n: Int, verified: Bool) async throws -> TransportAdapter<RouterTestState>.JoinResult? {
+            await adapter.onConnect(sessionID: SessionID("s\(n)"), clientID: ClientID("c\(n)"))
+            return try await adapter.performJoin(
+                playerSession: PlayerSession(playerID: "a", isVerified: verified),
+                clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)"), authInfo: other)
+        }
+        #expect(try await join(1, verified: false)?.playerID == PlayerID("a"), "the join was the authentication's player, not the session's")
+        // Unverified, with an authentication beside it: still a join by name.
+        do {
+            _ = try await join(2, verified: false)
+            Issue.record("an AuthenticatedInfo beside an unverified session let it take over")
+        } catch JoinError.alreadyJoined {}
+        // The session's own flag is what lets it take over.
+        #expect(try await join(3, verified: true)?.playerID == PlayerID("a"))
+        #expect(await container.keeper.currentState().players == [PlayerID("a"): "Joined"])
+    }
+
     @Test("Router, authenticated: a second connection with the player's token takes over")
     func routerLetsATokenTakeOver() async throws {
         let (transport, router, manager) = try await LandRouterTests().setupRouter()
