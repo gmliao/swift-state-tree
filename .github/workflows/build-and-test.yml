@@ -716,6 +716,11 @@ jobs:
         scripts/pr-ci-status.sh --self-test
         python3 -I scripts/check-draft-pr.py --self-test
 
+    # The local pre-push script's preflight (python3, swift and ShellCheck versions) against shim
+    # tools on PATH (#1124): no real tool is needed, so it runs here as on a bare Mac.
+    - name: Pre-push preflight self-test
+      run: bash scripts/pre-push-checks.sh --self-test
+
   deep-research-tests:
     if: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:full') }}
     runs-on: ubuntu-22.04
