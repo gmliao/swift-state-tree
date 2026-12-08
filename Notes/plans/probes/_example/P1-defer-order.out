@@ -1,0 +1,4 @@
+# commit 1c94bee633ed7a01e9fd05e22ec1baa7a6d4ba34 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+defer 2 (declared last, runs first): ["body", "two"]
+defer 1 (declared first, runs last): ["body", "two"]
+returned 1
