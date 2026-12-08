@@ -50,7 +50,7 @@ Replay 經由 `ReevaluationEngine.run`（下例）或 monitor 的 `ConcreteReeva
 
 玩家自己的 join services 不會被錄製。replay 時，handler 看不到任何 join services：沒有人能加入 replay keeper。只屬於某位玩家的值請在 resolver 讀取：它的輸出會被錄製。
 
-Input 在其 handler 執行前就被錄製，因此 `validate` 拋出錯誤的 input 也會依序出現在錄製中，並列為 rejected（[被拒絕的 input](#被拒絕的-input35)）。Replay 會再執行它的 `validate`，因此 `validate` 必須具決定性，並檢查拒絕的是相同的 input。
+Input 在其 handler 執行前就被錄製，因此 `validate` 拒絕的 input 也會依序出現在錄製中，並列為 rejected（[被拒絕的 input](#被拒絕的-input35)）。Replay 會再執行它的 `validate`，因此 `validate` 必須具決定性，並檢查拒絕的是相同的 input。
 
 > **沒有 tick 的 land。** 沒有 tick handler 的 land 把所有 input 都錄在 tick 0，replay 會在該 tick 依序套用它們（#167、#268），因此會比對其 server event。從錄製格式 3.1 起，它的 frame 也記錄 live 的每一次處理：處理前的序號計數器，以及依序套用的 input（`passes`）。Replay 把每一次處理當成一個 input turn 執行，執行前先還原它的計數器，因此即使某個 input 超前另一個（等待 resolver 的 action，#325），input 仍依 live 的順序套用，event 序號也與 live 相同（#321）；結果是 `passed` 或 `failed`。若 passes 沒有恰好一次列出 frame 的每個 input、列出不是該 frame input 的序號，或計數器遞減，該 tick 失敗：發現不相符之後，該 tick 不再套用任何 input（檢查在任何一次處理之前執行，因此未通過檢查的錄製一個 input 都不套用）。Hosted replay（`ReevaluationStepResult.recordedPassMismatch`）會把這樣的 tick 回報為不相符，replay land 也不會改送錄到的 event。3.0 或 2.x 的 tickless record 沒有 passes：replay 依序號套用 input，該 tick 的結果是 `passedIgnoringSequence`：比對型別、payload、對象與順序，但不比對序號。沒有 tick 的 land 不錄製每個 tick 的 state hash，因此只驗證它的 event。錄到的空清單也會比對：replay 在 live 沒有送出 event 的地方送出 event，就會失敗。2.5 或 2.6 的 record 每個 tick 只保留最後錄到的那份 server event 清單，所以舊的 tickless record 若有多次處理都送出 event，replay 會失敗；請用目前的 server 重新錄製。
 
@@ -173,7 +173,7 @@ await client.sendAction("resumeVerification", {});
 
 ### 被拒絕的 input（3.5）
 
-錄製格式 3.5（#586）把 `validate` 拋出錯誤的 input 列為 `rejected`：沒有 tick 的 land 記在 `ReevaluationRecordedPass.rejected`，有 tick 的 land 記在 `ReevaluationTickFrame.rejected`，為空時省略。從 3.5 起，沒有這份清單表示沒有 input 被拒絕。Replay 會再執行 `validate`，因此它必須具決定性（[Land DSL：編譯器擋不住的事](land-dsl.zh-TW.md#編譯器擋不住的事)）。Replay 比對它拒絕的序號與錄製的序號，不同時回報為該 tick 的 pass mismatch：「input <seq> was rejected live and applied in replay」或「applied live and rejected in replay」。格式錯誤的清單（列出不是其 pass 或 tick 之 input 的序號，或重複列出同一個序號）也是 mismatch。3.4 錄製沒有這份清單；3.5 版本 replay 它時不做此比對，從 3.6 起 replay 會拒絕它（見下方）。3.4 版本會拒絕 3.5 錄製（minor 較新）。
+錄製格式 3.5（#586）把 `validate` 拒絕的 input 列為 `rejected`：沒有 tick 的 land 記在 `ReevaluationRecordedPass.rejected`，有 tick 的 land 記在 `ReevaluationTickFrame.rejected`，為空時省略。從 3.5 起，沒有這份清單表示沒有 input 被拒絕。Replay 會再執行 `validate`，因此它必須具決定性（[Land DSL：編譯器擋不住的事](land-dsl.zh-TW.md#編譯器擋不住的事)）。Replay 比對它拒絕的序號與錄製的序號，不同時回報為該 tick 的 pass mismatch：「input <seq> was rejected live and applied in replay」或「applied live and rejected in replay」。格式錯誤的清單（列出不是其 pass 或 tick 之 input 的序號，或重複列出同一個序號）也是 mismatch。3.4 錄製沒有這份清單；3.5 版本 replay 它時不做此比對，從 3.6 起 replay 會拒絕它（見下方）。3.4 版本會拒絕 3.5 錄製（minor 較新）。
 
 ### Schema fingerprint（3.6）
 
@@ -223,7 +223,7 @@ replay 時，handler 收到錄製的 resolver output（它的 `productInfo` 參�
 
 ### Replay 中的 OnInitialize
 
-Replay 以錄製的 resolver output 再次執行 OnInitialize：不會拋出錯誤的 body，或先 `validate` 再 `apply`（#593）。只有 live 的 `validate` 通過時，錄製才會有 initialize 項目，因為 live 的拒絕會在記錄任何內容之前結束 land。因此重播的 `validate` 若拋出錯誤，表示 `validate` 不是確定性的：它讀取了 state 與 context 以外的東西，例如時鐘或可變的全域變數。
+Replay 以錄製的 resolver output 再次執行 OnInitialize：不會拋出錯誤的 body，或先 `validate` 再 `apply`（#593）。只有 live 的 `validate` 通過時，錄製才會有 initialize 項目，因為 live 的拒絕會在記錄任何內容之前結束 land。因此重播的 `validate` 若拒絕，表示 `validate` 不是確定性的：它讀取了 state 與 context 以外的東西，例如時鐘或可變的全域變數。
 
 此時 replay 什麼都不寫入，和 live 執行相同，initialize 檢查失敗，原因會指出 OnInitialize 與錯誤（`InitializeVerification.failed`）。沒有 initialize record 的錄製也一樣，它的 OnInitialize 在 tick 0 內重播。Replay 會繼續進行，之後的 state hash 會回報後續的狀況。
 

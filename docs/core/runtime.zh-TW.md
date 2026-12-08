@@ -74,7 +74,7 @@ func withHandlerStep<T>(_ ctx: LandContext, _ operation: (inout KeeperModel<Stat
 
 狀態放在 keeper 的 model（模型）裡：model 是一個值，同時存著玩家、排隊中的 input 與 keeper 的計數器。handler 以 `inout` 拿到 model 的狀態，這會借用整個 model，直到 handler 返回。
 
-**handler 不可以同步地回呼它的 keeper。** handler 執行期間，keeper 無法讀取自己的 model。因此 handler 以及它呼叫的任何程式，都不可以直接進入它的 keeper，例如對捕捉到的 keeper 呼叫 `assumeIsolated`。Swift 會在執行期檢查這件事（release build 也會），並以 exclusivity 錯誤終止程序。需要 keeper 的工作請經由 context：發出事件、請求同步，或送出 server input。這些都不會在 handler 執行期間碰到 model。手寫的 `clearDirty()` 也一樣。另外有兩個 closure 拿到的是 state 的副本，但它們執行期間 keeper 仍持有它的 model，所以也一樣：CanJoin，以及 action 的 `resolvers:` closure（action 被接受時執行，回傳要 resolve 的值）。
+**handler 不可以同步地回呼它的 keeper。** handler 執行期間，keeper 無法讀取自己的 model。因此 handler 以及它呼叫的任何程式，都不可以直接進入它的 keeper，例如對捕捉到的 keeper 呼叫 `assumeIsolated`。Swift 會在執行期檢查這件事（release build 也會），並以 exclusivity 錯誤終止程序。需要 keeper 的工作請經由 context：發出事件、請求同步，或送出 server input。這些都不會在 handler 執行期間碰到 model。手寫的 `clearDirty()` 也一樣。另外有兩個 closure 拿到的是 state 的副本，但它們執行期間 keeper 仍持有它的 model，所以也一樣：CanJoin，以及 action 的 `prepare` 階段（action 被接受時執行的 closure，回傳要 resolve 的值）。
 
 land 的產生器是 keeper 的狀態。replay 會依錄製重跑的 handler 從它抽取，handler 返回時 keeper 把它寫回。CanJoin、sync handler 與銷毀階段的 handler 不會依錄製重跑，所以從一份不寫回的副本抽取（[`ctx.random`](#landcontext-功能)）。
 
@@ -106,16 +106,18 @@ func handleAction<A: ActionPayload>(_ action: A, ...) async throws -> AnyCodable
         sessionID: sessionID
     )
 
-    // 在接收 action 的 turn 中：從 State 與 action
+    // 在接收 action 的 turn 中：prepare 階段從 State 與 action
     // 建立 resolver 值
-    let resolvers = handler.resolvers?.build((state, action), ValidateContext(ctx)) ?? []
+    let resolvers = handler.entry.prepare(state, action, ValidateContext(ctx))
 
-    // 在 actor 之外：以 land 的服務並行執行
-    let outputs = try await run(resolvers)
+    // 在 actor 之外：以 land 的服務並行執行；
+    // 它們的輸出會被錄製
+    try await run(resolvers)
 
-    // 在之後的 turn 中：handler 以具型別的參數拿到輸出
+    // 在之後的 turn 中：validate 後接 apply（帶著輸出），在同一次呼叫中完成，
+    // 兩者之間沒有 await。拒絕時在寫入任何東西之前拋出錯誤
     return try withHandlerStep(ctx) { m, ctx in
-        try handler.invoke(&m.state, action: action, outputs: outputs, ctx: ctx)
+        try handler.run(&m.state, action, ctx)
     }
 }
 ```
@@ -149,7 +151,7 @@ sequenceDiagram
     Keeper->>Keeper: makeContext(...)
     Keeper->>Resolver: executeResolvers(...)
     Resolver-->>Keeper: 更新 ctx
-    Keeper->>Handler: invoke(&m.state, action, ctx)
+    Keeper->>Handler: run(&m.state, action, ctx)：先 validate 再 apply
     Handler->>State: 修改狀態
     State-->>Handler: 完成
     Handler-->>Keeper: 返回 Response
@@ -161,7 +163,7 @@ sequenceDiagram
 
 Handler（action、client event、server input、lifecycle、`Tick`）都是同步的：`(inout State, …, LandContext)`。狀態只在 handler 內改變，一次一個 input，依 keeper 套用的順序，而 reevaluation 錄製保留的正是這個順序。Handler 不能 await。非同步工作（讀資料庫、呼叫其他服務）請放在 resolver：resolver 在 handler 之前、turn 之外執行，其輸出以具型別的參數交給 handler 並被錄製，因此 replay 會重用輸出，而不是再呼叫一次服務。見 [Resolver 機制](resolver.zh-TW.md)。
 
-Handler 寫入後不能再拋出錯誤（#586）。`HandleAction`、`HandleEvent`、`HandleServerInput`、`OnJoin` 與 `OnLeave` 的 body 都不會拋出錯誤。可被拒絕的 input 宣告 `validate` 與 `apply`（[Land DSL：兩段式 Handler](land-dsl.zh-TW.md#兩段式-handler)）：`validate` 讀取狀態且可拋出錯誤，`apply` 寫入且不能拋出，兩者在同一個 turn 內接連執行。`validate` 拋出錯誤的 input 單獨失敗，什麼都不寫入：
+Handler 寫入後不能再拋出錯誤（#586）。`HandleAction`、`HandleEvent`、`HandleServerInput`、`OnJoin` 與 `OnLeave` 的 body 都不會拋出錯誤。可被拒絕的 input 宣告 `validate` 與 `apply`（[Land DSL：兩段式 Handler](land-dsl.zh-TW.md#兩段式-handler)）：`validate` 讀取狀態並回傳 `Verdict`，即 `.accept(plan)` 或 `.refuse(error)`；`apply` 寫入且不能拋出錯誤。框架在兩者之間從不 await：它們在同一個 turn 內接連執行。`validate` 拒絕的 input 單獨失敗，什麼都不寫入：
 
 - 其後的 input 在同一輪照常套用；
 - 在 tickless land 上，action 的呼叫者收到錯誤（`ACTION_HANDLER_ERROR`）。在 tick land 上，呼叫者在 action 排入佇列時就已收到確認（handler 在之後的 tick 執行），所以失敗只會記錄在 log（`Input refused: its validate threw`），不會傳回呼叫者。Client event 的錯誤以 error payload 送給 client；server input 的錯誤記錄在 log。在收件階段發生的錯誤（未註冊的 action、解碼失敗、resolver 的錯誤、遞送被拒）在兩種 land 上都會傳回呼叫者；
@@ -176,12 +178,12 @@ Event handler 的流程類似，但沒有返回值，而且 client event 不帶 
 
 ```swift
 // Event handler 執行：client event 不帶 resolver
-func handleEvent<E: EventPayload>(_ event: E, ...) {
+func handleEvent<E: EventPayload>(_ event: E, ...) throws {
     let ctx = makeContext(...)
 
-    // 執行 handler（無返回值）
-    withHandlerStep(ctx) { m, ctx in
-        handler.invoke(&m.state, event: event, ctx: ctx)
+    // 先 validate 再 apply（無返回值）；拒絕時在寫入任何東西之前拋出錯誤
+    _ = try withHandlerStep(ctx) { m, ctx in
+        try handler.run(&m.state, event, ctx)
     }
 }
 ```
@@ -411,7 +413,7 @@ Join 在它 flip 的那個 turn 的 sync phase 中完成（#69、#194）。Joine
 已知限制：
 
 - Debug freeze 的 settle 是它自己的一個 sync-only turn。它依序確認：land 是 live、沒有失敗也還沒開始關閉，settle 的期限還沒過，仍是同一次 freeze，且經由 keeper 的同步 adapter 執行：也就是掛載到 keeper 的 adapter；若 keeper 從未掛載，則是 keeper 接受其同步請求的那個 adapter。接著在同一個 turn 內從凍結的 state 規劃並 commit 一次 sync phase，不因 writer back-pressure 延後，也不 flip join；凍結期間執行的一般 phase 仍把同步留給 resume。檢查未通過的 settle 什麼都不規劃：freeze 已釋放時回 `released`，land 已失敗時回該失敗，正在關閉時回 `LandInputRejection.landClosed`。它的 plan 第一次拋出錯誤就在該 turn 結束 land，與任何 sync phase 相同。它不會接手其他 turn 待辦的同步工作，那些由 resume 送出。之後的 resume 會提出兩個請求。第一，凍結期間被延後的同步以一個 sync-only turn 執行。第二，已就緒但尚未 flip 的 join 另外得到一個 sync-only turn。以下情況會跳過第二個請求：第一個請求因 writer back-pressure 被延後（由重試或下一次週期 phase flip 它們）、land 已失敗，或兩者之間 land 又被凍結（由那次凍結的 resume 提出）。
-- `validate` 拋出錯誤的 input 單獨失敗：在 tickless land 上呼叫者收到錯誤（在 tick land 上，它在收件時已被確認，失敗只記錄在 log），該 input 被移除並記錄為 rejected，同一 turn 的其他 input 照常套用。它什麼都沒寫入，因此下一次同步沒有它的內容要送（[Input 與 Turn](#input-與-turn)）。
+- `validate` 拒絕的 input 單獨失敗：在 tickless land 上呼叫者收到錯誤（在 tick land 上，它在收件時已被確認，失敗只記錄在 log），該 input 被移除並記錄為 rejected，同一 turn 的其他 input 照常套用。它什麼都沒寫入，因此下一次同步沒有它的內容要送（[Input 與 Turn](#input-與-turn)）。
 - 沒有 transport 的 live keeper 也執行同樣的 turn。Benchmark 的 worker pool，或直接驅動 keeper 的測試，就是這種 keeper。它的 turn 會取出並記錄 event 與同步請求，但不送往任何地方。
 - Live keeper 會拒絕無法在 turn 內執行 sync phase 的 transport，並停止 process（[掛載 transport](../transport/README.zh-TW.md#掛載-transport)）。
 - Re-evaluation 的 keeper 重播錄下的 input，不執行這些 turn。對 tickless 的 re-evaluation keeper 發出 live 的 join 或 leave 會停止 process；它的 action 與 client event 會被忽略，server input 則被拒絕（`notLive`）。
