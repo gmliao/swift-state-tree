@@ -6,7 +6,8 @@ import Foundation
 // `LandDefinition<State>`. It holds each handler's entry as the DSL built it (the erasure point is
 // the entry, not this table: nothing here wraps one), and the definition's facts the keeper reads
 // that don't need `State`: the registration check's results and the server inputs' identities and
-// decoders. Its methods take the state generically; the keeper calls them with `T == State`.
+// decoders. Its methods take the state generically; the keeper calls them on its model's state, an
+// `any StateNodeProtocol` opened at the call.
 
 /// A land's operations, built once from its definition. Immutable.
 package final class LandOps: Sendable {
@@ -105,10 +106,31 @@ package final class LandOps: Sendable {
     /// OnInitialize's stages; nil when the land declares none.
     package let initialize: (any StagedEntry)?
     package let onFinalize: (any StagedEntry)?
+    /// The tick handler, as a lifecycle entry; nil on a tickless land (#1097 step 4).
+    package let tick: (any StagedEntry)?
+    /// The sync handler, which reads the state (#1097 step 4).
+    package let sync: (any StateReadEntry)?
+    /// AfterFinalize, erased on the state (#1097 step 4, plan §3.1): the snapshot is cast to an
+    /// owned `State` before the handler awaits, since a pointer rebind gives no borrow that lives
+    /// across an `await`.
+    package let afterFinalize: (@Sendable (any StateNodeProtocol, LandContext) async -> Void)?
+    /// OnDestroyWhenEmpty's body, as a lifecycle entry (#1097 step 4).
+    package let onDestroyWhenEmpty: (any StagedEntry)?
     package let onJoin: (any StagedEntry)?
     package let onLeave: (any StagedEntry)?
     package let canJoin: (any CanJoinEntry)?
     package let registration: Registration
+    /// The land's configuration and the lifetime's data that isn't a handler (#1097 step 4): the
+    /// machine reads these instead of the typed definition.
+    package let config: LandConfig
+    package let clientEventRegistry: EventRegistry<AnyClientEvent>
+    package let tickInterval: Duration?
+    package let syncInterval: Duration?
+    package let canJoinResolverExecutors: [any AnyResolverExecutor]
+    package let onJoinResolverExecutors: [any AnyResolverExecutor]
+    package let onLeaveResolverExecutors: [any AnyResolverExecutor]
+    package let onDestroyWhenEmptyResolverExecutors: [any AnyResolverExecutor]
+    package let onInitializeResolverFailure: InitializeResolverFailure
 
     package init<State: StateNodeProtocol>(_ definition: LandDefinition<State>) {
         landID = definition.id
@@ -119,8 +141,29 @@ package final class LandOps: Sendable {
             ServerInput(inputType: handler.inputType, entry: handler.entry, decodePayload: { try handler.decode($0) })
         }
         let handlers = definition.lifetimeHandlers
+        config = definition.config
+        clientEventRegistry = definition.clientEventRegistry
+        tickInterval = handlers.tickInterval
+        syncInterval = handlers.syncInterval
+        canJoinResolverExecutors = handlers.canJoinResolverExecutors
+        onJoinResolverExecutors = handlers.onJoinResolverExecutors
+        onLeaveResolverExecutors = handlers.onLeaveResolverExecutors
+        onDestroyWhenEmptyResolverExecutors = handlers.onDestroyWhenEmptyResolverExecutors
+        onInitializeResolverFailure = handlers.onInitializeResolverFailure
         initialize = handlers.onInitialize?.entry
         onFinalize = handlers.onFinalizeEntry
+        tick = handlers.tickHandler.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) }
+        sync = handlers.syncHandler.map { TypedStateRead<State>($0) }
+        if let handler = handlers.afterFinalize {
+            afterFinalize = { @Sendable (snapshot: any StateNodeProtocol, ctx: LandContext) async -> Void in
+                // The snapshot is this land's state: an owned copy, taken before the await.
+                let state = snapshot as! State
+                await handler(state, ctx)
+            }
+        } else {
+            afterFinalize = nil
+        }
+        onDestroyWhenEmpty = handlers.onDestroyWhenEmpty.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) }
         onJoin = handlers.onJoinEntry
         onLeave = handlers.onLeaveEntry
         canJoin = handlers.canJoinEntry
@@ -133,6 +176,16 @@ package final class LandOps: Sendable {
             servicesType: definition.servicesType,
             acceptsServices: definition.acceptsServices
         )
+    }
+
+    /// The destroy handler a drain step of `kind` runs in its turn: nil for AfterFinalize, which
+    /// runs outside a turn, and for a handler the land doesn't declare.
+    func destroyEntry(_ kind: KeeperDestroyHandlerKind) -> (any StagedEntry)? {
+        switch kind {
+        case .onDestroyWhenEmpty: return onDestroyWhenEmpty
+        case .onFinalize: return onFinalize
+        case .afterFinalize: return nil
+        }
     }
 
     /// The action handler for `type`, by identity.
@@ -148,7 +201,13 @@ package final class LandOps: Sendable {
     /// The server input handler for a submitted value's type: declared under its name and by
     /// identity.
     package func serverInput(declaring type: Any.Type) -> ServerInput? {
-        guard let handler = serverInputs[String(describing: type)], handler.declares(type) else { return nil }
+        serverInput(named: String(describing: type), declaring: type)
+    }
+
+    /// `serverInput(declaring:)` for a caller that already holds the type's name, so the name
+    /// is built once per input.
+    package func serverInput(named identifier: String, declaring type: Any.Type) -> ServerInput? {
+        guard let handler = serverInputs[identifier], handler.declares(type) else { return nil }
         return handler
     }
 }

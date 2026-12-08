@@ -322,7 +322,7 @@ package struct KeeperTurnSide {
     /// A core's stored binding: a port attached and its witness's answer (no port call).
     var storedSyncsInTurn: Bool { attachedTransport != nil && attachedSyncsInTurn }
 
-    func syncsInTurn<State>(_ behavior: KeeperBehavior<State>) -> Bool {
+    func syncsInTurn(_ behavior: KeeperBehavior) -> Bool {
         guard behavior.config.mode == .live else { return false }
         // A core reads its stored binding (K2-2 commit 3a), set by `.setTransport`'s step.
         if coreInputReplies.onCore { return storedSyncsInTurn }
@@ -332,7 +332,7 @@ package struct KeeperTurnSide {
 
     /// Tells the attached transport which joins this pass consumed (a live keeper syncing in the
     /// turn only). A port call: a body makes it inside `callOut`.
-    func noteJoinInputsConsumed<State>(_ behavior: KeeperBehavior<State>, _ results: [JoinInputResult]) {
+    func noteJoinInputsConsumed(_ behavior: KeeperBehavior, _ results: [JoinInputResult]) {
         guard !results.isEmpty, syncsInTurn(behavior), let transport = attachedTransport else { return }
         transport.noteJoinInputsConsumed(results)
     }
@@ -340,14 +340,14 @@ package struct KeeperTurnSide {
     /// The transport's refusal of a stale join by its resolved player, only on the in-turn path;
     /// off that path the transport keeps its check by the requested player alone. A port call: a
     /// body makes it inside `callOut`.
-    func refusesResolvedJoinInTurn<State>(_ behavior: KeeperBehavior<State>, playerID: PlayerID, sessionID: SessionID) -> Bool {
+    func refusesResolvedJoinInTurn(_ behavior: KeeperBehavior, playerID: PlayerID, sessionID: SessionID) -> Bool {
         guard syncsInTurn(behavior), let transport = attachedTransport else { return false }
         return transport.refusesResolvedJoin(playerID: playerID, sessionID: sessionID)
     }
 
     /// Whether the sync stream is recorded (the keeper's `recordsSyncStream`). A port call, as
     /// `syncsInTurn`.
-    func recordsSyncStream<State>(_ behavior: KeeperBehavior<State>) -> Bool {
+    func recordsSyncStream(_ behavior: KeeperBehavior) -> Bool {
         behavior.config.mode == .live && behavior.reevaluationRecorder != nil && syncsInTurn(behavior)
     }
 

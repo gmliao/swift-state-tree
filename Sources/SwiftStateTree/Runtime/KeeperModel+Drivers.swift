@@ -71,7 +71,7 @@ extension KeeperModel {
     /// response never leaves before its input is recorded. Returns the core's waits among them
     /// with their outcomes, for the step to answer next (#700 K2-1); none on the keeper's side.
     @discardableResult
-    mutating func resumeInputTurnWaiters(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, for batch: [KeeperPendingItem]) -> [(KeeperCoreInputWait, Result<InputOutcome, any Error>)] {
+    mutating func resumeInputTurnWaiters(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, for batch: [KeeperPendingItem]) -> [(KeeperCoreInputWait, Result<InputOutcome, any Error>)] {
         var coreWaits: [(KeeperCoreInputWait, Result<InputOutcome, any Error>)] = []
         for item in batch {
             // The result, and its error, are taken before the branch.
@@ -96,7 +96,7 @@ extension KeeperModel {
     /// The sync handler, read-only: it gets the state by value and a context keyed on the last
     /// committed tick. It isn't repeated from the record, so it draws from a copy of the land's
     /// generator, never written back, and its scope drops and counts its outputs (K2-E2).
-    func runSyncHandler(_ behavior: KeeperBehavior<State>, _ side: KeeperTurnSide, _ handler: (State, LandContext) -> Void) {
+    func runSyncHandler(_ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ handler: any StateReadEntry) {
         let ctx = makeContext(behavior, side,
             playerID: behavior.config.systemPlayerID,
             clientID: behavior.config.systemClientID,
@@ -107,7 +107,7 @@ extension KeeperModel {
         let (scoped, scope) = side.openStepScope(ctx, random: detachedRandom(behavior), droppingInto: side.sharedReadOnlyHandlerOutputsDropped)
         defer { scope.close() }
         // Pass state as value (read-only) to emphasize that it should not be modified
-        handler(state, scoped)
+        handler.read(state, scoped)
     }
 
     /// A sync that folds into the tick due within the coincident-sync window: counted once per
@@ -130,8 +130,8 @@ extension KeeperModel {
     /// The sync-only turn's body, moved unchanged from the actor's sync-only turn. Static, with the model as
     /// its first parameter, so the text is the old closure's: `m` is the hold.
     static func syncOnlyTurnBody(
-        _ m: inout KeeperModel<State>,
-        _ behavior: KeeperBehavior<State>,
+        _ m: inout KeeperModel,
+        _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
         transport: any LandKeeperTransport,
