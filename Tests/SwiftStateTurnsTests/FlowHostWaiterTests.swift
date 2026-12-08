@@ -131,6 +131,10 @@ struct FlowHostWaiterTests {
         let unanswered = await actor.hostUnanswered
         #expect(log == [hazard.ends ? "host 1001 ended" : "host 1001 released"], "the host payload's outcomes after \(hazard)")
         #expect(unanswered == false, "the host caller still holds its continuation after \(hazard)")
+        // The engine took the flow's own wait itself where it takes (the walks, on the commit
+        // and on the settlement); a wait it left would end through the hook after its record
+        // is gone, as a stray. The core's plain end ends it through the hook as the instance's own.
+        #expect(await actor.strayFlowWaits == 0, "the flow's own wait reached the hook as a stray after \(hazard)")
         host.cancel() // cleanup: an unanswered host caller answers "cancelled" here instead of hanging
         let answer = await raceHangBound(host).map(outcome)
         #expect(answer == (hazard.ends ? "closed" : "success 1001"))

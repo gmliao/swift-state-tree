@@ -108,6 +108,9 @@ struct FlowPartThreeTests {
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) ==
                 (settles ? "\(FlowError.landFailed("first failure"))" : "\(TurnError.closed)"))
+        // The walk took the wait itself: none was left for the driver to end through the hook.
+        #expect(await actor.registrations == 0)
+        #expect(await actor.strays == 0)
     }
 
     @Test("A caller's wake takes its key's waits and files the peer's again with no key comparison or hash after its final check")
