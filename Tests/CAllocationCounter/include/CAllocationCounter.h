@@ -20,7 +20,8 @@ int allocation_counter_is_available(void);
 /// Starts counting on the calling thread, from zero, and returns 0. Returns -1 and changes
 /// nothing when the thread is already armed (a pair that never closed), or when the counter is
 /// unavailable. With the environment variable ALLOCATION_COUNTER_TRACE set to anything but ""
-/// or "0", each counted allocation also writes its backtrace to stderr.
+/// or "0", each counted allocation also writes its backtrace to stderr (fd 2; under `swift test`
+/// it arrives on `swift test`'s stdout).
 int allocation_counter_arm(void);
 
 /// Stops counting on the calling thread and returns the allocations made on it since its

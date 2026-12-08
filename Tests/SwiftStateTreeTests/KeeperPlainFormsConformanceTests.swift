@@ -65,7 +65,7 @@ struct KeeperPlainFormsConformanceTests {
         requirePlain(ReevaluationRecordedSyncOutput.TurnKind.self)
         requirePlain(KeeperSyncBinding.self)
         requirePlain(KeeperActionSlot.self)
-        requirePlain(KeeperActionJob<KeeperPlainFormsPinState>.self)
-        requirePlain(KeeperModel<KeeperPlainFormsPinState>.self)
+        requirePlain(KeeperActionJob.self)
+        requirePlain(KeeperModel.self)
     }
 }

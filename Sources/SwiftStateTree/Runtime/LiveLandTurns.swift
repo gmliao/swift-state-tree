@@ -12,8 +12,7 @@ import SwiftStateTurns
 /// Where `LiveLandTurns` lets a test hold its work or watch it (plan §15, rev 11): one optional
 /// registry. Production passes none, so each point costs a nil check where it sits, with no hop,
 /// no task and no await.
-protocol LiveLandTurnsTestHooks<State>: AnyObject, Sendable {
-    associatedtype State: StateNodeProtocol
+protocol LiveLandTurnsTestHooks: AnyObject, Sendable {
     /// Awaited in an effect, at `point`, before the work it names; return to let it go on.
     func hold(_ point: LiveLandTurnsHoldPoint) async
     /// A flush-time point (`.failureTeardown`, `.drainStart`), taken in the flush itself: the
@@ -25,7 +24,7 @@ protocol LiveLandTurnsTestHooks<State>: AnyObject, Sendable {
     /// What a flush received, in order (before the owner work it asks for).
     func noteFlush(_ outputs: [KeeperOutput])
     /// The `.initializeResolvers` effect's request, as it starts.
-    func noteInitializeResolving(_ resolving: KeeperInitializeResolving<State>)
+    func noteInitializeResolving(_ resolving: KeeperInitializeResolving)
     /// The `.initializeRecord` effect, as it starts its wait: whether the step gave it a
     /// submission.
     func noteInitializeRecord(hasSubmission: Bool)
@@ -33,7 +32,7 @@ protocol LiveLandTurnsTestHooks<State>: AnyObject, Sendable {
     func noteFollowUpWake(_ id: UInt64)
     /// Called at the end of each flush, on the actor, after the owner work: a test's armed
     /// flush-time send and query (§16 item 5) runs here.
-    func afterFlush(_ turns: isolated LiveLandTurns<State>)
+    func afterFlush(_ turns: isolated LiveLandTurns)
 }
 
 /// A land's turn-core limits, shared by the keeper's core (`LiveLandTurns`) and its adapter's
@@ -84,17 +83,32 @@ enum LandExecutorSource: Sendable {
 }
 
 /// The core's weak reference to its keeper (plan rev 4): filled once, at the core's creation.
-/// The core asks it only for the owner identity the port's witness is asked about.
-final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable {
+/// The core asks it only for the owner identity the port's witness is asked about. Not generic
+/// (#1097 step 4): it holds the keeper as an object, and `LiveLandTurns.ownerKeeper` gives it
+/// back as an identity.
+/// What the machine knows of its keeper (#1097 step 4): an object, the serial executor host it
+/// shares, and the two calls a step's staged work makes on it. `LandKeeper` conforms; the
+/// machine never sees its `State`.
+protocol KeeperOwnerIdentity: AnyObject, Sendable {
+    nonisolated var executorHost: LandExecutorHost { get }
+    /// The keeper path's empty-land timer fired (`LandKeeper.destroyTimerFired`).
+    func destroyTimerFired(_ ticket: DestroyTicket) async
+    /// A failed initialization's teardown, kept so a test can await it.
+    nonisolated func beginFailedInitializationTeardown()
+}
+
+extension LandKeeper: KeeperOwnerIdentity {}
+
+final class LiveLandTurnsOwnerBox: @unchecked Sendable {
     private let lock = NSLock()
-    private weak var stored: LandKeeper<State>?
+    private weak var stored: (any KeeperOwnerIdentity)?
     private var hadKeeper = false
-    init(_ keeper: LandKeeper<State>?) {
+    init(_ keeper: (any KeeperOwnerIdentity)?) {
         stored = keeper
         hadKeeper = keeper != nil
     }
     /// Set once, at the end of the keeper's init, for a core the keeper builds.
-    var keeper: LandKeeper<State>? {
+    var keeper: (any KeeperOwnerIdentity)? {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue; if newValue != nil { hadKeeper = true } } }
     }
@@ -144,25 +158,26 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
 /// A weak reference to a core, filled once it exists (4d-5): the core's side is built before
 /// the core, and the empty-room timer and a body's server-input submitter reach the core
 /// through it.
-final class LiveLandTurnsReference<State: StateNodeProtocol>: @unchecked Sendable {
+final class LiveLandTurnsReference: @unchecked Sendable {
     private let lock = NSLock()
-    private weak var stored: LiveLandTurns<State>?
-    var core: LiveLandTurns<State>? {
+    private weak var stored: LiveLandTurns?
+    var core: LiveLandTurns? {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
     }
 }
 
-actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
-    typealias M = KeeperModel<State>
-    let core: TurnCore<KeeperModel<State>>
+actor LiveLandTurns: TurnActor {
+    typealias M = KeeperModel
+    let core: TurnCore<KeeperModel>
     let store: KeeperSideStore
-    nonisolated let definition: LandDefinition<State>
     /// The core's behavior (the machine's, fixed at init), for the facade's reads that need it.
-    nonisolated let keeperBehavior: KeeperBehavior<State>
+    nonisolated let keeperBehavior: KeeperBehavior
     /// The keeper this core is the owner for, held weak (plan rev 4): nil once it is released.
-    nonisolated let ownerBox: LiveLandTurnsOwnerBox<State>
-    nonisolated var ownerKeeper: LandKeeper<State>? { ownerBox.keeper }
+    nonisolated let ownerBox: LiveLandTurnsOwnerBox
+    /// The box holds only this core's own keeper; the core passes it on as an identity
+    /// (`AnyObject`), never as a typed keeper.
+    nonisolated var ownerKeeper: (any AnyObject & Sendable)? { ownerBox.keeper }
     /// The land's serial executor, shared with the keeper and the adapter
     /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`. Taken from
     /// one seam (`LandExecutorSource`), so the 4d-5 plan's executor choice is made there.
@@ -174,22 +189,22 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     nonisolated let abandonmentCounter: LandAbandonmentCounter
     /// The owner's `.startLoops` (K2-2 commit 1a): it configures the loops and sends
     /// `.initializeDone`. The keeper's loops are 4e's; until then the caller supplies it.
-    private let startLoops: (isolated LiveLandTurns<State>, _ epoch: UInt64) -> Void
-    nonisolated let hooks: (any LiveLandTurnsTestHooks<State>)?
+    private let startLoops: (isolated LiveLandTurns, _ epoch: UInt64) -> Void
+    nonisolated let hooks: (any LiveLandTurnsTestHooks)?
     /// The behavior's re-entry sentinel, the one a step's `callOut` reads: a facade entry
     /// refused during a step counts and reports through it (`refusesDuringStep`). Used on the
     /// owner's executor only.
     let sentinel: KeeperReentrySentinel
 
     init(
-        model: KeeperModel<State>,
-        behavior: KeeperBehavior<State>,
+        model: KeeperModel,
+        behavior: KeeperBehavior,
         store: KeeperSideStore,
-        owner: LandKeeper<State>?,
+        owner: (any KeeperOwnerIdentity)?,
         executorHost: LandExecutorHost? = nil,
         clock: any TurnClock = SystemTurnClock(),
-        startLoops: @escaping (isolated LiveLandTurns<State>, _ epoch: UInt64) -> Void,
-        hooks: (any LiveLandTurnsTestHooks<State>)? = nil
+        startLoops: @escaping (isolated LiveLandTurns, _ epoch: UInt64) -> Void,
+        hooks: (any LiveLandTurnsTestHooks)? = nil
     ) {
         self.ownerBox = LiveLandTurnsOwnerBox(owner)
         // The keeper's host: given by a keeper that builds this core in its init (it isn't
@@ -197,7 +212,6 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
         guard let host = executorHost ?? owner?.executorHost else { preconditionFailure("LiveLandTurns: an executor host or an owner") }
         self.executorSource = .host(host)
         self.store = store
-        self.definition = behavior.definition
         self.keeperBehavior = behavior
         self.abandonmentCounter = store.abandonmentCounter
         self.startLoops = startLoops
@@ -210,7 +224,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills
     /// the weak box once it exists) and the keeper's executor host. It owns its loops (4e):
     /// `.startLoops` configures them (`configureLoops`), then sends `.initializeDone`.
-    init(owned model: KeeperModel<State>, behavior: KeeperBehavior<State>, store: KeeperSideStore, executorHost: LandExecutorHost) {
+    init(owned model: KeeperModel, behavior: KeeperBehavior, store: KeeperSideStore, executorHost: LandExecutorHost) {
         self.init(
             model: model, behavior: behavior, store: store, owner: nil, executorHost: executorHost,
             startLoops: { turns, epoch in turns.configureLoops(epoch: epoch) }
@@ -257,17 +271,17 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     private func startLoopTasks(epoch: UInt64) {
         cancelLoops()
         let generation = loopGeneration
-        let handlers = definition.lifetimeHandlers
-        let tickInterval = handlers.tickInterval
-        if let interval = tickInterval, handlers.tickHandler != nil {
+        let ops = keeperBehavior.ops
+        let tickInterval = ops.tickInterval
+        if let interval = tickInterval, ops.tick != nil {
             startTickLoop(interval: interval, epoch: epoch, generation: generation)
         }
         // The sync interval, else the tick interval (the keeper warns at that fallback).
-        if let interval = handlers.syncInterval ?? tickInterval {
-            if handlers.syncInterval == nil {
+        if let interval = ops.syncInterval ?? tickInterval {
+            if ops.syncInterval == nil {
                 keeperBehavior.logger.warning(
-                    "⚠️ Sync interval not configured for land '\(definition.id)'. Auto-configuring sync to match tick interval (\(interval)). Consider explicitly setting StateSync(every:) in Lifetime block for better control.",
-                    metadata: ["landID": .string(definition.id), "tickInterval": .string("\(interval)"), "autoSyncInterval": .string("\(interval)")]
+                    "⚠️ Sync interval not configured for land '\(keeperBehavior.ops.landID)'. Auto-configuring sync to match tick interval (\(interval)). Consider explicitly setting StateSync(every:) in Lifetime block for better control.",
+                    metadata: ["landID": .string(keeperBehavior.ops.landID), "tickInterval": .string("\(interval)"), "autoSyncInterval": .string("\(interval)")]
                 )
             }
             startSyncLoop(interval: interval, epoch: epoch)
@@ -286,7 +300,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// The keeper's `loopPhaseOffset(interval:)`.
     private func loopPhaseOffset(interval: Duration) -> Duration {
         guard keeperBehavior.config.enableLoopPhaseOffset else { return .zero }
-        return LandLoopPhase.offset(landID: keeperBehavior.config.actualLandID ?? definition.id, interval: interval)
+        return LandLoopPhase.offset(landID: keeperBehavior.config.actualLandID ?? keeperBehavior.ops.landID, interval: interval)
     }
 
     /// The keeper's tick loop: fixed-rate on `tickLoopClock`, holding the core only for each
@@ -475,21 +489,21 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     }
 
     /// Sends `input` (no reply), noted for the hooks first.
-    func sendNoted(_ input: KeeperInput<State>) {
+    func sendNoted(_ input: KeeperInput) {
         hooks?.noteInput(input.routeName)
         send(input)
     }
 
     /// `sendAndWait`, noted to the test hooks as `sendNoted` notes a send (the facade's calls).
-    func callNoted(_ input: KeeperInput<State>, cancellation: CallerCancellation) async throws -> KeeperReply<State> {
+    func callNoted(_ input: KeeperInput, cancellation: CallerCancellation) async throws -> KeeperReply {
         hooks?.noteInput(input.routeName)
         return try await sendAndWait(input, cancellation: cancellation)
     }
 
-    @concurrent nonisolated func perform(_ effect: KeeperEffect<State>) async -> KeeperInput<State>? {
-        let handlers = definition.lifetimeHandlers
+    @concurrent nonisolated func perform(_ effect: KeeperEffect) async -> KeeperInput? {
+        let handlers = keeperBehavior.ops
         let counter = abandonmentCounter
-        let result: KeeperInput<State>?
+        let result: KeeperInput?
         switch effect {
         case let .join(request, stage, caller):
             switch request {
