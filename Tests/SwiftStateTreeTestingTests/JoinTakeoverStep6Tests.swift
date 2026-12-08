@@ -176,6 +176,33 @@ func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false, destroyAfter: Du
     }
 }
 
+/// A leave's resolver that waits on its land's leave gate.
+struct TakeoverHeldSaveResolver: ContextResolver {
+    typealias Output = RigValue
+
+    static func resolve(ctx: ResolverContext) async throws -> RigValue {
+        await TakeoverGates.gate(for: "\(ctx.landID):leave").arrive()
+        return RigValue(value: ctx.clientID.rawValue)
+    }
+}
+
+/// A tickless land with a short empty-room timer, whose OnLeave has a resolver that waits.
+func ticklessLandWithAHeldLeave(destroyAfter: Duration) -> LandDefinition<TakeoverState> {
+    Land("takeover-step6-held-leave", using: TakeoverState.self) {
+        Rules {
+            OnJoin(resolvers: TakeoverLoadResolver.self) { state, _, ctx in
+                state.joined.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+            OnLeave(resolvers: TakeoverHeldSaveResolver.self) { state, _, ctx in
+                state.left.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+        }
+        Lifetime {
+            DestroyWhenEmpty(after: destroyAfter)
+        }
+    }
+}
+
 @Suite("#1097 step 6: takeover eligibility", .timeLimit(.minutes(5)))
 struct JoinTakeoverStep6Tests {
     /// A land with p1 joined as the client "a", verified, and its OnJoin applied.
@@ -548,5 +575,46 @@ struct JoinTakeoverStep6Tests {
             return
         }
         #expect(keeper.isDraining, "the empty land wasn't destroyed after the abandoned takeover")
+    }
+
+    /// The restart belongs to an ignored firing only. Here no firing was ignored: the last
+    /// player's leave is still in its OnLeave resolver, so its OnLeave isn't queued and no timer
+    /// is armed yet. A rejoin that waits for that leave and is cancelled must not arm one: a
+    /// timer shorter than the rest of the resolver would destroy the land with the OnLeave
+    /// never applied.
+    @Test("a rejoin cancelled while the last player's OnLeave resolver still runs arms no empty-room timer: the OnLeave applies before the land is destroyed")
+    func cancelledRejoinArmsNoTimerBeforeTheLeaveIsQueued() async throws {
+        let landID = "takeover-held-leave:\(UUID().uuidString)"
+        let keeper = LandKeeper<TakeoverState>(
+            definition: ticklessLandWithAHeldLeave(destroyAfter: .milliseconds(1)), initialState: TakeoverState(),
+            autoStartLoops: false, landID: landID
+        )
+        let gate = TakeoverGates.gate(for: "\(landID):leave")
+        defer { gate.open() }
+        let p1 = PlayerSession(playerID: "p1", isVerified: true)
+        _ = try await keeper.join(session: p1, clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        let leave = Task { try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a")) }
+        try #require(await gate.waitForArrivals(1), "OnLeave's resolver never ran")
+        let rejoin = Task {
+            try await keeper.join(session: p1, clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
+        }
+        try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }, "the rejoin never waited for the leave")
+        rejoin.cancel()
+        do {
+            _ = try await rejoin.value
+            Issue.record("the cancelled rejoin joined")
+        } catch is CancellationError {
+        } catch {
+            Issue.record("the cancelled rejoin threw \(error)")
+        }
+        let timer = await keeper.destroyTimerForTesting()
+        #expect(timer == nil || timer?.isCancelled == true, "the cancelled rejoin armed the empty-room timer while OnLeave's resolver still runs")
+        // Had a timer been armed, its firing would be answered by now or soon; give it its step.
+        if let timer { _ = await raceDeadline(testHangBound, { await timer.value }) }
+        #expect(!keeper.isDraining, "the land is being destroyed with the OnLeave not applied")
+        gate.open()
+        _ = try await leave.value
+        #expect(await keeper.currentState().left.count == 1, "the OnLeave never applied")
+        await keeper.forceShutdown()
     }
 }
