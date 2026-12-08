@@ -317,7 +317,7 @@ private func expectReplayRefusal(_ verdict: ReevaluationEngine.InitializeVerific
         Issue.record("expected a failed initialize check, got \(verdict)", sourceLocation: sourceLocation)
         return
     }
-    #expect(reason.contains("OnInitialize's validate threw in replay"), "\(reason)", sourceLocation: sourceLocation)
+    #expect(reason.contains("OnInitialize's validate refused in replay"), "\(reason)", sourceLocation: sourceLocation)
     #expect(reason.contains("ReplayRefusedError"), "\(reason)", sourceLocation: sourceLocation)
 }
 
@@ -517,7 +517,7 @@ struct InitializeTwoStageTests {
         try await expectRefused(refused, transport, with: ReplayRefusedError())
     }
 
-    @Test("InitializeHandler's public inits run as the DSL's forms do")
+    @Test("OnInitialize's entry forms run as the DSL's forms do")
     func handlerInits() throws {
         let ctx = LandContext(
             landID: "init-handler",
@@ -702,7 +702,7 @@ struct InitializeTwoStageTests {
         let refused = try await hostedRun(definition, path)
         #expect(refused.mismatchedTicks == 0, "every tick hash matched")
         #expect(refused.phase == .failed)
-        #expect(refused.errorMessage.contains("OnInitialize's validate threw in replay"), "\(refused.errorMessage)")
+        #expect(refused.errorMessage.contains("OnInitialize's validate refused in replay"), "\(refused.errorMessage)")
     }
 
     @Test("Destroy handlers: each runs exactly once; a resolver that throws skips its handler, and the teardown goes on", arguments: [false, true])

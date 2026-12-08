@@ -4396,7 +4396,6 @@ extension KeeperModel {
         isTickless: Bool,
         callerCancelled: Bool
     ) throws -> KeeperActionIntakeRequest {
-        let definition = behavior.definition
         let typeIdentifier = envelope.typeIdentifier
 
         guard let handlerPosition = behavior.ops.actions.firstIndex(where: { handler in
@@ -6289,7 +6288,7 @@ extension KeeperModel {
                     try handler.run(&m.state, ctx)
                 }
             } catch {
-                behavior.logger.error("❌ OnInitialize's validate threw during re-evaluation: nothing is written", metadata: [
+                behavior.logger.error("❌ OnInitialize's validate refused during re-evaluation: nothing is written", metadata: [
                     "error": .string(String(describing: error)),
                 ])
                 side.noteReplayedInitializeRefusal(error)
@@ -6312,7 +6311,7 @@ extension KeeperModel {
                 resolverOutputs: lifecycleItem.heldResolverOutputs
             )
             withHandlerStep(behavior, side, ctx) { m, ctx in
-                _ = entry.validateApply(&m.state, NoEntryInput(), ctx)
+                runLifecycle(entry, &m.state, ctx)
             }
         case .leave:
             guard
@@ -6335,7 +6334,7 @@ extension KeeperModel {
             // the pending items' removal.
             applied.shouldSyncBroadcastOnly = true
             withHandlerStep(behavior, side, ctx) { m, ctx in
-                _ = entry.validateApply(&m.state, NoEntryInput(), ctx)
+                runLifecycle(entry, &m.state, ctx)
             }
         }
     }
@@ -6623,7 +6622,7 @@ extension KeeperModel {
                     applied.rejected.append(item.sequence)
                     if behavior.config.mode == .reevaluation { side.replay!.replayRejected.append(item.sequence) }
                 }
-                behavior.logger.error("Input refused: its validate threw; the inputs after it continue", metadata: [
+                behavior.logger.error("Input refused by its validate; the inputs after it continue", metadata: [
                     "sequence": .stringConvertible(item.sequence),
                     "error": .string(String(describing: error)),
                 ])
@@ -6933,7 +6932,7 @@ extension KeeperModel {
                 guard let entry = behavior.ops.onFinalize else { continue }
                 handler = lifecycleBody(of: entry)
                 // Built from the State the handler will see: OnDestroyWhenEmpty's write is in.
-                resolvers = handlers.onFinalizeResolvers?.build(state, ValidateContext(ctx)) ?? []
+                resolvers = entry.prepare(state, NoEntryInput(), ValidateContext(ctx))
             case .afterFinalize:
                 guard let afterFinalize = handlers.afterFinalize else { continue }
                 return .runAfterFinalize(KeeperAfterFinalizeStep<State>(snapshot: state, ctx: ctx, random: random, handler: afterFinalize))

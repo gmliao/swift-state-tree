@@ -56,13 +56,16 @@ package struct NoEntryInput: Sendable {
 /// resolvers' outputs (one optional, or a tuple of them; `Void` with none).
 package struct TypedEntry<S: StateNodeProtocol, I: Sendable, Out, Plan, R>: StagedEntry {
     package let declaration: ResolverDeclarationInfo?
-    let prepareStage: (@Sendable (S, I, ValidateContext) -> [any AnyResolverExecutor])?
+    // The stored stages are private (#1097 plan §4.2, the compiler guard): only this file can
+    // call a stored validate, and it does so only inside `validateApply`, right before apply,
+    // with no await between them. `StagedEntryGuardTests` fails if they are widened.
+    private let prepareStage: (@Sendable (S, I, ValidateContext) -> [any AnyResolverExecutor])?
     /// Reads the resolver slots once per input.
-    let outputs: @Sendable (LandContext) -> Out
-    let validate: @Sendable (S, I, Out, ValidateContext) -> Verdict<Plan>
-    let apply: @Sendable (inout S, I, Out, Plan, LandContext) -> R
+    private let outputs: @Sendable (LandContext) -> Out
+    private let validate: @Sendable (S, I, Out, ValidateContext) -> Verdict<Plan>
+    private let apply: @Sendable (inout S, I, Out, Plan, LandContext) -> R
     /// An action's response, boxed; `nil` for the entries that return `Void`.
-    let respond: @Sendable (R) -> (any ResponsePayload)?
+    private let respond: @Sendable (R) -> (any ResponsePayload)?
 
     package init(
         declaration: ResolverDeclarationInfo?,
@@ -149,7 +152,20 @@ extension TypedEntry where I == NoEntryInput, Out == Void, Plan == Void, R == Vo
 func lifecycleBody<State: StateNodeProtocol>(
     of entry: any StagedEntry
 ) -> @Sendable (inout State, LandContext) -> Void {
-    { state, ctx in _ = entry.validateApply(&state, NoEntryInput(), ctx) }
+    { state, ctx in runLifecycle(entry, &state, ctx) }
+}
+
+/// Runs a lifecycle entry, which always accepts: a refusal or a wrong type is a framework bug,
+/// as for `InitializeHandler.run`, never a skipped apply.
+func runLifecycle<State: StateNodeProtocol>(_ entry: any StagedEntry, _ state: inout State, _ ctx: LandContext) {
+    switch entry.validateApply(&state, NoEntryInput(), ctx) {
+    case .applied:
+        break
+    case .refused(let error):
+        preconditionFailure("a lifecycle entry refused: \(error)")
+    case .wrongType:
+        preconditionFailure("a lifecycle entry run with another input type")
+    }
 }
 
 /// CanJoin's entry until step 6 (#1097 §4.4, §4.6): today's closure, read-only and throwing,

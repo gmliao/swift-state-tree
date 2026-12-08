@@ -166,7 +166,7 @@ Handler（action、client event、server input、lifecycle、`Tick`）都是同�
 Handler 寫入後不能再拋出錯誤（#586）。`HandleAction`、`HandleEvent`、`HandleServerInput`、`OnJoin` 與 `OnLeave` 的 body 都不會拋出錯誤。可被拒絕的 input 宣告 `validate` 與 `apply`（[Land DSL：兩段式 Handler](land-dsl.zh-TW.md#兩段式-handler)）：`validate` 讀取狀態並回傳 `Verdict`，即 `.accept(plan)` 或 `.refuse(error)`；`apply` 寫入且不能拋出錯誤。框架在兩者之間從不 await：它們在同一個 turn 內接連執行。`validate` 拒絕的 input 單獨失敗，什麼都不寫入：
 
 - 其後的 input 在同一輪照常套用；
-- 在 tickless land 上，action 的呼叫者收到錯誤（`ACTION_HANDLER_ERROR`）。在 tick land 上，呼叫者在 action 排入佇列時就已收到確認（handler 在之後的 tick 執行），所以失敗只會記錄在 log（`Input refused: its validate threw`），不會傳回呼叫者。Client event 的錯誤以 error payload 送給 client；server input 的錯誤記錄在 log。在收件階段發生的錯誤（未註冊的 action、解碼失敗、resolver 的錯誤、遞送被拒）在兩種 land 上都會傳回呼叫者；
+- 在 tickless land 上，action 的呼叫者收到錯誤（`ACTION_HANDLER_ERROR`）。在 tick land 上，呼叫者在 action 排入佇列時就已收到確認（handler 在之後的 tick 執行），所以失敗只會記錄在 log（`Input refused by its validate`），不會傳回呼叫者。Client event 的錯誤以 error payload 送給 client；server input 的錯誤記錄在 log。在收件階段發生的錯誤（未註冊的 action、解碼失敗、resolver 的錯誤、遞送被拒）在兩種 land 上都會傳回呼叫者；
 - 它不發出任何東西：`validate` 不能發出 event，`apply` 也不會執行；
 - 它和其他 input 一樣被錄製，並列為 rejected，因此 replay 會再執行它的 `validate`，並檢查拒絕的是相同的 input（[Reevaluation：被拒絕的 input](reevaluation.zh-TW.md#被拒絕的-input35)）。
 

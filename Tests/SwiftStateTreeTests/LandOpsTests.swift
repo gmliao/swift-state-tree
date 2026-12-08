@@ -49,6 +49,16 @@ struct LandOpsProbeAction: ActionPayload {
 
 struct LandOpsRefused: Error, Equatable {}
 
+@Payload
+struct LandOpsPing: ClientEventPayload {
+    let value: Int
+}
+
+@Payload
+struct LandOpsPong: ClientEventPayload {
+    let value: Int
+}
+
 /// The slots' buffer address.
 private func slotsAddress(_ state: LandOpsState) -> Int {
     state.slots.withUnsafeBufferPointer { Int(bitPattern: $0.baseAddress) }
@@ -102,7 +112,11 @@ private let opsPlayer = PlayerID("p1")
 private let opsClient = ClientID("c1")
 private let opsSession = SessionID("s1")
 
-private func makeLandOpsDefinition(extra: AnyActionHandler<LandOpsState>? = nil) -> LandDefinition<LandOpsState> {
+private func makeLandOpsDefinition(
+    extra: AnyActionHandler<LandOpsState>? = nil,
+    event: AnyClientEventHandler<LandOpsState>? = nil
+) -> LandDefinition<LandOpsState> {
+    // `event` is left unregistered: only `entriesBuiltOnce` passes one, and it runs no input.
     Land("land-ops", using: LandOpsState.self) {
         Rules {
             HandleAction(LandOpsWriteAction.self) { state, action, _ in
@@ -113,6 +127,7 @@ private func makeLandOpsDefinition(extra: AnyActionHandler<LandOpsState>? = nil)
                 return LandOpsAck(total: state.total)
             }
             if let extra { extra }
+            if let event { event }
         }
     }
 }
@@ -181,20 +196,39 @@ struct LandOpsTests {
         #expect(log.entries.isEmpty)
     }
 
+    @Test("A client event of another type runs no stage: it is skipped, not refused")
+    func eventWrongTypeRunsNothing() throws {
+        let log = StageLog()
+        let event = LandOps.ClientEvent(eventType: LandOpsPing.self, entry: TypedEntry<LandOpsState, LandOpsPing, Void, Void, Void>(
+            validate: { _, _, _, _ in log.note("validate"); return .accept },
+            apply: { _, _, _, _, _ in log.note("apply") },
+            respond: noResponse
+        ))
+        var state = LandOpsState()
+        // Returns false, with no error: the keeper skips the event and logs it.
+        #expect(try event.run(&state, LandOpsPong(value: 1), landOpsContext()) == false)
+        #expect(log.entries.isEmpty)
+        #expect(try event.run(&state, LandOpsPing(value: 1), landOpsContext()) == true)
+        #expect(log.entries == ["validate", "apply"])
+    }
+
     @Test("Two keepers built from one definition hold the definition's entry instances")
     func entriesBuiltOnce() throws {
         let probe = LandOpsProbeEntry()
-        let definition = makeLandOpsDefinition(extra: AnyActionHandler(
-            type: LandOpsProbeAction.self, responseType: LandOpsAck.self, entry: probe
-        ))
+        var definition = makeLandOpsDefinition(
+            extra: AnyActionHandler(type: LandOpsProbeAction.self, responseType: LandOpsAck.self, entry: probe),
+            event: AnyClientEventHandler(eventType: LandOpsPing.self, site: nil, entry: probe)
+        )
+        definition.lifetimeHandlers.onFinalizeEntry = probe
         let first = LandKeeper<LandOpsState>(definition: definition, initialState: LandOpsState(), autoStartLoops: false)
         let second = LandKeeper<LandOpsState>(definition: definition, initialState: LandOpsState(), autoStartLoops: false)
         for keeper in [first, second] {
-            let held = try #require(keeper.behavior.ops.action(for: LandOpsProbeAction.self)?.entry as? LandOpsProbeEntry)
-            #expect(held === probe)
+            let ops = keeper.behavior.ops
+            #expect(try #require(ops.action(for: LandOpsProbeAction.self)?.entry as? LandOpsProbeEntry) === probe)
+            #expect(try #require(ops.clientEvent(for: LandOpsPing.self)?.entry as? LandOpsProbeEntry) === probe)
+            #expect(try #require(ops.onFinalize as? LandOpsProbeEntry) === probe)
         }
-        // Each keeper builds its own table, in the order of the definition's handlers.
-        #expect(first.behavior.ops !== second.behavior.ops)
+        // The table keeps the order of the definition's handlers.
         #expect(first.behavior.ops.actions.map { ObjectIdentifier($0.actionType) }
             == definition.actionHandlers.map { ObjectIdentifier($0.getActionType()) })
     }

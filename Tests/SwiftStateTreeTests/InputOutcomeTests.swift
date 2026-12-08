@@ -40,7 +40,7 @@ struct InputOutcomeTests {
     }
 
     @Test("The handler's run returns the response unboxed")
-    func invokeForms() throws {
+    func runForms() throws {
         let handler = HandleAction(InputOutcomeAction.self) {
             (state: inout InputOutcomeTestState, action: InputOutcomeAction, _: LandContext) in
             state.total += action.amount

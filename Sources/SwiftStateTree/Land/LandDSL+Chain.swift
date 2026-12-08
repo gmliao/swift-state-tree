@@ -61,9 +61,7 @@ extension Verdict {
             self = .refuse(error)
         }
     }
-
 }
-
 
 // MARK: - HandleAction
 
