@@ -1,6 +1,17 @@
 # Specialize the keeper's action path: C, with LandOps as the land's single erasure point (#1097)
 
-Rev 3.3.2, 2026-12-06. Plan only. Base: main 51ed25b4 (#1089, K2-3, merged); every anchor below is at that commit.
+Rev 4.1, 2026-12-09 (rev 4, 2026-12-08, with a second reader's audit folded into §4.7: §4.7.2, §4.7.3, §4.7.4 and the new §4.7.12). Plan only. Base: main 51ed25b4 (#1089, K2-3, merged); every anchor below is at that commit, except §4.7's, which are at d883cccd (they are re-anchored on main after PR C, #1128, merges).
+
+**What rev 4 folds.** Review's round 1 on rev 3.4 (#1129, NOT GO: 10 must-fix, 10 should, 4 nits), in §4.7:
+- **Replay** re-runs only the land's validate. The framework's dispositions are recorded as facts in the 3.8 `"join"` event, with the requested and the accepted ID (MF1, MF2). A refused join reaches the rejected list (MF3). Conversions keep their source version (MF4).
+- **Ordering.** The old session is retired in the keeper's removal segment through the transport port, not the membership queue (MF5). An attempt completes exactly once, through a phase in turn state (MF6, §4.7.11).
+- **Lifecycle.** The empty-room timer re-arms when the last reservation ends (MF7). A leave that queues no input ends in its removal segment (MF8).
+- **Tests.** The tests hold at an unstepped tick or a debug apply gate, and the manual-tick drivers are inventoried (MF9).
+- **Eligibility.** A verified attempt's claim lasts until the attempt ends (MF10).
+- **The reconnect:** option B, docs only, the maintainer's decision of 2026-12-08.
+
+**What rev 3.4 folded.** Step 6's plan round (§4.7): #1109's ten items and the design rows D1–D8 of its re-anchoring (#1109, issuecomment-7504663312), with the maintainer's three decisions of 2026-12-08. The record's marker is metadata minor 3.8, not 3.6 (D1); a leave and the join it releases share a tick turn today, and step 6 builds the separation (D2); `AdapterErrorMapping.mapJoinFailure` gains two arms (D3). Two probes (P-2a, P-7) run before the round closes (§ Probes); D1's refusal is verified by reading. mac-mini-3's early read of rev 3.4 (no must-fix) is folded: replay runs the join's validate with its inputs recorded (§4.7.5), the retirement's order on a successful takeover (§4.7.4), the cancel at the fence's re-checks (§4.7.2), and the fast reconnect without the opt-in (§4.7.3, a recommendation for the maintainer).
+
 
 **What rev 3.3.2 folds.** Code-2's cross-read (through Main): the join's turn also refuses an accepted player whose leave is in flight (§4.6, order step 4.3 and the mapping lands' cost).
 
@@ -432,7 +443,7 @@ The state is reached as follows:
 | join and leave | unchanged in PR B | step 6 merges CanJoin and OnJoin into HandleJoin and renames OnLeave to HandleLeave (§4.6) |
 | OnFinalize | n/a | `resolvers:` → `.prepare { }` |
 
-### 4.6 The join handler (rev 3.2, new: a plan change, to be read in full)
+### 4.6 The join handler (rev 4; §4.7 amends it)
 
 **Open for step 6's own plan round:** #1109 tracks the ten non-blocking items from Review's GO on rev 3.3.2 (issuecomment-7453095128). They are: the leave's end as the takeover waits on it; the attempt's ownership from intake to every end; takeover eligibility; the old socket on a refused takeover; the replay marker's layer and which joins are recorded; the observer's membership; the §4.2 guards' precision; the inventory; §7's completeness; and a nit. They belong to step 6, its own PR after PR C, not to PR C. This section is settled in that round.
 
@@ -527,9 +538,9 @@ The order after step 6:
 | HandlerServiceMarkerTests:65–69 | an observer's join on a replaying keeper runs CanJoin with its join services as an override, and CanJoin calls a sink (`MarkerStats.note()`) | a sink isn't pure, so validate can't call it. The test observes the override through the verdict instead: a pure marker service read in validate, which refuses unless the override is there. On a replaying keeper the observer's apply is skipped, as OnJoin is today, so validate is where the override is visible |
 
 **Replay.** The join's prepare returns every join resolver, so the `"join"` lifecycle record's `resolverOutputs` holds all of them, keyed by name as today.
-- **The takeover's record:** two records, in the order live ran them: the old entry's `"leave"` (with its resolver outputs), then the new entry's `"join"` (with all of its resolver outputs). The join takes its sequence when its input is appended, after its resolve, so after the leave's. No new field and no version bump; replay applies both as it applies a leave and a join today.
-- **Replay doesn't run validate,** as it doesn't run CanJoin today (LK:7711): it applies the join input with the recorded outputs.
-- **Old records** (Review's should on rev 3.2). Records made before step 6 hold only OnJoin's outputs in their `"join"` event, and CanJoin drew from a detached copy of the generator, which the land's sequence didn't see. So a pre-step-6 record does **not** replay after step 6 when its land's merged apply reads a former CanJoin resolver output (replayed as nil), or draws where its CanJoin drew (the draw now advances the land's generator): both show as a hash mismatch. Records do outlive a build: the record log carries a format version (`ReevaluationRecordLog.formatVersion`, 3.5 at 51ed25b4, ReevaluationRecordLog.swift:27), and a newer build replays an older minor. So step 6 adds a marker: the minor goes to 3.6, a 3.5 record still replays, and a mismatch found at or after a 3.5 record's first `"join"` event is reported with the cause ("recorded before #1097 step 6: CanJoin's outputs and draws aren't in this record"). The fixtures:
+- **The takeover's record:** two records, in the order live ran them: the old entry's `"leave"` (with its resolver outputs), then the new entry's `"join"` (with all of its resolver outputs). The join takes its sequence when its input is appended, after its resolve, so after the leave's. No new field; the metadata minor goes to 3.8 (§4.7, D1), and replay applies both as it applies a leave and a join today.
+- **Replay runs the join's validate** (rev 3.4, §4.7.5; rev 3.3 said it didn't). The join's validate runs in its input's segment, and replay runs the input turn's live code (ReplayLegacy:384–392 at d883cccd), so it runs validate as it runs an action's. Validate's inputs other than the state are recorded in the 3.8 `"join"` event (`takeover`, `isVerified`), and a replayed verdict that differs from the record's rejected list is a mismatch.
+- **Old records** (Review's should on rev 3.2). Records made before step 6 hold only OnJoin's outputs in their `"join"` event, and CanJoin drew from a detached copy of the generator, which the land's sequence didn't see. So a pre-step-6 record does **not** replay after step 6 when its land's merged apply reads a former CanJoin resolver output (replayed as nil), or draws where its CanJoin drew (the draw now advances the land's generator): both show as a hash mismatch. Records do outlive a build: replay checks the metadata's `ReevaluationRecordVersion` (3.7 at d883cccd, ActionRecorder.swift:252), and a newer build replays an older minor. So step 6 adds a marker (§4.7, D1): the metadata minor goes to 3.8, a 3.7 build refuses a 3.8 record, a 3.7 record still replays, and a mismatch found at or after a pre-3.8 record's first `"join"` event is reported with the cause ("recorded before #1097 step 6: CanJoin's outputs and draws aren't in this record"). The fixtures:
   - **checked in:** only the differential goldens (`Tests/SwiftStateTreeNIOTests/Differential/Golden/`, 15 scenarios). DiffLand's CanJoin (DiffLand.swift:120) reads no resolver and draws nothing, so the goldens aren't of that kind; `second-session` (a takeover) changes with the takeover's order, and `refused-joins` with the refusal route, and step 6 regenerates both;
   - **recorded in the test run:** the 4 files that declare both CanJoin and OnJoin with resolvers (ActionJobTests, KeeperCoreDifferentialTests, LandRandomStepTests, ResolverValueTests) and LandRandomStepTests:366 record and replay in the same run, so they re-record by themselves.
 
@@ -572,6 +583,414 @@ The order after step 6:
 - **a dropped old leave:** the leave's resolver held past its deadline: the join proceeds, its validate sees `takeover == .dropped`, and a land refusing on it refuses;
 - **the takeover's record:** a recorded takeover replays, the leave then the join;
 - **no window:** a join whose resolver fails is refused with nothing inserted, and an action submitted for the player meanwhile is answered as for a player not joined.
+
+### 4.7 Step 6's plan round, rev 4: #1109's items, D1–D8, and round 1's findings
+
+Anchors in this section are at d883cccd (LK = LandKeeper.swift, KM = KeeperMachine.swift, TA = TransportAdapter.swift), from the re-anchoring posted on #1109 (issuecomment-7504663312) and Review's round 1 on #1129. They are re-anchored on main after PR C (#1128) merges. Every claim is marked **verified** (read at d883cccd, with its site) or **assumption** (each has a probe or a failing-first test in § Probes, rev 4). Where this section and §4.6 differ, this section holds.
+
+**Rev 4.1** folds a second reader's audit of rev 4 (posted on #1097, issuecomment-7523754027; its probes ran on main 991f5851). One must-fix and two shoulds: §4.7.2 and §4.7.3 state the rule for a second unverified attempt explicitly; §4.7.3 says which value a prebuilt adapter join trusts; §4.7.4 drops the reuse of a session ID as a supported reconnect. §4.7.12 lists the audit's probes, which become step 6's red tests.
+
+**Rev 4** folds Review's round 1 on rev 3.4 (NOT GO: 10 must-fix, 10 should, 4 nits). The must-fixes are answered in §4.7.0–4.7.6 and the new §4.7.11 (MF6's attempt phase). Each is marked with its number.
+
+#### 4.7.0 Premise corrections (D1, D2, D3)
+
+- **D1, the marker's number and layer.**
+  - The record carries two versions:
+    - the envelope's `formatVersion` (3, 5), ReevaluationRecordLog.swift:27, refused when newer at :256–258. **It stays 3.5**;
+    - the metadata's `ReevaluationRecordVersion.current`, "3.7", ActionRecorder.swift:252. Its minors are `rejectedMinor` 5, `fingerprintMinor` 6 and `payloadBytesMinor` 7 (**verified**).
+  - Replay checks the metadata version (ReevaluationEngine.swift:261–269, **verified**).
+  - **Decided (the maintainer, 2026-12-08, option A):** the minor goes to 3.8, a 3.7 build refuses a 3.8 record, and a join refused in its segment is recorded as rejected.
+  - Step 6's marker is a metadata minor: **3.8** (`joinHandlerMinor = 8`). The metadata minor changes, and so does the lifecycle event's schema (the fields of §4.7.5). The envelope's layout doesn't.
+  - **An older reader refuses a 3.8 record; the bump alone does it (verified by reading).**
+    - Why it must: a 3.7 reader that read a 3.8 record as 3.7 would replay `"join"` events whose outputs now include CanJoin's outputs and draws. It would report mismatches with no cause.
+    - `ReevaluationRecordVersion.isReadable` accepts a 3.x record only when its minor is at most the build's `current` minor (ActionRecorder.swift:382–389).
+    - `ReevaluationEngine` throws `.incompatible` before replaying anything when the record isn't readable (ReevaluationEngine.swift:261–269).
+  - **A 3.8 reader** of a pre-3.8 record reports a mismatch found at or after the record's first `"join"` event with the cause ("recorded before #1097 step 6: CanJoin's outputs and draws aren't in this record").
+  - **Conversions keep the source version (MF4).**
+    - Today two paths stamp the current version on data they didn't record:
+      - GameDemo's ReevaluationRunner converts a JSON record to binary through `recorder.setMetadata`, which stamps `ReevaluationRecordVersion.current` (ReevaluationRunner/main.swift:603–626 → ReevaluationRecorder.swift:132–135, **verified**);
+      - `LegacyRecordUpgrader` calls `stampedWithCurrentVersion()` (Tests/SwiftStateTreeTestSupport/LegacyRecordUpgrader.swift:95–99), against its doc's "as a 3.7 record".
+    - After the bump, both would turn 3.7 data into a "3.8" record with old join semantics, and the pre-3.8 cause above would be lost.
+    - Step 6 adds `ReevaluationRecorder.setMetadata(_:keepingVersion:)`. A conversion that only changes the representation keeps the source record's version, and the runner's converter calls it. The upgrader is pinned to the version it produces, "3.7".
+    - The runner's binary-to-JSON branch skips the version check (main.swift:593–600, per Review r1). Step 6 makes it refuse a record newer than the build (`isReadable`), so a 3.7 CLI can't silently drop 3.8's new keys.
+    - `minimumReplayable` stays 3.7.
+    - **Test:** convert a 3.7 JSON fixture to binary with the 3.8 build. The result reads "3.7", and replaying it reports the pre-3.8 cause at its first join.
+  - **The fixtures that change (S1):**
+    - all 15 differential goldens (each carries `"version": "3.7"`, and `compareRecord` compares bytes and the decoded record, DiffCompare.swift:109–119);
+    - `SyncOutputGoldenTests` (:3–8, :92–100);
+    - the ReplayCompatibility and HybridEventFrame fixtures;
+    - the hard-coded future-minor cases: NIOAdminRoutesReplayStartTests:312, SchemaFingerprintTests:707, ReevaluationRecordLogTests:438–451, ReevaluationReplayCompatibilityTests:660, and GameDemo's ReevaluationRunnerExitTests:81.
+
+    Deliberate legacy fixtures (the 2.5 and 3.x compatibility fixtures) stay at their own version.
+  - §4.6's Replay block, §6 and §10's step 6 row say this, and agree with §4.7.5 line by line.
+- **D2, a leave and the join it releases share a tick turn today.**
+  - The leave-in-flight marker clears at the leave's append (`endLeaveInFlight`, LK:5201), not at its apply.
+  - The waiting join is released in the same step (KM:1286–1289 → `releaseEndedLeaveWaits`, KM:2937–2969).
+  - On the resolver-free branch, its OnJoin is appended in that step (LK:5387 → 5479). With OnJoin resolvers the join goes to `.runOnJoinResolvers` (KM:2736–2738).
+  - The tick takes every item with `resolvedAtTick < nextTickId`, ordered by (tick, sequence) (LK:4578–4586) (**verified**).
+  - Rev 3.3's "They never share a tick turn" is therefore a property step 6 builds (§4.7.1), not today's behaviour.
+- **D3, `AdapterErrorMapping.mapJoinFailure` has no switch.** It is an `if case .superseded`, a check for "full" in the error's text, and a fallback (AdapterErrorMapping.swift:20–29, **verified**).
+  - Step 6 adds two arms, both before the "full" check:
+    - `if case .alreadyJoined` → `JOIN_ALREADY_JOINED`;
+    - `if case .custom(let m)` → `JOIN_DENIED` with `m`.
+  - The exhaustive switch over `JoinError` is the router's `joinErrorResponse` (LandRouter.swift:1699–1719, **verified**). It gains an `.alreadyJoined` arm, a compile error until it does.
+  - §7's row maps `.alreadyJoined` to `JOIN_ALREADY_JOINED`, not `JOIN_DENIED` through `default` (S6).
+  - **`JOIN_ALREADY_JOINED` isn't a new code (S6).** It exists (ErrorPayload.swift:7), and the router and the adapter already send it for a second join on a bound session (LandRouter:895–903, TA:6087–6093). After step 6 it has two causes: a second join on the same socket, and another session holding the player's slot. Its message names the cause.
+
+#### 4.7.1 The leave's end (item 1, D2, MF8)
+
+**The rule.** A takeover waits for the old leave's **end**, which is its apply or its drop, never its append. The window marker moves from "resolvers pending" to "from the entry's removal to its apply or drop".
+
+- **The marker** is `leavesInFlight`, `[PlayerID: Epoch]` (KeeperModel.swift:43, **verified**), keyed by player with the removed entry's generation. The `Set<Epoch>` at LK:4718–4722 is the reservations, not the marker.
+- **A leave that queues an input opens the marker.** The open moves from `leaveBegin`'s resolver branch (LK:5163–5164) to the segment that removes the entry (LK:5107), for every leave that goes on to queue a leave input. That is any leave with a handler on a live keeper, with or without resolvers.
+- **A leave that queues no input ends in its removal segment (MF8).**
+  - Two leaves queue no input. One has no handler; the other is a reevaluation keeper's viewer. `leaveBegin` returns `.done` with no lifecycle item for both (LK:5120–5123, **verified**). The `onJoinPending` branch (LK:5114–5118) is a third.
+  - Such a leave opens no marker. Its end is in the removal segment, and it answers any waiter on that generation there with `.applied`: the entry is gone, and there was no write to wait for.
+  - A viewer's leave (the observer, §4.7.6) also ends there. It removes the viewer's entry and its services, and touches no game state.
+- **It closes in exactly three places:**
+  - the leave's apply segment (in the turn that applies the leave input), after `HandleLeave.apply` returns;
+  - its drop: `leaveResolversFailed` (LK:5177), a dropped leave input (`dropPendingInputs`, LK:5737) or a refused append;
+  - the drain's `endAllLeavesInFlight` (LK:4710 and its four callers).
+
+  `endLeaveInFlight` at the append (LK:5201) goes.
+- **Each close answers every waiter on that generation** with the end's kind (`.applied` or `.dropped`), which becomes `ValidateContext.takeover`.
+- **A duplicate disconnect** (a second leave for an entry that is already gone) finds no entry. It opens nothing and answers nothing, as today's `leaveBegin` returns `.done` when the entry is missing (LK:5071–5075, **verified**).
+- **A drain or a land failure** answers the waiters with `.drained`. A waiting join is then refused with `JoinError.landShuttingDown` before its prepare, and its attempt ends there (§4.7.2).
+- **Consequence on a tick land.**
+  - The leave applies in tick N's turn.
+  - The join's prepare starts only after that turn's close, so its input is resolved at a later tick and applies in tick N+1 or later.
+  - The two never share a tick turn. This is a consequence of the wait, and the test asserts it.
+- **The seam the tests hold at (MF9).** Live, nothing holds between a leave's append and its apply today:
+  - only replay takes `.inputDrain` (ReplayLegacy:311), and KM:2588 says the core never takes it;
+  - the live `.join` and `.leave` holds sit before intake (KeeperOwner:154–168, 199–206, **verified**).
+
+  Step 6 uses no new await seam:
+  - **On a tick land with its loops off**, the leave's input waits in `pendingItems` until the test steps the tick (`stepTickOnce()`). The hold is the unstepped tick.
+  - **On a tickless land**, the input applies in the step that appends it, so step 6 adds a test-only apply gate, `KeeperTestGates.deferApply(of: .leave)`. It is a flag in the keeper's turn state that `applyInputs` reads: items of that kind stay pending, as if their tick hadn't come. `releaseApply(of:)` clears it and steps the input drain. It is a state flag, not an await, so the turn stays synchronous. It exists in DEBUG builds only.
+- **Test** (no timing): a takeover on a tick land, through the unstepped tick, and on a tickless land, through the apply gate. Assert:
+  - before the leave applies, the join's prepare hasn't started: its resolver records no call;
+  - after the release, the join's apply sees the leave's write;
+  - on a tick land, the join's tick id is greater than the leave's.
+- **Tests for MF8:**
+  - a takeover on a land with no leave handler: the join proceeds at once, and validate sees `.applied`;
+  - a takeover on a land whose leave handler has no resolvers: the join waits until the leave input applies (held by the gate), then proceeds;
+  - a duplicate disconnect during a takeover: no second marker, and the join proceeds once.
+
+#### 4.7.2 Who owns the attempt (item 2, D7, D8, MF6, MF7, MF10, S3, S4, S10)
+
+**The owner** is one value, `KeeperJoinAttempt`, a rename of `KeeperJoinDecided` (KeeperJoinTypes.swift:25–32), created at intake. It holds:
+- the arrival token;
+- the reservation, if one is taken;
+- the generation it waits on;
+- the session's identity (the requested `PlayerID`, `isVerified`);
+- its **phase** (§4.7.11).
+
+It travels with the join from intake through the wait, the resolve and the queued input. The keeper's turn state holds the active attempts by ticket (§4.7.11). Exactly one transition ends an attempt, `finishJoin(ticket, outcome)`. It releases the token and the reservation and answers the caller, and it is a no-op for an attempt that is already finished (MF6).
+
+| End | Where (today → step 6) | Who ends it |
+|---|---|---|
+| refused at intake (stale #234, drain, `alreadyJoined` on a live entry, an unverified join while the player has an active attempt §4.7.3, ineligible takeover) | `joinDecide` LK:7686–7736 → intake | nothing is held yet: checks run before the token and the reservation are taken. No attempt exists, and no token is published |
+| the wait ends drained | KM:2686–2698 / 1467–1481 → the waiter's answer | `finishJoin(.landShuttingDown)` |
+| superseded (a newer attempt of the player that §4.7.3 lets start: a verified one, or any on a land that opted in) | LK:5252/5297/5461 → the fence after the wait and before the input's validate | `finishJoin(.superseded)` |
+| cancelled (the caller withdrew, or its session disconnected, S3) | KM:2957–2963, 3035–3041; the router's `JoinAttemptEnd` | `finishJoin(.cancelled)` |
+| prepare or resolve failed | CanJoin KM:2900, OnJoin KM:2921–2922 → one resolve | `finishJoin(error)` |
+| append refused because a drain started during the resolve | the append's closed-intake path | `finishJoin(.landShuttingDown)` |
+| validate refused, slot taken (`alreadyJoined`), `roomIsFull`, #234 stale on the accepted ID | LK:5305–5307, LK:7723 → the input's segment | `finishJoin(error)` in that segment |
+| the join input dropped (drain or failure), tickless **and tick** | tickless KM:3156–3157; tick land: **no owner today** (D7: the join finished at `.done`, LK:5421) | `dropPendingInputs` ends the attempt the input carries with **`JoinError.landShuttingDown`** on both land kinds (S10: today a dropped wait gets `LandInputRejection.landClosed`, KM:3192, which the router charges to the refused-frame budget, LandRouter:142–147). It skips an attempt in the `applying` phase (§4.7.11) |
+| applied | the insert, LK:5351 | `finishJoin(.joined(id))` at the end of the apply segment (§4.7.11) |
+
+**The tick land's reply** (decided, the maintainer, 2026-12-08, option A): the join's caller is answered from the input's apply or drop, up to one tick later, and the answer can be validate's refusal. The tick land's early `.done` goes. Tickless lands are unchanged.
+
+- **The fence's re-checks.** The arrival fence, the drain flag and the attempt's end are read twice:
+  - at the leave's end, before the prepare, to skip a resolve nobody will use;
+  - in the input's segment, before validate. This check is authoritative.
+
+  The attempt's end covers the caller's cancel and its session's disconnect (S3). Today a routed disconnect marks `JoinAttemptEnd` and queues its cleanup behind the running join (LandRouter:~380; TA:1348–1352, 2375–2386), so a disconnected session can still reach apply. Step 6 sets the attempt's end from the router's mark through a nonisolated flag, as the caller's cancel does (`KeeperCallerCancellation`), so the authoritative check sees it. The remaining deadline is checked there too.
+
+  **Tests:**
+  - cancel an attempt while its resolve is held: after the release, no entry is inserted, the reservation is released, and the caller gets the cancel;
+  - the peer disconnects while its join is parked behind a leave: no insert, no OnLeave for a join that never applied.
+- **Two attempts sharing one leave.**
+  - Today both wait on the same generation, and the newer one supersedes the older at the first fence, so only one reaches its prepare. This is today's newest-wins shape, #940 (**verified**; the audit's probe `Plan1129ProbeUnverifiedWaiterKeepsItsClaim` shows it for two unverified joins: the later token replaces the earlier while both wait behind one leave, LK:7633–7643, 5157–5166, 5201–5206 at 991f5851).
+  - **Step 6 changes this for unverified joins (rev 4.1).** Two attempts share a leave only when §4.7.3 lets the second one start: it is verified, or the land opted in. Otherwise the second is refused at intake and never waits. So newest-wins remains for verified joins and for lands that opted in, and the first unverified attempt keeps its claim everywhere else.
+  - The test that pins it is `RejoinHoldsPlaceTests` "a newer login during the older one's kick waits for that leave (#943): the older one is fenced out, the newer one joins, and p1's place is never given away".
+  - Step 6 rewrites it on the leave's end, with both attempts held in the wait, and asserts that only the newer one's prepare runs. Its two logins are verified sessions (or its land opts in); a second case without either asserts the second login's `alreadyJoined` and that the first one joins.
+  - Newest-wins is bounded by §4.7.3: an unverified attempt never supersedes another attempt, verified or not, unless the land opted in.
+- **The cap (S4).**
+  - Today the cap is skipped when the accepted ID has an entry or a reservation (`isReconnection`, LK:7709–7711, **verified**). A held reservation counts one place per player (LK:7716).
+  - Step 6 keys the reservation on the session's ID at intake, and checks the accepted ID in the input's segment, after validate:
+    - **The accepted ID has an entry, or a reservation that belongs to another active attempt:** the join gets `alreadyJoined`. So an alias join can't take the place a verified takeover of `mapped` reserved, which keeps #943's guarantee that the place is never given away.
+    - **The accepted ID has a reservation that belongs to this attempt:** the cap is skipped, as for a reconnection today.
+    - **Any other ID:** the cap counts entries plus every reservation not owned by this attempt.
+
+  **Tests**, replacing rev 3.4's P-2a:
+  - maxPlayers 2: p1 reserved by its takeover, p2 present, p3 refused `roomIsFull`, then p1 joins (today's `RejoinHoldsPlaceTests` "a newcomer during the kick is refused…" keeps this shape, **verified**: it passes at d883cccd);
+  - an alias land (LandRouterJoinAttemptTests:163's): `alias-mapped` while a verified takeover of `mapped` is reserved gets `alreadyJoined`, and the verified joiner then joins.
+- **A leaked reservation can't keep a land alive.**
+  - Test: every attempt gets exactly one completion before any bulk clear. A debug counter of active attempts is asserted zero when the drain finishes.
+  - The drain's `endAllLeavesInFlight` ends every active attempt through `finishJoin(.landShuttingDown)`, never by clearing reservations directly.
+- **The empty-room timer (D8, MF7).**
+  - It arms and fires on `players.isEmpty` only (LK:5039, KM:801, KM:2446; ReplayLegacy:970). Step 6 makes the condition `players.isEmpty && reservations.isEmpty`, so a takeover whose old entry is removed doesn't destroy the land during its wait.
+  - **Re-arm (MF7).** `scheduleDestroyIfNeeded` is today called only from the leave paths (LK:5029–5041, **verified**). So a takeover of the last player that is then refused, cancelled or fails its resolve would leave an empty land with no timer. `finishJoin` therefore calls `scheduleDestroyIfNeeded` in the segment that releases a reservation, with the same guards: the drain flag (no arm after a drain started) and a fresh destroy ticket.
+  - **Tests:** a takeover with OnDestroyWhenEmpty and a 0-second timer, held in the wait, after which the land survives and the join applies. Then three cases, each ending with the land destroyed: the held join refused by validate, cancelled, and failing its resolve.
+
+#### 4.7.3 Takeover eligibility (item 3, D5, MF10)
+
+- **Where `isVerified` is set:** as rev 3.3 lists (§4.6, "Who sets `isVerified`"). At d883cccd the adapter's identity flag is only `isGuest` (TA:2240, **verified**). `PlayerSession.isVerified` is new and public (§7). A guest's player ID defaults to the session ID, and hosts can supply a factory (TA:948–953, 1167–1168), so a guest's ID isn't always fresh. That is harmless, since guests are never verified.
+- **Eligibility is decided at intake, before the arrival token is published.** A join is a takeover when the session's `PlayerID` has a live entry, a leave in flight, or an active attempt.
+  - **The session is verified, or the land opted in** (`AccessControlConfig.unverifiedTakeover`): the takeover starts.
+  - **A live entry, an unverified session and no opt-in:** `alreadyJoined`. No token is published and nothing is displaced.
+  - **A leave in flight (the old socket is already closed) and an unverified session:** not a takeover. The join waits for the end and proceeds (a reconnect by name), unless the rule below refuses it.
+  - **A fast reconnect without the opt-in.** An unverified client that reconnects before the server has seen its old connection close finds a live entry, so it gets `JOIN_ALREADY_JOINED`. After a half-open drop (no FIN) the old entry stays live until the keepalive closes it: a 30 s ping interval plus the 20 s default pong timeout (WebSocketSessionHandler.swift:119–121, NIOLandHost.swift:72, per Review r1), so up to about 50 s. **Decided (the maintainer, 2026-12-08, option B):** step 6 documents it, in §4.7.8 and the user docs: such a reconnect can be refused with `JOIN_ALREADY_JOINED` until the server sees the old connection close, and the app retries or the land opts in. No client change.
+- **An attempt's claim lasts until the attempt ends, against every unverified join (rev 4.1).**
+  - **The rule:** while a player has an active attempt, verified or not, an unverified join for that player is refused at intake with `alreadyJoined`. It doesn't wait, it publishes no arrival token, and it doesn't touch the cap. "Active" is from the attempt's intake to its one completion (§4.7.11), so it covers an attempt that has no entry yet.
+  - **The exception:** a land that opted in (`AccessControlConfig.unverifiedTakeover`). There an unverified join starts as a verified one would: it supersedes the active attempt by newest-wins, which is today's behaviour.
+  - **A verified join** is never refused by this rule. It supersedes an active attempt, verified or not, by newest-wins.
+  - **Why the first one wins.** Without a verified identity the keeper can't tell the same person's second try from another client using the name. Refusing the second keeps the place for the one that asked first, as the live-entry rule above keeps it for the one that is in.
+  - **This changes today's behaviour**, where the newer unverified join wins. It breaks no production path: the two server-side `join(playerID:)` constructors assert a verified session, and both wire paths build their session in `preparePlayerSession` from the host's authentication (the audit's reading, on main 991f5851).
+  - **Decided** (Main, by the maintainer's delegation, 2026-12-08; recorded on #1097): the first unverified attempt keeps its claim. The refusal uses `JOIN_ALREADY_JOINED`, and the client retries after the first attempt ends.
+  - **Tests:**
+    - two unverified joins behind one leave, no opt-in: the second gets `alreadyJoined`, no second token is published, and the first applies;
+    - the same on a land that opted in: the second supersedes the first, and only its prepare runs;
+    - an unverified join, then a verified one for the same player: the verified one supersedes it.
+- **The verified attempt's case of that rule (MF10).**
+  - The claim is carried by the attempt (§4.7.2), not by the leave marker. The marker closes at the leave's apply or drop, while the verified join may still be in its prepare, its resolve or its queued input.
+  - While a player has an active attempt whose session is verified, an unverified join for that player is refused at intake with `alreadyJoined` (unless the land opted in), as the rule above says for any active attempt. It publishes no arrival token, so it can't supersede the verified attempt by newest-wins. This holds whatever the verified attempt waits on: a takeover's leave, an ordinary disconnect's leave, or nothing (its resolve or its queued input).
+  - A verified join that arrives while another verified attempt is active supersedes it by newest-wins, as today.
+  - This closes #1109 item 3's hole: today J2b and J2c read the marker alone (LK:5257–5259, 5302–5304, **verified**).
+  - **Decided (the maintainer, 2026-12-08, option A):** that refusal uses `JOIN_ALREADY_JOINED`. The client retries after the verified attempt ends.
+  - **Tests**, one per point where the verified attempt can be:
+    - an unverified join while a verified one waits on an ordinary disconnect's leave;
+    - after the takeover's leave has ended, while the verified one resolves;
+    - after its input is appended, before its tick.
+
+    Each asserts the intruder's `alreadyJoined`, that no arrival token was published (the verified attempt isn't superseded), and that the verified join applies.
+- **A prebuilt session is the server's assertion (rev 4.1, the audit's should 2).**
+  - The adapter's public `performJoin` and `admitJoin` take a `PlayerSession` and an `AuthenticatedInfo` as two arguments, and the keeper receives the session unchanged. Nothing binds the authentication to the submitted player (the audit's probe `Plan1129ProbePrebuiltAdmissionDoesNotMixPrincipals`).
+  - **Proposed, for Review to confirm:** the `PlayerSession` is authoritative. A caller of those entries is server code, and the session it passes, `playerID` and `isVerified` included, is its assertion, as with `LandKeeper.join(session:)`. The `AuthenticatedInfo` is carried to the handlers' context and isn't read for identity or eligibility. Their documentation says so, and says that a host passing a session built from a client's unauthenticated claim must leave `isVerified` false.
+  - The wire paths don't use this form: they build the session and its `isVerified` from one source in `preparePlayerSession`. So this is a statement about the server API, not a wire bypass.
+  - The alternative, deriving the session's identity from the `AuthenticatedInfo` inside those entries, changes two public signatures' meaning and is left out of step 6.
+  - **Test:** `performJoin` with a session for `a` (unverified) and an `AuthenticatedInfo` for `b`: the join is `a`'s and is treated as unverified, on a live entry of `a` it gets `alreadyJoined`, and the context's authentication is `b`'s as passed.
+- **#234's stale refusal** stays on the **accepted** ID, in the join's turn, after validate (today LK:7686–7707 via `refusesResolvedJoinInTurn`, KeeperTurnSide.swift:343, **verified**). Intake sees only the session's ID, so the in-turn check is the one that covers a mapped ID. It is a synchronous `callOut` that can fail the land (LK:7688–7702, 5798–5818). On that exit the attempt ends through `finishJoin(.landShuttingDown)`, and the open-verdict counter (§4.7.7) closes too (S5).
+
+#### 4.7.4 The old socket on a takeover (item 4, MF5)
+
+Today the adapter retires the old session (its membership, tickets, `closeSessionBehindQueuedFrames`, sync state) only from `admitJoining`, on the new session's admission (TA:2061–2094 via TA:1861, **verified**). After step 6 the keeper removes the old entry at the takeover's start, so the old socket has to be retired at that point, whether or not the join later succeeds.
+
+- **Not through the membership queue (MF5).** `performJoinQueued` holds the adapter's membership queue across `await keeper.joinReportingAdmission` (TA:2333–2357, 2395; the queue at TA:3269–3279, **verified**). A retirement queued there would run only after the whole join returns. If admission waited for it, that would be a self-deadlock, the classic `dispatch_sync` onto your own queue.
+- **The ordering point: the keeper's removal segment, through the transport port.**
+  - The segment that removes the old entry for a takeover is the join's intake step. It runs while the joining request holds the membership queue, as admission does.
+  - That segment calls a new synchronous port method, `retireSessionInStep(playerID:sessionID:entryGeneration:connectionGeneration:)`. It is `nonisolated`, runs `assumeIsolated` on the shared executor, and has the same shape as `admitJoiningSessionInStep` (TransportAdapter+LandKeeperTransport.swift:20–26, **verified**).
+  - The adapter retires that session when the entry generation and its connection generation are both still current (a `GenerationTable` ticket checked with `ifCurrent`). A late or duplicate retirement of a newer session is a no-op.
+  - So the retirement precedes the join's prepare, and with it the admission in the join's apply segment, by construction: they are two segments of one turn order.
+- **`supersedeSessions`** on admission keeps its checks but finds the session already retired (idempotent).
+- **Tests, through the real routed join** (`LandRouter`, a real `TransportAdapter`):
+  - a takeover that succeeds: the old socket is closed exactly once, before the new one's join reply, and the new socket stays open and joined;
+  - a takeover whose validate refuses: the old socket is closed, its membership and tickets are gone, the new socket gets `JOIN_DENIED`, and the player has no session (rev 3.3's accepted cost 1);
+  - a takeover by a session that reuses the old session's ID: the connection generation keeps the new connection.
+- **Reusing a session ID is not a supported reconnect (rev 4.1, the audit's should 3).**
+  - The case above pins that a retirement decided for the old connection can't close a new one with the same ID. It promises nothing more.
+  - Today a connect with no authentication inherits the authentication cached for that session ID (the audit's probe `Plan1129ProbeReusedAdapterIDDoesNotInheritAuthentication`: the replacement gets the old connection's player, `isGuest: false`). With step 6 that inherited authentication would also make the session verified.
+  - The stock WebSocket transport gives every connection a fresh ID, so no supported path reaches this. Step 6 states the requirement in the transport port's documentation (a transport must not reuse a session ID across connections) and makes no reconnect promise for a reused ID.
+  - Fencing the cached authentication by connection generation is the full fix. It is adapter work outside step 6 and gets its own issue.
+
+#### 4.7.5 Replay (item 5, D1, MF1, MF2, MF3, S9)
+
+- **The marker:** see D1 (metadata 3.8).
+- **The sequence stays at the append** (Review's early read). A tick turn orders its inputs by (tick, sequence) before any validate runs (LK:4578–4586, **verified**), so a join input needs its key when it is appended. Taking it at the accept would be circular.
+- **The rule for what replay re-runs (MF1).** It follows rr's and Chronicle's: record the non-deterministic inputs at the boundary, and re-execute everything inside it.
+  - A decision whose inputs are all in the record (the state, the recorded resolver outputs, the recorded context) is re-run on replay and compared.
+  - A decision that reads anything else (the membership, the reservations, the arrival tokens, transport timing, cancellation, the drain) is recorded as a fact and replayed from the record.
+  - Replay can't re-derive the framework's refusals:
+    - replay never inserts recorded joins into `players` (the replayed `.join` only runs OnJoin, LK:6296–6315);
+    - the reservations are added only on live intake (LK:7732);
+    - `refusesResolvedJoinInTurn` returns false off live mode (KeeperTurnSide:325–327, 343–345);
+    - `latestJoinArrivals` is live-only;
+    - on a reevaluation keeper, `players` holds the viewers (§4.7.6).
+
+    All of these are **verified**.
+- **The 3.8 `"join"` event.** These are new optional fields of `ReevaluationRecordedLifecycleEvent` (ActionRecorder.swift:422–447):
+  - `requestedPlayerID`: the session's `PlayerID`, which validate reads (MF2). The existing `playerID` field becomes the **accepted** ID, nil when the join was refused before an ID was accepted. `deviceID`, `isGuest` and `metadata` stay as they are, and they and `requestedPlayerID` rebuild the `PlayerSession` replay hands to validate (today it rebuilds it from the one ID, ReplayLegacy:750–764).
+  - `isVerified`.
+  - `takeover`: `applied`, `dropped`, or absent when the join isn't a takeover. It can't be read off a sequence gap, since a drained input is a gap too.
+  - `disposition`: `accepted`, `refusedByValidate`, or a framework refusal kind (`superseded`, `cancelled`, `landShuttingDown`, `alreadyJoined`, `roomIsFull`, `stale`).
+- **Replay, by disposition:**
+
+  | Recorded disposition | Live validate ran | Replay |
+  |---|---|---|
+  | `superseded`, `cancelled`, `landShuttingDown` (checked before validate) | no | skips the input without running validate; replayed disposition = recorded |
+  | `refusedByValidate` | yes | runs the land's validate with the recorded inputs; it must refuse |
+  | `alreadyJoined`, `roomIsFull`, `stale` (checked after validate, on the accepted ID) | yes | runs validate; it must accept with the recorded accepted ID; then takes the recorded refusal instead of applying |
+  | `accepted` | yes | runs validate; it must accept with the recorded accepted ID; then applies (OnJoin's apply) |
+
+  A difference in verdict or in accepted ID is a mismatch. Replay keeps no membership of recorded players, and viewers are never part of any check.
+- **The rejected list carries a refused join (MF3).**
+  - `rejected` is a list of input sequences (`[Int64]`, ActionRecorder.swift:496, :538, **verified**).
+  - Today a `.lifecycle` item never reaches the catch that fills it: it is applied, recorded as a success, and skipped with `continue` (LK:6604–6609, **verified**). Rev 3.4's "filled for any pending item" was wrong.
+  - Step 6 gives the join input a fallible apply path. A refusal in the input's segment throws into the same catch as an action's (LK:6615–6624), so the join's sequence goes on the rejected list.
+  - `rejectedDivergence` (ReplayLegacy:461–470) compares sequence sets only. For a join, the kinds are compared through the disposition field: replay's disposition must equal the record's.
+- **Services on replay (S9).** Validate's `entryServices` on replay are the replay keeper's services override, as for an action's validate. The live per-entry merge (LK:4114–4126) isn't rebuilt: a per-session pure service binding is not reproduced on replay. That is a stated limit.
+- **A join refused before its input is appended** (at intake, in the wait, in the resolve) takes no sequence and isn't recorded, as today.
+- **The replay shapes**, each pinned by a test that records live and replays, on a tick frame and on a tickless pass (ReplayLegacy:384–392, 783–795):
+  1. a leave, then a join, on separate tick frames (the takeover on a tick land, §4.7.1);
+  2. **the leave, then the join recorded as rejected** (the takeover whose validate refused, §4.7.4). Both events are in the record, and the join's sequence is on the rejected list;
+  3. the join alone, after a dropped leave (`takeover == .dropped`): the leave's sequence is a gap;
+  4. **MF1's case:** maxPlayers 2, A joined, B's takeover holding its reservation, C joins and is refused `roomIsFull`. Replay passes, and C is never inserted;
+  5. the same record replayed with a viewer whose ID equals a recorded player's: replay passes (viewers aren't checked);
+  6. **MF2's case:** the alias land (LandRouterJoinAttemptTests:163, strips `alias-` and denies `deny`). `alias-deny` is accepted live as `deny`, and replay's validate sees the requested `alias-deny` and accepts it as `deny`.
+
+#### 4.7.6 An observer's join on a reevaluation keeper (item 6, S7)
+
+- Today the observer's insert is LK:5349, and OnJoin is skipped by the guard at LK:5355–5357 (**verified**).
+- After step 6 the observer's join runs prepare, resolve and validate, and skips apply (rev 3.3). The membership is written by an **observer admission**: a keeper-side insert, with no call of the land's apply, in the same segment as validate.
+- **It writes three things, and never game state:**
+  - the entry;
+  - the generation-bound `playerServices`;
+  - the destroy timer's cancel (LK:5349–5353, **verified**): a viewer keeps the replay land alive as a player does.
+- **It takes no sequence and never enters `pendingItems`.** Replay fails any queued item that no recorded pass names (ReplayLegacy:318–359, **verified**), and a tick land's reevaluation keeper only steps recorded ticks. So the observer's validate runs in its intake step, not in an input's segment.
+- The test (HandlerServiceMarkerTests' rewrite) asserts:
+  - the entry exists;
+  - `state` is unchanged;
+  - validate saw the services override;
+  - the replay's pending items are untouched.
+
+#### 4.7.7 The §4.2 guards (item 7, D6, S5)
+
+- **The structural guard:** PR B's compiler guard.
+  - The stored stages are `private` in `StagedEntry.swift`, and `StagedEntryGuardTests` keeps them so (#1116).
+  - That test parses only `TypedEntry`. So the join entry is a `TypedEntry` (with `NoEntryInput`, as OnInitialize's is), not a type of its own, and the guard covers it unchanged (S5).
+  - There is no lint: D6's finding stands, and the type rule replaces it (plan §4.2, amended in #1116).
+- **The debug guard** (step 6): an open-verdict counter on `KeeperTurnSide`, raised when a validate returns `.accept`. It is lowered when that verdict's apply or refusal finishes, including the stale `callOut`'s land failure (§4.7.3).
+  - It is asserted zero at two places: every await the turn driver performs, and the step's exit. The step's exit comes before any effect product launches, so a separate check at the launch would never fire first. Rev 3.4's third point is collapsed into the step's exit.
+  - It builds on `TurnCore.isStepping` and `isInSegment` (SwiftStateTurns/TurnCore.swift:142 and :150, **verified** to exist).
+  - **Negative tests, one per point, as exit tests** (CI and cloud, never the Mac):
+    - a test-only entry that returns `.accept` and stages its apply into a product traps at the step's exit;
+    - a test-only driver await with an open verdict traps at the await.
+- **Standalone-stage access (D11) and PR B's retained legacy join:**
+  - after PR B the stages can't be reached outside StagedEntry.swift;
+  - the legacy CanJoin closure (`TypedCanJoinEntry`) is read-only and has no apply, so it can't split a verdict;
+  - step 6 removes it.
+
+#### 4.7.8 The inventory (item 8, MF9, S2, S6)
+
+**Manual-tick drivers (MF9).** Under option A, a tick land's join is answered at its apply. So a caller that drives ticks itself (loops off) and awaits a join before stepping the tick that applies it hangs. The inventory, from a read-only sweep at d883cccd (a test counts when it awaits a join on a tick land whose ticks are driven by hand, before the tick that applies it: loops off, an hourly tick with loops on, or a router/adapter join that awaits admission inline):
+  - **Totals:** about 77 files and about 335 test functions or sites:
+    - about 182 in SwiftStateTreeTests, in 37 files;
+    - about 123 in SwiftStateTreeTransportTests, in 24 files;
+    - 2 in SwiftStateTreeNIOTests;
+    - 20 in the Examples' tests, in 9 files;
+    - 9 sites in the Examples' benchmarks and runner.
+  - **Not found by a tick grep:**
+    - `Rejoin.swift:76`;
+    - four files that tick through `VerifierFixture.tick()` (SyncOutputGoldenTests, RecordLogLiveRunTests, PortlessInitializeRecordTests:49, RecorderReleaseTests:116);
+    - `SwiftStateTreeTesting/DeterminismCheck.swift:318–320`, a **public** API whose `.join` step awaits before its `.ticks`;
+    - `KeeperStepBench/BenchDriver.swift:28`.
+
+    `simulateRouterJoin` (TransportTestHelpers.swift:23) is used by 46 Transport files; those on an hourly-tick land are at risk and aren't counted one by one.
+  - **No existing helper survives.** `joinOnTickLand` (TransportAdapterJoinFlipTests:785) and `joinMember` (TransportAdapterJoinHeldEventsTests:204) step concurrently, but wait first for a milestone that comes only after the keeper's join returns. The join-then-step helpers hang:
+    - `ShutdownTurnTests:223`, `InitializeTwoStageTests:290`, `ReplayRecordRangeTests:69`, `HandlerServiceMarkerTests:110`;
+    - `VerifierFixture.join` (SyncOutputVerifierTests:299);
+    - `SyncStreamProducerTests:109`.
+  - **This cost wasn't known when option A was decided** (2026-12-08). It goes back to the maintainer with these numbers (below), before step 6 starts.
+
+- **The fix in each:**
+  - start the join as a task, step ticks until the task finishes, then await it;
+  - or a shared helper, `joinStepping(_:)` in `SwiftStateTreeTestSupport`, which does that with a bound on the ticks (it fails the test past the bound instead of hanging).
+- Benchmarks (EncodingBenchmark, `Rejoin.swift`) step their own ticks around the join in the same way.
+- `Rejoin.swift` declares no handler, so it needs tick driving, not a migration to `HandleJoin`/`HandleLeave`. Rev 3.4 was wrong there.
+- `TakeoverHandoffTests` (:129–163) awaits `joinAs` and `rejoin.value` before any `stepTickOnce()`, with loops off. It moves to the helper. Rev 3.3's "keeps it green" holds only after that change.
+- **The question for the maintainer (through Main).** Option A answers a tick land's join at its apply. That changes the contract of about 335 test sites, 9 benchmark and runner sites, and the public `DeterminismCheck` join step. Three ways on:
+  - **(A1) Keep A and migrate.** A bounded `joinStepping` helper, the two concurrent helpers reordered (step while waiting), every site moved, and `DeterminismCheck`'s `.join` step steps ticks until the join's reply. One mechanical commit in step 6, large but uniform.
+  - **(A2) Keep A, with a manual-tick convenience.** A keeper with its loops off applies a join input in the step that appends it, as a tickless land does. Lands with loops on keep A. It saves the migration, but makes the join's tick differ between tests and production, so the tests stop covering D2's separation and A's reply timing on tick lands. Not recommended.
+  - **(B') Revisit A.** The tick land answers the join at its append, as today, and a later refusal in its segment ends the player's new entry with a leave. This undoes the maintainer's decision and the takeover's handoff guarantee. Not recommended.
+
+  Recommended: **(A1)**. The migration is mechanical, and the tests then exercise the production timing.
+
+**Resolver declarations merged into the join (S2).**
+- `KeeperCoreDifferentialTests:423–428` declares `CoreDiffJoinResolver` in both CanJoin and OnJoin. The merged declaration refuses same-name outputs (Resolver.swift:113–116), and the executor throws `duplicateOutput` (ResolverExecutor.swift:259–265).
+- **The migration:** identical declarations of one resolver type merge into one; the join's prepare lists each resolver once.
+- Under a mapped ID, CanJoin's copy saw the requested ID and OnJoin's the accepted one. After the merge the resolver runs once, in prepare, before the ID is accepted, so it sees the requested ID. The migration note says so, and the test that declared it twice asserts the one output.
+
+**Other tests and callers:**
+- **`LandRouterJoinAttemptTests.mappedNewerAttemptSupersedes`** (:599–618) becomes an `alreadyJoined` case. Two cases are added: a mapped join whose leave is in flight (`alreadyJoined`), and a retry after the leave's apply (joins).
+- **`RejoinHoldsPlaceTests.failedKickReleasesTheHold`** (:173–190; D4) changes contract.
+  - There is no kick in a join after step 6: the takeover's leave is an ordinary leave, and a dropped one lets the join proceed (`ValidateContext.takeover == .dropped`).
+  - The case becomes "a dropped takeover leave: the join proceeds and validate sees `.dropped`".
+  - Today's KM:3101–3104 failure path goes.
+
+**The reconnect (decided, the maintainer, 2026-12-08, option B: docs only).**
+- **Who hits it.** `Tools/CLI/scenarios/game/test-reconnect-rebuild.json` (line 18) and the SDK's `runReconnect` (sdk/ts/src/core/session.ts:93–113) rejoin after a close.
+  - Once the server has seen the close, the rejoin waits and proceeds (§4.7.3).
+  - A named client that rejoins **before** the server saw the close is a takeover by an unverified session. GameDemo sets `unverifiedTakeover` (rev 3.3), so it proceeds.
+  - On a land without the opt-in (the Demo cookie land, any user land), that join gets `JOIN_ALREADY_JOINED`.
+- **The decision.** Step 6 changes no client code, and the server's behaviour is as §4.7.3 states.
+  - §4.7.3 and the user docs (`docs/`, English and zh-TW) say that on a land without the opt-in, a fast reconnect can be refused with `JOIN_ALREADY_JOINED` until the server sees the old connection close.
+  - A half-open drop can take up to about 50 s (30 s ping + 20 s pong).
+  - The app retries, or the land opts in.
+  - An SDK retry, and keeping the wire code in the SDK's join result, are later optimizations.
+- **SDK facts, recorded for that later work (S6).** These are out of step 6's scope.
+  - `view.ts:291, 691–707` resolves a refused join as `{ success: false, reason }`: it drops the code and doesn't reject.
+  - `JOIN_ALREADY_JOINED` also means a second join on one socket (D3).
+  - A retry spends the refused-frame budget: 8 by default (HandshakeFrameLimit.swift:23), and LandRouter:1541–1547 closes the socket past it.
+- The E2E suite and the SDK tests run unchanged in step 6's CI.
+
+**Docs:**
+- `.dropped` means the keeper dropped the leave's write;
+- an abandoned resolver may still finish an external save;
+- the handoff guarantee holds only for a leave whose resolve succeeded.
+
+#### 4.7.9 §7's completeness (item 9, D3, S8)
+
+These go into §7's step-6 row:
+- `PlayerSession.isVerified`;
+- `AccessControlConfig.unverifiedTakeover`, with its `LandConfig` plumbing and the initializer signatures;
+- `JoinError.alreadyJoined`, mapped to `JOIN_ALREADY_JOINED`;
+- `ValidateContext.takeover`, `ValidateContext.entryServices`;
+- `HandleJoin`, `HandleLeave`, and the removal of `CanJoin`, `OnJoin` and `OnLeave`;
+- `LifetimeHandlers.onLeave` and its resolver arrays, replaced by the leave entry;
+- the public `canJoinResolverExecutors`, `onJoinResolverExecutors` and `onLeaveResolverExecutors`, and the public `LandDefinition` init's labels (LandDefinition.swift:105–126, 201–207, S8);
+- `ReevaluationRecordedLifecycleEvent`'s new fields (`requestedPlayerID`, `isVerified`, `takeover`, `disposition`) and its memberwise init (ActionRecorder.swift:421–447, S8);
+- `ReevaluationRecorder.setMetadata(_:keepingVersion:)` (D1, MF4);
+- `LandKeeper.join(session:)` and `LandKeeperProtocol.join` returning `PlayerID`.
+
+**The adapter mapping:** D3 above.
+
+**Per-entry services for the leave's prepare.** KeeperPlayerServicesTests asserts that the leave resolver reads them (:151–159, :162–173, :225–234; the resolver is defined at :62–67, **verified**). §4.6 gives `entryServices` to the join's prepare only. So `ValidateContext.entryServices` is present on the **leave's** prepare too, built from the outgoing entry. The test's leave resolver keeps its assertion.
+
+#### 4.7.10 The nit (item 10)
+
+§4.6's heading reads "rev 4; §4.7 amends it". The "no version bump" sentence and §6's "no record format changes" follow D1.
+
+#### 4.7.11 The attempt's phase: one completion (MF6)
+
+- **The failure today.** `applyInputs` removes items only after the batch (LK:~6637).
+  - A refused admission port call fails the land in the apply segment (`applyReentryFailure` → `failLand` → `dropPendingInputs`, LK:5610–5622, 5677, 5737–5755, **verified**).
+  - So the join being applied is still pending, and it is dropped too.
+  - With rev 3.4's table, the "applied" row and the "dropped" row would both end it: a debug trap, or two replies in release.
+- **The phase.** The keeper's turn state keeps the active attempts by ticket: `[JoinAttemptTicket: JoinAttemptPhase]`, with `waiting`, `resolving`, `queued`, `applying` and `finished`. This is the complete-exactly-once rule of a continuation or a promise, kept in turn state.
+  - The apply segment claims the attempt (`queued → applying`) before validate.
+  - `dropPendingInputs` skips an item whose attempt is `applying` or `finished`.
+  - `finishJoin` moves any phase to `finished` and is a no-op on `finished`. A late resolve completion for a finished attempt is discarded.
+- **When the reply is final.** The apply segment's end decides it:
+  - if the segment finished with the join inserted and admitted, the reply is `.joined(id)`;
+  - if admission failed, or a sync failure failed the land within that segment, the reply is `JoinError.landShuttingDown`, and the land's failure is the cause.
+- **What the record says** when apply ran and admission then failed: the `"join"` event with `disposition = accepted` (validate accepted and apply ran; the state changed), followed in the same pass or frame by the land's failure (`landFailure`, 3.4 on). Replay applies the join, then stops at the recorded failure, as for any input whose segment failed the land.
+- **Test:** a join whose admission port call refuses (a test transport). Assert exactly one reply (`landShuttingDown`), no second `finishJoin` (the debug counter), and the record's accepted join followed by the land failure, replayed without a mismatch.
+
+#### 4.7.12 The audit's probes, as step 6's red tests (rev 4.1)
+
+The audit ran six probes on main 991f5851. Each names something step 6 changes, so each becomes a red test in the step-6 pull request's first commit, written on the harness (#1151) where it drives a keeper.
+
+| The audit's probe | On main today | Step 6's test asserts |
+|---|---|---|
+| `Plan1129ProbeUnverifiedWaiterKeepsItsClaim` | the later unverified token replaces the earlier while both wait behind one leave | the second is refused `alreadyJoined`; the first applies (§4.7.3) |
+| `Plan1129ProbeUnverifiedLiveEntryIsRefused` | an unverified join on a live entry kicks it | `alreadyJoined`, the entry untouched (§4.7.3) |
+| `Plan1129ProbeResolverStartsAfterLeaveApply` | on a tick land the rejoin's OnJoin resolver starts after the old leave is appended and before its write applies | the join's prepare starts only after the leave's apply (§4.7.1) |
+| `Plan1129ProbeJoinAppliesInLaterTick` | one manual tick applies the old leave and the new join at the same tick ID | the join applies in a later tick than the leave (§4.7.1, §4.7.8) |
+| `Plan1129ProbePrebuiltAdmissionDoesNotMixPrincipals` | a prebuilt session and a separate authentication aren't bound to each other | the session is authoritative, as §4.7.3 states |
+| `Plan1129ProbeReusedAdapterIDDoesNotInheritAuthentication` | a connect with no authentication inherits the cached one for its ID | not fixed in step 6 (§4.7.4); the test stays with the issue that fences it |
+
+Not probed, because main has none of it yet: `isVerified`, `alreadyJoined`, the replay round trip and the opt-in. Their tests are rev 4's (Probes, "The step-6 cases").
 
 ## 5. `TransportAdapter<State>` (#546): non-generic in the same shape
 
@@ -619,7 +1038,7 @@ So they open from `any StateNodeProtocol` (SE-0352). The `SyncEngine` diff calls
 - **The modify access keeps its check (should).** The replay keeper's handlers run under an actor-stored-property modify access, which release builds still check dynamically, so a re-entrant getter traps before it reads. With apply opened in place, that check stays the guard on that path.
 
   The comments that claim Swift's check covers the *live* path "in release builds too" are wrong: `TurnCore`'s storage is `@exclusivity(unchecked)` in release. The three Review named (LK:6201–6207, LandContext.swift:13–19, KeeperModel.swift:250–251, the last without the release claim), plus a fourth at StateNodeProtocol.swift:235–237, are fixed in step 4. Step 4 also states the invariant: the machine's state is read only inside a step, or through `TurnCore.read`.
-- **Replay's semantics don't change**, and no record format changes (rev 3's event-record change went with Q4). Neither does the replay land.
+- **Replay's semantics don't change**, and no record format changes in PR C (rev 3's event-record change went with Q4); step 6's metadata minor 3.8 is §4.7's (D1). Neither does the replay land.
 
 ## 7. Public API
 
@@ -630,7 +1049,7 @@ Public API may change (the maintainer, for #1097). Each PR lists its changes, wi
 | A (0, 1) | `TurnDiagnostics.unspecializedStep` and its mode setting (SwiftStateTurns, §8.1); `LandKeeper<State>`'s nested public types move to the top level (`LifecycleKind`, `PendingLifecycleItem`, `PendingAction<ID>`), with no typealias for the old spellings |
 | B (2, 3) | `Verdict` (`Sendable` when the plan is); the chain spelling of §4.3 for HandleAction, HandleEvent, HandleServerInput, OnInitialize and OnFinalize: the starts, the chain types and their methods; their labelled forms (`resolvers:`, `validate:`/`apply:`) removed, the shorthands kept; `AnyActionHandler.invoke`/`invokeErased` and `AnyClientEventHandler.invoke` removed; the public `AnyActionHandler` and `AnyClientEventHandler` inits removed (§4.4); `InitializeHandler` loses its public stored closure and init. CanJoin, OnJoin and OnLeave don't change in PR B. `AnyServerInputHandler`'s two-stage init and invoker are internal today, so they aren't public changes (nit) |
 | C (4, 5) | none (internal) |
-| step 6 | `HandleJoin` and `HandleLeave` (§4.6); `CanJoin`, `OnJoin`, `OnLeave`, `CanJoinNode`, `OnJoinNode` and `OnLeaveNode` removed; `JoinDecision = Verdict<PlayerID>`; `LifetimeHandlers.canJoin`/`onJoin` replaced by the join entry; `LandKeeper.join(session:…)` and `LandKeeperProtocol.join` return `PlayerID` and throw on a refusal; `ValidateContext.entryServices`; `ContextResolver`, the metatype forms and `ResolverExecutorWrapper` removed (#769 R3); new: `PlayerSession.isVerified` (default `false`; its init gains the parameter, defaulted), `AccessControlConfig.unverifiedTakeover` and its `AccessControl` spelling, `ValidateContext.takeover` and its enum, `JoinError.alreadyJoined`. `JoinError` is a public non-frozen enum in a package built without library evolution, so the new case **breaks an exhaustive `switch`** in a client; in this repository the only one is the router's `joinErrorResponse` (LandRouter.swift:1701–1722), which gains an arm answering `JOIN_DENIED` "Player already joined" (no new wire code), and the legacy `mapJoinFailure` answers the same through its `default` |
+| step 6 | `HandleJoin` and `HandleLeave` (§4.6); `CanJoin`, `OnJoin`, `OnLeave`, `CanJoinNode`, `OnJoinNode` and `OnLeaveNode` removed; `JoinDecision = Verdict<PlayerID>`; `LifetimeHandlers.canJoin`/`onJoin` replaced by the join entry; `LandKeeper.join(session:…)` and `LandKeeperProtocol.join` return `PlayerID` and throw on a refusal; `ValidateContext.entryServices`; `ContextResolver`, the metatype forms and `ResolverExecutorWrapper` removed (#769 R3); new: `PlayerSession.isVerified` (default `false`; its init gains the parameter, defaulted), `AccessControlConfig.unverifiedTakeover` and its `AccessControl` spelling, `ValidateContext.takeover` and its enum, `JoinError.alreadyJoined`. `JoinError` is a public non-frozen enum in a package built without library evolution, so the new case **breaks an exhaustive `switch`** in a client; in this repository the only one is the router's `joinErrorResponse` (LandRouter.swift:1701–1722), which gains an arm answering `JOIN_ALREADY_JOINED` (an existing wire code, ErrorPayload.swift:7), and the legacy `mapJoinFailure` gains an `if case .alreadyJoined` arm answering the same (§4.7.0, D3) |
 | step 8 | none outside Transport's package types |
 
 **The docs** change in PR B (Review's should): `docs/core/land-dsl`, `resolver`, `quickstart`, `FAQ` and `transport/auth`, each with its `.zh-TW.md` (the bilingual-sync rule), and `Resolver/README.md`; and the 35 or so `resolvers: {` occurrences in doc comments. They state the chain spelling, §4.2's documented forms (Q5), and that HandleEvent has no prepare stage (Q4). Step 6 updates the join and leave pages (`transport/auth` included) for HandleJoin, HandleLeave and the pure validate.
@@ -729,7 +1148,7 @@ PR A, PR B and PR C each merge before the next opens: no stack. Step 6 and step 
 5. **The keeper's symbol case**, as §8 states it (the machine only).
 
 **Then, each its own PR:**
-6. **The join handler and #769 R3** (§4.6). CanJoin and OnJoin merge into `HandleJoin`; OnLeave becomes `HandleLeave`; prepare takes `Resolver` values; validate is pure, and validate and apply run in one segment; a takeover's leave completes before the join's prepare, and an unverified rejoin of a live entry is refused unless the land opts in (`AccessControl`); the record format's minor goes to 3.6; the join's window and rollback go; every refusal takes the throw route, with the legacy mapping's `.custom` branch; `JoinDecision` becomes `Verdict<PlayerID>` and the 22 pattern sites move. `ContextResolver`, the 9 metatype forms and `ResolverExecutorWrapper` are removed. Tests: §4.6's order, handoff, refused-takeover, unverified-rejoin and no-window tests, the pinned tests' rewrites, and one recorded fixture replayed.
+6. **The join handler and #769 R3** (§4.6). CanJoin and OnJoin merge into `HandleJoin`; OnLeave becomes `HandleLeave`; prepare takes `Resolver` values; validate is pure, and validate and apply run in one segment; a takeover's leave completes before the join's prepare, and an unverified rejoin of a live entry is refused unless the land opts in (`AccessControl`); the record's metadata minor goes to 3.8 and a 3.7 build refuses it (§4.7, D1); the join's window and rollback go; every refusal takes the throw route, with the legacy mapping's `.custom` branch; `JoinDecision` becomes `Verdict<PlayerID>` and the 22 pattern sites move. `ContextResolver`, the 9 metatype forms and `ResolverExecutorWrapper` are removed. Tests: §4.6's order, handoff, refused-takeover, unverified-rejoin and no-window tests, the pinned tests' rewrites, and one recorded fixture replayed.
 8. **The adapter's actor on LandOps** (§5), in #546's B2 PR, which waits for PR C (the maintainer, 2026-12-06). #546 B1 lands first with a non-generic `AdapterMachine` and the actor allow-listed; this step removes the entry.
 
 Size: PR A is small; PR B is wide (the DSL, the migration, the docs) and holds the design (§4.4); PR C is wide but mechanical, and carries the gate.
@@ -797,6 +1216,38 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 - **Q6 (closed, 2026-12-06).** "Framework-default exits" meant #954's chain exits, which a handler gets from the framework. The defaults for omitted stages are a separate point. §4.3 states both.
 
 ## Probes
+
+### Rev 4.1 (2026-12-09)
+
+Probes: none — this revision folds a second reader's audit, whose six probes ran on main 991f5851 and whose results are quoted on #1097 (issuecomment-7523754027). §4.7.12 lists them with what step 6's tests assert in their place.
+
+### Rev 4's probes and the tests round 1 asked for (2026-12-08)
+
+- **What is settled by reading, at d883cccd.** Every current-code claim rev 4 rests on cites its site and is marked **verified**. I re-read these in this revision:
+  - `leaveBegin`'s three no-input exits (LK:5071–5075, 5114–5118, 5120–5123);
+  - `scheduleDestroyIfNeeded` and its callers (LK:5029–5041);
+  - `finishJoin` (KM:3050–3065), which arms no timer;
+  - the in-step port shape (`admitJoiningSessionInStep`, TransportAdapter+LandKeeperTransport.swift:20–26);
+  - the facade's `.join`/`.leave` holds (KeeperOwner:154–168, 199–206) and KM:2588's "the core never takes" `.inputDrain`;
+  - the converter's version stamp (ReevaluationRunner/main.swift:603–626 → ReevaluationRecorder.swift:128–135);
+  - the lifecycle item's `continue` past the rejected catch (LK:6604–6624);
+  - `rejected`'s element type (ActionRecorder.swift:496, :538).
+
+  Review r1's other sites (LK:7709–7732, 6296–6315, 5610–5755; KeeperTurnSide:325–345; ReplayLegacy:318–359, 461–470, 750–764; TA:2333–2395, 3269–3279) are cited as Review read them.
+- **P-2a is replaced** (S4). Its cap-2 shape is today's `RejoinHoldsPlaceTests` "a newcomer during the kick is refused, the returning player keeps its place, and the land never holds more than maxPlayers". That test passes at d883cccd and in every full run since (macOS debug, 1636 tests in the main run at #1128's head c0de26d1). The mapped case is a new step-6 test (§4.7.2).
+- **The step-6 cases** (MF1's replay case, MF2's alias replay, MF3's rejected join, MF6's admission failure, MF7's three re-arms, MF8's no-handler takeover, MF10's three eligibility points, MF9's held takeover on both land kinds, and P-7's two exit tests).
+  - They exercise API that step 6 adds (`HandleJoin`, the attempt phase, the 3.8 event's fields, the apply gate), so they can't be compiled against main before it.
+  - They are the step-6 PR's first commit. It is written against stubs that compile and fail, and run red with that output quoted in the PR body before the implementation commits.
+  - P-7's exit tests run on CI and the cloud, never the Mac.
+- **MF9's inventory** comes from a read-only sweep of every file that both steps ticks by hand and joins (§4.7.8).
+
+### Rev 3.4's probes (superseded by rev 4's above)
+
+- **Read at d883cccd (2026-12-08, the early read's fold), no run needed:** D1's refusal (`isReadable`, ActionRecorder.swift:382–389; `ReevaluationEngine` throws `.incompatible`, ReevaluationEngine.swift:261–269), so P-D1 is dropped; the rejected list's element is an input sequence (`[Int64]`, ActionRecorder.swift:496, :538; filled at LK:6620–6624 for any pending item, compared by `rejectedDivergence`, ReplayLegacy:384–392), and a `"join"` event has a `sequence` (ActionRecorder.swift:424).
+- **P-2a:** the `roomIsFull` check with the attempt's own reservation held: a land at `maxPlayers` minus one, with a takeover in its wait. Does the joiner pass?
+- **P-7:** that the debug counter's assertion at the driver's awaits fires on a staged split (an exit test, cloud).
+
+### Earlier probes
 
 - **§4.2's compiler guard (2026-12-08, Review r1 on #1116):** no separate probe. `StagedEntryGuardTests` (SwiftSyntax over StagedEntry.swift) asserts the five stored stages are `private`, with a fixture case that a widened stage is flagged; the full debug `swift test` on macOS passed with the stages private (1636 tests in the main run).
 - **Step 8's placement (2026-12-06):** no probe needed. Step 8 now ships in #546's B2 PR, which waits for PR C; nothing about the code's shape changes. The allow-list lint (§8.1 item 4) checks that the entry is gone.
