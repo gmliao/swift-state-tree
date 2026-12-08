@@ -10,6 +10,8 @@ and compares the count with scripts/fortesting-baseline.txt:
 
 Usage: scripts/check-fortesting-ratchet.py [--self-test | --write-baseline] [repo root]
 """
+import contextlib
+import io
 import pathlib
 import re
 import sys
@@ -75,14 +77,8 @@ def self_test() -> int:
             (root / "scripts").mkdir()
             (root / "Sources" / "M" / "A.swift").write_text("\n".join(lines) + "\n", encoding="utf-8")
             (root / BASELINE).write_text(baseline + "\n", encoding="utf-8")
-            stderr, sys.stderr = sys.stderr, open("/dev/null", "w")
-            stdout, sys.stdout = sys.stdout, open("/dev/null", "w")
-            try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 got = check(root)
-            finally:
-                sys.stderr.close()
-                sys.stdout.close()
-                sys.stderr, sys.stdout = stderr, stdout
             if got != expected:
                 failed += 1
                 print(f"self-test FAIL: {name}: exit {got}, expected {expected}", file=sys.stderr)
