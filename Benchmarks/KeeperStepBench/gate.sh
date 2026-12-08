@@ -3,6 +3,8 @@
 # test, must be within 5 % of M, the keeper compiled all-concrete, per kind (plain, resolved).
 #
 #   Benchmarks/KeeperStepBench/gate.sh <M-sha> <X-sha> [outdir]
+#   Benchmarks/KeeperStepBench/gate.sh --self-test    (the parsing and compare helpers, on fixtures;
+#                                                       no Docker, no perf, no benchmark)
 #
 # Run from the repository root, on the measurement host: Linux or WSL with Docker. Both SHAs must
 # have Sources/KeeperStepBench, and the same Package.resolved. From Git Bash on Windows it converts
@@ -62,6 +64,36 @@ LIMIT_PCT=5
 # stops the gate. A false PASS is the failure that matters.
 die() { echo "gate: FAILED: $*"; exit 1; }
 
+# N is the action count: a positive decimal integer, with no sign, no leading zero (bash would read
+# 010 as octal in arithmetic) and nothing else. It reaches `docker run -e` and the bench's argv.
+valid_count() { [[ $1 =~ ^[1-9][0-9]*$ ]]; }
+valid_count "$N" || die "N must be a positive integer, got '$N'"
+
+# grep where "no match" (status 1) is an answer, and any other failure (2: an unreadable file, a
+# bad pattern) stops the gate. `{ grep ... || true; }` also swallowed the 2. The message goes to
+# stderr, since this runs inside `$(...)` and pipelines.
+grep_ok() {
+  local status=0
+  grep "$@" || status=$?
+  [ "$status" -le 1 ] || die "grep failed (status $status): grep $*" >&2
+}
+
+# The X - M delta in percent, at full precision (it is rounded only to be shown), and whether it is
+# within the limit. Six decimals would round a regression of 5.0000004 % to the limit itself.
+delta_pct() {  # x m
+  awk -v x="$1" -v m="$2" 'BEGIN {printf "%.17g", (x - m) / m * 100}'
+}
+within_limit() {  # delta limit
+  awk -v d="$1" -v l="$2" 'BEGIN { exit !(d <= l) }'
+}
+
+# Checks the bench's line is exactly `kind=<kind> actions=<actions> checksum=<digits>` and sets
+# `sum`. The kind and the count are matched as text, not as a pattern.
+parse_bench_line() {  # kind actions line
+  [[ $3 =~ ^"kind=$1 actions=$2 checksum="([0-9]+)$ ]] || return 1
+  sum=${BASH_REMATCH[1]}
+}
+
 # Runs `cmd...` with its stdout in `$out/<step>.out`, its stderr in `$out/<step>.err` and its exit
 # status in `$out/<step>.status`. On a non-zero status it prints the stderr's last lines and the
 # status, and returns the status.
@@ -91,8 +123,7 @@ measure() {  # bin kind actions out
   [[ $instr =~ ^[0-9]+$ ]] && [ "$instr" -gt 0 ] \
     || { cp "$perfdir/stat.tmp" "$out/stat-failed.txt"; die "instructions:u isn't a positive count ('$instr'): $bin $kind $actions (see stat-failed.txt)"; }
   line=$(cat "$out/measure.out")
-  [[ $line =~ ^kind=$kind\ actions=$actions\ checksum=([0-9]+)$ ]] || die "unexpected bench output '$line': $bin $kind $actions"
-  sum=${BASH_REMATCH[1]}
+  parse_bench_line "$kind" "$actions" "$line" || die "unexpected bench output '$line': $bin $kind $actions"
 }
 
 inside() {
@@ -128,8 +159,8 @@ inside() {
   nm "${bin[m]}" | awk '{print $NF}' | swift demangle > "$out/symbols-m.txt" || die "nm or swift demangle on M"
   [ -s "$out/symbols-m.txt" ] || die "no symbols read from M"
   local handle runseg
-  handle=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of SwiftStateTree\.KeeperModel(<[^>]*>)?\.handle\(" "$out/symbols-m.txt" || true; } | wc -l)
-  runseg=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of \(extension in SwiftStateTurns\):SwiftStateTurns\.TurnActor\.runSegment\(" "$out/symbols-m.txt" || true; } | wc -l)
+  handle=$({ grep_ok -E "^(merged )?generic specialization <.*BenchState.*> of SwiftStateTree\.KeeperModel(<[^>]*>)?\.handle\(" "$out/symbols-m.txt"; } | wc -l)
+  runseg=$({ grep_ok -E "^(merged )?generic specialization <.*BenchState.*> of \(extension in SwiftStateTurns\):SwiftStateTurns\.TurnActor\.runSegment\(" "$out/symbols-m.txt"; } | wc -l)
   echo "evidence (symbols): M has $handle specialization(s) of KeeperModel.handle and $runseg of TurnActor.runSegment on BenchState" | tee -a "$out/evidence.txt"
   if [ "$handle" -eq 0 ] || [ "$runseg" -eq 0 ]; then
     echo "gate: STOPPED: M didn't specialize (see symbols-m.txt)"; exit 1
@@ -141,7 +172,7 @@ inside() {
   logged "$out" "report-m-resolved" perf report -q -i "$perfdir/perf-m-resolved.data" --stdio --no-children --sort dso,symbol \
     || die "perf report on M (see report-m-resolved.err)"
   mv "$out/report-m-resolved.out" "$out/report-m-resolved.raw"
-  { grep -E '^ +[0-9]' "$out/report-m-resolved.raw" || true; } | sed -E 's/ {2,}/  /g' | swift demangle > "$out/report-m-resolved.txt" \
+  { grep_ok -E '^ +[0-9]' "$out/report-m-resolved.raw"; } | sed -E 's/ {2,}/  /g' | swift demangle > "$out/report-m-resolved.txt" \
     || die "swift demangle on M's report"
   [ -s "$out/report-m-resolved.txt" ] || die "M's perf report has no sample lines (see report-m-resolved.raw)"
   local meta total bound unspecialized
@@ -192,7 +223,7 @@ inside() {
   [ "${total:-0}" -gt 0 ] || die "M's perf script has no samples (see script-m-resolved.err)"
   sort -rn -o "$out/metadata-callers.txt" "$out/metadata-callers.txt" 2>/dev/null || true
   rm -f "$out/script-m-resolved.out"
-  unspecialized=$({ grep -E "KeeperModel.*\.handle\(" "$out/report-m-resolved.txt" || true; } | { grep -v "specialization" || true; } | wc -l)
+  unspecialized=$({ grep_ok -E "KeeperModel.*\.handle\(" "$out/report-m-resolved.txt"; } | { grep_ok -v "specialization"; } | wc -l)
   echo "evidence (profile): M resolved: metadata ${meta} % of $total samples (first own frame in the keeper), ${bound} % with the unresolved ones (no own frame, or [unknown]; every caller in metadata-callers.txt, marked keeper, unresolved or other), $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
   # The unresolved samples count against the limit: keeper plus unresolved must stay under 1 %.
   if [ "$unspecialized" -ne 0 ] || ! awk -v m="$bound" 'BEGIN { exit !(m < 1) }'; then
@@ -202,8 +233,9 @@ inside() {
   logged "$out" layout "${bin[x]}" layout || die "X's layout mode failed (see layout.err)"
   echo "evidence (layout): $(cat "$out/layout.out")" | tee -a "$out/evidence.txt"
 
-  # The statistic: per kind and side, three runs of (I(N) - I(0)) / N, compared by their unrounded
-  # medians.
+  # The statistic: per kind and side, three runs of (I(N) - I(0)) / N, kept at full precision (17
+  # significant digits); the median of each side and the X - M delta are taken on those values and
+  # rounded only to be printed.
   local verdict=0 instr sum
   for kind in plain resolved; do
     local -A median checksum
@@ -216,18 +248,18 @@ inside() {
         [ "$full" -gt "$empty" ] || die "$side $kind run $r: the full run ($full) doesn't exceed the empty run ($empty)"
         [ -z "$first" ] || [ "$first" = "$full_sum" ] || die "$side $kind: checksums differ between runs ($first, $full_sum)"
         first=$full_sum
-        per=$(awk -v a="$full" -v e="$empty" -v n="$N" 'BEGIN {printf "%.6f", (a - e) / n}')
+        per=$(awk -v a="$full" -v e="$empty" -v n="$N" 'BEGIN {printf "%.17g", (a - e) / n}')
         values+=("$per")
-        echo "$side $kind run=$r instr_per_action=$per full=$full empty=$empty checksum=$full_sum" | tee -a "$out/runs.txt"
+        echo "$side $kind run=$r instr_per_action=$(printf '%.6f' "$per") full=$full empty=$empty checksum=$full_sum" | tee -a "$out/runs.txt"
       done
       median[$side]=$(printf '%s\n' "${values[@]}" | sort -g | sed -n 2p)
       checksum[$side]=$first
     done
     local delta pass=PASS
-    delta=$(awk -v x="${median[x]}" -v m="${median[m]}" 'BEGIN {printf "%.6f", (x - m) / m * 100}')
-    awk -v d="$delta" -v l="$LIMIT_PCT" 'BEGIN { exit !(d <= l) }' || { pass=FAIL; verdict=1; }
+    delta=$(delta_pct "${median[x]}" "${median[m]}")
+    within_limit "$delta" "$LIMIT_PCT" || { pass=FAIL; verdict=1; }
     [ "${checksum[m]}" = "${checksum[x]}" ] || { pass="FAIL (checksums differ: M ${checksum[m]}, X ${checksum[x]})"; verdict=1; }
-    echo "$kind: M median ${median[m]}, X median ${median[x]}, X - M = $(printf '%.2f' "$delta") % (limit ${LIMIT_PCT} %), checksum ${checksum[x]}, N=$N CPUS=$CPUS: $pass" \
+    echo "$kind: M median $(printf '%.6f' "${median[m]}"), X median $(printf '%.6f' "${median[x]}"), X - M = $(printf '%.2f' "$delta") % (limit ${LIMIT_PCT} %), checksum ${checksum[x]}, N=$N CPUS=$CPUS: $pass" \
       | tee -a "$out/verdict.txt"
   done
   # A build the compiler crashed on and that passed on its second attempt is part of the verdict.
@@ -239,6 +271,58 @@ inside() {
   rm -f "$out/measure.out" "$out/measure.err" "$out/measure.status"
   exit "$verdict"
 }
+
+# The helpers above on fixtures: hostile values for N, a bench line that must match as text, a grep
+# that fails, and two medians that differ at the limit by less than six decimals show.
+self_test() {
+  local failed=0 out
+  check() {  # name, then "ok" or "fail" for what it expects of the command that follows
+    local name=$1 want=$2 got=ok
+    shift 2
+    ( "$@" ) > /dev/null 2>&1 || got=fail  # a subshell: `die` exits
+    if [ "$got" = "$want" ]; then echo "ok   self-test: $name"; else echo "FAIL self-test: $name: $got, wanted $want"; failed=1; fi
+  }
+  local count
+  for count in 1 200000 7; do check "N=$count is valid" ok valid_count "$count"; done
+  # shellcheck disable=SC2016 # '$(true)' is a hostile value, not an expansion
+  for count in "" abc 0 -5 +5 1e5 "1 2" 0123 2.5 "5;true" '$(true)' " 7"; do check "N='$count' is refused" fail valid_count "$count"; done
+  local sum=""
+  check "a bench line matches" ok parse_bench_line plain 200000 "kind=plain actions=200000 checksum=123"
+  check "a bench line with another kind is refused" fail parse_bench_line resolved 200000 "kind=plain actions=200000 checksum=123"
+  check "a kind with a pattern character matches as text only" fail parse_bench_line "pl.in" 200000 "kind=plain actions=200000 checksum=123"
+  check "a count with a pattern character matches as text only" fail parse_bench_line plain "2.0000" "kind=plain actions=200000 checksum=123"
+  check "a bench line with an extra field is refused" fail parse_bench_line plain 200000 "kind=plain actions=200000 checksum=123 extra"
+  check "a bench line without digits in the checksum is refused" fail parse_bench_line plain 200000 "kind=plain actions=200000 checksum=abc"
+  parse_bench_line plain 200000 "kind=plain actions=200000 checksum=4711"
+  if [ "$sum" = 4711 ]; then echo "ok   self-test: the checksum is read"; else echo "FAIL self-test: the checksum is read: '$sum'"; failed=1; fi
+  # grep: a match and no match pass, an error stops.
+  local dir
+  dir=$(mktemp -d)
+  printf 'alpha\n' > "$dir/f"
+  check "grep_ok passes a match" ok grep_ok -E alpha "$dir/f"
+  check "grep_ok passes no match" ok grep_ok -E zzz "$dir/f"
+  check "grep_ok stops on an unreadable file" fail grep_ok -E alpha "$dir/missing"
+  check "grep_ok stops on a bad pattern" fail grep_ok -E '(' "$dir/f"
+  out=$(grep_ok -E alpha "$dir/missing" 2>&1) || true
+  case $out in *"grep failed (status 2)"*) echo "ok   self-test: grep_ok says what failed";; *) echo "FAIL self-test: grep_ok says what failed: '$out'"; failed=1;; esac
+  out=$( ( set -euo pipefail; n=$({ grep_ok -E alpha "$dir/missing"; } | wc -l); echo "reached $n" ) 2>&1 ) || true
+  case $out in *reached*) echo "FAIL self-test: a failed grep inside \$(...) didn't stop the script: '$out'"; failed=1;; *) echo "ok   self-test: a failed grep inside \$(...) stops the script";; esac
+  rm -rf "$dir"
+  # The limit, on values the rounding would hide.
+  local delta
+  delta=$(delta_pct 1050 1000);          check "5 % exactly is within the limit" ok within_limit "$delta" 5
+  delta=$(delta_pct 1050.0000004 1000);  check "5.00000004 % is over the limit" fail within_limit "$delta" 5
+  delta=$(delta_pct 1049.9999996 1000);  check "4.99999996 % is within the limit" ok within_limit "$delta" 5
+  delta=$(delta_pct 1051 1000);          check "5.1 % is over the limit" fail within_limit "$delta" 5
+  delta=$(delta_pct 900 1000);           check "a speedup is within the limit" ok within_limit "$delta" 5
+  # What the six-decimal figures said before: the same two medians, rounded first, passed.
+  delta=$(delta_pct "$(printf '%.6f' 1050.0000004)" 1000)
+  check "the rounded medians would have read as the limit (the old pass)" ok within_limit "$delta" 5
+  exit "$failed"
+}
+if [ "${1:-}" = "--self-test" ]; then
+  self_test
+fi
 
 if [ "${1:-}" = "--inside" ]; then
   inside
