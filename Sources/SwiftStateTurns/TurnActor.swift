@@ -209,6 +209,7 @@ extension TurnActor {
         }
         #if DEBUG
         if case .edgeWake = kind, let hold = core.onEdgeWakeHoldForTesting?() { await hold() }
+        if case .continuation = kind, let hold = core.onContinuationHoldForTesting?() { await hold() }
         #endif
         if takesOwnJobYield(core) { await Task.yield() }
         switch kind {
@@ -468,12 +469,11 @@ extension TurnActor {
             guard completionIsLive(id, input) else {
                 // An untracked effect that returned nothing: no entry and no segment follow, so
                 // this is the one place the quiescence waiters are checked outside a segment's
-                // end (`TurnWork.effects`).
-                if id == nil {
-                    untrackedEffectReturned()
-                    if !core.quiescenceWaiters.isEmpty { settleQuiescence() }
-                }
+                // end (`TurnWork.effects`). A tracked request's late nil comes through here too,
+                // with an id: it is no untracked effect, and lowers nothing.
+                if id == nil { untrackedEffectReturned() }
                 core.onDiagnostic?(.idleCompletion)
+                if id == nil, !core.quiescenceWaiters.isEmpty { settleQuiescence() }
                 return
             }
             beginEntry()
@@ -865,10 +865,11 @@ extension TurnActor {
     /// outlives an ended core's work. The package's `.effects` kind differs on both points: a
     /// worker that returns nothing on a machine with a mailbox runs no segment, so the waiters
     /// are checked where that return is processed; and `endAll` doesn't cancel an untracked
-    /// worker, so a waiter on that kind returns when the worker does. A cancelled waiting task returns false once its cancellation's hop to the
-    /// actor is serviced, unless a segment met the condition first (then true); a call already
-    /// satisfied when made returns true, even from a cancelled task. The default counts
-    /// follow-ups only: a periodic timer is never quiet.
+    /// worker, so a waiter on that kind returns when the worker does. A cancelled waiting task
+    /// returns false once its cancellation's hop to the actor is serviced, unless a segment met
+    /// the condition first (then true); a call already satisfied when made returns true, even
+    /// from a cancelled task. The default counts follow-ups only: a periodic timer is never
+    /// quiet.
     @inlinable @discardableResult
     public func waitForQuiescence(_ kinds: TurnWork = .followUps, of key: M.Key? = nil, atMost: Int = 0) async -> Bool {
         let core = self.core

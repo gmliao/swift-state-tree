@@ -28,6 +28,7 @@ struct UntrackedEffectCountTests {
         #expect(await a.flushedCounts() == [1, 2])
         #expect(await a.effects() == 2)
         #expect(await a.requests() == 0, "an untracked effect is no request")
+        #expect(await a.requestsAndFollowUps() == 0, "an untracked effect is no request, follow-up or timer")
         #expect(await a.quietByDefault(), "the default kinds don't wait for it")
         // Registered before the release, so the waiters' numbers don't depend on the scheduler.
         let lowered = Task { await a.quiet(atMost: 1) }
@@ -38,7 +39,8 @@ struct UntrackedEffectCountTests {
             Issue.record("a's return never lowered the count")
             return
         }
-        #expect(await a.lines() == ["done a"])
+        // b is still out, and a's own step no longer counted a.
+        #expect(await a.lines() == ["done a at 1"])
         #expect(await a.effects() == 1)
         guard let quiet = await waiter(a, 2), await f.reach("entered b") else { return }
         #expect(await a.waiters() == 1, "the waiter was answered with b still out")
@@ -56,15 +58,20 @@ struct UntrackedEffectCountTests {
     @Test("counted the same on a machine with a mailbox, where a nil result runs no segment")
     func countedWithMailbox() async { await counted(MailCountActor.self) }
 
-    private func chained<A: CountingActor>(_ type: A.Type, beforeRelease: (A) async -> Void = { _ in }) async {
+    /// `beforeRelease` returns the lines it expects ahead of a's (a mail's, in the mail case).
+    private func chained<A: CountingActor>(_ type: A.Type, beforeRelease: (A) async -> [String] = { _ in [] }) async {
         let f = Fixture()
         let a = A(fixture: f)
+        // On every exit: whatever a helper task waits on is opened, so none stays parked.
+        defer { f.open("release a"); f.open("release a2"); f.open("wake") }
         await a.go(.run("a", returns: true, chain: true))
         guard let quiet = await waiter(a), await f.reach("entered a") else { return }
-        await beforeRelease(a)
-        // a's result steps and runs a2 in that step: the count goes 1 → 1, never 0.
+        let ahead = await beforeRelease(a)
+        // a's result steps and runs a2 in that step: a waiter sees the count go 1 → 1, never 0.
+        // Inside that step a is no longer counted: 0 before its own run, 1 after.
         f.open("release a")
         guard await f.reach("entered a2") else { return }
+        #expect(await a.lines() == ahead + ["done a at 0", "chained a2 at 1"])
         #expect(await a.effects() == 1)
         #expect(await a.waiters() == 1, "the waiter saw a gap between a's return and a2's run")
         f.open("release a2")
@@ -90,6 +97,7 @@ struct UntrackedEffectCountTests {
             let f = a.fixture
             Task { _ = await a.postForTesting("m", afterAppend: { f.open("posted"); await f.wait("wake") }) }
             _ = await f.reach("posted")
+            return ["mail m"]
         }
     }
 
@@ -116,7 +124,7 @@ struct UntrackedEffectCountTests {
         let lowered = Task { await a.quiet() }
         guard await f.reach("registered #1") else { return }
         f.open("release a")
-        guard await firstOrBound(lowered) == .success(true) else { return }
+        #expect(await firstOrBound(lowered) == .success(true))
         await a.go(.read(running: nil))
         #expect(await a.lines().last == "count 0")
     }
@@ -126,7 +134,7 @@ struct UntrackedEffectCountTests {
         let a = A(fixture: f)
         await a.go(.start("k"))
         await a.go(.run("a", returns: false, chain: false))
-        await a.go(.request("r"))
+        await a.go(.request("r", returns: true))
         #expect(await a.effects() == 1)
         #expect(await a.requests() == 1)
         f.open("release r")
@@ -134,7 +142,7 @@ struct UntrackedEffectCountTests {
             Issue.record("r never completed")
             return
         }
-        #expect(await a.lines() == ["done r"])
+        #expect(await a.lines() == ["done r at 1"])
         #expect(await a.effects() == 1, "a tracked request's return lowered the untracked count")
         f.open("release a")
     }
@@ -144,6 +152,61 @@ struct UntrackedEffectCountTests {
 
     @Test("a tracked request's completion leaves the count alone, with a mailbox")
     func trackedWithMailbox() async { await tracked(MailCountActor.self) }
+
+    /// On a machine with a mailbox, a closed request's late nil is no entry either: it comes
+    /// through the same path as an untracked effect's nil, with an id.
+    @Test("a closed tracked request's worker that returns nothing leaves the count alone, with a mailbox")
+    func closedTrackedNilReturn() async {
+        let f = Fixture()
+        let a = MailCountActor(fixture: f)
+        defer { f.open("release a"); f.open("release r") }
+        await a.go(.start("k"))
+        await a.go(.run("a", returns: false, chain: false))
+        await a.go(.request("r", returns: false))
+        guard await f.reach("entered a"), await f.reach("entered r") else { return }
+        // Closes r; a is untracked, still out and still counted.
+        await a.go(.endAll)
+        #expect(await a.requests() == 0)
+        f.open("release r")
+        guard await f.reach("idle completion #1") else { return }
+        #expect(await a.effects() == 1, "a tracked request's late nil lowered the untracked count")
+    }
+
+    #if DEBUG
+    /// Without a mailbox a nil return is an entry, and its segment releases what a capped batch
+    /// left parked before the waiters are checked. A check of the waiters at the return itself
+    /// would read 0 between a's return and the run of the input already due.
+    @Test("a nil return ahead of a capped batch's continuation shows a waiter no gap")
+    func nilReturnBeforeTheContinuation() async {
+        let f = Fixture()
+        let a = CountActor(fixture: f, maxReleasesPerBatch: 1)
+        defer { for gate in ["release a", "release h", "release p2", "continuation go"] { f.open(gate) } }
+        await a.holdContinuations()
+        await a.go(.start("k"))
+        await a.go(.run("a", returns: false, chain: false))
+        await a.go(.hold("h"))
+        await a.go(.parked("p1", runs: false))
+        await a.go(.parked("p2", runs: true))
+        guard let quiet = await waiter(a), await f.reach("entered a"), await f.reach("entered h") else { return }
+        // h's return releases the hold: its segment releases p1 and leaves p2 at the cap, for the
+        // continuation job, which is held at its start.
+        f.open("release h")
+        guard await f.reach("continuation #1") else { return }
+        #expect(await a.lines() == ["parked p1"])
+        // a returns nothing before the continuation runs. Its entry's segment releases p2, whose
+        // step runs the next effect: the count goes 1 → 1 for the waiter.
+        f.open("release a")
+        guard await f.reach("entered p2") else { return }
+        #expect(await a.lines() == ["parked p1", "parked p2"])
+        #expect(await a.effects() == 1)
+        #expect(await a.waiters() == 1, "the waiter saw a gap between a's return and p2's run")
+        f.open("continuation go")
+        f.open("release p2")
+        guard let reached = await firstOrBound(quiet) else { return }
+        #expect(reached == .success(true))
+        #expect(await a.waiters() == 0)
+    }
+    #endif
 
     private func ended<A: CountingActor>(_ type: A.Type, returns: Bool) async {
         let f = Fixture()
