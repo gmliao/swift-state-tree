@@ -583,7 +583,7 @@ struct KeeperTestHarnessTests {
     func perKindOverridesAreOffToo() async throws {
         try await ResolverDeadline.$kindOverridesForTesting.withValue([.onLeave: .seconds(600), .action: .seconds(600)]) {
             let (land, store, landID) = try await rig(tick: true)
-            try await land.join("p1", client: "b")
+            try await land.join("p1", client: "b", verified: true)
             #expect(store.deadlinesArmed == [false])
             _ = try await land.send(RigPing(land: landID), from: "p1", client: "b")
             #expect(store.actionDeadlinesArmed == [false])

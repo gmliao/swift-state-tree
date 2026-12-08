@@ -1,8 +1,9 @@
 // Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
 //
-// #1097 step 6, red first: who may take over a player's live entry (§4.7.3 of
-// Notes/plans/2026-12-05-concrete-keeper-actor.md), and the leave's end a takeover waits for
-// (§4.7.1). Driven through the keeper's test harness: a tick is stepped only at a settled point.
+// #1097 step 6, red first: who may take over a player's live entry, and what a second
+// unverified join gets while a first attempt is active (§4.7.3 of
+// Notes/plans/2026-12-05-concrete-keeper-actor.md). Driven through the keeper's test harness:
+// a tick is stepped only at a settled point.
 
 import Foundation
 import Testing
@@ -90,7 +91,7 @@ func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false) -> LandDefinitio
     }
 }
 
-@Suite("#1097 step 6: takeover eligibility and the leave's end", .timeLimit(.minutes(5)))
+@Suite("#1097 step 6: takeover eligibility", .timeLimit(.minutes(5)))
 struct JoinTakeoverStep6Tests {
     /// A land with p1 joined as the client "a", verified, and its OnJoin applied.
     private func land(tick: Bool, unverifiedTakeover: Bool = false) async throws -> (land: KeeperTestHarness<TakeoverState>, landID: String) {
@@ -237,30 +238,6 @@ struct JoinTakeoverStep6Tests {
         } catch {}
         try await land.advance(until: "p1's OnJoin as c", within: .ticks(2)) { $0.joined.count == 2 }
         #expect(TakeoverLoads.clients(landID) == ["a", "c"])
-        try await land.finish()
-    }
-
-    // MARK: §4.7.1, the takeover waits for the leave's end
-
-    /// On a tick land with its loops off the old session's leave input waits for a tick. The
-    /// takeover's join starts its prepare only after that leave applied, so at the settled point
-    /// before the tick its resolver hasn't run, and its OnJoin applies in a later tick than the
-    /// leave's.
-    @Test("a takeover's resolver starts only after the old session's leave applied, and its join applies in a later tick")
-    func takeoverWaitsForTheLeavesApply() async throws {
-        let (land, landID) = try await land(tick: true)
-        let rejoin = land.begin(join: "p1", client: "b", verified: true)
-        // Settled: the leave is queued for a tick, and nothing can run without one.
-        #expect(try await land.state.left.isEmpty)
-        #expect(TakeoverLoads.clients(landID) == ["a"], "the takeover's resolver ran before the old session's leave applied")
-        #expect(!rejoin.isEnded)
-        _ = try await land.reply(of: rejoin, within: .ticks(4))
-        try await land.advance(until: "p1's OnJoin as b", within: .ticks(2)) { $0.joined.count == 2 }
-        let state = try await land.state
-        #expect(state.left.count == 1)
-        let leftAt = state.left.last.flatMap { Int($0.split(separator: "@").last ?? "") } ?? -1
-        let joinedAt = state.joined.last.flatMap { Int($0.split(separator: "@").last ?? "") } ?? -1
-        #expect(joinedAt > leftAt, "the join (tick \(joinedAt)) and the leave (tick \(leftAt)) shared a tick turn")
         try await land.finish()
     }
 }

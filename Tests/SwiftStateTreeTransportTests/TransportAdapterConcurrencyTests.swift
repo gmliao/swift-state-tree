@@ -319,6 +319,9 @@ func testJoinDuringLeave() async throws {
         "concurrency-test",
         using: ConcurrencyTestState.self
     ) {
+        // The join races the leave by timing: when its intake comes first it finds the live
+        // entry and takes over by name, without a token (#1097 step 6).
+        AccessControl { UnverifiedTakeover() }
         Rules {
             OnJoin { state, ctx in
                 state.players[ctx.playerID] = "Joined"

@@ -51,7 +51,6 @@ private func makeLeaveReplayLand(tick: Bool, onJoin: Bool = false) -> LandDefini
     }
     guard tick else {
         return Land("leave-replay", using: TurnBoundaryState.self) {
-        AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
             AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
             ServerEvents { Register(SyncStreamTestEvent.self) }
             Rules {
