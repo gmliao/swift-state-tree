@@ -853,6 +853,21 @@ struct FlowBuilderTests {
         await actor.send(.end)
     }
 
+    @Test("The builder counts each link that claims a scope, which is what end() checks")
+    func claimsCount() {
+        let none = Flow(TwoLink.self, on: FlowProbeMachine.self, call: Int.self)
+            .validate(.first, yields: Int.self) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+        let one = Flow(TwoLink.self, on: FlowProbeMachine.self, call: Int.self)
+            .validate(.first, yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+        // D46's shape: one scope per item, then one for the group.
+        let two = one
+            .validate(.second, yields: Int.self, supersedes: { _ in FlowScope("group") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+        #expect(none.claimingLinks == 0)
+        #expect(one.claimingLinks == 1)
+        #expect(two.claimingLinks == 2)
+        #expect(flowClaimsError(claims: two.claimingLinks, flow: "two") != nil, "a flow with two claiming links would build")
+    }
+
     @Test("A flow's claims check: at most one link claims a scope")
     func claimsCheck() {
         #expect(flowClaimsError(claims: 0, flow: "join") == nil)

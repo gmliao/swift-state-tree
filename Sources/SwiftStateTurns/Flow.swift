@@ -1085,10 +1085,10 @@ extension FlowHost {
         supersedes: ((any FlowValue) -> FlowScope)?, takesHold: String?,
         _ staging: inout FlowStaging<Self>
     ) -> (any Error)? {
-        // The first claim wins: a link whose instance already has a scope claims nothing. The
-        // builder refuses a flow with two claiming links (`flowClaimsError`, D46), so this is
-        // reached twice only by a gate's link running again, or by a hand-built definition,
-        // which keeps the first.
+        // The first claim wins: a link whose instance already has a scope claims nothing. A
+        // `.validate` link runs once, and the builder refuses a flow with two claiming links
+        // (`flowClaimsError`, D46), so only a hand-built definition with two reaches this a
+        // second time, and it keeps the first.
         if let supersedes, record.scope == nil {
             let scope = supersedes(input)
             record.scope = scope
@@ -1266,7 +1266,8 @@ extension FlowHost {
     }
 
     #if DEBUG
-    /// D36's tripwire, debug builds only (it walks the table in every engine step): an instance
+    /// D36's tripwire, debug builds only (it walks the table in every engine step that commits,
+    /// after that step's final check has passed): an instance
     /// on record as parked whose waiter is no longer registered, and that this step didn't
     /// touch, lost its wait outside the engine (a host's `Turn.release(where:)` on a shared key,
     /// or a `handleWaitEnded` that didn't forward). A released wait steps no hook, so nothing

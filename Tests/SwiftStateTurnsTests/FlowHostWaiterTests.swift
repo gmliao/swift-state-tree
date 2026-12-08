@@ -191,6 +191,8 @@ struct FlowHostWaiterTests {
         let stray = Task { try await actor.sendAndWait(.fileFlowWait(key: "z"), cancellation: .cancelsCall) }
         guard await actor.fixture.reach("barrier wait #2") else { return }
 
+        // The host's own release of that key takes `.host` waiters only: the stray one stays.
+        await actor.send(.hostRelease(key: "z"))
         await actor.send(.flowEnd)
         #expect(await raceHangBound(flow).map(outcome) == "\(TurnError.closed)")
         await actor.send(.noop)
@@ -199,6 +201,31 @@ struct FlowHostWaiterTests {
         #expect(await actor.strayFlowWaits == 1)
         #expect(await actor.log == [], "the host was handed a .flow wait")
         #expect(await actor.registered == [])
+    }
+
+    /// The check runs only in a step that commits. Here the wait is lost, and the next engine
+    /// step's final check fails, so that step settles: a check that ran before the final check
+    /// would stage an exit the settlement drops, and count the same lost wait at every step.
+    @Test("A lost wait in a step whose final check fails isn't counted: the land's end answers both callers")
+    func lostWaitInAStepThatSettles() async throws {
+        let actor = HostWaiterActor()
+        let flow = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let host = Task { try await actor.sendAndWait(.park(key: "k"), cancellation: .cancelsCall) }
+        guard await actor.fixture.reach("barrier wait #2") else { return }
+        await actor.send(.hostReleaseByKeyAlone(key: "k"))
+        #expect(await raceHangBound(host).map(outcome) == "success 1001")
+
+        actor.flags.fail("land failed")
+        let next = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        // The second begin's step settles, and answers its own caller with the land's failure.
+        #expect(await raceHangBound(next).map(outcome) == "\(FlowError.landFailed("land failed"))")
+        #expect(await actor.lostWaits == 0, "the check ran in a step that settled")
+
+        await actor.send(.flowEnd)
+        #expect(await raceHangBound(flow).map(outcome) == "\(FlowError.landFailed("land failed"))")
+        #expect(await actor.lostWaits == 0)
+        #expect(await actor.flowsOnRecord == 0)
     }
 
     /// The host breaks the rule: it releases the flow's key with `Turn.release(where:)`, which

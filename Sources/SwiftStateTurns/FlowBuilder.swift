@@ -219,6 +219,9 @@ func flowCast<T>(_ value: any FlowValue, _ mismatch: (any FlowValue) -> String) 
 /// ```
 package struct Flow<M: FlowHost, Phase: FlowPhase, Origin, Call: FlowValue, Carried: FlowValue, Waits: FlowWaitPolicy>: Sendable {
     var parts: FlowParts<M, Phase>
+
+    /// How many of the links so far claim a scope (`supersedes:`): what `end()` checks (D46).
+    package var claimingLinks: Int { parts.claims }
 }
 
 extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, Call == Carried {
