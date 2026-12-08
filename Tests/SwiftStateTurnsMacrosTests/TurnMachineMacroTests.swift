@@ -12,6 +12,7 @@ import SwiftSyntaxMacroExpansion
 import SwiftSyntaxMacros
 import Testing
 import SwiftStateTurnsMacros
+import PlainDataMacroSupport
 
 private func squashed(_ text: String) -> String {
     text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -35,6 +36,25 @@ private func expand(_ source: String, missing: [String] = ["TurnMachine"]) -> (t
 }
 
 private let witness = "static func _turnMachineCheck() { }"
+
+/// `source` expanded with both `@PlainData` and `@TurnMachine`, as a real compile does: each
+/// macro sees the other's attribute on the type.
+private func expandWithPlainData(_ source: String) -> (text: String, messages: [String]) {
+    let sourceFile = Parser.parse(source: source)
+    let context = BasicMacroExpansionContext(
+        sourceFiles: [sourceFile: .init(moduleName: "TestModule", fullFilePath: "test.swift")]
+    )
+    let specs = [
+        "PlainData": MacroSpec(type: PlainDataMacro.self, conformances: [TypeSyntax(stringLiteral: "PlainData")]),
+        "TurnMachine": MacroSpec(type: TurnMachineMacro.self, conformances: [TypeSyntax(stringLiteral: "TurnMachine")]),
+    ]
+    let expanded = sourceFile.expand(
+        macroSpecs: specs,
+        contextGenerator: { BasicMacroExpansionContext(sharingWith: context, lexicalContext: $0.allMacroLexicalContexts()) },
+        indentationWidth: .spaces(4)
+    )
+    return (squashed(expanded.description), context.diagnostics.map(\.message))
+}
 
 @Suite("@TurnMachine expansion")
 struct TurnMachineMacroTests {
@@ -153,6 +173,39 @@ struct TurnMachineMacroTests {
             """)
         #expect(messages == [TurnMachineDiagnostic.notValue.message])
         #expect(!text.contains("_turnMachineCheck"), "\(text)")
+    }
+
+    /// The pair every machine carries: `@PlainData` allows `@TurnMachine` beside it (an extension
+    /// macro that adds no stored value), in either order and in a qualified spelling.
+    @Test("@PlainData and @TurnMachine on one type: both expand, in either order", arguments: [
+        "@PlainData\n@TurnMachine",
+        "@TurnMachine\n@PlainData",
+        "@PlainData\n@SwiftStateTurns::TurnMachine",
+        "@PlainData\n@TurnMachine(instantiatedInModule: true)",
+    ])
+    func besidePlainData(attributes: String) {
+        let (text, messages) = expandWithPlainData("""
+            \(attributes)
+            struct Room {
+                var total: Int
+            }
+            """)
+        #expect(messages.isEmpty, "\(messages)")
+        #expect(text.contains("extension Room: SwiftStateTurns::PlainData"), "\(text)")
+        #expect(text.contains("extension Room: SwiftStateTurns::TurnMachine {"), "\(text)")
+        #expect(text.contains(witness), "\(text)")
+    }
+
+    @Test("@TurnMachine qualified by another module is still refused beside @PlainData")
+    func foreignTurnMachineBesidePlainData() {
+        let (_, messages) = expandWithPlainData("""
+            @PlainData
+            @Other::TurnMachine
+            struct Room {
+                var total: Int
+            }
+            """)
+        #expect(messages.contains { $0.hasPrefix("@Other::TurnMachine can't be on a PlainData type") }, "\(messages)")
     }
 
     @Test("The opt-out takes a Boolean literal only")
