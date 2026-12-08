@@ -324,6 +324,23 @@ private func syncTableSyncedFieldTypes<N: StateNodeProtocol>(_: N.Type) -> [Any.
 
 /// `==` on `V`, when `V` is `Equatable`.
 private func syncTableEquality<V>(of type: V.Type) -> ((V, V) -> Bool)? {
+    // The exact types (`syncTableEqualityIsExact`'s list) compare concretely, so their
+    // specializations never open an existential: SILCombine crashed on that path for `Int` (#1117).
+    if V.self == Int.self { return { unsafeBitCast($0, to: Int.self) == unsafeBitCast($1, to: Int.self) } }
+    if V.self == String.self { return { unsafeBitCast($0, to: String.self) == unsafeBitCast($1, to: String.self) } }
+    if V.self == Bool.self { return { unsafeBitCast($0, to: Bool.self) == unsafeBitCast($1, to: Bool.self) } }
+    if V.self == Double.self { return { unsafeBitCast($0, to: Double.self) == unsafeBitCast($1, to: Double.self) } }
+    if V.self == Float.self { return { unsafeBitCast($0, to: Float.self) == unsafeBitCast($1, to: Float.self) } }
+    if V.self == Int8.self { return { unsafeBitCast($0, to: Int8.self) == unsafeBitCast($1, to: Int8.self) } }
+    if V.self == Int16.self { return { unsafeBitCast($0, to: Int16.self) == unsafeBitCast($1, to: Int16.self) } }
+    if V.self == Int32.self { return { unsafeBitCast($0, to: Int32.self) == unsafeBitCast($1, to: Int32.self) } }
+    if V.self == Int64.self { return { unsafeBitCast($0, to: Int64.self) == unsafeBitCast($1, to: Int64.self) } }
+    if V.self == UInt.self { return { unsafeBitCast($0, to: UInt.self) == unsafeBitCast($1, to: UInt.self) } }
+    if V.self == UInt8.self { return { unsafeBitCast($0, to: UInt8.self) == unsafeBitCast($1, to: UInt8.self) } }
+    if V.self == UInt16.self { return { unsafeBitCast($0, to: UInt16.self) == unsafeBitCast($1, to: UInt16.self) } }
+    if V.self == UInt32.self { return { unsafeBitCast($0, to: UInt32.self) == unsafeBitCast($1, to: UInt32.self) } }
+    if V.self == UInt64.self { return { unsafeBitCast($0, to: UInt64.self) == unsafeBitCast($1, to: UInt64.self) } }
+    if V.self == PlayerID.self { return { unsafeBitCast($0, to: PlayerID.self) == unsafeBitCast($1, to: PlayerID.self) } }
     guard let equatable = type as? any Equatable.Type else { return nil }
     func open<E: Equatable>(_: E.Type) -> (V, V) -> Bool {
         // `V` is `E`: the casts are the identity.
