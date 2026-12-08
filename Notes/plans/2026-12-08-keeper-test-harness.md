@@ -365,6 +365,8 @@ Sources and observed output are files under `Notes/plans/probes/2026-12-08-keepe
 - the adapter harness: its milestones, its timers, and its settle, whose list is longer than the keeper's (inbound drains, action-response tasks, repair tasks, the join waiter's timeout, the writer, a router disconnect, a noted failure);
 - how many of the 335 sites `init(adopting:)` accepts (§9).
 
+**Probes (the pull request's rounds, 2026-12-08).** None new: the erratum above lists what the code holds after the review rounds, and each added case's failing run on the code before its fix is quoted in the pull request.
+
 **Probes (rev 5.1, 2026-12-08).** None new; the table above names each probe's files by path. The pull request's tests are its own evidence, listed in its body.
 
 **Probes (rev 5, 2026-12-08).** None new: text only. P5's control is reworded as not showing registration, and P1's count corrected to six runs of seven.
