@@ -16,6 +16,7 @@ on:
     paths:
       - "Notes/plans/README.md"
       - "Notes/plans/*.md"
+      - "Notes/plans/probes/**"
       - "scripts/check-plan-index.sh"
       - "scripts/check-plan-probes.sh"
       - "Notes/solutions/**"
@@ -26,6 +27,7 @@ on:
     paths:
       - "Notes/plans/README.md"
       - "Notes/plans/*.md"
+      - "Notes/plans/probes/**"
       - "scripts/check-plan-index.sh"
       - "scripts/check-plan-probes.sh"
       - "Notes/solutions/**"
