@@ -111,11 +111,14 @@ struct FlowParts<M: FlowHost, Phase: FlowPhase>: Sendable {
     var name: String
     /// What the flow begins with: the engine checks the host's value against it.
     var call: FlowTypeCheck?
+    /// Whether the flow has a caller: the engine checks the begin against it.
+    var hasCaller: Bool?
     var phases: [Phase] = []
     var links: [FlowLink<M>] = []
     var commitLink: Int?
-    /// Whether a link claims a scope (`supersedes:`), which `.unsuperseded()` rules out.
-    var claimsScope = false
+    /// How many links claim a scope (`supersedes:`): at most one may (D46), and none on a flow
+    /// that declares `.unsuperseded()`.
+    var claims = 0
     /// Whether the flow declared `.unsuperseded()`.
     var unsuperseded = false
     var holds: [String] = []
@@ -136,7 +139,7 @@ struct FlowParts<M: FlowHost, Phase: FlowPhase>: Sendable {
 
     func claiming(_ claims: Bool, taking hold: String?) -> Self {
         var next = self
-        if claims { next.claimsScope = true }
+        if claims { next.claims += 1 }
         if let hold { next.takenHolds.append(hold) }
         return next
     }
@@ -169,6 +172,14 @@ func flowErase<Reply: FlowValue>(_ exit: FlowExit<Reply>) -> FlowExit<any FlowVa
 package func flowScopeError(unsuperseded: Bool, claimsScope: Bool, flow: String) -> String? {
     guard unsuperseded, claimsScope else { return nil }
     return "flow \(flow): .unsuperseded() on a flow with a link that claims a scope (supersedes:)"
+}
+
+/// What is wrong with a flow's claims, or nil: at most one link claims a scope (`supersedes:`).
+/// An instance has one scope, and the engine keeps the first claim, so a second link's claim
+/// would be dropped without a word (#954's D46).
+package func flowClaimsError(claims: Int, flow: String) -> String? {
+    guard claims > 1 else { return nil }
+    return "flow \(flow): \(claims) links claim a scope (supersedes:); an instance has one scope, so one link claims it"
 }
 
 /// What is wrong with a flow's holds, or nil: every hold a link takes (`takesHold:`) is declared
@@ -208,12 +219,15 @@ func flowCast<T>(_ value: any FlowValue, _ mismatch: (any FlowValue) -> String) 
 /// ```
 package struct Flow<M: FlowHost, Phase: FlowPhase, Origin, Call: FlowValue, Carried: FlowValue, Waits: FlowWaitPolicy>: Sendable {
     var parts: FlowParts<M, Phase>
+
+    /// How many of the links so far claim a scope (`supersedes:`): what `end()` checks (D46).
+    package var claimingLinks: Int { parts.claims }
 }
 
 extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, Call == Carried {
     /// A flow started by a caller's `call`. `name` defaults to the phase enum's name.
     package init(_ phase: Phase.Type, on machine: M.Type, call: Call.Type, name: String? = nil) {
-        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self))
+        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self), hasCaller: true)
     }
 }
 
@@ -253,7 +267,7 @@ extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, Call == Carrie
     /// A flow started by a trigger, with no caller: nobody is answered, no gate parks a caller
     /// and there is no commit link. It declares `.uncancellable()` in place of `onCancelled`.
     package init(_ phase: Phase.Type, on machine: M.Type, trigger: Call.Type, name: String? = nil) {
-        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self))
+        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self), hasCaller: false)
     }
 }
 
@@ -269,7 +283,7 @@ extension Flow {
     }
 
     /// A link that decides with no request: `validate` and `apply` run back to back, one segment.
-    /// `supersedes`: the scope its first run claims, read from its input. `takesHold`: a hold its
+    /// `supersedes`: the scope it claims when it runs (once), read from its input. `takesHold`: a hold its
     /// `apply` takes, provisional until the step commits.
     package func validate<Plan: Sendable, Next: FlowValue>(
         _ phase: Phase, yields: Next.Type,
@@ -486,20 +500,23 @@ extension FlowEnding where Failure == NoFailureExit {
 
 extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Cancelled == CancelledExit, Failure == FailureExit {
     /// The finished flow. Traps unless every case of the phase enum names exactly one link, in
-    /// the declared order, the holds match the links' and `.unsuperseded()` fits: a flow is
+    /// the declared order, the holds match the links', `.unsuperseded()` fits and at most one
+    /// link claims a scope: a flow is
     /// checked once, when it is built.
     package func end() -> TypedFlow<M, Origin, Call> {
-        if let error = flowPhaseError(parts.phases, flow: parts.name) { preconditionFailure(error) }
-        if let error = flowScopeError(unsuperseded: parts.unsuperseded, claimsScope: parts.claimsScope, flow: parts.name) {
-            preconditionFailure(error)
+        // `fatalError`, so the message names the flow in a release build too.
+        if let error = flowPhaseError(parts.phases, flow: parts.name) { fatalError(error) }
+        if let error = flowScopeError(unsuperseded: parts.unsuperseded, claimsScope: parts.claims > 0, flow: parts.name) {
+            fatalError(error)
         }
-        if let error = flowHoldsError(declared: parts.holds, taken: parts.takenHolds, flow: parts.name) { preconditionFailure(error) }
+        if let error = flowClaimsError(claims: parts.claims, flow: parts.name) { fatalError(error) }
+        if let error = flowHoldsError(declared: parts.holds, taken: parts.takenHolds, flow: parts.name) { fatalError(error) }
         guard let onDrain = parts.onDrain, let onSuperseded = parts.onSuperseded,
               let onCancelled = parts.onCancelled, let onFailure = parts.onFailure else {
-            preconditionFailure("flow \(parts.name): an exit is missing")
+            fatalError("flow \(parts.name): an exit is missing")
         }
         return TypedFlow(definition: FlowDefinition(
-            name: parts.name, links: parts.links, call: parts.call, commitLink: parts.commitLink, holds: parts.holds,
+            name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller, commitLink: parts.commitLink, holds: parts.holds,
             onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure))
     }
 }
@@ -516,29 +533,66 @@ package struct FlowSet<M: FlowHost>: Sendable {
     package private(set) var definitions: [FlowDefinition<M>] = []
     package init() {}
 
-    /// Adds `flow` and returns its start: the typed way to begin it.
+    /// Adds `flow` and returns its start: the typed way to begin it. Each registration mints its
+    /// own token, carried by the stored definition and by the start. A `FlowSet` is a value: a
+    /// copy keeps the registrations made before it, whose starts stay valid in both copies, and
+    /// what each copy adds afterwards is its own.
     package mutating func add<Origin, Call>(_ flow: TypedFlow<M, Origin, Call>) -> FlowStart<M, Origin, Call> {
-        definitions.append(flow.definition)
-        return FlowStart(index: definitions.count - 1)
+        let token = FlowSetToken()
+        var definition = flow.definition
+        definition.owner = token
+        definitions.append(definition)
+        return FlowStart(index: definitions.count - 1, name: definition.name, owner: token)
     }
 }
 
 /// A flow's start in its host's `FlowSet`: it carries the flow's origin and the type it begins
 /// with, so `flowBegin` takes a caller exactly for a caller's flow, and the flow's own call
 /// type. A start is used with the set that made it, and is kept where the definitions are (the
-/// behavior, built once): it is an index, not model state.
+/// behavior, built once): it is an index, the flow's name and its registration's token, not
+/// model state. `flowBegin` checks that the host's definition at that index is the one this
+/// start was made for (the same `add`), so a start handed to another set's host stops with both
+/// flows named instead of beginning whichever flow sits at its index: also when the two flows
+/// share index, origin, call type and name, and also for a copy of the set that added its own
+/// flow at that index afterwards.
 package struct FlowStart<M: FlowHost, Origin, Call: FlowValue>: Sendable {
     let index: Int
+    let name: String
+    let owner: FlowSetToken
+}
+
+/// What is wrong with a start used against the host's `definitions` (each with its name, and
+/// whether it is the one the start was made for), or nil: the index is in range and that
+/// definition is the start's own.
+package func flowStartError(index: Int, name: String, definitions: [(name: String, sameAdd: Bool)]) -> String? {
+    guard definitions.indices.contains(index) else {
+        return "flow \(name): its start is at \(index), and the host has \(definitions.count) flows: a start is used with the set that made it"
+    }
+    if definitions[index].sameAdd { return nil }
+    return "flow \(name): its start is at \(index), where the host has flow \(definitions[index].name) from another add: a start is used with the set that made it"
 }
 
 extension FlowHost {
     /// Begins a caller's flow for `caller` with `value`.
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ turn: inout Turn<Self>) {
+        checkStart(start.index, start.name, start.owner, turn.behavior)
         flowBegin(start.index, caller: caller, value: value, &turn)
     }
 
     /// Begins a trigger's flow with `value`: nobody is answered.
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ turn: inout Turn<Self>) {
+        checkStart(start.index, start.name, start.owner, turn.behavior)
         flowBegin(start.index, caller: nil, value: value, &turn)
+    }
+
+    /// A start from another set is the host's own wiring, not a value a worker sent: it stops
+    /// the process, naming both flows, in a release build too (`fatalError` prints its message
+    /// there; `preconditionFailure` doesn't).
+    func checkStart(_ index: Int, _ name: String, _ owner: FlowSetToken, _ behavior: Behavior) {
+        let definitions = Self.flowDefinitions(behavior)
+        if definitions.indices.contains(index), definitions[index].owner === owner { return }
+        // The list is built only for the message.
+        let listed = definitions.map { (name: $0.name, sameAdd: $0.owner === owner) }
+        fatalError(flowStartError(index: index, name: name, definitions: listed) ?? "flow \(name): its start doesn't fit the host's flows")
     }
 }

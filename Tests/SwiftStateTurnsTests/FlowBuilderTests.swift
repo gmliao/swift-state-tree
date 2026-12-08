@@ -791,20 +791,192 @@ struct FlowBuilderTests {
         await actor.send(.end)
     }
 
-    @Test("A caller's flow begun with no caller ends where its gate would park one: the framework's answer, its hold released")
+    @Test("A caller's flow begun with no caller is refused at the begin: the framework's answer, and no link runs")
     func callersFlowBegunWithNoCaller() async {
         let seen = Seen()
         let actor = FlowProbeActor([typedJoin(seen)])
         await actor.send(.trigger(definition: 0, value: 7))
         #expect(await actor.flows.isEmpty)
-        // The intake ran; the gate's wait ended the instance, and no exit body ran for it.
-        #expect(seen.all == ["intake plan 70"])
+        #expect(seen.all == [], "a link ran before the origin was checked")
         #if DEBUG
-        #expect(await actor.flows.exitLog == ["f1 framework(noCaller(link: 1))"])
+        #expect(await actor.flows.exitLog == ["f1 framework(noCaller(link: 0))"])
         #endif
         #expect(await actor.flows.mismatches == 1)
         #expect(await actor.reservations == 0)
         #expect(await actor.flows.landFailure == nil)
         await actor.send(.end)
+    }
+
+    @Test("A trigger's flow begun with a caller is refused at the begin: the caller gets the framework's answer, not the flow's value")
+    func triggersFlowBegunWithACaller() async {
+        let actor = FlowProbeActor([triggeredFlow()])
+        let task = call(actor, 3)
+        guard await actor.fixture.reach("begun #1") else { return }
+        // Read the begin's step first: a caller that was let in parks on the flow's timer, and
+        // its answer would only come at the hang bound.
+        let refused = await actor.flows.isEmpty
+        #expect(refused, "the trigger's flow began with a caller")
+        #expect(await actor.flows.mismatches == 1)
+        guard refused else {
+            await actor.send(.end)
+            return
+        }
+        #expect(await answer(task) == "\(FlowError.callerOfATrigger)")
+        #expect(await actor.committed == [])
+        await actor.send(.end)
+    }
+
+    @Test("A hand-built definition states no origin: begun with no caller, it ends where its gate would park one")
+    func handBuiltGateWithNoCaller() async {
+        let seen = Seen()
+        let gate: FlowLink<FlowProbeMachine> = .gate("takeover", maxRuns: 2) { _, value, wake in
+            seen.note("gate ran")
+            return wake.isFirst ? .wait("leave", timeout: nil) : .open(value)
+        }
+        let definition = FlowDefinition<FlowProbeMachine>(
+            name: "handBuilt", links: [gate],
+            onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+            onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+            onCancelled: { _, _ in .failed(CancellationError()) },
+            onFailure: { _, _, error in
+                seen.note("onFailure ran")
+                return .failed(error)
+            })
+        let actor = FlowProbeActor([definition])
+        await actor.send(.trigger(definition: 0, value: 7))
+        #expect(await actor.flows.isEmpty)
+        #expect(seen.all == ["gate ran"])
+        #expect(await actor.flows.mismatches == 1)
+        #if DEBUG
+        #expect(await actor.flows.exitLog == ["f1 framework(noCaller(link: 0))"])
+        #endif
+        await actor.send(.end)
+    }
+
+    @Test("The builder counts each link that claims a scope, which is what end() checks")
+    func claimsCount() {
+        let none = Flow(TwoLink.self, on: FlowProbeMachine.self, call: Int.self)
+            .validate(.first, yields: Int.self) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+        let one = Flow(TwoLink.self, on: FlowProbeMachine.self, call: Int.self)
+            .validate(.first, yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+        // D46's shape: one scope per item, then one for the group.
+        let two = one
+            .validate(.second, yields: Int.self, supersedes: { _ in FlowScope("group") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+        #expect(none.claimingLinks == 0)
+        #expect(one.claimingLinks == 1)
+        #expect(two.claimingLinks == 2)
+        #expect(flowClaimsError(claims: two.claimingLinks, flow: "two") != nil, "a flow with two claiming links would build")
+    }
+
+    @Test("A flow's claims check: at most one link claims a scope")
+    func claimsCheck() {
+        #expect(flowClaimsError(claims: 0, flow: "join") == nil)
+        #expect(flowClaimsError(claims: 1, flow: "join") == nil)
+        let message = flowClaimsError(claims: 2, flow: "join") ?? ""
+        #expect(message.contains("join") && message.contains("2 links"), "\(message)")
+    }
+
+    @Test("A start made by another set stops the process, naming its flow and the flow at its index")
+    func startOfAnotherSet() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            var mine = FlowSet<FlowProbeMachine>()
+            _ = mine.add(typedJoinFlow())
+            var other = FlowSet<FlowProbeMachine>()
+            let foreign = other.add(triggeredTypedFlow())
+            // `foreign` is at index 0 of its own set, where this host has the join.
+            let actor = FlowProbeActor(mine.definitions)
+            await actor.send(.fire(foreign, value: 3))
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow TriggerLink") && text.contains("flow JoinLink from another add"), "\(text)")
+    }
+
+    @Test("end() stops on a flow whose two validate links both claim a scope, one of each spelling, and names the count")
+    func twoClaimingLinksStop() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            // D46's shape: one scope per item, then one for the group. The second link is the
+            // commit link's spelling, so both `validate` forms are counted.
+            _ = Flow(TwoLink.self, on: FlowProbeMachine.self, call: Int.self)
+                .validate(.first, yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+                .validate(.second, yields: Int.self, commits: .cancelContract, supersedes: { _ in FlowScope("group") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+                .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+                .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+                .onCancelled { _, _ in .failed(CancellationError()) }
+                .onFailure { _, _, error in .failed(error) }
+                .end()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow TwoLink") && text.contains("2 links claim a scope"), "\(text)")
+    }
+
+    @Test("A caller's start made by another set stops the process too, naming both flows")
+    func callersStartOfAnotherSet() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            var mine = FlowSet<FlowProbeMachine>()
+            _ = mine.add(triggeredTypedFlow())
+            var other = FlowSet<FlowProbeMachine>()
+            let foreign = other.add(typedJoinFlow())
+            // `foreign` is at index 0 of its own set, where this host has the trigger's flow.
+            let actor = FlowProbeActor(mine.definitions)
+            _ = try? await actor.sendAndWait(.call(foreign, value: 7), cancellation: .ignoresCancel)
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow JoinLink") && text.contains("flow TriggerLink from another add"), "\(text)")
+    }
+
+    @Test("A start of a twin set stops the process: the same flow at the same index of another set isn't this host's")
+    func startOfATwinSet() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            // Two sets built alike: the same flow, index, origin, call type and name.
+            var mine = FlowSet<FlowProbeMachine>()
+            _ = mine.add(triggeredTypedFlow())
+            var twin = FlowSet<FlowProbeMachine>()
+            let foreign = twin.add(triggeredTypedFlow())
+            let actor = FlowProbeActor(mine.definitions)
+            await actor.send(.fire(foreign, value: 3))
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow TriggerLink from another add"), "\(text)")
+    }
+
+    @Test("A start of a diverged copy stops the process: two copies of a set that each added a flow afterwards don't share that start")
+    func startOfADivergedCopy() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            var base = FlowSet<FlowProbeMachine>()
+            _ = base.add(typedJoinFlow())
+            // Two copies, each adding its own flow at index 1.
+            var mine = base
+            _ = mine.add(triggeredTypedFlow())
+            var theirs = base
+            let foreign = theirs.add(triggeredTypedFlow())
+            let actor = FlowProbeActor(mine.definitions)
+            await actor.send(.fire(foreign, value: 3))
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow TriggerLink from another add"), "\(text)")
+    }
+
+    @Test("A copy of a set keeps the starts made before it: a flow added to the base begins in a copy that added more")
+    func startOfTheBaseInACopy() async {
+        var base = FlowSet<FlowProbeMachine>()
+        let trigger = base.add(triggeredTypedFlow())
+        var copy = base
+        _ = copy.add(typedJoinFlow())
+        let actor = FlowProbeActor(copy.definitions)
+        await actor.send(.fire(trigger, value: 3))
+        #expect(await theRecord(actor)?.definition == 0)
+        #expect(await theRecord(actor)?.timerAt != nil)
+        await actor.send(.end)
+    }
+
+    @Test("A start's check: its index is in the host's flows, and the flow there is the start's own")
+    func startCheck() {
+        let mine = [(name: "join", sameAdd: true), (name: "leave", sameAdd: true)]
+        #expect(flowStartError(index: 1, name: "leave", definitions: mine) == nil)
+        let outOfRange = flowStartError(index: 2, name: "leave", definitions: mine) ?? ""
+        #expect(outOfRange.contains("leave") && outOfRange.contains("2 flows"), "\(outOfRange)")
+        // The same index and the same name, in another set: the name doesn't make it this set's.
+        let twin = flowStartError(index: 1, name: "leave", definitions: [(name: "join", sameAdd: false), (name: "leave", sameAdd: false)]) ?? ""
+        #expect(twin.contains("flow leave from another add"), "\(twin)")
     }
 }
