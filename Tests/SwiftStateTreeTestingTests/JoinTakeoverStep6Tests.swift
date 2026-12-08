@@ -253,8 +253,8 @@ struct JoinTakeoverStep6Tests {
 
     /// The await between intake and the decision: an unverified join passes intake while the
     /// player is absent; the player joins while its CanJoin resolver runs.
-    @Test("a player who joins while an unverified join's CanJoin resolver runs isn't pushed out by it")
-    func entryAppearingDuringCanJoinIsKept() async throws {
+    @Test("a player who joins while an unverified join's CanJoin resolver runs isn't pushed out by it", arguments: [true, false])
+    func entryAppearingDuringCanJoinIsKept(interveningVerified: Bool) async throws {
         let landID = "takeover-window:\(UUID().uuidString)"
         let keeper = LandKeeper<TakeoverState>(definition: takeoverDefaultLand(admitResolver: true), initialState: TakeoverState(), landID: landID)
         let gate = TakeoverGates.gate(for: landID)
@@ -264,7 +264,10 @@ struct JoinTakeoverStep6Tests {
         }
         #expect(await gate.waitForArrivals(1), "the unverified join never reached its CanJoin resolver")
         #expect(await keeper.playerCount() == 0)
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a"))
+        // The player joins meanwhile, by a server-named join or by name: the held join's token
+        // isn't published yet, so either is let in, and its attempt has ended by the release.
+        _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: interveningVerified), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        #expect(await keeper.latestJoinArrivalsForTesting().isEmpty)
         gate.open()
         do {
             _ = try await unverified.value

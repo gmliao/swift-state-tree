@@ -40,7 +40,7 @@ Land("demo", using: GameState.self) {
 
 - 已驗證的 session 可以接管。例：已登入的玩家在第二台裝置開啟遊戲，第一台裝置會被斷線。
 - 未驗證的 session 會被以 `JoinError.alreadyJoined` 拒絕（線上的錯誤碼是 `JOIN_ALREADY_JOINED`）。land 裡的玩家保持不變。沒有這條規則時，任何知道玩家 ID 的 client 都能把那位玩家擠出去。
-- 某位玩家已有一個 join 正在加入途中時，同一位玩家的未驗證 join 也會被同樣地拒絕。先到的那一個保有位置。
+- 某位玩家已有一個 join 通過了 `CanJoin` 檢查、正在加入途中時，同一位玩家的未驗證 join 也會被同樣地拒絕。先通過 `CanJoin` 的那一個保有位置。
 
 `UnverifiedTakeover(true)` 會關閉這兩項拒絕：指名的 join 可以接管，而且最新的 join 勝出。適用於 client 可信任的場合，例如前面有負責認證的 gateway、demo，或測試。
 

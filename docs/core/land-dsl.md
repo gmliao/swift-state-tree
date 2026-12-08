@@ -40,7 +40,7 @@ A session is verified when the server vouches for the player it names: the conne
 
 - A verified session takes over. Example: a signed-in player opens the game on a second device, and the first device is disconnected.
 - A session that isn't verified is refused with `JoinError.alreadyJoined` (`JOIN_ALREADY_JOINED` on the wire). The player in the land stays. Without this rule, any client that knows a player's ID could push that player out.
-- While a join for a player is still on its way in, an unverified join for the same player is refused the same way. The first one keeps its place.
+- While a join for a player has passed its `CanJoin` check and is still on its way in, an unverified join for the same player is refused the same way. The join that passed `CanJoin` first keeps its place.
 
 `UnverifiedTakeover(true)` turns both refusals off: a join by name takes over, and the newest join wins. Use it where the clients are trusted, such as behind a gateway that authenticates them, in a demo, or in a test.
 
