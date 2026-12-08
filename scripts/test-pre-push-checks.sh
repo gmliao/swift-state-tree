@@ -32,27 +32,64 @@ chmod +x "$noswift/swift"
 # expires, as GNU `timeout` does: a hang reads as a failure. Uses `timeout`, else `gtimeout`, else
 # a bash 3.2 watchdog (macOS has neither), so the bound is never dropped.
 bounded() {  # seconds cmd...
-  local seconds=$1 pid watcher rc=0 expired
+  local seconds=$1 pid watcher rc=0 expired monitor=
   shift
-  if command -v timeout > /dev/null; then timeout "$seconds" "$@"; return; fi
-  if command -v gtimeout > /dev/null; then gtimeout "$seconds" "$@"; return; fi
+  if [ -z "${BOUNDED_FORCE_FALLBACK:-}" ]; then  # set by the tests of the watchdog below
+    if command -v timeout > /dev/null; then timeout "$seconds" "$@"; return; fi
+    if command -v gtimeout > /dev/null; then gtimeout "$seconds" "$@"; return; fi
+  fi
   expired="$(mktemp "${TMPDIR:-/tmp}/bounded.XXXXXX")"
   rm -f "$expired"
+  # GNU timeout (coreutils timeout.c) puts itself in a process group of its own with setpgid(0, 0),
+  # starts the command in it and, when the bound expires, signals the whole group with kill(0, sig),
+  # so a child the command started dies with it. bash has no setpgid; job control (`set -m`) gives
+  # each background job a process group of its own, whose id is the job's pid, which `kill -- -pid`
+  # signals the same way. That works in bash 3.2 (macOS) and in bash 5 alike. Monitor mode is on
+  # only while the two jobs start, and its job-status lines are not shown. A command that reads the
+  # terminal would stop in its background group, but these runs read a pipe or a file, never a tty.
+  # Two side effects, as with GNU timeout: Ctrl-C reaches neither the command nor the watcher (they
+  # are not in the terminal's foreground group), and `set -m` may print "child setpgid ...
+  # Operation not permitted" on a rare run (1 in 300 measured); the run is not affected.
+  case $- in *m*) monitor=1 ;; esac
+  set -m
   # An explicit `<&0`: an asynchronous command's stdin is /dev/null otherwise.
   "$@" <&0 &
   pid=$!
-  # The watcher ends its own sleep when it is stopped, so no `sleep` outlives the run.
-  ( trap 'kill "$s" 2> /dev/null; exit 0' TERM
-    sleep "$seconds" & s=$!
-    wait "$s"
+  # The watcher sleeps for the bound, then signals the command's group. Ending it early can't rely
+  # on a TERM trap: measured on bash 3.2, a TERM sent to a subshell that was just forked is either
+  # lost or acted on only after it has forked `sleep`, so a trap leaves that sleep running for the
+  # whole bound (and once, a run hung on the lost signal). So the run ends the watcher with KILL
+  # and then sweeps its process group, which `set -m` made (the watcher is its leader) and which
+  # holds its `sleep`: no leftovers in 300 runs, with the bound expiring or not.
+  ( sleep "$seconds"
     : > "$expired"
-    kill -TERM "$pid" 2> /dev/null ) < /dev/null &
+    kill -TERM -- "-$pid" 2> /dev/null ) < /dev/null &
   watcher=$!
-  wait "$pid" || rc=$?
-  kill -TERM "$watcher" 2> /dev/null
+  [ -n "$monitor" ] || set +m
+  wait "$pid" 2> /dev/null || rc=$?
+  kill -KILL "$watcher" 2> /dev/null
   wait "$watcher" 2> /dev/null || true
+  kill -KILL -- "-$watcher" 2> /dev/null || true
   if [ -e "$expired" ]; then rm -f "$expired"; return 124; fi
   return "$rc"
+}
+
+# The watchdog fallback of `bounded`, forced on whether or not `timeout` exists (BOUNDED_FORCE_FALLBACK):
+# an expired bound must end the command's whole process group, as GNU timeout does, and a run that
+# ends within the bound must leave no `sleep` of the watcher behind. Each test uses a `sleep` whose
+# argument no other process has, so `pgrep -f` finds only its own.
+bounded_case() {  # name, expected exit, seconds, command (a string for sh -c), then the sleep it leaves a mark with
+  local name=$1 want=$2 seconds=$3 command=$4 mark=$5 rc=0 alive
+  [ -z "$only" ] || [[ $name =~ $only ]] || return 0
+  BOUNDED_FORCE_FALLBACK=1 bounded "$seconds" sh -c "$command" < /dev/null || rc=$?
+  sleep 1  # a signalled process needs a moment to be gone
+  alive="$(pgrep -f "sleep $mark\$" || true)"
+  if [ "$rc" = "$want" ] && [ -z "$alive" ]; then
+    echo "ok   $name (exit $rc)"
+  else
+    echo "FAIL $name: exit $rc, wanted $want; still running: ${alive:-none}"; fail=1
+    [ -z "$alive" ] || pkill -f "sleep $mark\$" || true
+  fi
 }
 
 case_() {  # name, expected exit, required output line (grep -E), setup command (run in the clone),
@@ -87,6 +124,13 @@ case_() {  # name, expected exit, required output line (grep -E), setup command 
   fi
 }
 
+# An expired bound signals the command's process group: a child the command started and waits for
+# (`sleep & wait`) must not outlive the run. The same bound with a command that ends in time
+# returns its own exit status and leaves no watcher `sleep` either.
+m1="$((RANDOM % 9000 + 71000))"
+bounded_case bounded-expiry-ends-the-process-group 124 2 "sleep $m1 & wait" "$m1"
+m2="$((RANDOM % 9000 + 81000))"
+bounded_case bounded-in-time-leaves-no-sleep 7 "$m2" 'exit 7' "$m2"
 case_ unchanged 0 '^skip  deep-research and its readers' ':'
 # A hook run from a linked worktree inherits GIT_DIR. Here it names an empty repository: a check
 # that used it would find no merge base (exit 2).
@@ -147,7 +191,7 @@ case_ open-stdin-pipe-checks-checkout 1 '^FAIL  shellcheck' 'printf "#!/usr/bin/
 # went red in CI after a clean pre-push): since the remote head the push replaces. `mkplan` commits
 # r1, a new plan with a Probes section and a Notes section after it, and leaves its sha in $r1;
 # `revise <line>` appends a line to the plan (at the end, in Notes) and commits r2, the pushed HEAD.
-mkplan='mkplan() { printf "# P\n\n## Probes\n\n- none needed: a fixture\n\n## Notes\n\nr1.\n" > Notes/plans/2026-12-04-pre-push-probe.md && printf "| 2026-12-04 | [Pre-push probe](2026-12-04-pre-push-probe.md) | open | fixture |\n" >> Notes/plans/README.md && git add Notes/plans && git -c user.name=t -c user.email=t@t commit -q -m r1 && r1="$(git rev-parse HEAD)"; }; revise() { printf "%s\n" "$1" >> Notes/plans/2026-12-04-pre-push-probe.md && git -c user.name=t -c user.email=t@t commit -qam r2; }'
+mkplan='mkplan() { printf "# P\n\n## Probes\n\nProbes: none — a fixture\n\n## Notes\n\nr1.\n" > Notes/plans/2026-12-04-pre-push-probe.md && printf "| 2026-12-04 | [Pre-push probe](2026-12-04-pre-push-probe.md) | open | fixture |\n" >> Notes/plans/README.md && git add Notes/plans && git -c user.name=t -c user.email=t@t commit -q -m r1 && r1="$(git rev-parse HEAD)"; }; revise() { printf "%s\n" "$1" >> Notes/plans/2026-12-04-pre-push-probe.md && git -c user.name=t -c user.email=t@t commit -qam r2; }'
 case_ plan-revision-without-probes-fails 1 '^FAIL  plan-probes' "$mkplan"'; mkplan && revise "More prose, no Probes entry." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $r1" > "$stdinfile"'
 case_ plan-revision-with-probes-passes 0 '^ok    plan-probes' "$mkplan"'; mkplan && revise "Probes: none — a prose fixture." && echo "refs/heads/x $(git rev-parse HEAD) refs/heads/x $r1" > "$stdinfile"'
 # A new branch has no remote head: the plans are checked since the base's merge base, where the
