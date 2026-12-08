@@ -979,6 +979,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
         self.behavior = KeeperBehavior(
             definition: definition,
+            ops: LandOps(definition),
             config: KeeperConfig(
                 autoStartLoops: autoStartLoops,
                 // Live lands only: re-evaluation replays recorded ticks, its timing is not live load.
@@ -2216,7 +2217,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Takes an action in: decodes it, runs the intake checks, takes its sequence and ticket.
     ///
-    /// An action whose `resolvers:` closure builds at least one value becomes a job, on tick
+    /// An action whose `prepare` stage builds at least one value becomes a job, on tick
     /// and tickless lands: its resolvers run in their own task, and the call returns `.pending`
     /// without waiting for them. The job's completion is a keeper turn (`completeAction`) that
     /// delivers the result like any input, and its outcome is kept in a slot created here,
@@ -3866,8 +3867,7 @@ extension KeeperModel {
         let typeIdentifier = String(describing: type(of: input))
         // Declared by identity, not by name alone: a same-named type from another module or
         // scope isn't the declared one.
-        guard let handler = definition.serverInputHandlers[typeIdentifier],
-              ObjectIdentifier(handler.inputType) == ObjectIdentifier(type(of: input))
+        guard let handler = behavior.ops.serverInput(declaring: type(of: input))
         else { return .refused(.unknownType) }
         guard !side.isDraining else { return .refused(.draining) }
         // Live applies the form the record holds, so replay applies the same value (#387).
@@ -3955,7 +3955,7 @@ extension KeeperModel {
         }
 
         // One handler per event type (#586).
-        guard definition.eventHandlers.contains(where: { $0.canHandle(descriptor.type) }) else {
+        guard behavior.ops.clientEvent(for: descriptor.type) != nil else {
             behavior.logger.error(
                 "No handler found for client event type '\(event.type)'",
                 metadata: [
@@ -4399,8 +4399,8 @@ extension KeeperModel {
         let definition = behavior.definition
         let typeIdentifier = envelope.typeIdentifier
 
-        guard let handlerPosition = definition.actionHandlers.firstIndex(where: { handler in
-            let actionType = handler.getActionType()
+        guard let handlerPosition = behavior.ops.actions.firstIndex(where: { handler in
+            let actionType = handler.actionType
             let actionTypeName = String(describing: actionType)
 
             // Direct type name match (e.g., "AddGoldAction" == "AddGoldAction")
@@ -4429,9 +4429,9 @@ extension KeeperModel {
         }) else {
             throw LandError.actionNotRegistered
         }
-        let handler = definition.actionHandlers[handlerPosition]
+        let handler = behavior.ops.actions[handlerPosition]
 
-        let actionType = handler.getActionType()
+        let actionType = handler.actionType
         guard let actionPayloadType = actionType as? any ActionPayload.Type else {
             throw LandError.actionNotRegistered
         }
@@ -5118,7 +5118,7 @@ extension KeeperModel {
         }
 
         // In reevaluation mode, replay viewers never ran OnJoin so skip OnLeave (no game state to clean).
-        guard behavior.definition.lifetimeHandlers.onLeaveEntry != nil, behavior.config.mode != .reevaluation else {
+        guard behavior.ops.onLeave != nil, behavior.config.mode != .reevaluation else {
             scheduleDestroyIfNeeded(behavior, &side, &outputs)
             return .done
         }
@@ -5354,7 +5354,7 @@ extension KeeperModel {
 
         // In reevaluation mode, replay viewers are observers: add to players for sync but skip OnJoin
         // so they are not added to game state (which would create an extra player in the replay).
-        guard isFirst, behavior.definition.lifetimeHandlers.onJoinEntry != nil, behavior.config.mode != .reevaluation else {
+        guard isFirst, behavior.ops.onJoin != nil, behavior.config.mode != .reevaluation else {
             // No OnJoin input: admitted in the same segment as the insert.
             guard decided.call.admitThroughTransport else {
                 return .done(.inserted(decided.decision, entryGeneration: entryGeneration, admitted: false))
@@ -6299,7 +6299,7 @@ extension KeeperModel {
                 let playerID = lifecycleItem.playerID,
                 let clientID = lifecycleItem.clientID,
                 let sessionID = lifecycleItem.sessionID,
-                let entry = behavior.definition.lifetimeHandlers.onJoinEntry
+                let entry = behavior.ops.onJoin
             else { break }
             let ctx = makeContext(behavior, side,
                 playerID: playerID,
@@ -6319,7 +6319,7 @@ extension KeeperModel {
                 let playerID = lifecycleItem.playerID,
                 let clientID = lifecycleItem.clientID,
                 let sessionID = lifecycleItem.sessionID,
-                let entry = behavior.definition.lifetimeHandlers.onLeaveEntry
+                let entry = behavior.ops.onLeave
             else { break }
             let ctx = makeContext(behavior, side,
                 playerID: playerID,
@@ -6361,19 +6361,19 @@ extension KeeperModel {
         case let .action(actionItem):
             // The handler at the item's position (#700 K1b-1, F9); a hand-built item's is found
             // by its value's type.
-            let handler: AnyActionHandler<State>
+            let handler: LandOps.Action
             if let index = actionItem.handlerIndex {
-                guard behavior.definition.actionHandlers.indices.contains(index.position) else {
+                guard behavior.ops.actions.indices.contains(index.position) else {
                     behavior.logger.error("Handler index out of range", metadata: [
                         "sequence": .stringConvertible(actionItem.sequence),
                         "position": .stringConvertible(index.position),
                     ])
                     return .skipped
                 }
-                handler = behavior.definition.actionHandlers[index.position]
+                handler = behavior.ops.actions[index.position]
             } else {
                 let valueType = type(of: try actionItem.decoded.get())
-                guard let found = behavior.definition.actionHandlers.first(where: { $0.canHandle(valueType) }) else {
+                guard let found = behavior.ops.action(for: valueType) else {
                     behavior.logger.error("Handler not found for action type", metadata: [
                         "actionType": .string(String(describing: valueType)),
                     ])
@@ -6403,7 +6403,7 @@ extension KeeperModel {
                 applied.recordedActions.append(ReevaluationRecordedAction(
                     kind: "action",
                     sequence: actionItem.sequence,
-                    typeIdentifier: String(describing: handler.getActionType()),
+                    typeIdentifier: String(describing: handler.actionType),
                     payload: try actionItem.recorded?.bytes
                         ?? LandKeeper<State>.recordBytes(actionItem.sequence, prepared: preparedRecordBytes) { try LandKeeper<State>.fallbackRecordBytes(decodedAction) },
                     payloadEncoding: actionItem.recorded?.encoding ?? .json,
@@ -6419,7 +6419,7 @@ extension KeeperModel {
             // Execute handler and capture response
             // Throws only from the type check or `validate`, before anything is written (#586).
             let response = try withHandlerStep(behavior, side, ctx) { m, ctx in
-                try handler.run(&m.state, action: decodedAction, ctx: ctx)
+                try handler.run(&m.state, decodedAction, ctx)
             }
             return .action(response: response)
 
@@ -6434,7 +6434,7 @@ extension KeeperModel {
             }
 
             // One handler per event type (#586).
-            guard let handler = behavior.definition.eventHandlers.first(where: { $0.canHandle(descriptor.type) }) else {
+            guard let handler = behavior.ops.clientEvent(for: descriptor.type) else {
                 behavior.logger.error("No handler found for client event", metadata: [
                     "eventType": .string(eventItem.typeIdentifier),
                 ])
@@ -6478,7 +6478,7 @@ extension KeeperModel {
             case .failed(let failure):
                 if case .tooDeep(let limit) = failure {
                     PayloadNesting.noteDroppedClientEvent(
-                        type: String(describing: handler.handledType), PayloadNesting.TooDeep(limit: limit)
+                        type: String(describing: handler.eventType), PayloadNesting.TooDeep(limit: limit)
                     )
                 }
                 return .other
@@ -6486,19 +6486,19 @@ extension KeeperModel {
             // Throws only from `validate`, before anything is written (#586).
             var ranHandler = true
             try withHandlerStep(behavior, side, ctx) { m, ctx in
-                ranHandler = try handler.run(&m.state, event: decoded, ctx: ctx)
+                ranHandler = try handler.run(&m.state, decoded, ctx)
             }
             if !ranHandler {
                 // A hand-built handler whose type differs from its descriptor's: skipped, as when
                 // the handler decoded it (A7's land stop comes with A8's registration refusal).
                 behavior.logger.error("Client event skipped: its handler's type differs from its descriptor's", metadata: [
                     "eventType": .string(eventItem.typeIdentifier),
-                    "handlerType": .string(String(describing: handler.handledType)),
+                    "handlerType": .string(String(describing: handler.eventType)),
                 ])
             }
 
         case let .serverInput(inputItem):
-            guard let handler = behavior.definition.serverInputHandlers[inputItem.typeIdentifier] else {
+            guard let handler = behavior.ops.serverInputs[inputItem.typeIdentifier] else {
                 // Only replay gets here: live refuses an undeclared type at submit.
                 behavior.logger.warning("Server input skipped: the land declares no handler for its type", metadata: [
                     "inputType": .string(inputItem.typeIdentifier),
@@ -6527,7 +6527,7 @@ extension KeeperModel {
             let input = try inputItem.decoded.get()
             // Throws only from `validate`, before anything is written (#586).
             try withHandlerStep(behavior, side, ctx) { m, ctx in
-                try handler.run(&m.state, input: input, ctx: ctx)
+                try handler.run(&m.state, input, ctx)
             }
 
         case .landFailure:
@@ -6930,7 +6930,7 @@ extension KeeperModel {
                 handler = onDestroyWhenEmpty
                 resolvers = handlers.onDestroyWhenEmptyResolverExecutors
             case .onFinalize:
-                guard let entry = handlers.onFinalizeEntry else { continue }
+                guard let entry = behavior.ops.onFinalize else { continue }
                 handler = lifecycleBody(of: entry)
                 // Built from the State the handler will see: OnDestroyWhenEmpty's write is in.
                 resolvers = handlers.onFinalizeResolvers?.build(state, ValidateContext(ctx)) ?? []
@@ -7029,34 +7029,33 @@ extension KeeperModel {
         // client event registrations and handlers disagree (#771), or one holding a node its
         // builder doesn't recognize (#794), fails initialization, as an OnInitialize resolver
         // timeout does, before any handler runs. One cached lookup per state type.
-        let problems = SyncRegistration.cachedProblems(State.self)
+        let registration = behavior.ops.registration
+        let problems = registration.syncProblems
         // #769 §3.4: a live keeper for a land that declares services needs its services value; a
         // replay never calls `resolve`.
         let missingServices = behavior.config.mode == .live && behavior.resolverServices == nil
-            ? definition.servicesType.map { String(reflecting: $0) } : nil
+            ? registration.servicesType.map { String(reflecting: $0) } : nil
         // A value of another type would fail every resolving input with `servicesMismatch`. A land
         // that declares no services takes `NoServices`, which an erased factory can replace too.
         var wrongServices: String?
         if behavior.config.mode == .live, let value = behavior.resolverServices {
-            let declared: Any.Type = definition.servicesType ?? NoServices.self
-            let accepts = definition.acceptsServices ?? { $0 is NoServices }
+            let declared: Any.Type = registration.servicesType ?? NoServices.self
+            let accepts = registration.acceptsServices ?? { $0 is NoServices }
             if !accepts(value) {
                 wrongServices = "declared \(String(reflecting: declared)), given \(String(reflecting: type(of: value)))"
             }
         }
-        if !problems.isEmpty || !definition.duplicateHandlers.isEmpty || !definition.clientEventMismatches.isEmpty
-            || !definition.unrecognizedNodes.isEmpty || !definition.resolverDeclarationProblems.isEmpty
-            || missingServices != nil || wrongServices != nil {
+        if registration.hasProblems || missingServices != nil || wrongServices != nil {
             let error = LandRegistrationError(
-                landType: definition.id,
+                landType: behavior.ops.landID,
                 payload: nil,
                 sync: problems.isEmpty ? nil : SyncRegistrationError(problems: problems),
-                duplicateHandlers: definition.duplicateHandlers,
-                clientEventMismatches: definition.clientEventMismatches,
-                unrecognizedNodes: definition.unrecognizedNodes,
+                duplicateHandlers: registration.duplicateHandlers,
+                clientEventMismatches: registration.clientEventMismatches,
+                unrecognizedNodes: registration.unrecognizedNodes,
                 missingServices: missingServices,
                 wrongServices: wrongServices,
-                resolverDeclarations: definition.resolverDeclarationProblems
+                resolverDeclarations: registration.resolverDeclarationProblems
             )
             behavior.logger.error("❌ The land fails the registration check: the land is torn down", metadata: [
                 "error": .string(error.description),
@@ -7669,7 +7668,7 @@ extension KeeperModel {
         canJoinContext: LandContext?
     ) throws -> KeeperJoinRequest {
         var decision: JoinDecision = .allow(playerID: PlayerID(call.session.playerID))
-        if let canJoinEntry = behavior.definition.lifetimeHandlers.canJoinEntry, let ctx = canJoinContext {
+        if let canJoinEntry = behavior.ops.canJoin, let ctx = canJoinContext {
             // Execute handler synchronously (resolvers already executed above). CanJoin isn't
             // repeated from the record (a viewer joining a reevaluation keeper runs it live), so
             // its draws come from a copy of the land's generator, never written back.
@@ -7763,7 +7762,7 @@ extension KeeperModel {
         _ call: KeeperJoinCall
     ) throws -> KeeperJoinRequest {
         // Call CanJoin handler if defined
-        guard behavior.definition.lifetimeHandlers.canJoinEntry != nil else {
+        guard behavior.ops.canJoin != nil else {
             return try joinDecide(behavior, &side, &outputs, call, canJoinContext: nil)
         }
         let ctx = canJoinContext(behavior, side, call)

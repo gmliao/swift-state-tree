@@ -352,12 +352,7 @@ public struct AnyActionHandler<State: StateNodeProtocol>: LandNode {
     /// Throws only before it writes: the refusal, or `LandError.invalidActionType` for a payload
     /// of another type.
     package func run(_ state: inout State, action: any Sendable, ctx: LandContext) throws -> any ResponsePayload {
-        switch entry.validateApply(&state, action, ctx) {
-        case .applied(let response?): return response
-        case .applied(nil): preconditionFailure("an action's entry returned no response")
-        case .refused(let error): throw error
-        case .wrongType: throw LandError.invalidActionType
-        }
+        try LandOps.Action(actionType: type, entry: entry).run(&state, action, ctx)
     }
 }
 
@@ -397,11 +392,7 @@ public struct AnyClientEventHandler<State: StateNodeProtocol>: LandNode {
     /// descriptor's. That event is skipped, as when it was decoded here (A7 waits for A8).
     /// Throws the refusal, before anything is written.
     package func run(_ state: inout State, event: any ClientEventPayload, ctx: LandContext) throws -> Bool {
-        switch entry.validateApply(&state, event, ctx) {
-        case .applied: return true
-        case .refused(let error): throw error
-        case .wrongType: return false
-        }
+        try LandOps.ClientEvent(eventType: eventType, entry: entry).run(&state, event, ctx)
     }
 }
 

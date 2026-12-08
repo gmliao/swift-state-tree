@@ -120,14 +120,7 @@ public struct AnyServerInputHandler<State: StateNodeProtocol>: LandNode {
 
     /// Validates and, on an accept, applies. Throws the refusal, before anything is written.
     func run(_ state: inout State, input: any ServerInputPayload, ctx: LandContext) throws {
-        switch entry.validateApply(&state, input, ctx) {
-        case .applied: return
-        case .refused(let error): throw error
-        case .wrongType:
-            // The item's value came from this handler's `decode` (at submit, after the type's
-            // identity check, or when replay built it), so it is this handler's type.
-            preconditionFailure("server input \(type(of: input)) applied by the handler for \(inputType)")
-        }
+        try LandOps.ServerInput(inputType: inputType, entry: entry, decodePayload: decodePayload).run(&state, input, ctx)
     }
 }
 
