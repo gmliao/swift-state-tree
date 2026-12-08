@@ -109,6 +109,10 @@ package final class LandOps: Sendable {
     package let tick: (any StagedEntry)?
     /// The sync handler, which reads the state (#1097 step 4).
     package let sync: (any StateReadEntry)?
+    /// AfterFinalize, erased on the state (#1097 step 4, plan §3.1): the snapshot is cast to an
+    /// owned `State` before the handler awaits, since a pointer rebind gives no borrow that lives
+    /// across an `await`.
+    package let afterFinalize: (@Sendable (any StateNodeProtocol, LandContext) async -> Void)?
     /// OnDestroyWhenEmpty's body, as a lifecycle entry (#1097 step 4).
     package let onDestroyWhenEmpty: (any StagedEntry)?
     package let onJoin: (any StagedEntry)?
@@ -129,6 +133,15 @@ package final class LandOps: Sendable {
         onFinalize = handlers.onFinalizeEntry
         tick = handlers.tickHandler.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) }
         sync = handlers.syncHandler.map { TypedStateRead<State>($0) }
+        if let handler = handlers.afterFinalize {
+            afterFinalize = { @Sendable (snapshot: any StateNodeProtocol, ctx: LandContext) async -> Void in
+                // The snapshot is this land's state: an owned copy, taken before the await.
+                let state = snapshot as! State
+                await handler(state, ctx)
+            }
+        } else {
+            afterFinalize = nil
+        }
         onDestroyWhenEmpty = handlers.onDestroyWhenEmpty.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) }
         onJoin = handlers.onJoinEntry
         onLeave = handlers.onLeaveEntry

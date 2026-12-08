@@ -3441,7 +3441,7 @@ struct KeeperOnJoinCapture: Sendable {
 enum KeeperDrainRequest<State: StateNodeProtocol>: Sendable {
     case waitForTick
     case runDestroyResolvers(KeeperDestroyHandlerStep)
-    case runAfterFinalize(KeeperAfterFinalizeStep<State>)
+    case runAfterFinalize(KeeperAfterFinalizeStep)
     /// `onLandDestroyed`, then `drainFinished` and the detach.
     case notifyTransport
 }
@@ -3474,11 +3474,11 @@ struct KeeperDestroyHandlerStep: Sendable {
 }
 
 /// AfterFinalize, with the snapshot it gets.
-struct KeeperAfterFinalizeStep<State: StateNodeProtocol>: Sendable {
-    let snapshot: State
+struct KeeperAfterFinalizeStep: Sendable {
+    let snapshot: any StateNodeProtocol
     let ctx: LandContext
     let random: DeterministicRngService
-    let handler: @Sendable (State, LandContext) async -> Void
+    let handler: @Sendable (any StateNodeProtocol, LandContext) async -> Void
 }
 
 /// The initialization's requests (#700 K2-1b): each segment returns the await it needs.
@@ -6965,8 +6965,8 @@ extension KeeperModel {
                 // Built from the State the handler will see: OnDestroyWhenEmpty's write is in.
                 resolvers = entry.prepare(state, NoEntryInput(), ValidateContext(ctx))
             case .afterFinalize:
-                guard let afterFinalize = handlers.afterFinalize else { continue }
-                return .runAfterFinalize(KeeperAfterFinalizeStep<State>(snapshot: state, ctx: ctx, random: random, handler: afterFinalize))
+                guard let afterFinalize = behavior.ops.afterFinalize else { continue }
+                return .runAfterFinalize(KeeperAfterFinalizeStep(snapshot: state, ctx: ctx, random: random, handler: afterFinalize))
             }
             if !resolvers.isEmpty {
                 return .runDestroyResolvers(KeeperDestroyHandlerStep(
