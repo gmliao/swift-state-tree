@@ -353,6 +353,50 @@ struct KeeperTestHarnessTests {
         #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the parked run was never let go")
     }
 
+    /// The same on a tick land. Letting the run go doesn't end the keeper, and the harness steps
+    /// nothing once it is gone: the kicking join then waits for the tick that applies the kick's
+    /// leave (#1097 step 6), which is the test's to step, as any tick is. With the run still
+    /// parked no tick would end the join.
+    @Test("a dropped harness on a tick land lets its parked runs go: the join behind the leave ends once the test steps the leave's tick")
+    func droppedHarnessLetsRunsGoOnATickLand() async throws {
+        var land: KeeperTestHarness<RigState>? = try await rig(tick: true).land
+        let keeper = try #require(land).keeper
+        land?.hold(.onLeave)
+        let rejoin = try #require(land).begin(join: "p1", client: "b", verified: true)
+        #expect(await land?.settle() == .settled)
+        #expect(!rejoin.isEnded)
+        weak let dropped = land
+        land = nil
+        let stillAlive = dropped != nil
+        try #require(!stillAlive, "something still holds the dropped harness (the hold seam?)")
+        #expect(!rejoin.isEnded, "the join ended with no tick stepped for the kick's leave")
+        // No settle here: the keeper's count of held runs was the harness's to bring back, and
+        // the harness is gone. The test steps ticks until the join ends; each wait is a give-up
+        // bound, not an order.
+        var ticks = 0
+        while !rejoin.isEnded, ticks < 40 {
+            await keeper.stepTickOnce()
+            ticks += 1
+            _ = await rejoin.ended.wait(giveUp: { try? await safeTaskSleep(for: .milliseconds(50)) })
+        }
+        #expect(rejoin.isEnded, "the parked run was never let go: \(ticks) ticks didn't end the join")
+        await keeper.forceShutdown()
+    }
+
+    /// A join still waiting for the leave's tick when the land is shut down is answered by the
+    /// shutdown, with no tick: nothing is left parked.
+    @Test("a dropped harness on a tick land, then a shutdown: the join behind the leave is answered without a tick")
+    func droppedHarnessThenShutdownAnswersTheWaitingJoin() async throws {
+        var land: KeeperTestHarness<RigState>? = try await rig(tick: true).land
+        let keeper = try #require(land).keeper
+        land?.hold(.onLeave)
+        let rejoin = try #require(land).begin(join: "p1", client: "b", verified: true)
+        #expect(await land?.settle() == .settled)
+        land = nil
+        await keeper.forceShutdown()
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the shutdown left the join parked")
+    }
+
     @Test("a hold left armed fails finish by name, and its runs are let go")
     func finishNamesAnOpenHold() async throws {
         // Tickless, for the same reason as `droppedHarnessLetsRunsGo`.

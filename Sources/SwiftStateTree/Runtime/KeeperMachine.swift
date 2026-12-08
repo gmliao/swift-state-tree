@@ -2053,6 +2053,11 @@ extension KeeperModel {
         guard case let .answered(retirement) = callOut(behavior, &side, &outputs, { _, _ in
             port.retireSessionInStep(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, recordsSyncStream: recordsSyncStream)
         }), !retirement.syncStreamDrafts.isEmpty else { return }
+        // On a tickless land this step isn't an input turn, so the clear joins the recorder's
+        // open record and is cut with the next turn's end: the kick's OnLeave input when it
+        // queues one, else the join's own turn, else (the join failed and nothing was queued)
+        // the next turn of the land, or a read of the frames or a save, which close the open
+        // record. The clear is never lost; only where the record is cut differs.
         let before = behavior.reentrySentinel.reentryViolations
         recordSyncStream(behavior, side, retirement.syncStreamDrafts)
         if behavior.reentrySentinel.reentryViolations != before {

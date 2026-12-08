@@ -2103,12 +2103,17 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         endedSessions.insert(old)
         memberJoinAttempts.removeValue(forKey: old)
         supersededSessionCount += 1
-        logger.info("Session superseded by a newer join of its player", metadata: [
-            "playerID": .string(playerID.rawValue),
-            "supersededSessionID": .string(old.rawValue),
-            "newSessionID": .string(newSessionID?.rawValue ?? "(the takeover in flight)"),
-            "supersededTotal": .stringConvertible(supersededSessionCount),
-        ])
+        // Written after the sync commit in progress, when there is one: a kick's retirement
+        // runs this inside the keeper's step.
+        let total = supersededSessionCount
+        logAfterCommit { [logger] in
+            logger.info("Session superseded by a newer join of its player", metadata: [
+                "playerID": .string(playerID.rawValue),
+                "supersededSessionID": .string(old.rawValue),
+                "newSessionID": .string(newSessionID?.rawValue ?? "(the takeover in flight)"),
+                "supersededTotal": .stringConvertible(total),
+            ])
+        }
         closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded)
     }
 
@@ -2162,8 +2167,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     ///
     /// It holds until the keeper acts on the player: every writer of `memberJoinAttempts` and of
     /// the player's member sessions runs in the membership queue, which `performJoinQueued`
-    /// holds for the whole keeper join, or synchronously inside this join (its admission). No
-    /// other adapter reaches this keeper.
+    /// holds for the whole keeper join, or synchronously inside a keeper step: this join's
+    /// admission, and a kick's retirement of the old session (`retireSessionIsolated`, which
+    /// can be another join's kick when that join was made on the keeper directly). No other
+    /// adapter reaches this keeper.
     func refusesResolvedJoinIsolated(playerID: PlayerID, sessionID: SessionID) -> Bool {
         guard let attempt = expectedAdmissions[sessionID]?.joinAttempt else { return false }
         return staleJoinAttempt(attempt, sessionID: sessionID, playerID: playerID)
