@@ -423,22 +423,24 @@ struct SupersedeCloseOrderTests {
     func retirementFenceByPlayerAndGeneration() async throws {
         let f = await SupersedeFixture()
         try await f.join(a, ca, HeldSendConnection())
-        let generation = try #require(await f.adapter.admittedEntryGenerationForTesting(a), "the session was registered without its entry's generation")
+        // The entry's generation, read from the keeper; the matching call below shows it is the
+        // one the session was admitted under.
+        let generation = try #require(await f.keeper.playerServiceGenerationsForTesting().players[f.player])
         let joining = SessionID("joining")
 
-        await f.adapter.retireSessionForTesting(playerID: PlayerID("someone-else"), sessionID: a, entryGeneration: generation, joiningSessionID: joining)
+        await f.adapter.retire(playerID: PlayerID("someone-else"), sessionID: a, entryGeneration: generation, joiningSessionID: joining)
         #expect(await f.adapter.supersededSessionCount == 0, "a retirement for another player ended the session")
         #expect(await f.adapter.membershipSessionIDs(for: f.player) == [a])
 
-        await f.adapter.retireSessionForTesting(playerID: f.player, sessionID: a, entryGeneration: Epoch(rawValue: generation.rawValue + 1), joiningSessionID: joining)
+        await f.adapter.retire(playerID: f.player, sessionID: a, entryGeneration: Epoch(rawValue: generation.rawValue + 1), joiningSessionID: joining)
         #expect(await f.adapter.supersededSessionCount == 0, "a retirement for another generation of the entry ended the session")
         #expect(await f.adapter.membershipSessionIDs(for: f.player) == [a])
 
-        await f.adapter.retireSessionForTesting(playerID: f.player, sessionID: a, entryGeneration: generation, joiningSessionID: joining)
+        await f.adapter.retire(playerID: f.player, sessionID: a, entryGeneration: generation, joiningSessionID: joining)
         #expect(await f.adapter.supersededSessionCount == 1)
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         // A repeated call finds nothing left.
-        await f.adapter.retireSessionForTesting(playerID: f.player, sessionID: a, entryGeneration: generation, joiningSessionID: joining)
+        await f.adapter.retire(playerID: f.player, sessionID: a, entryGeneration: generation, joiningSessionID: joining)
         #expect(await f.adapter.supersededSessionCount == 1)
         await f.keeper.forceShutdown()
     }
@@ -623,5 +625,13 @@ struct CloseDecisionOrderTests {
         #expect(await !old.events.contains(.sent(error)), "the error went out after the 4016")
         #expect(await old.closes == [SessionClose.Code.landFailed])
         await f.keeper.forceShutdown()
+    }
+}
+
+/// The adapter's retirement, called from the fence case in the adapter's isolation.
+private extension TransportAdapter {
+    /// The retirement a kick's step makes, called directly.
+    func retire(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID) {
+        retireSessionIsolated(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, clears: SyncStreamClearSink(recordsSyncStream: false))
     }
 }

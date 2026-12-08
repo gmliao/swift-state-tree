@@ -3748,18 +3748,6 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         (expectedAdmissions[sessionID] != nil, memberJoinAttempts[sessionID] != nil)
     }
 
-    /// Tests: the keeper entry generation the session was admitted under, nil when it is no
-    /// member or was registered unfenced.
-    package func admittedEntryGenerationForTesting(_ sessionID: SessionID) -> Epoch? {
-        guard case .entry(let generation)? = membershipCoordinator.admittedTicket(for: sessionID) else { return nil }
-        return generation
-    }
-
-    /// Tests: the retirement a kick's step makes (`retireSessionIsolated`), called directly.
-    package func retireSessionForTesting(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID) {
-        retireSessionIsolated(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, clears: SyncStreamClearSink(recordsSyncStream: false))
-    }
-
     /// Tests: an opaque token for the session's current membership ticket, nil when it has none.
     package func sessionTicketForTesting(_ sessionID: SessionID) -> Ticket<SessionID>? {
         sessionTickets.ticket(for: sessionID)

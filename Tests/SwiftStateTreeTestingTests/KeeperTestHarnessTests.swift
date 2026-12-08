@@ -362,6 +362,7 @@ struct KeeperTestHarnessTests {
         var land: KeeperTestHarness<RigState>? = try await rig(tick: true).land
         let keeper = try #require(land).keeper
         land?.hold(.onLeave)
+        let stepper = await JoinTickStepper(keeper)
         let rejoin = try #require(land).begin(join: "p1", client: "b", verified: true)
         #expect(await land?.settle() == .settled)
         #expect(!rejoin.isEnded)
@@ -370,16 +371,13 @@ struct KeeperTestHarnessTests {
         let stillAlive = dropped != nil
         try #require(!stillAlive, "something still holds the dropped harness (the hold seam?)")
         #expect(!rejoin.isEnded, "the join ended with no tick stepped for the kick's leave")
-        // No settle here: the keeper's count of held runs was the harness's to bring back, and
-        // the harness is gone. The test steps ticks until the join ends; each wait is a give-up
-        // bound, not an order.
-        var ticks = 0
-        while !rejoin.isEnded, ticks < 40 {
-            await keeper.stepTickOnce()
-            ticks += 1
-            _ = await rejoin.ended.wait(giveUp: { try? await safeTaskSleep(for: .milliseconds(50)) })
-        }
-        #expect(rejoin.isEnded, "the parked run was never let go: \(ticks) ticks didn't end the join")
+        // The keeper's count of held runs was the harness's to bring back, and the harness is
+        // gone (#1154): the test brings it back, so the land can settle. With the run still
+        // parked the land would not settle, and the stepper would throw.
+        await keeper.testPort.noteHeldRuns(-1)
+        let ticks = try await stepper.step(untilAnswered: 1, begun: 1)
+        #expect(ticks >= 1, "the join was answered without the leave's tick")
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the parked run was never let go")
         await keeper.forceShutdown()
     }
 
