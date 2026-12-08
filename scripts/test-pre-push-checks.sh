@@ -32,27 +32,62 @@ chmod +x "$noswift/swift"
 # expires, as GNU `timeout` does: a hang reads as a failure. Uses `timeout`, else `gtimeout`, else
 # a bash 3.2 watchdog (macOS has neither), so the bound is never dropped.
 bounded() {  # seconds cmd...
-  local seconds=$1 pid watcher rc=0 expired
+  local seconds=$1 pid watcher rc=0 expired monitor=
   shift
-  if command -v timeout > /dev/null; then timeout "$seconds" "$@"; return; fi
-  if command -v gtimeout > /dev/null; then gtimeout "$seconds" "$@"; return; fi
+  if [ -z "${BOUNDED_FORCE_FALLBACK:-}" ]; then  # set by the tests of the watchdog below
+    if command -v timeout > /dev/null; then timeout "$seconds" "$@"; return; fi
+    if command -v gtimeout > /dev/null; then gtimeout "$seconds" "$@"; return; fi
+  fi
   expired="$(mktemp "${TMPDIR:-/tmp}/bounded.XXXXXX")"
   rm -f "$expired"
+  # GNU timeout (coreutils timeout.c) puts itself in a process group of its own with setpgid(0, 0),
+  # starts the command in it and, when the bound expires, signals the whole group with kill(0, sig),
+  # so a child the command started dies with it. bash has no setpgid; job control (`set -m`) gives
+  # each background job a process group of its own, whose id is the job's pid, which `kill -- -pid`
+  # signals the same way. That works in bash 3.2 (macOS) and in bash 5 alike. Monitor mode is on
+  # only while the two jobs start, and its job-status lines are not shown. A command that reads the
+  # terminal would stop in its background group, but these runs read a pipe or a file, never a tty.
+  case $- in *m*) monitor=1 ;; esac
+  set -m
   # An explicit `<&0`: an asynchronous command's stdin is /dev/null otherwise.
   "$@" <&0 &
   pid=$!
-  # The watcher ends its own sleep when it is stopped, so no `sleep` outlives the run.
-  ( trap 'kill "$s" 2> /dev/null; exit 0' TERM
+  # The watcher ends its own sleep when it is stopped, so no `sleep` outlives the run. A TERM that
+  # arrives before `s` is known (between `sleep &` and `s=$!`) is only recorded by the first trap,
+  # and acted on once `s` exists, so that window can't leave a sleep behind.
+  ( stop=0; s=
+    trap 'stop=1' TERM
     sleep "$seconds" & s=$!
+    trap 'kill "$s" 2> /dev/null; exit 0' TERM
+    if [ "$stop" = 1 ]; then kill "$s" 2> /dev/null; exit 0; fi
     wait "$s"
     : > "$expired"
-    kill -TERM "$pid" 2> /dev/null ) < /dev/null &
+    kill -TERM -- "-$pid" 2> /dev/null ) < /dev/null &
   watcher=$!
-  wait "$pid" || rc=$?
+  [ -n "$monitor" ] || set +m
+  wait "$pid" 2> /dev/null || rc=$?
   kill -TERM "$watcher" 2> /dev/null
   wait "$watcher" 2> /dev/null || true
   if [ -e "$expired" ]; then rm -f "$expired"; return 124; fi
   return "$rc"
+}
+
+# The watchdog fallback of `bounded`, forced on whether or not `timeout` exists (BOUNDED_FORCE_FALLBACK):
+# an expired bound must end the command's whole process group, as GNU timeout does, and a run that
+# ends within the bound must leave no `sleep` of the watcher behind. Each test uses a `sleep` whose
+# argument no other process has, so `pgrep -f` finds only its own.
+bounded_case() {  # name, expected exit, seconds, command (a string for sh -c), then the sleep it leaves a mark with
+  local name=$1 want=$2 seconds=$3 command=$4 mark=$5 rc=0 alive
+  [ -z "$only" ] || [[ $name =~ $only ]] || return 0
+  BOUNDED_FORCE_FALLBACK=1 bounded "$seconds" sh -c "$command" < /dev/null || rc=$?
+  sleep 1  # a signalled process needs a moment to be gone
+  alive="$(pgrep -f "sleep $mark\$" || true)"
+  if [ "$rc" = "$want" ] && [ -z "$alive" ]; then
+    echo "ok   $name (exit $rc)"
+  else
+    echo "FAIL $name: exit $rc, wanted $want; still running: ${alive:-none}"; fail=1
+    [ -z "$alive" ] || pkill -f "sleep $mark\$" || true
+  fi
 }
 
 case_() {  # name, expected exit, required output line (grep -E), setup command (run in the clone),
@@ -87,6 +122,13 @@ case_() {  # name, expected exit, required output line (grep -E), setup command 
   fi
 }
 
+# An expired bound signals the command's process group: a child the command started and waits for
+# (`sleep & wait`) must not outlive the run. The same bound with a command that ends in time
+# returns its own exit status and leaves no watcher `sleep` either.
+m1="$((RANDOM % 9000 + 71000))"
+bounded_case bounded-expiry-ends-the-process-group 124 2 "sleep $m1 & wait" "$m1"
+m2="$((RANDOM % 9000 + 81000))"
+bounded_case bounded-in-time-leaves-no-sleep 7 "$m2" 'exit 7' "$m2"
 case_ unchanged 0 '^skip  deep-research and its readers' ':'
 # A hook run from a linked worktree inherits GIT_DIR. Here it names an empty repository: a check
 # that used it would find no merge base (exit 2).
