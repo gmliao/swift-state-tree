@@ -19,6 +19,7 @@ tags:
   - requested-sync
 related:
   - "#700"
+  - "#1091"
 ---
 
 ## Problem
@@ -45,3 +46,4 @@ The first wait hangs, and so fails, if the core ever keeps the older retry.
 - Before a count wait, assert the count it starts from (or wait for it). A wait for "at most N" means something only when the count is above N at that point.
 - Wait for the exact final count, usually 0, rather than a count that one leftover follow-up satisfies.
 - Run each suite alone in the gate, one suite per process, as well as the full run. A test that depends on another suite's timing or state fails there.
+- A quiescence wait counts pending work, so it doesn't wait for work that has left the count but still runs. In #1091, an ended key closed a follow-up whose gate was still running: `waitForQuiescence(.followUps)` returned at once, and the gate's result stepped a moment later. Wait for the event the work reports when it lands (here the `stale follow-up` diagnostic), not for a count it has already left.
