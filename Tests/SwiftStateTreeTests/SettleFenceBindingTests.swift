@@ -23,7 +23,7 @@ private final class SettlePortFake: LandKeeperSettlePort, @unchecked Sendable {
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-private func isSettled(_ outcome: KeeperSettleTurnOutcome<RoutingPinState>) -> Bool {
+private func isSettled(_ outcome: LandSettleTurnOutcome<RoutingPinState>) -> Bool {
     if case .settled = outcome { return true }
     return false
 }
