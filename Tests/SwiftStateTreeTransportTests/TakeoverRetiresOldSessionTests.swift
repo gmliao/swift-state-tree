@@ -17,12 +17,29 @@ private struct RetireJoinRefused: Error {}
 @PlainData
 struct RetireLoaded: ResolverOutput {}
 
-/// OnJoin's resolver: fails for a session whose ID starts with "bad".
+/// Gates of `RetireLoadResolver`, one per held session ID (the routed lands share one land ID).
+private enum RetireHeldLoads {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
+
+    static func gate(for sessionID: SessionID) -> TestGate {
+        lock.withLock {
+            if let gate = gates[sessionID.rawValue] { return gate }
+            let gate = TestGate()
+            gates[sessionID.rawValue] = gate
+            return gate
+        }
+    }
+}
+
+/// OnJoin's resolver: fails for a session whose ID starts with "bad", and waits on the
+/// session's gate for one whose ID starts with "held".
 private struct RetireLoadResolver: ContextResolver {
     typealias Output = RetireLoaded
 
     static func resolve(ctx: ResolverContext) async throws -> RetireLoaded {
         if ctx.sessionID.rawValue.hasPrefix("bad") { throw RetireJoinRefused() }
+        if ctx.sessionID.rawValue.hasPrefix("held") { await RetireHeldLoads.gate(for: ctx.sessionID).arrive() }
         return RetireLoaded()
     }
 }
@@ -95,34 +112,44 @@ private func retireRouter() async throws -> (WebSocketTransport, LandRouter<Rout
 
 @Suite("A takeover retires the old session at the kick (#1097 step 6)", .timeLimit(.minutes(1)))
 struct TakeoverRetiresOldSessionTests {
-    @Test("A takeover that succeeds: the old socket is closed once, before the new socket's join reply, and the new one stays joined")
+    /// The order is forced, not observed: the new session's OnJoin resolver is held, so its join
+    /// can't go on. At that hold the old session is already retired (the kick's step did it):
+    /// its socket's close is logged, the player has no session, and the new socket has no reply.
+    @Test("A takeover that succeeds: the old session is retired before the join goes on (closed once, no member, no reply yet), and the new one then joins")
     func successfulTakeover() async throws {
         let (transport, router, manager) = try await retireRouter()
         let log = EventLog()
-        let old = SessionID("s-old"), new = SessionID("s-new")
+        let old = SessionID("s-old"), new = SessionID("held-new")
+        let atLoad = RetireHeldLoads.gate(for: new)
+        defer { atLoad.open() }
         await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
         await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
         #expect(await log.waitFor("old join ok"))
         let landID = try #require(await router.getBoundLandID(for: old))
         let container = try #require(await manager.getLand(landID: landID))
+        let adapter = container.transportAdapter
 
-        let slot = try #require(await container.transportAdapter.getPlayerSlot(for: PlayerID("p1")))
+        let slot = try #require(await adapter.getPlayerSlot(for: PlayerID("p1")))
         await transport.handleConnection(sessionID: new, connection: RetireConnection("new", log), authInfo: retireToken)
-        await transport.handleIncomingMessage(sessionID: new, data: retireJoin("join-new"))
-        #expect(await log.waitFor("new join ok"))
-        #expect(await container.transportAdapter.getPlayerSlot(for: PlayerID("p1")) == slot, "the player's slot changed across the takeover")
-        #expect(await log.waitFor { $0.contains { $0.hasPrefix("old close") } }, "the old socket was never closed")
+        let join = Task { await transport.handleIncomingMessage(sessionID: new, data: retireJoin("join-new")) }
+        try #require(await atLoad.waitForArrivals(1), "the takeover's OnJoin resolver never ran")
+        // At the hold: retired, and the join hasn't gone on.
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty, "the old session is still a member while the takeover's join is held")
+        #expect(await adapter.sessionTicketForTesting(old) == nil)
+        #expect(await log.waitFor { $0.contains("old close \(SessionClose.Code.superseded)") }, "the old socket wasn't closed while the takeover's join is held: \(log.events)")
+        #expect(!log.events.contains { $0.hasPrefix("new join") || $0.hasPrefix("new error") }, "\(log.events)")
+        #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == slot, "the slot was released while the takeover is in flight")
 
+        atLoad.open()
+        await join.value
+        #expect(await log.waitFor("new join ok"))
         let events = log.events
-        let closes = events.filter { $0.hasPrefix("old close") }
-        #expect(closes == ["old close \(SessionClose.Code.superseded)"], "\(events)")
-        let closeAt = try #require(events.firstIndex { $0.hasPrefix("old close") })
-        let replyAt = try #require(events.firstIndex(of: "new join ok"))
-        #expect(closeAt < replyAt, "the old socket's close came after the new socket's join reply: \(events)")
+        #expect(events.filter { $0.hasPrefix("old close") } == ["old close \(SessionClose.Code.superseded)"], "\(events)")
         #expect(!events.contains { $0.hasPrefix("new close") }, "\(events)")
-        #expect(await container.transportAdapter.isJoined(sessionID: new))
-        #expect(await container.transportAdapter.membershipSessionIDs(for: PlayerID("p1")) == [new])
-        #expect(await container.keeper.currentState().players == [PlayerID("p1"): "s-new"])
+        #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == slot, "the player's slot changed across the takeover")
+        #expect(await adapter.isJoined(sessionID: new))
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [new])
+        #expect(await container.keeper.currentState().players == [PlayerID("p1"): "held-new"])
     }
 
     /// The plan's "a takeover whose validate refuses": the join fails after its kick. Until the
@@ -184,21 +211,6 @@ struct TakeoverRetiresOldSessionTests {
     }
 }
 
-/// The gate of `RetireHeldLoadResolver`.
-private enum RetireHeldLoad {
-    static let gate = TestGate()
-}
-
-/// OnJoin's resolver that waits on a gate for a session whose ID starts with "held".
-private struct RetireHeldLoadResolver: ContextResolver {
-    typealias Output = RetireLoaded
-
-    static func resolve(ctx: ResolverContext) async throws -> RetireLoaded {
-        if ctx.sessionID.rawValue.hasPrefix("held") { await RetireHeldLoad.gate.arrive() }
-        return RetireLoaded()
-    }
-}
-
 extension TakeoverRetiresOldSessionTests {
     /// The keeper admits a session in the step of its join; the adapter's join then returns
     /// later, after an await. A takeover that retires the session in between leaves no admission
@@ -208,7 +220,7 @@ extension TakeoverRetiresOldSessionTests {
     func aRetiredSessionIsNotAdmittedAgainByItsReturningJoin() async throws {
         let definition = Land("retire-returning", using: RouterTestState.self) {
             Rules {
-                OnJoin(resolvers: RetireHeldLoadResolver.self) { _, _, _ in }
+                OnJoin(resolvers: RetireLoadResolver.self) { _, _, _ in }
             }
         }
         let transport = WebSocketTransport()
@@ -216,7 +228,7 @@ extension TakeoverRetiresOldSessionTests {
         let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "retire-returning")
         await keeper.setTransport(adapter)
         await keeper.awaitInitialization()
-        let atRecord = TestGate(), atLoad = RetireHeldLoad.gate
+        let atRecord = TestGate(), atLoad = RetireHeldLoads.gate(for: SessionID("held-replacement"))
         defer { atRecord.open(); atLoad.open() }
         await keeper.installHolds(HoldRegistry.at(.turnRecord) { await atRecord.arrive() })
         let player = PlayerSession(playerID: "p", isVerified: true)
