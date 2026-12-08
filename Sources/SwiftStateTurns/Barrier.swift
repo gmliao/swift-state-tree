@@ -59,6 +59,13 @@ public enum WaitRefusal: Sendable, Equatable {
     case ended
 }
 
+/// A barrier wait's limit (#954 step 1, package): a budget from the batch's `now`, or an
+/// absolute deadline (a wait filed again keeps the one it had).
+@usableFromInline package enum WaitLimit: Sendable, Equatable {
+    case budget(Duration)
+    case until(TurnInstant)
+}
+
 /// What `Turn.wait` did. A wait that didn't register hands its payload back here, to the step
 /// that tried, which cleans it up and answers the caller.
 public enum WaitOutcome<M: TurnMachine>: Sendable {
@@ -193,6 +200,19 @@ extension Turn {
     public mutating func wait(
         _ caller: InputID, on key: M.BarrierKey, holding payload: M.BarrierPayload, timeout: Duration? = nil
     ) -> WaitOutcome<M> {
+        let outcome = registerWait(caller, on: key, holding: payload, limit: timeout.map { .budget($0) })
+        if case .waiting = outcome { core.onDiagnostic?(.barrierWait) }
+        return outcome
+    }
+
+    /// `wait` without its `.barrierWait` diagnostic, and with the limit either a budget from
+    /// `now` or an absolute deadline (#954 step 1: a flow's commit files its waits here, runs no
+    /// injected code, and reports them after the commit, D27). An absolute deadline at or before
+    /// `now` is expired, like a budget under one nanosecond.
+    @inlinable
+    package mutating func registerWait(
+        _ caller: InputID, on key: M.BarrierKey, holding payload: M.BarrierPayload, limit: WaitLimit?
+    ) -> WaitOutcome<M> {
         if TurnCore<M>.usesMailbox, core.mailReplay != nil {
             fatalError("TurnCore: a replaying core doesn't take barrier waits")
         }
@@ -212,10 +232,17 @@ extension Turn {
         }
         if core.isCancelled(caller) { return .refused(payload, .cancelled) }
         var timer: UInt64?
-        if let timeout {
-            // A budget under one nanosecond is expired, never a zero timer.
-            if timeout < .nanoseconds(1) { return .expired(payload) }
-            let instant = TurnCore<M>.saturatingDeadline(core.segmentNow().nanoseconds, timeout)
+        if let limit {
+            let instant: Int64
+            switch limit {
+            case .budget(let timeout):
+                // A budget under one nanosecond is expired, never a zero timer.
+                if timeout < .nanoseconds(1) { return .expired(payload) }
+                instant = TurnCore<M>.saturatingDeadline(core.segmentNow().nanoseconds, timeout)
+            case .until(let deadline):
+                if deadline <= core.segmentNow() { return .expired(payload) }
+                instant = deadline.nanoseconds
+            }
             core.rt.nextBarrierTimer &+= 1
             let generation = core.rt.nextBarrierTimer
             timer = generation
@@ -226,7 +253,6 @@ extension Turn {
         core.rt.barrierWaiters[caller] = BarrierEntry(key: key, payload: payload, timer: timer)
         core.rt.barrierCounts[key, default: 0] += 1
         core.counters.barrierWaits += 1
-        core.onDiagnostic?(.barrierWait)
         return .waiting
     }
 
@@ -253,6 +279,20 @@ extension Turn {
     @inlinable public func waiterCount(on key: M.BarrierKey) -> Int {
         core.rt.barrierCounts[key] ?? 0
     }
+
+    /// Whether `caller` still waits for its answer now: it has its continuation, no answer is
+    /// fixed for it (nor being fixed by this batch's release, as `wait` reads it), and its
+    /// `.cancelsCall` task isn't cancelled. #954's flows read their caller's
+    /// cancel here, at the seam that acts on it, never from a snapshot carried into a later step
+    /// (#954 step 1, MF-1).
+    @inlinable package func callerWaits(_ caller: InputID) -> Bool {
+        core.waiters[caller] != nil && core.rt.settling[caller]?.answer == nil
+            && (core.rt.releasing.isEmpty || !core.rt.releasing.contains(caller)) && !core.isCancelled(caller)
+    }
+
+    /// #954 step 1a (the `flagOnlyCancel` mutation only): the core's cancel flag alone, which its
+    /// hop clears.
+    @inlinable package func callerCancelFlag(_ caller: InputID) -> Bool { core.isCancelled(caller) }
 }
 
 extension MailTurn {
