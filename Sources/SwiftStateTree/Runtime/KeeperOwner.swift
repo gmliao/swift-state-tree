@@ -176,7 +176,9 @@ extension LiveLandTurns {
             // A closed intake: the land is draining, the keeper's `landShuttingDown`.
             await noteJoinNotTakenForHarness()
             throw JoinError.landShuttingDown
-        } catch let error as TurnError {
+        } catch let error as TurnError where error == .queueFull || error == .withdrawn {
+            // Refused before it stepped, as `.closed` above. `.timedOut` isn't: a call that
+            // stepped can get it, and its step counted it already.
             await noteJoinNotTakenForHarness()
             throw error
         }
@@ -462,8 +464,7 @@ extension LiveLandTurns {
         return KeeperHarnessStanding(
             joinsArrived: hooks.harnessJoinsArrived, joinsFinished: hooks.harnessJoinsFinished,
             effectsInFlight: pendingWork(.effects), heldRuns: hooks.harnessHeldRuns,
-            settleWaitParks: hooks.testWaitParks[.settled, default: 0], settleWaitExits: hooks.testWaitExits[.settled, default: 0],
-            timersArmed: pendingWork(.timers))
+            settleWaitParks: hooks.testWaitParks[.settled, default: 0], settleWaitExits: hooks.testWaitExits[.settled, default: 0])
     }
 
     /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in

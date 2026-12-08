@@ -149,6 +149,8 @@ package enum TurnDriver {
     package static let hangBound: Duration = .seconds(60)
 
     /// Advances until `reached`. Returns the steps taken.
+    /// - `stepName`: what one step is called ("tick"); nil for a machine with no step.
+    /// - `hangBound`: the bound `settle` ran under, for the message.
     /// - `settle`: the machine's settle wait, bounded by the hang bound.
     /// - `reached`: read at a settled point only.
     /// - `step`: one step (one tick); nil when the machine has none (a tickless land), where a
@@ -159,8 +161,9 @@ package enum TurnDriver {
     package static func advance(
         awaiting what: String,
         within bound: StepBound,
-        stepName: String,
+        stepName: String?,
         stepsSoFar: Int,
+        hangBound: Duration,
         settle: () async -> SettleOutcome,
         reached: () async throws -> Bool,
         step: (() async -> Void)?,
@@ -169,24 +172,25 @@ package enum TurnDriver {
     ) async throws -> Int {
         var stepped = 0
         while true {
-            let next = "\(stepName) \(stepsSoFar + stepped + 1)"
+            // A machine with no step (a tickless land) settles before nothing in particular.
+            let point = stepName.map { "settling before \($0) \(stepsSoFar + stepped + 1)" } ?? "settling"
             switch await settle() {
             case .settled:
                 break
             case .ended:
                 if try await whenEnded() { return stepped }
-                throw HarnessFailure("awaited \(what); settling before \(next): the land ended")
+                throw HarnessFailure("awaited \(what); \(point): the land ended")
             case let .unsupported(why):
-                throw HarnessFailure("awaited \(what); settling before \(next): \(why)")
+                throw HarnessFailure("awaited \(what); \(point): \(why)")
             case .hung:
-                throw HarnessFailure("awaited \(what); settling before \(next): not settled after \(hangBound); \(await standing()); hold it or let it finish")
+                throw HarnessFailure("awaited \(what); \(point): not settled after \(hangBound); \(await standing()); hold it or let it finish")
             }
             if try await reached() { return stepped }
             guard let step else {
                 throw HarnessFailure("awaited \(what); the tickless land is settled and nothing can run; \(await standing())")
             }
             guard stepped < bound.steps else {
-                throw HarnessFailure("awaited \(what); unanswered after \(stepped) \(stepName)(s); \(await standing())")
+                throw HarnessFailure("awaited \(what); unanswered after \(stepped) \(stepName ?? "step")(s); \(await standing())")
             }
             await step()
             stepped += 1

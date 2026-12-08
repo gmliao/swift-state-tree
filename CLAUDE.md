@@ -67,7 +67,7 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 ### Testing Structure
 
 - **Swift Testing framework** (not XCTest). Use `@Test("description")` and `#expect()`.
-- Test modules: `SwiftStateTreeTests`, `SwiftStateTreeTransportTests`, `SwiftStateTreeNIOTests`, `SwiftStateTreeMacrosTests`, `SwiftStateTreeDeterministicMathTests`
+- Test modules: `SwiftStateTreeTests`, `SwiftStateTreeTransportTests`, `SwiftStateTreeNIOTests`, `SwiftStateTreeMacrosTests`, `SwiftStateTreeDeterministicMathTests`, `SwiftStateTreeTestingTests`, `SwiftStateTurnsTests`
 - E2E scenarios live in `Tools/CLI/scenarios/{land-type}/` as JSON files
 - Before submitting PRs: `swift test` must pass + E2E tests must pass
 

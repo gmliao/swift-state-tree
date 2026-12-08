@@ -182,7 +182,7 @@ package enum KeeperResolverRunKind: Hashable, Sendable {
 package struct KeeperHarnessSeams: Sendable {
     /// Awaited by a resolver run of the kind before it starts.
     package var resolverHold: (@Sendable (KeeperResolverRunKind) async -> Void)?
-    /// Whether join, leave and action resolver runs take no deadline. A harness-built land is
+    /// Whether initialization, join, leave and action resolver runs take no deadline. A harness-built land is
     /// never settled with a wall-clock deadline armed under a run a test holds or gates.
     package var resolverDeadlinesOff = false
 
@@ -625,15 +625,19 @@ actor LiveLandTurns: TurnActor {
             // which a land failure cancels (#955), then this task's cancellation, read here
             // (Notes/solutions/2026-11-27-a-core-step-reads-the-drivers-task-not-the-callers.md).
             let abandonment = ResolverAbandonment(kind: .onInitialize, counter: counter, metrics: ResolverDeadline.metrics)
+            // An attached test harness's deadline setting covers the initialization's run too.
+            let deadlinesOff = keeperHolds.harness?.resolverDeadlinesOff ?? false
             let makeRun = {
                 Task { () -> Result<LandContext, any Error> in
                     do {
-                        return .success(try await ResolverExecutor.executeInitializeResolvers(
-                            executors: resolving.executors,
-                            resolverContext: resolving.resolverContext,
-                            landContext: resolving.ctx,
-                            abandonment: abandonment
-                        ))
+                        return .success(try await ResolverDeadline.$initOverrideForTesting.withValue(deadlinesOff ? .zero : ResolverDeadline.initOverrideForTesting) {
+                            try await ResolverExecutor.executeInitializeResolvers(
+                                executors: resolving.executors,
+                                resolverContext: resolving.resolverContext,
+                                landContext: resolving.ctx,
+                                abandonment: abandonment
+                            )
+                        })
                     } catch {
                         return .failure(error)
                     }

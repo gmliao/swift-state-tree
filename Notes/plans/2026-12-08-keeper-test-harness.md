@@ -307,7 +307,13 @@ A refused site isn't migrated by one call: its fixture changes, or it moves to a
 - the per-keeper deadline setting, and the refusal of a definition with an empty-room timer;
 - `init(adopting:)` and its refusals, with the one-call migration of the sites where the join is setup.
 
-**Erratum, rev 5.1: what the first pull request holds and what it defers.** It holds the turn driver, the keeper's settle wait and port, joins through `begin`, `leave`, `send` and `jobAnswer`, the hold with its closed protocol (OnLeave tested), the three outcomes, the deadline setting (join, leave and action runs), the refusal of an empty-room timer, the assertion that every keeper effect returns an input, the `ForTesting` ratchet, and one existing suite moved onto it (`TakeoverHandoffTests`). The settle also reads the core's armed timers and refuses a land that has one. Deferred to the pull requests that follow, each with its first test:
+**Erratum, rev 5.1: what the first pull request holds and what it defers.** It holds the turn driver, the keeper's settle wait and port, joins through `begin`, `leave`, `send` and `jobAnswer`, the hold with its closed protocol (OnLeave tested), the three outcomes, the deadline setting (join, leave and action runs), the refusal of an empty-room timer, the assertion that every keeper effect returns an input, the `ForTesting` ratchet, and one existing suite moved onto it (`TakeoverHandoffTests`). After Review's first round on that pull request it also holds:
+- the harness starts and awaits the land's initialization itself, with its deadline off, and names a failed one;
+- the settle refuses while a teardown is requested and not started;
+- a frozen land is refused by name, read in the settle's own step from the keeper's freeze state. Rev 5.1's first form read the core's armed timers, which don't include a barrier wait's timeout; that read is gone;
+- a join the harness didn't begin is refused by name; `leave` refuses under its own hold; a dropped harness lets its parked runs go.
+
+Deferred to the pull requests that follow, each with its first test:
 - `init(adopting:)`, its refusals and the one-call migration;
 - `event` and `serverInput`, and the table rows of §3 they confirm;
 - tests that arm the CanJoin and OnJoin holds (the points are in);
@@ -334,8 +340,8 @@ Sources and observed output are files under `Notes/plans/probes/2026-12-08-keepe
 | Probe | Files | Answer |
 |---|---|---|
 | P1 | `Notes/plans/probes/2026-12-08-keeper-test-harness/P1-prototype-on-main.md`, `Notes/plans/probes/2026-12-08-keeper-test-harness/P1-prototype-on-main.out` | **Verified:** the API's shape compiles against main and drives `TakeoverHandoffTests`' test on a tickless and a tick land with one body; a bound that runs out throws a message naming what was awaited. **Verified:** settling on the keeper's idleness steps ticks on a guess (1 tick for a join that needs none, 2 in one run of 7). |
-| P2 | `P2-fortesting-census.py`, `.out` (same folder) | **Verified:** 385 `…ForTesting` declarations in Sources; by group 148 keeper, 99 adapter and router, 33 turn core, 105 elsewhere. |
-| P3 | `P3-fortesting-kinds.py`, `.out` (same folder) | **Verified:** 359 distinct names. **Assumption:** the split by name into five kinds (37, 51, 80, 186, 5). |
+| P2 | `Notes/plans/probes/2026-12-08-keeper-test-harness/P2-fortesting-census.py`, `Notes/plans/probes/2026-12-08-keeper-test-harness/P2-fortesting-census.out` | **Verified:** 385 `…ForTesting` declarations in Sources; by group 148 keeper, 99 adapter and router, 33 turn core, 105 elsewhere. |
+| P3 | `Notes/plans/probes/2026-12-08-keeper-test-harness/P3-fortesting-kinds.py`, `Notes/plans/probes/2026-12-08-keeper-test-harness/P3-fortesting-kinds.out` | **Verified:** 359 distinct names. **Assumption:** the split by name into five kinds (37, 51, 80, 186, 5). |
 | P4 | `Notes/plans/probes/2026-12-08-keeper-test-harness/P4-settle-by-phase.md`, `Notes/plans/probes/2026-12-08-keeper-test-harness/P4-settle-by-phase.out` | **Verified:** the core's `waitForQuiescence([.followUps, .requests])` does not see the keeper's resolvers (6 of 300 runs stepped a tick on a guess). **Verified, for one script with one call in flight at a time:** counting join and leave resolver effects in flight gives the same ticks in every run. Superseded by P5 for the held case. |
 | P5 | `Notes/plans/probes/2026-12-08-keeper-test-harness/P5-held-resolver-at-rest.md`, `Notes/plans/probes/2026-12-08-keeper-test-harness/P5-held-resolver-at-rest.out` | **Verified:** with one settle wait checked in one segment (arrived, no drain scheduled, effects in flight minus held runs is 0), an OnLeave run held by the harness is at rest: the settle returns, the state is read, 0 ticks are stepped. 300 of 300 in every batch of ten, on both land kinds. **Not shown by its control:** see below. |
 
@@ -358,7 +364,7 @@ Sources and observed output are files under `Notes/plans/probes/2026-12-08-keepe
 - the adapter harness: its milestones, its timers, and its settle, whose list is longer than the keeper's (inbound drains, action-response tasks, repair tasks, the join waiter's timeout, the writer, a router disconnect, a noted failure);
 - how many of the 335 sites `init(adopting:)` accepts (§9).
 
-**Probes (rev 5.1, 2026-12-08).** None new; the table above names the files of P1, P4 and P5 by path. P2 and P3 have Python sources, which the probes check doesn't take as a pair yet, so they keep the short form until it does. The pull request's tests are its own evidence, listed in its body.
+**Probes (rev 5.1, 2026-12-08).** None new; the table above names each probe's files by path. The pull request's tests are its own evidence, listed in its body.
 
 **Probes (rev 5, 2026-12-08).** None new: text only. P5's control is reworded as not showing registration, and P1's count corrected to six runs of seven.
 

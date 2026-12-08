@@ -201,7 +201,7 @@ if let provBaseUrl = getEnvStringOptional(key: ProvisioningEnvKeys.baseUrl) {
 
 ## Testing Guidelines
 - **Framework: Swift Testing** (Swift 6's new testing framework, not XCTest).
-- **Test modules**: `SwiftStateTreeTests` (core), `SwiftStateTreeTransportTests` (transport), `SwiftStateTreeNIOTests` (NIO), `SwiftStateTreeMacrosTests` (macros), `SwiftStateTreeDeterministicMathTests` (deterministic math).
+- **Test modules**: `SwiftStateTreeTests` (core), `SwiftStateTreeTransportTests` (transport), `SwiftStateTreeNIOTests` (NIO), `SwiftStateTreeMacrosTests` (macros), `SwiftStateTreeDeterministicMathTests` (deterministic math), `SwiftStateTreeTestingTests` (the determinism check and the keeper's test harness), `SwiftStateTurnsTests` (the turn core).
 - Add tests under appropriate test module, mirroring the type under test (e.g., `StateTreeTests.swift`).
 - Use `@Test` attribute with descriptive names: `@Test("Description of what is being tested")`.
 - Use `#expect()` for assertions instead of `XCTAssert*`.

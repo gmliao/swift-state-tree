@@ -124,6 +124,9 @@ package enum KeeperSettleOutcome: Sendable, Equatable {
     case settled
     /// The land's core ended.
     case ended
+    /// The land is frozen (`debugFreeze`): it rests, but a freeze's timeout thaws it on its own,
+    /// so a harness doesn't step it.
+    case frozen
     /// The caller's bound ran out first (the facade's answer; the core never gives it).
     case hung
 }
@@ -1240,7 +1243,7 @@ extension KeeperModel: TurnMachine {
                 return
             }
             if testWaitHolds(wait, behavior, &turn) {
-                turn.reply(to: caller, .success(.settle(.settled)))
+                turn.reply(to: caller, .success(.settle(debugFrozen ? .frozen : .settled)))
                 return
             }
         } else if testWaitHolds(wait, behavior, &turn) || !turn.isLive(.land) {
@@ -1278,8 +1281,10 @@ extension KeeperModel: TurnMachine {
         case .inputDrainIdle: !inputDrainScheduled
         case let .requestedSyncWork(atMost): requestedSyncWork <= atMost
         case let .settled(joinsBegun):
-            Self.isSettled(joinsBegun: joinsBegun, arrived: withTestHooks(behavior) { $0.harnessJoinsArrived }, drainScheduled: inputDrainScheduled,
-                           syncWork: requestedSyncWork, effects: turn.untrackedEffectsInFlight, held: withTestHooks(behavior) { $0.harnessHeldRuns })
+            // A frozen land answers at once, as frozen: its thaw is a timer's, not the test's.
+            debugFrozen || Self.isSettled(joinsBegun: joinsBegun, arrived: withTestHooks(behavior) { $0.harnessJoinsArrived }, drainScheduled: inputDrainScheduled,
+                           syncWork: requestedSyncWork, effects: turn.untrackedEffectsInFlight, held: withTestHooks(behavior) { $0.harnessHeldRuns },
+                           teardownPending: drainRequested && drainPhase == .notStarted)
         case .harnessNote: true
         case let .waitCount(kind, atLeast):
             waitCountReached(kind, atLeast: atLeast, arrivals: withTestHooks(behavior) { ($0.initializationArrivals, $0.freezeArrivals) }, &turn)
@@ -1287,10 +1292,15 @@ extension KeeperModel: TurnMachine {
     }
 
     /// A test harness's settle condition (#1136): the joins it began arrived, no input drain is
-    /// scheduled, no sync work is requested, and every untracked effect in flight is a resolver
-    /// run parked on a harness hold.
-    static func isSettled(joinsBegun: Int, arrived: Int, drainScheduled: Bool, syncWork: Int, effects: Int, held: Int) -> Bool {
-        arrived >= joinsBegun && !drainScheduled && syncWork == 0 && effects - held == 0
+    /// scheduled, no sync work is requested, every untracked effect in flight is a resolver run
+    /// parked on a harness hold, and no teardown is pending.
+    ///
+    /// `teardownPending`: a drain was requested and hasn't started. The step that fails the land
+    /// hands the teardown to an owner task, which sends `.drainStart` later; nothing else is
+    /// non-zero in between, so the hand-off itself is counted, in the step that makes it
+    /// (Notes/solutions/2026-12-08-a-settle-predicate-counts-a-hand-off-in-the-step-that-makes-it.md).
+    static func isSettled(joinsBegun: Int, arrived: Int, drainScheduled: Bool, syncWork: Int, effects: Int, held: Int, teardownPending: Bool) -> Bool {
+        arrived >= joinsBegun && !drainScheduled && syncWork == 0 && effects - held == 0 && !teardownPending
     }
 
     /// Answers the parked test waits of `kinds` whose condition now holds, kind by kind in the
@@ -1311,6 +1321,8 @@ extension KeeperModel: TurnMachine {
             let counts = leaveEndWaiters ?? [:]
             let effects = turn.untrackedEffectsInFlight
             let harness = withTestHooks(behavior) { (arrived: $0.harnessJoinsArrived, held: $0.harnessHeldRuns) }
+            let teardownPending = drainRequested && drainPhase == .notStarted
+            let frozen = debugFrozen
             let released = turn.release { key in
                 guard case let .test(wait) = key, wait.kind == kind else { return false }
                 switch wait {
@@ -1318,14 +1330,14 @@ extension KeeperModel: TurnMachine {
                 case .inputDrainIdle: return !drainScheduled
                 case let .requestedSyncWork(atMost): return work <= atMost
                 case let .settled(joinsBegun):
-                    return Self.isSettled(joinsBegun: joinsBegun, arrived: harness.arrived, drainScheduled: drainScheduled, syncWork: work, effects: effects, held: harness.held)
+                    return frozen || Self.isSettled(joinsBegun: joinsBegun, arrived: harness.arrived, drainScheduled: drainScheduled, syncWork: work, effects: effects, held: harness.held, teardownPending: teardownPending)
                 case .harnessNote: return true
                 case let .waitCount(count, atLeast):
                     return Self.waitCountReached(count, atLeast: atLeast, initialization: initialization, freezes: freezes, leaveEndWaiters: counts)
                 }
             }
             endTestWaits(released, behavior)
-            for wait in released { turn.reply(to: wait.caller, .success(kind == .settled ? .settle(.settled) : .done)) }
+            for wait in released { turn.reply(to: wait.caller, .success(kind == .settled ? .settle(debugFrozen ? .frozen : .settled) : .done)) }
         }
     }
 
@@ -3093,7 +3105,9 @@ extension KeeperModel {
             // answered would be counted here too.
             endTestWaits([ended], behavior)
             switch why {
-            case .ended: turn.reply(to: ended.caller, .success(.done))
+            case .ended:
+                // A harness's settle is told the land ended, in its own reply's type (#1136).
+                if case .test(.settled) = ended.key { turn.reply(to: ended.caller, .success(.settle(.ended))) } else { turn.reply(to: ended.caller, .success(.done)) }
             case .withdrawn, .answered: break
             case .timedOut: preconditionFailure("#953: a test wait has no timeout")
             }

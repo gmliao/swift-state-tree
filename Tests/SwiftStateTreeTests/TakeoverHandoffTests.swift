@@ -5,7 +5,8 @@
 // session's leave completes, its save included, before the new session reads: a session
 // handoff drains the old owner's writes before the new owner reads. A regression guard for
 // #1097 step 6, which merges CanJoin and OnJoin and moves the join's resolvers: it must stay
-// green there. The save is held on a `TestGate`, never by timing.
+// green there. Driven through the keeper's test harness (#1136): the save parks on a harness
+// hold, never on timing.
 
 import Foundation
 import Testing
@@ -28,16 +29,9 @@ struct HandoffValue: ResolverOutput {
     let value: String
 }
 
-/// One land's fake store: the OnLeave resolver's save waits on `gate`, then writes; the OnJoin
-/// resolver reads, logs what it read, then arrives at `loads` (open: it only counts the reads).
-/// Keyed by the land's ID, so each test has its own.
+/// One land's fake store: the OnLeave resolver's save writes; the OnJoin resolver reads and logs
+/// what it read. Keyed by the land's ID, so each test has its own.
 private final class HandoffStore: @unchecked Sendable {
-    let gate = TestGate()
-    let loads: TestGate = {
-        let gate = TestGate()
-        gate.open()
-        return gate
-    }()
     private let lock = NSLock()
     private var saved: [String: String] = [:]
     private var readLog: [String] = []
@@ -69,13 +63,12 @@ private enum HandoffStores {
     }
 }
 
-/// The old session's save: held on the gate, then writes the leaving session's mark.
+/// The old session's save: writes the leaving session's mark.
 struct HandoffSaveResolver: ContextResolver {
     typealias Output = HandoffValue
 
     static func resolve(ctx: ResolverContext) async throws -> HandoffValue {
         let store = HandoffStores.store(for: ctx.landID)
-        await store.gate.arrive()
         let mark = "saved-by-\(ctx.clientID.rawValue)"
         store.save(ctx.playerID.rawValue, mark)
         return HandoffValue(value: mark)
@@ -88,9 +81,7 @@ struct HandoffLoadResolver: ContextResolver {
 
     static func resolve(ctx: ResolverContext) async throws -> HandoffValue {
         let store = HandoffStores.store(for: ctx.landID)
-        let value = store.load(ctx.playerID.rawValue, by: ctx.clientID.rawValue)
-        await store.loads.arrive()
-        return HandoffValue(value: value)
+        return HandoffValue(value: store.load(ctx.playerID.rawValue, by: ctx.clientID.rawValue))
     }
 }
 
@@ -120,7 +111,6 @@ struct TakeoverHandoffTests {
         let landID = "takeover-handoff:\(tick ? "tick" : "tickless"):\(UUID().uuidString)"
         let land = try await KeeperTestHarness(makeHandoffDefinition(tick: tick), initialState: HandoffState(), landID: landID)
         let store = HandoffStores.store(for: landID)
-        store.gate.open()
 
         try await land.join("p1", client: "a")
         try await land.advance(until: "p1's load as a", within: .ticks(2)) { $0.loaded == ["p1:a=none"] }
@@ -134,7 +124,10 @@ struct TakeoverHandoffTests {
         #expect(!rejoin.isEnded)
 
         await land.release(.onLeave)
-        _ = try await land.reply(of: rejoin, within: .ticks(4))
+        guard case .allow = try await land.reply(of: rejoin, within: .ticks(4)) else {
+            Issue.record("the rejoin was denied")
+            return
+        }
         try await land.advance(until: "p1's load as b", within: .ticks(2)) { $0.loaded.count == 2 }
 
         #expect(store.reads == ["p1:a=none", "p1:b=saved-by-a"])

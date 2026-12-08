@@ -499,7 +499,7 @@ jobs:
       run: |
         set -o pipefail
         log="$RUNNER_TEMP/keeper-release.log"
-        swift test -c release --filter "LandKeeper|KeeperCensus|Transport|RegistrationValueWalk|SyncRegistration" 2>&1 | tee "$log"
+        swift test -c release --filter "LandKeeper|KeeperCensus|KeeperTestHarness|TakeoverHandoff|Transport|RegistrationValueWalk|SyncRegistration" 2>&1 | tee "$log"
         scripts/check-test-run.sh "$log" "Run the keeper, transport and registration tests in release"
         for budget in "A tick turn with an empty tick handler, no inputs and no transport allocates its budget" \
                       "A tickless action turn with a writing handler allocates its budget"; do
@@ -756,11 +756,21 @@ jobs:
         scripts/gate-close-census.sh
 
     # The test-only hooks in Sources only go down (#1136): a test's wait, hold or read goes
-    # through a harness's port. A needed hook raises scripts/fortesting-baseline.txt in its change.
+    # through a harness's port. A needed hook raises its file's line in
+    # scripts/fortesting-baseline.txt in its change; on a pull request a total above the base
+    # branch's prints `BASELINE RAISED` and a warning.
     - name: ForTesting ratchet
+      shell: bash
       run: |
         python3 scripts/check-fortesting-ratchet.py --self-test
-        python3 scripts/check-fortesting-ratchet.py
+        base=()
+        if [ -n "${GITHUB_BASE_REF:-}" ]; then
+          git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
+          git show FETCH_HEAD:scripts/fortesting-baseline.txt > "$RUNNER_TEMP/fortesting-base.txt" 2>/dev/null \
+            || : > "$RUNNER_TEMP/fortesting-base.txt"
+          base=(--base-baseline "$RUNNER_TEMP/fortesting-base.txt")
+        fi
+        python3 scripts/check-fortesting-ratchet.py "${base[@]}"
 
     # Every reader of a prose-looking file (a .md a test or a build reads) names the exclude of
     # scripts/ci-prose-paths.txt that keeps it out of the prose set (#1061): a prose-only push

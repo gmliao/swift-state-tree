@@ -18,9 +18,10 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     }
 
     /// Waits until the land is settled: the `joinsBegun` joins the harness began have arrived,
-    /// no input drain is scheduled, no sync work is requested, and every untracked effect in
-    /// flight is a resolver run parked on a harness hold. One wait, answered in the step that
-    /// leaves that true. `ended`: the land's core ended. `hung`: `bound` ran out first.
+    /// no input drain is scheduled, no sync work is requested, every untracked effect in flight
+    /// is a resolver run parked on a harness hold, and no teardown is pending. One wait,
+    /// answered in the step that leaves that true. `ended`: the land's core ended. `frozen`: the
+    /// land is in a debug freeze, read in the wait's own step. `hung`: `bound` ran out first.
     package func settle(joinsBegun: Int, within bound: Duration) async -> KeeperSettleOutcome {
         guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a test harness drives a live keeper") }
         let call = Task { await core.settleForHarness(joinsBegun: joinsBegun) }
@@ -63,13 +64,10 @@ package struct KeeperHarnessStanding: Sendable, Equatable {
     /// Settle waits that parked, and that left (answered, withdrawn or ended), since the start.
     package var settleWaitParks = 0
     package var settleWaitExits = 0
-    /// The core's armed timers (`TurnWork.timers`): a barrier wait's timeout among them.
-    package var timersArmed = 0
 
     package init() {}
 
-    init(joinsArrived: Int, joinsFinished: Int, effectsInFlight: Int, heldRuns: Int, settleWaitParks: Int, settleWaitExits: Int, timersArmed: Int) {
-        self.timersArmed = timersArmed
+    init(joinsArrived: Int, joinsFinished: Int, effectsInFlight: Int, heldRuns: Int, settleWaitParks: Int, settleWaitExits: Int) {
         self.joinsArrived = joinsArrived
         self.joinsFinished = joinsFinished
         self.effectsInFlight = effectsInFlight

@@ -28,13 +28,15 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         var armings: [KeeperResolverRunKind: Arming] = [:]
         var nextTicket = 0
         var ticks = 0
+        var hangBound: Duration
         var beforeParkNote: (@Sendable (KeeperResolverRunKind) async -> Void)?
     }
 
     /// The lock's box: a call's task holds it, not the harness, so a parked call doesn't keep
     /// the harness (and its teardown) alive.
     private final class SharedBox: Sendable {
-        private let mutex = Mutex(Shared())
+        private let mutex: Mutex<Shared>
+        init(hangBound: Duration) { mutex = Mutex(Shared(hangBound: hangBound)) }
         func withLock<R>(_ body: (inout Shared) -> R) -> R { mutex.withLock { body(&$0) } }
     }
 
@@ -43,13 +45,14 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     package let hasTicks: Bool
     /// The keeper's port. Tests of the harness itself read the keeper's counts through it.
     package let port: KeeperTestPort<State>
-    private let hangBound: Duration
-    private let shared = SharedBox()
+    private let shared: SharedBox
     /// The begun joins whose task has ended.
     private let callsEnded = HarnessCount()
 
-    /// Creates a live keeper with its loops off and attaches the harness to it.
-    /// - Throws: `HarnessFailure` for a definition the first version refuses.
+    /// Creates a live keeper with its loops off, attaches the harness to it, and waits for its
+    /// initialization, so the first read is of an initialized land.
+    /// - Throws: `HarnessFailure` for a definition the first version refuses, and for a land
+    ///   whose initialization failed.
     package init(
         _ definition: LandDefinition<State>,
         initialState: State,
@@ -62,17 +65,40 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         if definition.lifetimeHandlers.destroyWhenEmptyAfter != nil {
             throw HarnessFailure("KeeperTestHarness: the definition \"\(definition.id)\" sets DestroyWhenEmpty, a wall-clock timer; the harness refuses it in this version")
         }
-        keeper = LandKeeper(
-            definition: definition, initialState: initialState, services: services,
-            autoStartLoops: false, enableLoopPhaseOffset: false, landID: landID)
+        // Built with its initialization deferred: the keeper otherwise starts it from a task of
+        // its own, which a first settle could answer ahead of, and which would run before the
+        // seams below are attached.
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper(
+                definition: definition, initialState: initialState, services: services,
+                autoStartLoops: false, enableLoopPhaseOffset: false, landID: landID)
+        }
+        self.keeper = keeper
         hasTicks = definition.lifetimeHandlers.tickHandler != nil
         port = keeper.testPort
-        self.hangBound = hangBound
-        // Resolver deadlines off, for join, leave and action runs: a run a test holds or gates
-        // isn't at rest while a wall-clock deadline is armed on it. The run's own task takes the
-        // setting, whichever task began the call.
-        await port.attach(KeeperHarnessSeams(resolverHold: { [weak self] kind in await self?.park(kind) }, resolverDeadlinesOff: true))
+        let shared = SharedBox(hangBound: hangBound)
+        self.shared = shared
+        // Resolver deadlines off, for initialization, join, leave and action runs: a run a test
+        // holds or gates isn't at rest while a wall-clock deadline is armed on it. The run's own
+        // task takes the setting, whichever task began the call.
+        // The seam holds the lock's box and the keeper weakly, never the harness: a run parked on
+        // a hold doesn't keep the harness alive, so dropping the harness lets its runs go.
+        await port.attach(KeeperHarnessSeams(
+            resolverHold: { [shared, weak keeper] kind in await Self.park(kind, shared, keeper) },
+            resolverDeadlinesOff: true))
+        do {
+            try await keeper.initialize()
+        } catch {
+            throw HarnessFailure("KeeperTestHarness: the land \"\(definition.id)\" failed its initialization: \(error)")
+        }
     }
+
+    /// The hang bound: it guards a settle that never comes.
+    package var hangBound: Duration { shared.withLock { $0.hangBound } }
+
+    /// Changes the hang bound from here on (a test of the hung outcome shortens it after its
+    /// setup, so the setup keeps the full bound).
+    package func setHangBound(_ bound: Duration) { shared.withLock { $0.hangBound = bound } }
 
     deinit {
         // Runs still parked are let go: a parked worker keeps its core alive.
@@ -84,14 +110,19 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     /// The settle: returns once every join the harness began has arrived and nothing can run
     /// without the test, as the keeper's own wait answers it.
     package func settle() async -> SettleOutcome {
-        switch await port.settle(joinsBegun: shared.withLock { $0.joinsBegun }, within: hangBound) {
+        let begun = shared.withLock { $0.joinsBegun }
+        switch await port.settle(joinsBegun: begun, within: hangBound) {
         case .settled:
-            // The keeper arms no core timer on a land this harness builds: it has no `turn.timer`,
-            // and its one barrier wait with a timeout is the debug freeze's, which the harness
-            // doesn't drive. An armed timer would fire on its own between a settle and a step,
-            // so one that appears is refused here, by name, instead of varying a tick count.
-            let timers = await port.standing().timersArmed
-            return timers == 0 ? .settled : .unsupported("\(timers) core timer(s) armed (a frozen land, or a wait with a timeout); the harness doesn't drive a land whose timers fire on their own")
+            // The keeper counts every join that reaches it, the harness's or not. A join the
+            // test made on the keeper directly would stand in for one of the harness's own in
+            // "the begun joins arrived", so it is refused by name.
+            let arrived = await port.standing().joinsArrived
+            return arrived <= begun ? .settled : .unsupported("\(arrived - begun) join(s) reached the keeper that the harness didn't begin; join through the harness")
+        case .frozen:
+            // The keeper's one wait with a timeout is the debug freeze's: a frozen land thaws on
+            // its own when it passes, between a settle and a step. Read in the settle's own
+            // step, from the keeper's freeze state.
+            return .unsupported("the land is frozen (debugFreeze), and a freeze's timeout thaws it on its own; the harness doesn't drive a frozen land")
         case .ended: return .ended
         case .hung: return .hung
         }
@@ -125,7 +156,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     // MARK: Joins
 
     /// Submits a join without waiting for its reply. `client` names the session too, and is the
-    /// harness's own when nil.
+    /// harness's own when nil. Two joins begun with no settle between them reach the keeper in
+    /// either order: settle between them when their order matters.
     package func begin(join player: String, client: String? = nil, services: LandServices = LandServices()) -> HarnessCall<JoinDecision> {
         let ended = HarnessGate()
         let (ticket, client): (Int, String) = shared.withLock { shared in
@@ -165,7 +197,10 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             // (`joinNotTaken`); when the core is closed and refuses the note too, the settle
             // answers `ended` and `whenEnded` below reads the call itself.
             let finished = await self.port.standing().joinsFinished
-            guard await self.callsEnded.wait(atLeast: finished, giveUp: giveUp) else { return false }
+            guard await self.callsEnded.wait(atLeast: finished, giveUp: giveUp) else {
+                // Never a step: an expired wait says nothing about whether a tick is due.
+                throw HarnessFailure("awaited \(call.label)'s reply; the keeper answered \(finished) join(s) but only \(self.callsEnded.value) of the harness's calls ended within \(self.hangBound); \(await self.standing())")
+            }
             return call.isEnded
         } whenEnded: {
             // An ended land refused it, or will: the call's own refusal is the answer.
@@ -183,7 +218,12 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     // MARK: The other requests, awaited
 
     /// A leave: the keeper's entry, awaited, then a settle.
+    /// With the OnLeave hold armed it refuses: the keeper's leave returns only after its OnLeave
+    /// resolvers, so the call would wait on the hold it can't release.
     package func leave(_ player: String, client: String) async throws {
+        if shared.withLock({ $0.armings[.onLeave] != nil }) {
+            throw HarnessFailure("leave(\(player) as \(client)): the OnLeave hold is armed, and the keeper's leave returns only after its OnLeave resolvers; release the hold first")
+        }
         try await keeper.leave(playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client))
         try await settled("after leave(\(player) as \(client))")
     }
@@ -218,7 +258,9 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
 
     // MARK: Advancing
 
-    /// The ticks stepped so far.
+    /// The ticks stepped so far. Until the harness ties a step to the settle it waited on (the
+    /// generation, deferred), a tick the keeper refused (the land ended between the settle and
+    /// the step) is counted too.
     package var ticksStepped: Int { shared.withLock { $0.ticks } }
 
     /// Settles, then steps `count` ticks, settling after each.
@@ -251,7 +293,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         whenEnded: () async throws -> Bool = { false }
     ) async throws -> Int {
         try await TurnDriver.advance(
-            awaiting: what, within: bound, stepName: "tick", stepsSoFar: ticksStepped,
+            awaiting: what, within: bound, stepName: hasTicks ? "tick" : nil, stepsSoFar: ticksStepped, hangBound: hangBound,
             settle: { await self.settle() },
             reached: reached,
             step: hasTicks ? { await self.stepOneTick() } : nil,
@@ -283,8 +325,9 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         arming.gate.open()
     }
 
-    /// A resolver run at its start, in its worker's task (the keeper's seam).
-    private func park(_ kind: KeeperResolverRunKind) async {
+    /// A resolver run at its start, in its worker's task (the keeper's seam). Static, over the
+    /// lock's box and the keeper: it must not hold the harness while the run is parked.
+    private static func park(_ kind: KeeperResolverRunKind, _ shared: SharedBox, _ keeper: LandKeeper<State>?) async {
         // One critical section chooses the arming and enrols the run in it. In two, a release
         // between them would open the gate without counting this run, and the keeper's count
         // of held runs would stay one too high.
@@ -298,7 +341,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         guard let enrolment else { return }
         await enrolment.beforeNote?(kind)
         // Parked: told to the keeper in a step, where the settle is re-checked.
-        await port.noteHeldRuns(1)
+        await keeper?.testPort.noteHeldRuns(1)
         await enrolment.gate.wait()
     }
 
