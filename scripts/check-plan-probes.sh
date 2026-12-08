@@ -66,6 +66,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 PLANS = "Notes/plans/"
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$")
@@ -88,8 +89,10 @@ NONE_LINE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Probes(?::(?:\\*\\*|__)
 # matched either, by design: whether that settles the point is Review's call.
 # A window between the probe and the deferral ends at a sentence or clause mark, and at a comma
 # that starts a new clause (`, and`, `, but`): "the probes hold, and step 4 is deferred" defers
-# the step, not the probe.
-CLAUSE = r"(?:(?!,\s*(?:and|but)\b)[^.;:])"
+# the step, not the probe. A `, and`/`, but` that continues the probe's own clause (the next word
+# is a verb of it or the deferral: "the probe is pending, and deferred") doesn't end it. The list
+# of clause ends isn't complete: `, so`, `, while`, `and` without a comma and a dash don't end it.
+CLAUSE = r"(?:(?!,\s*(?:and|but)\s+(?!(?:is|are|was|were|deferred|deferral|tbd)\b))[^.;:])"
 DEFERRED = re.compile(r"\bwill (?:be )?probed?\b|\bprobed? later\b|\bprobes? later\b|\bto be probed\b"
                       r"|\bprobes?\b" + CLAUSE + r"{0,40}\bdeferr(?:ed|al)\b|\bprobes?\b" + CLAUSE + r"{0,20}\btbd\b|\btbd\b" + CLAUSE + r"{0,20}\bprobes?\b"
                       r"|\bred tests? in the (?:PR|pull request)\b|\bfirst commit adds? red tests?\b", re.IGNORECASE)
@@ -606,6 +609,13 @@ def self_test():
          probe_plan("Probes: none \u2014 the probe from rev 2 still holds, but step 4 is deferred to #612.\n", {}), []),
         ("`none` with a comma inside the probe's own clause still fails", {plan: base_plan},
          probe_plan("Probes: none \u2014 the probe, for now, is deferred to step 3.\n", {}), [plan]),
+        # Review-2 on #1143: `, and`/`, but` that continue the probe's own clause still defer it.
+        ("`none` with `pending, and deferred` fails", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probe is pending, and deferred to rev 3.\n", {}), [plan]),
+        ("`none` with `failed to build, and is deferred` fails", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probe failed to build, and is deferred to rev 3.\n", {}), [plan]),
+        ("`none` with `not run, but deferred` fails", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probe is not run, but deferred to step 3.\n", {}), [plan]),
         ("`none` with a step that is tbd passes", {plan: base_plan}, probe_plan("Probes: none \u2014 status update: the naming is tbd.\n", {}), []),
         ("`none` saying the probe comes in a later PR passes, by design (Review judges it)", {plan: base_plan},
          probe_plan("Probes: none \u2014 the probe comes in a later PR.\n", {}), []),
@@ -674,6 +684,13 @@ def self_test():
             ok = want in message
             print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {message!r}, wanted {want!r}"))
             failed += not ok
+    # Review-2 on #1143: the deferral pattern's windows stay linear on a 1 MB worst-case line.
+    worst = ("probe , and x " * 80_000)[:1_000_000]
+    started = time.monotonic()
+    DEFERRED.search(worst)
+    took = time.monotonic() - started
+    print(f"{'ok  ' if took < 5 else 'FAIL'} self-test: the deferral pattern scans a 1 MB line in under 5 s" + ("" if took < 5 else f": took {took:.1f} s"))
+    failed += took >= 5
     # #1105, from #1140's review: in a shallow clone, a commit beyond the depth gets a hint.
     with tempfile.TemporaryDirectory() as root:
         full, clone = root + "/full", root + "/clone"
