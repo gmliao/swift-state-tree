@@ -20,8 +20,13 @@
 //                    typealias): only a step is handed one. The attribute `@TurnMachine` is
 //                    never read, so no spelling of it hides a machine, and a machine whose
 //                    steps are in another file than its declaration is covered where its
-//                    steps are. The limit: a file that only declares a machine's stored
-//                    data, with its steps elsewhere, is not a machine's file.
+//                    steps are. The limits: a file that only declares a machine's stored
+//                    data, with its steps elsewhere, is not a machine's file; a step that takes
+//                    its turn through a typealias (`typealias StepTurn = Turn<M>`, then
+//                    `inout StepTurn`) isn't seen, here or in the script. This reader takes any
+//                    tokens after `inout` (`SwiftStateTurns::Turn` too), where the script reads
+//                    one `.` qualifier; the tests decide, so don't tune one to match the other.
+//                    Files read: Sources/, Tests/, Examples/ and Benchmarks/.
 //   isolated         no `assumeIsolated` outside the boundary files listed below, and no more
 //                    calls in a listed file than its count.
 //   unchecked-state  every stored var of TurnCore carries `@exclusivity(unchecked)` under
@@ -718,9 +723,10 @@ func scriptRows(_ name: String, in script: String) -> (rows: [TurnRulesLint.List
 
 @Suite("Turn rules (lint on SwiftSyntax)")
 struct TurnRulesLintTests {
-    @Test("The repository: no finding under Sources, Tests and Examples")
+    @Test("The repository: no finding under Sources, Tests, Examples and Benchmarks")
     func repository() async throws {
-        let files = try swiftFiles(under: turnRulesRoot, in: ["Sources", "Tests", "Examples"])
+        // The trees scripts/lint-turns.sh and check-turns-generic-machines.py read too.
+        let files = try swiftFiles(under: turnRulesRoot, in: ["Sources", "Tests", "Examples", "Benchmarks"])
         // A path change that finds nothing would pass vacuously; these must be read.
         #expect(files.count > 300, "found \(files.count) Swift files under \(turnRulesRoot.path)")
         for needed in [TurnRulesLint.turnCorePath] + TurnRulesLint.allowMarkers.map(\.path) + TurnRulesLint.isolatedBoundaries.map(\.path) {
