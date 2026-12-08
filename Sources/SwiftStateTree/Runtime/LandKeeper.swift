@@ -5118,7 +5118,7 @@ extension KeeperModel {
         }
 
         // In reevaluation mode, replay viewers never ran OnJoin so skip OnLeave (no game state to clean).
-        guard behavior.definition.lifetimeHandlers.onLeave != nil, behavior.config.mode != .reevaluation else {
+        guard behavior.definition.lifetimeHandlers.onLeaveEntry != nil, behavior.config.mode != .reevaluation else {
             scheduleDestroyIfNeeded(behavior, &side, &outputs)
             return .done
         }
@@ -5354,7 +5354,7 @@ extension KeeperModel {
 
         // In reevaluation mode, replay viewers are observers: add to players for sync but skip OnJoin
         // so they are not added to game state (which would create an extra player in the replay).
-        guard isFirst, behavior.definition.lifetimeHandlers.onJoin != nil, behavior.config.mode != .reevaluation else {
+        guard isFirst, behavior.definition.lifetimeHandlers.onJoinEntry != nil, behavior.config.mode != .reevaluation else {
             // No OnJoin input: admitted in the same segment as the insert.
             guard decided.call.admitThroughTransport else {
                 return .done(.inserted(decided.decision, entryGeneration: entryGeneration, admitted: false))
@@ -6299,7 +6299,7 @@ extension KeeperModel {
                 let playerID = lifecycleItem.playerID,
                 let clientID = lifecycleItem.clientID,
                 let sessionID = lifecycleItem.sessionID,
-                let handler = behavior.definition.lifetimeHandlers.onJoin
+                let entry = behavior.definition.lifetimeHandlers.onJoinEntry
             else { break }
             let ctx = makeContext(behavior, side,
                 playerID: playerID,
@@ -6312,14 +6312,14 @@ extension KeeperModel {
                 resolverOutputs: lifecycleItem.heldResolverOutputs
             )
             withHandlerStep(behavior, side, ctx) { m, ctx in
-                handler(&m.state, ctx)
+                _ = entry.validateApply(&m.state, NoEntryInput(), ctx)
             }
         case .leave:
             guard
                 let playerID = lifecycleItem.playerID,
                 let clientID = lifecycleItem.clientID,
                 let sessionID = lifecycleItem.sessionID,
-                let handler = behavior.definition.lifetimeHandlers.onLeave
+                let entry = behavior.definition.lifetimeHandlers.onLeaveEntry
             else { break }
             let ctx = makeContext(behavior, side,
                 playerID: playerID,
@@ -6335,7 +6335,7 @@ extension KeeperModel {
             // the pending items' removal.
             applied.shouldSyncBroadcastOnly = true
             withHandlerStep(behavior, side, ctx) { m, ctx in
-                handler(&m.state, ctx)
+                _ = entry.validateApply(&m.state, NoEntryInput(), ctx)
             }
         }
     }
@@ -6930,8 +6930,8 @@ extension KeeperModel {
                 handler = onDestroyWhenEmpty
                 resolvers = handlers.onDestroyWhenEmptyResolverExecutors
             case .onFinalize:
-                guard let onFinalize = handlers.onFinalize else { continue }
-                handler = onFinalize
+                guard let entry = handlers.onFinalizeEntry else { continue }
+                handler = lifecycleBody(of: entry)
                 // Built from the State the handler will see: OnDestroyWhenEmpty's write is in.
                 resolvers = handlers.onFinalizeResolvers?.build(state, ValidateContext(ctx)) ?? []
             case .afterFinalize:
@@ -7669,13 +7669,13 @@ extension KeeperModel {
         canJoinContext: LandContext?
     ) throws -> KeeperJoinRequest {
         var decision: JoinDecision = .allow(playerID: PlayerID(call.session.playerID))
-        if let canJoinHandler = behavior.definition.lifetimeHandlers.canJoin, let ctx = canJoinContext {
+        if let canJoinEntry = behavior.definition.lifetimeHandlers.canJoinEntry, let ctx = canJoinContext {
             // Execute handler synchronously (resolvers already executed above). CanJoin isn't
             // repeated from the record (a viewer joining a reevaluation keeper runs it live), so
             // its draws come from a copy of the land's generator, never written back.
             let (scoped, scope) = side.openStepScope(ctx, random: detachedRandom(behavior), droppingInto: side.sharedReadOnlyHandlerOutputsDropped)
             defer { scope.close() }
-            decision = try canJoinHandler(state, call.session, scoped)
+            decision = try canJoinEntry.decide(state, call.session, scoped)
         }
 
         // If denied, return early
@@ -7763,7 +7763,7 @@ extension KeeperModel {
         _ call: KeeperJoinCall
     ) throws -> KeeperJoinRequest {
         // Call CanJoin handler if defined
-        guard behavior.definition.lifetimeHandlers.canJoin != nil else {
+        guard behavior.definition.lifetimeHandlers.canJoinEntry != nil else {
             return try joinDecide(behavior, &side, &outputs, call, canJoinContext: nil)
         }
         let ctx = canJoinContext(behavior, side, call)

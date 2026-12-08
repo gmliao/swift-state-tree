@@ -338,7 +338,7 @@ struct SingleValuedNodeTests {
             "destroyWhenEmptyAfter", "onDestroyWhenEmpty", "onDestroyWhenEmptyResolverExecutors",
             "persistInterval",
             "onInitialize", "onInitializeResolvers", "onInitializeResolverFailure",
-            "onFinalize", "onFinalizeResolvers",
+            "onFinalizeEntry", "onFinalizeResolvers",
             "afterFinalize",
             // Bookkeeping, not a setting.
             "settingSites", "repeatedSettings",

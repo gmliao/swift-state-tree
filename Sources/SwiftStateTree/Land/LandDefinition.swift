@@ -102,7 +102,18 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
     ///
     /// This is called BEFORE the player is added to the state (read-only view).
     /// Can use resolvers to load validation data.
-    public var canJoin: (@Sendable (State, PlayerSession, LandContext) throws -> JoinDecision)?
+    public var canJoin: (@Sendable (State, PlayerSession, LandContext) throws -> JoinDecision)? {
+        get {
+            guard let entry = canJoinEntry else { return nil }
+            return { (state: State, session: PlayerSession, ctx: LandContext) throws -> JoinDecision in
+                try entry.decide(state, session, ctx)
+            }
+        }
+        set { canJoinEntry = newValue.map { TypedCanJoinEntry<State>($0) } }
+    }
+
+    /// CanJoin's closure, as the keeper runs it (#1097): `canJoin` reads and writes it.
+    package var canJoinEntry: (any CanJoinEntry)?
     
     /// Resolver executors for the canJoin handler (empty if no resolvers declared).
     public var canJoinResolverExecutors: [any AnyResolverExecutor]
@@ -111,7 +122,13 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
     ///
     /// This is called after the player has been added to the authoritative state.
     /// Use this to initialize player-specific state or broadcast welcome messages.
-    public var onJoin: (@Sendable (inout State, LandContext) -> Void)?
+    public var onJoin: (@Sendable (inout State, LandContext) -> Void)? {
+        get { onJoinEntry.map { lifecycleBody(of: $0) } }
+        set { onJoinEntry = newValue.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) } }
+    }
+
+    /// OnJoin's stages, as the keeper runs them (#1097): `onJoin` reads and writes them.
+    package var onJoinEntry: (any StagedEntry)?
     
     /// Resolver executors for the onJoin handler (empty if no resolvers declared).
     public var onJoinResolverExecutors: [any AnyResolverExecutor]
@@ -120,7 +137,13 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
     ///
     /// This is called just before the player is removed from the authoritative state.
     /// Use this to clean up player state or broadcast departure messages.
-    public var onLeave: (@Sendable (inout State, LandContext) -> Void)?
+    public var onLeave: (@Sendable (inout State, LandContext) -> Void)? {
+        get { onLeaveEntry.map { lifecycleBody(of: $0) } }
+        set { onLeaveEntry = newValue.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) } }
+    }
+
+    /// OnLeave's stages, as the keeper runs them (#1097): `onLeave` reads and writes them.
+    package var onLeaveEntry: (any StagedEntry)?
     
     /// Resolver executors for the onLeave handler (empty if no resolvers declared).
     public var onLeaveResolverExecutors: [any AnyResolverExecutor]
@@ -186,10 +209,16 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
     ///
     /// This is called before the Land is destroyed, while state is still mutable.
     /// It can use resolvers to save final state or perform cleanup.
-    public var onFinalize: (@Sendable (inout State, LandContext) -> Void)?
+    public var onFinalize: (@Sendable (inout State, LandContext) -> Void)? {
+        get { onFinalizeEntry.map { lifecycleBody(of: $0) } }
+        set { onFinalizeEntry = newValue.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) } }
+    }
+
+    /// OnFinalize's stages, as the keeper runs them (#1097): `onFinalize` reads and writes them.
+    package var onFinalizeEntry: (any StagedEntry)?
     
-    /// The onFinalize handler's resolvers (#769), built when the land finalizes. `nil` when it
-    /// declares none.
+    /// The onFinalize handler's resolvers (#769), built when the land finalizes through its
+    /// entry's prepare. `nil` when it declares none.
     package var onFinalizeResolvers: ResolverDeclaration<State>?
     
     /// Handler called after the Land is completely finalized (async cleanup).
@@ -218,11 +247,8 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
         onFinalize: (@Sendable (inout State, LandContext) -> Void)? = nil,
         afterFinalize: (@Sendable (State, LandContext) async -> Void)? = nil
     ) {
-        self.canJoin = canJoin
         self.canJoinResolverExecutors = canJoinResolverExecutors
-        self.onJoin = onJoin
         self.onJoinResolverExecutors = onJoinResolverExecutors
-        self.onLeave = onLeave
         self.onLeaveResolverExecutors = onLeaveResolverExecutors
         self.tickInterval = tickInterval
         self.tickHandler = tickHandler
@@ -234,8 +260,12 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
         self.persistInterval = persistInterval
         self.onInitialize = onInitialize
         self.onInitializeResolverFailure = onInitializeResolverFailure
-        self.onFinalize = onFinalize
         self.afterFinalize = afterFinalize
+        // The closures are stored as entries: set once every stored property is.
+        self.canJoin = canJoin
+        self.onJoin = onJoin
+        self.onLeave = onLeave
+        self.onFinalize = onFinalize
     }
 }
 

@@ -603,16 +603,17 @@ extension FinalizeChain {
         _ prepare: @escaping @Sendable (State, ValidateContext) -> R1?,
         apply: @escaping @Sendable (inout State, R1.Output?, LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services {
-        let site = self.site
         let r1 = ResolverSlot(R1.self)
-        let declaration = ResolverDeclaration<State>(names: [r1.name], servicesType: Services.self, site: site) { state, ctx in
-            r1.executors(prepare(state, ctx))
-        }
-        return ResolvingNode { config in
-            guard config.claim(.onFinalize, at: site) else { return }
-            config.onFinalize = { state, ctx in apply(&state, r1.output(in: ctx), ctx) }
-            config.onFinalizeResolvers = declaration
-        }
+        return ResolvingNode(finalizeDirective(site: site, TypedEntry<State, NoEntryInput, R1.Output?, Void, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                r1.executors(prepare(s, c))
+            },
+            outputs: { ctx in r1.output(in: ctx) },
+            validate: acceptAll,
+            apply: { s, _, o, _, c in apply(&s, o, c) },
+            respond: noResponse
+        )))
     }
 
     /// prepare (2 resolvers), then apply with the outputs.
@@ -620,21 +621,22 @@ extension FinalizeChain {
         _ prepare: @escaping @Sendable (State, ValidateContext) -> (R1?, R2?),
         apply: @escaping @Sendable (inout State, (R1.Output?, R2.Output?), LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services {
-        let site = self.site
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self)
-        let declaration = ResolverDeclaration<State>(names: [r1.name, r2.name], servicesType: Services.self, site: site) { state, ctx in
-            let value = prepare(state, ctx)
-            var executors: [any AnyResolverExecutor] = []
-            executors.reserveCapacity(2)
-            r1.append(value.0, to: &executors)
-            r2.append(value.1, to: &executors)
-            return executors
-        }
-        return ResolvingNode { config in
-            guard config.claim(.onFinalize, at: site) else { return }
-            config.onFinalize = { state, ctx in apply(&state, (r1.output(in: ctx), r2.output(in: ctx)), ctx) }
-            config.onFinalizeResolvers = declaration
-        }
+        return ResolvingNode(finalizeDirective(site: site, TypedEntry<State, NoEntryInput, (R1.Output?, R2.Output?), Void, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                let value = prepare(s, c)
+                var executors: [any AnyResolverExecutor] = []
+                executors.reserveCapacity(2)
+                r1.append(value.0, to: &executors)
+                r2.append(value.1, to: &executors)
+                return executors
+            },
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx)) },
+            validate: acceptAll,
+            apply: { s, _, o, _, c in apply(&s, o, c) },
+            respond: noResponse
+        )))
     }
 
     /// prepare (3 resolvers), then apply with the outputs.
@@ -642,22 +644,22 @@ extension FinalizeChain {
         _ prepare: @escaping @Sendable (State, ValidateContext) -> (R1?, R2?, R3?),
         apply: @escaping @Sendable (inout State, (R1.Output?, R2.Output?, R3.Output?), LandContext) -> Void
     ) -> ResolvingNode<LifetimeDirective<State>, Services> where R1.Dependencies == Services, R2.Dependencies == Services, R3.Dependencies == Services {
-        let site = self.site
         let r1 = ResolverSlot(R1.self), r2 = ResolverSlot(R2.self), r3 = ResolverSlot(R3.self)
-        let declaration = ResolverDeclaration<State>(names: [r1.name, r2.name, r3.name], servicesType: Services.self, site: site) { state, ctx in
-            let value = prepare(state, ctx)
-            var executors: [any AnyResolverExecutor] = []
-            executors.reserveCapacity(3)
-            r1.append(value.0, to: &executors)
-            r2.append(value.1, to: &executors)
-            r3.append(value.2, to: &executors)
-            return executors
-        }
-        return ResolvingNode { config in
-            guard config.claim(.onFinalize, at: site) else { return }
-            config.onFinalize = { state, ctx in apply(&state, (r1.output(in: ctx), r2.output(in: ctx), r3.output(in: ctx)), ctx) }
-            config.onFinalizeResolvers = declaration
-        }
+        return ResolvingNode(finalizeDirective(site: site, TypedEntry<State, NoEntryInput, (R1.Output?, R2.Output?, R3.Output?), Void, Void>(
+            declaration: ResolverDeclarationInfo(names: [r1.name, r2.name, r3.name], servicesType: Services.self, site: site),
+            prepare: { s, _, c in
+                let value = prepare(s, c)
+                var executors: [any AnyResolverExecutor] = []
+                executors.reserveCapacity(3)
+                r1.append(value.0, to: &executors)
+                r2.append(value.1, to: &executors)
+                r3.append(value.2, to: &executors)
+                return executors
+            },
+            outputs: { ctx in (r1.output(in: ctx), r2.output(in: ctx), r3.output(in: ctx)) },
+            validate: acceptAll,
+            apply: { s, _, o, _, c in apply(&s, o, c) },
+            respond: noResponse
+        )))
     }
-
 }

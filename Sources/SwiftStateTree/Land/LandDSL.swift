@@ -115,7 +115,10 @@ public func Rules<State: StateNodeProtocol, Services: Sendable>(
 }
 
 public struct OnJoinNode<State: StateNodeProtocol>: LandNode {
-    public let handler: @Sendable (inout State, LandContext) -> Void
+    /// The body, run through the node's entry.
+    public var handler: @Sendable (inout State, LandContext) -> Void { lifecycleBody(of: entry) }
+    /// OnJoin's stages, stored erased (#1097): what the keeper runs.
+    package let entry: any StagedEntry
     public let resolverExecutors: [any AnyResolverExecutor]
     /// Where it was declared (`fileID:line`), for the once-per-land check (#796).
     package let site: String?
@@ -133,7 +136,7 @@ public struct OnJoinNode<State: StateNodeProtocol>: LandNode {
         site: String?,
         resolverExecutors: [any AnyResolverExecutor] = []
     ) {
-        self.handler = handler
+        self.entry = TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: handler)
         self.resolverExecutors = resolverExecutors
         self.site = site
     }
@@ -157,7 +160,10 @@ public func OnJoin<State: StateNodeProtocol>(
 }
 
 public struct OnLeaveNode<State: StateNodeProtocol>: LandNode {
-    public let handler: @Sendable (inout State, LandContext) -> Void
+    /// The body, run through the node's entry.
+    public var handler: @Sendable (inout State, LandContext) -> Void { lifecycleBody(of: entry) }
+    /// OnLeave's stages, stored erased (#1097): what the keeper runs.
+    package let entry: any StagedEntry
     public let resolverExecutors: [any AnyResolverExecutor]
     /// Where it was declared (`fileID:line`), for the once-per-land check (#796).
     package let site: String?
@@ -175,7 +181,7 @@ public struct OnLeaveNode<State: StateNodeProtocol>: LandNode {
         site: String?,
         resolverExecutors: [any AnyResolverExecutor] = []
     ) {
-        self.handler = handler
+        self.entry = TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: handler)
         self.resolverExecutors = resolverExecutors
         self.site = site
     }
@@ -196,7 +202,13 @@ public func OnLeave<State: StateNodeProtocol>(
 }
 
 public struct CanJoinNode<State: StateNodeProtocol>: LandNode {
-    public let handler: @Sendable (State, PlayerSession, LandContext) throws -> JoinDecision
+    /// The decision, run through the node's entry.
+    public var handler: @Sendable (State, PlayerSession, LandContext) throws -> JoinDecision {
+        let entry = self.entry
+        return { state, session, ctx in try entry.decide(state, session, ctx) }
+    }
+    /// CanJoin's closure, stored erased (#1097): what the keeper runs.
+    package let entry: any CanJoinEntry
     public let resolverExecutors: [any AnyResolverExecutor]
     /// Where it was declared (`fileID:line`), for the once-per-land check (#796).
     package let site: String?
@@ -214,7 +226,7 @@ public struct CanJoinNode<State: StateNodeProtocol>: LandNode {
         site: String?,
         resolverExecutors: [any AnyResolverExecutor] = []
     ) {
-        self.handler = handler
+        self.entry = TypedCanJoinEntry<State>(handler)
         self.resolverExecutors = resolverExecutors
         self.site = site
     }
@@ -344,7 +356,13 @@ public struct LifetimeConfig<State: StateNodeProtocol>: Sendable {
     public var onInitializeResolverFailure: InitializeResolverFailure = .failLand
     
     /// Handler called when the Land is finalizing (before shutdown).
-    public var onFinalize: (@Sendable (inout State, LandContext) -> Void)?
+    public var onFinalize: (@Sendable (inout State, LandContext) -> Void)? {
+        get { onFinalizeEntry.map { lifecycleBody(of: $0) } }
+        set { onFinalizeEntry = newValue.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) } }
+    }
+    /// OnFinalize's stages (#1097): `onFinalize` reads and writes them; the chain's prepare
+    /// forms set them with their resolvers.
+    package var onFinalizeEntry: (any StagedEntry)?
     /// The onFinalize handler's resolvers (#769), built when the land finalizes.
     package var onFinalizeResolvers: ResolverDeclaration<State>?
     
@@ -399,7 +417,7 @@ public struct LifetimeConfig<State: StateNodeProtocol>: Sendable {
             onInitializeResolvers = other.onInitializeResolvers
             onInitializeResolverFailure = other.onInitializeResolverFailure
         case .onFinalize:
-            onFinalize = other.onFinalize
+            onFinalizeEntry = other.onFinalizeEntry
             onFinalizeResolvers = other.onFinalizeResolvers
         case .afterFinalize:
             afterFinalize = other.afterFinalize
@@ -417,7 +435,7 @@ public struct LifetimeConfig<State: StateNodeProtocol>: Sendable {
         case .persistSnapshot: persistInterval != nil
         case .onInitialize:
             onInitialize != nil || onInitializeResolvers != nil || onInitializeResolverFailure != .failLand
-        case .onFinalize: onFinalize != nil || onFinalizeResolvers != nil
+        case .onFinalize: onFinalizeEntry != nil || onFinalizeResolvers != nil
         case .afterFinalize: afterFinalize != nil
         }
     }
@@ -714,6 +732,24 @@ func initializeDirective<State: StateNodeProtocol>(
     }
 }
 
+/// Installs OnFinalize's entry and its resolvers in the config: every form goes through here.
+/// The resolvers' declaration builds through the entry's prepare.
+func finalizeDirective<State: StateNodeProtocol>(
+    site: String,
+    _ entry: some StagedEntry
+) -> LifetimeDirective<State> {
+    let resolvers = entry.declaration.map { info in
+        ResolverDeclaration<State>(names: info.names, servicesType: info.servicesType, site: info.site) { state, ctx in
+            entry.prepare(state, NoEntryInput(), ctx)
+        }
+    }
+    return { config in
+        guard config.claim(.onFinalize, at: site) else { return }
+        config.onFinalizeEntry = entry
+        config.onFinalizeResolvers = resolvers
+    }
+}
+
 /// Registers a handler called when the Land is initialized (on creation).
 ///
 /// This handler is executed once when the Land is created, before any players join.
@@ -773,10 +809,7 @@ public func OnFinalize<State: StateNodeProtocol>(
     line: Int = #line,
     _ body: @escaping @Sendable (inout State, LandContext) -> Void
 ) -> LifetimeDirective<State> {
-    return { config in
-        guard config.claim(.onFinalize, at: "\(fileID):\(line)") else { return }
-        config.onFinalize = body
-    }
+    finalizeDirective(site: "\(fileID):\(line)", TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: body))
 }
 
 /// Registers a handler called after the Land is completely finalized.

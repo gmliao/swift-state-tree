@@ -3,8 +3,9 @@ import Foundation
 // One staged handler, stored erased (#1097, plan §4.4).
 //
 // Each node the DSL builds for a staged entry (an action, a client event, a server input,
-// OnInitialize) holds its stages in one `TypedEntry` value, typed on the land's State, the input,
-// the resolvers' outputs, the plan and the output, and stored as `any StagedEntry`. The
+// OnInitialize, OnFinalize, OnJoin, OnLeave) holds its stages in one `TypedEntry` value, typed
+// on the land's State, the input, the resolvers' outputs, the plan and the output, and stored
+// as `any StagedEntry`. CanJoin's closure is stored as `any CanJoinEntry` until step 6. The
 // protocol's methods are generic over the state, so the same entry runs with `T == State` (the
 // typed keeper) and on a state opened from an existential (the erased one). validate and apply
 // run in one call, `validateApply`: the plan never leaves it, and nothing awaits between them.
@@ -125,4 +126,53 @@ extension TypedEntry where Out == Void {
 /// The boxing of a `Void` output: no response.
 @Sendable func noResponse(_: Void) -> (any ResponsePayload)? {
     nil
+}
+
+// MARK: - Lifecycle entries (OnJoin, OnLeave, OnFinalize, CanJoin)
+
+extension TypedEntry where I == NoEntryInput, Out == Void, Plan == Void, R == Void {
+    /// A lifecycle body that can't be refused and declares no resolvers in a prepare stage
+    /// (OnJoin, OnLeave and the closure form of OnFinalize): validate accepts, apply runs the body.
+    /// OnJoin's and OnLeave's `ContextResolver` outputs are read from the context by the body
+    /// itself, until #769 R3.
+    init(lifecycle body: @escaping @Sendable (inout S, LandContext) -> Void) {
+        self.init(
+            validate: acceptAll,
+            apply: { state, _, _, _, ctx in body(&state, ctx) },
+            respond: noResponse
+        )
+    }
+}
+
+/// Runs a lifecycle entry (no input, no response): the body a public lifecycle closure
+/// property hands out, so a caller of that property runs the same stages as the keeper.
+func lifecycleBody<State: StateNodeProtocol>(
+    of entry: any StagedEntry
+) -> @Sendable (inout State, LandContext) -> Void {
+    { state, ctx in _ = entry.validateApply(&state, NoEntryInput(), ctx) }
+}
+
+/// CanJoin's entry until step 6 (#1097 §4.4, §4.6): today's closure, read-only and throwing,
+/// stored erased on everything but the state. Step 6 replaces it with the join's entry
+/// (prepare, then validate and apply in one call).
+package protocol CanJoinEntry: Sendable {
+    /// Decides the join against the current state. Throws a refusal; writes nothing.
+    func decide<T: StateNodeProtocol>(_ state: T, _ session: PlayerSession, _ ctx: LandContext) throws -> JoinDecision
+}
+
+/// The one `CanJoinEntry`, built by `CanJoin`'s forms.
+package struct TypedCanJoinEntry<S: StateNodeProtocol>: CanJoinEntry {
+    let body: @Sendable (S, PlayerSession, LandContext) throws -> JoinDecision
+
+    package init(_ body: @escaping @Sendable (S, PlayerSession, LandContext) throws -> JoinDecision) {
+        self.body = body
+    }
+
+    package func decide<T: StateNodeProtocol>(_ state: T, _ session: PlayerSession, _ ctx: LandContext) throws -> JoinDecision {
+        precondition(T.self == S.self, "CanJoin entry for \(S.self) run with \(T.self)")
+        // An identity rebind: `T` is `S`.
+        return try withUnsafePointer(to: state) {
+            try $0.withMemoryRebound(to: S.self, capacity: 1) { try body($0.pointee, session, ctx) }
+        }
+    }
 }
