@@ -224,7 +224,7 @@ enum KeeperInput<State: StateNodeProtocol>: Sendable {
     /// what `initializeBegin` built for the resolvers (closures, a context: never the model's),
     /// their result, and the effect's task's cancellation, read where the resolvers ran.
     case initialize
-    case initializeResolved(KeeperInitializeResolving<State>, Result<LandContext, any Error>, initializationTaskCancelled: Bool)
+    case initializeResolved(KeeperInitializeResolving, Result<LandContext, any Error>, initializationTaskCancelled: Bool)
     /// The initialize record was taken by the recorder.
     case initializeRecorded
     /// The owner configured its loops (`.startLoops`): the two flags it read.
@@ -620,7 +620,7 @@ enum KeeperEffect<State: StateNodeProtocol>: Sendable {
     /// failure cancels (#955), and answers `CancellationError` when the box starts none; a driver
     /// that bypasses the box leaves the initialization's waiters to a resolver that may never
     /// return. The test harness does it today; #700's production driver must do the same.
-    case initializeResolvers(KeeperInitializeResolving<State>)
+    case initializeResolvers(KeeperInitializeResolving)
     /// The initialize record's submission, awaited off the core: `perform` returns
     /// `.initializeRecorded`.
     case initializeRecord(submission: RecorderSubmission?)

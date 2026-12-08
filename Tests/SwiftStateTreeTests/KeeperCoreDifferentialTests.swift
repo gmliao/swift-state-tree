@@ -548,7 +548,7 @@ final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @un
     /// "drain finished" once per flushed `.detachTransport` (Review r1 on #969).
     let drainFinishes = EventLog()
     /// The last `.initializeResolvers` effect's request, kept as it starts.
-    let initializeResolvingSeen = CoreDiffLatest<KeeperInitializeResolving<State>>()
+    let initializeResolvingSeen = CoreDiffLatest<KeeperInitializeResolving>()
     /// Holds the `.initializeResolvers` perform before it starts the run through the box, so a
     /// case can apply a land failure between the `.initialize` step and the start (Review r3 on
     /// #996: the box's nil branch).
@@ -601,7 +601,7 @@ final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @un
         lock.withLock { flushedStore.append(contentsOf: outputs) }
         for case .detachTransport in outputs { drainFinishes.append("drain finished") }
     }
-    func noteInitializeResolving(_ resolving: KeeperInitializeResolving<State>) { initializeResolvingSeen.set(resolving) }
+    func noteInitializeResolving(_ resolving: KeeperInitializeResolving) { initializeResolvingSeen.set(resolving) }
     func noteInitializeRecord(hasSubmission: Bool) { recordHandOffs.append(hasSubmission ? "awaiting the hand-off" : "no submission") }
     func noteFollowUpWake(_ id: UInt64) { followUpWakes.append("wake \(id)") }
 
@@ -651,7 +651,7 @@ extension LiveLandTurns {
     nonisolated var armedDrainStartGate: CoreDiffArmedGate { diff.armedDrainStartGate }
     nonisolated var armedFailureTeardownGate: CoreDiffArmedGate { diff.armedFailureTeardownGate }
     nonisolated var drainFinishes: EventLog { diff.drainFinishes }
-    nonisolated var initializeResolvingSeen: CoreDiffLatest<KeeperInitializeResolving<State>> { diff.initializeResolvingSeen }
+    nonisolated var initializeResolvingSeen: CoreDiffLatest<KeeperInitializeResolving> { diff.initializeResolvingSeen }
     nonisolated var recordHandOffs: EventLog { diff.recordHandOffs }
     nonisolated var initializeStartGate: CoreDiffArmedGate { diff.initializeStartGate }
     nonisolated var startLoopsGate: CoreDiffArmedGate { diff.startLoopsGate }
@@ -4475,8 +4475,7 @@ extension KeeperCoreDifferentialTests {
             // request; a resolution carrying another sequence is a broken flow.
             guard await gate.waitUntilEntered("the core's OnInitialize resolver"),
                   let resolving = pair.harness.initializeResolvingSeen.value else { return }
-            let stale = KeeperInitializeResolving<CoreDiffState>(
-                handler: resolving.handler,
+            let stale = KeeperInitializeResolving(
                 ctx: resolving.ctx,
                 sequence: resolving.sequence + 1,
                 sequenceAfterTake: resolving.sequenceAfterTake,
