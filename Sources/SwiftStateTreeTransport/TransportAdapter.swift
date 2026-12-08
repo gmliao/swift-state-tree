@@ -2059,7 +2059,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// Sessions superseded by a newer join of their player so far.
     private(set) var supersededSessionCount = 0
-    /// Router joins refused as stale before the keeper's join (`staleJoinAttempt`, #97).
+    /// Router joins refused as stale before the keeper's join (`staleJoinAttempt`, #97), and
+    /// joins not admitted because an earlier connection still holds their session ID (#1159).
     package private(set) var staleJoinAttemptsRefused = 0
 
     /// Ends every session of `playerID` other than `sessionID` (newest wins, #92). For the game

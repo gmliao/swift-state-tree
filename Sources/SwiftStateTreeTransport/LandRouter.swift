@@ -352,7 +352,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         await holds.at(.disconnectEntry)
         refusedSessions.remove(sessionID)
         // The connection this disconnect is for, read before the removal: the adapter acts on
-        // the forward only while it still knows the ID by this connection (#1159).
+        // the forward only while it still knows the ID by this connection (#1159). The value is
+        // the last connect's under the ID, so this relies on the transport reporting a
+        // connection's disconnect before the next connect on its ID.
         let generation = sessionToConnectionGeneration[sessionID]
         let bound = removeSession(sessionID)
         await forwardDisconnect(bound, sessionID: sessionID, clientID: clientID, generation: generation)

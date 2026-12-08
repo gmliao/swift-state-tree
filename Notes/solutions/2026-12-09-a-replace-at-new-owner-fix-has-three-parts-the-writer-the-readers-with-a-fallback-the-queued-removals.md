@@ -50,7 +50,10 @@ that this left the defect reachable on the routed path:
   writes (before the router's await).
 - The reader: the router's call takes no fallback. Its value is the session's authentication.
 - The queued removal: the forward carries the connection it was made for, and the adapter
-  doesn't admit a join on an ID that an earlier connection still holds there.
+  doesn't admit a join on an ID that an earlier connection still holds there. This holds
+  when the transport reports a connection generation and the router has read it by the time
+  of the join. Without one (no generation at all, or a join during the connect's await) the
+  removal is still by key (#1040).
 
 ## The rule
 

@@ -620,7 +620,8 @@ struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
         try #require(await atForward.waitForArrivals(1), "the forward never reached its hold")
         _ = await transport.handleConnection(sessionID: s, connection: ReuseConnection("second", log), authInfo: nil)
         await transport.handleIncomingMessage(sessionID: s, data: reuseJoin(instance, playerID: authenticating ? nil : "new"))
-        await adapter.waitForOutboundIdleForTesting()
+        // The refusal's own reply, so the log is read after the second connection was answered.
+        #expect(await log.waitFor { $0.contains { $0.hasPrefix("second error") } }, "the refused join was never answered: \(log.events)")
 
         // Before the old disconnect ran: the ID is still the old connection's membership in the
         // adapter, the second connection got no join reply, and CanJoin never saw a second
@@ -670,8 +671,10 @@ struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
     /// The same window on a transport that reports no connection generation: nothing tells the
     /// two connections apart, so the join is admitted. Its identity is still the second
     /// connection's own: the router's value, not the token the adapter cached for the ID.
-    /// Limit: on such a transport the old connection's disconnect then ends the ID's
-    /// membership, whichever connection it belongs to.
+    /// Limit (#1040): on such a transport the old connection's disconnect then removes the
+    /// ID's membership by key. What is left: both players are still in the keeper with no
+    /// session behind either, the adapter has no membership for the ID, and the router still
+    /// binds it. A land in that state never empties.
     @Test("With no connection generation, a join on the reused ID before the old disconnect ran is admitted as the player it names, unverified", arguments: [nil, "new"] as [String?])
     func joinBeforeTheForwardedDisconnectWithoutGenerations(requested: String?) async throws {
         let (_, router, manager) = try await reuseRouter(authenticating: false)
@@ -695,8 +698,19 @@ struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
         try #require(seen.count == 2, "CanJoin saw \(seen)")
         #expect(seen[1].hasSuffix(":unverified") && !seen[1].hasPrefix("old:"), "the second connection joined as \(seen[1])")
         if let requested { #expect(seen[1] == "\(requested):unverified") }
+        let second = PlayerID(String(seen[1].split(separator: ":")[0]))
         atForward.open()
         await router.waitForDisconnectForwardsForTesting()
+        // The right end: the old connection's disconnect ends the old player only. Not so
+        // today (the limit above); the case turns when the disconnect is fenced by connection.
+        let adapter = land.transportAdapter
+        let players = await land.keeper.currentState().players
+        let members = await adapter.membershipSessionIDs(for: second)
+        withKnownIssue("#1040: with no connection generation the old disconnect removes the ID's membership by key") {
+            #expect(players[PlayerID("old")] == nil, "the old player never left: \(players)")
+            #expect(members == [s], "the second connection lost its membership: \(members)")
+        }
+        #expect(await router.getBoundLandID(for: s) == landID, "the router dropped the second connection's binding")
         await land.keeper.forceShutdown()
     }
 
@@ -705,14 +719,11 @@ struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
     /// with no error at all.
     @Test("A connection with no authentication on an ID a token's connection used: a join with no player ID is a guest, unverified; a named one is unverified", arguments: [nil, "new"] as [String?])
     func reconnectWithoutAuthenticationIsUnverified(requested: String?) async throws {
-        let (transport, router, manager) = try await reuseRouter(authenticating: false)
+        let (_, router, manager) = try await reuseRouter(authenticating: false)
         let instance = "silent-\(requested ?? "none")-\(UUID().uuidString)"
-        let log = EventLog()
         let s = SessionID("s-\(instance)")
         await router.onConnect(sessionID: s, clientID: ClientID("c-old"), authInfo: AuthenticatedInfo(playerID: "old"))
         await router.onConnect(sessionID: s, clientID: ClientID("c-new"), authInfo: nil)
-        _ = transport
-        _ = log
         await router.onMessage(reuseJoin(instance, playerID: requested), from: s)
         let landID = try #require(await router.getBoundLandID(for: s), "the join was refused")
         let land = try #require(await manager.getLand(landID: landID))
