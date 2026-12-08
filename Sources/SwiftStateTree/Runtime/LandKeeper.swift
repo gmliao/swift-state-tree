@@ -3406,7 +3406,7 @@ struct KeeperOnJoinCapture: Sendable {
 /// The drain's requests (#700 K2-1b): each segment returns the await it needs.
 enum KeeperDrainRequest<State: StateNodeProtocol>: Sendable {
     case waitForTick
-    case runDestroyResolvers(KeeperDestroyHandlerStep<State>)
+    case runDestroyResolvers(KeeperDestroyHandlerStep)
     case runAfterFinalize(KeeperAfterFinalizeStep<State>)
     /// `onLandDestroyed`, then `drainFinished` and the detach.
     case notifyTransport
@@ -3428,15 +3428,15 @@ enum KeeperDestroyHandlerKind: Int, Sendable {
 }
 
 /// A destroy handler (OnDestroyWhenEmpty, OnFinalize) whose resolvers run: built in the
-/// segment the handler's turn follows, from the State it will see.
-struct KeeperDestroyHandlerStep<State: StateNodeProtocol>: Sendable {
+/// segment the handler's turn follows, from the State it will see. The handler itself is looked
+/// up in `LandOps` by `kind` when the step applies (#1097 step 4).
+struct KeeperDestroyHandlerStep: Sendable {
     let kind: KeeperDestroyHandlerKind
     let ctx: LandContext
     let resolvers: [any AnyResolverExecutor]
     let resolverContext: ResolverContext
     /// The drain's one detached generator (`drainAfterTicks`).
     let random: DeterministicRngService
-    let handler: @Sendable (inout State, LandContext) -> Void
 }
 
 /// AfterFinalize, with the snapshot it gets.
@@ -6921,16 +6921,13 @@ extension KeeperModel {
                 clientID: behavior.config.systemClientID,
                 sessionID: behavior.config.systemSessionID
             )
-            let handler: @Sendable (inout State, LandContext) -> Void
             let resolvers: [any AnyResolverExecutor]
             switch current {
             case .onDestroyWhenEmpty:
-                guard let onDestroyWhenEmpty = handlers.onDestroyWhenEmpty else { continue }
-                handler = onDestroyWhenEmpty
+                guard behavior.ops.onDestroyWhenEmpty != nil else { continue }
                 resolvers = handlers.onDestroyWhenEmptyResolverExecutors
             case .onFinalize:
                 guard let entry = behavior.ops.onFinalize else { continue }
-                handler = lifecycleBody(of: entry)
                 // Built from the State the handler will see: OnDestroyWhenEmpty's write is in.
                 resolvers = entry.prepare(state, NoEntryInput(), ValidateContext(ctx))
             case .afterFinalize:
@@ -6938,16 +6935,15 @@ extension KeeperModel {
                 return .runAfterFinalize(KeeperAfterFinalizeStep<State>(snapshot: state, ctx: ctx, random: random, handler: afterFinalize))
             }
             if !resolvers.isEmpty {
-                return .runDestroyResolvers(KeeperDestroyHandlerStep<State>(
+                return .runDestroyResolvers(KeeperDestroyHandlerStep(
                     kind: current,
                     ctx: ctx,
                     resolvers: resolvers,
                     resolverContext: makeResolverContext(behavior, ctx),
-                    random: random,
-                    handler: handler
+                    random: random
                 ))
             }
-            applyDestroyHandler(behavior, side, handler, ctx: ctx, random: random)
+            applyDestroyHandler(behavior, side, current, ctx: ctx, random: random)
         }
         return .notifyTransport
     }
@@ -6958,12 +6954,15 @@ extension KeeperModel {
     private mutating func applyDestroyHandler(
         _ behavior: KeeperBehavior<State>,
         _ side: KeeperTurnSide,
-        _ handler: @Sendable (inout State, LandContext) -> Void,
+        _ kind: KeeperDestroyHandlerKind,
         ctx: LandContext,
         random: DeterministicRngService
     ) {
+        guard let entry = behavior.ops.destroyEntry(kind) else {
+            preconditionFailure("the drain applies a destroy handler the land doesn't declare: \(kind.name)")
+        }
         withHandlerStep(behavior, side, ctx, random: .detached(random), dropsOutputs: true) { m, ctx in
-            handler(&m.state, ctx)
+            runLifecycle(entry, &m.state, ctx)
         }
     }
 
@@ -6973,13 +6972,13 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ step: KeeperDestroyHandlerStep<State>,
+        _ step: KeeperDestroyHandlerStep,
         _ result: Result<LandContext, any Error>
     ) -> KeeperDrainRequest<State> {
         assertDrainIsClosed(side)
         switch result {
         case let .success(ctx):
-            applyDestroyHandler(behavior, side, step.handler, ctx: ctx, random: step.random)
+            applyDestroyHandler(behavior, side, step.kind, ctx: ctx, random: step.random)
         case let .failure(error):
             behavior.logger.error("❌ \(step.kind.name) resolvers failed: the handler is skipped", metadata: [
                 "error": .string(String(describing: error)),
