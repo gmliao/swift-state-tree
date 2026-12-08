@@ -104,7 +104,7 @@ struct FallbackEncodeErrorTests {
 
         #expect(probe.encodes == [-1, 9], "each encode runs once: \(probe.encodes)")
         let read = await harness.differentialRead()
-        #expect(read.model.state.applied == [9], "only the input whose encode threw is refused")
+        #expect((read.model.state as! FallbackEncodeState).applied == [9], "only the input whose encode threw is refused")
         #expect(read.failure == nil)
         let frames = await (try #require(await source.getReevaluationRecorder())).getAllFrames()
         #expect(frames.flatMap { $0.actions.map(\.sequence) } == [1_000_001], "the refused input threw before its record")

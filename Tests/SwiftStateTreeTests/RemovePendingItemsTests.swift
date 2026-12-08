@@ -16,7 +16,7 @@ struct RemovePendingItemsState: StateNodeProtocol {
 
 @Suite("KeeperModel.removePendingItems")
 struct RemovePendingItemsTests {
-    typealias Model = KeeperModel<RemovePendingItemsState>
+    typealias Model = KeeperModel
     typealias Item = KeeperPendingItem
 
     static let limit = Model.linearPendingRemovalLimit
