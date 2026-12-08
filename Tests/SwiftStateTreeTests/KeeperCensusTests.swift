@@ -523,7 +523,7 @@ struct KeeperCensusTests {
     @Test("The model is plain at compile time")
     func modelIsPlain() {
         // Compiles only while `KeeperModel` is `@PlainData` and every field it holds is plain.
-        requirePlain(KeeperModel<CensusState>.self)
+        requirePlain(KeeperModel.self)
     }
 }
 

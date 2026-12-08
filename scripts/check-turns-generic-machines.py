@@ -39,8 +39,6 @@ PROTOCOLS = {"TurnMachine", "TurnActor"}
 
 # (file, type) -> reason
 ALLOWED = {
-    ("Sources/SwiftStateTree/Runtime/KeeperMachine.swift", "KeeperModel"): "#1097 PR C erases them",
-    ("Sources/SwiftStateTree/Runtime/LiveLandTurns.swift", "LiveLandTurns"): "#1097 PR C erases them",
     ("Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift", "TransportAdapter"):
         "#1097 step 8 in #546 B2 erases it",
     ("Tests/SwiftStateTurnsTests/Support/OrderModel.swift", "OrderModel"):

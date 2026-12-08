@@ -332,22 +332,21 @@ struct InitializeResolverFailureTests {
 
     @Test("The decision: .failLand fails unless a cancellation arrives while the land is shutting down; .continue never fails")
     func decision() {
-        typealias Keeper = LandKeeper<DeadlineTestState>
         let cancelled = ResolverExecutionError.resolverFailed(name: "R", underlyingError: CancellationError())
         let failed = ResolverExecutionError.resolverFailed(name: "R", underlyingError: InitFailureTestError())
         let allCancelled = ResolverExecutionError.multipleResolversFailed([(name: "A", error: CancellationError()), (name: "B", error: CancellationError())])
         let mixed = ResolverExecutionError.multipleResolversFailed([(name: "A", error: CancellationError()), (name: "B", error: InitFailureTestError())])
 
-        #expect(Keeper.initializeResolverFailureFailsLand(failed, policy: .failLand, shuttingDown: false))
-        #expect(Keeper.initializeResolverFailureFailsLand(failed, policy: .failLand, shuttingDown: true))
-        #expect(Keeper.initializeResolverFailureFailsLand(cancelled, policy: .failLand, shuttingDown: false))
-        #expect(!Keeper.initializeResolverFailureFailsLand(cancelled, policy: .failLand, shuttingDown: true))
-        #expect(!Keeper.initializeResolverFailureFailsLand(CancellationError(), policy: .failLand, shuttingDown: true))
-        #expect(!Keeper.initializeResolverFailureFailsLand(allCancelled, policy: .failLand, shuttingDown: true))
-        #expect(Keeper.initializeResolverFailureFailsLand(mixed, policy: .failLand, shuttingDown: true))
+        #expect(KeeperModel.initializeResolverFailureFailsLand(failed, policy: .failLand, shuttingDown: false))
+        #expect(KeeperModel.initializeResolverFailureFailsLand(failed, policy: .failLand, shuttingDown: true))
+        #expect(KeeperModel.initializeResolverFailureFailsLand(cancelled, policy: .failLand, shuttingDown: false))
+        #expect(!KeeperModel.initializeResolverFailureFailsLand(cancelled, policy: .failLand, shuttingDown: true))
+        #expect(!KeeperModel.initializeResolverFailureFailsLand(CancellationError(), policy: .failLand, shuttingDown: true))
+        #expect(!KeeperModel.initializeResolverFailureFailsLand(allCancelled, policy: .failLand, shuttingDown: true))
+        #expect(KeeperModel.initializeResolverFailureFailsLand(mixed, policy: .failLand, shuttingDown: true))
         for error in [failed, cancelled, allCancelled, mixed] as [any Error] {
             for shuttingDown in [false, true] {
-                #expect(!Keeper.initializeResolverFailureFailsLand(error, policy: .continue, shuttingDown: shuttingDown))
+                #expect(!KeeperModel.initializeResolverFailureFailsLand(error, policy: .continue, shuttingDown: shuttingDown))
             }
         }
     }
