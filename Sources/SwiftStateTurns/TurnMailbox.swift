@@ -23,6 +23,10 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     /// metadata at run time).
     @usableFromInline var count = 0
     private var lastSequence: UInt64 = 0
+    /// A span on the actor removed mail and will run its closing check (`closeCheck`) before it
+    /// ends, so a post meanwhile needs no wake of its own (#1093). Guarded by `lock` and changed
+    /// with `count`: set by `removeHead`, cleared by `closeCheck`.
+    private var checking = false
     private var refusals = 0
     /// How much mail the mailbox holds at once; a post past it is refused. Also the budget of
     /// mail one entry steps (`TurnCore.init`'s `mailboxCapacity:`).
@@ -36,8 +40,10 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     }
 
     /// Appends `mail`, unless the mailbox is full: then it counts a refusal and returns nil.
-    /// Otherwise returns whether the mailbox was empty, read in the same critical section as the
-    /// append, so only the post that makes the mailbox non-empty owns its wake.
+    /// Otherwise returns whether this post owns a wake: the mailbox was empty and no span on the
+    /// actor will check it again (`checking`), both read in the same critical section as the
+    /// append. A post that finds a span checking leaves its mail to that span's closing check
+    /// (#1093).
     @usableFromInline package func append(_ mail: Mail) -> Bool? {
         lock.lock()
         defer { lock.unlock() }
@@ -45,11 +51,11 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
             refusals += 1
             return nil
         }
-        let wasEmpty = count == 0
+        let needsWake = count == 0 && !checking
         lastSequence &+= 1
         slots[(head + count) % capacity] = mail
         count += 1
-        return wasEmpty
+        return needsWake
     }
 
     /// True when the mailbox holds no mail.
@@ -68,7 +74,8 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
 
     /// Removes and returns the head, if its sequence number is at or below `watermark`. The
     /// mail is moved out of its slot, so it is released by the caller, after the lock is
-    /// dropped: a mail whose `deinit` posts to this mailbox can't deadlock on it.
+    /// dropped: a mail whose `deinit` posts to this mailbox can't deadlock on it. A removal
+    /// hands the wake obligation to the removing span (`checking`), which closes it.
     @usableFromInline package func removeHead(atOrBelow watermark: UInt64) -> Mail? {
         lock.lock()
         defer { lock.unlock() }
@@ -77,7 +84,25 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         let mail = slots[head].take()
         head = (head + 1) % capacity
         count -= 1
+        checking = true
         return mail
+    }
+
+    /// The closing check of a span that removed mail (#1093), in one critical section: it clears
+    /// `checking` and returns whether mail is left, which a post that saw `checking` scheduled
+    /// no wake for. The span then wakes for it.
+    @usableFromInline package func closeCheck() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        checking = false
+        return count > 0
+    }
+
+    /// Tests and the debug tripwire: whether a span holds the wake obligation now.
+    @usableFromInline package var checkingForTesting: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return checking
     }
 
     /// Removes and returns every mail the mailbox holds, from the head; released by the caller,

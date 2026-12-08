@@ -344,6 +344,24 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var mailboxWakeScheduled = false
+    /// This span's `takeMail` removed a mail, so its epilogue runs the mailbox's closing check
+    /// (#1093). Core-local: a span that removed none takes no lock for the close.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var tookMailThisSpan = false
+    /// Tests: called on the actor in the epilogue, after the segment's last check and before its
+    /// closing check, so a test can post there (#1093). Debug builds call it.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var onBeforeCloseCheckForTesting: (() -> Void)?
+    /// Tests: called on the actor when an edge wake's job starts, after its count; the closure it
+    /// returns is awaited there, so a test can hold that wake (#1093). Debug builds call it.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var onEdgeWakeHoldForTesting: (() -> @Sendable () async -> Void)?
     /// Tests: called on the actor at each mailbox check, after it reads its watermark and before
     /// its first removal, so a test can post there. Observe-only, apart from `post`.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
