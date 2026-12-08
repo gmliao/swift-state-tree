@@ -729,7 +729,8 @@ struct TurnRulesLintTests {
         let files = try swiftFiles(under: turnRulesRoot, in: ["Sources", "Tests", "Examples", "Benchmarks"])
         // A path change that finds nothing would pass vacuously; these must be read.
         #expect(files.count > 300, "found \(files.count) Swift files under \(turnRulesRoot.path)")
-        for needed in [TurnRulesLint.turnCorePath] + TurnRulesLint.allowMarkers.map(\.path) + TurnRulesLint.isolatedBoundaries.map(\.path) {
+        // The adopter probe's machines pin the Benchmarks/ scope.
+        for needed in [TurnRulesLint.turnCorePath, "Benchmarks/TurnsAdopterProbe/Sources/ProbeLib/ProbeMachine.swift"] + TurnRulesLint.allowMarkers.map(\.path) + TurnRulesLint.isolatedBoundaries.map(\.path) {
             try #require(files.contains(needed), "\(needed) not found under \(turnRulesRoot.path)")
         }
         let report = TurnRulesLint.report(try await factsOf(files, under: turnRulesRoot))

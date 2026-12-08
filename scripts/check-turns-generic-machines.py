@@ -492,6 +492,14 @@ def self_test() -> int:
         failures += expect(f"an unlisted opt-out, {name}", check(root, {}, {}, {}), 1, "takes @TurnMachine(instantiatedInModule: true)")
         failures += expect(f"a listed opt-out, {name}", check(root, {}, {}, {("Tests/A/Generic.swift", full): "a reason"}), 0)
         d.cleanup()
+    # A machine in an extension isn't seen as generic, so only the argument's reader takes its
+    # opt-out: with any spelling the parser accepts (a trailing comma).
+    d, root = tree({"Tests/A/Ext.swift": "struct Outer {}\nextension Outer {\n  @TurnMachine(instantiatedInModule: true,)\n  struct G {}\n}\n"})
+    failures += expect("an unlisted opt-out in an extension, with a trailing comma", check(root, {}, {}, {}), 1,
+                       "takes @TurnMachine(instantiatedInModule: true)")
+    failures += expect("a listed opt-out in an extension, with a trailing comma",
+                       check(root, {}, {}, {("Tests/A/Ext.swift", "Outer.G"): "a reason"}), 0)
+    d.cleanup()
     # The generic actors are listed by qualified name, as the machines are.
     d, root = tree({"Sources/A/Nested.swift": "struct Outer<T> {\n  actor Inner: TurnActor {}\n}\n"})
     failures += expect("a nested generic actor listed by its qualified name",
