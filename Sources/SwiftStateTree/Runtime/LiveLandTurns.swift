@@ -77,17 +77,19 @@ enum LandExecutorSource: Sendable {
 }
 
 /// The core's weak reference to its keeper (plan rev 4): filled once, at the core's creation.
-/// The core asks it only for the owner identity the port's witness is asked about.
-final class LiveLandTurnsOwnerBox<State: StateNodeProtocol>: @unchecked Sendable {
+/// The core asks it only for the owner identity the port's witness is asked about. Not generic
+/// (#1097 step 4): it holds the keeper as an object, and `LiveLandTurns.ownerKeeper` gives it
+/// back typed.
+final class LiveLandTurnsOwnerBox: @unchecked Sendable {
     private let lock = NSLock()
-    private weak var stored: LandKeeper<State>?
+    private weak var stored: AnyObject?
     private var hadKeeper = false
-    init(_ keeper: LandKeeper<State>?) {
+    init(_ keeper: AnyObject?) {
         stored = keeper
         hadKeeper = keeper != nil
     }
     /// Set once, at the end of the keeper's init, for a core the keeper builds.
-    var keeper: LandKeeper<State>? {
+    var keeper: AnyObject? {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue; if newValue != nil { hadKeeper = true } } }
     }
@@ -154,8 +156,9 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// The core's behavior (the machine's, fixed at init), for the facade's reads that need it.
     nonisolated let keeperBehavior: KeeperBehavior<State>
     /// The keeper this core is the owner for, held weak (plan rev 4): nil once it is released.
-    nonisolated let ownerBox: LiveLandTurnsOwnerBox<State>
-    nonisolated var ownerKeeper: LandKeeper<State>? { ownerBox.keeper }
+    nonisolated let ownerBox: LiveLandTurnsOwnerBox
+    /// The box holds only this core's own keeper, a `LandKeeper<State>`.
+    nonisolated var ownerKeeper: LandKeeper<State>? { ownerBox.keeper.map { unsafeDowncast($0, to: LandKeeper<State>.self) } }
     /// The land's serial executor, shared with the keeper and the adapter
     /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`. Taken from
     /// one seam (`LandExecutorSource`), so the 4d-5 plan's executor choice is made there.
