@@ -1,0 +1,8 @@
+# commit ea8b2a15d351c6a2172a01f8d3d12ce28c992508 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# git grep -h -oE "(func|var) [A-Za-z0-9_]*ForTesting[A-Za-z0-9_]*" origin/main -- Sources | sort -u | python3 P3-fortesting-kinds.py
+1 waits                  37   e.g. afterRaceSettledForTesting, latestJoinArrivalsForTesting, leaveEndWaiterCancelsForTesting
+2 hooks and holds        51   e.g. afterDestroyForTesting, afterSessionsClosedForTesting, beforeRaceWaitForTesting
+3 faults and knobs       80   e.g. abandonedActionsOverrideForTesting, abandonedActionsPerLandOverrideForTesting, appendPendingItemForTesting
+4 peeks                 186   e.g. abandonedGroupEndedForTesting, actionJobCountsForTesting, actionResponseTaskCountForTesting
+5 invariant counters      5   e.g. actionTableViolationsForTesting, alignmentViolationsForTesting, failureTableMissesForTesting
+distinct names 359
