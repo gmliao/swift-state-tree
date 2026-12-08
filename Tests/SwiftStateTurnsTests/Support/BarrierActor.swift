@@ -48,6 +48,10 @@ actor BarrierActor: TurnActor {
     func cancel(onNextFlush task: Task<Int, any Error>) { cancelOnFlush = task }
 
     var log: [String] { core.read { $0.log } }
+    /// Whether the caller that waited holding `payload` still has its continuation: false once
+    /// it was answered. Read before a bounded result read, so a dropped answer fails at once
+    /// instead of at the hang bound.
+    func holds(_ payload: Int) -> Bool { core.read { $0.callers[payload] }.map(core.hasWaiterForTesting) ?? false }
     var stats: TurnStats { core.stats }
     /// The entries in the barrier table, and the cancellation flags still set.
     var table: [Int] { [core.barrierWaitersForTesting, core.cancelledCallersForTesting] }

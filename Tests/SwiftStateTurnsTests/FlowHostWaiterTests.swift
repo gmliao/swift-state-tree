@@ -1,5 +1,6 @@
 import Foundation
-import SwiftStateTurns
+// `@testable`: one case reads the core's journal of removed registrations.
+@testable import SwiftStateTurns
 import Testing
 
 // D36 (#954 step 3b): a host's own barrier waiter next to a flow's. The engine used to release by
@@ -52,7 +53,20 @@ private actor HostWaiterActor: TurnActor {
     var lostWaits: Int { core.read { $0.flows.lostWaits } }
     var strayFlowWaits: Int { core.read { $0.flows.strayFlowWaits } }
     var flowsOnRecord: Int { core.read { $0.flows.records.count } }
+    /// The removed registrations the core holds for the engine's lost-wait check.
+    var journaledRemovals: Int { core.rt.barrierRemovals.count + core.rt.barrierRemovalsHeld.count }
+    /// The engine's exit log, a debug build's witness (empty in a release build).
+    var exitLog: [String] {
+        #if DEBUG
+        core.read { $0.flows.exitLog }
+        #else
+        []
+        #endif
+    }
     var hostUnanswered: Bool { core.read { $0.host }.map(core.hasWaiterForTesting) ?? false }
+    /// Whether `caller` still has its continuation: read before a bounded result read, so a
+    /// dropped answer fails at once instead of at the hang bound.
+    func holds(_ caller: InputID) -> Bool { core.hasWaiterForTesting(caller) }
 }
 
 /// Whether the engine's lost-wait check is compiled in (`FlowHost.endLostWaits`, debug builds).
@@ -102,6 +116,18 @@ struct FlowHostWaiterTests {
             let registered = await actor.registered
             #expect(registered == [.host(hostWaiterTicket)], "host waiter gone after \(hazard)")
             await actor.send(.hostRelease(key: hostKey))
+            // Before any bounded read: a step after the release's and the wake's segment, by
+            // which both callers were answered.
+            await actor.send(.noop)
+            try #require(await actor.holds(caller) == false, "the flow's caller was dropped unanswered after \(hazard)")
+            try #require(await actor.hostUnanswered == false, "the host's caller was dropped unanswered after \(hazard)")
+        }
+        if hazard.ends {
+            // Before any bounded read: a step after the end's segment, by which both callers
+            // were answered. An empty barrier table would also describe a dropped answer.
+            await actor.send(.noop)
+            try #require(await actor.holds(caller) == false, "the flow's caller was dropped unanswered after \(hazard)")
+            try #require(await actor.hostUnanswered == false, "the host's caller was dropped unanswered after \(hazard)")
         }
         // The flow's side: the hazard's own answer.
         let flowAnswer = await raceHangBound(flow).map(outcome)
@@ -121,9 +147,35 @@ struct FlowHostWaiterTests {
         let unanswered = await actor.hostUnanswered
         #expect(log == [hazard.ends ? "host 1001 ended" : "host 1001 released"], "the host payload's outcomes after \(hazard)")
         #expect(unanswered == false, "the host caller still holds its continuation after \(hazard)")
+        // The engine took the flow's own wait itself where it takes (the walks, on the commit
+        // and on the settlement); a wait it left would end through the hook after its record
+        // is gone, as a stray. The core's plain end ends it through the hook as the instance's own.
+        #expect(await actor.strayFlowWaits == 0, "the flow's own wait reached the hook as a stray after \(hazard)")
         host.cancel() // cleanup: an unanswered host caller answers "cancelled" here instead of hanging
         let answer = await raceHangBound(host).map(outcome)
         #expect(answer == (hazard.ends ? "closed" : "success 1001"))
+    }
+
+    /// The lost-wait check's journal holds the removals of the waits the engine filed, and
+    /// nothing of the host's own: with a flow parked and no engine step, a host's waits coming
+    /// and going leave it empty (it would otherwise grow until the next engine step).
+    @Test("A host's own waits released while a flow is parked leave nothing in the lost-wait journal")
+    func hostsRemovalsAreNotJournaled() async throws {
+        let actor = HostWaiterActor()
+        let flow = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        for n in 2...4 {
+            let host = Task { try await actor.sendAndWait(.park(key: "k"), cancellation: .cancelsCall) }
+            try #require(await actor.fixture.reach("barrier wait #\(n)"))
+            await actor.send(.hostRelease(key: "k"))
+            try #require(await actor.hostUnanswered == false)
+            #expect(await raceHangBound(host).map(outcome) == "success 1001")
+        }
+        #expect(await actor.journaledRemovals == 0)
+        #expect(await actor.registered.count == 1)
+        await actor.send(.flowRelease)
+        #expect(await raceHangBound(flow).map(outcome) == "success 7")
+        #expect(await actor.lostWaits == 0)
     }
 
     @Test("The host's release of a shared key leaves the flow's waiter: the flow stays parked until its own release")
@@ -189,9 +241,10 @@ struct FlowHostWaiterTests {
         #expect(await raceHangBound(flow).map(outcome) == "success 7")
     }
 
-    /// The hook matches a `.flow` wait to its instance by the caller and the key as well as by
-    /// the instance: a stray `.flow(i)` wait (another caller, another key) that ends while `i` is
-    /// still parked isn't `i`'s wait. It is answered as a stray, and `i` stays parked.
+    /// The hook matches a `.flow` wait to its instance by the registration its record names (the
+    /// caller and the serial), not by the instance in the payload alone: a stray `.flow(i)`
+    /// wait (another caller, another key) that ends while `i` is still parked isn't `i`'s wait.
+    /// It is answered as a stray, and `i` stays parked.
     @Test("A stray .flow wait that ends while its instance is parked ends alone: the stray's caller is answered, and the flow is released normally afterwards",
           arguments: [true, false])
     func strayEndsWhileTheInstanceIsParked(timesOut: Bool) async throws {
@@ -261,10 +314,12 @@ struct FlowHostWaiterTests {
         #expect(await actor.registered == [])
     }
 
-    /// A `.flow` waiter is the engine's wherever it is: one filed on a second key for an
-    /// instance parked on "k" isn't that instance's wait (the record names "k"), so the end's
-    /// walk leaves it, the driver ends it `.ended`, and `flowWaitEnded` takes it (true) and
-    /// answers its caller. Without the key test in `ownsWait` the walk would take and drop it.
+    /// A `.flow` waiter is the engine's wherever it is: one filed for another caller on a
+    /// second key, for an instance parked on "k", isn't that instance's wait (the record names
+    /// its own registration), so the end's walk leaves it, the driver ends it `.ended`, and
+    /// `flowWaitEnded` takes it (true) and answers its caller. This stray differs from the
+    /// instance's wait in caller and key both; the case that isolates the registration (the
+    /// same caller, the same payload) is `FlowPartThreeTests.aWaitFiledAgainIsNotTheInstancesOwn`.
     @Test("A .flow waiter on another key than its instance's is left by the end's walk and answered once by the hook")
     func strayFlowWaiter() async throws {
         let actor = HostWaiterActor()
@@ -310,11 +365,18 @@ struct FlowHostWaiterTests {
         #expect(await raceHangBound(third).map(outcome) == "\(FlowError.landFailed("land failed"))")
         #expect(await actor.lostWaits == 1, "the same lost wait was counted again")
         #expect(await actor.flowsOnRecord == 1, "the first flow waits for the land's end")
+        // The exit log is the commit's: the `waitLost` exit the settled step dropped left no
+        // line, and each begin that ended in its settlement left its own.
+        let settled = await actor.exitLog
+        #expect(!settled.contains { $0.contains("waitLost") }, "a dropped exit left a line: \(settled)")
+        #expect(settled == ["f2 framework(landFailed)", "f3 framework(landFailed)"])
 
         await actor.send(.flowEnd)
         #expect(await raceHangBound(flow).map(outcome) == "\(FlowError.landFailed("land failed"))")
         #expect(await actor.lostWaits == 1)
         #expect(await actor.flowsOnRecord == 0)
+        // The end answers the first flow, with one line.
+        #expect(await actor.exitLog == ["f2 framework(landFailed)", "f3 framework(landFailed)", "f1 framework(landFailed)"])
     }
 
     /// The host breaks the rule: it releases the flow's key with `Turn.release(where:)`, which
