@@ -54,6 +54,8 @@ run_rule_awk() {  # rule command args...
 }
 
 # Prints `rel:line: [rule] text` for each matching line of the files on stdin (NUL-separated).
+# `grep -a` reads a file with a NUL byte or invalid UTF-8 as text, as it would any other, so its
+# match is a plain finding instead of a "Binary file ... matches" line or a failure.
 # grep's "no match" (exit 1) passes; a grep error (exit 2: a bad pattern, an unreadable file)
 # prints `lint-lessons: grep failed in <rule>` as a finding, as `run_rule_awk` does for awk.
 # xargs folds grep's 1 and 2 into one status, so each batch's grep runs in `sh`, which turns 1
@@ -62,7 +64,10 @@ scan() {
   local root=$1 rule=$2 pattern=$3 err matches rc=0
   err=$(mktemp)
   # shellcheck disable=SC2016 # sh program, not this shell's
-  matches=$(xargs -0 sh -c 'grep -nHE -e "$0" -- "$@"; s=$?; [ "$s" -le 1 ] && exit 0; exit 255' "$pattern" 2>"$err") || rc=$?
+  # `tr -d '\000'` drops a NUL byte a matching line holds: bash 3.2 drops it silently, but bash 4.4 and
+  # later warn "ignored null byte in input" into the output. LC_ALL=C, since macOS tr rejects invalid
+  # UTF-8. Under pipefail a grep error still reaches rc through xargs' 255.
+  matches=$(xargs -0 sh -c 'grep -anHE -e "$0" -- "$@"; s=$?; [ "$s" -le 1 ] && exit 0; exit 255' "$pattern" 2>"$err" | LC_ALL=C tr -d '\000') || rc=$?
   if [[ $rc -ne 0 || -s $err ]]; then
     cat "$err" >&2
     rm -f "$err"
@@ -71,7 +76,9 @@ scan() {
   fi
   rm -f "$err"
   [[ -n $matches ]] || return 0
-  printf '%s\n' "$matches" | run_rule_awk "$rule" awk -v root="$root/" -v rule="$rule" '
+  # LC_ALL=C: a line with bytes that aren't valid UTF-8 makes a multibyte awk fail (BSD awk's
+  # "towc: multibyte conversion failure"); the rule works on bytes.
+  printf '%s\n' "$matches" | LC_ALL=C run_rule_awk "$rule" awk -v root="$root/" -v rule="$rule" '
     {
       file = $0; sub(/:.*/, "", file)
       rest = substr($0, length(file) + 2)
@@ -89,7 +96,7 @@ scan() {
 scan_ticket_after_await() {
   local root=$1
   # shellcheck disable=SC2016 # awk program, not shell
-  run_rule_awk ticket-after-await xargs -0 awk -v root="$root/" '
+  LC_ALL=C run_rule_awk ticket-after-await xargs -0 awk -v root="$root/" '
     FNR == 1 { awaited = 0 }
     {
       text = $0
@@ -241,6 +248,30 @@ OUT
   set +e; out=$(printf '%s\0' "$tmp/grep/A.swift" | scan "$tmp/grep" no-match 'nothing_matches_this' 2>&1); status=$?; set -e
   if [[ -n $out ]]; then
     echo "lint-lessons self-test FAILED: a pattern that matches nothing reported something (exit $status)"; echo "$out"
+    return 1
+  fi
+  # A file with a NUL byte or bytes that aren't valid UTF-8 gives the plain finding (Review of #1144),
+  # not a "Binary file ... matches" line, an awk multibyte failure or a "grep failed".
+  mkdir -p "$tmp/binary"
+  printf 'let a = 1\ntry await Task.sleep(for: .seconds(1))\n\0\n' > "$tmp/binary/NulElsewhere.swift"
+  printf 'try await Task.sleep(for: .seconds(1)) // \377\376\n' > "$tmp/binary/BadUtf8.swift"
+  printf 'try await Task.sleep(for: .seconds(1)) // a\0b\n' > "$tmp/binary/NulOnLine.swift"
+  local binary_name binary_line
+  for binary_name in NulElsewhere:2 BadUtf8:1 NulOnLine:1; do
+    binary_line=${binary_name#*:}; binary_name=${binary_name%%:*}
+    set +e; out=$(printf '%s\0' "$tmp/binary/$binary_name.swift" | scan "$tmp/binary" task-sleep "$TASK_SLEEP" 2>&1); status=$?; set -e
+    if [[ $(grep -c . <<<"$out") -ne 1 ]] || ! grep -q -F "$binary_name.swift:$binary_line: [task-sleep] try await Task.sleep(for: .seconds(1))" <<<"$out"; then
+      echo "lint-lessons self-test FAILED: $binary_name.swift didn't give its plain finding (exit $status)"; echo "$out"
+      return 1
+    fi
+  done
+  # The ticket-after-await rule reads such a file too: an awk that fails on invalid UTF-8 would fail
+  # the lint (and fail closed) on a line a human can't see is wrong.
+  mkdir -p "$tmp/tickets/Sources/SwiftStateTreeTransport"
+  printf 'func f() async {\n    await work() // \377\376\n    let t = tickets.issue(1)\n}\n' > "$tmp/tickets/Sources/SwiftStateTreeTransport/BadUtf8.swift"
+  set +e; out=$(lint "$tmp/tickets" 2>&1); status=$?; set -e
+  if [[ $status -eq 0 ]] || ! grep -q -F "BadUtf8.swift:3: [ticket-after-await] let t = tickets.issue(1)" <<<"$out" || grep -q -F "awk failed" <<<"$out"; then
+    echo "lint-lessons self-test FAILED: ticket-after-await didn't give its plain finding on invalid UTF-8 (exit $status)"; echo "$out"
     return 1
   fi
   echo "lint-lessons self-test passed"
