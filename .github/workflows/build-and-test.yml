@@ -388,7 +388,9 @@ jobs:
     runs-on: ubuntu-22.04 # Linux runner (matching production environment)
     container:
       image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
-    timeout-minutes: 180
+    # The script took 16 minutes inside build, plus a cold library build here. It also runs when
+    # the library doesn't compile, and then tries every snippet with no early exit.
+    timeout-minutes: 60
 
     steps:
     - uses: actions/checkout@v4
@@ -524,7 +526,8 @@ jobs:
       timeout-minutes: 40
 
   # The step path's specialization for a client's machine, apart from the turns-release job: its
-  # three more release builds are the longest step there (#1131).
+  # release builds are the longest step there (#1131). The script builds the root tree and three
+  # scratch trees in release from nothing and runs a binary, hence the job's own limit.
   turns-specialization:
     name: release (specialization check)
     needs: prose-gate
@@ -532,6 +535,11 @@ jobs:
     runs-on: ubuntu-22.04
     container:
       image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
+    # The step took 26 minutes inside turns-release, which had built the root tree in release
+    # already; here that build starts cold. 90 is about three times that, so a hang can't hold
+    # a runner for the 360-minute default.
+    timeout-minutes: 90
+
     steps:
     - uses: actions/checkout@v4
 
