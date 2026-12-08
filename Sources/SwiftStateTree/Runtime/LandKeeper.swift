@@ -1429,8 +1429,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ) async throws {
         // The core path (4d-5 step 3a) reaches the core through `join(session:)`, then
         // `joinReportingAdmission`'s forward.
+        // The server names the player: verified (#1097 step 6).
         let decision = try await join(
-            session: PlayerSession(playerID: playerID.rawValue),
+            session: PlayerSession(playerID: playerID.rawValue, isVerified: true),
             clientID: clientID,
             sessionID: sessionID,
             services: services
@@ -7711,6 +7712,12 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ call: KeeperJoinCall
     ) throws -> KeeperJoinRequest {
+        // Eligibility, at intake (#1097 step 6, §4.7.3): before any resolver, before the arrival
+        // token and before anything is displaced. A session that only names a player doesn't
+        // take over that player's live entry, unless the land opted in.
+        if players[PlayerID(call.session.playerID)] != nil, !call.session.isVerified, !behavior.ops.config.unverifiedTakeover {
+            throw JoinError.alreadyJoined
+        }
         // Call CanJoin handler if defined
         guard behavior.ops.canJoin != nil else {
             return try joinDecide(behavior, &side, &outputs, call, canJoinContext: nil)

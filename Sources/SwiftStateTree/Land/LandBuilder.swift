@@ -230,6 +230,7 @@ enum LandBuilder {
 
         let landConfig = LandConfig(
             allowPublic: accessControl.allowPublic,
+            unverifiedTakeover: accessControl.unverifiedTakeover,
             maxPlayers: accessControl.maxPlayers,
             allowedClientEvents: allowedClientEvents,
             tickInterval: hasLifetimeConfig ? lifetimeConfig.tickInterval : nil,

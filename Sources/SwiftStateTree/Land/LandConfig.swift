@@ -16,6 +16,9 @@ public struct LandConfig: Sendable {
     public var destroyWhenEmptyAfter: Duration?
     /// Persist snapshot interval.
     public var persistInterval: Duration?
+    /// Whether an unverified session may take over a player's live entry by name
+    /// (`AccessControlConfig.unverifiedTakeover`, #1097 step 6).
+    public var unverifiedTakeover: Bool
 
     public init(
         allowPublic: Bool = true,
@@ -23,8 +26,10 @@ public struct LandConfig: Sendable {
         allowedClientEvents: Set<AllowedEventIdentifier> = [],
         tickInterval: Duration? = nil,
         destroyWhenEmptyAfter: Duration? = nil,
-        persistInterval: Duration? = nil
+        persistInterval: Duration? = nil,
+        unverifiedTakeover: Bool = false
     ) {
+        self.unverifiedTakeover = unverifiedTakeover
         self.allowPublic = allowPublic
         self.maxPlayers = maxPlayers
         self.allowedClientEvents = allowedClientEvents

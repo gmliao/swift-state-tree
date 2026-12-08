@@ -2260,7 +2260,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             playerID: finalPlayerID,
             deviceID: finalDeviceID,
             isGuest: finalIsGuest,
-            metadata: finalMetadata
+            metadata: finalMetadata,
+            // Verified when the host authenticated the join (#1097 step 6): a token its
+            // `AuthInfoResolver` validated. A name alone isn't.
+            isVerified: jwtAuthInfo != nil
         )
     }
 
