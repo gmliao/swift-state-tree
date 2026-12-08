@@ -205,7 +205,11 @@ OUT
   real_awk=$(command -v awk)
   printf '%s\n' '#!/bin/sh' "case \"\$*\" in *ticket-after-await*) exec '$real_awk' 'BEGIN {' ;; esac" "exec '$real_awk' \"\$@\"" > "$tmp/bin/awk"
   chmod +x "$tmp/bin/awk"
-  set +e; out=$(PATH="$tmp/bin:$PATH" lint "$tmp/clean" 2>&1); status=$?; set -e
+  # The tree has a file in scope of ticket-after-await: BSD xargs (macOS) runs no command on empty
+  # input, so without one the shimmed awk would never run there.
+  mkdir -p "$tmp/broken/Sources/SwiftStateTreeTransport"
+  echo 'func ok() {}' > "$tmp/broken/Sources/SwiftStateTreeTransport/Ok.swift"
+  set +e; out=$(PATH="$tmp/bin:$PATH" lint "$tmp/broken" 2>&1); status=$?; set -e
   if [[ $status -eq 0 ]] || ! grep -q -F "lint-lessons: awk failed in ticket-after-await" <<<"$out"; then
     echo "lint-lessons self-test FAILED: a broken awk did not fail the lint (exit $status)"; echo "$out"
     return 1
