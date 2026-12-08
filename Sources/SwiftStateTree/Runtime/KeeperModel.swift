@@ -319,16 +319,15 @@ extension KeeperBehavior {
     /// `performInitialization`.
     var hasPeriodicSync: Bool {
         guard config.autoStartLoops else { return false }
-        let handlers = definition.lifetimeHandlers
-        let tickLoop = handlers.tickInterval != nil && handlers.tickHandler != nil
-        let syncLoop = handlers.syncInterval != nil || handlers.tickInterval != nil
+        let tickLoop = ops.tickInterval != nil && ops.tick != nil
+        let syncLoop = ops.syncInterval != nil || ops.tickInterval != nil
         return tickLoop || syncLoop
     }
     /// The coincident-sync window: min(5 ms, tick / 4, sync / 4).
     var coincidentSyncWindow: Duration {
         var window = Duration.milliseconds(5)
-        if let tick = definition.lifetimeHandlers.tickInterval { window = min(window, tick / 4) }
-        if let sync = definition.lifetimeHandlers.syncInterval { window = min(window, sync / 4) }
+        if let tick = ops.tickInterval { window = min(window, tick / 4) }
+        if let sync = ops.syncInterval { window = min(window, sync / 4) }
         return window
     }
 }

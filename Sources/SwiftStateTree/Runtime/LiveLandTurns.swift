@@ -260,17 +260,17 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     private func startLoopTasks(epoch: UInt64) {
         cancelLoops()
         let generation = loopGeneration
-        let handlers = definition.lifetimeHandlers
-        let tickInterval = handlers.tickInterval
-        if let interval = tickInterval, handlers.tickHandler != nil {
+        let ops = keeperBehavior.ops
+        let tickInterval = ops.tickInterval
+        if let interval = tickInterval, ops.tick != nil {
             startTickLoop(interval: interval, epoch: epoch, generation: generation)
         }
         // The sync interval, else the tick interval (the keeper warns at that fallback).
-        if let interval = handlers.syncInterval ?? tickInterval {
-            if handlers.syncInterval == nil {
+        if let interval = ops.syncInterval ?? tickInterval {
+            if ops.syncInterval == nil {
                 keeperBehavior.logger.warning(
-                    "⚠️ Sync interval not configured for land '\(definition.id)'. Auto-configuring sync to match tick interval (\(interval)). Consider explicitly setting StateSync(every:) in Lifetime block for better control.",
-                    metadata: ["landID": .string(definition.id), "tickInterval": .string("\(interval)"), "autoSyncInterval": .string("\(interval)")]
+                    "⚠️ Sync interval not configured for land '\(keeperBehavior.ops.landID)'. Auto-configuring sync to match tick interval (\(interval)). Consider explicitly setting StateSync(every:) in Lifetime block for better control.",
+                    metadata: ["landID": .string(keeperBehavior.ops.landID), "tickInterval": .string("\(interval)"), "autoSyncInterval": .string("\(interval)")]
                 )
             }
             startSyncLoop(interval: interval, epoch: epoch)
@@ -289,7 +289,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     /// The keeper's `loopPhaseOffset(interval:)`.
     private func loopPhaseOffset(interval: Duration) -> Duration {
         guard keeperBehavior.config.enableLoopPhaseOffset else { return .zero }
-        return LandLoopPhase.offset(landID: keeperBehavior.config.actualLandID ?? definition.id, interval: interval)
+        return LandLoopPhase.offset(landID: keeperBehavior.config.actualLandID ?? keeperBehavior.ops.landID, interval: interval)
     }
 
     /// The keeper's tick loop: fixed-rate on `tickLoopClock`, holding the core only for each
@@ -490,7 +490,7 @@ actor LiveLandTurns<State: StateNodeProtocol>: TurnActor {
     }
 
     @concurrent nonisolated func perform(_ effect: KeeperEffect<State>) async -> KeeperInput<State>? {
-        let handlers = definition.lifetimeHandlers
+        let handlers = keeperBehavior.ops
         let counter = abandonmentCounter
         let result: KeeperInput<State>?
         switch effect {

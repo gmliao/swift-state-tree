@@ -119,6 +119,17 @@ package final class LandOps: Sendable {
     package let onLeave: (any StagedEntry)?
     package let canJoin: (any CanJoinEntry)?
     package let registration: Registration
+    /// The land's configuration and the lifetime's data that isn't a handler (#1097 step 4): the
+    /// machine reads these instead of the typed definition.
+    package let config: LandConfig
+    package let clientEventRegistry: EventRegistry<AnyClientEvent>
+    package let tickInterval: Duration?
+    package let syncInterval: Duration?
+    package let canJoinResolverExecutors: [any AnyResolverExecutor]
+    package let onJoinResolverExecutors: [any AnyResolverExecutor]
+    package let onLeaveResolverExecutors: [any AnyResolverExecutor]
+    package let onDestroyWhenEmptyResolverExecutors: [any AnyResolverExecutor]
+    package let onInitializeResolverFailure: InitializeResolverFailure
 
     package init<State: StateNodeProtocol>(_ definition: LandDefinition<State>) {
         landID = definition.id
@@ -129,6 +140,15 @@ package final class LandOps: Sendable {
             ServerInput(inputType: handler.inputType, entry: handler.entry, decodePayload: { try handler.decode($0) })
         }
         let handlers = definition.lifetimeHandlers
+        config = definition.config
+        clientEventRegistry = definition.clientEventRegistry
+        tickInterval = handlers.tickInterval
+        syncInterval = handlers.syncInterval
+        canJoinResolverExecutors = handlers.canJoinResolverExecutors
+        onJoinResolverExecutors = handlers.onJoinResolverExecutors
+        onLeaveResolverExecutors = handlers.onLeaveResolverExecutors
+        onDestroyWhenEmptyResolverExecutors = handlers.onDestroyWhenEmptyResolverExecutors
+        onInitializeResolverFailure = handlers.onInitializeResolverFailure
         initialize = handlers.onInitialize?.entry
         onFinalize = handlers.onFinalizeEntry
         tick = handlers.tickHandler.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) }

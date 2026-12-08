@@ -3896,7 +3896,7 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ input: any ServerInputPayload
     ) -> ServerInputOutcome {
-        let definition = behavior.definition
+        let ops = behavior.ops
         guard behavior.config.mode == .live else { return .refused(.notLive) }
         let typeIdentifier = String(describing: type(of: input))
         // Declared by identity, not by name alone: a same-named type from another module or
@@ -3910,7 +3910,7 @@ extension KeeperModel {
             bytes = try ServerInputCodec.recordedForm(of: input)
         } catch {
             behavior.logger.error("Server input refused: its payload has no record form", metadata: [
-                "landID": .string(behavior.config.actualLandID ?? definition.id),
+                "landID": .string(behavior.config.actualLandID ?? ops.landID),
                 "inputType": .string(typeIdentifier),
                 "error": .string("\(error)"),
             ])
@@ -3920,7 +3920,7 @@ extension KeeperModel {
         if maxInFlight > 0, serverInputsInFlight >= maxInFlight {
             serverInputCapRejections += 1
             behavior.logger.debug("Server input refused: the land's in-flight limit is reached", metadata: [
-                "landID": .string(behavior.config.actualLandID ?? definition.id),
+                "landID": .string(behavior.config.actualLandID ?? ops.landID),
                 "inputType": .string(typeIdentifier),
                 "limit": .stringConvertible(maxInFlight),
             ])
@@ -3934,7 +3934,7 @@ extension KeeperModel {
             decoded = try handler.decode(bytes)
         } catch {
             behavior.logger.error("Server input refused: its record form doesn't decode back to its type", metadata: [
-                "landID": .string(behavior.config.actualLandID ?? definition.id),
+                "landID": .string(behavior.config.actualLandID ?? ops.landID),
                 "inputType": .string(typeIdentifier),
                 "error": .string("\(error)"),
             ])
@@ -3974,14 +3974,14 @@ extension KeeperModel {
         sessionID: SessionID,
         ticket: SenderTicket
     ) throws -> Int64? {
-        let definition = behavior.definition
+        let ops = behavior.ops
         // Check if event is registered in the client event registry
-        guard let descriptor = definition.clientEventRegistry.findDescriptor(for: event.type) else {
+        guard let descriptor = ops.clientEventRegistry.findDescriptor(for: event.type) else {
             behavior.logger.error(
                 "Client event type '\(event.type)' is not registered in ClientEvents { Register(...) }",
                 metadata: [
                     "eventType": .string(event.type),
-                    "landID": .string(definition.id),
+                    "landID": .string(ops.landID),
                     "playerID": .string(playerID.rawValue),
                 ]
             )
@@ -3994,7 +3994,7 @@ extension KeeperModel {
                 "No handler found for client event type '\(event.type)'",
                 metadata: [
                     "eventType": .string(event.type),
-                    "landID": .string(definition.id),
+                    "landID": .string(ops.landID),
                     "playerID": .string(playerID.rawValue),
                 ]
             )
@@ -4057,7 +4057,7 @@ extension KeeperModel {
         )
         pendingItems.append(pendingItem)
 
-        guard definition.lifetimeHandlers.tickHandler == nil else { return nil }
+        guard ops.tick == nil else { return nil }
         // Counted as in-flight from now until the event is applied, so `debugFreeze` drains it.
         debugBeginWork()
         // The waiter is registered right after this segment, before any suspension, so a drain
@@ -4144,7 +4144,7 @@ extension KeeperModel {
         tickId: Int64? = nil,
         resolverOutputs: [String: HeldResolverOutput] = [:]
     ) -> LandContext {
-        let definition = behavior.definition
+        let ops = behavior.ops
         let baseServices = servicesOverride ?? LandServices()
         // One lookup of the entry: its services are the table's only for its generation.
         let playerSession = players[playerID]
@@ -4159,8 +4159,8 @@ extension KeeperModel {
         if behavior.config.mode == .reevaluation, servicesOverride != nil || playerServices != nil {
             resolvedServices = resolvedServices.removingSinks()
         }
-        // Use actual land instance ID if available, otherwise fall back to definition.id (land type)
-        let landID = behavior.config.actualLandID ?? definition.id
+        // Use actual land instance ID if available, otherwise fall back to ops.landID (land type)
+        let landID = behavior.config.actualLandID ?? ops.landID
         let eventRecordingTickId = tickId ?? lastCommittedTickId
         let collector = side.sharedCollector
         let lease = side.sharedSequenceLease
@@ -5069,7 +5069,7 @@ extension KeeperModel {
         // leave or a failed OnJoin; Review r1 on #1063, extending P-B1). The drain's start
         // cancelled any armed ticket (`drainBegin`).
         guard !side.isDraining else { return }
-        guard players.isEmpty, let delay = behavior.definition.config.destroyWhenEmptyAfter else { return }
+        guard players.isEmpty, let delay = behavior.ops.config.destroyWhenEmptyAfter else { return }
         let ticket = side.replaceDestroyTicket()
         // A copy, so the timer doesn't hop to the keeper for it.
         let holds = side.holdPoints
@@ -5173,7 +5173,7 @@ extension KeeperModel {
         )
 
         // Execute resolvers in parallel if any are declared
-        guard !behavior.definition.lifetimeHandlers.onLeaveResolverExecutors.isEmpty else {
+        guard !behavior.ops.onLeaveResolverExecutors.isEmpty else {
             return leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: [:], resolvedAtTick: capture.resolvedAtTick)
         }
         let ctx = makeContext(behavior, side,
@@ -5537,7 +5537,7 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ capture: KeeperOnJoinCapture
     ) -> (ResolverContext, LandContext)? {
-        guard !behavior.definition.lifetimeHandlers.onJoinResolverExecutors.isEmpty else { return nil }
+        guard !behavior.ops.onJoinResolverExecutors.isEmpty else { return nil }
         let ctx = capture.contextCarriesIdentity
             ? makeContext(behavior, side,
                 playerID: capture.playerID,
@@ -6459,7 +6459,7 @@ extension KeeperModel {
 
         case let .clientEvent(eventItem):
             // Find handlers for this event type
-            guard let descriptor = behavior.definition.clientEventRegistry.findDescriptor(for: eventItem.typeIdentifier) else {
+            guard let descriptor = behavior.ops.clientEventRegistry.findDescriptor(for: eventItem.typeIdentifier) else {
                 behavior.logger.error("Event descriptor not found", metadata: [
                     "eventType": .string(eventItem.typeIdentifier),
                 ])
@@ -6946,7 +6946,7 @@ extension KeeperModel {
         random: DeterministicRngService
     ) -> KeeperDrainRequest<State> {
         assertDrainIsClosed(side)
-        let handlers = behavior.definition.lifetimeHandlers
+        let handlers = behavior.ops
         var next: KeeperDestroyHandlerKind? = kind
         while let current = next {
             next = KeeperDestroyHandlerKind(rawValue: current.rawValue + 1)
@@ -7054,7 +7054,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) -> KeeperInitializeRequest<State> {
-        let definition = behavior.definition
+        let ops = behavior.ops
         // The backstop for a keeper no registration checked (#535 §4): a state type that fails
         // the synced-state rows, a definition with two handlers for one client-event or
         // server-input type, or a node it declares once declared twice (#586, #796), one whose
@@ -7121,8 +7121,8 @@ extension KeeperModel {
         guard !side.isDraining else { return initializeEndedByDrain(behavior, &side, &outputs) }
         // The resolvers' values are built from the initial State, here, before the group runs
         // (#769). A closure that built none has no group to run.
-        if let declaration = definition.lifetimeHandlers.onInitializeResolvers,
-           case let executors = declaration.build(state, ValidateContext(ctx)), !executors.isEmpty {
+        if let entry = ops.initialize,
+           case let executors = entry.prepare(state, NoEntryInput(), ValidateContext(ctx)), !executors.isEmpty {
             initializationPhase = .resolving(sequence: taken)
             let cancellation = KeeperInitializeResolversTask()
             side.initializeResolversTask = cancellation
@@ -7203,7 +7203,7 @@ extension KeeperModel {
             }
             if LandKeeper<State>.initializeResolverFailureFailsLand(
                 error,
-                policy: behavior.definition.lifetimeHandlers.onInitializeResolverFailure,
+                policy: behavior.ops.onInitializeResolverFailure,
                 shuttingDown: initializationTaskCancelled
             ) {
                 // A resolver threw, with `.failLand` (#238): the same as a timeout.
@@ -7340,9 +7340,9 @@ extension KeeperModel {
         tickLoopConfigured: Bool,
         syncLoopConfigured: Bool
     ) {
-        let handlers = behavior.definition.lifetimeHandlers
+        let handlers = behavior.ops
         let startsNoLoop = !behavior.config.autoStartLoops || side.isDraining
-        if handlers.tickHandler != nil, handlers.tickInterval != nil {
+        if handlers.tick != nil, handlers.tickInterval != nil {
             assert(startsNoLoop || tickLoopConfigured, "didInitialize before the tick loop was configured")
         }
         // The sync loop runs at the sync interval, or else at the tick interval (`configureLoops`).
@@ -7742,7 +7742,7 @@ extension KeeperModel {
         // A player whose old session is being kicked has no entry for a while, but still has a reservation.
         let isReconnection = players[playerID] != nil || !(rejoinReservations[playerID]?.isEmpty ?? true)
 
-        if let maxPlayers = behavior.definition.config.maxPlayers, !isReconnection {
+        if let maxPlayers = behavior.ops.config.maxPlayers, !isReconnection {
             // Reserved places count too: their owners are about to come back with a new connection.
             let reservedPlaces = rejoinReservations.reduce(0) { $0 + ($1.value.isEmpty || players[$1.key] != nil ? 0 : 1) }
             let currentPlayerCount = players.count + reservedPlaces
@@ -7800,7 +7800,7 @@ extension KeeperModel {
         let ctx = canJoinContext(behavior, side, call)
 
         // Execute resolvers in parallel if any are declared
-        guard !behavior.definition.lifetimeHandlers.canJoinResolverExecutors.isEmpty else {
+        guard !behavior.ops.canJoinResolverExecutors.isEmpty else {
             return try joinDecide(behavior, &side, &outputs, call, canJoinContext: ctx)
         }
         let resolverContext = ResolverContext(
