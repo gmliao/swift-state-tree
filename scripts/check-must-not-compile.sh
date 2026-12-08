@@ -12,6 +12,8 @@
 # file path) counts as the snippet's: a snippet's target builds only it and its prelude, and no
 # prelude uses a macro. The package and its build live under
 # .build/must-not-compile/ (the first run builds the library there; later runs are incremental).
+# The libraries are built first, once: if they don't build, the script prints their errors and
+# stops before any snippet, which would otherwise each fail for that one reason.
 # Usage, from anywhere: scripts/check-must-not-compile.sh
 set -euo pipefail
 
@@ -41,6 +43,9 @@ target_name() {
     if is_turns "$1"; then echo "Turns_${base//-/_}"; else echo "Snippet_${base//-/_}"; fi
 }
 
+# A target with no code that depends on both libraries: building it builds them once.
+library_target="MustNotCompileLibraries"
+
 rm -rf "$package"
 mkdir -p "$package/Sources"
 {
@@ -64,6 +69,8 @@ mkdir -p "$package/Sources"
             echo "        .target(name: \"$name\", dependencies: [.product(name: \"SwiftStateTree\", package: \"$identity\")], swiftSettings: [${strict#, }]),"
         fi
     done
+    # The libraries the snippets import, built once before them (`library_target`).
+    echo "        .target(name: \"$library_target\", dependencies: [.product(name: \"SwiftStateTree\", package: \"$identity\"), .product(name: \"SwiftStateTurns\", package: \"$identity\")]),"
     echo '    ],'
     echo '    swiftLanguageModes: [.v5]'
     echo ')'
@@ -76,6 +83,32 @@ for snippet in "${snippets[@]}"; do
     cp "$(dirname "$snippet")/Prelude.swift" "$package/Sources/$name/Prelude.swift"
     cp "$snippet" "$package/Sources/$name/$(basename "$snippet")"
 done
+
+mkdir -p "$package/Sources/$library_target"
+echo '// The libraries the snippets import; no code of its own.' > "$package/Sources/$library_target/Libraries.swift"
+
+# The libraries first: if they don't build, every snippet would fail for that one reason, slowly,
+# with a misleading line each. Stop with the build's own errors instead.
+set +e
+output="$(swift build --package-path "$package" --scratch-path "$scratch" --target "$library_target" 2>&1)"
+status=$?
+set -e
+if [[ $status -ne 0 ]]; then
+    # The located `file:line:col: error:` lines first: swift-build's `error: SwiftCompile …
+    # failed` summaries could crowd them out of the first 10. The compiler colours its
+    # diagnostics (`…:130:27: \e[1;31merror:`), so the colour codes go before matching.
+    # LC_ALL=C: in a UTF-8 locale BSD sed aborts on a byte that isn't valid UTF-8.
+    output="$(LC_ALL=C sed -E $'s/\x1b\\[[0-9;]*m//g' <<<"$output")"
+    errors="$({ grep -E -- ':[0-9]+:[0-9]+: error:' <<<"$output"; grep -F -- "error:" <<<"$output" | grep -v -E -- ':[0-9]+:[0-9]+: error:'; } || true)"
+    if [[ -n "$errors" ]]; then
+        echo "must-not-compile: the library doesn't build; not checking snippets"
+        echo "$errors" | sed -n 1,10p
+    else
+        echo "must-not-compile: the library doesn't build (exit $status); not checking snippets"
+        echo "$output" | tail -n 10
+    fi
+    exit 1
+fi
 
 failures=0
 for snippet in "${snippets[@]}"; do

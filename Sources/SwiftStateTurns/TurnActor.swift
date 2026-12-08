@@ -209,6 +209,7 @@ extension TurnActor {
         }
         #if DEBUG
         if case .edgeWake = kind, let hold = core.onEdgeWakeHoldForTesting?() { await hold() }
+        if case .continuation = kind, let hold = core.onContinuationHoldForTesting?() { await hold() }
         #endif
         if takesOwnJobYield(core) { await Task.yield() }
         switch kind {
@@ -466,7 +467,13 @@ extension TurnActor {
             // deadline. The take's mail can make a live one stale (it closes the request, which
             // had no hold to retire), so it is checked again after the take.
             guard completionIsLive(id, input) else {
+                // An untracked effect that returned nothing: no entry and no segment follow, so
+                // this is the one place the quiescence waiters are checked outside a segment's
+                // end (`TurnWork.effects`). A tracked request's late nil comes through here too,
+                // with an id: it is no untracked effect, and lowers nothing.
+                if id == nil { untrackedEffectReturned() }
                 core.onDiagnostic?(.idleCompletion)
+                if id == nil, !core.quiescenceWaiters.isEmpty { settleQuiescence() }
                 return
             }
             beginEntry()
@@ -479,6 +486,11 @@ extension TurnActor {
         } else {
             beginEntry()
         }
+        // An untracked effect stays counted until here: after the entry's mailbox take, whose
+        // segment's end checks the waiters, and right before its result steps. A step that runs
+        // the next effect raises the count again before the waiters are next checked, at this
+        // entry's segment's end; with no result that same end checks them.
+        if id == nil { untrackedEffectReturned() }
         if let id {
             if let record = core.rt.open[id] {
                 // The hold stays owned through the completion step, so a handover (a new request
@@ -774,6 +786,14 @@ extension TurnActor {
         Task { await self.ownJob(.continuation) }
     }
 
+    /// An untracked effect's worker returned, and the actor is about to process it
+    /// (`TurnWork.effects`).
+    @inlinable func untrackedEffectReturned() {
+        let core = self.core
+        core.rt.untrackedEffects -= 1
+        assert(core.rt.untrackedEffects >= 0, "TurnCore: an untracked effect returned twice")
+    }
+
     /// Whether a completion changes state: it has a result to step, or its request is still open
     /// or keeps a hold its worker's return releases.
     @inlinable func completionIsLive(_ id: RequestID?, _ input: M.Input?) -> Bool {
@@ -844,11 +864,15 @@ extension TurnActor {
     /// Tests: returns true once at most `atMost` of `kinds` are pending (of `key`, or every key),
     /// at once if that holds already. Checked at the end of each of the actor's synchronous
     /// segments, so a step that retires a follow-up and arms its successor never shows a gap.
-    /// `endAll` closes every request, follow-up and timer, so a waiter never outlives an ended
-    /// core's work. A cancelled waiting task returns false once its cancellation's hop to the
-    /// actor is serviced, unless a segment met the condition first (then true); a call already
-    /// satisfied when made returns true, even from a cancelled task. The default counts
-    /// follow-ups only: a periodic timer is never quiet.
+    /// `endAll` closes every request, follow-up and timer, so a waiter on those kinds never
+    /// outlives an ended core's work. The package's `.effects` kind differs on both points: a
+    /// worker that returns nothing on a machine with a mailbox runs no segment, so the waiters
+    /// are checked where that return is processed; and `endAll` doesn't cancel an untracked
+    /// worker, so a waiter on that kind returns when the worker does. A cancelled waiting task
+    /// returns false once its cancellation's hop to the actor is serviced, unless a segment met
+    /// the condition first (then true); a call already satisfied when made returns true, even
+    /// from a cancelled task. The default counts follow-ups only: a periodic timer is never
+    /// quiet.
     @inlinable @discardableResult
     public func waitForQuiescence(_ kinds: TurnWork = .followUps, of key: M.Key? = nil, atMost: Int = 0) async -> Bool {
         let core = self.core
