@@ -2130,15 +2130,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// takeover that fails later still leaves it ended.
     ///
     /// Acts only while the session is still the member the kicked entry was admitted as: bound
-    /// to `playerID`, with that entry's generation as its input ticket. A session whose
-    /// admission is in flight is the one joining now (a connection that reuses the old one's
-    /// ID, which a transport must not do): it is left to its own admission, so the retirement
-    /// never closes the joining connection. The admission's `supersedeSessions` then finds the
-    /// old session gone.
+    /// to `playerID`, with that entry's generation as its input ticket (stored at its
+    /// admission, compared here with the generation the kick captured). The keeper doesn't call
+    /// this for a takeover by the kicked entry's own session ID (a session's own rejoin, or a
+    /// connection that reuses the old one's ID, which a transport must not do): the socket
+    /// under that ID is the joiner's. The admission's `supersedeSessions` then finds the old
+    /// session gone.
     func retireSessionIsolated(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, clears: SyncStreamClearSink) {
         guard membershipCoordinator.playerID(for: sessionID) == playerID,
-              membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration),
-              expectedAdmissions[sessionID] == nil else { return }
+              membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration) else { return }
         endSupersededSession(sessionID, of: playerID, newSessionID: nil)
         // The player's slot: a takeover that succeeds keeps it, as a supersede does. One that
         // fails leaves the player with no session, and then nothing else would release it (the

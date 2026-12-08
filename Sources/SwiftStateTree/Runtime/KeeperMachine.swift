@@ -2815,7 +2815,9 @@ extension KeeperModel {
                 // whether or not this join succeeds.
                 let leave = step(behavior, store) { m, side, outputs in
                     let request = m.leaveBegin(behavior, &side, &outputs, playerID: made.playerID, clientID: oldClientID, sessionID: oldSessionID, entryGeneration: kickedGeneration)
-                    if let oldSessionID, m.players[made.playerID] == nil {
+                    // A session's own rejoin (the kicked entry's session is the one joining) has
+                    // no old session to retire: its socket is the joiner's.
+                    if let oldSessionID, oldSessionID != made.call.sessionID, m.players[made.playerID] == nil {
                         m.retireKickedSessionBody(behavior, &side, &outputs, playerID: made.playerID, sessionID: oldSessionID, entryGeneration: kickedGeneration)
                     }
                     return request

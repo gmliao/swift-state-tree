@@ -142,9 +142,10 @@ public protocol LandKeeperTransport: Sendable {
     ///
     /// `entryGeneration` is the generation of the entry removed (the one `admitJoiningSessionInStep`
     /// published for that session). A transport retires the session only while it is still
-    /// bound to that entry, so a late or repeated call can't end a newer one. A transport must
-    /// not reuse a session ID across connections; this call promises nothing for one that does,
-    /// beyond not closing the connection that is joining.
+    /// bound to that entry, so a late or repeated call can't end a newer one. The keeper makes
+    /// no call when the session taking over has the kicked entry's own session ID (a session's
+    /// own rejoin; or a connection that reuses the old one's ID, which a transport must not
+    /// do): the socket under that ID is the joiner's.
     ///
     /// The same rules as `admitJoiningSessionInStep` hold during the call (no call to the
     /// keeper, no read of its state). Returns the sync-stream entries the retirement made, for

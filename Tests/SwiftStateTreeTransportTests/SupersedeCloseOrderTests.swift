@@ -359,9 +359,9 @@ struct SupersedeCloseOrderTests {
     }
 
     /// A transport must not reuse a session ID across connections (the stock one refuses it at
-    /// connect). For one that does: the kick's retirement is decided for the old connection, and
-    /// the session ID it names is the one joining now, so it ends nothing; the joining
-    /// connection is never closed by it (#1097 step 6, §4.7.4).
+    /// connect). For one that does: the kicked entry's session ID is the one joining now, so the
+    /// keeper retires nothing, and the joining connection is never closed by a retirement
+    /// (#1097 step 6, §4.7.4).
     @Test("A takeover by a connection that reuses the old session's ID: the retirement doesn't close the joining connection")
     func reusedSessionIDKeepsTheJoiningConnection() async throws {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
@@ -384,6 +384,32 @@ struct SupersedeCloseOrderTests {
         #expect(closes.isEmpty, "the retirement acted on the session that is joining: \(closes)")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
         #expect(await adapter.isJoined(sessionID: a))
+        await keeper.forceShutdown()
+    }
+
+    /// A session that joins again under its own ID through the keeper (a server-made rejoin, with
+    /// no admission in flight at the adapter): the kick's entry and the joining entry are the
+    /// same session, so there is no old session to retire, and its socket stays open.
+    @Test("A session's own rejoin through the keeper doesn't close its socket")
+    func sameSessionRejoinThroughTheKeeperKeepsItsSocket() async throws {
+        let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
+        let transport = OrderedCloseRecordingTransport()
+        let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
+        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        let session = PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true)
+        _ = try await keeper.join(session: session, clientID: ca, sessionID: a, services: LandServices())
+        await adapter.onConnect(sessionID: a, clientID: ca)
+        await adapter.registerSession(sessionID: a, clientID: ca, playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: 5)
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
+
+        _ = try await keeper.join(session: session, clientID: ca, sessionID: a, services: LandServices())
+        #expect(await adapter.waitForOutboundDrain(), "the outbound writer did not drain")
+        await adapter.waitForDetachedClosesForTesting()
+        let closes = await transport.closes + transport.orderedCloses
+        #expect(closes.isEmpty, "the session's own rejoin closed its socket: \(closes)")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
         await keeper.forceShutdown()
     }
 
