@@ -757,8 +757,8 @@ jobs:
 
     # The test-only hooks in Sources only go down (#1136): a test's wait, hold or read goes
     # through a harness's port. A needed hook raises its file's line in
-    # scripts/fortesting-baseline.txt in its change; on a pull request a total above the base
-    # branch's prints `BASELINE RAISED` and a warning.
+    # scripts/fortesting-baseline.txt in its change; on a pull request each file above its
+    # line in the base branch's baseline prints `BASELINE RAISED` and a warning.
     - name: ForTesting ratchet
       shell: bash
       run: |

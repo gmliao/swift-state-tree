@@ -630,13 +630,18 @@ actor LiveLandTurns: TurnActor {
             let makeRun = {
                 Task { () -> Result<LandContext, any Error> in
                     do {
-                        return .success(try await ResolverDeadline.$initOverrideForTesting.withValue(deadlinesOff ? .zero : ResolverDeadline.initOverrideForTesting) {
-                            try await ResolverExecutor.executeInitializeResolvers(
-                                executors: resolving.executors,
-                                resolverContext: resolving.resolverContext,
-                                landContext: resolving.ctx,
-                                abandonment: abandonment
-                            )
+                        // Off for the harness: the init override for the run's timer, and the
+                        // general and per-kind ones as the other runs bind them, so
+                        // `current(for: .onInitialize)` answers nil as well.
+                        return .success(try await Self.withResolverDeadlines(off: deadlinesOff) {
+                            try await ResolverDeadline.$initOverrideForTesting.withValue(deadlinesOff ? .zero : ResolverDeadline.initOverrideForTesting) {
+                                try await ResolverExecutor.executeInitializeResolvers(
+                                    executors: resolving.executors,
+                                    resolverContext: resolving.resolverContext,
+                                    landContext: resolving.ctx,
+                                    abandonment: abandonment
+                                )
+                            }
                         })
                     } catch {
                         return .failure(error)
