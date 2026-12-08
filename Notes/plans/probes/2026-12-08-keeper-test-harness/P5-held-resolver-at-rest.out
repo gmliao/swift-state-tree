@@ -1,0 +1,63 @@
+# commit 86c804e0c068507e7e0ca4c45d025b640ab3e79e · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Ran on that commit plus pull request #1142's one commit (head a3e20925eaeb437d69df3d6e285ffbb3833a7fb5, the count of untracked effects, not on main yet) plus the probe-only patch in P5-held-resolver-at-rest.md. macOS arm64, debug.
+# Build complete! (131.90 s). Ten runs of `swift test --skip-build --filter HarnessProbeTests`; each batch's lines, sorted, and its closing line.
+# batch 1
+✔ Test run with 1 test in 1 suite passed after 1.812 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
+# batch 2
+✔ Test run with 1 test in 1 suite passed after 1.832 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
+# batch 3
+✔ Test run with 1 test in 1 suite passed after 1.837 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
+# batch 4
+✔ Test run with 1 test in 1 suite passed after 1.816 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
+# batch 5
+✔ Test run with 1 test in 1 suite passed after 1.816 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
+# batch 6
+✔ Test run with 1 test in 1 suite passed after 1.813 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
+# batch 7
+✔ Test run with 1 test in 1 suite passed after 1.838 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
+# batch 8
+✔ Test run with 1 test in 1 suite passed after 1.833 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
+# batch 9
+✔ Test run with 1 test in 1 suite passed after 1.846 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
+# batch 10
+✔ Test run with 1 test in 1 suite passed after 1.882 seconds.
+probe[tick]: 300 x  settle returned while the unheld save ran: false
+probe[tick]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 1, final true
+probe[tickless]: 300 x  settle returned while the unheld save ran: false
+probe[tickless]: 300 x  under the hold: loaded 1, players 0, reads 1, ticks 0, rejoin ended false; after: join b 0, load b 0, final true
