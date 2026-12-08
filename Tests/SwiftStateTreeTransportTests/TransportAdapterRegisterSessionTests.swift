@@ -60,6 +60,7 @@ private struct RegisterSessionFixture {
 
     init() async {
         let definition = Land("register-session", using: RegisterSessionTestState.self) {
+            AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
             Rules {
                 OnJoin { state, _ in
                     state.joins += 1
@@ -86,7 +87,7 @@ private struct RegisterSessionFixture {
     /// A host's keeper join, without the adapter.
     func keeperJoin(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws {
         let decision = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client, sessionID: session, services: LandServices()
         )
         guard case .allow = decision else {
@@ -503,7 +504,7 @@ struct TransportAdapterGenerationCloseTests {
     ) async throws {
         if keeperJoin {
             _ = try await keeper.join(
-                session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
                 clientID: client, sessionID: session, services: LandServices()
             )
         }

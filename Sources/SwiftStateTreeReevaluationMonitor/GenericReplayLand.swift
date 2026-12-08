@@ -61,6 +61,7 @@ public enum GenericReplayLand<State: StateFromSnapshotDecodable> {
         ) {
             AccessControl { acl in
                 acl.allowPublic = config.allowPublic
+                acl.unverifiedTakeover = config.unverifiedTakeover
                 if let maxPlayers = config.maxPlayers {
                     acl.maxPlayers = maxPlayers
                 }

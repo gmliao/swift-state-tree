@@ -25,6 +25,7 @@ struct SyncStreamTestEvent: ServerEventPayload {
 /// Each tick increments `ticks`, emits one event to everyone and requests a sync.
 private func makeSyncStreamLand() -> LandDefinition<SyncStreamTestState> {
     Land("sync-stream-test", using: SyncStreamTestState.self) {
+        AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
         ServerEvents { Register(SyncStreamTestEvent.self) }
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
@@ -258,7 +259,7 @@ struct SyncStreamProducerTests {
         // and its position come from one keeper job, so the seed names tick 0, never -1.
         await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
         _ = try await f.keeper.join(
-            session: PlayerSession(playerID: f.player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: f.player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: f.client,
             sessionID: f.session,
             services: LandServices()
@@ -402,7 +403,7 @@ extension SyncStreamFixture where S == SyncStreamDropState {
     func joinWithoutFirstSync() async throws {
         await adapter.onConnect(sessionID: session, clientID: client)
         _ = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client,
             sessionID: session,
             services: LandServices()

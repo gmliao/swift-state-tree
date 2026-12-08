@@ -154,6 +154,7 @@ private struct AttemptHarness {
 
     static func make() async throws -> AttemptHarness {
         let definition = Land("join-attempt", using: JoinAttemptState.self) {
+            AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
             Rules {
                 CanJoin { _, session, _ in
                     if session.playerID == "deny" { return .deny(reason: "denied") }

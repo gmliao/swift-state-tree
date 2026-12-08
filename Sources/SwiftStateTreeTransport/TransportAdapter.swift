@@ -2260,7 +2260,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             playerID: finalPlayerID,
             deviceID: finalDeviceID,
             isGuest: finalIsGuest,
-            metadata: finalMetadata
+            metadata: finalMetadata,
+            // Verified when the host authenticated the join (#1097 step 6): a token its
+            // `AuthInfoResolver` validated. A name alone isn't.
+            isVerified: jwtAuthInfo != nil
         )
     }
 
@@ -2287,6 +2290,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// - Parameter connectionGeneration: The transport connection generation read when the
     ///   session's connection was accepted (see `connectionGenerations`); `nil` reads it now.
+    ///
+    /// **The session is the caller's assertion.** A caller of this entry is server code. The
+    /// keeper uses `playerSession` as passed, its `playerID` and its `isVerified` included, to
+    /// decide who joins and whether the join may take over a joined player (#1097 step 6).
+    /// `authInfo` is kept with the session's membership and isn't read for identity or
+    /// eligibility; nothing checks it against the session. A host that builds a session from a client's
+    /// unauthenticated claim leaves `isVerified` false. The wire paths don't use this form:
+    /// they build the session with `preparePlayerSession`, from one source.
     ///
     /// - Parameter joinResponse: Builds the JSON JoinResponse frame from the final playerID and
     ///   slot. With it, on the in-turn path (in-turn sync, a live keeper that admits in its join),
@@ -2317,6 +2328,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         return result
     }
 
+    /// The session is the caller's assertion, as with `performJoin`: `playerSession.playerID`
+    /// and `playerSession.isVerified` are what the keeper uses, and `authInfo` isn't read for
+    /// identity or eligibility.
+    ///
     /// The admission half of `performJoin`: returns once the join is admitted (or denied). A
     /// join that completes in a turn (`completedInTurn`) hasn't flipped yet: await
     /// `awaitJoined(sessionID:)` for that. Until the flip, the session's inbound frames are

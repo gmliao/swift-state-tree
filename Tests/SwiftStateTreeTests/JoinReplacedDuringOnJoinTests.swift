@@ -195,7 +195,7 @@ private struct ReplacedJoinFixture {
 
     func join(_ client: ClientID, _ session: SessionID) async throws {
         if reporting {
-            _ = try await keeper.join(session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            _ = try await keeper.join(session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
                                       clientID: client, sessionID: session, services: LandServices())
         } else {
             try await keeper.join(playerID: player, clientID: client, sessionID: session)

@@ -136,6 +136,7 @@ private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true, logger: Lo
     let definition: LandDefinition<HeldEventsTestState>
     if tick {
         definition = Land("held-events", using: HeldEventsTestState.self) {
+            AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
             ServerEvents { Register(HeldEventsTestEvent.self) }
             Rules {
                 OnJoin { state, ctx in heldEventsOnJoin(&state, ctx) }
@@ -146,6 +147,7 @@ private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true, logger: Lo
         }
     } else {
         definition = Land("held-events", using: HeldEventsTestState.self) {
+            AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
             ServerEvents { Register(HeldEventsTestEvent.self) }
             Rules {
                 OnJoin { state, ctx in heldEventsOnJoin(&state, ctx) }

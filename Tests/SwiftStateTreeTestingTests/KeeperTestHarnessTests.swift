@@ -208,7 +208,7 @@ struct KeeperTestHarnessTests {
         let before = land.ticksStepped
         land.hold(.onLeave)
         // The rejoin kicks the session "a", whose leave's save parks on the hold.
-        let rejoin = land.begin(join: "p1", client: "b")
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(try await land.state.loaded == ["p1:a=none"])
         #expect(land.ticksStepped == before)
         #expect(!rejoin.isEnded)
@@ -230,7 +230,7 @@ struct KeeperTestHarnessTests {
         let (land, store, _) = try await rig(tick: tick)
         let closed = TestGate()
         store.gate = closed
-        let rejoin = land.begin(join: "p1", client: "b")
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
         // The save runs, unheld, and waits on the test's own gate.
         #expect(await closed.waitForArrivals(1))
         let parked = HarnessGate()
@@ -264,7 +264,7 @@ struct KeeperTestHarnessTests {
             await go.wait(giveUp: rigGiveUp)
         }
         land.hold(.onLeave)
-        let rejoin = land.begin(join: "p1", client: "b")
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(await atSeam.wait(giveUp: rigGiveUp), "the save never reached the hold")
         await land.release(.onLeave)
         go.open()
@@ -280,8 +280,8 @@ struct KeeperTestHarnessTests {
         let (land, _, _) = try await rig(tick: tick)
         try await land.join("p2", client: "c")
         land.hold(.onLeave)
-        let first = land.begin(join: "p1", client: "b")
-        let second = land.begin(join: "p2", client: "d")
+        let first = land.begin(join: "p1", client: "b", verified: true)
+        let second = land.begin(join: "p2", client: "d", verified: true)
         #expect(await land.settle() == .settled)
         #expect(await land.port.standing().heldRuns == 2)
         #expect(!first.isEnded && !second.isEnded)
@@ -296,14 +296,14 @@ struct KeeperTestHarnessTests {
     func heldReleasedHeldAgain(tick: Bool) async throws {
         let (land, _, _) = try await rig(tick: tick)
         land.hold(.onLeave)
-        let first = land.begin(join: "p1", client: "b")
+        let first = land.begin(join: "p1", client: "b", verified: true)
         #expect(await land.settle() == .settled)
         await land.release(.onLeave)
         // A second release of the same hold does nothing.
         await land.release(.onLeave)
         _ = try await land.reply(of: first, within: .ticks(4))
         land.hold(.onLeave)
-        let second = land.begin(join: "p1", client: "e")
+        let second = land.begin(join: "p1", client: "e", verified: true)
         #expect(await land.settle() == .settled)
         #expect(await land.port.standing().heldRuns == 1)
         #expect(!second.isEnded)
@@ -317,7 +317,7 @@ struct KeeperTestHarnessTests {
     func canJoinAndOnJoinHolds(tick: Bool) async throws {
         let (land, store, _) = try await rig(tick: tick)
         land.hold(.canJoin)
-        let first = land.begin(join: "p2", client: "c")
+        let first = land.begin(join: "p2", client: "c", verified: true)
         #expect(await land.settle() == .settled)
         #expect(await land.port.standing().heldRuns == 1)
         #expect(await land.keeper.playerCount() == 1, "p2 was inserted before CanJoin's resolvers ran")
@@ -339,7 +339,7 @@ struct KeeperTestHarnessTests {
     func droppedHarnessLetsRunsGo() async throws {
         var land: KeeperTestHarness<RigState>? = try await rig(tick: true).land
         land?.hold(.onLeave)
-        let rejoin = try #require(land).begin(join: "p1", client: "b")
+        let rejoin = try #require(land).begin(join: "p1", client: "b", verified: true)
         #expect(await land?.settle() == .settled)
         #expect(!rejoin.isEnded)
         // The call's task holds the keeper, not the harness; the parked run holds neither. The
@@ -355,7 +355,7 @@ struct KeeperTestHarnessTests {
     func finishNamesAnOpenHold() async throws {
         let (land, _, _) = try await rig(tick: true)
         land.hold(.onLeave)
-        let rejoin = land.begin(join: "p1", client: "b")
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(await land.settle() == .settled)
         do {
             try await land.finish()
@@ -403,7 +403,7 @@ struct KeeperTestHarnessTests {
         let (land, store, _) = try await rig(tick: true)
         let closed = TestGate()
         store.gate = closed
-        let rejoin = land.begin(join: "p1", client: "b")
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(await closed.waitForArrivals(1))
         // Shortened only now: the setup above ran under the full bound.
         land.setHangBound(.milliseconds(200))
@@ -530,7 +530,7 @@ struct KeeperTestHarnessTests {
     func replyWhenTheLandEndsUnderAHold() async throws {
         let (land, _, _) = try await rig(tick: true)
         land.hold(.onLeave)
-        let rejoin = land.begin(join: "p1", client: "b")
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(await land.settle() == .settled)
         let before = land.ticksStepped
         let keeper = land.keeper
@@ -577,8 +577,11 @@ struct KeeperTestHarnessTests {
         try await land.advance(until: "p1's load as a", within: .ticks(2)) { $0.loaded == ["p1:a=none"] }
         try #require(completed.isEnded)
         land.hold(.onLeave)
-        let rejoin = land.begin(join: "p1", client: "b")
+        // Verified: an unverified rejoin of a joined player is refused at intake (#1097 step 6),
+        // and then nothing would park.
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(await land.settle() == .settled)
+        #expect(await land.port.standing().heldRuns == 1, "the rejoin's kick didn't park on the OnLeave hold")
         await land.keeper.forceShutdown()
         #expect(await land.settle() == .ended)
         let result: Result<JoinDecision, any Error>
@@ -651,7 +654,7 @@ struct KeeperTestHarnessTests {
     func perKindOverridesAreOffToo() async throws {
         try await ResolverDeadline.$kindOverridesForTesting.withValue([.onLeave: .seconds(600), .action: .seconds(600)]) {
             let (land, store, landID) = try await rig(tick: true)
-            try await land.join("p1", client: "b")
+            try await land.join("p1", client: "b", verified: true)
             #expect(store.deadlinesArmed == [false])
             _ = try await land.send(RigPing(land: landID), from: "p1", client: "b")
             #expect(store.actionDeadlinesArmed == [false])
@@ -664,7 +667,7 @@ struct KeeperTestHarnessTests {
         // The suite binds no deadline override: the setting is the keeper's own.
         #expect(ResolverDeadline.current != nil)
         let (land, store, landID) = try await rig(tick: tick)
-        try await land.join("p1", client: "b")
+        try await land.join("p1", client: "b", verified: true)
         #expect(store.deadlinesArmed == [false])
         _ = try await land.send(RigPing(land: landID), from: "p1", client: "b")
         #expect(store.actionDeadlinesArmed == [false])

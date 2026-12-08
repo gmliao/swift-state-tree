@@ -78,6 +78,7 @@ extension PPScenarioStep {
 
 private func makePPScenarioLand(landID: String) -> LandDefinition<PPScenarioState> {
     Land(landID, using: PPScenarioState.self) {
+        AccessControl { UnverifiedTakeover() }  // takes over by name through the adapter, without a token (#1097 step 6)
         ClientEvents { Register(PPScenarioStep.self) }
         Rules {
             OnJoin { state, ctx in

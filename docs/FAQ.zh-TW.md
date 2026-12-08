@@ -212,7 +212,7 @@ A: 主要錯誤碼包括：
 
 **Join 錯誤**：
 - `JOIN_SESSION_NOT_CONNECTED`：連線未建立
-- `JOIN_ALREADY_JOINED`：已經加入，join 的回應送出之後也是
+- `JOIN_ALREADY_JOINED`：已經加入，join 的回應送出之後也是。未驗證的 session 指名一位已在 land 裡、或正在加入途中的玩家時，也會得到這個錯誤碼（見 Land DSL 頁的 AccessControl）
 - `JOIN_IN_PROGRESS`：此連線已有進行中的加入，請等待其回應
 - `JOIN_DENIED`：加入被拒絕
 - `JOIN_ROOM_FULL`：房間已滿

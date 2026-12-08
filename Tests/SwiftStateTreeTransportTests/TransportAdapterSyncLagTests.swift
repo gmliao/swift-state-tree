@@ -78,6 +78,7 @@ final class SyncLagManualClock: @unchecked Sendable {
 /// The land of the sync-lag adapter tests: a counter, tags and speeds, changed by actions.
 func syncLagTestLand() -> LandDefinition<SyncLagTestState> {
     Land("sync-lag-test", using: SyncLagTestState.self) {
+        AccessControl { UnverifiedTakeover() }  // takes over by name, without a token (#1097 step 6)
         ClientEvents { Register(SyncLagIncrementEvent.self) }
         ServerEvents { Register(Opcode107MessageEvent.self) }
         Rules {

@@ -1431,8 +1431,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ) async throws {
         // The core path (4d-5 step 3a) reaches the core through `join(session:)`, then
         // `joinReportingAdmission`'s forward.
+        // The server names the player: verified (#1097 step 6).
         let decision = try await join(
-            session: PlayerSession(playerID: playerID.rawValue),
+            session: PlayerSession(playerID: playerID.rawValue, isVerified: true),
             clientID: clientID,
             sessionID: sessionID,
             services: services
@@ -7657,6 +7658,14 @@ extension KeeperModel {
         // A destroyed land refuses a late join as shutting down (retryable elsewhere), not as full.
         guard !side.isDraining else { throw JoinError.landShuttingDown }
 
+        // Eligibility again, where it is used: on the player CanJoin accepted, in the segment
+        // that publishes the token and picks the kick target. CanJoin may have mapped the
+        // session to another player, and its resolvers are an await: the player's entry or
+        // another attempt may have appeared since intake.
+        if refusesUnverifiedJoin(behavior, call, of: playerID) {
+            throw JoinError.alreadyJoined
+        }
+
         // Check maxPlayers limit after CanJoin handler (using the playerID returned by CanJoin)
         // Skip check if player is already in the room (reconnection scenario)
         // A player whose old session is being kicked has no entry for a while, but still has a reservation.
@@ -7688,6 +7697,28 @@ extension KeeperModel {
         return .holdThenKickCheck(KeeperJoinDecided(call: call, decision: decision, playerID: playerID, reservation: reservation, arrival: arrival))
     }
 
+    /// Who may take a player another session holds (#1097 step 6, §4.7.3). A session that isn't
+    /// verified, on a land that didn't opt in, is refused when `playerID`:
+    /// - has an entry (a join by name doesn't push a player out), or
+    /// - has an active join attempt (`refusesSecondUnverifiedAttempt`).
+    ///
+    /// One function for both sites, so they can't drift: intake calls it with the player the
+    /// session names, the decision with the player CanJoin accepted. A verified join isn't
+    /// refused: it takes over, and supersedes an active attempt by newest-wins.
+    func refusesUnverifiedJoin(_ behavior: KeeperBehavior, _ call: KeeperJoinCall, of playerID: PlayerID) -> Bool {
+        guard !call.session.isVerified, !behavior.ops.config.unverifiedTakeover else { return false }
+        return players[playerID] != nil || refusesSecondUnverifiedAttempt(for: playerID)
+    }
+
+    /// The first unverified attempt keeps its claim (decided on #1097): `playerID` has an
+    /// active join attempt, one that published its arrival token and hasn't ended. Every exit
+    /// of an attempt ends its token (`endJoinArrival`), so the claim ends with the attempt.
+    /// The one switch for this rule: returning false gives back newest-wins among unverified
+    /// joins.
+    func refusesSecondUnverifiedAttempt(for playerID: PlayerID) -> Bool {
+        latestJoinArrivals[playerID] != nil
+    }
+
     /// CanJoin's context, under a temporary player ID. A core's J2 builds it again with the
     /// resolvers' outputs (#700 K2-1), since only the outputs come back from the effect; the one
     /// difference, the tick its emits are keyed on, is the read-only scope's to drop.
@@ -7713,6 +7744,13 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ call: KeeperJoinCall
     ) throws -> KeeperJoinRequest {
+        // Eligibility, at intake (#1097 step 6, §4.7.3), on the player the session names: before
+        // any resolver, before the arrival token and before anything is displaced. An early
+        // refusal that saves CanJoin and its resolvers; the decision's check is the one that
+        // guards the act.
+        if refusesUnverifiedJoin(behavior, call, of: PlayerID(call.session.playerID)) {
+            throw JoinError.alreadyJoined
+        }
         // Call CanJoin handler if defined
         guard behavior.ops.canJoin != nil else {
             return try joinDecide(behavior, &side, &outputs, call, canJoinContext: nil)

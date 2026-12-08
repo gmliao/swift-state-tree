@@ -29,16 +29,24 @@ public struct PlayerSession: Sendable {
     public let isGuest: Bool
     /// Additional metadata that can be used for validation.
     public let metadata: [String: String]
-    
+    /// Whether the session's `playerID` is the player's, by an identity the host verified (a
+    /// validated token) or because server code names the player (#1097 step 6). Only a verified
+    /// session takes over a player's live entry, unless the land opts in with
+    /// `AccessControlConfig.unverifiedTakeover`. A guest session the transport builds is never
+    /// verified.
+    public let isVerified: Bool
+
     public init(
         playerID: String,
         deviceID: String? = nil,
         isGuest: Bool = false,
-        metadata: [String: String] = [:]
+        metadata: [String: String] = [:],
+        isVerified: Bool = false
     ) {
         self.playerID = playerID
         self.deviceID = deviceID
         self.isGuest = isGuest
+        self.isVerified = isVerified
         // Automatically add isGuest flag to metadata when isGuest is true
         var finalMetadata = metadata
         if isGuest {
@@ -51,7 +59,8 @@ public struct PlayerSession: Sendable {
 // MARK: - Join Errors
 
 /// Errors a join can fail with: thrown by the CanJoin handler to refuse it (`roomIsFull`,
-/// `levelTooLow`, `banned`, `custom`), or by the keeper (`landShuttingDown`, `superseded`).
+/// `levelTooLow`, `banned`, `custom`), or by the keeper (`landShuttingDown`, `alreadyJoined`,
+/// `superseded`).
 public enum JoinError: Error, Sendable {
     /// The room has reached its maximum player capacity.
     case roomIsFull
@@ -64,6 +73,12 @@ public enum JoinError: Error, Sendable {
     /// The Land is shutting down (it became empty and is being destroyed). Retry the join:
     /// `LandManager.getOrCreateLand` creates a fresh instance for the same ID.
     case landShuttingDown
+    /// Another session holds the player (#1097 step 6): a join whose session isn't verified
+    /// (`PlayerSession.isVerified`), on a land without `AccessControlConfig.unverifiedTakeover`,
+    /// for a player who has an entry or an active join attempt. Checked on the player the
+    /// session names and again on the player CanJoin accepted. Nothing was displaced. On the
+    /// wire the session gets `JOIN_ALREADY_JOINED`.
+    case alreadyJoined
     /// A newer join of the same player took the player first (#860). Two stages refuse a join
     /// this way:
     /// - **Its OnJoin was pending:** the join's entry was replaced by a newer join, or removed

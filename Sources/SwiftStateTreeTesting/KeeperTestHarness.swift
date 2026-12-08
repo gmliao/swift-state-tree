@@ -168,11 +168,11 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     // MARK: Joins
 
     /// Submits a join without waiting for its reply. `client` names the session too, and is the
-    /// harness's own when nil. Two joins begun with no settle between them reach the keeper in
-    /// either order: settle between them when their order matters. Cancelling a begun call isn't
-    /// driven in this version: the call's task isn't reachable, and the reply is read through
-    /// `reply(of:)`.
-    package func begin(join player: String, client: String? = nil, services: LandServices = LandServices()) -> HarnessCall<JoinDecision> {
+    /// harness's own when nil. `verified`: the session's `isVerified`. Two joins begun with no
+    /// settle between them reach the keeper in either order: settle between them when their
+    /// order matters. Cancelling a begun call isn't driven in this version: the call's task isn't
+    /// reachable, and the reply is read through `reply(of:)`.
+    package func begin(join player: String, client: String? = nil, verified: Bool = false, services: LandServices = LandServices()) -> HarnessCall<JoinDecision> {
         let ended = HarnessGate()
         let (ticket, client): (Int, String) = shared.withLock { shared in
             shared.joinsBegun += 1
@@ -192,7 +192,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
                 callsEnded.add()
             }
             return try await keeper.join(
-                session: PlayerSession(playerID: player), clientID: ClientID(client),
+                session: PlayerSession(playerID: player, isVerified: verified), clientID: ClientID(client),
                 sessionID: SessionID(client), services: services)
         }
         return HarnessCall(label: label, ended: ended, task: task)
@@ -242,8 +242,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
 
     /// `begin`, then the reply.
     @discardableResult
-    package func join(_ player: String, client: String? = nil, services: LandServices = LandServices(), within bound: StepBound = .ticks(8)) async throws -> JoinDecision {
-        try await reply(of: begin(join: player, client: client, services: services), within: bound)
+    package func join(_ player: String, client: String? = nil, verified: Bool = false, services: LandServices = LandServices(), within bound: StepBound = .ticks(8)) async throws -> JoinDecision {
+        try await reply(of: begin(join: player, client: client, verified: verified, services: services), within: bound)
     }
 
     // MARK: The other requests, awaited

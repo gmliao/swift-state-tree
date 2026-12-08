@@ -112,6 +112,7 @@ private func makeIntakeFenceLand(_ kind: IntakeFenceLand, id: String) -> LandDef
     switch kind {
     case .tickless:
         return Land(id, using: IntakeFenceState.self) {
+            AccessControl { UnverifiedTakeover() }  // takes over by name through the adapter, without a token (#1097 step 6)
             ClientEvents { Register(IntakeFenceBump.self) }
             Rules {
                 OnJoin { state, _ in state.log.append("join") }
@@ -129,6 +130,7 @@ private func makeIntakeFenceLand(_ kind: IntakeFenceLand, id: String) -> LandDef
         }
     case .tick:
         return Land(id, using: IntakeFenceState.self) {
+            AccessControl { UnverifiedTakeover() }  // takes over by name through the adapter, without a token (#1097 step 6)
             ClientEvents { Register(IntakeFenceBump.self) }
             Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
             Rules {
@@ -147,6 +149,7 @@ private func makeIntakeFenceLand(_ kind: IntakeFenceLand, id: String) -> LandDef
         }
     case .resolvers:
         return Land(id, using: IntakeFenceState.self) {
+            AccessControl { UnverifiedTakeover() }  // takes over by name through the adapter, without a token (#1097 step 6)
             ClientEvents { Register(IntakeFenceBump.self) }
             Rules {
                 OnJoin(resolvers: IntakeFenceGateResolver.self) { state, _, _ in state.log.append("join") }
@@ -244,7 +247,7 @@ private struct IntakeFenceFixture {
     func keeperJoin(_ player: PlayerID? = nil, _ client: ClientID? = nil) async throws {
         let player = player ?? self.player, client = client ?? self.client
         let decision = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client, sessionID: session, services: LandServices()
         )
         guard case .allow = decision else {

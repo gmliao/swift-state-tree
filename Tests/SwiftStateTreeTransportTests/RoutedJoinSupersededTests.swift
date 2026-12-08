@@ -122,6 +122,7 @@ private struct RoutedSupersedeHarness {
     /// The land: OnJoin and OnLeave each run a resolver a test can hold by session.
     static func definition() -> LandDefinition<RoutedSupersedeState> {
         Land("routed-supersede", using: RoutedSupersedeState.self) {
+            AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
             Rules {
                 OnJoin(resolvers: RoutedSupersedeResolver.self) { state, _, ctx in
                     state.joins.append(ctx.clientID.rawValue)
