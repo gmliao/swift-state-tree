@@ -85,6 +85,8 @@ struct MeteredFlowMachine: FlowHost {
 
     var flows: FlowTable<MeteredFlowMachine> = FlowTable()
     var failsCheck: Bool = false
+    /// False: `handleWaitEnded` doesn't forward to the engine, the mistake `FlowHost` names.
+    var forwardsWaitEnded: Bool = true
     var cancelled: InputID?
     var pending: [UInt64] = []
 
@@ -116,7 +118,7 @@ struct MeteredFlowMachine: FlowHost {
 
     mutating func handleWaitEnded(_ ended: ReleasedWait<Self>, _ why: WaitEnd, _ turn: inout Turn<Self>) {
         HostCallMeter.$current.withValue(flows.landFailure == nil ? nil : turn.behavior.meter) {
-            _ = flowWaitEnded(ended, why, &turn)
+            if forwardsWaitEnded { _ = flowWaitEnded(ended, why, &turn) }
         }
         turn.behavior.fixture.open("wait hook stepped")
     }

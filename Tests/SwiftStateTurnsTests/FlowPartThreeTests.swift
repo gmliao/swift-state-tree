@@ -336,6 +336,69 @@ struct FlowPartThreeTests {
         // instance's own.
         #expect(await actor.strays == 1)
     }
+
+    /// The hook's guard matches the registration too. The wait the host filed again for the
+    /// same caller times out while the instance is still on record: it is a flow's wait and not
+    /// the instance's own, so the hook counts and answers it and the instance doesn't move. A
+    /// guard that matched the caller alone would end the instance on the stray's timeout.
+    @Test("A flow's payload waited again for the same caller that times out is counted and answered by the hook, and its instance doesn't move")
+    func aWaitFiledAgainThatTimesOutDoesNotMoveTheInstance() async throws {
+        let actor = MeteredFlowActor()
+        let call = park(actor)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.send(.step { _, turn in
+            if let own = turn.release(where: { $0.raw == 1 }).first {
+                _ = turn.wait(own.caller, on: MeteredKey(raw: 2), holding: own.payload, timeout: .seconds(5))
+            }
+        })
+        try #require(await actor.registrations == 1)
+        actor.clock.release(through: 5)
+        try #require(await actor.fixture.reach("wait hook stepped"))
+        #expect(await actor.strays == 1)
+        #expect(await actor.recordCount == 1, "the stray's timeout moved the instance")
+        #expect(await actor.waitingForEnd == false)
+        try #require(await actor.unanswered == 0)
+        #expect(await raceHangBound(call).map(outcome) == "timedOut")
+        await actor.end()
+    }
+
+    @Test("After a recorded failure the lost-wait check doesn't run: a wait lost then is the end's to answer")
+    func recordedFailureRunsNoLostWaitCheck() async throws {
+        let actor = MeteredFlowActor()
+        let call = park(actor)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.recordFailure()
+        try #require(await actor.failure == "first failure")
+        await actor.send(.step { _, turn in _ = turn.release(where: { $0.raw == 1 }) })
+        await actor.send(.step { host, turn in host.flowBegin(1, caller: nil, value: 0, &turn) })
+        #expect(await actor.lost == 0)
+        #expect(await actor.recordCount == 1)
+        await actor.end()
+        try #require(await actor.unanswered == 0)
+        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
+    }
+
+    /// The other way a host loses a flow's wait (`FlowHost`'s second rule): its hook doesn't
+    /// forward. The removal stays undecided while the hook is pending and is a loss once the
+    /// hook has returned without the engine: the next engine step ends the instance.
+    @Test("A wait whose hook the host didn't forward is found lost at the next engine step, not while its hook is pending",
+          .enabled(if: lostWaitCheckIsBuilt))
+    func anUnforwardedHookIsFoundLost() async throws {
+        let actor = MeteredFlowActor()
+        let call = park(actor, value: 5)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.send(.step { host, _ in host.forwardsWaitEnded = false })
+        actor.clock.release(through: 5)
+        try #require(await actor.fixture.reach("wait hook stepped"))
+        #expect(await actor.lost == 0)
+        try #require(await actor.recordCount == 1)
+        await actor.send(.step { host, turn in host.flowBegin(1, caller: nil, value: 0, &turn) })
+        #expect(await actor.lost == 1)
+        #expect(await actor.recordCount == 0)
+        try #require(await actor.unanswered == 0)
+        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.waitLost(link: 0))")
+        await actor.end()
+    }
 }
 
 /// Whether the engine's lost-wait check is compiled in (`FlowHost.endLostWaits`, debug builds).
