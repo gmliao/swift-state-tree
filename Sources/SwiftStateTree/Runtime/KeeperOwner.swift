@@ -361,7 +361,7 @@ extension LiveLandTurns {
         }
     }
 
-    private nonisolated var isTickless: Bool { definition.lifetimeHandlers.tickHandler == nil }
+    private nonisolated var isTickless: Bool { keeperBehavior.ops.tick == nil }
 }
 
 /// The facade's drain wait on the live owner (plan §15, 4d-4).

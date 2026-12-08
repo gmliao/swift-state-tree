@@ -1071,7 +1071,7 @@ extension KeeperModel: TurnMachine {
                 // stand-in replaces the transport, so the adapter is let go (#346), and a later
                 // `.setTransport` attaches the stand-in too (`setTransportBody`).
                 store.withSide { side in
-                    let standIn = ReleasedLandTransport(landID: behavior.config.actualLandID ?? behavior.definition.id, logger: behavior.logger)
+                    let standIn = ReleasedLandTransport(landID: behavior.config.actualLandID ?? behavior.ops.landID, logger: behavior.logger)
                     side.releasedStandIn = standIn
                     store.releasedStandIn.transport = standIn
                     side.attachedTransport = standIn
@@ -2137,7 +2137,7 @@ extension KeeperModel {
             }
             if behavior.config.mode == .live, !answer {
                 fatalError(
-                    "LandKeeper(\(behavior.config.actualLandID ?? behavior.definition.id)): a live keeper's transport must run its sync phase in turn for this keeper; "
+                    "LandKeeper(\(behavior.config.actualLandID ?? behavior.ops.landID)): a live keeper's transport must run its sync phase in turn for this keeper; "
                         + "\(type(of: port)).runsSyncPhaseInTurn(of:) returned false. Attach the TransportAdapter built for this keeper, or no transport (#546 L2d)"
                 )
             }
