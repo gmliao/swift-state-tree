@@ -1,5 +1,5 @@
 // expect-error: has no member 'random'
-// #769 §3.6: the resolvers closure draws nothing from the land's RNG; its context has none.
+// #769 §3.6: prepare draws nothing from the land's RNG; its context has none.
 import SwiftStateTree
 
 @PlainData
@@ -16,9 +16,9 @@ struct Price: Resolver {
 
 let land = Land("snippet", using: SnippetState.self) {
     Rules {
-        HandleAction(SnippetAction.self, resolvers: { _, _, ctx in
+        HandleAction(SnippetAction.self).prepare { (_: SnippetState, _: SnippetAction, ctx: ValidateContext) -> Price? in
             Price(item: ctx.random.nextInt(in: 0...9))
-        }) { state, _, _, _ in
+        } apply: { (state: inout SnippetState, _: SnippetAction, _: PriceOutput?, _: LandContext) in
             SnippetResponse(total: state.total)
         }
     }

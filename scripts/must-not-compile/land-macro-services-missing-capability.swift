@@ -25,7 +25,7 @@ struct Price<D: HasPriceCache>: Resolver {
 struct ThinLand {
     static var body: LandRules<SnippetState, ThinServices> {
         Rules {
-            HandleAction(SnippetAction.self, resolvers: { _, action, _ in Price(item: action.amount) }) { state, _, _, _ in
+            HandleAction(SnippetAction.self).prepare { _, action, _ in Price(item: action.amount) } apply: { state, _, _, _ in
                 SnippetResponse(total: state.total)
             }
         }

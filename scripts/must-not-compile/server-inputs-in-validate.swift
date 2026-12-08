@@ -4,11 +4,12 @@ import SwiftStateTree
 
 let serverInputsInValidate = Land("snippet", using: SnippetState.self) {
     Rules {
-        HandleAction(SnippetAction.self, validate: { (_: SnippetState, _: SnippetAction, ctx: ValidateContext) in
+        HandleAction(SnippetAction.self).validate { (_: SnippetState, _: SnippetAction, ctx: ValidateContext) -> Verdict<Void> in
             let submit: ServerInputSubmitter = ctx.serverInputs
             _ = submit
-        }, apply: { (state: inout SnippetState, _: SnippetAction, _: LandContext) in
+            return .accept
+        } apply: { (state: inout SnippetState, _: SnippetAction, _: LandContext) in
             SnippetResponse(total: state.total)
-        })
+        }
     }
 }
