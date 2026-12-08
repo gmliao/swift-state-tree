@@ -514,3 +514,182 @@ struct ConnectReplacesCachedAuthenticationTests {
         #expect(await container.keeper.currentState().players == [PlayerID("old"): "Joined"])
     }
 }
+
+// MARK: - A reused ID while the earlier connection's disconnect is still on its way (#1159)
+
+/// What CanJoin saw, by land: the session's player and whether it was verified.
+private enum ReuseAdmissions {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var seen: [String: [String]] = [:]
+
+    static func note(_ landID: String, _ session: PlayerSession) {
+        lock.withLock { seen[landID, default: []].append("\(session.playerID):\(session.isVerified ? "verified" : "unverified")") }
+    }
+
+    static func seen(_ landID: String) -> [String] { lock.withLock { seen[landID] ?? [] } }
+}
+
+/// A connection that logs the join replies and closes the server sent it.
+private actor ReuseConnection: WebSocketConnection {
+    let name: String
+    let log: EventLog
+
+    init(_ name: String, _ log: EventLog) {
+        self.name = name
+        self.log = log
+    }
+
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws {
+        guard let message = try? JSONDecoder().decode(TransportMessage.self, from: data) else { return }
+        switch message.payload {
+        case .joinResponse(let payload): log.append("\(name) join \(payload.success ? "ok" : "failed") \(payload.playerID ?? "-")")
+        case .error(let payload): log.append("\(name) error \(payload.code)")
+        default: break
+        }
+    }
+
+    func close() async throws { log.append("\(name) close") }
+
+    func close(with close: SessionClose) async throws { log.append("\(name) close \(close.code)") }
+}
+
+private func reuseJoin(_ instance: String, playerID: String?) -> Data {
+    try! JSONEncoder().encode(TransportMessage.join(
+        requestID: "join-\(playerID ?? "none")", landType: "reuse", landInstanceId: instance,
+        playerID: playerID, deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+    ))
+}
+
+private func reuseRouter(authenticating: Bool) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
+    let transport = WebSocketTransport()
+    let registry = try LandTypeRegistry<RouterTestState>(
+        landFactory: { _, _ in
+            Land("reuse", using: RouterTestState.self) {
+                Rules {
+                    CanJoin { _, session, ctx in
+                        ReuseAdmissions.note(ctx.landID, session)
+                        return .allow(playerID: PlayerID(session.playerID))
+                    }
+                    OnJoin { state, ctx in state.players[ctx.playerID] = ctx.sessionID.rawValue }
+                    OnLeave { state, ctx in state.players.removeValue(forKey: ctx.playerID) }
+                }
+            }
+        },
+        initialStateFactory: { _, _ in RouterTestState() }
+    )
+    let manager = LandManager<RouterTestState>(
+        landFactory: { registry.getLandDefinition(landType: $0.landType, landID: $0) },
+        initialStateFactory: { registry.initialStateFactory($0.landType, $0) },
+        transport: transport
+    )
+    let router = LandRouter<RouterTestState>(landManager: manager, landTypeRegistry: registry, transport: transport, authenticatesPlayers: authenticating, allowAutoCreateOnJoin: true)
+    await transport.setDelegate(router)
+    return (transport, router, manager)
+}
+
+@Suite("A reused session ID never joins as the earlier connection's player (#1159)", .timeLimit(.minutes(1)))
+struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
+    /// The router ends a session in its own segment and forwards the adapter's disconnect from
+    /// a Task. A transport that reuses the ID can connect and join in between. The forward is
+    /// held before it reaches the adapter; the same ID connects with no authentication and
+    /// joins. `authenticating`: the land authenticates players, so the join names no player.
+    @Test("With the old connection's disconnect still on its way, an unauthenticated join on the same ID isn't admitted, and the old player then leaves cleanly", arguments: [true, false])
+    func joinBeforeTheForwardedDisconnect(authenticating: Bool) async throws {
+        let (transport, router, manager) = try await reuseRouter(authenticating: authenticating)
+        let instance = "held-\(authenticating)-\(UUID().uuidString)"
+        let atForward = TestGate(), forwarded = TestGate()
+        forwarded.open()
+        defer { atForward.open() }
+        await router.installHolds { point in
+            switch point {
+            case .disconnectForwarding: await atForward.arrive()
+            case .disconnectForwarded: await forwarded.arrive()
+            default: break
+            }
+        }
+        let log = EventLog()
+        let s = SessionID("s-\(instance)")
+        _ = await transport.handleConnection(sessionID: s, connection: ReuseConnection("first", log), authInfo: AuthenticatedInfo(playerID: "old"))
+        await transport.handleIncomingMessage(sessionID: s, data: reuseJoin(instance, playerID: nil))
+        try #require(await log.waitFor("first join ok old"), "\(log.events)")
+        let landID = try #require(await router.getBoundLandID(for: s))
+        let land = try #require(await manager.getLand(landID: landID))
+        let adapter = land.transportAdapter
+
+        await transport.handleDisconnection(sessionID: s)
+        try #require(await atForward.waitForArrivals(1), "the forward never reached its hold")
+        _ = await transport.handleConnection(sessionID: s, connection: ReuseConnection("second", log), authInfo: nil)
+        await transport.handleIncomingMessage(sessionID: s, data: reuseJoin(instance, playerID: authenticating ? nil : "new"))
+        await adapter.waitForOutboundIdleForTesting()
+
+        // Before the old disconnect ran: the ID is still the old connection's membership in the
+        // adapter, the second connection got no join reply, and CanJoin never saw a second
+        // session for this land.
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("old")) == [s], "control: the old membership stands until its disconnect runs")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("new")).isEmpty)
+        #expect(!log.events.contains { $0.hasPrefix("second join ok") }, "\(log.events)")
+        #expect(ReuseAdmissions.seen(landID.stringValue) == ["old:verified"], "CanJoin saw \(ReuseAdmissions.seen(landID.stringValue))")
+        #expect(await land.keeper.currentState().players == [PlayerID("old"): s.rawValue], "control: the old player's leave hasn't run")
+
+        // The old disconnect runs: it ends the old connection's membership and nothing else.
+        atForward.open()
+        try #require(await forwarded.waitForArrivals(1), "the forward never finished")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("old")).isEmpty)
+        #expect(await land.keeper.playerCount() == 0, "the old player stayed in the land with no session")
+        #expect(await land.keeper.currentState().players.isEmpty)
+        #expect(await router.getBoundLandID(for: s) == nil, "the router kept the ID bound")
+        #expect(await !adapter.isJoined(sessionID: s))
+        await land.keeper.forceShutdown()
+    }
+
+    /// The router's call for a session takes the router's value as the session's
+    /// authentication, nil included. The adapter's own cache for the ID still holds the earlier
+    /// connection's token until that connection's disconnect runs there.
+    @Test("The router's session preparation doesn't fall back to the adapter's cached authentication")
+    func routersPreparationTakesItsOwnValue() async throws {
+        let (transport, router, manager) = try await reuseRouter(authenticating: false)
+        let instance = "prepare-\(UUID().uuidString)"
+        let log = EventLog()
+        let s = SessionID("s-\(instance)")
+        _ = await transport.handleConnection(sessionID: s, connection: ReuseConnection("first", log), authInfo: AuthenticatedInfo(playerID: "old"))
+        await transport.handleIncomingMessage(sessionID: s, data: reuseJoin(instance, playerID: nil))
+        try #require(await log.waitFor("first join ok old"))
+        let boundID = try #require(await router.getBoundLandID(for: s))
+        let land = try #require(await manager.getLand(landID: boundID))
+        let adapter = land.transportAdapter
+        // Control: the adapter's cache holds the token (written at the join's registration).
+        let cached = await adapter.preparePlayerSession(sessionID: s, clientID: ClientID("c"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        #expect(cached.playerID == "old" && cached.isVerified, "control: \(cached)")
+        let named = await adapter.preparePlayerSession(sessionID: s, clientID: ClientID("c"), requestedPlayerID: "new", deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: false)
+        #expect(named.playerID == "new" && !named.isVerified, "\(named)")
+        let unnamed = await adapter.preparePlayerSession(sessionID: s, clientID: ClientID("c"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: false)
+        #expect(unnamed.playerID != "old" && unnamed.isGuest && !unnamed.isVerified, "\(unnamed)")
+        await land.keeper.forceShutdown()
+    }
+
+    /// The silent form of the router's cache defect: a join that names no player after an
+    /// unauthenticated reconnect. On the old code it joined as the token's player, verified,
+    /// with no error at all.
+    @Test("A connection with no authentication on an ID a token's connection used: a join with no player ID is a guest, unverified; a named one is unverified", arguments: [nil, "new"] as [String?])
+    func reconnectWithoutAuthenticationIsUnverified(requested: String?) async throws {
+        let (transport, router, manager) = try await reuseRouter(authenticating: false)
+        let instance = "silent-\(requested ?? "none")-\(UUID().uuidString)"
+        let log = EventLog()
+        let s = SessionID("s-\(instance)")
+        await router.onConnect(sessionID: s, clientID: ClientID("c-old"), authInfo: AuthenticatedInfo(playerID: "old"))
+        await router.onConnect(sessionID: s, clientID: ClientID("c-new"), authInfo: nil)
+        _ = transport
+        _ = log
+        await router.onMessage(reuseJoin(instance, playerID: requested), from: s)
+        let landID = try #require(await router.getBoundLandID(for: s), "the join was refused")
+        let land = try #require(await manager.getLand(landID: landID))
+        let seen = ReuseAdmissions.seen(landID.stringValue)
+        #expect(seen.count == 1 && seen.first?.hasSuffix(":unverified") == true, "CanJoin saw \(seen)")
+        #expect(seen.first?.hasPrefix("old:") == false, "CanJoin saw \(seen)")
+        if let requested { #expect(seen == ["\(requested):unverified"]) }
+        #expect(await land.keeper.currentState().players[PlayerID("old")] == nil)
+        #expect(await land.keeper.playerCount() == 1)
+        await land.keeper.forceShutdown()
+    }
+}
+

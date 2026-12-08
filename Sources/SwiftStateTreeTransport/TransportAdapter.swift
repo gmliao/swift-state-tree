@@ -2206,7 +2206,26 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         metadata: [String: AnyCodable]?,
         authInfo: AuthenticatedInfo?
     ) -> PlayerSession {
-        let jwtAuthInfo = authInfo ?? membershipCoordinator.authInfo(for: sessionID)
+        preparePlayerSession(
+            sessionID: sessionID, clientID: clientID, requestedPlayerID: requestedPlayerID,
+            deviceID: deviceID, metadata: metadata, authInfo: authInfo, fallsBackToCachedAuthInfo: true
+        )
+    }
+
+    /// `preparePlayerSession`, with the fallback to this adapter's cached authentication a
+    /// choice. A caller that heard the session's connect itself (the router) passes false: its
+    /// `authInfo` is the session's, nil included, and the adapter's cache for the ID can still
+    /// be an earlier connection's until that connection's disconnect runs here (#1159).
+    func preparePlayerSession(
+        sessionID: SessionID,
+        clientID: ClientID,
+        requestedPlayerID: String?,
+        deviceID: String?,
+        metadata: [String: AnyCodable]?,
+        authInfo: AuthenticatedInfo?,
+        fallsBackToCachedAuthInfo: Bool
+    ) -> PlayerSession {
+        let jwtAuthInfo = authInfo ?? (fallsBackToCachedAuthInfo ? membershipCoordinator.authInfo(for: sessionID) : nil)
         let guestSession: PlayerSession? = (requestedPlayerID == nil && jwtAuthInfo == nil)
             ? createGuestSession(sessionID, clientID)
             : nil
@@ -2404,6 +2423,16 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // keeper's join, which already changes the keeper's players. So is one whose attempt
         // the budget's timeout ended (#242).
         if attemptEnd?.isEnded == true {
+            staleJoinAttemptsRefused += 1
+            return nil
+        }
+        // The ID is still a member here by an earlier connection: that connection's disconnect
+        // hasn't run in this queue yet, and a transport reused the ID meanwhile (which it must
+        // not do). Not admitted: admitting it would bind the ID to a second player while the
+        // earlier one's entry stands, and the earlier disconnect would then end the wrong one
+        // (#1159). A retry is a new session.
+        if let connectionGeneration, let known = connectionGenerations[sessionID], known != connectionGeneration,
+           membershipCoordinator.playerID(for: sessionID) != nil {
             staleJoinAttemptsRefused += 1
             return nil
         }

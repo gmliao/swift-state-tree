@@ -62,7 +62,10 @@ final class MembershipCoordinator: Sendable {
     
     /// A connect: the session's client, and the authentication that connect carried, which
     /// replaces whatever was cached for the session ID, nil included (#1159). A connection that
-    /// reuses an ID doesn't inherit the identity an earlier one had under it.
+    /// reuses an ID doesn't inherit the identity an earlier one had under it. A connect on an
+    /// ID that is still joined is not supported, and the transport must not report one: the
+    /// session's membership is left as it is, so frames for the earlier connection's player
+    /// would keep going to that ID.
     func connectClient(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo?) {
         sessionToClient[sessionID] = clientID
         sessionToAuthInfo[sessionID] = authInfo
