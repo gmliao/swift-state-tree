@@ -17,12 +17,18 @@
 # - What the Probes entries say is checked for structure, never for content (#1137): the entries of
 #   a new plan, or the added entries of a changed plan, either name probe files or carry the line
 #   `Probes: none \u2014 <reason>` (a hyphen or a colon may stand in for the dash).
-#     - Each `Notes/plans/probes/...` path an entry names must exist.
-#     - Each `.out` file named starts with `# commit <40-hex sha> \u00b7 <text>` (the commit the probe
-#       ran at and the toolchain's first version line), and the sha must be a commit of this
-#       repository (`git cat-file -e`).
-#     - Entries that defer (`red tests in the PR`, `will probe later`) are not probes: they fail, as
-#       does a `none` whose reason defers. Deferred acceptance tests belong in the plan's test section.
+#     - Each `Notes/plans/probes/...` path an entry names must exist (a path from the repository
+#       root; naming a directory next to its files is fine).
+#     - A probe is a pair: a named `P1-<slug>.swift` (or `.md`) needs its sibling `.out`, and a
+#       named `.out` needs its source. Output kept in any other file doesn't count.
+#     - Each `.out` starts with `# commit <40-hex sha> \u00b7 <text>` (the commit the probe ran at and
+#       the toolchain's first version line) and has at least one non-blank line after it. The sha
+#       must be reachable from HEAD or from a remote-tracking branch, so a commit an amend or a
+#       rebase left behind fails here as it does in CI.
+#     - `Notes/plans/probes/_example/` shows the form and is no plan's evidence.
+#     - Entries that defer by phrase (`red tests in the PR`, `will probe later`) are not probes: they
+#       fail, as does a `none` whose reason defers, and the failure prints the phrase it matched.
+#       Deferred acceptance tests belong in the plan's test section.
 #   Plans merged before #1137 keep their inline probes; the rule applies to the entries a revision adds.
 # - A Probes section starts at a heading of level 2 to 6 whose text is `Probes`, after an optional
 #   section number (`## Probes`, `## 7. Probes`, `### 13.5 Probes`), and ends at the next heading
@@ -53,6 +59,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 exec python3 - "$@" <<'PY'
 import pathlib
+import posixpath
 import re
 import subprocess
 import sys
@@ -74,7 +81,14 @@ PROBES_BOLD = re.compile(r"^\s*(?:[-*+]\s+)?(\*\*|__)Probes[ ,(.](?P<rest>.*)$")
 PROBE_PATH = re.compile(r"Notes/plans/probes/[A-Za-z0-9_.@+/-]+")
 OUT_HEADER = re.compile("# commit ([0-9a-f]{40}) \u00b7 \\S")
 NONE_LINE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Probes(?::(?:\\*\\*|__)?|(?:\\*\\*|__):)\\s*none\\s*(?:\u2014|\u2013|-|:)\\s*(?P<reason>\\S.*)$", re.IGNORECASE)
-DEFERRED = re.compile(r"\bred tests?\b|\bwill (?:be )?(?:probe|probed|add|added|write|written|run)\b|\bprobes? later\b|\bprobed later\b|\btbd\b|\bdefer(?:s|red|ral)?\b|\bto be (?:probed|decided)\b", re.IGNORECASE)
+DEFERRED = re.compile(r"\bwill (?:be )?probed?\b|\bprobed? later\b|\bprobes? later\b|\bto be probed\b|\btbd\b|\bdeferred to\b|\bred tests? in the (?:PR|pull request)\b|\badds? red tests?\b", re.IGNORECASE)
+PROBE_EXTS = (".swift", ".md", ".out")  # ci-prose: workflow plan-index.yml
+EXAMPLE_DIR = "Notes/plans/probes/_example/"
+# What an inline-output entry from before #1137 should become, in every "no probe file" failure.
+MIGRATION = ("an inline-output entry from before #1137 moves to the file form: put the probe at "
+             "Notes/plans/probes/<plan-file-stem>/P1-<slug>.swift and its output beside it as P1-<slug>.out, under the header "
+             "`# commit <sha> \u00b7 <swift --version, first line>` (paths from the repository root; see AGENTS.md, Documentation), "
+             "or write `Probes: none \u2014 <reason>`")
 
 
 def probes_entry(line):
@@ -167,48 +181,102 @@ def entry_lines(lines, inside, numbers):
             if n <= len(lines) and ((n in inside and lines[n - 1].strip()) or probes_entry(lines[n - 1]))]
 
 
-def probe_file_errors(root, path):
-    """Why a probe file an entry names is no good, or nothing: it must exist under the repository,
-    and an `.out` must start with the commit header naming a commit of this repository."""
-    if ".." in path.split("/"):
-        return [f"{path}: a path with `..`"]
-    file = pathlib.Path(root) / path
-    if not file.is_file():
-        return [f"{path}: no such file"]
-    if not path.endswith(".out"):
-        return []
-    with open(file, encoding="utf-8", errors="replace") as handle:
+def commit_problem(root, sha):
+    """Why a commit named in an `.out` header is no good, or "": it must be in this repository and
+    reachable from HEAD or from a remote-tracking branch (an amend or a rebase leaves the old
+    commit in the object store, where CI's clone never has it)."""
+    if subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"], cwd=root, capture_output=True).returncode != 0:
+        return f"commit {sha} is not in this repository"
+    if subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], cwd=root, capture_output=True).returncode == 0:
+        return ""
+    remote = subprocess.run(["git", "for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", "refs/remotes"],
+                            cwd=root, capture_output=True, text=True)
+    if remote.returncode == 0 and remote.stdout.strip():
+        return ""
+    return (f"commit {sha} is in this clone but not reachable from HEAD or a remote branch (an amend or a rebase left it "
+            "behind): rerun the probe at a commit that is pushed or in this branch")
+
+
+def out_errors(root, path, check_commit=True):
+    """The problems of an `.out` file: its header (the form, and with check_commit the commit) and
+    its body, at least one non-blank line after the header."""
+    with open(pathlib.Path(root) / path, encoding="utf-8", errors="replace") as handle:
         first = handle.readline().rstrip("\r\n")
+        body = [line for line in handle if line.strip()]
     m = OUT_HEADER.match(first)
     if not m:
         return [f"{path}: the first line must be `# commit <40-hex sha> \u00b7 <swift --version first line>`, found: {first[:60]!r}"]
-    if subprocess.run(["git", "cat-file", "-e", m.group(1) + "^{commit}"], cwd=root, capture_output=True).returncode != 0:
-        return [f"{path}: commit {m.group(1)} is not in this repository"]
-    return []
+    errors = []
+    if check_commit:
+        why = commit_problem(root, m.group(1))
+        if why:
+            errors.append(f"{path}: {why}")
+    if not body:
+        errors.append(f"{path}: no output after the header line")
+    return errors
 
 
-def probe_errors(root, plan, entries):
-    """The structure errors of a plan's Probes entries (#1137): they name probe files that exist
-    with a valid header, or say `Probes: none \u2014 <reason>`; deferred probes are neither."""
+def probe_set_errors(root, paths, check_commit=True):
+    """The problems of the probe files an entry names. A probe is a pair: `P1-<slug>.swift` (or
+    `.md`) and `P1-<slug>.out`; a named source needs its `.out`, a named `.out` needs its source,
+    and the example under `_example/` is no plan's evidence."""
+    errors, missing, stems = [], set(), []
+    for path in paths:
+        stem, ext = posixpath.splitext(path)
+        if ".." in path.split("/"):
+            errors.append(f"{path}: a path with `..`")
+        elif path.startswith(EXAMPLE_DIR):
+            errors.append(f"{path}: the example shows the form and is no plan's evidence: cite a probe of this plan")
+        elif ext not in PROBE_EXTS:
+            errors.append(f"{path}: not a probe file: a probe is P1-<slug>.swift (or .md) and its P1-<slug>.out; "
+                          "output kept in another file doesn't count")
+        elif not (pathlib.Path(root) / path).is_file():
+            errors.append(f"{path}: no such file")
+            missing.add(path)
+            stems.append(stem)
+        else:
+            stems.append(stem)
+    for stem in dict.fromkeys(stems):
+        out = stem + ".out"
+        sources = [stem + e for e in (".swift", ".md") if (pathlib.Path(root) / (stem + e)).is_file()]  # ci-prose: workflow plan-index.yml
+        if (pathlib.Path(root) / out).is_file():
+            errors += out_errors(root, out, check_commit)
+            if not sources:
+                errors.append(f"{out}: no source beside it ({stem}.swift or {stem}.md): an output with nothing to rerun isn't a probe")
+        elif out not in missing:
+            errors.append(f"{stem}: no {out}: a probe is its source and its output")
+    return errors
+
+
+def probe_errors(root, plan, entries, check_commit=True):
+    """The structure errors of a plan's Probes entries (#1137): they name probe files (pairs that
+    exist, with a valid header) or say `Probes: none \u2014 <reason>`; deferred probes are neither."""
     named = []
     for line in entries:
         for m in PROBE_PATH.finditer(line):
             path = m.group(0).rstrip(".,;:")
             if path not in named:
                 named.append(path)
-    if named:
-        problems = [e for path in named for e in probe_file_errors(root, path)]
-        return [f"{plan}: a Probes entry names a probe file that is no good: " + "; ".join(problems)] if problems else []
+    # A directory named beside its files is no problem; one named alone needs its files named.
+    dirs = [d for d in named if d.endswith("/") or (pathlib.Path(root) / d).is_dir()]
+    files = [f for f in named if f not in dirs]
+    alone = [d for d in dirs if not any(f.startswith(d.rstrip("/") + "/") for f in files)]
+    if files or alone:
+        problems = [f"{d}: a directory: name the probe files in it" for d in alone]
+        problems += probe_set_errors(root, files, check_commit)
+        return [f"{plan}: a Probes entry names a probe that is no good: " + "; ".join(problems)] if problems else []
     for line in entries:
         m = NONE_LINE.match(line)
         if m and not DEFERRED.search(m.group("reason")):
             return []
-    if any(DEFERRED.search(line) for line in entries):
-        return [f"{plan}: its Probes entries defer the probes to later work (red tests in the PR, `will probe later`), which "
-                "are not probes: run one and add its file under Notes/plans/probes/, or write `Probes: none \u2014 <reason>`; "
-                "deferred acceptance tests belong in the plan's test section"]
+    for line in entries:
+        m = DEFERRED.search(line)
+        if m:
+            return [f"{plan}: its Probes entries defer the probes to later work (matched `{m.group(0)}`), which is not a probe: "
+                    "run one and add its files under Notes/plans/probes/, or write `Probes: none \u2014 <reason>` "
+                    "(deferred acceptance tests belong in the plan's test section); " + MIGRATION]
     return [f"{plan}: its Probes entries name no probe file under Notes/plans/probes/ and have no line "
-            "`Probes: none \u2014 <reason>`"]
+            "`Probes: none \u2014 <reason>`; " + MIGRATION]
 
 
 def errors_in(root, base, only=None):
@@ -488,6 +556,37 @@ def self_test():
         ("a deferral-only entry (will probe later) fails", {plan: base_plan}, probe_plan("P2: will probe later.\n", {}), [plan]),
         ("a `none` whose reason defers fails", {plan: base_plan}, probe_plan("Probes: none \u2014 will probe later.\n", {}), [plan]),
         ("a deferral next to a valid probe file still passes", {plan: base_plan}, probe_plan(entry + "P3: red tests in the PR cover the rest.\n"), []),
+        # A probe is a pair (Review of #1140, must-fix 1).
+        ("a source with no `.out` at all fails", {plan: base_plan}, probe_plan(f"P2: {pf}.swift shows it.\n", {pf + ".swift": "// probe: swiftc\n"}), [plan]),
+        ("a source with its output in a `.txt` fails", {plan: base_plan},
+         probe_plan(f"P2: {pf}.swift, output in {pf}.txt.\n", {pf + ".swift": "// probe: swiftc\n", pf + ".txt": "ok\n"}), [plan]),
+        ("an `.out` with no source fails", {plan: base_plan}, probe_plan(f"P2: {pf}.out.\n", {pf + ".out": out_ok}), [plan]),
+        ("an `.out` that is the header and nothing else fails", {plan: base_plan},
+         probe_plan(entry, {**valid, pf + ".out": "# commit {BASE} \u00b7 Apple Swift version 6.4.3\n"}), [plan]),
+        ("an `.out` whose body is blank lines fails", {plan: base_plan},
+         probe_plan(entry, {**valid, pf + ".out": "# commit {BASE} \u00b7 Apple Swift version 6.4.3\n\n  \n"}), [plan]),
+        ("an `.md` source with its `.out` passes", {plan: base_plan},
+         probe_plan(f"P2: {pf}.md, {pf}.out.\n", {pf + ".md": "A throwaway test.\n", pf + ".out": out_ok}), []),
+        ("a pair named by its `.out` alone passes when the source exists", {plan: base_plan}, probe_plan(f"P2: {pf}.out.\n"), []),
+        # Review of #1140, must-fix 2: honest `none` reasons mention defer, deferred, will run, red test.
+        ("`none` reordering a defer block passes", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the change only reorders a defer block; the existing tests cover it.\n", {}), []),
+        ("`none` with `will run unchanged` passes", {plan: base_plan},
+         probe_plan("Probes: none \u2014 a data move; the existing tests will run unchanged.\n", {}), []),
+        ("`none` naming a deferred-leave test passes", {plan: base_plan},
+         probe_plan("Probes: none \u2014 a rename of the deferred-leave test.\n", {}), []),
+        ("`none` saying a red test is green passes", {plan: base_plan},
+         probe_plan("Probes: none \u2014 status update: the red test from rev 2 is green at abc1234.\n", {}), []),
+        ("`none` with `deferred to` fails", {plan: base_plan}, probe_plan("Probes: none \u2014 deferred to the next revision.\n", {}), [plan]),
+        ("`none` with `red tests in the PR` fails", {plan: base_plan}, probe_plan("Probes: none \u2014 red tests in the PR.\n", {}), [plan]),
+        # Review of #1140, should: reachable, not merely present; the example is no evidence; a directory.
+        ("an `.out` naming a commit no ref reaches fails", {plan: base_plan},
+         probe_plan(entry, {**valid, pf + ".out": "# commit {DANGLING} \u00b7 Apple Swift version 6.4.3\nok\n"}), [plan]),
+        ("citing the example as evidence fails", {plan: base_plan},
+         probe_plan("P2: Notes/plans/probes/_example/P1-defer-order.swift, Notes/plans/probes/_example/P1-defer-order.out.\n", {}), [plan]),
+        ("a directory named beside its files passes", {plan: base_plan}, probe_plan(f"P2: in Notes/plans/probes/p/: {pf}.swift and {pf}.out.\n"), []),
+        ("a directory named alone fails", {plan: base_plan}, probe_plan("P2: see Notes/plans/probes/p/.\n"), [plan]),
+        ("a plan-relative link fails (paths are from the repository root)", {plan: base_plan}, probe_plan("P2: [output](probes/p/P1-x.out).\n"), [plan]),
     # ci-prose: fixtures end
         ("a deleted plan is skipped", {plan: base_plan}, {plan: None}, []),
         ("no plan changed passes", {"a.txt": "x\n"}, {"a.txt": "y\n"}, []),
@@ -506,6 +605,8 @@ def self_test():
             git(root, "add", "-A")
             git(root, "commit", "-q", "-m", "base")
             base_sha = git(root, "rev-parse", "HEAD").strip()
+            # A commit no ref reaches (what an amend leaves behind): in the object store only.
+            dangling = git(root, "commit-tree", "-p", "HEAD", "-m", "left behind", "HEAD^{tree}").strip()
             for path, text in after.items():
                 p = pathlib.Path(root) / path
                 if text is None:
@@ -513,7 +614,7 @@ def self_test():
                     continue
                 staged = not isinstance(text, tuple)
                 p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text((text if staged else text[1]).replace("{BASE}", base_sha), encoding="utf-8", newline="\n")
+                p.write_text((text if staged else text[1]).replace("{BASE}", base_sha).replace("{DANGLING}", dangling), encoding="utf-8", newline="\n")
                 if staged:
                     git(root, "add", "--", path)
             errors, _ = errors_in(root, "HEAD")
@@ -521,11 +622,25 @@ def self_test():
             ok = got == sorted(want)
             print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {errors}, wanted {want}"))
             failed += not ok
+    # The committed example, by its form only: the commit lookup would need the repository's
+    # history, which a shallow clone doesn't have (CI's plan-probes job fetches all of it).
     example = "Notes/plans/probes/_example/P1-defer-order"
-    for ext in (".swift", ".out"):
-        errors = probe_file_errors(".", example + ext)
-        print(f"{'ok  ' if not errors else 'FAIL'} self-test: the committed example {example}{ext} is valid" + ("" if not errors else f": got {errors}"))
-        failed += bool(errors)
+    errors = [e for e in probe_set_errors(".", [example + ".swift", example + ".out"], check_commit=False) if "is no plan's evidence" not in e]
+    print(f"{'ok  ' if not errors else 'FAIL'} self-test: the committed example {example} is a valid pair" + ("" if not errors else f": got {errors}"))
+    failed += bool(errors)
+    # What the failure messages say.
+    for name, entries, want in (
+        ("a deferral failure prints the phrase it matched", ["P2: will probe later.\n"], "matched `will probe`"),
+        ("a `none` that defers prints its phrase", ["Probes: none \u2014 deferred to the next revision.\n"], "matched `deferred to`"),
+        ("an inline-output entry gets the migration hint", ["P2: output ok.\n"], "moves to the file form"),
+        ("a missing `.out` names the pair", [f"P2: Notes/plans/probes/p/P1-x.swift.\n"], "no such file"),
+    ):
+        with tempfile.TemporaryDirectory() as root:
+            git(root, "init", "-q")
+            message = " ".join(probe_errors(root, "plan.md", entries))  # ci-prose: not read
+            ok = want in message
+            print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {message!r}, wanted {want!r}"))
+            failed += not ok
     return failed + fallback_self_test() + merge_self_test()
 
 
