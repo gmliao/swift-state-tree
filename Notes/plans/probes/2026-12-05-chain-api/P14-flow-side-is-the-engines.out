@@ -1,4 +1,4 @@
-# commit 7dc8cdcf750e443e18efd9bc47567f2a38ee321d · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# commit c870ed4a4cf3181fd6427a7c5b6e44dd24c7f774 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
 $ swiftc -swift-version 6 -parse-as-library -emit-module -module-name Core -package-name probe Core.swift -o Core.swiftmodule
 exit 0
 
@@ -6,16 +6,16 @@ $ swiftc -swift-version 6 -typecheck -I . -package-name probe Host.swift
 exit 0
 
 $ swiftc -swift-version 6 -typecheck -I . -package-name probe -D FLOW_FACTORY Host.swift
-Host.swift:9:28: error: cannot call value of non-function type 'FlowInstanceID?'
-   |                            `- error: cannot call value of non-function type 'FlowInstanceID?'
-Host.swift:9:14: error: instance member 'flow' cannot be used on type 'FlowWait<Int>'; did you mean to use a value of this type instead?
+Host.swift:11:14: error: instance member 'flow' cannot be used on type 'FlowWait<Int>'; did you mean to use a value of this type instead?
    |              `- error: instance member 'flow' cannot be used on type 'FlowWait<Int>'; did you mean to use a value of this type instead?
+Host.swift:11:28: error: cannot call value of non-function type 'FlowInstanceID?'
+   |                            `- error: cannot call value of non-function type 'FlowInstanceID?'
 exit 1
 
 $ swiftc -swift-version 6 -typecheck -I . -package-name probe -D FLOW_STORAGE Host.swift
-Host.swift:13:14: error: 'FlowWait<HostWait>' initializer is inaccessible due to 'internal' protection level
+Host.swift:15:14: error: 'FlowWait<HostWait>' initializer is inaccessible due to 'internal' protection level
    |              `- error: 'FlowWait<HostWait>' initializer is inaccessible due to 'internal' protection level
-Host.swift:13:35: error: 'flow' is inaccessible due to 'internal' protection level
+Host.swift:15:35: error: 'flow' is inaccessible due to 'internal' protection level
    |                                   `- error: 'flow' is inaccessible due to 'internal' protection level
 exit 1
 

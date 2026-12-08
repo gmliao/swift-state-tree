@@ -28,6 +28,11 @@ package struct FlowWait<HostWait: Sendable>: Sendable {
     package var host: HostWait? { if case .host(let payload) = side { payload } else { nil } }
     package var flow: FlowInstanceID? { if case .flow(let instance) = side { instance } else { nil } }
 }
+
+extension FlowWait.Side: Equatable where HostWait: Equatable {}
+extension FlowWait.Side: Hashable where HostWait: Hashable {}
+extension FlowWait: Equatable where HostWait: Equatable {}
+extension FlowWait: Hashable where HostWait: Hashable {}
 SWIFT
 
 cat > Host.swift <<'SWIFT'
@@ -37,6 +42,8 @@ import Core
 let own = FlowWait<Int>.host(1001)
 let ticket: Int? = own.host
 let instance: FlowInstanceID? = own.flow
+// Two host-side payloads compare, as a test compares registrations.
+let same: Bool = own == .host(1001)
 
 #if FLOW_FACTORY
 let forged = FlowWait<Int>.flow(FlowInstanceID(raw: 1))
