@@ -83,11 +83,14 @@ private func retireJoin(_ requestID: String) -> Data {
 
 /// A router over tickless lands of the type "retire": OnJoin has a resolver, so a join can fail
 /// after its kick.
-private func retireRouter() async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
+private func retireRouter(manualTick: Bool = false) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
     let transport = WebSocketTransport()
     let registry = try LandTypeRegistry<RouterTestState>(
         landFactory: { _, _ in
             Land("retire", using: RouterTestState.self) {
+                if manualTick {
+                    Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+                }
                 Rules {
                     OnJoin(resolvers: RetireLoadResolver.self) { state, _, ctx in
                         state.players[ctx.playerID] = ctx.sessionID.rawValue
@@ -253,5 +256,69 @@ extension TakeoverRetiresOldSessionTests {
         atLoad.open()
         _ = try await takeover.value
         await keeper.forceShutdown()
+    }
+}
+
+extension TakeoverRetiresOldSessionTests {
+    /// A tick land with p1 joined as "s-old" through the router, and a takeover by `new` parked
+    /// in the keeper's join behind the kick's leave, which needs a tick nobody stepped.
+    private func parkedRoutedTakeover(by new: SessionID, _ log: EventLog) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandContainer<RouterTestState>, Task<Void, Never>) {
+        let (transport, router, manager) = try await retireRouter(manualTick: true)
+        let old = SessionID("s-old")
+        await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
+        let landID = try #require(await router.getBoundLandID(for: old))
+        let container = try #require(await manager.getLand(landID: landID))
+        await container.keeper.stepTickOnce()
+        try #require(await log.waitFor("old join ok"))
+        try #require(await container.transportAdapter.getPlayerSlot(for: PlayerID("p1")) != nil)
+        await transport.handleConnection(sessionID: new, connection: RetireConnection("new", log), authInfo: retireToken)
+        let join = Task { await transport.handleIncomingMessage(sessionID: new, data: retireJoin("join-new")) }
+        try #require(await withinHangBound { await container.keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }, "the takeover never waited for the kick's leave")
+        return (transport, router, container, join)
+    }
+
+    /// The same failure on a tick land: the takeover waits for the kick's leave, the tick
+    /// applies it, and then OnJoin's resolver fails. The player has no session and no slot.
+    @Test("A takeover on a tick land that fails after the kick's leave applied: JOIN_DENIED, the OnLeave applied, and the player's slot is released")
+    func failedTakeoverOnATickLand() async throws {
+        let log = EventLog()
+        let (_, _, container, join) = try await parkedRoutedTakeover(by: SessionID("bad-new"), log)
+        let adapter = container.transportAdapter
+        #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) != nil, "the slot is kept while the takeover is in flight")
+        await container.keeper.stepTickOnce()
+        await join.value
+        #expect(await log.waitFor("new error JOIN_DENIED"), "\(log.events)")
+        #expect(!log.events.contains("new join ok"), "\(log.events)")
+        #expect(await container.keeper.playerCount() == 0)
+        #expect(await container.keeper.currentState().players.isEmpty, "the old session's OnLeave didn't apply")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
+        #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == nil, "the player's slot outlived the failed takeover")
+        await container.keeper.forceShutdown()
+    }
+
+    /// The bound of a parked takeover on the routed path: it holds the land's membership queue
+    /// until the kick's leave applies, at the next tick. Nothing ends it sooner: the joining
+    /// connection's disconnect is taken by the router at once, and the keeper's join still waits
+    /// for the tick. At that tick the join ends with no player, no session and no slot.
+    @Test("A routed takeover whose connection drops while it waits for the leave's tick: the join ends at that tick, and the player has no session, entry or slot")
+    func routedTakeoverDroppedWhileParked() async throws {
+        let log = EventLog()
+        let new = SessionID("s-new")
+        let (transport, router, container, join) = try await parkedRoutedTakeover(by: new, log)
+        let adapter = container.transportAdapter
+        await transport.handleDisconnection(sessionID: new)
+        #expect(await !router.isJoining(new), "the router still counts the dropped connection as joining")
+        // The stated bound: the keeper's join is still parked until the tick.
+        #expect(await container.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1)
+        await container.keeper.stepTickOnce()
+        await join.value
+        #expect(await container.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
+        #expect(!log.events.contains("new join ok"), "\(log.events)")
+        #expect(await container.keeper.playerCount() == 0, "the dropped connection's join left a player with no session")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
+        #expect(await !adapter.isJoined(sessionID: new))
+        #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == nil, "the player's slot outlived the abandoned takeover")
+        await container.keeper.forceShutdown()
     }
 }
