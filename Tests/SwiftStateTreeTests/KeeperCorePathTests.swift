@@ -284,9 +284,9 @@ extension LiveLandTurns {
     }
 }
 
-extension LiveLandTurns where State == RoutingPinState {
-    /// The core's state log (tests).
-    func logForTesting() -> [String] { core.read { $0.state.log } }
+extension LiveLandTurns {
+    /// The core's state log (tests), on a `RoutingPinState` land.
+    func logForTesting() -> [String] { core.read { ($0.state as! RoutingPinState).log } }
     func lastCommittedTickIdForTesting() -> Int64 { core.read { $0.lastCommittedTickId } }
     func joinSyncRequestTurnsForTesting() -> Int { core.read { $0.joinSyncRequestTurnsForTesting } }
     /// The ticks the parked `stepTickOnce` callers wait for (tests).
@@ -334,7 +334,7 @@ struct KeeperCorePathTests {
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await core.logForTesting() == ["initialize", "join:p1", "leave:p1"])
         // The keeper's own model stays at its initial state: no keeper body ran.
-        #expect(await keeper.differentialReadForTesting().model.state.log.isEmpty)
+        #expect((await keeper.differentialReadForTesting().model.state as! RoutingPinState).log.isEmpty)
         #expect(await keeper.differentialReadForTesting().model.didInitialize == false)
     }
 
@@ -379,7 +379,7 @@ struct KeeperCorePathTests {
     @Test("Under .core, a land failed by a re-entering witness is torn down, and its keeper, core and transport are released")
     func landFailureReleasesTheCore() async throws {
         weak var weakKeeper: LandKeeper<RoutingPinState>?
-        weak var weakCore: LiveLandTurns<RoutingPinState>?
+        weak var weakCore: LiveLandTurns?
         weak var weakTransport: ReenteringWitnessTransport?
         do {
             let transport = ReenteringWitnessTransport()
@@ -446,7 +446,7 @@ struct KeeperCorePathTests {
         try await keeper.handleClientEvent(AnyClientEvent(RoutingPinClientEvent(tag: "e")), playerID: p1, clientID: c1, sessionID: s1)
         _ = await keeper.submitServerInput(RoutingPinInput(tag: "i"))
         #expect(await core.logForTesting() == ["initialize", "join:p1", "action:a", "action:s", "event:e", "input:i"])
-        #expect(await keeper.differentialReadForTesting().model.state.log.isEmpty, "no keeper body ran")
+        #expect((await keeper.differentialReadForTesting().model.state as! RoutingPinState).log.isEmpty, "no keeper body ran")
         await keeper.forceShutdown()
     }
 
@@ -670,7 +670,7 @@ struct KeeperCorePathTests {
     @Test("Under .core, a released keeper leaves its core: the core holds it weakly")
     func coreHoldsTheKeeperWeakly() async throws {
         weak var weakKeeper: LandKeeper<RoutingPinState>?
-        let core: LiveLandTurns<RoutingPinState>
+        let core: LiveLandTurns
         do {
             let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
             weakKeeper = keeper
@@ -1366,8 +1366,8 @@ struct KeeperCorePathTests {
         let teardown = TestGate()
         defer { teardown.open() }
         weak var weakKeeper: LandKeeper<RoutingPinState>?
-        weak var weakCore: LiveLandTurns<RoutingPinState>?
-        var core: LiveLandTurns<RoutingPinState>?
+        weak var weakCore: LiveLandTurns?
+        var core: LiveLandTurns?
         // A body's escaped submitter (Review r1 on #1063, nit): it holds the core weakly, so it
         // reaches the orphaned core only while the teardown holds it, after the failure.
         let submitterBox = SISubmitterBox()
@@ -1529,7 +1529,7 @@ struct KeeperCorePathTests {
 
     /// A keeper whose writer-drain retry is held at the drain, so one unit of requested sync work
     /// stays open and a `waitForRequestedSyncTurnsForTesting` caller parks (#953 §4's pins).
-    private func heldRetryKeeper(_ name: String) async throws -> (LandKeeper<CoreDiffState>, LiveLandTurns<CoreDiffState>, CoreDiffTraceTransport, TestGate) {
+    private func heldRetryKeeper(_ name: String) async throws -> (LandKeeper<CoreDiffState>, LiveLandTurns, CoreDiffTraceTransport, TestGate) {
         let port = CoreDiffTraceTransport(CoreDiffTrace())
         port.followUp = .deferred
         port.followUpPhasesLeft = 1
@@ -1768,7 +1768,7 @@ private final class CoreDestroyTimerHolds: @unchecked Sendable {
     }
 }
 
-extension LiveLandTurns where State == DemoLandState {
+extension LiveLandTurns {
     /// Whether the core's drain finished (tests).
     func drainFinishedForTesting() -> Bool { core.read { $0.drainPhase == .finished } }
     /// The core's player count (tests); the keeper's `playerCount()` still reads its own model.
@@ -2163,7 +2163,7 @@ struct KeeperCoreLoopTests {
     func orphanedCoreRunsNoTick() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
         weak var weakKeeper: LandKeeper<RoutingPinState>?
-        var core: LiveLandTurns<RoutingPinState>?
+        var core: LiveLandTurns?
         do {
             let keeper = looping(clock, "orphan")
             await boundedWait("the initialization") { await keeper.awaitInitialization() }
@@ -2338,7 +2338,7 @@ struct KeeperCoreLoopTests {
     @Test("4e S2: a keeper dropped without a drain releases its core while both loops sleep, and the loops end")
     func droppedKeeperReleasesTheCore() async throws {
         let clock = ManualTickClock(start: ContinuousClock.now)
-        weak var weakCore: LiveLandTurns<RoutingPinState>?
+        weak var weakCore: LiveLandTurns?
         var loops: (tick: Task<Void, Never>?, sync: Task<Void, Never>?) = (nil, nil)
         do {
             let keeper = looping(clock, "dropped")
