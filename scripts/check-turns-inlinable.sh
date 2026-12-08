@@ -256,8 +256,13 @@ if ! "$keeper_fatal_binary" canary; then
   echo "check-turns-inlinable: FAILED: the keeper bench's canary didn't report in the detector's build"
   exit 1
 fi
-if "$keeper_binary" canary 2>/dev/null; then
-  echo "check-turns-inlinable: FAILED: the keeper bench's canary passed in a plain release build, where the detector is compiled out"
+# The expected failure only: exit 1 with the canary's own "compiled in false" line. A trap, a
+# crash or a loader error exits otherwise and fails the check.
+canary_status=0
+canary_err="$("$keeper_binary" canary 2>&1 >/dev/null)" || canary_status=$?
+if [ "$canary_status" -ne 1 ] || ! grep -q "canary: FAILED: compiled in false" <<<"$canary_err"; then
+  echo "check-turns-inlinable: FAILED: the keeper bench's canary in a plain release build should exit 1 with 'compiled in false'; it exited $canary_status:"
+  printf '%s\n' "$canary_err" | tail -20
   exit 1
 fi
 echo "check-turns-inlinable: keeper: the canary reported in the detector's build and failed without it, as expected"

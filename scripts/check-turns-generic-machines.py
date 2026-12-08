@@ -27,6 +27,10 @@ The allow-list below is exact: a conformer not on it fails, and so does an entry
 conformer matches any more (a stale entry would let a later one back in). Each entry names its
 reason and when it goes.
 
+The detector's canary (`TurnsUnspecializedCanary`, listed) is generic on purpose. A second check
+keeps library code from instantiating it: its name may appear in `Sources/` only in its own file
+and in `Sources/KeeperStepBench/` (comments and strings aside).
+
 Usage: scripts/check-turns-generic-machines.py [--self-test] [repo root]
 """
 import re
@@ -210,6 +214,25 @@ def check(root: Path, allowed: dict[tuple[str, str], str] = ALLOWED) -> list[str
     return findings
 
 
+# The detector's canary is generic on purpose (listed above); only its own file and the bench that
+# runs it may name it, so no library code instantiates it.
+CANARY = "TurnsUnspecializedCanary"
+CANARY_ALLOWED = ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "Sources/KeeperStepBench/")
+
+
+def check_canary_uses(root: Path) -> list[str]:
+    findings = []
+    for path in sorted((root / "Sources").rglob("*.swift")):
+        rel = path.relative_to(root).as_posix()
+        if rel == CANARY_ALLOWED[0] or rel.startswith(CANARY_ALLOWED[1]):
+            continue
+        for number, line in enumerate(strip(path.read_text(encoding="utf-8")).splitlines(), 1):
+            if re.search(rf"\b{CANARY}", line):
+                findings.append(f"{rel}:{number}: {CANARY} named outside its file and KeeperStepBench; "
+                                "it is the detector's canary, never instantiated by library code")
+    return findings
+
+
 def self_test() -> int:
     # Path -> (source, the generic conformers the scan must find).
     cases = {
@@ -258,6 +281,23 @@ def self_test() -> int:
         if len(stale) != 1 or "matches no generic conformer" not in stale[0]:
             print(f"self-test: a stale entry: expected one finding, got {stale}")
             failures += 1
+    # The canary may be named only in its own file and in KeeperStepBench.
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for rel, text in {
+            "Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift": "package actor TurnsUnspecializedCanary<V> {}\n",
+            "Sources/KeeperStepBench/main.swift": "let c = TurnsUnspecializedCanary<Int>()\n",
+            "Sources/A/Doc.swift": "// TurnsUnspecializedCanary in a comment\n",
+        }.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        if check_canary_uses(root):
+            print(f"self-test: the canary's allowed uses fail: {check_canary_uses(root)}")
+            failures += 1
+        (root / "Sources/A/Use.swift").write_text("let c = TurnsUnspecializedCanary<Int>()\n", encoding="utf-8")
+        if len(check_canary_uses(root)) != 1:
+            print(f"self-test: a library use of the canary: expected one finding, got {check_canary_uses(root)}")
+            failures += 1
     print("check-turns-generic-machines: self-test", "failed" if failures else "passed")
     return 1 if failures else 0
 
@@ -267,7 +307,7 @@ def main() -> int:
     if args and args[0] == "--self-test":
         return self_test()
     root = Path(args[0] if args else Path(__file__).resolve().parent.parent)
-    findings = check(root)
+    findings = check(root) + check_canary_uses(root)
     for f in findings:
         print(f)
     if findings:

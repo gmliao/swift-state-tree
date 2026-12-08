@@ -233,8 +233,9 @@ public protocol StateNodeProtocol: PlainData, Sendable, SchemaMetadataProvider {
     /// ```
     ///
     /// The keeper calls it while it holds its model, which holds this state, for writing. A
-    /// hand-written implementation must not call back into its keeper synchronously. A live
-    /// keeper refuses such a call (the land fails with `keeperReentry`); a replay keeper's model
+    /// hand-written implementation must not call back into its keeper synchronously. On a live
+    /// keeper, the entries that reach its core during a step refuse such a call (the land fails
+    /// with `keeperReentry`); a replay keeper's model
     /// is an actor property, whose run-time exclusivity check stops the process, in release
     /// builds too. The live keeper's core storage isn't checked in release
     /// (`@exclusivity(unchecked)`), so the refusal, not Swift's check, is the guard there.
