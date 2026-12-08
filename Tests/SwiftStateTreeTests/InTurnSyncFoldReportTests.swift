@@ -675,7 +675,7 @@ extension InTurnSyncFoldReportTests {
 @Suite("The fold report's values on the core harness (#232, #1090)", .timeLimit(.minutes(1)))
 struct InTurnSyncFoldValueTests {
     /// A harness on a loop-less twin with `transport` attached and one joined player.
-    private func makeHarness(_ transport: FoldRecordingTransport) async throws -> KeeperCoreHarness<FoldReportState> {
+    private func makeHarness(_ transport: FoldRecordingTransport) async throws -> KeeperCoreHarness {
         let source = LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false)
         try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session"))
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
@@ -684,13 +684,13 @@ struct InTurnSyncFoldValueTests {
     }
 
     /// The fold `.syncDue` flushed since `before` folds were flushed, if any.
-    private func newFold(_ harness: KeeperCoreHarness<FoldReportState>, after before: Int) async -> PendingFold? {
+    private func newFold(_ harness: KeeperCoreHarness, after before: Int) async -> PendingFold? {
         let folds = await harness.flushedFolds
         return folds.count > before ? folds.last : nil
     }
 
     /// One sync loop iteration at `deadline + syncAt`, then the tick turn at `deadline + tickAt`.
-    private func syncThenTick(_ harness: KeeperCoreHarness<FoldReportState>, syncAt: Duration, tickAt: Duration) async {
+    private func syncThenTick(_ harness: KeeperCoreHarness, syncAt: Duration, tickAt: Duration) async {
         let deadline = ContinuousClock.now
         let before = await harness.flushedFolds.count
         await harness.drive(.syncDue(now: deadline + syncAt, tickDeadline: deadline, foldPending: false))
@@ -698,7 +698,7 @@ struct InTurnSyncFoldValueTests {
         await harness.drive(.tickDue(fold: fold, foldStart: fold.map { _ in deadline + tickAt }))
     }
 
-    private func counters(_ harness: KeeperCoreHarness<FoldReportState>) async -> (folded: Int, overdue: Int, late: Int) {
+    private func counters(_ harness: KeeperCoreHarness) async -> (folded: Int, overdue: Int, late: Int) {
         let model = await harness.differentialRead().model
         return (model.foldedSyncs, model.overdueFoldedSyncs, model.lateFoldedSyncs)
     }

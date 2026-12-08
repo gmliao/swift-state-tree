@@ -21,7 +21,7 @@ extension LandKeeper {
     /// not run inside the hold (#700 K1b-5a, MF1). An action whose payload didn't decode gets no
     /// entry: its apply throws on the decode first.
     func prepareFallbackRecordBytes(_ batch: [KeeperPendingItem]) -> [Int64: Result<Data, any Error>] {
-        Self.prepareFallbackRecordBytes(behavior, batch)
+        KeeperModel.prepareFallbackRecordBytes(behavior, batch)
     }
 
     /// Throws the initialization's failure, if it failed. Every caller gets the same value: the
@@ -137,7 +137,7 @@ extension LandKeeper {
     func replayInitializeBeforeTickZero() async {
         guard behavior.config.mode == .reevaluation,
               let source = turnSide.replay?.reevaluationSource,
-              let handler = definition.lifetimeHandlers.onInitialize,
+              let entry = behavior.ops.initialize,
               let record = try? await source.getInitializeRecord(),
               let recorded = try? await source.getLifecycleEvents(for: 0)
                 .first(where: { $0.kind == LifecycleKind.initialize.rawValue })
@@ -155,7 +155,7 @@ extension LandKeeper {
         do {
             // `invoke` throws only from `validate`, before `apply` writes (#593).
             try model.withHandlerStep(behavior, turnSide, ctx) { m, ctx in
-                try handler.run(&m.state, ctx)
+                try runInitialize(entry, &m.state, ctx)
             }
         } catch {
             noteReplayedInitializeRefusal(error)
@@ -410,7 +410,7 @@ extension LandKeeper {
             // sync-output check sees each pass's events before the outputs read after it.
             await flushOutputs(forTick: tickId)
             if let observer = replayPassObserver {
-                await observer(ordinalAfter, stateAfter)
+                await observer(ordinalAfter, stateAfter as! State)
             }
         }
         if let mismatch {
@@ -536,7 +536,7 @@ extension LandKeeper {
 
         // A tickless land in re-evaluation still steps through the recorded ticks: each step
         // applies that tick's recorded inputs and flushes their events under it (#268).
-        let tickHandler = definition.lifetimeHandlers.tickHandler
+        let tickHandler = behavior.ops.tick
 
         // Double-check: if tickTask is nil, we're in shutdown, don't run (unless manually stepping)
         if !allowWhenNoTickTask {
@@ -676,7 +676,7 @@ extension LandKeeper {
                             payload = .decoded(try decode(source))
                         } else if let descriptor,
                                   behavior.ops.clientEvent(for: descriptor.type) != nil {
-                            payload = Self.decodeWithDescriptorType(descriptor, source)
+                            payload = KeeperModel.decodeWithDescriptorType(descriptor, source)
                         } else {
                             // No handler: apply skips the event at its lookup, so nothing decodes it.
                             payload = .failed(.undecodable("no handler for \(recordedClientEvent.typeIdentifier)"))
@@ -726,7 +726,7 @@ extension LandKeeper {
 
                 // Convert recorded lifecycle events to KeeperPendingItem
                 for recordedLifecycleEvent in recordedLifecycleEvents {
-                    if recordedLifecycleEvent.kind == Self.shutdownLifecycleKind {
+                    if recordedLifecycleEvent.kind == KeeperModel.shutdownLifecycleKind {
                         model.pendingItems.append(.shutdown(KeeperPendingShutdownItem(
                             sequence: recordedLifecycleEvent.sequence,
                             resolvedAtTick: recordedLifecycleEvent.resolvedAtTick
@@ -826,7 +826,7 @@ extension LandKeeper {
         // shutdown frame binds nothing.
         if !model.shutdownTurnApplied, let tickHandler {
             model.withHandlerStep(behavior, turnSide, ctx) { m, ctx in
-                tickHandler(&m.state, ctx)
+                runLifecycle(tickHandler, &m.state, ctx)
             }
         }
 
@@ -850,7 +850,7 @@ extension LandKeeper {
     /// (a submission's task): `withTurnSubmitting` returns that. The final flush runs on a copy
     /// of the side, so no access to `turnSide` is held while its actions run.
     @discardableResult
-    func withTurn<R>(_ body: (inout KeeperModel<State>, inout KeeperTurnSide, inout TurnOutputs) throws -> R) rethrows -> R {
+    func withTurn<R>(_ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) throws -> R) rethrows -> R {
         assert(liveTurns == nil, "LandKeeper: a live keeper runs on its turn core, never through ReplayLegacy (K2-3)")
         return try KeeperTurnFrame.run(
             sentinel,
@@ -866,7 +866,7 @@ extension LandKeeper {
     /// the turn's last submission (from any of its flushes, `callOut`'s included) with the body's
     /// result. A throw flushes in the `defer` instead.
     func withTurnSubmitting<R>(
-        _ body: (inout KeeperModel<State>, inout KeeperTurnSide, inout TurnOutputs) throws -> R
+        _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) throws -> R
     ) rethrows -> (result: R, submission: RecorderSubmission?) {
         assert(sentinel.bodyDepth == 0, "turn bodies don't nest")
         var outputs = TurnOutputs()
@@ -903,7 +903,7 @@ extension LandKeeper {
     func applyLateReentry(since violationsBefore: Int) {
         guard var late = model.applyLateReentry(behavior, &turnSide, since: violationsBefore) else { return }
         flushOutsideTurn(&late.outputs)
-        KeeperModel<State>.noteLateReentry(behavior, late.applied)
+        KeeperModel.noteLateReentry(behavior, late.applied)
     }
 
     /// Submits `record` after every earlier submission (turn order) and returns once it is

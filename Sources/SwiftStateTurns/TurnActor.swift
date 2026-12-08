@@ -221,8 +221,8 @@ extension TurnActor {
     /// The mailbox's wake: an ordinary entry. It finds the mailbox empty when an entry took the
     /// mail first (`emptyMailboxWakes`), and ends through the epilogue either way. `remainder`:
     /// the epilogue's wake for mail left (by a spent budget, or found by a closing check), which
-    /// owns `mailboxWakeScheduled`; a
-    /// post's wake leaves the flag alone, so it can't clear it while a remainder wake is pending.
+    /// owns `mailboxWakeScheduled`; a post's wake leaves the flag alone, so it can't clear it
+    /// while a remainder wake is pending.
     @inlinable func mailboxWoke(remainder: Bool = false) {
         let core = self.core
         core.onMailboxWakeForTesting?()
@@ -674,6 +674,9 @@ extension TurnActor {
             let id = RequestID(raw: entry.ticket)
             if core.rt.open[id] != nil {
                 core.rt.closeRequest(id, .deadline)
+                #if DEBUG
+                core.onDeadlineClosedForTesting?(id)
+                #endif
             } else {
                 // A follow-up's gate deadline: the follow-up closes unrun.
                 core.rt.closeFollowUp(id, .deadline)

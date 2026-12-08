@@ -376,8 +376,9 @@ public final class TurnCore<M: TurnMachine> {
     #endif
     @usableFromInline package var onMailboxWakeForTesting: (() -> Void)?
     /// Tests: called on the actor when the epilogue schedules a remainder wake (for mail a spent
-    /// budget left, or that a closing check found, #1093), so a test counts it as it is scheduled. The closure it returns is awaited at
-    /// the start of that wake's task, before it hops onto the actor, so a test can hold the wake.
+    /// budget left, or that a closing check found, #1093), so a test counts it as it is
+    /// scheduled. The closure it returns is awaited at the start of that wake's task, before it
+    /// hops onto the actor, so a test can hold the wake.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
@@ -397,6 +398,12 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onResumeForTesting: ((InputID) -> Void)?
+    /// Tests: called in a deadline's entry right after it closed `request` with `.deadline`,
+    /// before its `handleAbandoned` steps, so a test can post mail that steps in between (#954
+    /// step 1, MF-2).
+    #if DEBUG
+    @usableFromInline package var onDeadlineClosedForTesting: ((RequestID) -> Void)?
+    #endif
     /// The next boundary's ordinal, counted over every step the core dispatches (inputs,
     /// releases, follow-ups, answers, completions, timers, abandonments) and every entry's own
     /// work (an admission, a completion, a deadline, a timer, a gate's return; plan §3.9); a mailbox
@@ -615,6 +622,11 @@ public final class TurnCore<M: TurnMachine> {
     }
 
     // MARK: The clock
+
+    /// #954 step 1a: whether this batch has read the clock yet (the flow engine's D27 witness).
+    package var hasSampledClock: Bool {
+        (Self.usesMailbox && productsNow != nil) || cachedNow != nil
+    }
 
     @inlinable func segmentNow() -> TurnInstant {
         if Self.usesMailbox, let productsNow { return productsNow }

@@ -155,6 +155,16 @@ func lifecycleBody<State: StateNodeProtocol>(
     { state, ctx in runLifecycle(entry, &state, ctx) }
 }
 
+/// Runs OnInitialize's entry: validates and, on an accept, applies. Throws the refusal, before
+/// anything is written (#593).
+func runInitialize<State: StateNodeProtocol>(_ entry: any StagedEntry, _ state: inout State, _ ctx: LandContext) throws {
+    switch entry.validateApply(&state, NoEntryInput(), ctx) {
+    case .applied: return
+    case .refused(let error): throw error
+    case .wrongType: preconditionFailure("OnInitialize's entry refused its own input")
+    }
+}
+
 /// Runs a lifecycle entry, which always accepts: a refusal or a wrong type is a framework bug,
 /// as for `InitializeHandler.run`, never a skipped apply.
 func runLifecycle<State: StateNodeProtocol>(_ entry: any StagedEntry, _ state: inout State, _ ctx: LandContext) {
@@ -165,6 +175,28 @@ func runLifecycle<State: StateNodeProtocol>(_ entry: any StagedEntry, _ state: i
         preconditionFailure("a lifecycle entry refused: \(error)")
     case .wrongType:
         preconditionFailure("a lifecycle entry run with another input type")
+    }
+}
+
+/// A handler that reads the state and writes nothing: the sync handler (#1097 step 4). Stored
+/// erased on everything but the state, read through the identity rebind of §4.4.
+package protocol StateReadEntry: Sendable {
+    func read<T: StateNodeProtocol>(_ state: T, _ ctx: LandContext)
+}
+
+package struct TypedStateRead<S: StateNodeProtocol>: StateReadEntry {
+    private let body: @Sendable (S, LandContext) -> Void
+
+    package init(_ body: @escaping @Sendable (S, LandContext) -> Void) {
+        self.body = body
+    }
+
+    package func read<T: StateNodeProtocol>(_ state: T, _ ctx: LandContext) {
+        precondition(T.self == S.self, "read entry for \(S.self) run with \(T.self)")
+        // An identity rebind: `T` is `S`.
+        withUnsafePointer(to: state) {
+            $0.withMemoryRebound(to: S.self, capacity: 1) { body($0.pointee, ctx) }
+        }
     }
 }
 

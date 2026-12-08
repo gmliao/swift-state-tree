@@ -10,7 +10,8 @@ import SwiftStateTurns
 /// The keeper's machine: the land's state and the keeper's plain bookkeeping. The keeper holds
 /// it as `model`; field names are the ones the keeper's stored properties had.
 @PlainData
-struct KeeperModel<State: StateNodeProtocol> {
+@TurnMachine
+struct KeeperModel {
     /// The land's generator: keeper state, advanced by the handlers that replay repeats from the
     /// record (#700 K1b-3, #765).
     var landRandom: DeterministicRng
@@ -71,7 +72,7 @@ struct KeeperModel<State: StateNodeProtocol> {
     /// The sync requests per tick. A handler step's requests are staged in the lease and ORed
     /// in when the step ends.
     var syncRequestsByTick: [Int64: KeeperSyncRequests] = [:]
-    var actionJobs: [Int64: KeeperActionJob<State>] = [:]
+    var actionJobs: [Int64: KeeperActionJob] = [:]
     var actionSlots: [Int64: KeeperActionSlot] = [:]
     /// Tickless jobs whose in-flight work (`debugBeginWork` at intake) ends when their slot is
     /// filled, on whichever path fills it: so `debugFreeze` waits for their responses.
@@ -259,25 +260,31 @@ struct KeeperModel<State: StateNodeProtocol> {
     var filledActionSlotsNextForAssert: Int = 0
 #endif
 
-    /// The land's state. A handler runs on `&model.state`, which is an access to the whole
-    /// model: nothing may read another model field while it runs (one `inout` per step).
-    /// Declared last: its size depends on the land, so a field after it would take its offset
-    /// from the model's generic metadata at run time; before it, every field's offset is fixed.
-    var state: State
+    /// The land's state, erased (#1097 step 4): a handler's entry opens it (`&model.state`
+    /// passed to a generic parameter, SE-0352), which is an access to the whole model: nothing
+    /// may read another model field while it runs (one `inout` per step). The model is not
+    /// generic, so every field's offset is fixed.
+    ///
+    /// The invariant: the machine's state is read only inside a step or through `TurnCore.read`.
+    /// The core's storage is `@exclusivity(unchecked)` in release builds, so Swift doesn't check
+    /// this on the live path. The core's entries that refuse during a step (`keeperReentry`; test
+    /// entries and `submitLandFailure`, which queues behind the step on purpose, aside) do, and `TurnCore`'s own borrow check is the backstop: `read`, a step and
+    /// `query` stop the process when entered from inside a step, in release builds too.
+    var state: any StateNodeProtocol
 
-    init(state: State, landRandom: DeterministicRng) {
+    init(state: any StateNodeProtocol, landRandom: DeterministicRng) {
         self.state = state
         self.landRandom = landRandom
     }
 }
 
-/// What a keeper is fixed with at init (#700 K1b-4): its land's definition, its own
+/// What a keeper is fixed with at init (#700 K1b-4): its land's operations, its own
 /// configuration and the outside world's services. Read-only, so the keeper holds it as a
 /// `nonisolated let`.
-struct KeeperBehavior<State: StateNodeProtocol>: Sendable {
-    let definition: LandDefinition<State>
-    /// The land's operations, built once from `definition` when the keeper is (#1097 step 3):
-    /// what the keeper runs its handlers' entries through.
+struct KeeperBehavior: Sendable {
+    /// The land's operations, built once from the definition when the keeper is (#1097 step 3):
+    /// what the keeper runs its handlers' entries through. The typed definition stays on the
+    /// facade (`LandKeeper.definition`).
     let ops: LandOps
     let config: KeeperConfig
     /// The land's services, without a `DeterministicRngService`: the land's generator is
@@ -307,7 +314,7 @@ struct KeeperBehavior<State: StateNodeProtocol>: Sendable {
 /// through the actor, now on the behavior it is lent.
 extension KeeperBehavior {
     /// A land without a tick handler: every turn records under one tick id.
-    var isTickless: Bool { definition.lifetimeHandlers.tickHandler == nil }
+    var isTickless: Bool { ops.tick == nil }
     /// Live keepers' inputs, ticks and initialization run as turns (#546 L2d).
     var routesThroughTurn: Bool { config.mode == .live }
     /// Something reads input records: a recorder, or a replay.
@@ -319,16 +326,15 @@ extension KeeperBehavior {
     /// `performInitialization`.
     var hasPeriodicSync: Bool {
         guard config.autoStartLoops else { return false }
-        let handlers = definition.lifetimeHandlers
-        let tickLoop = handlers.tickInterval != nil && handlers.tickHandler != nil
-        let syncLoop = handlers.syncInterval != nil || handlers.tickInterval != nil
+        let tickLoop = ops.tickInterval != nil && ops.tick != nil
+        let syncLoop = ops.syncInterval != nil || ops.tickInterval != nil
         return tickLoop || syncLoop
     }
     /// The coincident-sync window: min(5 ms, tick / 4, sync / 4).
     var coincidentSyncWindow: Duration {
         var window = Duration.milliseconds(5)
-        if let tick = definition.lifetimeHandlers.tickInterval { window = min(window, tick / 4) }
-        if let sync = definition.lifetimeHandlers.syncInterval { window = min(window, sync / 4) }
+        if let tick = ops.tickInterval { window = min(window, tick / 4) }
+        if let sync = ops.syncInterval { window = min(window, sync / 4) }
         return window
     }
 }
@@ -522,7 +528,7 @@ struct KeeperActionTicket: Sendable {
 /// in the keeper's `actionJobTasks`. Generic because `item` is a type nested in the generic
 /// keeper.
 @PlainData
-struct KeeperActionJob<State: StateNodeProtocol>: Sendable {
+struct KeeperActionJob: Sendable {
     /// The action as taken in; its resolver outputs are filled in at delivery.
     let item: KeeperPendingActionItem
     let ticket: KeeperActionTicket

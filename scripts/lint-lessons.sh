@@ -36,10 +36,42 @@ TASK_SLEEP='Task(<[^>]*>)?\.sleep\((for|until):'
 FORMAT_S='String\(format:.*([^%]|^)(%%)*%[-+ #0]*[0-9*]*(\.[0-9*]+)?s'
 SAFE_TASK_SLEEP='Sources/SwiftStateTree/Support/SafeTaskSleep.swift'
 
+# Runs one awk program of a rule over its stdin. When awk exits nonzero or writes to stderr (a
+# syntax error does both), it prints `lint-lessons: awk failed in <rule>` as a finding instead of
+# the rule's output: a rule that could not run must not pass (#1120).
+run_rule_awk() {  # rule command args...
+  local rule=$1 err result rc=0
+  shift
+  err=$(mktemp)
+  result=$("$@" 2>"$err") || rc=$?
+  if [[ $rc -ne 0 || -s $err ]]; then
+    cat "$err" >&2
+    echo "lint-lessons: awk failed in $rule"
+  elif [[ -n $result ]]; then
+    echo "$result"
+  fi
+  rm -f "$err"
+}
+
 # Prints `rel:line: [rule] text` for each matching line of the files on stdin (NUL-separated).
+# grep's "no match" (exit 1) passes; a grep error (exit 2: a bad pattern, an unreadable file)
+# prints `lint-lessons: grep failed in <rule>` as a finding, as `run_rule_awk` does for awk.
+# xargs folds grep's 1 and 2 into one status, so each batch's grep runs in `sh`, which turns 1
+# into 0 and an error into 255: xargs stops at 255 and exits nonzero (GNU and BSD alike).
 scan() {
-  local root=$1 rule=$2 pattern=$3
-  { xargs -0 grep -nHE "$pattern" 2>/dev/null || true; } | awk -v root="$root/" -v rule="$rule" '
+  local root=$1 rule=$2 pattern=$3 err matches rc=0
+  err=$(mktemp)
+  # shellcheck disable=SC2016 # sh program, not this shell's
+  matches=$(xargs -0 sh -c 'grep -nHE -e "$0" -- "$@"; s=$?; [ "$s" -le 1 ] && exit 0; exit 255' "$pattern" 2>"$err") || rc=$?
+  if [[ $rc -ne 0 || -s $err ]]; then
+    cat "$err" >&2
+    rm -f "$err"
+    echo "lint-lessons: grep failed in $rule"
+    return
+  fi
+  rm -f "$err"
+  [[ -n $matches ]] || return 0
+  printf '%s\n' "$matches" | run_rule_awk "$rule" awk -v root="$root/" -v rule="$rule" '
     {
       file = $0; sub(/:.*/, "", file)
       rest = substr($0, length(file) + 2)
@@ -57,7 +89,7 @@ scan() {
 scan_ticket_after_await() {
   local root=$1
   # shellcheck disable=SC2016 # awk program, not shell
-  { xargs -0 awk -v root="$root/" '
+  run_rule_awk ticket-after-await xargs -0 awk -v root="$root/" '
     FNR == 1 { awaited = 0 }
     {
       text = $0
@@ -73,7 +105,7 @@ scan_ticket_after_await() {
         }
       }
       if (code ~ /(^|[^A-Za-z0-9_])await([ \t(]|$)/) awaited = 1
-    }' 2>/dev/null || true; }
+    }'
 }
 
 lint() {
@@ -179,6 +211,36 @@ OUT
   set +e; out=$(lint "$tmp/clean"); status=$?; set -e
   if [[ $status -ne 0 || "$out" != "lint-lessons: 0 finding(s)" ]]; then
     echo "lint-lessons self-test FAILED on the clean tree (exit $status)"; echo "$out"
+    return 1
+  fi
+  # A rule whose awk fails fails the lint instead of passing it (#1120): a shim first on PATH
+  # (xargs runs awk by PATH, so a shell function would not do) breaks the ticket-after-await program.
+  mkdir -p "$tmp/bin"
+  local real_awk
+  real_awk=$(command -v awk)
+  printf '%s\n' '#!/bin/sh' "case \"\$*\" in *ticket-after-await*) exec '$real_awk' 'BEGIN {' ;; esac" "exec '$real_awk' \"\$@\"" > "$tmp/bin/awk"
+  chmod +x "$tmp/bin/awk"
+  # The tree has a file in scope of ticket-after-await: BSD xargs (macOS) runs no command on empty
+  # input, so without one the shimmed awk would never run there.
+  mkdir -p "$tmp/broken/Sources/SwiftStateTreeTransport"
+  echo 'func ok() {}' > "$tmp/broken/Sources/SwiftStateTreeTransport/Ok.swift"
+  set +e; out=$(PATH="$tmp/bin:$PATH" lint "$tmp/broken" 2>&1); status=$?; set -e
+  if [[ $status -eq 0 ]] || ! grep -q -F "lint-lessons: awk failed in ticket-after-await" <<<"$out"; then
+    echo "lint-lessons self-test FAILED: a broken awk did not fail the lint (exit $status)"; echo "$out"
+    return 1
+  fi
+  # A rule whose grep fails (a bad pattern here) fails the lint instead of passing it, and a valid
+  # pattern that matches nothing still passes (#1105, Review on #1121).
+  mkdir -p "$tmp/grep"
+  echo 'let x = 1' > "$tmp/grep/A.swift"
+  set +e; out=$(printf '%s\0' "$tmp/grep/A.swift" | scan "$tmp/grep" bad-pattern '(' 2>&1); status=$?; set -e
+  if ! grep -q -F "lint-lessons: grep failed in bad-pattern" <<<"$out"; then
+    echo "lint-lessons self-test FAILED: a broken grep pattern did not fail the rule (exit $status)"; echo "$out"
+    return 1
+  fi
+  set +e; out=$(printf '%s\0' "$tmp/grep/A.swift" | scan "$tmp/grep" no-match 'nothing_matches_this' 2>&1); status=$?; set -e
+  if [[ -n $out ]]; then
+    echo "lint-lessons self-test FAILED: a pattern that matches nothing reported something (exit $status)"; echo "$out"
     return 1
   fi
   echo "lint-lessons self-test passed"

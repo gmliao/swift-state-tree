@@ -34,6 +34,13 @@ The allow-list below is exact: a conformer not on it fails, and so does an entry
 conformer matches any more (a stale entry would let a later one back in). Each entry names its
 reason and when it goes.
 
+The detector's canary (`TurnsUnspecializedCanary`, listed) is generic on purpose. A second check
+keeps library code from instantiating it: its name may appear in `Sources/` only in its own file
+and in `Sources/KeeperStepBench/` (comments aside; a string literal counts, so a use inside an
+interpolation can't hide). Its known limit: a typealias or factory added to the canary's own file,
+which the check skips, would let library code reach it under another name (a deliberate bypass);
+and `//` inside a string literal (a URL) blanks the rest of that line, so a use after it hides.
+
 Usage: scripts/check-turns-generic-machines.py [--self-test] [repo root]
 """
 import re
@@ -47,17 +54,19 @@ MACHINE = {"TurnMachine"}
 
 # (file, type) -> reason: generic actors.
 ALLOWED = {
-    ("Sources/SwiftStateTree/Runtime/LiveLandTurns.swift", "LiveLandTurns"): "#1097 PR C erases them",
     ("Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift", "TransportAdapter"):
         "#1097 step 8 in #546 B2 erases it",
+    ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "TurnsUnspecializedCanary"):
+        "the unspecialized-step detector's canary: generic on purpose, never instantiated by library code",
     ("Tests/SwiftStateTurnsTests/GeneratedOrderTests.swift", "OrderActor"):
         "the turn core's own generic test machine, which tests the core, not an adopter",
 }
 
 # (file, type) -> reason: machines whose conformance is written by hand.
 HAND_WRITTEN = {
-    ("Sources/SwiftStateTree/Runtime/KeeperMachine.swift", "KeeperModel"):
-        "LOCAL 2b PREP: generic until #1097 PR C; then @TurnMachine on its declaration",
+    ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "TurnsUnspecializedCanaryMachine"):
+        "the unspecialized-step detector's canary: generic on purpose and instantiated from another "
+        "module, which @TurnMachine refuses and its opt-out would misstate",
     ("Tests/SwiftStateTurnsTests/Support/DemoActor.swift", "ClassMachine"):
         "the class-machine stop needs a class, which @TurnMachine refuses: the hand-written backstop",
 }
@@ -257,6 +266,32 @@ def check(root: Path, allowed: dict[tuple[str, str], str] = ALLOWED,
     return findings
 
 
+# The detector's canary is generic on purpose (listed above); only its own file and the bench that
+# runs it may name it, so no library code instantiates it.
+CANARY = "TurnsUnspecializedCanary"
+CANARY_ALLOWED = ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "Sources/KeeperStepBench/")
+
+
+def strip_comments(text: str) -> str:
+    """Blank `//` and `/* */` comments only. Strings stay: a name inside an interpolation or after
+    a raw string is code the string blanking would hide, and a false hit in a literal costs little."""
+    out = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", out)
+
+
+def check_canary_uses(root: Path) -> list[str]:
+    findings = []
+    for path in sorted((root / "Sources").rglob("*.swift")):
+        rel = path.relative_to(root).as_posix()
+        if rel == CANARY_ALLOWED[0] or rel.startswith(CANARY_ALLOWED[1]):
+            continue
+        for number, line in enumerate(strip_comments(path.read_text(encoding="utf-8")).splitlines(), 1):
+            if re.search(rf"\b{CANARY}", line):
+                findings.append(f"{rel}:{number}: {CANARY} named outside its file and KeeperStepBench; "
+                                "it is the detector's canary, never instantiated by library code")
+    return findings
+
+
 def self_test() -> int:
     # Path -> (source, the generic conformers the scan must find).
     cases = {
@@ -331,6 +366,29 @@ def self_test() -> int:
         if len(stale) != 1 or "matches no generic conformer" not in stale[0]:
             print(f"self-test: a stale entry: expected one finding, got {stale}")
             failures += 1
+    # The canary may be named only in its own file and in KeeperStepBench.
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for rel, text in {
+            "Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift": "package actor TurnsUnspecializedCanary<V> {}\n",
+            "Sources/KeeperStepBench/main.swift": "let c = TurnsUnspecializedCanary<Int>()\n",
+            "Sources/A/Doc.swift": "// TurnsUnspecializedCanary in a comment\n",
+        }.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        if check_canary_uses(root):
+            print(f"self-test: the canary's allowed uses fail: {check_canary_uses(root)}")
+            failures += 1
+        # A plain use, one inside an interpolation, and one after a raw string holding `\"`.
+        for rel, text in {
+            "Sources/A/Use.swift": "let c = TurnsUnspecializedCanary<Int>()\n",
+            "Sources/A/Interp.swift": 'let x = "\\(TurnsUnspecializedCanary<Int>())"\n',
+            "Sources/A/Raw.swift": 'let s = #"\\"#; let c = TurnsUnspecializedCanary<Int>()\n',
+        }.items():
+            (root / rel).write_text(text, encoding="utf-8")
+        if len(check_canary_uses(root)) != 3:
+            print(f"self-test: library uses of the canary: expected three findings, got {check_canary_uses(root)}")
+            failures += 1
     print("check-turns-generic-machines: self-test", "failed" if failures else "passed")
     return 1 if failures else 0
 
@@ -340,7 +398,7 @@ def main() -> int:
     if args and args[0] == "--self-test":
         return self_test()
     root = Path(args[0] if args else Path(__file__).resolve().parent.parent)
-    findings = check(root)
+    findings = check(root) + check_canary_uses(root)
     for f in findings:
         print(f)
     if findings:

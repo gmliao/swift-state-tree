@@ -17,7 +17,8 @@
 //   isolated         no `assumeIsolated` outside the boundary files listed below, and no more
 //                    calls in a listed file than its count.
 //   unchecked-state  every stored var of TurnCore carries `@exclusivity(unchecked)` under
-//                    exactly `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED` (#621).
+//                    exactly `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED` (#621), unless it is
+//                    the first member of an `#if DEBUG` clause (debug builds keep the checks).
 //
 // Together with plain-data (PlainDataLintTests) these tests are the authoritative check.
 // scripts/lint-turns.sh keeps the same rules on a line-oriented reader as a fast pre-filter for
@@ -586,12 +587,25 @@ private final class FactsVisitor: SyntaxVisitor {
             }
             for binding in variable.bindings where isStored(binding) {
                 stored += 1
-                if !guarded && !inline {
+                if !guarded && !inline && !isDebugOnly(variable) {
                     findings.append(.init(line: line(variable.bindingSpecifier), message: TurnRulesLint.uncheckedMissing))
                 }
             }
         }
         facts.turnCores.append((findings, stored))
+    }
+
+    /// Whether `variable` is the first member of an `#if DEBUG` clause: it exists in debug builds
+    /// only, which keep the checks. Its doc comment is trivia, and the script reads comment and
+    /// blank lines before it the same way.
+    private func isDebugOnly(_ variable: VariableDeclSyntax) -> Bool {
+        guard let item = variable.parent?.as(MemberBlockItemSyntax.self),
+              let list = item.parent?.as(MemberBlockItemListSyntax.self),
+              let clause = list.parent?.as(IfConfigClauseSyntax.self),
+              clause.poundKeyword.tokenKind == .poundIf,
+              clause.condition?.trimmedDescription == "DEBUG"
+        else { return false }
+        return list.first?.id == item.id
     }
 
     /// A binding with an initial value, with observers, or with neither a value nor a getter.

@@ -9,6 +9,10 @@
 # `swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked`, as the
 # gate builds it; extra `swift build` arguments go in BUILD_ARGS (for example
 # `--disable-automatic-resolution`).
+# perf writes its files to a local temporary directory, and they are copied into the output
+# directory: on a Docker Desktop/WSL2 bind mount, perf can't write them ("Bad address"). Every perf
+# call keeps its stdout, stderr and exit status in the output directory (`<step>.out`, `.err`,
+# `.status`) and prints the stderr's tail on a failure.
 set -euo pipefail
 N=${1:-200000}
 OUT=${2:-out-keeper-step-bench}
@@ -29,14 +33,31 @@ grep -E "^(merged )?generic specialization <.*BenchState" "$OUT/symbols.txt" \
 
 die() { echo "run.sh: FAILED: $*" >&2; exit 1; }
 
+PERFDIR=$(mktemp -d "${TMPDIR:-/tmp}/keeper-step-perf.XXXXXX")
+trap 'rm -rf "$PERFDIR"' EXIT
+
+# Runs `cmd...` with its stdout, stderr and exit status kept as `$OUT/<step>.{out,err,status}`;
+# on a non-zero status prints the stderr's tail and returns the status.
+logged() {  # step cmd...
+  local step=$1 status=0
+  shift
+  "$@" > "$OUT/$step.out" 2> "$OUT/$step.err" || status=$?
+  echo "$status" > "$OUT/$step.status"
+  if [ "$status" -ne 0 ]; then
+    echo "run.sh: '$*' exited with status $status; the last lines of its stderr ($OUT/$step.err):" >&2
+    tail -n 20 "$OUT/$step.err" | sed 's/^/  | /' >&2
+  fi
+  return "$status"
+}
+
 # One run: sets `instr` (instructions:u) and `app` (the bench's output line) for `kind actions`.
 # Runs in the current shell, so a failure stops the script.
 measure() {
-  perf stat -x, -e instructions:u -o "$OUT/stat.tmp" -- taskset -c "$CPUS" "$bin" "$1" "$2" > "$OUT/app.tmp" \
-    || die "perf stat or the bench failed: $1 $2"
-  instr=$(awk -F, '/instructions/ {print $1; exit}' "$OUT/stat.tmp")
+  logged measure perf stat -x, -e instructions:u -o "$PERFDIR/stat.tmp" -- taskset -c "$CPUS" "$bin" "$1" "$2" \
+    || die "perf stat or the bench failed: $1 $2 (see measure.err, measure.status)"
+  instr=$(awk -F, '/instructions/ {print $1; exit}' "$PERFDIR/stat.tmp")
   [[ $instr =~ ^[0-9]+$ ]] && [ "$instr" -gt 0 ] || die "instructions:u isn't a positive count ('$instr'): $1 $2"
-  app=$(cat "$OUT/app.tmp")
+  app=$(cat "$OUT/measure.out")
   [[ $app =~ ^kind=$1\ actions=$2\ checksum=[0-9]+$ ]] || die "unexpected bench output '$app': $1 $2"
 }
 
@@ -52,10 +73,12 @@ for kind in plain resolved; do
   done
   median=$(printf '%s\n' "${values[@]}" | sort -g | sed -n 2p)
   echo "$kind median_instr_per_action=$median" | tee -a "$OUT/medians.txt"
-  perf record -q -e instructions:u -c 200003 -o "$OUT/perf-$kind.data" -- taskset -c "$CPUS" "$bin" "$kind" "$N" > /dev/null \
-    || die "perf record: $kind"
-  perf report -q -i "$OUT/perf-$kind.data" --stdio --no-children --sort dso,symbol > "$OUT/report-$kind.raw" \
-    || die "perf report: $kind"
+  logged "record-$kind" perf record -e instructions:u -c 200003 -o "$PERFDIR/perf-$kind.data" -- taskset -c "$CPUS" "$bin" "$kind" "$N" \
+    || die "perf record: $kind (see record-$kind.err, record-$kind.status)"
+  logged "report-$kind" perf report -q -i "$PERFDIR/perf-$kind.data" --stdio --no-children --sort dso,symbol \
+    || die "perf report: $kind (see report-$kind.err)"
+  mv "$OUT/report-$kind.out" "$OUT/report-$kind.raw"
+  cp "$PERFDIR/perf-$kind.data" "$OUT/" || die "copying perf-$kind.data into $OUT"
   { grep -E '^ +[0-9]' "$OUT/report-$kind.raw" || true; } | sed -E 's/ {2,}/  /g' | swift demangle > "$OUT/report-$kind.txt"
   [ -s "$OUT/report-$kind.txt" ] || die "the $kind report has no sample lines (see report-$kind.raw)"
   meta=$({ grep -E "$META" "$OUT/report-$kind.txt" || true; } | awk '{gsub("%", "", $1); s += $1} END {printf "%.2f", s}')
@@ -65,4 +88,4 @@ for kind in plain resolved; do
     | awk '{gsub("%", "", $1); if ($0 ~ /specialization/) s += $1; else g += $1} END {printf "in specializations %.2f%% other %.2f%%", s, g}')
   echo "$kind metadata_pct=$meta KeeperModel.handle: $handle" | tee -a "$OUT/bucket.txt"
 done
-rm -f "$OUT/stat.tmp" "$OUT/app.tmp"
+rm -f "$OUT/measure.out" "$OUT/measure.err" "$OUT/measure.status"
