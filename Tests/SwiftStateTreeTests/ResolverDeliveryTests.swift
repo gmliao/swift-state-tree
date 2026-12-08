@@ -78,7 +78,7 @@ private func makeDeliveryDefinition(tick: Bool) -> LandDefinition<DeliveryTestSt
                 // OnLeave makes a leave a lifecycle input; on the legacy tick path its tick
                 // awaits the broadcast sync before W2.
                 OnLeave { _, _ in }
-                HandleAction(DeliveryGatedAction.self, resolvers: { _, action, _ in DeliveryGatedResolver(amount: action.amount) }) {
+                HandleAction(DeliveryGatedAction.self).prepare { _, action, _ in DeliveryGatedResolver(amount: action.amount) } apply: {
                     state, action, _, ctx in
                     state.total += action.amount
                     ctx.emitEvent(DeliveryEvent(amount: action.amount), to: .all)
@@ -101,7 +101,7 @@ private func makeDeliveryDefinition(tick: Bool) -> LandDefinition<DeliveryTestSt
     return Land("delivery-test", using: DeliveryTestState.self) {
         ServerEvents { Register(DeliveryEvent.self) }
         Rules {
-            HandleAction(DeliveryGatedAction.self, resolvers: { _, action, _ in DeliveryGatedResolver(amount: action.amount) }) {
+            HandleAction(DeliveryGatedAction.self).prepare { _, action, _ in DeliveryGatedResolver(amount: action.amount) } apply: {
                 state, action, _, _ in
                 state.total += action.amount
                 return DeliveryAck(ok: true)

@@ -115,7 +115,7 @@ private func makeDefinition(tick: Bool) -> LandDefinition<ActionJobTestState> {
     if tick {
         return Land("action-job-test", using: ActionJobTestState.self) {
             Rules {
-                HandleAction(ActionJobGatedAction.self, resolvers: { _, action, _ in ActionJobGatedResolver(amount: action.amount) }) {
+                HandleAction(ActionJobGatedAction.self).prepare { _, action, _ in ActionJobGatedResolver(amount: action.amount) } apply: {
                     state, action, _, _ in
                     state.total += action.amount
                     return ActionJobAck(ok: true)
@@ -125,14 +125,14 @@ private func makeDefinition(tick: Bool) -> LandDefinition<ActionJobTestState> {
                     state.total += action.amount
                     return ActionJobAck(ok: true)
                 }
-                HandleAction(ActionJobTracedAction.self, resolvers: { _, action, _ in ActionJobTracedResolver(amount: action.amount) }) {
+                HandleAction(ActionJobTracedAction.self).prepare { _, action, _ in ActionJobTracedResolver(amount: action.amount) } apply: {
                     state, action, _, _ in
                     state.total += action.amount
                     return ActionJobAck(ok: true)
                 }
-                HandleAction(ActionJobMaybeAction.self, resolvers: { _, action, _ in
+                HandleAction(ActionJobMaybeAction.self).prepare { _, action, _ in
                     action.fetch ? ActionJobGatedResolver(amount: action.amount) : nil
-                }) { state, action, output, _ in
+                } apply: { state, action, output, _ in
                     state.total += action.amount
                     state.maybeSeen = output?.value ?? -1
                     return ActionJobAck(ok: true)
@@ -145,14 +145,14 @@ private func makeDefinition(tick: Bool) -> LandDefinition<ActionJobTestState> {
     }
     return Land("action-job-test", using: ActionJobTestState.self) {
         Rules {
-            HandleAction(ActionJobGatedAction.self, resolvers: { _, action, _ in ActionJobGatedResolver(amount: action.amount) }) {
+            HandleAction(ActionJobGatedAction.self).prepare { _, action, _ in ActionJobGatedResolver(amount: action.amount) } apply: {
                 state, action, _, _ in
                 state.total += action.amount
                 return ActionJobAck(ok: true)
             }
-            HandleAction(ActionJobMaybeAction.self, resolvers: { _, action, _ in
+            HandleAction(ActionJobMaybeAction.self).prepare { _, action, _ in
                 action.fetch ? ActionJobGatedResolver(amount: action.amount) : nil
-            }) { state, action, output, _ in
+            } apply: { state, action, output, _ in
                 state.total += action.amount
                 state.maybeSeen = output?.value ?? -1
                 return ActionJobAck(ok: true)
@@ -1062,7 +1062,7 @@ struct KindOnLeaveResolver: ContextResolver {
 private func makeKindKeeper(_ name: String) async -> LandKeeper<ActionJobTestState> {
     let definition = Land("action-job-kinds", using: ActionJobTestState.self) {
         Rules {
-            HandleAction(ActionJobGatedAction.self, resolvers: { _, action, _ in ActionJobGatedResolver(amount: action.amount) }) {
+            HandleAction(ActionJobGatedAction.self).prepare { _, action, _ in ActionJobGatedResolver(amount: action.amount) } apply: {
                 state, action, _, _ in
                 state.total += action.amount
                 return ActionJobAck(ok: true)

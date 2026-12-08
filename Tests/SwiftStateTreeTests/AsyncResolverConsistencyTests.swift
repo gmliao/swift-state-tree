@@ -83,9 +83,9 @@ private func createConsistencyTestLandDefinition() -> LandDefinition<AsyncResolv
                 state.playersJoined.removeValue(forKey: ctx.playerID.rawValue)
             }
 
-            HandleAction(IncrementCounterConsistencyAction.self, resolvers: { _, _, ctx in
+            HandleAction(IncrementCounterConsistencyAction.self).prepare { _, _, ctx in
                 SlowDeterministicConsistency(playerID: ctx.playerID)
-            }) { state, action, slowDeterministicConsistency, _ in
+            } apply: { state, action, slowDeterministicConsistency, _ in
                 let bias = Int(slowDeterministicConsistency?.stableInt ?? 0) % 7
                 state.counter += action.amount + bias
                 return IncrementCounterConsistencyResponse(newValue: state.counter)

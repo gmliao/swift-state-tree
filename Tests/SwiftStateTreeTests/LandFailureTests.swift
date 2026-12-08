@@ -76,7 +76,7 @@ private func makeFailureDefinition(_ finalized: SeenCauses) -> LandDefinition<La
                 ctx.requestSyncNow()
                 return LandFailureAck(ok: true)
             }
-            HandleAction(LandFailureResolvedAction.self, resolvers: { _, action, _ in LandFailureResolver(amount: action.amount) }) {
+            HandleAction(LandFailureResolvedAction.self).prepare { _, action, _ in LandFailureResolver(amount: action.amount) } apply: {
                 state, action, _, ctx in
                 state.total += action.amount
                 state.log.append("resolved")

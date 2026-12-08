@@ -343,10 +343,14 @@ struct MailboxWorkerCancellationTests {
         #expect(!a.fixture.isOpen("woken gate cancelfg"), "the end's step cancelled the gate")
         let before = await a.log
         a.fixture.open("gate cancelfg")
-        #expect(await a.waitForQuiescence(.followUps))
-        // The gate returned to a closed follow-up: stale, so no handler ran for it.
+        // The closed follow-up isn't pending, so a quiescence wait returns before the gate does
+        // (#1091). Its return reports the stale follow-up, then steps its own result in the same
+        // job (`gateReturned`), so the log read after this reach holds that step.
+        await a.fixture.reach("stale follow-up #1")
         let after = await a.log
-        #expect(after == before, "\(before) → \(after)")
+        // The uncancelled gate returned its result, which steps as a control input. The closed
+        // follow-up's handler ("ran f") didn't run.
+        #expect(after == before + ["result cancelfg"], "\(before) → \(after)")
         #expect(await a.workers == 0)
     }
 }

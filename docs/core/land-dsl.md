@@ -82,32 +82,37 @@ Rules {
 
 ### Two-Phase Handlers
 
-Input handlers can't throw after they write (#586). The single-closure `HandleAction`, `HandleEvent`, `HandleServerInput`, `OnJoin` and `OnLeave` take bodies that don't throw. An input that can be refused is declared in two stages, `validate` and `apply`:
+Input handlers can't throw after they write (#586). The single-closure `HandleAction`, `HandleEvent`, `HandleServerInput`, `OnJoin` and `OnLeave` take bodies that don't throw. An input that can be refused is declared in two stages, `validate` and `apply`. The entry's call starts a chain, and the method `.validate` takes both stages as trailing closures:
 
 ```swift
-HandleAction(BuyAction.self,
-    validate: { state, action, ctx in
-        guard let item = state.shop[action.itemID] else { throw ShopError.notFound }
-        guard (state.players[ctx.playerID]?.gold ?? 0) >= item.price else { throw ShopError.noGold }
-        return BuyPlan(item: item)
-    },
-    apply: { state, action, plan, ctx in
-        state.players[ctx.playerID]?.gold -= plan.item.price
-        state.players[ctx.playerID]?.items.append(plan.item)
-        return BuyResponse(ok: true)
-    })
+HandleAction(BuyAction.self).validate { state, action, ctx -> Verdict<BuyPlan> in
+    guard let item = state.shop[action.itemID] else { return .refuse(ShopError.notFound) }
+    guard (state.players[ctx.playerID]?.gold ?? 0) >= item.price else { return .refuse(ShopError.noGold) }
+    return .accept(BuyPlan(item: item))
+} apply: { state, action, plan, ctx in
+    state.players[ctx.playerID]?.gold -= plan.item.price
+    state.players[ctx.playerID]?.items.append(plan.item)
+    return BuyResponse(ok: true)
+}
 ```
 
-| Step | When | Does | Can't |
+`validate` returns a `Verdict`, its decision. `.accept(plan)` lets the input happen: `apply` runs with the plan. `.refuse(error)` refuses the input, and nothing is written.
+
+| Stage | When | Does | Can't |
 |---|---|---|---|
-| resolve (`resolvers:`) | async, outside the turn, before it | loads data (a database, a remote call, a clock); its output is recorded | touch the state |
-| `validate` | sync, in the turn | reads the state (a constant) and the context; throws to refuse; returns the plan | write the state, emit, request a sync |
+| `prepare` | sync, in the turn that admits the input | reads the state (a constant), the input and the context; returns the resolvers to run | write the state, throw |
+| resolve | async, outside the turn, after `prepare` | runs the resolvers: loads data (a database, a remote call, a clock); their outputs are recorded | touch the state |
+| `validate` | sync, in the turn | reads the state (a constant), the input, the outputs and the context; returns `.accept(plan)` or `.refuse(error)` | write the state, emit, request a sync, throw |
 | `apply` | sync, in the same turn, right after `validate` | writes the state, emits events, returns the response | throw |
 
-- With nothing to pass, `validate` returns `Void` and `apply` takes `(inout State, Action, LandContext)`.
-- `HandleEvent(_:validate:apply:)` and `HandleServerInput(_:validate:apply:)` take the same two forms; their `apply` returns `Void`. `HandleAction` takes `resolvers:` in both forms; both stages then get the outputs after the action: `validate: { state, action, outputs, ctx in … }`, `apply: { state, action, outputs, plan, ctx in … }`.
-- `validate` borrows the state: no copy is made. It runs right before `apply` in the same turn, so what it checked still holds when `apply` writes.
-- A `validate` throw fails that input alone, with nothing written and nothing emitted. The action's caller gets the error (`ACTION_HANDLER_ERROR`; on a tick land the caller already got its ACK at intake), an event's error goes to the client as an error payload (only on a tickless land, where the event waits for its input turn; on a tick land the event is applied in the next tick, so there the refusal is only logged), and a server input's is logged ([Runtime: Inputs and Turns](runtime.md#inputs-and-turns)).
+- The method is named after the first stage present: `.validate { } apply: { }`, `.prepare { } apply: { }` or `.prepare { } validate: { } apply: { }`. A stage left out takes the default: with no `prepare`, nothing is resolved; with no `validate`, the input is accepted with no plan.
+- With nothing to pass, `validate` returns `Verdict<Void>` and accepts with `.accept`; `apply` then takes `(inout State, Action, LandContext)`.
+- Swift infers a closure's result type from its statements in order. A `validate` whose first return is `.refuse` must name its type, as above: `{ state, action, ctx -> Verdict<BuyPlan> in … }`.
+- A `validate` that calls throwing code wraps it in `Verdict { … }`. A throw inside becomes `.refuse(error)`, and the value it returns becomes `.accept(value)`.
+- `HandleEvent(E.self).validate { } apply: { }` and `HandleServerInput(I.self).validate { } apply: { }` take the same forms; their `apply` returns `Void`. An event has no `prepare` stage: events are notifications, and work that needs a resolver uses an action.
+- With `.prepare`, the later stages get the outputs after the action: `validate: { state, action, outputs, ctx in … }`, `apply: { state, action, outputs, plan, ctx in … }` ([Resolver](#resolver)).
+- The framework never awaits between `validate` and `apply`: they run back to back in one turn. `validate` borrows the state: no copy is made. So what it checked still holds when `apply` writes.
+- A refusal fails that input alone, with nothing written and nothing emitted. The action's caller gets the error (`ACTION_HANDLER_ERROR`; on a tick land the caller already got its ACK at intake), an event's error goes to the client as an error payload (only on a tickless land, where the event waits for its input turn; on a tick land the event is applied in the next tick, so there the refusal is only logged), and a server input's is logged ([Runtime: Inputs and Turns](runtime.md#inputs-and-turns)).
 - An action body and `apply` return the action's declared `Response` (#561). Returning another type doesn't compile.
 
 #### ValidateContext
@@ -211,7 +216,7 @@ HandleAction(BuyItemAction.self) { state, action, ctx in
 - `appliedPurchases` is `.serverOnly`: clients don't need it, and it costs nothing on the wire.
 - The history is per player. Keep the bound well above how many such actions a player can send while a resend is still possible.
 - On a tick land the client sees `BuyItemResponse` only as the ACK. It reads `coins` from state instead.
-- The checks here don't refuse the action, they answer it (`applied: false`), so one body that can't throw is enough. An action that should fail with an error throws from `validate` instead, which writes nothing ([Two-Phase Handlers](#two-phase-handlers)).
+- The checks here don't refuse the action, they answer it (`applied: false`), so one body that can't throw is enough. An action that should fail with an error is refused by `validate` instead, which writes nothing ([Two-Phase Handlers](#two-phase-handlers)).
 
 ## Helpers and `@Land`
 
@@ -309,13 +314,14 @@ A service registered under an existential type (`register(x, as: (any P).self)`)
 `HandleAction`, `CanJoin`, `OnJoin`, `OnLeave`, `OnInitialize` and `OnFinalize` can declare resolvers. They run in parallel before the handler, and the handler gets their outputs as parameters:
 
 ```swift
-HandleAction(AddToCartAction.self, resolvers: { _, action, _ in ProductInfo(productID: action.productID) }) {
-    state, action, product, ctx in
+HandleAction(AddToCartAction.self).prepare { _, action, _ in
+    ProductInfo(productID: action.productID)
+} apply: { state, action, product, ctx in
     ...
 }
 ```
 
-The `resolvers:` closure builds the resolver values from the State and the input, in the turn that admits the input. See [Resolver](resolver.md).
+The `prepare` closure builds the resolver values from the State and the input, in the turn that admits the input. `HandleEvent` has no `prepare` stage: events are notifications, and work that needs a resolver uses an action. `CanJoin`, `OnJoin` and `OnLeave` name their resolver types with `resolvers:`. See [Resolver](resolver.md).
 
 ## Lifetime
 
@@ -324,12 +330,12 @@ The `resolvers:` closure builds the resolver values from the State and the input
 - `DestroyWhenEmpty(after:)`: Auto-close empty rooms
 - `PersistSnapshot(every:)`: Snapshot period
 - `OnInitialize` / `OnFinalize` / `AfterFinalize`. Like the input handlers, none of them throws after it writes (#593):
-  - `OnFinalize` and the `DestroyWhenEmpty(after:_:)` handler take bodies that don't throw. The land is ending, so nothing would act on a refusal: a body that calls throwing code handles its errors itself.
-  - `OnInitialize` takes a body that doesn't throw, or two stages, `validate` and `apply`, as an input does ([Two-Phase Handlers](#two-phase-handlers)). A `validate` that throws fails the land's initialization, as a failing resolver does, with nothing written (see the example below).
+  - `OnFinalize` and the `DestroyWhenEmpty(after:_:)` handler take bodies that don't throw. `OnFinalize().prepare { } apply: { }` adds resolvers; `OnFinalize` has no `validate` stage. The land is ending, so nothing would act on a refusal: a body that calls throwing code handles its errors itself.
+  - `OnInitialize` takes a body that doesn't throw, or a chain, as an input does: `OnInitialize().validate { } apply: { }`, `.prepare { } apply: { }` or `.prepare { } validate: { } apply: { }` ([Two-Phase Handlers](#two-phase-handlers)). A `validate` that refuses fails the land's initialization, as a failing resolver does, with nothing written (see the example below).
   - A re-evaluation (replay) keeper runs none of the destroy handlers: the record holds no finalize event, so replay has nothing to check them against.
   - The `StateSync` callback's events and sync requests are dropped too: an event it emits and a sync request it makes have no effect. Replay doesn't run it again, so nothing it sent could be checked. `ctx.random` works.
   - The destroy handlers (`OnFinalize`, `AfterFinalize` and the `DestroyWhenEmpty(after:_:)` handler) have no outputs: an event they emit and a sync request they make are dropped. The land is ending, and no tick or sync runs again to send them. A server input they submit (`ctx.serverInputs.submit`) is refused as draining (`.refused(.draining)`). `ctx.random` works.
-- `OnInitialize(resolvers:onResolverFailure:)`: a throwing resolver fails the land's initialization by default (`.failLand`); `.continue` runs OnInitialize without the resolvers' outputs. See [Resolver deadline](resolver.md#deadline)
+- `OnInitialize(onResolverFailure:)`, at the start of the chain: a throwing resolver fails the land's initialization by default (`.failLand`); `.continue` runs OnInitialize without the resolvers' outputs. See [Resolver deadline](resolver.md#deadline)
 
 ```swift
 Lifetime {
@@ -362,17 +368,14 @@ A land may need data it can't start without: a room's configuration, loaded by a
 
 ```swift
 Lifetime {
-    OnInitialize(
-        resolvers: { _, ctx in RoomConfig(roomID: ctx.landID) },
-        onResolverFailure: .continue,
-        validate: { _, roomConfig, _ in
-            guard let roomConfig else { throw RoomSetupError.noConfig }
-            return roomConfig
-        },
-        apply: { state, _, config, _ in
-            state.maxPlayers = config.maxPlayers
-        }
-    )
+    OnInitialize(onResolverFailure: .continue).prepare { _, ctx in
+        RoomConfig(roomID: ctx.landID)
+    } validate: { _, roomConfig, _ -> Verdict<RoomConfigOutput> in
+        guard let roomConfig else { return .refuse(RoomSetupError.noConfig) }
+        return .accept(roomConfig)
+    } apply: { state, _, config, _ in
+        state.maxPlayers = config.maxPlayers
+    }
 }
 ```
 

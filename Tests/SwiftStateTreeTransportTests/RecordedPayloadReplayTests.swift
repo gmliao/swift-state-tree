@@ -88,9 +88,9 @@ private func makeRecordedPayloadLand(tick: Bool = true) -> LandDefinition<Record
                 state.applied.append("plain:\(action.label):\(action.ratio)")
                 return RecordedPayloadAck(count: state.applied.count)
             }
-            HandleAction(RecordedMaybeAction.self, resolvers: { _, action, _ in
+            HandleAction(RecordedMaybeAction.self).prepare { _, action, _ in
                 action.fetch ? RecordedPayloadResolver(n: 7) : nil
-            }) { state, action, output, _ in
+            } apply: { state, action, output, _ in
                 state.applied.append("maybe:\(action.label):\(output.map { String($0.n) } ?? "none")")
                 return RecordedPayloadAck(count: state.applied.count)
             }

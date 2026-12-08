@@ -81,7 +81,7 @@ private func stuckInitLand(_ landID: LandID) -> LandDefinition<LifecycleLogTestS
     Land(landID.landType, using: LifecycleLogTestState.self) {
         Rules {}
         Lifetime {
-            OnInitialize(resolvers: { _, _ in LifecycleLogStuckResolver() }) { _, _, _ in }
+            OnInitialize().prepare { _, _ in LifecycleLogStuckResolver() } apply: { _, _, _ in }
         }
     }
 }

@@ -87,12 +87,12 @@ private func makeTicklessDefinition() -> LandDefinition<DebugFreezeKeeperState> 
                 state.value = action.value
                 return DebugFreezeAck(ok: true)
             }
-            HandleAction(DebugFreezeGatedAction.self, resolvers: { _, _, _ in DebugFreezeGatedResolver() }) {
+            HandleAction(DebugFreezeGatedAction.self).prepare { _, _, _ in DebugFreezeGatedResolver() } apply: {
                 state, action, _, _ in
                 state.value = action.value
                 return DebugFreezeAck(ok: true)
             }
-            HandleAction(DebugFreezeStuckAction.self, resolvers: { _, _, _ in DebugFreezeStuckResolver() }) {
+            HandleAction(DebugFreezeStuckAction.self).prepare { _, _, _ in DebugFreezeStuckResolver() } apply: {
                 state, action, _, _ in
                 state.value = action.value
                 return DebugFreezeAck(ok: true)

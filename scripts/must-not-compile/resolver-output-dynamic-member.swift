@@ -17,7 +17,9 @@ struct PriceResolver: Resolver {
 
 let land = Land("snippet", using: SnippetState.self) {
     Rules {
-        HandleAction(SnippetAction.self, resolvers: { _, action, _ in PriceResolver(item: action.amount) }) { state, _, _, ctx in
+        HandleAction(SnippetAction.self).prepare { (_: SnippetState, action: SnippetAction, _: ValidateContext) -> PriceResolver? in
+            PriceResolver(item: action.amount)
+        } apply: { (state: inout SnippetState, _: SnippetAction, _: PriceOutput?, ctx: LandContext) in
             let output: PriceOutput? = ctx.price
             return SnippetResponse(total: output?.price ?? state.total)
         }

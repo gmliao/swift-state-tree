@@ -61,7 +61,7 @@ func benchDefinition() -> LandDefinition<BenchState> {
                 state.hp &+= action.delta
                 return BenchAck(hp: state.hp, mp: state.mp)
             }
-            HandleAction(BenchResolvedAction.self, resolvers: { _, action, _ in BenchResolver(delta: action.delta) }) {
+            HandleAction(BenchResolvedAction.self).prepare { _, action, _ in BenchResolver(delta: action.delta) } apply: {
                 state, action, _, _ in
                 state.hp &+= action.delta
                 return BenchAck(hp: state.hp, mp: state.mp)

@@ -3,8 +3,8 @@ import Logging
 
 // MARK: - Validate context (#586)
 
-/// What a handler's `validate` step can see: the input's identity and tick, and the read-only
-/// services (#586). Resolver outputs come as `validate`'s typed parameter (#769).
+/// What a handler's `prepare` and `validate` stages can see: the input's identity and tick, and
+/// the read-only services (#586). Resolver outputs come as `validate`'s typed parameter (#769).
 ///
 /// `validate` decides whether the input may happen and returns the plan `apply` acts on. It can't
 /// write the state (it gets it as a constant), emit events, submit server inputs, draw random
