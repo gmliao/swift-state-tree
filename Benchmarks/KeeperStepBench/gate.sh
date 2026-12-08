@@ -187,6 +187,9 @@ inside() {
   if [ "$unspecialized" -ne 0 ] || ! awk -v m="$meta" 'BEGIN { exit !(m < 1) }'; then
     echo "gate: STOPPED: M's profile shows generic code (see report-m-resolved.txt)"; exit 1
   fi
+  # The state's layout, from X (its main has the mode): whether the erased state is boxed.
+  logged "$out" layout "${bin[x]}" layout || die "X's layout mode failed (see layout.err)"
+  echo "evidence (layout): $(cat "$out/layout.out")" | tee -a "$out/evidence.txt"
 
   # The statistic: per kind and side, three runs of (I(N) - I(0)) / N, compared by their unrounded
   # medians.
