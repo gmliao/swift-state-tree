@@ -283,7 +283,7 @@ extension Flow {
     }
 
     /// A link that decides with no request: `validate` and `apply` run back to back, one segment.
-    /// `supersedes`: the scope its first run claims, read from its input. `takesHold`: a hold its
+    /// `supersedes`: the scope it claims when it runs (once), read from its input. `takesHold`: a hold its
     /// `apply` takes, provisional until the step commits.
     package func validate<Plan: Sendable, Next: FlowValue>(
         _ phase: Phase, yields: Next.Type,
@@ -504,15 +504,16 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
     /// link claims a scope: a flow is
     /// checked once, when it is built.
     package func end() -> TypedFlow<M, Origin, Call> {
-        if let error = flowPhaseError(parts.phases, flow: parts.name) { preconditionFailure(error) }
+        // `fatalError`, so the message names the flow in a release build too.
+        if let error = flowPhaseError(parts.phases, flow: parts.name) { fatalError(error) }
         if let error = flowScopeError(unsuperseded: parts.unsuperseded, claimsScope: parts.claims > 0, flow: parts.name) {
-            preconditionFailure(error)
+            fatalError(error)
         }
-        if let error = flowClaimsError(claims: parts.claims, flow: parts.name) { preconditionFailure(error) }
-        if let error = flowHoldsError(declared: parts.holds, taken: parts.takenHolds, flow: parts.name) { preconditionFailure(error) }
+        if let error = flowClaimsError(claims: parts.claims, flow: parts.name) { fatalError(error) }
+        if let error = flowHoldsError(declared: parts.holds, taken: parts.takenHolds, flow: parts.name) { fatalError(error) }
         guard let onDrain = parts.onDrain, let onSuperseded = parts.onSuperseded,
               let onCancelled = parts.onCancelled, let onFailure = parts.onFailure else {
-            preconditionFailure("flow \(parts.name): an exit is missing")
+            fatalError("flow \(parts.name): an exit is missing")
         }
         return TypedFlow(definition: FlowDefinition(
             name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller, commitLink: parts.commitLink, holds: parts.holds,

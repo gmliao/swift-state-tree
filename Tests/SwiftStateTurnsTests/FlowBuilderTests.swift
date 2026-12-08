@@ -891,6 +891,39 @@ struct FlowBuilderTests {
         #expect(text.contains("flow TriggerLink") && text.contains("flow JoinLink"), "\(text)")
     }
 
+    @Test("end() stops on a flow whose two validate links both claim a scope, one of each spelling, and names the count")
+    func twoClaimingLinksStop() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            // D46's shape: one scope per item, then one for the group. The second link is the
+            // commit link's spelling, so both `validate` forms are counted.
+            _ = Flow(TwoLink.self, on: FlowProbeMachine.self, call: Int.self)
+                .validate(.first, yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+                .validate(.second, yields: Int.self, commits: .cancelContract, supersedes: { _ in FlowScope("group") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+                .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+                .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+                .onCancelled { _, _ in .failed(CancellationError()) }
+                .onFailure { _, _, error in .failed(error) }
+                .end()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow TwoLink") && text.contains("2 links claim a scope"), "\(text)")
+    }
+
+    @Test("A caller's start made by another set stops the process too, naming both flows")
+    func callersStartOfAnotherSet() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            var mine = FlowSet<FlowProbeMachine>()
+            _ = mine.add(triggeredTypedFlow())
+            var other = FlowSet<FlowProbeMachine>()
+            let foreign = other.add(typedJoinFlow())
+            // `foreign` is at index 0 of its own set, where this host has the trigger's flow.
+            let actor = FlowProbeActor(mine.definitions)
+            _ = try? await actor.sendAndWait(.call(foreign, value: 7), cancellation: .ignoresCancel)
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow JoinLink") && text.contains("flow TriggerLink"), "\(text)")
+    }
+
     @Test("A start's check: its index is in the host's flows, and the flow there has its name")
     func startCheck() {
         #expect(flowStartError(index: 1, name: "leave", definitions: ["join", "leave"]) == nil)

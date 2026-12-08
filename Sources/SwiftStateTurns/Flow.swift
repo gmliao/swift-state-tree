@@ -130,7 +130,8 @@ package enum FlowExit<Value: Sendable>: Sendable {
 /// A link: named by its first stage (plan §3.2). `validate` reads, `apply` writes and can't fail.
 package enum FlowLink<M: FlowHost>: Sendable {
     case apply(String, apply: @Sendable (inout M, any FlowValue) -> any FlowValue)
-    /// `supersedes`: the scope this link's first run claims, read from the link's input, before
+    /// `supersedes`: the scope this link claims when it runs (a `.validate` link runs once),
+    /// read from the link's input, before
     /// its validate. `takesHold`: a hold its apply takes, provisional until the step commits.
     /// `decision`: the link's validate and apply, run only together (D32).
     case validate(
@@ -418,8 +419,9 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// Instances a debug build's check found parked on a wait nobody holds any more, and ended
     /// (`FlowError.waitLost`). A release build doesn't run the check and leaves this at zero.
     package var lostWaits = 0
-    /// `.flow` waits that ended with no instance on record for them (`flowWaitEnded`): the
-    /// engine leaves none, so one is a wait the host filed as a flow's.
+    /// `.flow` waits that ended and weren't an instance's own (`flowWaitEnded`: no instance on
+    /// record, or another caller or key than its record's): the engine leaves none, so one is
+    /// a wait the host filed as a flow's.
     package var strayFlowWaits = 0
     #if DEBUG
     /// String witnesses the tests read: debug builds only, so a release build formats and keeps
@@ -942,10 +944,15 @@ extension FlowHost {
     package mutating func flowWaitEnded(_ ended: ReleasedWait<Self>, _ why: WaitEnd, _ turn: inout Turn<Self>) -> Bool {
         // False is exactly `.host`: a `.flow` wait is the engine's, on record or not.
         guard case .flow(let instance) = ended.payload else { return false }
-        guard let record = flows.records[instance] else {
-            // A `.flow` wait no instance owns (a host filed one itself; the engine leaves none):
-            // counted, and its caller answered where the hook owes the answer, as the default
-            // hook does.
+        // The wait is the instance's own only when the record agrees on all of it: the instance,
+        // its caller and the key it is parked on, as every other take checks (`ownsWait`,
+        // `endLostWaits`). The instance alone isn't enough: a stray `.flow(i)` wait of another
+        // caller on another key would otherwise end `i` while it is still parked, and answer
+        // `i`'s caller for it.
+        guard let record = flows.records[instance], record.caller == ended.caller, record.waitKey == ended.key else {
+            // A `.flow` wait that isn't an instance's own (a host filed one itself; the engine
+            // leaves none): counted, and its caller answered where the hook owes the answer, as
+            // the default hook does.
             flows.strayFlowWaits += 1
             if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
             return true

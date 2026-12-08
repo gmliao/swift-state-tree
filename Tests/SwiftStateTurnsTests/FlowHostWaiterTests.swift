@@ -11,6 +11,11 @@ final class HostWaiterFlags: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled: Set<InputID> = []
     private var failure: String?
+    private var onEvent: (@Sendable (String) -> Void)?
+
+    /// A step's event for the test to reach by number ("wait ended #n").
+    func event(_ name: String) { lock.withLock { onEvent }?(name) }
+    func onEvent(_ hook: @escaping @Sendable (String) -> Void) { lock.withLock { onEvent = hook } }
 
     func cancel(_ caller: InputID) { lock.withLock { _ = cancelled.insert(caller) } }
     func isCancelled(_ caller: InputID) -> Bool { lock.withLock { cancelled.contains(caller) } }
@@ -34,6 +39,7 @@ private actor HostWaiterActor: TurnActor {
         self.clock = clock
         core = TurnCore(machine: HostWaiterMachine(), behavior: flags, queueLimit: 64, maxReleasesPerBatch: 16, clock: clock)
         core.onDiagnostic = { fixture.observe($0) }
+        flags.onEvent { fixture.openCounted($0) }
     }
 
     @concurrent nonisolated func perform(_: Int) async -> HostWaiterMachine.Input? { nil }
@@ -151,10 +157,13 @@ struct FlowHostWaiterTests {
         guard await actor.fixture.reach("barrier wait #2") else { return }
 
         actor.clock.release(through: 5)
+        // The hook's step first: a hook that dropped the wait would leave the instance on
+        // record, and the read of its answer would wait out the bound.
+        guard await actor.fixture.reach("wait ended #1") else { return }
+        try #require(await actor.flowsOnRecord == 0, "the hook didn't take the flow's wait")
         #expect(await raceHangBound(flow).map(outcome) == "\(FlowError.deadline(link: 0))")
         #expect(await actor.registered == [.host(hostWaiterTicket)])
         #expect(await actor.log == [], "the host's hook handled the flow's wait")
-        #expect(await actor.flowsOnRecord == 0)
 
         await actor.send(.hostRelease(key: "k"))
         #expect(await raceHangBound(host).map(outcome) == "success 1001")
@@ -170,13 +179,45 @@ struct FlowHostWaiterTests {
         let instance = try #require(await actor.flowInstance)
 
         actor.clock.release(through: 5)
-        #expect(await raceHangBound(host).map(outcome) == "timedOut")
-        #expect(await actor.log == ["host 1001 timedOut"])
+        guard await actor.fixture.reach("wait ended #1") else { return }
+        try #require(await actor.log == ["host 1001 timedOut"], "the hook didn't leave the host's wait to the host")
         try #require(await actor.registered == [.flow(instance)], "the host's timeout took the flow's waiter")
+        #expect(await raceHangBound(host).map(outcome) == "timedOut")
         #expect(await actor.lostWaits == 0)
 
         await actor.send(.flowRelease)
         #expect(await raceHangBound(flow).map(outcome) == "success 7")
+    }
+
+    /// The hook matches a `.flow` wait to its instance by the caller and the key as well as by
+    /// the instance: a stray `.flow(i)` wait (another caller, another key) that ends while `i` is
+    /// still parked isn't `i`'s wait. It is answered as a stray, and `i` stays parked.
+    @Test("A stray .flow wait that ends while its instance is parked ends alone: the stray's caller is answered, and the flow is released normally afterwards",
+          arguments: [true, false])
+    func strayEndsWhileTheInstanceIsParked(timesOut: Bool) async throws {
+        let actor = HostWaiterActor()
+        let flow = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let instance = try #require(await actor.flowInstance)
+        let stray = Task { try await actor.sendAndWait(.fileFlowWait(key: "z", timeoutSeconds: timesOut ? 5 : nil), cancellation: .cancelsCall) }
+        guard await actor.fixture.reach("barrier wait #2") else { return }
+
+        // The stray's wait ends: by its budget, or by its caller's cancel (a withdraw).
+        if timesOut { actor.clock.release(through: 5) } else { stray.cancel() }
+        guard await actor.fixture.reach("wait ended #1") else { return }
+        await actor.send(.noop)
+        // The flow is still parked on its own wait, with its record.
+        try #require(await actor.flowsOnRecord == 1, "the stray's end ended the flow")
+        try #require(await actor.registered == [.flow(instance)], "the flow's own waiter")
+        #expect(await raceHangBound(stray).map(outcome) == (timesOut ? "timedOut" : "cancelled"))
+        #expect(await actor.strayFlowWaits == 1)
+        #expect(await actor.lostWaits == 0)
+        #expect(await actor.log == [], "the host was handed a .flow wait")
+
+        await actor.send(.flowRelease)
+        #expect(await raceHangBound(flow).map(outcome) == "success 7")
+        #expect(await actor.strayFlowWaits == 1, "the flow's own wait was counted as a stray")
+        #expect(await actor.registered == [])
     }
 
     /// A `.flow` waiter is the engine's wherever it is: one filed on a second key for an

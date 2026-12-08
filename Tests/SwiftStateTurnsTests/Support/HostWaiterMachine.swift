@@ -17,9 +17,10 @@ struct HostWaiterMachine: FlowHost {
         case beginTimed
         /// A normal call: the host's own waiter on `key`, with a budget in seconds if given.
         case park(key: String, timeoutSeconds: Int64? = nil)
-        /// A normal call that waits on `key` holding `.flow` of the instance on record: a wait
-        /// the host files as a flow's, which the engine never does on a second key.
-        case fileFlowWait(key: String)
+        /// A normal call that waits on `key` holding `.flow` of the instance on record, with a
+        /// budget in seconds if given: a wait the host files as a flow's, which the engine never
+        /// does on a second key.
+        case fileFlowWait(key: String, timeoutSeconds: Int64? = nil)
         case flowRelease
         case flowEnd
         /// The core's plain `endAll`, without the engine's walk (control 2).
@@ -64,9 +65,11 @@ struct HostWaiterMachine: FlowHost {
         case .park(let key, let seconds):
             host = turn.input
             _ = turn.wait(turn.input!, on: key, holding: .host(hostWaiterTicket), timeout: seconds.map { .seconds($0) })
-        case .fileFlowWait(let key):
+        case .fileFlowWait(let key, let seconds):
             host = turn.input
-            if let instance = flows.records.keys.first { _ = turn.wait(turn.input!, on: key, holding: .flow(instance)) }
+            if let instance = flows.records.keys.first {
+                _ = turn.wait(turn.input!, on: key, holding: .flow(instance), timeout: seconds.map { .seconds($0) })
+            }
         case .flowRelease:
             flowRelease(where: { $0 == "k" }, &turn)
         case .flowEnd:
@@ -96,6 +99,8 @@ struct HostWaiterMachine: FlowHost {
     }
 
     mutating func handleWaitEnded(_ ended: ReleasedWait<HostWaiterMachine>, _ why: WaitEnd, _ turn: inout Turn<HostWaiterMachine>) {
+        // Counted for the test, whichever side the wait was: "wait ended #n".
+        defer { turn.behavior.event("wait ended") }
         if flowWaitEnded(ended, why, &turn) { return }
         guard case .host(let ticket) = ended.payload else { return }
         log.append("host \(ticket) \(why)")
