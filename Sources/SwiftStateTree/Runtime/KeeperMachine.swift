@@ -596,7 +596,7 @@ enum KeeperAnswer<State: StateNodeProtocol>: Sendable {
     case serverInput(ServerInputOutcome)
     case syncTurn(InTurnSyncResult)
     case syncTurnTicket(SyncTurnTicket?)
-    case settle(KeeperSettleTurnOutcome<State>)
+    case settle(KeeperSettleTurnOutcome)
 }
 
 /// The I/O a step asks for (plan §4.3): a case per flow, wrapping K1b-5's request. The
