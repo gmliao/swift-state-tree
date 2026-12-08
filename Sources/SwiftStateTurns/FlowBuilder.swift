@@ -172,7 +172,8 @@ package func flowScopeError(unsuperseded: Bool, claimsScope: Bool, flow: String)
 }
 
 /// What is wrong with a flow's holds, or nil: every hold a link takes (`takesHold:`) is declared
-/// with `.holds(…)`, and every declared hold is taken by a link.
+/// with `.holds(…)`, and every declared hold is taken by a link. The two lists are compared as
+/// sets of names: two links may take the same hold, and the engine releases once per take.
 package func flowHoldsError(declared: [String], taken: [String], flow: String) -> String? {
     let undeclared = taken.filter { !declared.contains($0) }
     let untaken = declared.filter { !taken.contains($0) }

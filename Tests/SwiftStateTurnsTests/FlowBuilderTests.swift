@@ -82,6 +82,20 @@ private func pausedFlow() -> FlowDefinition<FlowProbeMachine> {
         .end().definition
 }
 
+/// Where the gate sits after the `.after` link.
+enum GatePlacement: String, CaseIterable, Sendable {
+    case direct, throughAnApply, throughAValidate
+    var bumps: Bool { self != .direct }
+}
+
+private func gateAfterADelay(_ seen: Seen, waits: Bool, _ placement: GatePlacement) -> FlowDefinition<FlowProbeMachine> {
+    switch placement {
+    case .direct: gateAfterADelay(seen, waits: waits)
+    case .throughAnApply: gateAfterADelayAndALink(seen, waits: waits, validates: false)
+    case .throughAValidate: gateAfterADelayAndALink(seen, waits: waits, validates: true)
+    }
+}
+
 private enum AfterGateLink: FlowPhase { case pause, check, done }
 private enum AfterApplyGateLink: FlowPhase { case pause, bump, check, done }
 
@@ -105,11 +119,15 @@ private func gateAfterADelay(_ seen: Seen, waits: Bool) -> FlowDefinition<FlowPr
         .end().definition
 }
 
-/// The same with a synchronous link between the `.after` link and the gate.
-private func gateAfterADelayAndAnApply(_ seen: Seen, waits: Bool) -> FlowDefinition<FlowProbeMachine> {
-    Flow(AfterApplyGateLink.self, on: FlowProbeMachine.self, call: Int.self)
+/// The same with a synchronous link between the `.after` link and the gate: an `.apply`, or a
+/// `.validate`.
+private func gateAfterADelayAndALink(_ seen: Seen, waits: Bool, validates: Bool) -> FlowDefinition<FlowProbeMachine> {
+    let paused = Flow(AfterApplyGateLink.self, on: FlowProbeMachine.self, call: Int.self)
         .after(.pause, delay: .seconds(5))
-        .apply(.bump, yields: Int.self) { _, value in value + 1 }
+    let bumped = validates
+        ? paused.validate(.bump, yields: Int.self) { _, _ -> FlowVerdict<Int> in .accept(1) } apply: { _, value, plan in value + plan }
+        : paused.apply(.bump, yields: Int.self) { _, value in value + 1 }
+    return bumped
         .gate(.check, yields: Int.self, maxRuns: 2) { _, value, wake in
             seen.note("gate \(wake)")
             return wake.isFirst && waits ? .wait("leave") : .open(value)
@@ -135,6 +153,7 @@ private func recheckingFlow(_ seen: Seen = Seen()) -> FlowDefinition<FlowProbeMa
             return wake.isFirst ? .after(.seconds(2)) : .open(value)
         }
         .apply(.done, yields: Int.self) { model, gated in
+            seen.note("waited \(gated.waited)")
             model.committed.append(gated.value)
             return gated.value
         }
@@ -401,8 +420,13 @@ struct FlowBuilderTests {
         actor.clock.advance(to: 5)
         guard await actor.fixture.reach("timer #1") else { return }
         // The timer's step ran the next link and ended the instance.
+        let ended = await actor.flows.isEmpty
         #expect(await actor.committed == [8])
-        #expect(await actor.flows.isEmpty)
+        #expect(ended)
+        guard ended else {
+            await actor.send(.end)
+            return
+        }
         #expect(await answer(task) == "success 8")
         await actor.send(.end)
     }
@@ -417,13 +441,18 @@ struct FlowBuilderTests {
         await actor.send(.timer(id, at: TurnInstant(nanoseconds: 4_000_000_000)))
         guard await actor.fixture.reach("timer #1") else { return }
         #expect(await theRecord(actor)?.timerAt == armed, "a stale timer's input fired the timer")
+        // The clock moves first: a resume that got through would run the `.after` link again and
+        // arm a later instant, in a commit of its own.
+        actor.clock.advance(to: 1)
+        let commits = await actor.flows.commits
         await actor.send(.resume(id))
         guard await actor.fixture.reach("resumed #1") else { return }
-        #expect(await theRecord(actor)?.timerAt == armed, "a resume input fired the timer")
+        #expect(await theRecord(actor)?.timerAt == armed, "a resume input the engine didn't queue ran the link again")
+        #expect(await actor.flows.commits == commits, "a resume input the engine didn't queue stepped the instance")
         #expect(await actor.committed == [])
         #expect(await actor.flows.staleTimers == 1)
-        // The clock still reads zero: the engine takes the input's instant, and reads no clock
-        // in the timer's step (D27).
+        // The clock is short of the instant: the engine takes the input's instant, and reads no
+        // clock in the timer's step (D27).
         let clockReads = actor.fixture.count(of: "clock read")
         await actor.send(.timer(id, at: armed))
         guard await actor.fixture.reach("timer #2") else { return }
@@ -434,11 +463,10 @@ struct FlowBuilderTests {
         await actor.send(.end)
     }
 
-    @Test("A gate after an .after link runs for the first time: the link's timer isn't the gate's wake", arguments: [false, true])
-    func gateAfterAnAfterLink(throughAnApply: Bool) async {
+    @Test("A gate after an .after link runs for the first time: the link's timer isn't the gate's wake", arguments: GatePlacement.allCases)
+    func gateAfterAnAfterLink(_ placement: GatePlacement) async {
         let seen = Seen()
-        let flow = throughAnApply ? gateAfterADelayAndAnApply(seen, waits: true) : gateAfterADelay(seen, waits: true)
-        let actor = FlowProbeActor([flow])
+        let actor = FlowProbeActor([gateAfterADelay(seen, waits: true, placement)])
         let task = call(actor, 7)
         guard await actor.fixture.reach("begun #1") else { return }
         actor.clock.advance(to: 5)
@@ -446,22 +474,21 @@ struct FlowBuilderTests {
         #expect(seen.all == ["gate first"])
         #expect(await theRecord(actor)?.waitKey == "leave", "the gate opened without waiting")
         await actor.send(.release("leave"))
-        #expect(await answer(task) == "success \(throughAnApply ? 8 : 7)")
+        #expect(await answer(task) == "success \(placement.bumps ? 8 : 7)")
         #expect(seen.all == ["gate first", "gate released", "waited true"])
         await actor.send(.end)
     }
 
-    @Test("A gate after an .after link that opens on its first run hands on that it didn't wait", arguments: [false, true])
-    func gateAfterAnAfterLinkDidNotWait(throughAnApply: Bool) async {
+    @Test("A gate after an .after link that opens on its first run hands on that it didn't wait", arguments: GatePlacement.allCases)
+    func gateAfterAnAfterLinkDidNotWait(_ placement: GatePlacement) async {
         let seen = Seen()
-        let flow = throughAnApply ? gateAfterADelayAndAnApply(seen, waits: false) : gateAfterADelay(seen, waits: false)
-        let actor = FlowProbeActor([flow])
+        let actor = FlowProbeActor([gateAfterADelay(seen, waits: false, placement)])
         let task = call(actor, 7)
         guard await actor.fixture.reach("begun #1") else { return }
         actor.clock.advance(to: 5)
         guard await actor.fixture.reach("timer #1") else { return }
         #expect(seen.all == ["gate first", "waited false"])
-        #expect(await answer(task) == "success \(throughAnApply ? 8 : 7)")
+        #expect(await answer(task) == "success \(placement.bumps ? 8 : 7)")
         await actor.send(.end)
     }
 
@@ -504,7 +531,7 @@ struct FlowBuilderTests {
         #expect(seen.all == ["gate 7 first"], "the gate ran again in the step that ran it")
         actor.clock.advance(to: 2)
         guard await actor.fixture.reach("timer #1") else { return }
-        #expect(seen.all == ["gate 7 first", "gate 7 timer"])
+        #expect(seen.all == ["gate 7 first", "gate 7 timer", "waited true"])
         #expect(await actor.flows.isEmpty)
         #expect(await answer(task) == "success 7")
         await actor.send(.end)
@@ -580,7 +607,12 @@ struct FlowBuilderTests {
         actor.fixture.open("r7")
         guard await actor.fixture.reach("result #1") else { return }
         // The result's step ended the instance.
-        #expect(await actor.flows.isEmpty)
+        let ended = await actor.flows.isEmpty
+        #expect(ended)
+        guard ended else {
+            await actor.send(.end)
+            return
+        }
         #expect(await answer(task) == "\(ProbeFailure(value: 100))")
         #expect(seen.all == ["gate 7 first", "failure at check"])
         #expect(await actor.flows.isEmpty)
@@ -684,7 +716,9 @@ struct FlowBuilderTests {
         #expect(await answer(task) == "\(FlowError.mismatch(link: 0, expected: "String", got: "Int"))")
         #expect(seen.all == [])
         #expect(await actor.flows.isEmpty)
+        #if DEBUG
         #expect(await actor.flows.exitLog == ["f1 framework(mismatch(link: 0, expected: \"String\", got: \"Int\"))"])
+        #endif
         #expect(await actor.flows.mismatches == 1)
         #expect(await actor.flows.landFailure == nil)
         // The land goes on: another flow begins.
@@ -759,10 +793,15 @@ struct FlowBuilderTests {
 
     @Test("A caller's flow begun with no caller ends where its gate would park one: the framework's answer, its hold released")
     func callersFlowBegunWithNoCaller() async {
-        let actor = FlowProbeActor([typedJoin()])
+        let seen = Seen()
+        let actor = FlowProbeActor([typedJoin(seen)])
         await actor.send(.trigger(definition: 0, value: 7))
         #expect(await actor.flows.isEmpty)
+        // The intake ran; the gate's wait ended the instance, and no exit body ran for it.
+        #expect(seen.all == ["intake plan 70"])
+        #if DEBUG
         #expect(await actor.flows.exitLog == ["f1 framework(noCaller(link: 1))"])
+        #endif
         #expect(await actor.flows.mismatches == 1)
         #expect(await actor.reservations == 0)
         #expect(await actor.flows.landFailure == nil)

@@ -61,7 +61,9 @@ package enum FlowError: Error, Equatable, Sendable {
 ///
 /// The predicate is built where the link is, over the declared type, and is the cast the link
 /// then runs (`is T`, as `as? T`), not a comparison of metatypes: the two disagree on optionals
-/// and bridged values. A hand-built definition declares no type and has no check.
+/// and bridged values. It follows that what the cast accepts passes: a `nil` of another optional
+/// type (`String?.none` is an `Int?`), as through `as?`. A hand-built definition declares no
+/// type and has no check.
 package struct FlowTypeCheck: Sendable {
     package let name: String
     let accepts: @Sendable (any FlowValue) -> Bool
@@ -387,10 +389,11 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// Filings the ended core refused (a begin or a gate after `endAll`), each closed with
     /// `landClosed` in its commit.
     package var unfiledClosed = 0
-    /// Instances the engine ended because the host paired a flow wrongly: a value of another
-    /// type than its seam's (`FlowError.mismatch`), or a caller's flow begun with no caller
-    /// (`FlowError.noCaller`). A trigger's flow has nobody to answer, so this count is what says
-    /// it happened.
+    /// Wrong pairings the engine detected: a value of another type than its seam's
+    /// (`FlowError.mismatch`), or a caller's flow begun with no caller (`FlowError.noCaller`). A
+    /// trigger's flow has nobody to answer, so this count is what says it happened. It counts
+    /// detections, in part 1: a step whose final check then fails still counts one, and its
+    /// instance is answered the land's failure.
     package var mismatches = 0
     /// Timer inputs that matched no armed timer (no instance, or another instant) and were ignored.
     package var staleTimers = 0
@@ -644,8 +647,10 @@ extension FlowHost {
 
     /// The instance's timer armed for `at`: the seam, then the link after an `.after` link, or
     /// the gate again. The core stepped the input because the timer was due, so no clock is read
-    /// here; an input that names another instant than the record's is a stale timer's, and is
-    /// ignored.
+    /// here. The instant tells this much: an input for another instant, or one with no timer
+    /// armed, is refused (ignored and counted). Two arms for the same instant (a gate's
+    /// `.after(.zero)` twice on a clock at rest) can't be told apart by it; that each arm's input
+    /// is delivered once is the core's.
     package mutating func flowTimer(_ id: FlowInstanceID, at: TurnInstant, _ turn: inout Turn<Self>) {
         guard var record = flows.records[id], record.timerAt == at else {
             flows.staleTimers += 1
@@ -1292,7 +1297,7 @@ extension FlowHost {
             // `Turn.timer` does nothing on a key that isn't live, and the instance would stay
             // parked: one whose key never started ends here, as a refused filing does. The end's
             // walk ends the key, which drops the timer.
-            if record.generation != nil {
+            if turn.isLive(Self.flowKey(id)) {
                 turn.timer(at: at, for: Self.flowKey(id), Self.flowTimerInput(id, at: at))
             } else {
                 closeUnfiled(record, id, &staging, &turn)
