@@ -27,7 +27,7 @@ effect 的結果、deadline 或 timer，都會以新的 input 回來。每一次
 - **step 管不到的，由 core 管：** key 與 generation、帶 deadline 的 hold、withdraw token。handler 不持有任何 ticket。
 - **取代（supersede）也會結束舊 generation 在佇列中的 input。** 對一個仍有效的 key 再次呼叫 `start`，就是*取代*它。這會關閉舊 generation 的 request、取消它的 timer，並撤回（withdraw）以該 key 為 scope、在佇列中的 input，和 `end` 一樣。佇列中的 input 不帶 generation；少了這一步，在舊綁定下送出的 input 會在新綁定下執行。它的呼叫端會收到 `withdrawn`，可以重試。batch 執行期間送出、在取代之後才被接受的 input 也一樣。限制：在 key 無效時（第一次 `start` 之前，或 `end` 之後）到達的 input，會在下一個 generation 下執行；若這會造成問題，請每次綁定都用新的 key，例如連線或 session id。
 - **狀態機與 actor 不帶泛型。** 狀態機和它的 actor 都不是泛型型別，app 自己的型別在狀態機的邊界上抹除：用一張操作表，值則用 `any P`（`P: PlainData`）。core 的 step 路徑是 `@inlinable`，只在 actor 的型別是具體型別的地方才會被特化（specialize）。在函式庫裡宣告、由 app 使用的泛型 actor，會跑 step 路徑的泛型版本，每個 step 慢上好幾倍，而且不會有任何錯誤。在函式庫裡編譯的泛型狀態機 `handle` 也一樣跑泛型版本，即使外面的 actor 是具體型別。`TurnDiagnostics` 能在專為它建置的版本（`swift build -c release -Xswiftc -assert-config -Xswiftc Debug`）回報泛型 actor；它看不到具體 actor 後面的泛型狀態機。
-- **以 `@TurnMachine` 宣告。** 這個 macro 會寫出狀態機的 `TurnMachine` conformance，並在編譯時拒絕：泛型狀態機、巢狀在泛型型別或泛型函式裡或宣告在 extension 裡的狀態機，以及 class 或 actor。沒有這個 macro 的 conformance 無法編譯。`@TurnMachine(instantiatedInModule: true)` 可以接受只在宣告它的模組裡使用的泛型狀態機，在那裡它的 step 路徑會被特化。
+- **以 `@TurnMachine` 宣告。** 這個 macro 會寫出狀態機的 `TurnMachine` conformance，並在編譯時拒絕：泛型狀態機、巢狀在泛型型別或泛型函式裡或宣告在 extension 裡的狀態機，以及 class 或 actor。沒有這個 macro 的 conformance 無法編譯，除非同時手寫 macro 會寫出的檢查（`_turnMachineCheck`）；編譯器不會拒絕這種寫法，所以 `TurnDiagnostics` 仍是執行期的最後防線。`@TurnMachine(instantiatedInModule: true)` 可以接受只在宣告它的模組裡使用的泛型狀態機，在那裡它的 step 路徑會被特化。
 - **只存純資料。** `@PlainData` 在編譯時檢查狀態機只存純值。只有 `PlainData` 的狀態機能被執行。見[純資料與工具](#純資料與工具)。
 
 ## 純資料與工具

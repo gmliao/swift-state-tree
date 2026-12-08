@@ -4,6 +4,7 @@ import SwiftStateTurns
 func sinkTurn(_ turn: consuming Turn<Mach>) {}
 
 // A step moves its Turn away and doesn't put one back.
+@PlainData
 @TurnMachine
 struct Mach {
     typealias Input = Int

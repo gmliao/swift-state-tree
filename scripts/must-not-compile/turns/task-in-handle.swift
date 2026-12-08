@@ -2,6 +2,7 @@
 import SwiftStateTurns
 
 // A task started from a step that reaches the machine.
+@PlainData
 @TurnMachine
 struct Mach {
     typealias Input = Int

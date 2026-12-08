@@ -2,6 +2,7 @@
 import SwiftStateTurns
 
 // An await inside a step.
+@PlainData
 @TurnMachine
 struct Mach {
     typealias Input = Int

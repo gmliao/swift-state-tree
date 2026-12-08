@@ -4,6 +4,7 @@ import SwiftStateTurns
 // A mail's handler arms an `.afterBatch` follow-up: its MailTurn has no way to (plan §3.9).
 enum Slot: Hashable, Sendable { case next }
 
+@PlainData
 @TurnMachine
 struct Mach {
     typealias Input = Int

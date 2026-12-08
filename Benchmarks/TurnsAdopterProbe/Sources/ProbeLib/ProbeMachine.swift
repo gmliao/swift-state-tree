@@ -73,6 +73,11 @@ public struct ProbeEffect<Action: Sendable>: Sendable {
 
 @PlainData
 public struct ProbeMachine<State: ProbeState>: TurnMachine {
+    /// Written by hand: `@TurnMachine` refuses a generic machine, and its opt-out says the
+    /// machine is instantiated only in its own module. `ProbeApp` instantiates this one from
+    /// another module, which is the case this probe measures.
+    public static func _turnMachineCheck() {}
+
     public enum Input: Sendable {
         case setup
         /// A caller's action: issues the resolver request.
@@ -172,7 +177,8 @@ public struct ErasedEffect: Sendable {
 }
 
 @PlainData
-public struct ErasedProbeMachine: TurnMachine {
+@TurnMachine
+public struct ErasedProbeMachine {
     public enum Input: Sendable {
         case setup
         case action(any Sendable)

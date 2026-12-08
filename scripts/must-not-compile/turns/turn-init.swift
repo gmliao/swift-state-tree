@@ -2,6 +2,7 @@
 import SwiftStateTurns
 
 // A step makes a Turn of its own, to swap the real one out.
+@PlainData
 @TurnMachine
 struct Mach {
     typealias Input = Int

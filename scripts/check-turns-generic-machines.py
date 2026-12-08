@@ -5,21 +5,29 @@ item 4, #954 step 2b).
 The turn core's step path is `@inlinable` and is specialized only where the actor's type is
 concrete; a generic machine or actor declared in one module and instantiated from another runs the
 generic copy, several times slower per step, with no error (`TurnDiagnostics`). The compiler can't
-see it: the declaring module doesn't know where its users instantiate it. Until a macro that writes
-the conformance can reject a generic clause (#954, D25), this lint reads the sources.
+see it: the declaring module doesn't know where its users instantiate it. `@TurnMachine` (#954,
+D25) refuses a generic machine at compile time; this lint reads the sources for what the macro
+can't see: actors, a machine conformance written by hand next to a hand-written
+`_turnMachineCheck`, and each use of the macro's opt-out.
 
-Two rules, each with an exact allow-list:
+Three rules, each with an exact list:
 - **generic actors**: every generic type that conforms to `TurnActor`, or to a protocol that refines
   it (transitively), on its declaration or on an extension (the inheritance clause, before any
   `where`). A machine's genericity is `@TurnMachine`'s to refuse, at compile time (#954, D25).
 - **the machine macro**: every type that conforms to `TurnMachine`, or to a protocol that refines
   it, in a declaration's or an extension's inheritance clause, carries `@TurnMachine` on its
   declaration. A conformance spelled by hand, without the macro, is a finding: `_turnMachineCheck`
-  can be written by hand, so the requirement alone doesn't refuse it.
- A type is generic when it has a generic clause (`struct Name<...>`,
+  can be written by hand, so the requirement alone doesn't refuse it. A declaration is matched
+  by its own attributes; an extension by the macro'd declaration of the same qualified name in
+  the same file. A namesake in another file or nested in another type doesn't cover it.
+- **the opt-out**: every `@TurnMachine(instantiatedInModule: true)`. It is the one place the
+  compile-time check takes the author's word, so each use is listed with its reason.
+
+A type is generic when it has a generic clause (`struct Name<...>`,
 `actor Name<...>`, ...) or is nested in a type that is generic, on the type's own body or in an
 extension of it: `LandKeeper<State>`'s nested types were generic that way. Scope: Swift files under
-Sources/ and Tests/. Comments and string literals are ignored; a declaration whose header spans
+Sources/, Tests/ and Benchmarks/ (the packages there depend on this one by path; CI builds
+`Benchmarks/TurnsAdopterProbe` in `scripts/check-turns-inlinable.sh`). Comments and string literals are ignored; a declaration whose header spans
 several lines is read as one. The core's own `<M: TurnMachine>` helpers (`Turn`, `Runtime`,
 `ReleasedWait`, ...) aren't conformers: they are constrained on a machine, and so is an extension
 with only a `where` clause.
@@ -27,8 +35,11 @@ with only a `where` clause.
 Known limits, each a deliberate bypass rather than a shape written by accident: a typealias of
 `TurnMachine`, `TurnActor` or a refining protocol named in the inheritance clause; backticked or
 non-ASCII identifiers; raw strings (`#"..."#`) and nested interpolation, which the string
-blanking can misread. A SwiftSyntax version, or the conformance macro of #954 (D25) that replaces
-this lint, would close them.
+blanking can misread; and between `@TurnMachine` and the declaration's keyword only attributes
+and access modifiers are read (`nonisolated`, `indirect` or an attribute whose arguments nest
+parentheses there makes the macro unseen, so a machine written that way that also spells the
+conformance is reported as lacking the macro: a false finding, and a loud one). A SwiftSyntax
+version would close them.
 
 The allow-list below is exact: a conformer not on it fails, and so does an entry that no
 conformer matches any more (a stale entry would let a later one back in). Each entry names its
@@ -48,12 +59,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-SCOPE = ["Sources", "Tests"]
+SCOPE = ["Sources", "Tests", "Benchmarks"]
 PROTOCOLS = {"TurnActor"}
 MACHINE = {"TurnMachine"}
 
 # (file, type) -> reason: generic actors.
 ALLOWED = {
+    ("Benchmarks/TurnsAdopterProbe/Sources/ProbeLib/ProbeMachine.swift", "GenericLand"):
+        "the adopter probe's subject: a generic actor instantiated from another module, to measure the unspecialized step",
     ("Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift", "TransportAdapter"):
         "#1097 step 8 in #546 B2 erases it",
     ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "TurnsUnspecializedCanary"):
@@ -64,11 +77,20 @@ ALLOWED = {
 
 # (file, type) -> reason: machines whose conformance is written by hand.
 HAND_WRITTEN = {
+    ("Benchmarks/TurnsAdopterProbe/Sources/ProbeLib/ProbeMachine.swift", "ProbeMachine"):
+        "the adopter probe's subject: generic and instantiated from another module, which @TurnMachine "
+        "refuses and its opt-out would misstate",
     ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "TurnsUnspecializedCanaryMachine"):
         "the unspecialized-step detector's canary: generic on purpose and instantiated from another "
         "module, which @TurnMachine refuses and its opt-out would misstate",
     ("Tests/SwiftStateTurnsTests/Support/DemoActor.swift", "ClassMachine"):
         "the class-machine stop needs a class, which @TurnMachine refuses: the hand-written backstop",
+}
+
+# (file, type) -> reason: machines that take the macro's opt-out.
+OPT_OUT = {
+    ("Tests/SwiftStateTurnsTests/Support/OrderModel.swift", "OrderModel"):
+        "the turn core's own generic test machine, instantiated only in its test target",
 }
 
 MACRO_BEFORE = re.compile(
@@ -215,25 +237,48 @@ def scan(root: Path) -> list[tuple[str, str, int]]:
     return found
 
 
-def unmacroed(root: Path) -> list[tuple[str, str, int]]:
-    """Every machine conformance without `@TurnMachine` on its type's declaration: (file, type,
-    line). A type that conforms only through the macro spells no conformance, so it isn't seen."""
+def machine_facts(root: Path):
+    """The machine rule's reads: every machine conformance without `@TurnMachine` on its type's
+    declaration, and every declaration that takes the macro's opt-out, each as (file, qualified
+    type, line). A type that conforms only through the macro spells no conformance, so the first
+    list doesn't hold it."""
     files = [p for s in SCOPE for p in sorted((root / s).rglob("*.swift")) if "/.build" not in str(p)]
     sources = {p: strip(p.read_text(encoding="utf-8")) for p in files}
     machines = refining(sources, MACHINE)
     decls = [(p, d) for p, text in sources.items() for d in declarations(text)]
-    with_macro: set[str] = set()
-    for p, (kind, name, _, _, pos, _) in decls:
-        if kind != "extension" and MACRO_BEFORE.search(sources[p][:pos]):
-            with_macro.add(name)
-    found = []
-    for p, (kind, name, _, _, pos, head) in decls:
+
+    def qualified(kind, name, enclosing):
+        outer = ".".join(e[1] for e in enclosing)
+        return f"{outer}.{name}" if outer else name
+
+    # The macro'd declarations, by file and qualified name.
+    with_macro: set[tuple[Path, str]] = set()
+    opted_out = []
+    for p, (kind, name, _, enclosing, pos, _) in decls:
+        if kind == "extension":
+            continue
+        m = MACRO_BEFORE.search(sources[p][:pos])
+        if not m:
+            continue
+        full = qualified(kind, name, enclosing)
+        with_macro.add((p, full))
+        if re.search(r"\(\s*instantiatedInModule\s*:\s*true\s*\)", m.group(0)):
+            opted_out.append((str(p.relative_to(root)), full, sources[p].count("\n", 0, pos) + 1))
+    bare = []
+    for p, (kind, name, _, enclosing, pos, head) in decls:
         if not inherits(head) & machines:
             continue
-        if name.split(".")[-1] in with_macro:
+        full = qualified(kind, name, enclosing)
+        # A declaration is covered by its own attribute; an extension by the macro'd declaration
+        # of the same qualified name in its file.
+        if (p, full) in with_macro:
             continue
-        found.append((str(p.relative_to(root)), name.split(".")[-1], sources[p].count("\n", 0, pos) + 1))
-    return found
+        bare.append((str(p.relative_to(root)), full, sources[p].count("\n", 0, pos) + 1))
+    return bare, opted_out
+
+
+def unmacroed(root: Path) -> list[tuple[str, str, int]]:
+    return machine_facts(root)[0]
 
 
 def prefixes(qualified: str) -> list[str]:
@@ -243,7 +288,8 @@ def prefixes(qualified: str) -> list[str]:
 
 
 def check(root: Path, allowed: dict[tuple[str, str], str] = ALLOWED,
-          hand_written: dict[tuple[str, str], str] = HAND_WRITTEN) -> list[str]:
+          hand_written: dict[tuple[str, str], str] = HAND_WRITTEN,
+          opt_out: dict[tuple[str, str], str] = OPT_OUT) -> list[str]:
     found = scan(root)
     findings = []
     for f, t, line in found:
@@ -254,7 +300,15 @@ def check(root: Path, allowed: dict[tuple[str, str], str] = ALLOWED,
     for (f, t), reason in allowed.items():
         if (f, t) not in seen:
             findings.append(f"{f}: allow-list entry {t} ({reason}) matches no generic conformer; remove it")
-    bare = unmacroed(root)
+    bare, opted_out = machine_facts(root)
+    for f, t, line in opted_out:
+        if (f, t) not in opt_out:
+            findings.append(f"{f}:{line}: {t} takes @TurnMachine(instantiatedInModule: true), which the macro "
+                            "can't check; make the machine non-generic, or list it with a reason")
+    seen_opt = {(f, t) for f, t, _ in opted_out}
+    for (f, t), reason in opt_out.items():
+        if (f, t) not in seen_opt:
+            findings.append(f"{f}: opt-out entry {t} ({reason}) matches no @TurnMachine(instantiatedInModule: true); remove it")
     for f, t, line in bare:
         if (f, t) not in hand_written:
             findings.append(f"{f}:{line}: {t} conforms to TurnMachine without @TurnMachine; declare it with "
@@ -355,17 +409,63 @@ def self_test() -> int:
         (root / "Tests").mkdir()
         (root / "Sources/A/Room.swift").write_text("actor Room<S>: TurnActor {}\n", encoding="utf-8")
         listed = {("Sources/A/Room.swift", "Room"): "a reason"}
-        if check(root, listed, {}):
+        if check(root, listed, {}, {}):
             print("self-test: a listed conformer still fails")
             failures += 1
-        unlisted = check(root, {}, {})
+        unlisted = check(root, {}, {}, {})
         if len(unlisted) != 1 or "generic Room conforms" not in unlisted[0]:
             print(f"self-test: an unlisted conformer: expected one finding, got {unlisted}")
             failures += 1
-        stale = check(root, {**listed, ("Sources/A/Gone.swift", "Gone"): "a reason"}, {})
+        stale = check(root, {**listed, ("Sources/A/Gone.swift", "Gone"): "a reason"}, {}, {})
         if len(stale) != 1 or "matches no generic conformer" not in stale[0]:
             print(f"self-test: a stale entry: expected one finding, got {stale}")
             failures += 1
+    # The machine rule's list outcomes, and its two collisions: a macro'd namesake in another file
+    # or nested in another type doesn't cover a hand-written conformance.
+    def tree(files: dict[str, str]):
+        d = tempfile.TemporaryDirectory()
+        root = Path(d.name)
+        (root / "Tests").mkdir()
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return d, root
+
+    def expect(name: str, got: list[str], count: int, needle: str = "") -> int:
+        if len(got) != count or (needle and needle not in got[0]):
+            print(f"self-test: {name}: expected {count} finding(s){' with ' + repr(needle) if needle else ''}, got {got}")
+            return 1
+        return 0
+
+    d, root = tree({"Sources/A/Bare.swift": "struct M: TurnMachine {\n  static func _turnMachineCheck() {}\n}\n"})
+    entry = {("Sources/A/Bare.swift", "M"): "a reason"}
+    failures += expect("a listed hand-written machine", check(root, {}, entry, {}), 0)
+    failures += expect("an unlisted hand-written machine", check(root, {}, {}, {}), 1, "conforms to TurnMachine without @TurnMachine")
+    failures += expect("a stale hand-written entry",
+                       check(root, {}, {**entry, ("Sources/A/Gone.swift", "Gone"): "a reason"}, {}), 1,
+                       "matches no conformance without @TurnMachine")
+    d.cleanup()
+    d, root = tree({"Sources/A/Macro.swift": "@TurnMachine\nstruct Room {}\n",
+                    "Tests/B/Other.swift": "struct Room: TurnMachine {}\n"})
+    failures += expect("a macro'd namesake in another file", check(root, {}, {}, {}), 1, "Tests/B/Other.swift:1: Room conforms")
+    d.cleanup()
+    d, root = tree({"Sources/A/Nested.swift": "enum A {\n  @TurnMachine\n  struct Model {}\n}\nenum B {\n  struct Model: TurnMachine {}\n}\n"})
+    failures += expect("a macro'd namesake nested in another type", check(root, {}, {}, {}), 1, "B.Model conforms")
+    failures += expect("a nested conformer listed by its qualified name",
+                       check(root, {}, {("Sources/A/Nested.swift", "B.Model"): "a reason"}, {}), 0)
+    d.cleanup()
+    d, root = tree({"Sources/A/Ext.swift": "@TurnMachine\nstruct M {}\nextension M: TurnMachine {}\n",
+                    "Sources/A/Elsewhere.swift": "extension M: TurnMachine {}\n"})
+    failures += expect("an extension in another file than the macro'd declaration", check(root, {}, {}, {}), 1, "Sources/A/Elsewhere.swift:1")
+    d.cleanup()
+    # The opt-out's list: listed, unlisted, stale.
+    d, root = tree({"Tests/A/Generic.swift": "@PlainData\n@TurnMachine(instantiatedInModule: true)\nstruct G<T> {}\n"})
+    opted = {("Tests/A/Generic.swift", "G"): "a reason"}
+    failures += expect("a listed opt-out", check(root, {}, {}, opted), 0)
+    failures += expect("an unlisted opt-out", check(root, {}, {}, {}), 1, "takes @TurnMachine(instantiatedInModule: true)")
+    failures += expect("a stale opt-out entry", check(root, {}, {}, {**opted, ("Tests/A/Gone.swift", "Gone"): "a reason"}), 1,
+                       "matches no @TurnMachine(instantiatedInModule: true)")
+    d.cleanup()
     # The canary may be named only in its own file and in KeeperStepBench.
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -404,7 +504,7 @@ def main() -> int:
     if findings:
         print(f"check-turns-generic-machines: FAILED ({len(findings)})")
         return 1
-    print(f"check-turns-generic-machines: passed ({len(ALLOWED)} generic actors listed, {len(HAND_WRITTEN)} hand-written machines)")
+    print(f"check-turns-generic-machines: passed ({len(ALLOWED)} generic actors listed, {len(HAND_WRITTEN)} hand-written machines, {len(OPT_OUT)} opt-out)")
     return 0
 
 

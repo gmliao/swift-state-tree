@@ -4,6 +4,7 @@ import SwiftStateTurns
 nonisolated(unsafe) var stolen: [Any] = []
 
 // A step stores its Turn somewhere that outlives it.
+@PlainData
 @TurnMachine
 struct Mach {
     typealias Input = Int
