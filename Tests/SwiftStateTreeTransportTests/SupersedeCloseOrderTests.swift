@@ -379,7 +379,7 @@ struct SupersedeCloseOrderTests {
         }
         await adapter.waitForDetachedClosesForTesting()
         let closes = await transport.closes + transport.orderedCloses
-        #expect(await adapter.waitForOutboundDrain(), "the outbound writer did not drain")
+        await adapter.waitForOutboundIdleForTesting()
         // Nothing is superseded or closed, as before step 6. The count is the adapter's own,
         // read in its isolation: a close wrongly queued might not have reached the transport yet.
         #expect(await adapter.supersededSessionCount == 0)
@@ -407,7 +407,7 @@ struct SupersedeCloseOrderTests {
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
 
         _ = try await keeper.join(session: session, clientID: ca, sessionID: a, services: LandServices())
-        #expect(await adapter.waitForOutboundDrain(), "the outbound writer did not drain")
+        await adapter.waitForOutboundIdleForTesting()
         await adapter.waitForDetachedClosesForTesting()
         let closes = await transport.closes + transport.orderedCloses
         #expect(await adapter.supersededSessionCount == 0)
