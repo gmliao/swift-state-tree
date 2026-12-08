@@ -290,9 +290,11 @@ extension Turn {
             && (core.rt.releasing.isEmpty || !core.rt.releasing.contains(caller)) && !core.isCancelled(caller)
     }
 
-    /// #954 step 1a (the `flagOnlyCancel` mutation only): the core's cancel flag alone, which its
-    /// hop clears.
+    #if DEBUG
+    /// #954 step 1a (the `flagOnlyCancel` mutation only, debug builds): the core's cancel flag
+    /// alone, which its hop clears.
     @inlinable package func callerCancelFlag(_ caller: InputID) -> Bool { core.isCancelled(caller) }
+    #endif
 }
 
 extension MailTurn {

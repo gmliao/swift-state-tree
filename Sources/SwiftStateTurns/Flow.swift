@@ -74,27 +74,26 @@ package enum FlowLink<M: FlowHost>: Sendable {
     case apply(String, apply: @Sendable (inout M, M.FlowValue) -> M.FlowValue)
     /// `supersedes`: the scope this link's first run claims, read from the link's input, before
     /// its validate. `takesHold`: a hold its apply takes, provisional until the step commits.
+    /// `decision`: the link's validate and apply, run only together (D32).
     case validate(
         String,
         supersedes: (@Sendable (M.FlowValue) -> FlowScope)?,
         takesHold: String?,
-        validate: @Sendable (M, M.FlowValue) -> FlowVerdict<M.FlowValue>,
-        apply: @Sendable (inout M, M.FlowValue, M.FlowValue) -> M.FlowValue
+        decision: FlowDecision<M>
     )
-    /// `prepare` returns the request; its result reaches `validate` and `apply` in one segment.
+    /// `prepare` returns the request; its result reaches the decision in one segment.
     case prepare(
         String,
         deadline: Duration?,
         runsIn: FlowRunsIn,
         prepare: @Sendable (M, M.FlowValue) -> M.FlowRequest,
-        validate: @Sendable (M, M.FlowValue) -> FlowVerdict<M.FlowValue>,
-        apply: @Sendable (inout M, M.FlowValue, M.FlowValue) -> M.FlowValue
+        decision: FlowDecision<M>
     )
     case gate(String, maxRuns: Int, body: @Sendable (M, M.FlowValue, _ waited: Bool) -> FlowGateStep<M>)
 
     var name: String {
         switch self {
-        case .apply(let name, _), .validate(let name, _, _, _, _), .prepare(let name, _, _, _, _, _), .gate(let name, _, _): name
+        case .apply(let name, _), .validate(let name, _, _, _), .prepare(let name, _, _, _, _), .gate(let name, _, _): name
         }
     }
 }
@@ -247,15 +246,24 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// `failStop`: `flowRelease` trusts its final check to fail again and doesn't read the
     /// recorded failure (#954 step 1a).
     package static let releaseTrustsCheck = FlowMutations(rawValue: 1 << 16)
+    /// `failStop`: a worker's act doesn't read the recorded failure (Review on #1118, must-fix 1).
+    package static let actIgnoresFailure = FlowMutations(rawValue: 1 << 17)
+    /// `failStop`: `finishStep` settles or commits by its live check alone, not the recorded
+    /// failure.
+    package static let finishTrustsCheck = FlowMutations(rawValue: 1 << 18)
+    /// `failStop`: a caller's wake doesn't read the recorded failure.
+    package static let wakeIgnoresFailure = FlowMutations(rawValue: 1 << 19)
+    /// A filing the ended core refused leaves its instance parked with no answer.
+    package static let unfiledLeftParked = FlowMutations(rawValue: 1 << 20)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
 package enum FlowWaitFailure: Sendable, Equatable {
     /// `.refused(_, .cancelled)` or `.refused(_, .noWaiter)`: the caller's cancel.
     case refused
-    /// `.refused(_, .ended)`: the core ended (not reachable for a flow; §4.5 maps it to the drain).
-    case ended
     case expired
+    // `.refused(_, .ended)` (a gate after `endAll`) isn't one: the commit closes that instance
+    // with `landClosed` (`closeUnfiled`), since a queued resume would be dropped.
 }
 
 /// One instance: plain data, in the host's table.
@@ -308,18 +316,25 @@ package struct FlowTable<M: FlowHost>: Sendable {
     package var endedTwice = 0
     package var waitEndedForAFlow = 0
     package var lateUnmatched = 0
-    package var exitLog: [String] = []
-    package var holdsReleased: [String] = []
     package var commits = 0
     package var settlements = 0
-    /// Which step moved each request to `retiring`: "walk", "exit" or "abandonment" (MF-2).
-    package var retiredBy: [String] = []
     /// Commits that took the batch's first clock sample (D27; should be none).
     package var commitClockReads = 0
     /// Waits filed this step, reported to the diagnostic observer after the commit (D27).
     package var waitsToReport = 0
+    /// Filings the ended core refused (a begin or a gate after `endAll`), each closed with
+    /// `landClosed` in its commit.
+    package var unfiledClosed = 0
+    #if DEBUG
+    /// String witnesses the tests read: debug builds only, so a release build formats and keeps
+    /// none of them (`witness`).
+    package var exitLog: [String] = []
+    package var holdsReleased: [String] = []
+    /// Which step moved each request to `retiring`: "walk", "exit" or "abandonment" (MF-2).
+    package var retiredBy: [String] = []
     /// Each wait's limit as filed with the core ("f1 until 5s", "f1 budget 5s", "f1 none").
     package var waitLimits: [String] = []
+    #endif
 
     /// `rules` and `mutations` are a debug build's: a release build takes only the defaults, and
     /// stops on any other set rather than run a mutation run's tests on the plain engine.
@@ -328,7 +343,9 @@ package struct FlowTable<M: FlowHost>: Sendable {
         self.rules = rules
         self.mutations = mutations
         #else
-        precondition(rules == .all && mutations.isEmpty, "FlowTable: rule switches and mutations need a debug build")
+        if rules != .all || !mutations.isEmpty {
+            fatalError("FlowTable: rule switches and mutations need a debug build")
+        }
         #endif
     }
 
@@ -386,6 +403,11 @@ package struct FlowStaging<M: FlowHost> {
     var isEndStep = false
 }
 
+/// The engine's string witnesses (`FlowTable`, debug builds only).
+enum FlowWitness {
+    case exitLog, holdsReleased, retiredBy, waitLimits
+}
+
 enum FlowExitKind {
     case drain, superseded, cancelled
     case failure(any Error)
@@ -418,6 +440,19 @@ extension FlowHost {
     @inline(__always) func mutant(_: FlowMutations) -> Bool { false }
     #endif
 
+    /// Appends `text` to the string witness `kind`, in debug builds only: a release build never
+    /// formats it.
+    @inline(__always) mutating func witness(_ kind: FlowWitness, _ text: @autoclosure () -> String) {
+        #if DEBUG
+        switch kind {
+        case .exitLog: flows.exitLog.append(text())
+        case .holdsReleased: flows.holdsReleased.append(text())
+        case .retiredBy: flows.retiredBy.append(text())
+        case .waitLimits: flows.waitLimits.append(text())
+        }
+        #endif
+    }
+
     /// MF-3: an instance a failed check left waiting for the land's end takes no other event.
     func waitsForEnd(_ record: FlowRecord<Self>) -> Bool {
         record.awaitingEnd && rule(.settleClearsEvents)
@@ -431,6 +466,12 @@ extension FlowHost {
     }
 
     var landFailedExit: FlowExitKind { .framework(FlowError.landFailed(flows.landFailure ?? "")) }
+
+    /// Records the land's failure once: a later check that reads another reason doesn't replace
+    /// the first.
+    mutating func recordFailure(_ failure: String) {
+        if flows.landFailure == nil { flows.landFailure = failure }
+    }
 
     /// Begins `definition` for `caller` (nil: a trigger) with `value`, in the host's step.
     package mutating func flowBegin(_ definition: Int, caller: InputID?, value: FlowValue, _ turn: inout Turn<Self>) {
@@ -461,7 +502,7 @@ extension FlowHost {
         if rule(.failStop), flows.landFailure != nil, !mutant(.releaseTrustsCheck) { return }
         if rule(.settleClearsEvents), let failure = flowFinalCheck(turn.behavior) {
             flows.settlements += 1
-            flows.landFailure = failure
+            recordFailure(failure)
             return
         }
         let released = turn.release(where: matches)
@@ -501,6 +542,9 @@ extension FlowHost {
 
     /// An `.ignoresCancel` caller's wake, sent after its flag was set (§4.5).
     package mutating func flowCallerWake(_ caller: InputID, _ turn: inout Turn<Self>) {
+        // Fail-stop: after a recorded failure the end's walk takes every wait; a wake releases
+        // nothing, as `flowRelease`.
+        if rule(.failStop), flows.landFailure != nil, !mutant(.wakeIgnoresFailure) { return }
         guard flowCallerFlag(caller, turn.behavior),
               let found = flows.records.first(where: { $0.value.caller == caller && $0.value.waitKey != nil }),
               let key = found.value.waitKey, !waitsForEnd(found.value) else { return }
@@ -513,7 +557,7 @@ extension FlowHost {
         staging.rewaits = others
         // D27: the re-filings' expiry reads the batch's clock sample; it is taken here, before
         // the check, so the commit reads it cached.
-        if !others.isEmpty, rule(.deadlinesBeforeCheck) { _ = turn.now }
+        if rule(.deadlinesBeforeCheck), others.contains(where: { flows.records[$0]?.waitDeadline != nil }) { _ = turn.now }
         let kind: FlowExitKind
         if rule(.wakeThroughSeam), mutant(.wakeSkipsSuperseded) {
             kind = flowIsDraining() ? .drain : .cancelled
@@ -543,12 +587,12 @@ extension FlowHost {
         } else if let kind = seamExit(record, seam.instance, failure: failure, order: order(of: definition), &turn) {
             exit(record, seam.instance, kind, &staging, &turn)
         } else if case .success(let value) = result {
-            guard case .prepare(_, _, let runsIn, _, let validate, let apply) = definition.links[record.link] else {
+            guard case .prepare(_, _, let runsIn, _, let decision) = definition.links[record.link] else {
                 preconditionFailure("#954 flow engine: a result for a link that files none")
             }
             switch runsIn {
             case .completion:
-                if let refusal = decide(&record, seam.instance, value, validate, apply, supersedes: nil, takesHold: nil, &staging) {
+                if let refusal = decide(&record, seam.instance, value, decision, supersedes: nil, takesHold: nil, &staging) {
                     exit(record, seam.instance, .failure(refusal), &staging, &turn)
                 } else {
                     record.link += 1
@@ -580,8 +624,8 @@ extension FlowHost {
             exit(record, id, landFailedExit, &staging, &turn)
         } else if let kind = seamExit(record, id, failure: nil, readsCancel: !delivered, &turn) {
             exit(record, id, kind, &staging, &turn)
-        } else if case .prepare(_, _, _, _, let validate, let apply) = definition.links[record.link] {
-            if let refusal = decide(&record, id, record.value, validate, apply, supersedes: nil, takesHold: nil, &staging) {
+        } else if case .prepare(_, _, _, _, let decision) = definition.links[record.link] {
+            if let refusal = decide(&record, id, record.value, decision, supersedes: nil, takesHold: nil, &staging) {
                 exit(record, id, .failure(refusal), &staging, &turn)
             } else {
                 record.link += 1
@@ -616,15 +660,18 @@ extension FlowHost {
             // The instance already ended (the end's walk, an exit): cleanup only.
             flows.inFlight.removeValue(forKey: request)
             flows.retiring.insert(seam)
-            flows.retiredBy.append("\(request) abandonment")
+            witness(.retiredBy, "\(request) abandonment")
             if !oneTerminal, why == .deadline { flows.endedTwice += 1 }
             return true
         }
         guard why == .deadline else {
             // `.keyEnded`: the instance's own end closed it; `.cancelled` the engine never asks.
+            // The record is live here only if the host ended a flow key itself, which §4.6 leaves
+            // to the engine: the instance would stay parked with no terminal event.
+            assertionFailure("flow engine: \(why) abandoned a live instance's request; flow keys are the engine's")
             flows.inFlight.removeValue(forKey: request)
             flows.retiring.insert(seam)
-            flows.retiredBy.append("\(request) abandonment")
+            witness(.retiredBy, "\(request) abandonment")
             return true
         }
         var staging = FlowStaging<Self>()
@@ -632,7 +679,7 @@ extension FlowHost {
         record.inFlight = nil
         flows.inFlight.removeValue(forKey: request)
         flows.retiring.insert(seam)
-        flows.retiredBy.append("\(request) abandonment")
+        witness(.retiredBy, "\(request) abandonment")
         let deadline = FlowError.deadline(link: seam.link)
         // §4.4's table: a request's deadline takes the kind's order (a handler routes it first).
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
@@ -701,9 +748,11 @@ extension FlowHost {
     /// `flowEndAll` from a mail's step (a land failure that ends the core).
     package mutating func flowEndAll(_ mail: inout MailTurn<Self>) { flowEndAll(&mail.turn) }
 
-    /// The request `seam` names, if the table still holds it as current: the instance, its
-    /// generation and its open request, and the scope's fence (should 2).
+    /// The request `seam` names, if the table still holds it as current and the land hasn't
+    /// failed: the instance, its generation and its open request, and the scope's fence (should 2).
     package func flowCurrentRequest(_ seam: FlowSeam) -> RequestID? {
+        // Fail-stop: once the failure is recorded, no worker acts on the land (§4.8).
+        if rule(.failStop), flows.landFailure != nil, !mutant(.actIgnoresFailure) { return nil }
         if mutant(.refuseEveryAct) { return nil }
         guard let record = flows.records[seam.instance], record.generation == seam.generation,
               let request = record.inFlight, flows.inFlight[request] == seam else { return nil }
@@ -728,7 +777,9 @@ extension FlowHost {
         if let commit = definition.commitLink, record.link > commit { return false }
         if flowCallerFlag(caller, turn.behavior) { return true }
         guard rule(.liveCallerCancel) else { return record.releasedCancelled }
+        #if DEBUG
         if mutant(.flagOnlyCancel) { return turn.callerCancelFlag(caller) }
+        #endif
         return !turn.callerWaits(caller)
     }
 
@@ -763,21 +814,19 @@ extension FlowHost {
         switch failed {
         case .refused:
             return .cancelled
-        case .ended:
-            return rule(.waitKeepsItsOutcome) ? .drain : .cancelled
         case .expired:
             guard rule(.waitKeepsItsOutcome) else { return .cancelled }
             return rule(.oneTerminalPerRequest) ? (seamExit(record, id, failure: timeout, &turn) ?? .failure(timeout)) : .failure(timeout)
         }
     }
 
-    /// The one dispatcher for both validated link forms (should 1): `validate` then `apply`, back
-    /// to back. It takes no `Turn`, so nothing can be filed, armed, queued or answered between
-    /// the two. Returns the refusal, which the caller routes to the exit; nil: applied.
+    /// The one dispatcher for both validated link forms (should 1): the link's `FlowDecision`,
+    /// whose `validate` and `apply` run back to back (D32). It takes no `Turn`, so nothing can
+    /// be filed, armed, queued or answered between the two. Returns the refusal, which the
+    /// caller routes to the exit; nil: applied.
     mutating func decide(
         _ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ input: FlowValue,
-        _ validate: (Self, FlowValue) -> FlowVerdict<FlowValue>,
-        _ apply: (inout Self, FlowValue, FlowValue) -> FlowValue,
+        _ decision: FlowDecision<Self>,
         supersedes: ((FlowValue) -> FlowScope)?, takesHold: String?,
         _ staging: inout FlowStaging<Self>
     ) -> (any Error)? {
@@ -786,12 +835,12 @@ extension FlowHost {
             record.scope = scope
             staging.claims.append((scope, id))
         }
-        switch validate(self, input) {
-        case .accept(let plan):
-            record.value = apply(&self, input, plan)
+        switch decision.run(&self, input) {
+        case .success(let value):
+            record.value = value
             if let takesHold { staging.provisionalHolds.append((id, takesHold)) }
             return nil
-        case .refuse(let error):
+        case .failure(let error):
             return error
         }
     }
@@ -805,8 +854,8 @@ extension FlowHost {
             case .apply(_, let apply):
                 record.value = apply(&self, record.value)
                 record.link += 1
-            case .validate(_, let supersedes, let takesHold, let validate, let apply):
-                if let refusal = decide(&record, id, record.value, validate, apply, supersedes: supersedes, takesHold: takesHold, &staging) {
+            case .validate(_, let supersedes, let takesHold, let decision):
+                if let refusal = decide(&record, id, record.value, decision, supersedes: supersedes, takesHold: takesHold, &staging) {
                     exit(record, id, .failure(refusal), &staging, &turn)
                     return
                 }
@@ -834,13 +883,14 @@ extension FlowHost {
                         let limit = rule(.deadlinesBeforeCheck) ? freshLimit(&record, timeout, &turn) : nil
                         staging.waits.append((id, caller, key, timeout, limit))
                     } else {
+                        // Rule off or mutant: filed in part 1 (an ended core's refusal isn't handled here).
                         let limit = freshLimit(&record, timeout, &turn)
-                        fileWait(&record, id, caller, key, limit, &turn)
+                        _ = fileWait(&record, id, caller, key, limit, &turn)
                     }
                     staging.writes[id] = record
                     return
                 }
-            case .prepare(_, let deadline, _, let prepare, _, _):
+            case .prepare(_, let deadline, _, let prepare, _):
                 let request = prepare(self, record.value)
                 if rule(.stageUntilCommit) {
                     // D27: the deadline's base is the batch's clock sample, taken here, before
@@ -851,7 +901,7 @@ extension FlowHost {
                     }
                     staging.requests.append((id, record.link, request, deadline))
                 } else {
-                    fileRequest(&record, id, record.link, request, deadline, &turn)
+                    _ = fileRequest(&record, id, record.link, request, deadline, &turn)
                 }
                 staging.writes[id] = record
                 return
@@ -881,7 +931,10 @@ extension FlowHost {
             case .framework(let error): answer = .failed(error)
             }
         }
-        flows.exitLog.append("\(id) \(flows.landFailure == nil ? kind.label : "framework(landFailed)")")
+        #if DEBUG
+        let exitLabel = flows.landFailure == nil ? kind.label : "framework(landFailed)"
+        witness(.exitLog, "\(id) \(exitLabel)")
+        #endif
         if let caller = record.caller {
             switch answer {
             case .done(let value): staging.replies.append((caller, .success(Self.flowReply(value))))
@@ -897,7 +950,9 @@ extension FlowHost {
 
 extension FlowHost {
     mutating func finishStep(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
-        if let failure = flowFinalCheck(turn.behavior) {
+        // Fail-stop: a recorded failure settles the step, whatever the check reads now.
+        let recorded = rule(.failStop) && !mutant(.finishTrustsCheck) ? flows.landFailure : nil
+        if let failure = recorded ?? flowFinalCheck(turn.behavior) {
             settle(&staging, failure, &turn)
         } else {
             // D27: the commit runs no injected code. It files its waits without their diagnostic
@@ -924,32 +979,56 @@ extension FlowHost {
         return .until(deadline)
     }
 
+    /// Files `request` for the instance's key. False: the core refused it, because the key
+    /// never started or is gone (a begin that stepped after `endAll`).
     mutating func fileRequest(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ link: Int,
-                              _ request: FlowRequest, _ deadline: Duration?, _ turn: inout Turn<Self>) {
-        guard let generation = record.generation else { return }
+                              _ request: FlowRequest, _ deadline: Duration?, _ turn: inout Turn<Self>) -> Bool {
+        guard let generation = record.generation else { return false }
         flows.nextFiling += 1
         let seam = FlowSeam(instance: id, generation: generation, link: link, filing: flows.nextFiling)
-        guard let filed = turn.request(Self.flowEffect(seam, request), for: Self.flowKey(id), deadline: deadline) else { return }
+        guard let filed = turn.request(Self.flowEffect(seam, request), for: Self.flowKey(id), deadline: deadline) else { return false }
         record.inFlight = filed
         flows.inFlight[filed] = seam
+        return true
+    }
+
+    /// A filing the ended core refused (a begin or a gate that stepped after `endAll`): the
+    /// instance can neither park nor resume, so it ends here, in the commit, with the framework's
+    /// `landClosed` and no exit body, and its holds and fence are released.
+    mutating func closeUnfiled(_ record: FlowRecord<Self>, _ id: FlowInstanceID,
+                               _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        if mutant(.unfiledLeftParked) { return }
+        flows.unfiledClosed += 1
+        for hold in record.holds {
+            flowReleaseHold(hold, of: id)
+            witness(.holdsReleased, "\(id) \(hold)")
+        }
+        if let scope = record.scope, flows.latest[scope] == id { flows.latest.removeValue(forKey: scope) }
+        flows.records.removeValue(forKey: id)
+        witness(.exitLog, "\(id) framework(landClosed)")
+        if let caller = record.caller { staging.replies.append((caller, .failure(FlowError.landClosed))) }
     }
 
     /// Files a gate's wait with `limit`, through the core's path that reports nothing (D27: the
     /// engine reports it after the commit). A wake's re-filing passes the deadline the wait had.
+    /// False: the ended core refused the wait (`.refused(_, .ended)`), and the caller closes the
+    /// instance (`closeUnfiled`).
     mutating func fileWait(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ caller: InputID,
-                           _ key: BarrierKey, _ limit: WaitLimit?, _ turn: inout Turn<Self>) {
+                           _ key: BarrierKey, _ limit: WaitLimit?, _ turn: inout Turn<Self>) -> Bool {
         switch limit {
-        case .until(let deadline): flows.waitLimits.append("\(id) until \(deadline.nanoseconds / 1_000_000_000)s")
-        case .budget(let budget): flows.waitLimits.append("\(id) budget \(budget.components.seconds)s")
-        case nil: flows.waitLimits.append("\(id) none")
+        case .until(let deadline): witness(.waitLimits, "\(id) until \(deadline.nanoseconds / 1_000_000_000)s")
+        case .budget(let budget): witness(.waitLimits, "\(id) budget \(budget.components.seconds)s")
+        case nil: witness(.waitLimits, "\(id) none")
         }
         let failed: FlowWaitFailure
         switch turn.registerWait(caller, on: key, holding: id, limit: limit) {
         case .waiting:
             flows.waitsToReport += 1
-            return
-        case .refused(_, let why):
-            failed = why == .ended ? .ended : .refused
+            return true
+        case .refused(_, .ended):
+            return false
+        case .refused:
+            failed = .refused
         case .expired:
             failed = .expired
         }
@@ -959,6 +1038,7 @@ extension FlowHost {
         record.waitDeadline = nil
         record.resumeQueued = true
         turn.queue(Self.flowResumeInput(id), behind: Self.flowKey(id))
+        return true
     }
 
     /// Part 3: framework code only.
@@ -988,7 +1068,7 @@ extension FlowHost {
             // Holds: the record's, and the ones this step's applies took for it.
             for hold in record.holds + staging.provisionalHolds.filter({ $0.0 == id }).map(\.1) {
                 flowReleaseHold(hold, of: id)
-                flows.holdsReleased.append("\(id) \(hold)")
+                witness(.holdsReleased, "\(id) \(hold)")
             }
             if let scope = record.scope, flows.latest[scope] == id { flows.latest.removeValue(forKey: scope) }
             // MF-2: the walk is the request's terminal transition. Rev 0.3.3 left the request
@@ -998,7 +1078,7 @@ extension FlowHost {
                 let keeps = staging.isEndStep && mutant(.walkKeepsInFlight)
                 if let seam = keeps ? flows.inFlight[request] : flows.inFlight.removeValue(forKey: request) {
                     flows.retiring.insert(seam)
-                    flows.retiredBy.append("\(request) \(staging.isEndStep ? "walk" : "exit")")
+                    witness(.retiredBy, "\(request) \(staging.isEndStep ? "walk" : "exit")")
                 }
             }
             if let sequence = record.inputTurn { flows.inputTurns.removeValue(forKey: sequence) }
@@ -1008,17 +1088,22 @@ extension FlowHost {
         for (id, record) in staging.writes { flows.records[id] = record }
         for (id, link, request, deadline) in staging.requests {
             guard var record = flows.records[id] else { continue }
-            fileRequest(&record, id, link, request, deadline, &turn)
-            flows.records[id] = record
+            if fileRequest(&record, id, link, request, deadline, &turn) || mutant(.unfiledLeftParked) {
+                flows.records[id] = record
+            } else {
+                closeUnfiled(record, id, &staging, &turn)
+            }
         }
         for (id, caller, key, timeout, limit) in staging.waits {
             guard var record = flows.records[id] else { continue }
             // Rule off: the deadline is computed here, which reads the clock in the commit.
             let filed = limit ?? freshLimit(&record, timeout, &turn)
-            fileWait(&record, id, caller, key, filed, &turn)
-            flows.records[id] = record
+            if fileWait(&record, id, caller, key, filed, &turn) || mutant(.unfiledLeftParked) {
+                flows.records[id] = record
+            } else {
+                closeUnfiled(record, id, &staging, &turn)
+            }
         }
-        let earliest = staging.rewaits.compactMap { flows.records[$0]?.waitDeadline }.min()
         for id in staging.rewaits {
             guard var record = flows.records[id], let caller = record.caller, let key = record.waitKey else { continue }
             // MF-2: the original absolute deadline, with no remaining-time subtraction.
@@ -1028,12 +1113,15 @@ extension FlowHost {
             } else if mutant(.rewaitFullTimeout) {
                 limit = record.waitTimeout.map { .budget($0) }
             } else if mutant(.rewaitEarliestDeadline) {
-                limit = earliest.map { .until($0) }
+                limit = staging.rewaits.compactMap { flows.records[$0]?.waitDeadline }.min().map { .until($0) }
             } else {
                 limit = record.waitDeadline.map { .until($0) }
             }
-            fileWait(&record, id, caller, key, limit, &turn)
-            flows.records[id] = record
+            if fileWait(&record, id, caller, key, limit, &turn) || mutant(.unfiledLeftParked) {
+                flows.records[id] = record
+            } else {
+                closeUnfiled(record, id, &staging, &turn)
+            }
         }
         for (sequence, id) in staging.inputTurns {
             flows.inputTurns[sequence] = id
@@ -1047,11 +1135,11 @@ extension FlowHost {
     /// A failed final check (§4.8): nothing commits, and no exit body runs from here on.
     mutating func settle(_ staging: inout FlowStaging<Self>, _ failure: String, _ turn: inout Turn<Self>) {
         flows.settlements += 1
-        flows.landFailure = failure
+        recordFailure(failure)
         // The provisional holds reached no record: released here.
         for (id, hold) in staging.provisionalHolds {
             flowReleaseHold(hold, of: id)
-            flows.holdsReleased.append("\(id) \(hold)")
+            witness(.holdsReleased, "\(id) \(hold)")
         }
         guard rule(.settleOnFailedCheck) else { return }
         // MF-3: the events this step consumed won't come again, so each instance waits for the
@@ -1092,10 +1180,10 @@ extension FlowHost {
             let record = flows.records.removeValue(forKey: id)
             let caller = record?.caller ?? staging.writes[id]?.caller ?? staging.removed.first(where: { $0.0 == id })?.1.caller
             if let caller { turn.reply(to: caller, .failure(FlowError.landFailed(failure))) }
-            flows.exitLog.append("\(id) framework(landFailed)")
+            witness(.exitLog, "\(id) framework(landFailed)")
             for hold in record?.holds ?? [] {
                 flowReleaseHold(hold, of: id)
-                flows.holdsReleased.append("\(id) \(hold)")
+                witness(.holdsReleased, "\(id) \(hold)")
             }
             if let scope = record?.scope, flows.latest[scope] == id { flows.latest.removeValue(forKey: scope) }
             turn.end(Self.flowKey(id))
@@ -1106,16 +1194,16 @@ extension FlowHost {
         _ = turn.release(where: { _ in true })
         for id in flows.records.keys.sorted() {
             guard let record = flows.records.removeValue(forKey: id) else { continue }
-            flows.exitLog.append("\(id) framework(landFailed)")
+            witness(.exitLog, "\(id) framework(landFailed)")
             if let caller = record.caller { turn.reply(to: caller, .failure(FlowError.landFailed(failure))) }
             for hold in record.holds {
                 flowReleaseHold(hold, of: id)
-                flows.holdsReleased.append("\(id) \(hold)")
+                witness(.holdsReleased, "\(id) \(hold)")
             }
             if let scope = record.scope, flows.latest[scope] == id { flows.latest.removeValue(forKey: scope) }
             if let request = record.inFlight, let seam = flows.inFlight.removeValue(forKey: request) {
                 flows.retiring.insert(seam)
-                flows.retiredBy.append("\(request) walk")
+                witness(.retiredBy, "\(request) walk")
             }
             if let sequence = record.inputTurn { flows.inputTurns.removeValue(forKey: sequence) }
         }
@@ -1132,12 +1220,14 @@ extension TurnActor where M: FlowHost {
     /// key still at the seam's generation), since the core closes a request before the step
     /// that updates the table, and a caller between steps can see that gap.
     package func flowAct(_ seam: FlowSeam, _ body: () -> Void) -> Bool {
-        guard let request = core.read({ $0.flowCurrentRequest(seam) }) else { return false }
-        let mirrorOnly = core.read { $0.mutant(.actReadsMirrorOnly) }
+        let (current, mirrorOnly, skipsBody) = core.read {
+            ($0.flowCurrentRequest(seam), $0.mutant(.actReadsMirrorOnly), $0.mutant(.actSkipsBody))
+        }
+        guard let request = current else { return false }
         guard mirrorOnly || (core.rt.open[request] != nil && core.rt.live[M.flowKey(seam.instance)] == seam.generation.raw) else {
             return false
         }
-        if core.read({ $0.mutant(.actSkipsBody) }) { return true }
+        if skipsBody { return true }
         body()
         return true
     }
