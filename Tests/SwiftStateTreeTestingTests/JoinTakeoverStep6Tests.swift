@@ -649,4 +649,69 @@ struct JoinTakeoverStep6Tests {
         #expect(joinedAt == leftAt + 1, "OnLeave ran in tick \(leftAt), the new OnJoin in tick \(joinedAt)")
         await keeper.forceShutdown()
     }
+
+    /// One ignored firing, two reservations: the restart waits for the last one's end.
+    @Test("two takeovers abandoned after one ignored firing of the empty-room timer: the first one's end arms nothing, the last one's starts the timer over")
+    func emptyRoomTimerStartsOverOnlyAtTheLastReservationsEnd() async throws {
+        let keeper = LandKeeper<TakeoverState>(
+            definition: takeoverLand(tick: true, destroyAfter: .milliseconds(1)), initialState: TakeoverState(),
+            autoStartLoops: false, landID: "takeover-timer-two:\(UUID().uuidString)"
+        )
+        func session(_ player: String) -> PlayerSession { PlayerSession(playerID: player, isVerified: true) }
+        _ = try await keeper.join(session: session("p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        _ = try await keeper.join(session: session("p2"), clientID: ClientID("c"), sessionID: SessionID("c"), services: LandServices())
+        let first = Task { try await keeper.join(session: session("p1"), clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices()) }
+        try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) })
+        let second = Task { try await keeper.join(session: session("p2"), clientID: ClientID("d"), sessionID: SessionID("d"), services: LandServices()) }
+        try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p2"), count: 1) })
+        #expect(await keeper.playerCount() == 0, "control: both kicks removed their players")
+        let fired = try #require(await keeper.destroyTimerForTesting(), "the queued leave of the last player arms the timer")
+        guard case .finished = await raceDeadline(testHangBound, { await fired.value }) else {
+            Issue.record("the timer's firing wasn't answered")
+            await keeper.forceShutdown()
+            return
+        }
+        #expect(!keeper.isDraining, "the timer destroyed the land during two takeovers")
+
+        first.cancel()
+        _ = await first.result
+        #expect(await keeper.destroyTimerForTesting() == fired, "the first reservation's end armed a timer while another reservation stands")
+        #expect(!keeper.isDraining)
+
+        second.cancel()
+        _ = await second.result
+        let restarted = try #require(await keeper.destroyTimerForTesting())
+        #expect(restarted != fired, "the last reservation's end didn't start the timer over")
+        guard case .finished = await raceDeadline(testHangBound, { await restarted.value }) else {
+            Issue.record("the restarted timer never ended")
+            await keeper.forceShutdown()
+            return
+        }
+        #expect(keeper.isDraining, "the empty land wasn't destroyed after both takeovers were abandoned")
+    }
+
+    /// A join that waits for a queued leave (no resolver: its OnLeave input is already
+    /// appended) is answered by a shutdown, with no tick stepped.
+    @Test("a rejoin that waits for a queued leave's tick is answered landShuttingDown by a shutdown, with no tick")
+    func shutdownAnswersAJoinWaitingForAQueuedLeave() async throws {
+        let keeper = LandKeeper<TakeoverState>(definition: takeoverLand(tick: true), initialState: TakeoverState(), autoStartLoops: false)
+        let p1 = PlayerSession(playerID: "p1", isVerified: true)
+        _ = try await keeper.join(session: p1, clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        await keeper.stepTickOnce()
+        try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a"))
+        let rejoin = Task {
+            try await keeper.join(session: p1, clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
+        }
+        try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }, "the rejoin never waited for the leave")
+        await keeper.forceShutdown()
+        guard case .finished(.success(let result)) = await raceDeadline(testHangBound, { await rejoin.result }) else {
+            Issue.record("the shutdown left the join parked")
+            return
+        }
+        guard case .failure(let error) = result, case .landShuttingDown? = error as? JoinError else {
+            Issue.record("the waiting join ended with \(result)")
+            return
+        }
+        #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
+    }
 }
