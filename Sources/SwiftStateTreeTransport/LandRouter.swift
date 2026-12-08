@@ -331,8 +331,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         setPhase(.awaitingJoin, for: sessionID)  // Initialize handshake state
         sessionToConnectionGeneration[sessionID] = await transport.connectionGeneration(for: sessionID)
         
+        // A connect replaces the authentication cached for the session ID, nil included (#1159):
+        // a connection that reuses an ID doesn't inherit an earlier one's identity.
+        sessionToAuthInfo[sessionID] = authInfo
         if let authInfo = authInfo {
-            sessionToAuthInfo[sessionID] = authInfo
             logger.info("Client connected (authenticated): session=\(sessionID.rawValue), clientID=\(clientID.rawValue), playerID=\(authInfo.playerID)")
         } else {
             logger.info("Client connected: session=\(sessionID.rawValue), clientID=\(clientID.rawValue)")

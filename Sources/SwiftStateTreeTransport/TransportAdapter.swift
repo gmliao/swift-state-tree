@@ -1336,8 +1336,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     func _onConnectImpl(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo? = nil) async {
-        // Register client with membership coordinator
-        membershipCoordinator.registerClient(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
+        // A connect replaces the authentication cached for the session ID, nil included (#1159).
+        membershipCoordinator.connectClient(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
 
         // Store JWT payload information if provided (e.g., from JWT validation)
         // This will be used during join request to populate PlayerSession

@@ -417,3 +417,100 @@ struct JoinByNameOnTheWireTests {
         #expect(await keeper.currentState().players == [PlayerID("p2"): "Joined"])
     }
 }
+
+// MARK: - A connect replaces the cached authentication (#1159)
+
+/// The adapter and the router each cache a session's authentication by session ID. A connect
+/// writes what it carried, nil included: a connection that reuses an ID (a transport must not,
+/// and the stock one refuses it; this is for one that does) never inherits the identity an
+/// earlier connection had under that ID. With #1097 step 6 an inherited identity would also be
+/// a verified one.
+@Suite("A connect replaces the authentication cached for its session ID (#1159)", .timeLimit(.minutes(1)))
+struct ConnectReplacesCachedAuthenticationTests {
+    private func makeAdapter() async -> (LandKeeper<RouterTestState>, TransportAdapter<RouterTestState>) {
+        let definition = Land("identity-cache", using: RouterTestState.self) { Rules {} }
+        let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
+        let adapter = TransportAdapter<RouterTestState>(keeper: keeper, transport: WebSocketTransport(), landID: "identity-cache")
+        return (keeper, adapter)
+    }
+
+    @Test("Adapter: a connect with no authentication, on an ID an authenticated connection used, doesn't get that connection's player")
+    func adapterConnectWithoutAuthenticationClearsTheCache() async throws {
+        let (keeper, adapter) = await makeAdapter()
+        let session = SessionID("s-reused")
+        await adapter.onConnect(sessionID: session, clientID: ClientID("c-old"), authInfo: AuthenticatedInfo(playerID: "old"))
+        await adapter.onConnect(sessionID: session, clientID: ClientID("c-new"), authInfo: nil)
+
+        let named = await adapter.preparePlayerSession(sessionID: session, clientID: ClientID("c-new"), requestedPlayerID: "new", deviceID: nil, metadata: nil, authInfo: nil)
+        #expect(named.playerID == "new", "\(named)")
+        #expect(!named.isVerified)
+        let guest = await adapter.preparePlayerSession(sessionID: session, clientID: ClientID("c-new"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        #expect(guest.playerID != "old", "\(guest)")
+        #expect(guest.isGuest)
+        #expect(!guest.isVerified)
+        await keeper.forceShutdown()
+    }
+
+    @Test("Adapter: a connect with another player's authentication replaces the cached one")
+    func adapterConnectWithOtherAuthenticationReplacesTheCache() async throws {
+        let (keeper, adapter) = await makeAdapter()
+        let session = SessionID("s-reused")
+        await adapter.onConnect(sessionID: session, clientID: ClientID("c-old"), authInfo: AuthenticatedInfo(playerID: "old"))
+        await adapter.onConnect(sessionID: session, clientID: ClientID("c-new"), authInfo: AuthenticatedInfo(playerID: "other"))
+        let prepared = await adapter.preparePlayerSession(sessionID: session, clientID: ClientID("c-new"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        #expect(prepared.playerID == "other")
+        #expect(prepared.isVerified)
+        await keeper.forceShutdown()
+    }
+
+    /// The control: on one connection the cache is what later calls read. A registration that
+    /// carries no authentication is not a connect, and clears nothing.
+    @Test("Control: a connection keeps its authentication across its join and a later registration without one")
+    func oneConnectionKeepsItsAuthentication() async throws {
+        let (keeper, adapter) = await makeAdapter()
+        let session = SessionID("s-one"), client = ClientID("c-one")
+        await adapter.onConnect(sessionID: session, clientID: client, authInfo: AuthenticatedInfo(playerID: "p1"))
+        let first = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        #expect(first.playerID == "p1" && first.isVerified)
+        _ = try await adapter.performJoin(playerSession: first, clientID: client, sessionID: session, authInfo: nil)
+        await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil)
+        let later = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        #expect(later.playerID == "p1", "\(later)")
+        #expect(later.isVerified)
+        await keeper.forceShutdown()
+    }
+
+    /// The router's cache: the first connection under the ID carried a token and didn't join.
+    /// The second carries none and names another player. With the cached token it would be
+    /// refused as naming a player other than the token's (`JOIN_PLAYER_MISMATCH`).
+    @Test("Router: a connection with no authentication, on an ID a token's connection used, joins as the player it names")
+    func routerConnectWithoutAuthenticationClearsTheCache() async throws {
+        let (_, router, manager) = try await LandRouterTests().setupRouter()
+        let session = SessionID("s-router-reused")
+        await router.onConnect(sessionID: session, clientID: ClientID("c-old"), authInfo: AuthenticatedInfo(playerID: "old"))
+        // The same ID connects again, as a transport that reuses IDs would report it.
+        await router.onConnect(sessionID: session, clientID: ClientID("c-new"), authInfo: nil)
+        await router.onMessage(routerJoin(playerID: "new"), from: session)
+        let landID = try #require(await router.getBoundLandID(for: session), "the second connection's join was refused")
+        let container = try #require(await manager.getLand(landID: landID))
+        #expect(await container.keeper.currentState().players == [PlayerID("new"): "Joined"])
+        #expect(await container.transportAdapter.membershipSessionIDs(for: PlayerID("new")) == [session])
+    }
+
+    /// What this fix doesn't change: while the first connection is still joined under the ID,
+    /// the router runs no second join for it ("already joined session"), so the second
+    /// connection gets neither the old player nor a new one. Reusing an ID that is still in
+    /// use isn't a reconnect (a transport must not do it).
+    @Test("Router: while the first connection is still joined under the ID, a second connection's join isn't run")
+    func routerRunsNoSecondJoinOnAJoinedID() async throws {
+        let (_, router, manager) = try await LandRouterTests().setupRouter()
+        let session = SessionID("s-router-joined")
+        await router.onConnect(sessionID: session, clientID: ClientID("c-old"), authInfo: AuthenticatedInfo(playerID: "old"))
+        await router.onMessage(routerJoin(playerID: nil), from: session)
+        let landID = try #require(await router.getBoundLandID(for: session))
+        let container = try #require(await manager.getLand(landID: landID))
+        await router.onConnect(sessionID: session, clientID: ClientID("c-new"), authInfo: nil)
+        await router.onMessage(routerJoin(playerID: "new"), from: session)
+        #expect(await container.keeper.currentState().players == [PlayerID("old"): "Joined"])
+    }
+}
