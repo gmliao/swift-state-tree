@@ -37,20 +37,32 @@ session and ending the old one). Two readers of that gap behaved wrongly:
 - **The empty-room timer.** The land had no player in the gap. A `DestroyWhenEmpty` timer
   shorter than the tick fired there and destroyed the land in the middle of the takeover.
 
-Neither is a bug in the code that moved. Each is a reader that relied on the gap being zero.
+A third reader was found in review:
+
+- **The player's slot.** It was released by the old session's disconnect, which found the
+  session still a member. With the session retired at the kick, a takeover that fails
+  afterwards leaves no session whose end releases the slot.
+
+None is a bug in the code that moved. Each is a reader that relied on the gap being zero, or
+on the old session still being a member at a later event.
 
 ## Fix
 
 - The old session is retired in the keeper's removal step, through a synchronous call on the
   transport port (`retireSessionInStep`), not at the admission.
-- The timer's firing does nothing while a join's reservation is held, and the reservation's
-  end starts the timer over when it leaves the room empty.
+- The timer's firing does nothing while a join's reservation is held. The end of the last
+  reservation starts the timer over, and only after a firing was ignored for one
+  (see `2026-12-09-a-new-arm-site-of-a-timer-inherits-none-of-the-old-sites-preconditions.md`).
+- The slot is kept at the retirement and released at the exit of the join that took over,
+  when that join left the player with no session.
 
 ## The rule
 
 When a change moves a step later (or splits one step into two), write down the state that is
 now visible in between, and search for every reader of it: other modules, timers, the sync
 phase, guards on "empty". Each reader gets a case that holds the system inside the window.
+Search also for cleanup that a later event did on the state's behalf (a disconnect that
+released something because the session was still a member).
 
 ## The testing trap
 

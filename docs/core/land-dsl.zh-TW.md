@@ -52,19 +52,23 @@ Land("demo", using: GameState.self) {
 
 接管依固定的順序進行：
 
-1. 舊的 session 被移除，它的連線以代碼 4017（`superseded`）關閉。從這裡開始，舊的 session 不會再收到任何更新。
+1. 舊的 session 被移除，它的連線以代碼 4017（`superseded`）關閉。從這裡開始，舊的 session 不會再收到任何更新，也不會收到任何 event。`OnLeave` 送給離開玩家的 event 不會送到舊的連線；它的 client 收到的是關閉代碼。
 2. 舊 session 的 `OnLeave` 執行：先是它的 resolver，再是 handler 的寫入。
 3. 新 session 的 join 繼續：它的 `OnJoin` resolver 在第 2 步的寫入之後才開始，所以讀得到 `OnLeave` 存下的內容。
 4. 新 session 的 `OnJoin` 執行。
 
-在有 `Tick` 的 land 上，第 2 步的寫入與第 4 步的寫入發生在不同的 tick。其他玩家看到的接管是先離開、再加入，兩者至少相隔一個 tick。例：列出 land 內玩家的計分板上，這位玩家的那一列會在一次更新中消失，在之後的一次更新中回來。
+在有 `Tick` 的 land 上，第 2 步的寫入與第 4 步的寫入發生在不同的 tick。在兩者之間執行的 sync 會讓其他玩家看到先離開、再加入。例：列出 land 內玩家的計分板上，這位玩家的那一列會在一次更新中消失，在之後的一次更新中回來。限制：這兩次更新不保證分開送達。當 `Sync(every:)` 比 tick 慢，或較慢的 client 的 frame 被合併時，玩家看到的是一次更新，內容是兩者相抵後的變化。
+
+沒有接管時，順序也相同。玩家離開後，在那次離開的 `OnLeave` 套用之前再次加入（在一個 tick 之內重新連線），新的 join 會等它：`OnLeave` 在一個 tick 套用，新的 `OnJoin` 在下一個 tick 套用。其他玩家在這裡看到的同樣是先離開、再加入。
+
+join 在第 3 步等待套用第 2 步寫入的那個 tick 時，這個 land 其他的 join、leave 與斷線會排在它後面等。限制：在 tick 較慢的 land 上，一次接管或這樣的重新連線，最多會讓它們延後一個 tick 的間隔。
 
 想在接管前後保留玩家資料的 land 有兩種做法：
 
 - 不在 `OnLeave` 裡刪除。把資料留在玩家 ID 之下，並把玩家標記為離開；`OnJoin` 會在那裡找到它。
-- 在 `OnLeave` 裡儲存，在 `OnJoin` 的 resolver 裡載入。第 3 步保證載入在儲存之後執行。
+- 在 `OnLeave` 或它的 resolver 裡儲存，在 `OnJoin` 的 resolver 裡載入。第 3 步保證載入在 handler 對 land 狀態的寫入之後、也在 `OnLeave` 的 resolver 做完的工作之後執行。handler 只是啟動、之後才完成的儲存，不在第 3 步保證的順序之內。
 
-限制：第 1 步不會等新的 join 成功。如果新的 join 之後失敗（例如它的 `OnJoin` resolver 丟出錯誤），舊的 session 仍然是關閉的，它的 `OnLeave` 也已經執行，所以這位玩家不在 land 裡，直到有 client 再次加入。
+限制：第 1 步不會等新的 join 成功。如果新的 join 之後失敗（例如它的 `OnJoin` resolver 丟出錯誤），舊的 session 仍然是關閉的，第 2 步也照樣發生，所以這位玩家不在 land 裡，直到有 client 再次加入。如果 `OnLeave` 自己的 resolver 失敗，它的 handler 的寫入會被丟棄：這位玩家不在 land 裡，而 handler 原本會改動的內容維持原樣。
 
 ## ClientEvents / ServerEvents
 
