@@ -44,6 +44,7 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 |--------|------|
 | **SwiftStateTree** | Core DSL: `Land`, `@Sync`, `StateTree`, `Runtime`, `SchemaGen`, macros (`@StateNodeBuilder`, `@Payload`) |
 | **SwiftStateTurns** | Turn core: `TurnActor`, `TurnCore`, `@PlainData` (its macros in `SwiftStateTurnsMacros`); a dependency of SwiftStateTree, its MessagePack target and Transport |
+| **SwiftStateTurnsTesting** | Test support, `package` only: the turn driver a test harness is built on (settle, check, step; bounds; failure messages). `SwiftStateTreeTesting`'s `KeeperTestHarness` uses it |
 | **SwiftStateTreeTransport** | Framework-agnostic layer: `WebSocketTransport`, `TransportAdapter`, `LandManager`, `LandRouter`, `LandTypeRegistry`, `LandRealm` |
 | **SwiftStateTreeNIO** | NIO hosting: `NIOLandHost` (actor), `NIOLandServer`, `NIOWebSocketServer`, `NIOAdminRoutes`, `ReevaluationFeature` |
 | **SwiftStateTreeNIOProvisioning** | Optional middleware for control-plane registration (`ProvisioningHTTPClient`) |

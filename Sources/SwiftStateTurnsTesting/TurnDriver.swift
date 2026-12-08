@@ -31,6 +31,9 @@ package enum SettleOutcome: Sendable, Equatable {
     case ended
     /// The hang bound ran out first.
     case hung
+    /// The machine rests, but in a state the harness doesn't drive (a timer armed that would
+    /// fire on its own); the text names it.
+    case unsupported(String)
 }
 
 /// A gate a task waits on until it is opened. Opening is idempotent; a wait on an open gate
@@ -173,6 +176,8 @@ package enum TurnDriver {
             case .ended:
                 if try await whenEnded() { return stepped }
                 throw HarnessFailure("awaited \(what); settling before \(next): the land ended")
+            case let .unsupported(why):
+                throw HarnessFailure("awaited \(what); settling before \(next): \(why)")
             case .hung:
                 throw HarnessFailure("awaited \(what); settling before \(next): not settled after \(hangBound); \(await standing()); hold it or let it finish")
             }

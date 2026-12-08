@@ -63,10 +63,13 @@ package struct KeeperHarnessStanding: Sendable, Equatable {
     /// Settle waits that parked, and that left (answered, withdrawn or ended), since the start.
     package var settleWaitParks = 0
     package var settleWaitExits = 0
+    /// The core's armed timers (`TurnWork.timers`): a barrier wait's timeout among them.
+    package var timersArmed = 0
 
     package init() {}
 
-    init(joinsArrived: Int, joinsFinished: Int, effectsInFlight: Int, heldRuns: Int, settleWaitParks: Int, settleWaitExits: Int) {
+    init(joinsArrived: Int, joinsFinished: Int, effectsInFlight: Int, heldRuns: Int, settleWaitParks: Int, settleWaitExits: Int, timersArmed: Int) {
+        self.timersArmed = timersArmed
         self.joinsArrived = joinsArrived
         self.joinsFinished = joinsFinished
         self.effectsInFlight = effectsInFlight

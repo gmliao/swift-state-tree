@@ -68,8 +68,9 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         hasTicks = definition.lifetimeHandlers.tickHandler != nil
         port = keeper.testPort
         self.hangBound = hangBound
-        // Resolver deadlines off: a held run isn't at rest while a wall-clock deadline is armed
-        // on it. The run's own task takes the setting, whichever task began the call.
+        // Resolver deadlines off, for join, leave and action runs: a run a test holds or gates
+        // isn't at rest while a wall-clock deadline is armed on it. The run's own task takes the
+        // setting, whichever task began the call.
         await port.attach(KeeperHarnessSeams(resolverHold: { [weak self] kind in await self?.park(kind) }, resolverDeadlinesOff: true))
     }
 
@@ -84,9 +85,15 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     /// without the test, as the keeper's own wait answers it.
     package func settle() async -> SettleOutcome {
         switch await port.settle(joinsBegun: shared.withLock { $0.joinsBegun }, within: hangBound) {
-        case .settled: .settled
-        case .ended: .ended
-        case .hung: .hung
+        case .settled:
+            // The keeper arms no core timer on a land this harness builds: it has no `turn.timer`,
+            // and its one barrier wait with a timeout is the debug freeze's, which the harness
+            // doesn't drive. An armed timer would fire on its own between a settle and a step,
+            // so one that appears is refused here, by name, instead of varying a tick count.
+            let timers = await port.standing().timersArmed
+            return timers == 0 ? .settled : .unsupported("\(timers) core timer(s) armed (a frozen land, or a wait with a timeout); the harness doesn't drive a land whose timers fire on their own")
+        case .ended: return .ended
+        case .hung: return .hung
         }
     }
 
@@ -105,6 +112,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         switch await settle() {
         case .settled: return
         case .ended: throw HarnessFailure("\(what): the land ended")
+        case let .unsupported(why): throw HarnessFailure("\(what): \(why)")
         case .hung: throw HarnessFailure("\(what): not settled after \(hangBound); \(await standing()); hold it or let it finish")
         }
     }
@@ -149,8 +157,13 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     package func reply(of call: HarnessCall<JoinDecision>, within bound: StepBound = .ticks(8)) async throws -> JoinDecision {
         let giveUp = giveUp
         _ = try await advance(awaiting: "\(call.label)'s reply", within: bound) {
-            // The keeper answered `joinsFinished` joins; their tasks end without a step. Once
-            // that many have, each call's own flag is exact.
+            // The keeper has no ticket per join until #1097 step 6, so it can't say which join
+            // a step answered, only how many: `joinsFinished`. Their tasks end without a step,
+            // so once that many of the harness's calls have ended, each call's own flag is
+            // exact. What this can't tell apart: the order of two joins that one step answers.
+            // A join refused before it stepped is in that count through the keeper's note
+            // (`joinNotTaken`); when the core is closed and refuses the note too, the settle
+            // answers `ended` and `whenEnded` below reads the call itself.
             let finished = await self.port.standing().joinsFinished
             guard await self.callsEnded.wait(atLeast: finished, giveUp: giveUp) else { return false }
             return call.isEnded
@@ -176,7 +189,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     }
 
     /// An action through `submitAction`, which returns at intake: the response, or "pending"
-    /// with the sequence `result(of:)` reads. Then a settle. The
+    /// with the sequence `jobAnswer(of:)` reads. Then a settle. The
     /// keeper's other entry waits for a pending job's result, which on a tick land needs a tick
     /// the harness doesn't step until this returns.
     package func send<A: ActionPayload>(_ action: A, from player: String, client: String) async throws -> ActionSubmission {
@@ -187,9 +200,11 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         return submission
     }
 
-    /// A pending action's outcome, as the keeper's `awaitActionResult` gives it: the ACK on a
-    /// tick land, the handler's response on a tickless one, or the rejection or resolver error.
-    package func result(of sequence: Int64) async throws -> InputOutcome {
+    /// A pending action's job answer, as production's `awaitActionResult` gives it: an ACK on a
+    /// tick land (the handler's response goes to the sender through the transport, after the
+    /// tick that applies the action), the handler's response on a tickless one, or the
+    /// rejection or resolver error.
+    package func jobAnswer(of sequence: Int64) async throws -> InputOutcome {
         let keeper = keeper
         let call = Task { try await keeper.awaitActionResult(sequence: sequence) }
         let done = HarnessGate()

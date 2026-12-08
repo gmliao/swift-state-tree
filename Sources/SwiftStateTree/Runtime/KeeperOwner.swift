@@ -462,7 +462,8 @@ extension LiveLandTurns {
         return KeeperHarnessStanding(
             joinsArrived: hooks.harnessJoinsArrived, joinsFinished: hooks.harnessJoinsFinished,
             effectsInFlight: pendingWork(.effects), heldRuns: hooks.harnessHeldRuns,
-            settleWaitParks: hooks.testWaitParks[.settled, default: 0], settleWaitExits: hooks.testWaitExits[.settled, default: 0])
+            settleWaitParks: hooks.testWaitParks[.settled, default: 0], settleWaitExits: hooks.testWaitExits[.settled, default: 0],
+            timersArmed: pendingWork(.timers))
     }
 
     /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in

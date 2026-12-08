@@ -11,6 +11,8 @@ import Foundation
 import Testing
 import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
+@testable import SwiftStateTreeTesting
+import SwiftStateTurnsTesting
 
 @StateNodeBuilder
 struct HandoffState: StateNodeProtocol {
@@ -108,58 +110,35 @@ private func makeHandoffDefinition(tick: Bool) -> LandDefinition<HandoffState> {
     }
 }
 
-private func joinAs(_ keeper: LandKeeper<HandoffState>, _ player: String, client: String) async throws {
-    let decision = try await keeper.join(
-        session: PlayerSession(playerID: player),
-        clientID: ClientID(client),
-        sessionID: SessionID(client),
-        services: LandServices()
-    )
-    guard case .allow = decision else {
-        Issue.record("the join of \(player) as \(client) was denied")
-        return
-    }
-}
-
-@Suite("A takeover's rejoin reads what the old session's leave saved (#1097 §4.6)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A takeover's rejoin reads what the old session's leave saved (#1097 §4.6)", .timeLimit(.minutes(1)))
 struct TakeoverHandoffTests {
+    /// Driven through the keeper's test harness (#1136): the old session's save is held on a
+    /// harness hold, the land settles with it parked, and ticks are stepped only at settled
+    /// points, so the test names no tick count of its own.
     @Test("the rejoin's OnJoin resolver reads the old session's save, and its OnJoin sees it", arguments: [false, true])
     func rejoinReadsTheOldSessionsSave(tick: Bool) async throws {
         let landID = "takeover-handoff:\(tick ? "tick" : "tickless"):\(UUID().uuidString)"
-        let keeper = LandKeeper<HandoffState>(
-            definition: makeHandoffDefinition(tick: tick),
-            initialState: HandoffState(),
-            autoStartLoops: false,
-            landID: landID
-        )
+        let land = try await KeeperTestHarness(makeHandoffDefinition(tick: tick), initialState: HandoffState(), landID: landID)
         let store = HandoffStores.store(for: landID)
-        defer { store.gate.open() }
-
-        try await joinAs(keeper, "p1", client: "a")
-        if tick { await keeper.stepTickOnce() }
-        #expect(await keeper.currentState().loaded == ["p1:a=none"])
-
-        // The rejoin kicks session a; a's save is held in its OnLeave resolver. The kick's leave
-        // starts in the rejoin's step, so the rejoin's state is settled once the save arrives.
-        let rejoin = Task { try await joinAs(keeper, "p1", client: "b") }
-        #expect(await store.gate.waitForArrivals(1), "the old session's save is held in its OnLeave resolver")
-        let insertedEarly = await keeper.playerCount() != 0
-        #expect(!insertedEarly, "the rejoin was admitted before the old session's leave completed")
-        if insertedEarly {
-            // The rejoin went on without the leave, and its OnJoin load was requested in the same
-            // step: wait for that read, so the stale value it took is what the checks below see.
-            #expect(await store.loads.waitForArrivals(2))
-        }
-
         store.gate.open()
-        guard await withinHangBound({ _ = try? await rejoin.value }) else {
-            Issue.record("the rejoin never returned after the old session's save was released")
-            return
-        }
-        try await rejoin.value
-        if tick { await keeper.stepTickOnce() }
+
+        try await land.join("p1", client: "a")
+        try await land.advance(until: "p1's load as a", within: .ticks(2)) { $0.loaded == ["p1:a=none"] }
+
+        // The rejoin kicks session a, whose save parks on the hold before it writes.
+        land.hold(.onLeave)
+        let rejoin = land.begin(join: "p1", client: "b")
+        #expect(try await land.state.loaded == ["p1:a=none"])
+        #expect(await land.keeper.playerCount() == 0, "the rejoin was admitted before the old session's leave completed")
+        #expect(store.reads == ["p1:a=none"], "the rejoin read the store before the old session saved")
+        #expect(!rejoin.isEnded)
+
+        await land.release(.onLeave)
+        _ = try await land.reply(of: rejoin, within: .ticks(4))
+        try await land.advance(until: "p1's load as b", within: .ticks(2)) { $0.loaded.count == 2 }
 
         #expect(store.reads == ["p1:a=none", "p1:b=saved-by-a"])
-        #expect(await keeper.currentState().loaded == ["p1:a=none", "p1:b=saved-by-a"])
+        #expect(try await land.state.loaded == ["p1:a=none", "p1:b=saved-by-a"])
+        try await land.finish()
     }
 }
