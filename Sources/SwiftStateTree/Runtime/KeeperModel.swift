@@ -271,13 +271,13 @@ struct KeeperModel<State: StateNodeProtocol> {
     }
 }
 
-/// What a keeper is fixed with at init (#700 K1b-4): its land's definition, its own
+/// What a keeper is fixed with at init (#700 K1b-4): its land's operations, its own
 /// configuration and the outside world's services. Read-only, so the keeper holds it as a
 /// `nonisolated let`.
 struct KeeperBehavior<State: StateNodeProtocol>: Sendable {
-    let definition: LandDefinition<State>
-    /// The land's operations, built once from `definition` when the keeper is (#1097 step 3):
-    /// what the keeper runs its handlers' entries through.
+    /// The land's operations, built once from the definition when the keeper is (#1097 step 3):
+    /// what the keeper runs its handlers' entries through. The typed definition stays on the
+    /// facade (`LandKeeper.definition`).
     let ops: LandOps
     let config: KeeperConfig
     /// The land's services, without a `DeterministicRngService`: the land's generator is

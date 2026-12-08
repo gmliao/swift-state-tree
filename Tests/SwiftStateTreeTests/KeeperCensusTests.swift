@@ -32,6 +32,8 @@ enum KeeperFieldHome: Hashable, CustomStringConvertible {
         /// The land's serial executor host, shared by the keeper and its core (4d-5, plan rev 4),
         /// and the core the keeper builds on the core path (4d-5 step 3a).
         case executor
+        /// The typed declaration the facade keeps (#1097 step 4); the machine reads `ops`.
+        case facade
     }
 
     var description: String {
@@ -108,6 +110,7 @@ enum KeeperCensus {
             "actor.actorTickLoopConfiguredAt": .outside(.loopDriver),
             "actor.tickTask": .replaced(by: "K2"),
             "actor.transport": .outside(.bindingToken),
+            "actor.definition": .outside(.facade),
             "actor.turnSide": .container,
             "behavior.config": .container,
             "behavior.config.actualLandID": .behavior,
@@ -119,7 +122,6 @@ enum KeeperCensus {
             "behavior.config.systemClientID": .behavior,
             "behavior.config.systemPlayerID": .behavior,
             "behavior.config.systemSessionID": .behavior,
-            "behavior.definition": .behavior,
             "behavior.logger": .behavior,
             "behavior.ops": .behavior,
             "behavior.payloadDecoders": .behavior,
