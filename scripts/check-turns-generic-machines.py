@@ -29,7 +29,8 @@ reason and when it goes.
 
 The detector's canary (`TurnsUnspecializedCanary`, listed) is generic on purpose. A second check
 keeps library code from instantiating it: its name may appear in `Sources/` only in its own file
-and in `Sources/KeeperStepBench/` (comments and strings aside).
+and in `Sources/KeeperStepBench/` (comments aside; a string literal counts, so a use inside an
+interpolation can't hide).
 
 Usage: scripts/check-turns-generic-machines.py [--self-test] [repo root]
 """
@@ -220,13 +221,20 @@ CANARY = "TurnsUnspecializedCanary"
 CANARY_ALLOWED = ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "Sources/KeeperStepBench/")
 
 
+def strip_comments(text: str) -> str:
+    """Blank `//` and `/* */` comments only. Strings stay: a name inside an interpolation or after
+    a raw string is code the string blanking would hide, and a false hit in a literal costs little."""
+    out = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", out)
+
+
 def check_canary_uses(root: Path) -> list[str]:
     findings = []
     for path in sorted((root / "Sources").rglob("*.swift")):
         rel = path.relative_to(root).as_posix()
         if rel == CANARY_ALLOWED[0] or rel.startswith(CANARY_ALLOWED[1]):
             continue
-        for number, line in enumerate(strip(path.read_text(encoding="utf-8")).splitlines(), 1):
+        for number, line in enumerate(strip_comments(path.read_text(encoding="utf-8")).splitlines(), 1):
             if re.search(rf"\b{CANARY}", line):
                 findings.append(f"{rel}:{number}: {CANARY} named outside its file and KeeperStepBench; "
                                 "it is the detector's canary, never instantiated by library code")
@@ -294,9 +302,15 @@ def self_test() -> int:
         if check_canary_uses(root):
             print(f"self-test: the canary's allowed uses fail: {check_canary_uses(root)}")
             failures += 1
-        (root / "Sources/A/Use.swift").write_text("let c = TurnsUnspecializedCanary<Int>()\n", encoding="utf-8")
-        if len(check_canary_uses(root)) != 1:
-            print(f"self-test: a library use of the canary: expected one finding, got {check_canary_uses(root)}")
+        # A plain use, one inside an interpolation, and one after a raw string holding `\"`.
+        for rel, text in {
+            "Sources/A/Use.swift": "let c = TurnsUnspecializedCanary<Int>()\n",
+            "Sources/A/Interp.swift": 'let x = "\\(TurnsUnspecializedCanary<Int>())"\n',
+            "Sources/A/Raw.swift": 'let s = #"\\"#; let c = TurnsUnspecializedCanary<Int>()\n',
+        }.items():
+            (root / rel).write_text(text, encoding="utf-8")
+        if len(check_canary_uses(root)) != 3:
+            print(f"self-test: library uses of the canary: expected three findings, got {check_canary_uses(root)}")
             failures += 1
     print("check-turns-generic-machines: self-test", "failed" if failures else "passed")
     return 1 if failures else 0

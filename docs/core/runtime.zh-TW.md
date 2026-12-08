@@ -75,7 +75,7 @@ mutating func withHandlerStep<R>(_ ctx: LandContext, _ body: (inout KeeperModel,
 
 狀態放在 keeper 的 model（模型）裡：model 是一個值，同時存著玩家、排隊中的 input 與 keeper 的計數器。handler 以 `inout` 拿到 model 的狀態，這會借用整個 model，直到 handler 返回。
 
-**handler 不可以同步地回呼它的 keeper。** handler 執行期間，keeper 無法讀取自己的 model。因此 handler 以及它呼叫的任何程式，都不可以直接進入它的 keeper，例如對捕捉到的 keeper 呼叫 `assumeIsolated`。在 live keeper 上，step 進行中會碰到其 core 的入口會拒絕這樣的呼叫，land 以 `keeperReentry` 失敗。Swift 在這裡不檢查，因為 core 的儲存在 release build 中略過 exclusivity 檢查。replay keeper 的 model 是 actor 的屬性，所以在那裡由 Swift 的執行期 exclusivity 檢查終止程序（release build 也會）。需要 keeper 的工作請經由 context：發出事件、請求同步，或送出 server input。這些都不會在 handler 執行期間碰到 model。手寫的 `clearDirty()` 也一樣。另外有兩個 closure 拿到的是 state 的副本，但它們執行期間 keeper 仍持有它的 model，所以也一樣：CanJoin，以及 action 的 `prepare` 階段（action 被接受時執行的 closure，回傳要 resolve 的值）。
+**handler 不可以同步地回呼它的 keeper。** handler 執行期間，keeper 無法讀取自己的 model。因此 handler 以及它呼叫的任何程式，都不可以直接進入它的 keeper，例如對捕捉到的 keeper 呼叫 `assumeIsolated`。在 live keeper 上，step 進行中會碰到其 core 的入口（測試用的入口除外）會拒絕這樣的呼叫，land 以 `keeperReentry` 失敗。Swift 在這裡不檢查，因為 core 的儲存在 release build 中略過 exclusivity 檢查。replay keeper 的 model 是 actor 的屬性，所以在那裡由 Swift 的執行期 exclusivity 檢查終止程序（release build 也會）。需要 keeper 的工作請經由 context：發出事件、請求同步，或送出 server input。這些都不會在 handler 執行期間碰到 model。手寫的 `clearDirty()` 也一樣。另外有兩個 closure 拿到的是 state 的副本，但它們執行期間 keeper 仍持有它的 model，所以也一樣：CanJoin，以及 action 的 `prepare` 階段（action 被接受時執行的 closure，回傳要 resolve 的值）。
 
 land 的產生器是 keeper 的狀態。replay 會依錄製重跑的 handler 從它抽取，handler 返回時 keeper 把它寫回。CanJoin、sync handler 與銷毀階段的 handler 不會依錄製重跑，所以從一份不寫回的副本抽取（[`ctx.random`](#landcontext-功能)）。
 

@@ -266,7 +266,7 @@ struct KeeperModel {
     ///
     /// The invariant: the machine's state is read only inside a step or through `TurnCore.read`.
     /// The core's storage is `@exclusivity(unchecked)` in release builds, so Swift doesn't check
-    /// this on the live path; the core's entries that refuse during a step (`keeperReentry`) do.
+    /// this on the live path; the core's entries that refuse during a step (`keeperReentry`; test entries aside) do.
     var state: any StateNodeProtocol
 
     init(state: any StateNodeProtocol, landRandom: DeterministicRng) {
