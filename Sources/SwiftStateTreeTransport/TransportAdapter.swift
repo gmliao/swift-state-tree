@@ -2112,6 +2112,17 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded)
     }
 
+    /// The slots kept across a takeover in flight, by the joining session (`retireSessionIsolated`).
+    private var slotsKeptForTakeover: [SessionID: PlayerID] = [:]
+
+    /// The end of a join that a retirement kept a slot for: released when the join left the
+    /// player with no session (it failed, was denied or was refused as stale after its kick).
+    private func releaseSlotKeptForTakeover(by sessionID: SessionID) {
+        guard let playerID = slotsKeptForTakeover.removeValue(forKey: sessionID),
+              membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return }
+        membershipCoordinator.releasePlayerSlot(playerID: playerID)
+    }
+
     /// The keeper's retirement of a kicked entry's session (`retireSessionInStep`, #1097 step
     /// 6), in the keeper's removal step: the same ending as `supersedeSessions`, for the one
     /// session, at the kick instead of at the new session's admission. So a sync between the
@@ -2129,6 +2140,18 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
               membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration),
               expectedAdmissions[sessionID] == nil else { return }
         endSupersededSession(sessionID, of: playerID, newSessionID: nil)
+        // The player's slot: a takeover that succeeds keeps it, as a supersede does. One that
+        // fails leaves the player with no session, and then nothing else would release it (the
+        // old session's disconnect finds no membership). So the slot is kept only for a join
+        // this adapter will see end (the one whose admission is in flight, `performJoinQueued`),
+        // which releases it if it ends with no session for the player. A takeover the adapter
+        // can't see end (a join made on the keeper directly) releases it here; the allocation
+        // is by the player's key, so a later registration finds the same slot again.
+        if expectedAdmissions.count == 1, let joining = expectedAdmissions.keys.first {
+            slotsKeptForTakeover[joining] = playerID
+        } else if membershipCoordinator.sessionIDs(for: playerID).isEmpty {
+            membershipCoordinator.releasePlayerSlot(playerID: playerID)
+        }
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)
         recordSyncStreamClear(playerID, into: clears)
@@ -2446,7 +2469,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // session inside the join, in the step of its state change (`admitJoiningSessionInStep`);
         // otherwise it is admitted below, right after the join returns, before any await.
         expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline, joinAttempt: joinAttempt, attemptEnd: attemptEnd)
-        defer { expectedAdmissions.removeValue(forKey: sessionID) }
+        defer {
+            expectedAdmissions.removeValue(forKey: sessionID)
+            releaseSlotKeptForTakeover(by: sessionID)
+        }
         let outcome: KeeperJoinOutcome
         do {
             outcome = try await keeper.joinReportingAdmission(

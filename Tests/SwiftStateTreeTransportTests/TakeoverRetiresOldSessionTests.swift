@@ -106,9 +106,11 @@ struct TakeoverRetiresOldSessionTests {
         let landID = try #require(await router.getBoundLandID(for: old))
         let container = try #require(await manager.getLand(landID: landID))
 
+        let slot = try #require(await container.transportAdapter.getPlayerSlot(for: PlayerID("p1")))
         await transport.handleConnection(sessionID: new, connection: RetireConnection("new", log), authInfo: retireToken)
         await transport.handleIncomingMessage(sessionID: new, data: retireJoin("join-new"))
         #expect(await log.waitFor("new join ok"))
+        #expect(await container.transportAdapter.getPlayerSlot(for: PlayerID("p1")) == slot, "the player's slot changed across the takeover")
         #expect(await log.waitFor { $0.contains { $0.hasPrefix("old close") } }, "the old socket was never closed")
 
         let events = log.events
@@ -148,6 +150,7 @@ struct TakeoverRetiresOldSessionTests {
         #expect(!events.contains("new join ok"), "\(events)")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
         #expect(await adapter.sessionTicketForTesting(old) == nil, "the old session's ticket outlived its retirement")
+        #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == nil, "the player's slot outlived the failed takeover: no session is left to release it")
         #expect(await !adapter.isJoined(sessionID: bad))
         #expect(await container.keeper.playerCount() == 0)
         #expect(await container.keeper.currentState().players.isEmpty, "the old session's OnLeave didn't apply")
