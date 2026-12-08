@@ -27,7 +27,7 @@
 #    - the evidence that M specialized, which stops the gate if missing: `nm` shows a
 #      specialization of `KeeperModel.handle` and of `TurnActor.runSegment` on `BenchState`, and
 #      `perf report` on M's resolved run shows no samples in the unspecialized `KeeperModel.handle`
-#      and a metadata share under 1 %;
+#      and a metadata share under 1 % (samples in the runtime's metadata functions whose first own frame is in SwiftStateTree or SwiftStateTurns, the bench's Bench* types excluded; recorded with --call-graph fp --user-callchains);
 #    - per kind and build, three runs of (instructions:u of N = 200,000 actions - of 0 actions) / N,
 #      and their median; the checksums must be equal between M and X for each kind;
 #    - the verdict: X's median within 5 % of M's, per kind.
@@ -133,7 +133,7 @@ inside() {
   if [ "$handle" -eq 0 ] || [ "$runseg" -eq 0 ]; then
     echo "gate: STOPPED: M didn't specialize (see symbols-m.txt)"; exit 1
   fi
-  logged "$out" "record-m-resolved" perf record -e instructions:u -c 200003 -o "$perfdir/perf-m-resolved.data" -- taskset -c "$CPUS" "${bin[m]}" resolved "$N" \
+  logged "$out" "record-m-resolved" perf record --call-graph fp --user-callchains -e instructions:u -c 200003 -o "$perfdir/perf-m-resolved.data" -- taskset -c "$CPUS" "${bin[m]}" resolved "$N" \
     || die "perf record on M (see record-m-resolved.err, record-m-resolved.status)"
   logged "$out" "report-m-resolved" perf report -q -i "$perfdir/perf-m-resolved.data" --stdio --no-children --sort dso,symbol \
     || die "perf report on M (see report-m-resolved.err)"
@@ -143,10 +143,42 @@ inside() {
     || die "swift demangle on M's report"
   [ -s "$out/report-m-resolved.txt" ] || die "M's perf report has no sample lines (see report-m-resolved.raw)"
   local meta unspecialized
-  meta=$({ grep -E '_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable' "$out/report-m-resolved.txt" || true; } \
-    | awk '{gsub("%", "", $1); s += $1} END {printf "%.2f", s}')
+  # The metadata share counts only the samples whose first own frame is the keeper's: a sample in
+  # the runtime's metadata functions is walked up its call chain past the runtime, Foundation and
+  # libc, and counted when the first frame left is in SwiftStateTree or SwiftStateTurns, and not
+  # the bench's own types (Bench*, compiled into SwiftStateTree for M), whose payload Codable is
+  # the harness's cost. The evidence profile is separate from the measured `perf stat`.
+  logged "$out" "script-m-resolved" sh -c "perf script -i '$perfdir/perf-m-resolved.data' -F ip,sym,dso | swift demangle" \
+    || die "perf script on M (see script-m-resolved.err)"
+  meta=$(awk -v callers="$out/metadata-callers.txt" '
+    function flush() {
+      if (n > 0) {
+        total++
+        if (frame[1] ~ /_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable/) {
+          for (i = 2; i <= n; i++) if (dso[i] !~ /libswiftCore|libswift_Concurrency|libFoundation|libdispatch|libc\.so|ld-linux/) break
+          own = (i <= n) ? frame[i] : "(none)"
+          caller[own]++
+          if (own ~ /SwiftStateTree\.|SwiftStateTurns\./ && own !~ /SwiftStateTree\.Bench[A-Za-z]*[ .(]|SwiftStateTree\.Bench[A-Za-z]*$/) keeper++
+        }
+      }
+      n = 0
+    }
+    /^[[:space:]]*$/ { flush(); next }
+    {
+      line = $0; sub(/^[[:space:]]*[0-9a-f]+[[:space:]]+/, "", line)
+      d = line; sub(/.*\(/, "", d); sub(/\)[[:space:]]*$/, "", d)
+      sub(/[[:space:]]*\([^()]*\)[[:space:]]*$/, "", line)
+      n++; frame[n] = line; dso[n] = d
+    }
+    END {
+      flush()
+      for (c in caller) printf "%d\t%s\n", caller[c], c > callers
+      printf "%.2f", (total > 0 ? 100 * keeper / total : 0)
+    }' "$out/script-m-resolved.out")
+  sort -rn -o "$out/metadata-callers.txt" "$out/metadata-callers.txt" 2>/dev/null || true
+  rm -f "$out/script-m-resolved.out"
   unspecialized=$({ grep -E "KeeperModel.*\.handle\(" "$out/report-m-resolved.txt" || true; } | { grep -v "specialization" || true; } | wc -l)
-  echo "evidence (profile): M resolved: metadata ${meta} %, $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
+  echo "evidence (profile): M resolved: metadata ${meta} % (first own frame in the keeper; all callers in metadata-callers.txt), $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
   if [ "$unspecialized" -ne 0 ] || ! awk -v m="$meta" 'BEGIN { exit !(m < 1) }'; then
     echo "gate: STOPPED: M's profile shows generic code (see report-m-resolved.txt)"; exit 1
   fi
