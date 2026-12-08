@@ -70,7 +70,7 @@ Resolver is one of the core innovations of the StateTree architecture.
 
 Resolver's positioning is as follows:
 
-* Provides "external source data" needed by action, join, leave and lifecycle handlers (client event handlers take no resolvers)
+* Provides "external source data" needed by action, join, leave and lifecycle handlers (client event handlers take no resolvers: an event is a notification, and work that needs a resolver uses an action)
 * Can only read external systems, cannot modify StateTree
 * **Parallel execution**: All declared resolvers execute in parallel before handler execution
 * **Fill context after execution**: Resolver results fill the handler's context
@@ -258,7 +258,7 @@ Action handler signature in Swift is:
 (inout State, ActionPayload, LandContext) -> ActionPayload.Response
 ```
 
-The handler can't throw. An action that can be refused splits into a `validate` that reads the state and may throw, and an `apply` that writes and can't ([Land DSL: Two-Phase Handlers](core/land-dsl.md#two-phase-handlers)).
+The handler can't throw. An action that can be refused splits into a `validate` that reads the state and returns a `Verdict` (`.accept(plan)` or `.refuse(error)`), and an `apply` that writes. Neither throws, and they run back to back in one turn ([Land DSL: Two-Phase Handlers](core/land-dsl.md#two-phase-handlers)).
 
 * Action handlers execute in `LandKeeper` actor's isolated context
 * Handler is synchronous, but Resolver completes in parallel before execution
@@ -268,7 +268,7 @@ The handler can't throw. An action that can be refused splits into a `validate` 
 
 A resolver is implemented in Swift as a `@PlainData` value that conforms to the `Resolver` protocol. Its fields are its parameters:
 
-* The entry's `resolvers:` closure builds the value from the State and the input, when the input is admitted
+* The handler's `prepare` stage builds the value from the State and the input, when the input is admitted
 * Resolver output must implement `ResolverOutput` protocol, and its type carries `@PlainData`
 * The handler gets the outputs as typed parameters, after the input
 * Resolver executes in parallel before handler execution
@@ -277,9 +277,9 @@ A resolver is implemented in Swift as a `@PlainData` value that conforms to the 
 
 ```swift
 Rules {
-    HandleAction(UpdateCartAction.self, resolvers: { _, action, ctx in
+    HandleAction(UpdateCartAction.self).prepare { _, action, ctx in
         (ProductInfo(productID: action.productID), UserBalance(playerID: ctx.playerID))
-    }) { state, action, resolved, ctx in
+    } apply: { state, action, resolved, ctx in
         // The resolvers have already run in parallel
         let productInfo = resolved.0  // ProductInfoOutput?
         let userBalance = resolved.1  // UserBalanceOutput?

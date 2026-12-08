@@ -4,8 +4,8 @@ import SwiftStateTurns
 /// A request for data from outside the land, written as a value (#769).
 ///
 /// A resolver is a `PlainData` struct whose fields are its parameters. The land builds it in
-/// the turn that admits the input, from the State and the input, with the entry's `resolvers:`
-/// closure. Off the actor, `resolve` sees only the value's own fields and the dependencies it
+/// the turn that admits the input, from the State and the input, in the entry's `prepare`
+/// stage. Off the actor, `resolve` sees only the value's own fields and the dependencies it
 /// declares; it never reads the land's state.
 ///
 /// ```swift
@@ -76,7 +76,7 @@ package protocol ResolverOutputNaming {
 }
 
 /// Runs one resolver value with the land's services (#769). The keeper builds it at the point
-/// that admits the input, from the entry's `resolvers:` closure.
+/// that admits the input, from the entry's `prepare` stage.
 struct ResolverValueExecutor<R: Resolver>: AnyResolverExecutor, ResolverOutputNaming {
     let value: R
     /// The base type name, for errors (`ResolverSlot` computes it once per declaration).
@@ -100,7 +100,7 @@ struct ResolverValueExecutor<R: Resolver>: AnyResolverExecutor, ResolverOutputNa
 
 /// An entry's resolvers, as the node holds them until the keeper admits an input (#769 §3.2).
 ///
-/// `build` runs the entry's `resolvers:` closure. It reads the State, the input and a read-only
+/// `build` runs the entry's `prepare` stage. It reads the State, the input and a read-only
 /// context, must not mutate anything, and returns one executor per value the closure built: a `nil`
 /// value is skipped, and the handler gets `nil` for that output.
 package struct ResolverDeclaration<Input>: Sendable {

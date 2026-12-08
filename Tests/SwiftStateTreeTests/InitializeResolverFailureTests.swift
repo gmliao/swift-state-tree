@@ -115,7 +115,7 @@ private func makeDefinition(_ policy: InitializeResolverFailure?) -> LandDefinit
         return Land("init-failure", using: DeadlineTestState.self) {
             Rules { onJoin }
             Lifetime {
-                OnInitialize(resolvers: { _, ctx in InitFailureResolver(landID: ctx.landID) }, body)
+                OnInitialize().prepare({ _, ctx in InitFailureResolver(landID: ctx.landID) }, apply: body)
                 onFinalize
                 destroyWhenEmpty
             }
@@ -124,7 +124,7 @@ private func makeDefinition(_ policy: InitializeResolverFailure?) -> LandDefinit
     return Land("init-failure", using: DeadlineTestState.self) {
         Rules { onJoin }
         Lifetime {
-            OnInitialize(resolvers: { _, ctx in InitFailureResolver(landID: ctx.landID) }, onResolverFailure: policy, body)
+            OnInitialize(onResolverFailure: policy).prepare({ _, ctx in InitFailureResolver(landID: ctx.landID) }, apply: body)
             onFinalize
             destroyWhenEmpty
         }
@@ -251,7 +251,7 @@ struct InitializeResolverFailureTests {
         let metrics = ResolverDeadlineMetrics(), transport = DestroyFlag()
         let definition = Land("init-failure", using: DeadlineTestState.self) {
             Lifetime {
-                OnInitialize(resolvers: { _, ctx in (InitOkResolver(), InitFailureResolver(landID: ctx.landID)) }, onResolverFailure: .continue) { state, resolved, ctx in
+                OnInitialize(onResolverFailure: .continue).prepare { _, ctx in (InitOkResolver(), InitFailureResolver(landID: ctx.landID)) } apply: { state, resolved, ctx in
                     let ok: DeadlineResolverOutput? = resolved.0
                     let failed: DeadlineResolverOutput? = resolved.1
                     state.log.append("ok:\(ok.map { "\($0.value)" } ?? "none") failed:\(failed.map { "\($0.value)" } ?? "none")")
@@ -358,12 +358,12 @@ struct InitializeResolverFailureTests {
         #expect(makeDefinition(.continue).lifetimeHandlers.onInitializeResolverFailure == .continue)
         let two = Land("init-failure-two", using: DeadlineTestState.self) {
             Lifetime {
-                OnInitialize(resolvers: { _, ctx in (InitOkResolver(), InitFailureResolver(landID: ctx.landID)) }) { _, _, _ in }
+                OnInitialize().prepare { _, ctx in (InitOkResolver(), InitFailureResolver(landID: ctx.landID)) } apply: { _, _, _ in }
             }
         }
         let three = Land("init-failure-three", using: DeadlineTestState.self) {
             Lifetime {
-                OnInitialize(resolvers: { _, ctx in (InitOkResolver(), InitFailureResolver(landID: ctx.landID), DeadlineInitResolver(landID: ctx.landID)) }, onResolverFailure: .continue) { _, _, _ in }
+                OnInitialize(onResolverFailure: .continue).prepare { _, ctx in (InitOkResolver(), InitFailureResolver(landID: ctx.landID), DeadlineInitResolver(landID: ctx.landID)) } apply: { _, _, _ in }
             }
         }
         #expect(two.lifetimeHandlers.onInitializeResolverFailure == .failLand)

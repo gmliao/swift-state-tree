@@ -123,22 +123,24 @@ private func perSequenceRules() -> LandRules<PerSequenceTestState, NoServices> {
             ctx.emitEvent(PerSequenceEvent(amount: action.amount), to: .all)
             return PerSequenceAck(amount: action.amount)
         }
-        HandleAction(PerSequenceGatedAction.self, resolvers: { _, action, _ in PerSequenceGatedResolver(amount: action.amount) }) {
+        HandleAction(PerSequenceGatedAction.self).prepare { _, action, _ in PerSequenceGatedResolver(amount: action.amount) } apply: {
             state, action, _, _ in
             state.total += action.amount
             state.log.append("gated:\(action.amount)")
             return PerSequenceAck(amount: action.amount)
         }
-        HandleAction(PerSequenceThrowingAction.self, validate: {
+        HandleAction(PerSequenceThrowingAction.self).validate {
             state, action, _ in
-            if state.refusedTags.contains(action.tag) || PerSequenceRefuseOnce.take(action.tag) {
-                throw PerSequenceHandlerFailure(tag: action.tag)
+            Verdict {
+                if state.refusedTags.contains(action.tag) || PerSequenceRefuseOnce.take(action.tag) {
+                    throw PerSequenceHandlerFailure(tag: action.tag)
+                }
             }
-        }, apply: { state, action, _ in
+        } apply: { state, action, _ in
             state.total += action.amount
             state.log.append("throwing:\(action.tag)")
             return PerSequenceAck(amount: action.amount)
-        })
+        }
     }
 }
 

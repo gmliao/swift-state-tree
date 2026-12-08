@@ -99,7 +99,7 @@ private func makeDefinition() -> LandDefinition<DebugFreezeAdapterState> {
             OnLeave { state, ctx in
                 state.members.removeValue(forKey: ctx.playerID)
             }
-            HandleAction(DebugFreezeStuckAction.self, resolvers: { _, _, _ in DebugFreezeStuckResolver() }) {
+            HandleAction(DebugFreezeStuckAction.self).prepare { _, _, _ in DebugFreezeStuckResolver() } apply: {
                 state, action, _, _ in
                 state.headline = action.headline
                 return DebugFreezeUpdateAck(ok: true)

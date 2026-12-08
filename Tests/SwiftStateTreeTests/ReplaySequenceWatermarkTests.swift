@@ -219,14 +219,14 @@ private func makeWatermarkTestDefinition(
                 return WatermarkAck(ok: true)
             }
 
-            HandleAction(WatermarkThrowingAction.self, resolvers: { _, _, _ in WatermarkThrowingResolver() }) {
+            HandleAction(WatermarkThrowingAction.self).prepare { _, _, _ in WatermarkThrowingResolver() } apply: {
                 state, action, _, ctx in
                 state.total += action.amount
                 ctx.emitEvent(WatermarkActionEvent(amount: action.amount), to: .all)
                 return WatermarkAck(ok: true)
             }
 
-            HandleAction(WatermarkGatedAction.self, resolvers: { _, _, _ in WatermarkGatedResolver() }) {
+            HandleAction(WatermarkGatedAction.self).prepare { _, _, _ in WatermarkGatedResolver() } apply: {
                 state, action, _, ctx in
                 state.total += action.amount
                 state.actionTicks.append(Int(ctx.tickId ?? -1))

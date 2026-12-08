@@ -82,32 +82,37 @@ Rules {
 
 ### 兩段式 Handler
 
-Input handler 寫入後不能再拋出錯誤（#586）。單一 closure 的 `HandleAction`、`HandleEvent`、`HandleServerInput`、`OnJoin` 與 `OnLeave` 接受的 body 都不會拋出錯誤。可被拒絕的 input 分兩段宣告，`validate` 與 `apply`：
+Input handler 寫入後不能再拋出錯誤（#586）。單一 closure 的 `HandleAction`、`HandleEvent`、`HandleServerInput`、`OnJoin` 與 `OnLeave` 接受的 body 都不會拋出錯誤。可被拒絕的 input 分兩段宣告，`validate` 與 `apply`。Entry 的呼叫開始一條鏈（chain），`.validate` 方法以 trailing closure 接收這兩段：
 
 ```swift
-HandleAction(BuyAction.self,
-    validate: { state, action, ctx in
-        guard let item = state.shop[action.itemID] else { throw ShopError.notFound }
-        guard (state.players[ctx.playerID]?.gold ?? 0) >= item.price else { throw ShopError.noGold }
-        return BuyPlan(item: item)
-    },
-    apply: { state, action, plan, ctx in
-        state.players[ctx.playerID]?.gold -= plan.item.price
-        state.players[ctx.playerID]?.items.append(plan.item)
-        return BuyResponse(ok: true)
-    })
+HandleAction(BuyAction.self).validate { state, action, ctx -> Verdict<BuyPlan> in
+    guard let item = state.shop[action.itemID] else { return .refuse(ShopError.notFound) }
+    guard (state.players[ctx.playerID]?.gold ?? 0) >= item.price else { return .refuse(ShopError.noGold) }
+    return .accept(BuyPlan(item: item))
+} apply: { state, action, plan, ctx in
+    state.players[ctx.playerID]?.gold -= plan.item.price
+    state.players[ctx.playerID]?.items.append(plan.item)
+    return BuyResponse(ok: true)
+}
 ```
 
-| 步驟 | 何時 | 做什麼 | 不能做 |
+`validate` 回傳 `Verdict`，也就是它的判定。`.accept(plan)` 讓 input 成立：`apply` 帶著 plan 執行。`.refuse(error)` 拒絕 input，什麼都不寫入。
+
+| 階段 | 何時 | 做什麼 | 不能做 |
 |---|---|---|---|
-| resolve（`resolvers:`） | 非同步，在 turn 之外、之前 | 載入資料（資料庫、遠端呼叫、時鐘）；其輸出會被錄製 | 碰狀態 |
-| `validate` | 同步，在 turn 內 | 讀取狀態（常數）與 context；拋出錯誤表示拒絕；回傳 plan | 寫入狀態、發出 event、要求同步 |
+| `prepare` | 同步，在接納 input 的 turn 內 | 讀取狀態（常數）、input 與 context；回傳要執行的 resolver | 寫入狀態、拋出錯誤 |
+| resolve | 非同步，在 turn 之外、`prepare` 之後 | 執行 resolver：載入資料（資料庫、遠端呼叫、時鐘）；其輸出會被錄製 | 碰狀態 |
+| `validate` | 同步，在 turn 內 | 讀取狀態（常數）、input、輸出與 context；回傳 `.accept(plan)` 或 `.refuse(error)` | 寫入狀態、發出 event、要求同步、拋出錯誤 |
 | `apply` | 同步，在同一個 turn 內、緊接在 `validate` 之後 | 寫入狀態、發出 event、回傳 response | 拋出錯誤 |
 
-- 沒有東西要傳時，`validate` 回傳 `Void`，`apply` 接受 `(inout State, Action, LandContext)`。
-- `HandleEvent(_:validate:apply:)` 與 `HandleServerInput(_:validate:apply:)` 有相同的兩種形式；它們的 `apply` 回傳 `Void`。`HandleAction` 的兩種形式都可加 `resolvers:`；加了之後，兩段都在 action 之後收到其輸出：`validate: { state, action, outputs, ctx in … }`、`apply: { state, action, outputs, plan, ctx in … }`。
-- `validate` 借用狀態：不會複製。它在同一個 turn 內緊接在 `apply` 之前執行，因此它檢查過的條件在 `apply` 寫入時仍然成立。
-- `validate` 拋出錯誤時只有該 input 失敗，什麼都不寫入、什麼都不發出。Action 的呼叫者收到錯誤（`ACTION_HANDLER_ERROR`；在 tick land 上呼叫者在收件時已收到 ACK），event 的錯誤以 error payload 送給 client（限於 tickless land，event 會在那裡等待自己的 input turn；在 tick land 上 event 於下一個 tick 套用，因此在那裡拒絕只記錄在 log），server input 的錯誤記錄在 log（[Runtime：Input 與 Turn](runtime.zh-TW.md#input-與-turn)）。
+- 方法以第一個出現的階段命名：`.validate { } apply: { }`、`.prepare { } apply: { }` 或 `.prepare { } validate: { } apply: { }`。省略的階段採用預設：沒有 `prepare` 時不解析任何東西；沒有 `validate` 時 input 直接接受，沒有 plan。
+- 沒有東西要傳時，`validate` 回傳 `Verdict<Void>`，以 `.accept` 接受；`apply` 這時接受 `(inout State, Action, LandContext)`。
+- Swift 依 closure 內敘述的順序推斷其結果型別。第一個 return 是 `.refuse` 的 `validate` 必須寫明型別，如上例：`{ state, action, ctx -> Verdict<BuyPlan> in … }`。
+- 呼叫會拋出錯誤之程式碼的 `validate`，把它包在 `Verdict { … }` 中。裡面拋出的錯誤變成 `.refuse(error)`，回傳的值變成 `.accept(value)`。
+- `HandleEvent(E.self).validate { } apply: { }` 與 `HandleServerInput(I.self).validate { } apply: { }` 有相同的形式；它們的 `apply` 回傳 `Void`。Event 沒有 `prepare` 階段：event 是通知，需要 resolver 的工作改用 action。
+- 使用 `.prepare` 時，後續階段在 action 之後收到輸出：`validate: { state, action, outputs, ctx in … }`、`apply: { state, action, outputs, plan, ctx in … }`（[Resolver](#resolver)）。
+- 框架在 `validate` 與 `apply` 之間從不 await：兩者在同一個 turn 內接連執行。`validate` 借用狀態：不會複製。因此它檢查過的條件在 `apply` 寫入時仍然成立。
+- 拒絕時只有該 input 失敗，什麼都不寫入、什麼都不發出。Action 的呼叫者收到錯誤（`ACTION_HANDLER_ERROR`；在 tick land 上呼叫者在收件時已收到 ACK），event 的錯誤以 error payload 送給 client（限於 tickless land，event 會在那裡等待自己的 input turn；在 tick land 上 event 於下一個 tick 套用，因此在那裡拒絕只記錄在 log），server input 的錯誤記錄在 log（[Runtime：Input 與 Turn](runtime.zh-TW.md#input-與-turn)）。
 - Action body 與 `apply` 回傳 action 宣告的 `Response`（#561）。回傳其他型別無法編譯。
 
 #### ValidateContext
@@ -209,7 +214,7 @@ HandleAction(BuyItemAction.self) { state, action, ctx in
 - `appliedPurchases` 是 `.serverOnly`：client 不需要它，也不佔傳輸量。
 - 歷史以玩家為單位。上限要遠大於「重送仍可能發生的期間內，一個玩家能送出的這類 action 數量」。
 - 在有 tick 的 land 上，client 收到的 `BuyItemResponse` 只是 ACK，`coins` 要從狀態讀。
-- 這裡的檢查不拒絕 action，而是回答它（`applied: false`），所以一個不會拋出錯誤的 body 就夠了。應以錯誤失敗的 action 改由 `validate` 拋出，它什麼都不寫入（[兩段式 Handler](#兩段式-handler)）。
+- 這裡的檢查不拒絕 action，而是回答它（`applied: false`），所以一個不會拋出錯誤的 body 就夠了。應以錯誤失敗的 action 改由 `validate` 拒絕，它什麼都不寫入（[兩段式 Handler](#兩段式-handler)）。
 
 ## Helper 與 `@Land`
 
@@ -309,13 +314,14 @@ HandleAction(Buy.self) { state, action, ctx in
 `HandleAction`、`CanJoin`、`OnJoin`、`OnLeave`、`OnInitialize` 與 `OnFinalize` 可宣告 resolver。Resolver 在 handler 之前並行執行，handler 以參數收到其輸出：
 
 ```swift
-HandleAction(AddToCartAction.self, resolvers: { _, action, _ in ProductInfo(productID: action.productID) }) {
-    state, action, product, ctx in
+HandleAction(AddToCartAction.self).prepare { _, action, _ in
+    ProductInfo(productID: action.productID)
+} apply: { state, action, product, ctx in
     ...
 }
 ```
 
-`resolvers:` closure 在接納 input 的那個 turn 中，依 State 與 input 建出 resolver 值。見 [Resolver](resolver.zh-TW.md)。
+`prepare` closure 在接納 input 的那個 turn 中，依 State 與 input 建出 resolver 值。`HandleEvent` 沒有 `prepare` 階段：event 是通知，需要 resolver 的工作改用 action。`CanJoin`、`OnJoin` 與 `OnLeave` 以 `resolvers:` 指定 resolver 型別。見 [Resolver](resolver.zh-TW.md)。
 
 ## Lifetime
 
@@ -324,12 +330,12 @@ HandleAction(AddToCartAction.self, resolvers: { _, action, _ in ProductInfo(prod
 - `DestroyWhenEmpty(after:)`：空房間自動關閉
 - `PersistSnapshot(every:)`：快照週期
 - `OnInitialize` / `OnFinalize` / `AfterFinalize`。與 input handler 相同，它們寫入後都不會再拋出錯誤（#593）：
-  - `OnFinalize` 與 `DestroyWhenEmpty(after:_:)` 的 handler 接受不會拋出錯誤的 body。Land 正在結束，沒有人會處理拒絕：body 若呼叫會拋出錯誤的程式碼，要自己處理錯誤。
-  - `OnInitialize` 接受不會拋出錯誤的 body，或像 input 一樣分成 `validate` 與 `apply` 兩段（[兩段式 Handler](#兩段式-handler)）。`validate` 拋出錯誤時，land 的初始化失敗，和 resolver 失敗時相同，什麼都不寫入（見下方範例）。
+  - `OnFinalize` 與 `DestroyWhenEmpty(after:_:)` 的 handler 接受不會拋出錯誤的 body。`OnFinalize().prepare { } apply: { }` 加上 resolver；`OnFinalize` 沒有 `validate` 階段。Land 正在結束，沒有人會處理拒絕：body 若呼叫會拋出錯誤的程式碼，要自己處理錯誤。
+  - `OnInitialize` 接受不會拋出錯誤的 body，或像 input 一樣接受一條鏈：`OnInitialize().validate { } apply: { }`、`.prepare { } apply: { }` 或 `.prepare { } validate: { } apply: { }`（[兩段式 Handler](#兩段式-handler)）。`validate` 拒絕時，land 的初始化失敗，和 resolver 失敗時相同，什麼都不寫入（見下方範例）。
   - 重新評估（replay）keeper 不會執行任何銷毀 handler：記錄中沒有 finalize 事件，replay 無法對其進行核對。
   - `StateSync` 的 callback 的事件與同步請求同樣會被丟棄：它送出的事件與發出的同步請求都不會有作用。Replay 不會再執行它，因此它送出的任何東西都無從核對。`ctx.random` 照常可用。
   - 銷毀 handler（`OnFinalize`、`AfterFinalize` 與 `DestroyWhenEmpty(after:_:)` 的 handler）沒有輸出：它們送出的事件與同步請求都會被丟棄。Land 正在結束，之後不會再有 tick 或同步把它們送出去。它們送出的 server input（`ctx.serverInputs.submit`）會以 drain 中為由被拒絕（`.refused(.draining)`）。`ctx.random` 照常可用。
-- `OnInitialize(resolvers:onResolverFailure:)`：resolver 丟錯時預設會讓 land 初始化失敗（`.failLand`）；`.continue` 則在沒有 resolver 輸出的情況下執行 OnInitialize。見 [Resolver 期限](resolver.zh-TW.md#期限)
+- `OnInitialize(onResolverFailure:)`，寫在鏈的開頭：resolver 丟錯時預設會讓 land 初始化失敗（`.failLand`）；`.continue` 則在沒有 resolver 輸出的情況下執行 OnInitialize。見 [Resolver 期限](resolver.zh-TW.md#期限)
 
 ```swift
 Lifetime {
@@ -362,17 +368,14 @@ Land 可能需要某些資料才能開始：例如由 resolver 載入的房間�
 
 ```swift
 Lifetime {
-    OnInitialize(
-        resolvers: { _, ctx in RoomConfig(roomID: ctx.landID) },
-        onResolverFailure: .continue,
-        validate: { _, roomConfig, _ in
-            guard let roomConfig else { throw RoomSetupError.noConfig }
-            return roomConfig
-        },
-        apply: { state, _, config, _ in
-            state.maxPlayers = config.maxPlayers
-        }
-    )
+    OnInitialize(onResolverFailure: .continue).prepare { _, ctx in
+        RoomConfig(roomID: ctx.landID)
+    } validate: { _, roomConfig, _ -> Verdict<RoomConfigOutput> in
+        guard let roomConfig else { return .refuse(RoomSetupError.noConfig) }
+        return .accept(roomConfig)
+    } apply: { state, _, config, _ in
+        state.maxPlayers = config.maxPlayers
+    }
 }
 ```
 

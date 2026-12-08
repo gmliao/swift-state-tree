@@ -192,7 +192,7 @@ private struct PendingHarness {
                     ctx.emitEvent(PendingActionEvent(tag: action.tag), to: .session(ctx.sessionID))
                     return PendingTagResponse(count: state.log.count)
                 }
-                HandleAction(PendingGatedAction.self, resolvers: { _, _, _ in PendingGateResolver() }) { state, action, _, _ in
+                HandleAction(PendingGatedAction.self).prepare { _, _, _ in PendingGateResolver() } apply: { state, action, _, _ in
                     state.log.append(action.tag)
                     return PendingTagResponse(count: state.log.count)
                 }

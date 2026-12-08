@@ -43,7 +43,7 @@ private struct JSONAllowance: Resolver {
 private func makeJSONAllowanceLand() -> LandDefinition<JSONAllowanceKeeperState> {
     Land("json-allowance-keeper", using: JSONAllowanceKeeperState.self) {
         Rules {
-            HandleAction(JSONAllowanceAction.self, resolvers: { _, _, _ in JSONAllowance() }) {
+            HandleAction(JSONAllowanceAction.self).prepare { _, _, _ in JSONAllowance() } apply: {
                 (state: inout JSONAllowanceKeeperState, _: JSONAllowanceAction, output: JSONAllowanceOutput?, _: LandContext) in
                 state.actionApplied = true
                 state.resolverRatioWasNil = output == nil

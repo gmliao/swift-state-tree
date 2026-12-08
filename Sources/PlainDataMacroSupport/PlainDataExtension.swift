@@ -309,7 +309,7 @@ public enum PlainDataExtension {
     /// type with no access modifier of its own that is a member of an extension takes the
     /// extension's (`public extension Outer { struct Inner }` makes `Inner` public), and a
     /// `@usableFromInline` type's witness is `@usableFromInline` too.
-    private static func witnessAccess(of declaration: some DeclGroupSyntax, in context: some MacroExpansionContext) -> String {
+    public static func witnessAccess(of declaration: some DeclGroupSyntax, in context: some MacroExpansionContext) -> String {
         let inlinable = declaration.attributes.contains {
             $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "usableFromInline"
         }

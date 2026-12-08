@@ -73,7 +73,7 @@ func testAsyncResolverRecording() async throws {
         using: AsyncResolverTestState.self
     ) {
         Rules {
-            HandleAction(AsyncResolverTestAction.self, resolvers: { _, _, ctx in TestAsyncResolver(playerID: ctx.playerID) }) {
+            HandleAction(AsyncResolverTestAction.self).prepare { _, _, ctx in TestAsyncResolver(playerID: ctx.playerID) } apply: {
                 state, action, testAsync, ctx in
                 // Access resolver output (explicit type cast for dynamic member lookup)
                 if let resolverOutput = testAsync as TestResolverOutput? {

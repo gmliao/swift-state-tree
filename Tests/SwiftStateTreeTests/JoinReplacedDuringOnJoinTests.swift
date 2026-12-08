@@ -128,7 +128,7 @@ private func makeDefinition(tick: Bool) -> LandDefinition<ReplacedJoinState> {
                     ctx.emitEvent(ReplacedJoinEvent(client: ctx.clientID.rawValue), to: .all)
                     return ReplacedJoinAck(ok: true)
                 }
-                HandleAction(ReplacedJoinGatedAction.self, resolvers: { _, action, _ in ReplacedJoinActionResolver(key: action.key) }) {
+                HandleAction(ReplacedJoinGatedAction.self).prepare { _, action, _ in ReplacedJoinActionResolver(key: action.key) } apply: {
                     state, action, _, _ in
                     state.log.append("action:\(action.key)")
                     return ReplacedJoinAck(ok: true)
@@ -153,7 +153,7 @@ private func makeDefinition(tick: Bool) -> LandDefinition<ReplacedJoinState> {
                 ctx.emitEvent(ReplacedJoinEvent(client: ctx.clientID.rawValue), to: .all)
                 return ReplacedJoinAck(ok: true)
             }
-            HandleAction(ReplacedJoinGatedAction.self, resolvers: { _, action, _ in ReplacedJoinActionResolver(key: action.key) }) {
+            HandleAction(ReplacedJoinGatedAction.self).prepare { _, action, _ in ReplacedJoinActionResolver(key: action.key) } apply: {
                 state, action, _, _ in
                 state.log.append("action:\(action.key)")
                 return ReplacedJoinAck(ok: true)

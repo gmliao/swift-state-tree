@@ -70,7 +70,7 @@ Resolver 是 StateTree 架構的核心創新之一。
 
 Resolver 的定位如下：
 
-* 提供 action、join、leave 與生命週期 handler 所需要的「外部來源資料」（client event handler 不帶 resolver）
+* 提供 action、join、leave 與生命週期 handler 所需要的「外部來源資料」（client event handler 不帶 resolver：event 是通知，需要 resolver 的工作改用 action）
 * 僅能讀取外部系統，不得修改 StateTree
 * **並行執行**：所有宣告的 resolver 在 handler 執行前並行執行
 * **執行完成後填入上下文**：Resolver 結果會填充到 handler 的上下文中
@@ -258,7 +258,7 @@ Action handler 在 Swift 中的簽名為：
 (inout State, ActionPayload, LandContext) -> ActionPayload.Response
 ```
 
-Handler 不能拋出錯誤。可被拒絕的 action 拆成讀取狀態、可拋出錯誤的 `validate`，以及寫入、不能拋出的 `apply`（[Land DSL：兩段式 Handler](core/land-dsl.zh-TW.md#兩段式-handler)）。
+Handler 不能拋出錯誤。可被拒絕的 action 拆成讀取狀態並回傳 `Verdict`（`.accept(plan)` 或 `.refuse(error)`）的 `validate`，以及負責寫入的 `apply`。兩者都不拋出錯誤，並在同一個 turn 內接連執行（[Land DSL：兩段式 Handler](core/land-dsl.zh-TW.md#兩段式-handler)）。
 
 * Action handler 在 `LandKeeper` actor 的隔離上下文中執行
 * Handler 是同步的，但 Resolver 會在執行前並行完成
@@ -268,7 +268,7 @@ Handler 不能拋出錯誤。可被拒絕的 action 拆成讀取狀態、可拋�
 
 Resolver 在 Swift 中實作為符合 `Resolver` protocol 的 `@PlainData` 值，其欄位就是它的參數：
 
-* entry 的 `resolvers:` closure 在 input 被接納時，依 State 與 input 建出這個值
+* handler 的 `prepare` 階段在 input 被接納時，依 State 與 input 建出這個值
 * Resolver 的輸出必須實作 `ResolverOutput` protocol，並在型別上標記 `@PlainData`
 * handler 在 input 之後，以具型別的參數收到輸出
 * Resolver 在 handler 執行前並行執行
@@ -277,9 +277,9 @@ Resolver 在 Swift 中實作為符合 `Resolver` protocol 的 `@PlainData` 值�
 
 ```swift
 Rules {
-    HandleAction(UpdateCartAction.self, resolvers: { _, action, ctx in
+    HandleAction(UpdateCartAction.self).prepare { _, action, ctx in
         (ProductInfo(productID: action.productID), UserBalance(playerID: ctx.playerID))
-    }) { state, action, resolved, ctx in
+    } apply: { state, action, resolved, ctx in
         // Resolver 已經並行執行完成
         let productInfo = resolved.0  // ProductInfoOutput?
         let userBalance = resolved.1  // UserBalanceOutput?

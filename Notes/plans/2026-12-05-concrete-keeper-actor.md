@@ -234,8 +234,8 @@ extension Verdict where Plan == PlayerID {
 
 **The invariant** (the maintainer's foundation rule, 2026-12-06, rev 3.3). For every handler, and every link of a #954 Flow, **validate and apply run back-to-back in one turn segment: the framework never awaits between them.** Async work goes before validate (prepare and resolve) or after apply (an effect the apply issues, a sink). A design that collides with the rule is reshaped to fit; it never re-runs validate and never adds an exception. §4.6's takeover is the first case reshaped. The guards:
 - **structural:** a validate closure is called only from the entry's `validateApply` (§4.4) and the join entry's `decideApply` (§4.6), both non-`async` methods called from a turn body, itself a non-`async` `mutating func` ("a segment never awaits", LK:2611);
-- **lint** (step 3, beside the SwiftSyntax turn rules): a validate closure stored in an entry is called only from those methods, and neither is ever `async`;
-- **debug:** the turn driver asserts at each await it performs that no verdict is open (a counter on the turn side, raised when a validate returns and lowered when its apply or refusal finishes), so a later change that splits the two fails in every debug test that crosses it.
+- **compiler** (step 3; replaces rev 3.3's lint, Review on #1116 agreed): `TypedEntry`'s five stored stages (`prepareStage`, `outputs`, `validate`, `apply`, `respond`) are `private`, so only `StagedEntry.swift` can call a stored validate, and it does so only inside `validateApply`. Neither method can be `async`: a non-`async` protocol requirement can't be witnessed by an `async` method. A type rule beats a source lint for an honest mistake. A test that the stages stay `private` keeps the guard from being widened back;
+- **debug** (step 6, with the join entry; not in PR B or PR C): the turn driver asserts at each await it performs that no verdict is open (a counter on the turn side, raised when a validate returns and lowered when its apply or refusal finishes), so a later change that splits the two fails in every debug test that crosses it.
 
 **The inference rule (P11 and P13, cases C1–C16).** In a multi-statement `validate`, Swift solves the statements in order. So a `return .refuse(e)` before the first `return .accept(x)` leaves `Plan` uninferred: "generic parameter 'Plan' could not be inferred". Today's throwing form doesn't have this problem, because `throw` carries no type (C8 compiles). P13 gives the same split in the chain spelling, with `@Sendable` stage closures under `-swift-version 6`:
 
@@ -798,6 +798,7 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 
 ## Probes
 
+- **§4.2's compiler guard (2026-12-08, Review r1 on #1116):** no separate probe. `StagedEntryGuardTests` (SwiftSyntax over StagedEntry.swift) asserts the five stored stages are `private`, with a fixture case that a widened stage is flagged; the full debug `swift test` on macOS passed with the stages private (1636 tests in the main run).
 - **Step 8's placement (2026-12-06):** no probe needed. Step 8 now ships in #546's B2 PR, which waits for PR C; nothing about the code's shape changes. The allow-list lint (§8.1 item 4) checks that the entry is gone.
 
 Environment, unless a line says otherwise: Swift 6.4.3 (`swift:6.4.3-noble`; perf runs in `sst-perf:6.4.3-noble`), x86_64 Linux, release, CPUs 10–11, no network. Reads were at 66e5b60f for P1–P10 and at 51ed25b4 for rev 3 and rev 3.1.

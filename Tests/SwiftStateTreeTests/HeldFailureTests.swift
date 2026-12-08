@@ -103,19 +103,25 @@ private func makeDefinition(tick: Bool) -> LandDefinition<HeldFailureState> {
     Land("held-failure", using: HeldFailureState.self) {
         ClientEvents { Register(HeldFailureEvent.self) }
         Rules {
-            HandleAction(HeldFailureResolverAction.self, resolvers: { _, action, _ in HeldFailureThrowingResolver(key: action.key) }) {
+            HandleAction(HeldFailureResolverAction.self).prepare { _, action, _ in HeldFailureThrowingResolver(key: action.key) } apply: {
                 _, _, _, _ in HeldFailureAck(ok: true)
             }
-            HandleAction(HeldFailureValidateAction.self, validate: { _, action, _ in
-                throw HeldFailureError(token: action.token)
-            }, apply: { _, _, _, _ in HeldFailureAck(ok: true) })
-            HandleAction(HeldFailureResolvedValidateAction.self, resolvers: { _, action, _ in HeldFailureGatedResolver(key: action.key) }, validate: {
+            HandleAction(HeldFailureValidateAction.self).validate { _, action, _ in
+                Verdict {
+                    throw HeldFailureError(token: action.token)
+                }
+            } apply: { _, _, _, _ in HeldFailureAck(ok: true) }
+            HandleAction(HeldFailureResolvedValidateAction.self).prepare { _, action, _ in HeldFailureGatedResolver(key: action.key) } validate: {
                 _, action, _, _ in
-                throw HeldFailureError(token: action.key)
-            }, apply: { _, _, _, _, _ in HeldFailureAck(ok: true) })
-            HandleEvent(HeldFailureEvent.self, validate: { _, event, _ in
-                throw HeldFailureError(token: event.token)
-            }, apply: { state, _, _ in state.total += 1 })
+                Verdict {
+                    throw HeldFailureError(token: action.key)
+                }
+            } apply: { _, _, _, _, _ in HeldFailureAck(ok: true) }
+            HandleEvent(HeldFailureEvent.self).validate { _, event, _ in
+                Verdict {
+                    throw HeldFailureError(token: event.token)
+                }
+            } apply: { state, _, _ in state.total += 1 }
         }
         if tick {
             Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
@@ -130,15 +136,19 @@ private func makeFailingInitDefinition() -> LandDefinition<HeldFailureState> {
     Land("held-failure-init", using: HeldFailureState.self) {
         ClientEvents { Register(HeldFailureEvent.self) }
         Rules {
-            HandleAction(HeldFailureValidateAction.self, validate: { _, action, _ in
-                throw HeldFailureError(token: action.token)
-            }, apply: { _, _, _, _ in HeldFailureAck(ok: true) })
-            HandleEvent(HeldFailureEvent.self, validate: { _, event, _ in
-                throw HeldFailureError(token: event.token)
-            }, apply: { state, _, _ in state.total += 1 })
+            HandleAction(HeldFailureValidateAction.self).validate { _, action, _ in
+                Verdict {
+                    throw HeldFailureError(token: action.token)
+                }
+            } apply: { _, _, _, _ in HeldFailureAck(ok: true) }
+            HandleEvent(HeldFailureEvent.self).validate { _, event, _ in
+                Verdict {
+                    throw HeldFailureError(token: event.token)
+                }
+            } apply: { state, _, _ in state.total += 1 }
         }
         Lifetime {
-            OnInitialize(validate: { _, _ in throw HeldFailureError(token: initToken) }, apply: { _, _ in })
+            OnInitialize().validate { _, _ in Verdict { throw HeldFailureError(token: initToken) } } apply: { _, _ in }
         }
     }
 }

@@ -94,45 +94,55 @@ enum TwoPhaseRefusals {
 
 private func makeTwoPhaseDefinition(tick: Bool) -> LandDefinition<TwoPhaseState> {
     let rules: LandRules<TwoPhaseState, NoServices> = Rules {
-        HandleAction(TwoPhaseAddAction.self, validate: { _, action, _ in
-            if TwoPhaseRefusals.isRefused(action.key) { throw TwoPhaseRefused(reason: "key \(action.key)") }
-        }, apply: { state, action, ctx in
+        HandleAction(TwoPhaseAddAction.self).validate { _, action, _ in
+            Verdict {
+                if TwoPhaseRefusals.isRefused(action.key) { throw TwoPhaseRefused(reason: "key \(action.key)") }
+            }
+        } apply: { state, action, ctx in
             state.total += action.amount
             state.log.append("add:\(action.amount)")
             return TwoPhaseAck(total: state.total)
-        })
+        }
         // The plan carries what validate computed; apply only writes it.
-        HandleAction(TwoPhasePlanAction.self, validate: { state, action, ctx in
-            let cap = ctx.services.get(TwoPhaseCatalog.self)?.maxAmount ?? Int.max
-            guard action.amount <= cap else { throw TwoPhaseRefused(reason: "over cap") }
-            return state.total + action.amount
-        }, apply: { state, _, newTotal, _ in
+        HandleAction(TwoPhasePlanAction.self).validate { state, action, ctx in
+            Verdict {
+                let cap = ctx.services.get(TwoPhaseCatalog.self)?.maxAmount ?? Int.max
+                guard action.amount <= cap else { throw TwoPhaseRefused(reason: "over cap") }
+                return state.total + action.amount
+            }
+        } apply: { state, _, newTotal, _ in
             state.total = newTotal
             state.log.append("plan:\(newTotal)")
             return TwoPhaseAck(total: newTotal)
-        })
+        }
         // validate reads a resolver's output from its context.
-        HandleAction(TwoPhaseResolvedAction.self, resolvers: { _, _, _ in TwoPhaseLimitResolver() }, validate: {
+        HandleAction(TwoPhaseResolvedAction.self).prepare { _, _, _ in TwoPhaseLimitResolver() } validate: {
             state, _, twoPhaseLimit, ctx in
-            let output: TwoPhaseLimitOutput? = twoPhaseLimit
-            guard let limit = output?.limit else { throw TwoPhaseRefused(reason: "no resolver output") }
-            guard state.total < limit else { throw TwoPhaseRefused(reason: "at limit") }
-            return limit
-        }, apply: { state, _, _, limit, _ in
+            Verdict {
+                let output: TwoPhaseLimitOutput? = twoPhaseLimit
+                guard let limit = output?.limit else { throw TwoPhaseRefused(reason: "no resolver output") }
+                guard state.total < limit else { throw TwoPhaseRefused(reason: "at limit") }
+                return limit
+            }
+        } apply: { state, _, _, limit, _ in
             state.total = limit
             return TwoPhaseAck(total: limit)
-        })
-        HandleEvent(TwoPhaseBumpEvent.self, validate: { _, event, _ in
-            if event.amount < 0 { throw TwoPhaseRefused(reason: "negative bump") }
-        }, apply: { state, event, _ in
+        }
+        HandleEvent(TwoPhaseBumpEvent.self).validate { _, event, _ in
+            Verdict {
+                if event.amount < 0 { throw TwoPhaseRefused(reason: "negative bump") }
+            }
+        } apply: { state, event, _ in
             state.total += event.amount
-        })
-        HandleServerInput(TwoPhaseInput.self, validate: { _, input, _ in
-            if input.amount < 0 { throw TwoPhaseRefused(reason: "negative input") }
-        }, apply: { state, input, _ in
+        }
+        HandleServerInput(TwoPhaseInput.self).validate { _, input, _ in
+            Verdict {
+                if input.amount < 0 { throw TwoPhaseRefused(reason: "negative input") }
+            }
+        } apply: { state, input, _ in
             state.total += input.amount
             state.log.append("input:\(input.amount)")
-        })
+        }
     }
     if tick {
         return Land("two-phase-tick", using: TwoPhaseState.self) {
@@ -417,10 +427,9 @@ struct TwoPhaseHandlerTests {
                 HandleAction(TwoPhasePlanAction.self) { state, action, _ in
                     TwoPhaseAck(total: state.total)
                 }
-                HandleAction(TwoPhasePlanAction.self, validate: { _, _, _ in
-                }, apply: { state, _, _ in
+                HandleAction(TwoPhasePlanAction.self).validate { _, _, _ in .accept } apply: { state, _, _ in
                     TwoPhaseAck(total: state.total)
-                })
+                }
             }
         }
         #expect(definition.actionHandlers.count == 1, "the first is kept")
@@ -434,15 +443,15 @@ struct TwoPhaseHandlerTests {
         #expect(first.hasPrefix("SwiftStateTreeTests/TwoPhaseHandlerTests.swift:") && first != second)
     }
 
-    @Test("AnyActionHandler's public two-stage init answers with the action's Response and is refused as a duplicate too")
+    @Test("A chain-built node held outside the builder answers with the action's Response and is refused as a duplicate too")
     func erasedActionHandlerInit() async throws {
-        let handler = AnyActionHandler<TwoPhaseState>(TwoPhasePlanAction.self, validate: { (state: TwoPhaseState, action: TwoPhasePlanAction, _: ValidateContext) -> Int in
-            guard action.amount > 0 else { throw TwoPhaseRefused(reason: "not positive") }
-            return state.total + action.amount
-        }, apply: { (state: inout TwoPhaseState, _: TwoPhasePlanAction, total: Int, _: LandContext) in
+        let handler: AnyActionHandler<TwoPhaseState> = HandleAction(TwoPhasePlanAction.self).validate { state, action, _ -> Verdict<Int> in
+            guard action.amount > 0 else { return .refuse(TwoPhaseRefused(reason: "not positive")) }
+            return .accept(state.total + action.amount)
+        } apply: { state, _, total, _ in
             state.total = total
             return TwoPhaseAck(total: total)
-        })
+        }
         #expect(handler.getResponseType() == TwoPhaseAck.self)
         #expect(handler.site?.hasPrefix("SwiftStateTreeTests/TwoPhaseHandlerTests.swift:") == true)
         let definition = Land("erased-action", using: TwoPhaseState.self) {

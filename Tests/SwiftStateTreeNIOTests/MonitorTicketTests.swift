@@ -239,7 +239,7 @@ struct MonitorTicketTests {
 
         let ticket = runner.generationForTesting()
         var state = ReevaluationMonitorState()
-        _ = try startAction().invoke(&state, action: StartVerificationAction(landType: "evil", recordFilePath: "/etc/x"),
+        _ = try startAction().run(&state, action: StartVerificationAction(landType: "evil", recordFilePath: "/etc/x"),
                                      ctx: monitorContext(run: run, runner: runner))
         // A request would have taken a new ticket synchronously, in the turn.
         #expect(runner.generationForTesting() == ticket, "no run requested while verifying")
@@ -272,7 +272,7 @@ struct MonitorTicketTests {
         let ticket = runner.generationForTesting()
         let before = runner.getStatus().phase
         var state = ReevaluationMonitorState()
-        _ = try startAction().invoke(&state, action: StartVerificationAction(landType: "evil", recordFilePath: "/etc/x"),
+        _ = try startAction().run(&state, action: StartVerificationAction(landType: "evil", recordFilePath: "/etc/x"),
                                      ctx: monitorContext(run: run, runner: runner))
         #expect(runner.generationForTesting() == ticket, "no run requested while \(phase)")
         #expect(runner.getStatus().phase == before)
@@ -407,7 +407,7 @@ struct MonitorTicketTests {
 
         let before = runner.generationForTesting()
         var state = ReevaluationMonitorState()
-        _ = try startAction().invoke(&state, action: StartVerificationAction(landType: "evil", recordFilePath: "/etc/x"),
+        _ = try startAction().run(&state, action: StartVerificationAction(landType: "evil", recordFilePath: "/etc/x"),
                                      ctx: monitorContext(run: run, runner: runner))
         // The turn only requested the run (one new ticket, taken in the turn); the driver starts it.
         #expect(runner.generationForTesting() == before + 1)

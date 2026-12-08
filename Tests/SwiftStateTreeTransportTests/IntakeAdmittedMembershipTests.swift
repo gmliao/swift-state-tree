@@ -151,7 +151,7 @@ private func makeIntakeFenceLand(_ kind: IntakeFenceLand, id: String) -> LandDef
             Rules {
                 OnJoin(resolvers: IntakeFenceGateResolver.self) { state, _, _ in state.log.append("join") }
                 OnLeave(resolvers: IntakeFenceGateResolver.self) { state, _, _ in state.log.append("leave") }
-                HandleAction(IntakeFenceResolved.self, resolvers: { _, action, _ in IntakeFenceActionResolver(key: action.key) }) {
+                HandleAction(IntakeFenceResolved.self).prepare { _, action, _ in IntakeFenceActionResolver(key: action.key) } apply: {
                     state, action, _, _ in
                     state.total += action.amount
                     state.log.append("resolved")

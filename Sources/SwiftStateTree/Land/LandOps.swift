@@ -1,0 +1,154 @@
+import Foundation
+
+// The land's operations, non-generic (#1097 step 3, plan §4.4).
+//
+// `LandOps` is built once per keeper, in `LandKeeper.init`, from the land's typed
+// `LandDefinition<State>`. It holds each handler's entry as the DSL built it (the erasure point is
+// the entry, not this table: nothing here wraps one), and the definition's facts the keeper reads
+// that don't need `State`: the registration check's results and the server inputs' identities and
+// decoders. Its methods take the state generically; the keeper calls them with `T == State`.
+
+/// A land's operations, built once from its definition. Immutable.
+package final class LandOps: Sendable {
+    /// One action handler: its type and its entry. At the position its handler has in
+    /// `LandDefinition.actionHandlers`, which `ActionHandlerIndex` names.
+    package struct Action: Sendable {
+        package let actionType: Any.Type
+        package let entry: any StagedEntry
+
+        /// Validates and, on an accept, applies; returns the response. Throws the refusal, before
+        /// anything is written, or `LandError.invalidActionType` for a value of another type.
+        package func run<T: StateNodeProtocol>(_ state: inout T, _ action: any Sendable, _ ctx: LandContext) throws -> any ResponsePayload {
+            switch entry.validateApply(&state, action, ctx) {
+            case .applied(let response?): return response
+            case .applied(nil): preconditionFailure("an action's entry returned no response")
+            case .refused(let error): throw error
+            case .wrongType: throw LandError.invalidActionType
+            }
+        }
+    }
+
+    /// One client event handler.
+    package struct ClientEvent: Sendable {
+        package let eventType: Any.Type
+        package let entry: any StagedEntry
+
+        /// Validates and, on an accept, applies. Throws the refusal, before anything is written.
+        /// Returns false, having run nothing, for a value of another type: the caller skips and
+        /// logs it.
+        package func run<T: StateNodeProtocol>(_ state: inout T, _ event: any ClientEventPayload, _ ctx: LandContext) throws -> Bool {
+            switch entry.validateApply(&state, event, ctx) {
+            case .applied: return true
+            case .refused(let error): throw error
+            case .wrongType: return false
+            }
+        }
+    }
+
+    /// One server input handler: its type's identity, its record decoder and its entry.
+    package struct ServerInput: Sendable {
+        package let inputType: Any.Type
+        package let entry: any StagedEntry
+        let decodePayload: @Sendable (Data) throws -> any ServerInputPayload
+
+        /// Whether `type` is this handler's type, by identity: a same-named type from another
+        /// module or scope isn't.
+        package func declares(_ type: Any.Type) -> Bool {
+            ObjectIdentifier(inputType) == ObjectIdentifier(type)
+        }
+
+        /// Decodes a payload's record bytes as this handler's type (`AnyServerInputHandler.decode`).
+        package func decode(_ bytes: Data) throws -> any ServerInputPayload {
+            try decodePayload(bytes)
+        }
+
+        /// Validates and, on an accept, applies. Throws the refusal, before anything is written.
+        package func run<T: StateNodeProtocol>(_ state: inout T, _ input: any ServerInputPayload, _ ctx: LandContext) throws {
+            switch entry.validateApply(&state, input, ctx) {
+            case .applied: return
+            case .refused(let error): throw error
+            case .wrongType:
+                // The value came from this handler's decoder, after the identity check.
+                preconditionFailure("server input \(type(of: input)) applied by the handler for \(inputType)")
+            }
+        }
+    }
+
+    /// What the registration check reads (#535 §4, #586, #769, #771, #794, #796), taken from the
+    /// definition and the state type when the table is built.
+    package struct Registration: Sendable {
+        package let syncProblems: [SyncRegistrationError.Problem]
+        package let duplicateHandlers: [DuplicateHandlerDeclaration]
+        package let clientEventMismatches: [String]
+        package let unrecognizedNodes: [String]
+        package let resolverDeclarationProblems: [String]
+        /// The declared services type; nil for a land that declares none.
+        package let servicesType: Any.Type?
+        /// Whether a value is the declared services type; nil for a land that declares none.
+        package let acceptsServices: (@Sendable (any Sendable) -> Bool)?
+
+        /// Whether any check failed (services aside, which depend on the keeper's value).
+        package var hasProblems: Bool {
+            !syncProblems.isEmpty || !duplicateHandlers.isEmpty || !clientEventMismatches.isEmpty
+                || !unrecognizedNodes.isEmpty || !resolverDeclarationProblems.isEmpty
+        }
+    }
+
+    package let landID: String
+    package let stateType: any StateNodeProtocol.Type
+    /// In `LandDefinition.actionHandlers`' order.
+    package let actions: [Action]
+    /// In `LandDefinition.eventHandlers`' order.
+    package let clientEvents: [ClientEvent]
+    /// By recorded type identifier (`String(describing: I.self)`).
+    package let serverInputs: [String: ServerInput]
+    /// OnInitialize's stages; nil when the land declares none.
+    package let initialize: (any StagedEntry)?
+    package let onFinalize: (any StagedEntry)?
+    package let onJoin: (any StagedEntry)?
+    package let onLeave: (any StagedEntry)?
+    package let canJoin: (any CanJoinEntry)?
+    package let registration: Registration
+
+    package init<State: StateNodeProtocol>(_ definition: LandDefinition<State>) {
+        landID = definition.id
+        stateType = State.self
+        actions = definition.actionHandlers.map { Action(actionType: $0.getActionType(), entry: $0.entry) }
+        clientEvents = definition.eventHandlers.map { ClientEvent(eventType: $0.handledType, entry: $0.entry) }
+        serverInputs = definition.serverInputHandlers.mapValues { handler in
+            ServerInput(inputType: handler.inputType, entry: handler.entry, decodePayload: { try handler.decode($0) })
+        }
+        let handlers = definition.lifetimeHandlers
+        initialize = handlers.onInitialize?.entry
+        onFinalize = handlers.onFinalizeEntry
+        onJoin = handlers.onJoinEntry
+        onLeave = handlers.onLeaveEntry
+        canJoin = handlers.canJoinEntry
+        registration = Registration(
+            syncProblems: SyncRegistration.cachedProblems(State.self),
+            duplicateHandlers: definition.duplicateHandlers,
+            clientEventMismatches: definition.clientEventMismatches,
+            unrecognizedNodes: definition.unrecognizedNodes,
+            resolverDeclarationProblems: definition.resolverDeclarationProblems,
+            servicesType: definition.servicesType,
+            acceptsServices: definition.acceptsServices
+        )
+    }
+
+    /// The action handler for `type`, by identity.
+    package func action(for type: Any.Type) -> Action? {
+        actions.first { $0.actionType == type }
+    }
+
+    /// The client event handler for `type`, by identity (one per type, #586).
+    package func clientEvent(for type: Any.Type) -> ClientEvent? {
+        clientEvents.first { $0.eventType == type }
+    }
+
+    /// The server input handler for a submitted value's type: declared under its name and by
+    /// identity.
+    package func serverInput(declaring type: Any.Type) -> ServerInput? {
+        guard let handler = serverInputs[String(describing: type)], handler.declares(type) else { return nil }
+        return handler
+    }
+}

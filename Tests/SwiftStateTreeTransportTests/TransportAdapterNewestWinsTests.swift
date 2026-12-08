@@ -182,7 +182,7 @@ private func makeFixture(legacyJoin: Bool = false) async -> NewestWinsFixture {
                 state.bumps += action.by
                 return NewestWinsBumpResponse(bumps: state.bumps)
             }
-            HandleAction(NewestWinsHeldBumpAction.self, resolvers: { _, _, ctx in NewestWinsActionResolver(clientID: ctx.clientID) }) {
+            HandleAction(NewestWinsHeldBumpAction.self).prepare { _, _, ctx in NewestWinsActionResolver(clientID: ctx.clientID) } apply: {
                 state, action, _, _ in
                 state.bumps += action.by
                 return NewestWinsBumpResponse(bumps: state.bumps)

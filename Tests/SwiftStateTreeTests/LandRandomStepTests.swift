@@ -430,42 +430,6 @@ struct LandRandomStepTests {
         #expect(await keeper.landRandomForTesting.nextDrawsMatch(before), "the drain wrote nothing back")
     }
 
-    @Test("Draws before a handler throws are kept; the next step continues after them")
-    func drawsBeforeAThrowAreKept() async throws {
-        let refusing = AnyActionHandler<LandRandomState>(
-            type: LandRandomAction.self,
-            responseType: LandRandomAck.self,
-            invoke: { _, _, ctx in
-                _ = draw(ctx)
-                _ = draw(ctx)
-                throw LandRandomRefused()
-            },
-            resolvers: nil
-        )
-        let definition = Land("land-random-throw", using: LandRandomState.self) {
-            Rules { refusing }
-            Lifetime {
-                Tick(every: .seconds(3600)) { state, ctx in state.draws.append(draw(ctx)) }
-            }
-        }
-        let (keeper, recorder, seed) = try await makeRecordingKeeper(definition, landID: "land-random:throw")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
-        await keeper.stepTickOnce()
-        let submission = try await keeper.submitAction(action(), playerID: player, clientID: client, sessionID: session)
-        await keeper.stepTickOnce()
-        await keeper.stepTickOnce()
-
-        let live = await keeper.currentState().draws
-        let all5 = expectedDraws(seed: seed, count: 5)
-        #expect(live == [all5[0], all5[3], all5[4]], "a tick; the refused action's two draws, then the tick in its turn; a tick: \(live) vs \(all5) (\(submission))")
-
-        // The refused action is recorded before its handler runs, so replay runs it again and
-        // must make the same two draws before the throw.
-        let result = try await replayRecord(of: keeper, recorder, definition: definition)
-        let diverged = divergedTicks(result)
-        #expect(diverged.isEmpty, "ticks whose replayed hash differs from the live one: \(diverged)")
-    }
-
     @Test("The seed: a caller-registered service's, else the land ID's, else the definition ID's")
     func seedSources() async throws {
         var services = LandServices()
@@ -491,7 +455,6 @@ struct LandRandomStepTests {
     }
 }
 
-private struct LandRandomRefused: Error {}
 
 private extension DeterministicRng {
     /// Whether this generator draws what `other` draws next: the two are at the same position.

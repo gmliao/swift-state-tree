@@ -360,7 +360,7 @@ struct DeterminismCheckTests {
     func initializationFailureFails() async throws {
         let definition = Land("determinism-init-fails", using: DetState.self) {
             Lifetime {
-                OnInitialize(resolvers: { _, _ in DetFailingFetch() }) { state, fetched, _ in
+                OnInitialize().prepare { _, _ in DetFailingFetch() } apply: { state, fetched, _ in
                     state.counter = fetched?.value ?? -1
                 }
                 Tick(every: .seconds(3600)) { state, _ in state.counter += 1 }

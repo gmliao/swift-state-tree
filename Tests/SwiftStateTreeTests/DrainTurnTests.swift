@@ -95,7 +95,7 @@ private func makeDrainDefinition(tick: Bool, finalizeResolver: Bool = false) -> 
                     state.log.append("action")
                     return DrainAck(ok: true)
                 }
-                HandleAction(DrainGatedAction.self, resolvers: { _, action, _ in DrainActionResolver(amount: action.amount) }) {
+                HandleAction(DrainGatedAction.self).prepare { _, action, _ in DrainActionResolver(amount: action.amount) } apply: {
                     state, action, _, _ in
                     state.total += action.amount
                     state.log.append("action")
@@ -124,7 +124,7 @@ private func makeDrainDefinition(tick: Bool, finalizeResolver: Bool = false) -> 
                     state.log.append("action")
                     return DrainAck(ok: true)
                 }
-                HandleAction(DrainGatedAction.self, resolvers: { _, action, _ in DrainActionResolver(amount: action.amount) }) {
+                HandleAction(DrainGatedAction.self).prepare { _, action, _ in DrainActionResolver(amount: action.amount) } apply: {
                     state, action, _, _ in
                     state.total += action.amount
                     state.log.append("action")
@@ -132,7 +132,7 @@ private func makeDrainDefinition(tick: Bool, finalizeResolver: Bool = false) -> 
                 }
             }
             Lifetime {
-                OnFinalize(resolvers: { _, ctx in DrainFinalizeResolver(landID: ctx.landID) }) { state, _, _ in
+                OnFinalize().prepare { _, ctx in DrainFinalizeResolver(landID: ctx.landID) } apply: { state, _, _ in
                     state.log.append("finalize")
                 }
             }
@@ -149,7 +149,7 @@ private func makeDrainDefinition(tick: Bool, finalizeResolver: Bool = false) -> 
                 state.log.append("action")
                 return DrainAck(ok: true)
             }
-            HandleAction(DrainGatedAction.self, resolvers: { _, action, _ in DrainActionResolver(amount: action.amount) }) {
+            HandleAction(DrainGatedAction.self).prepare { _, action, _ in DrainActionResolver(amount: action.amount) } apply: {
                 state, action, _, _ in
                 state.total += action.amount
                 state.log.append("action")
