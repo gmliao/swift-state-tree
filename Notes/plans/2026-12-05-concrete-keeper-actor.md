@@ -1,6 +1,6 @@
 # Specialize the keeper's action path: C, with LandOps as the land's single erasure point (#1097)
 
-Rev 4, 2026-12-08. Plan only. Base: main 51ed25b4 (#1089, K2-3, merged); every anchor below is at that commit, except §4.7's, which are at d883cccd (they are re-anchored on main after PR C, #1128, merges).
+Rev 4.1, 2026-12-09 (rev 4, 2026-12-08, with a second reader's audit folded into §4.7: §4.7.2, §4.7.3, §4.7.4 and the new §4.7.12). Plan only. Base: main 51ed25b4 (#1089, K2-3, merged); every anchor below is at that commit, except §4.7's, which are at d883cccd (they are re-anchored on main after PR C, #1128, merges).
 
 **What rev 4 folds.** Review's round 1 on rev 3.4 (#1129, NOT GO: 10 must-fix, 10 should, 4 nits), in §4.7:
 - **Replay** re-runs only the land's validate. The framework's dispositions are recorded as facts in the 3.8 `"join"` event, with the requested and the accepted ID (MF1, MF2). A refused join reaches the rejected list (MF3). Conversions keep their source version (MF4).
@@ -588,6 +588,8 @@ The order after step 6:
 
 Anchors in this section are at d883cccd (LK = LandKeeper.swift, KM = KeeperMachine.swift, TA = TransportAdapter.swift), from the re-anchoring posted on #1109 (issuecomment-7504663312) and Review's round 1 on #1129. They are re-anchored on main after PR C (#1128) merges. Every claim is marked **verified** (read at d883cccd, with its site) or **assumption** (each has a probe or a failing-first test in § Probes, rev 4). Where this section and §4.6 differ, this section holds.
 
+**Rev 4.1** folds a second reader's audit of rev 4 (posted on #1097, issuecomment-7523754027; its probes ran on main 991f5851). One must-fix and two shoulds: §4.7.2 and §4.7.3 state the rule for a second unverified attempt explicitly; §4.7.3 says which value a prebuilt adapter join trusts; §4.7.4 drops the reuse of a session ID as a supported reconnect. §4.7.12 lists the audit's probes, which become step 6's red tests.
+
 **Rev 4** folds Review's round 1 on rev 3.4 (NOT GO: 10 must-fix, 10 should, 4 nits). The must-fixes are answered in §4.7.0–4.7.6 and the new §4.7.11 (MF6's attempt phase). Each is marked with its number.
 
 #### 4.7.0 Premise corrections (D1, D2, D3)
@@ -687,9 +689,9 @@ It travels with the join from intake through the wait, the resolve and the queue
 
 | End | Where (today → step 6) | Who ends it |
 |---|---|---|
-| refused at intake (stale #234, drain, `alreadyJoined` on a live entry, an active verified attempt §4.7.3, ineligible takeover) | `joinDecide` LK:7686–7736 → intake | nothing is held yet: checks run before the token and the reservation are taken. No attempt exists, and no token is published |
+| refused at intake (stale #234, drain, `alreadyJoined` on a live entry, an unverified join while the player has an active attempt §4.7.3, ineligible takeover) | `joinDecide` LK:7686–7736 → intake | nothing is held yet: checks run before the token and the reservation are taken. No attempt exists, and no token is published |
 | the wait ends drained | KM:2686–2698 / 1467–1481 → the waiter's answer | `finishJoin(.landShuttingDown)` |
-| superseded (a newer attempt of the player, §4.7.3's rule) | LK:5252/5297/5461 → the fence after the wait and before the input's validate | `finishJoin(.superseded)` |
+| superseded (a newer attempt of the player that §4.7.3 lets start: a verified one, or any on a land that opted in) | LK:5252/5297/5461 → the fence after the wait and before the input's validate | `finishJoin(.superseded)` |
 | cancelled (the caller withdrew, or its session disconnected, S3) | KM:2957–2963, 3035–3041; the router's `JoinAttemptEnd` | `finishJoin(.cancelled)` |
 | prepare or resolve failed | CanJoin KM:2900, OnJoin KM:2921–2922 → one resolve | `finishJoin(error)` |
 | append refused because a drain started during the resolve | the append's closed-intake path | `finishJoin(.landShuttingDown)` |
@@ -709,10 +711,11 @@ It travels with the join from intake through the wait, the resolve and the queue
   - cancel an attempt while its resolve is held: after the release, no entry is inserted, the reservation is released, and the caller gets the cancel;
   - the peer disconnects while its join is parked behind a leave: no insert, no OnLeave for a join that never applied.
 - **Two attempts sharing one leave.**
-  - Both wait on the same generation, and the newer one supersedes the older at the first fence, so only one reaches its prepare. This is today's newest-wins shape, #940 (**verified**).
+  - Today both wait on the same generation, and the newer one supersedes the older at the first fence, so only one reaches its prepare. This is today's newest-wins shape, #940 (**verified**; the audit's probe `Plan1129ProbeUnverifiedWaiterKeepsItsClaim` shows it for two unverified joins: the later token replaces the earlier while both wait behind one leave, LK:7633–7643, 5157–5166, 5201–5206 at 991f5851).
+  - **Step 6 changes this for unverified joins (rev 4.1).** Two attempts share a leave only when §4.7.3 lets the second one start: it is verified, or the land opted in. Otherwise the second is refused at intake and never waits. So newest-wins remains for verified joins and for lands that opted in, and the first unverified attempt keeps its claim everywhere else.
   - The test that pins it is `RejoinHoldsPlaceTests` "a newer login during the older one's kick waits for that leave (#943): the older one is fenced out, the newer one joins, and p1's place is never given away".
-  - Step 6 rewrites it on the leave's end, with both attempts held in the wait, and asserts that only the newer one's prepare runs.
-  - Newest-wins is bounded by §4.7.3: an unverified attempt never supersedes a verified one.
+  - Step 6 rewrites it on the leave's end, with both attempts held in the wait, and asserts that only the newer one's prepare runs. Its two logins are verified sessions (or its land opts in); a second case without either asserts the second login's `alreadyJoined` and that the first one joins.
+  - Newest-wins is bounded by §4.7.3: an unverified attempt never supersedes another attempt, verified or not, unless the land opted in.
 - **The cap (S4).**
   - Today the cap is skipped when the accepted ID has an entry or a reservation (`isReconnection`, LK:7709–7711, **verified**). A held reservation counts one place per player (LK:7716).
   - Step 6 keys the reservation on the session's ID at intake, and checks the accepted ID in the input's segment, after validate:
@@ -739,9 +742,20 @@ It travels with the join from intake through the wait, the resolve and the queue
   - **A live entry, an unverified session and no opt-in:** `alreadyJoined`. No token is published and nothing is displaced.
   - **A leave in flight (the old socket is already closed) and an unverified session:** not a takeover. The join waits for the end and proceeds (a reconnect by name), unless the rule below refuses it.
   - **A fast reconnect without the opt-in.** An unverified client that reconnects before the server has seen its old connection close finds a live entry, so it gets `JOIN_ALREADY_JOINED`. After a half-open drop (no FIN) the old entry stays live until the keepalive closes it: a 30 s ping interval plus the 20 s default pong timeout (WebSocketSessionHandler.swift:119–121, NIOLandHost.swift:72, per Review r1), so up to about 50 s. **Decided (the maintainer, 2026-12-08, option B):** step 6 documents it, in §4.7.8 and the user docs: such a reconnect can be refused with `JOIN_ALREADY_JOINED` until the server sees the old connection close, and the app retries or the land opts in. No client change.
-- **A verified attempt's claim lasts until the attempt ends (MF10).**
+- **An attempt's claim lasts until the attempt ends, against every unverified join (rev 4.1).**
+  - **The rule:** while a player has an active attempt, verified or not, an unverified join for that player is refused at intake with `alreadyJoined`. It doesn't wait, it publishes no arrival token, and it doesn't touch the cap. "Active" is from the attempt's intake to its one completion (§4.7.11), so it covers an attempt that has no entry yet.
+  - **The exception:** a land that opted in (`AccessControlConfig.unverifiedTakeover`). There an unverified join starts as a verified one would: it supersedes the active attempt by newest-wins, which is today's behaviour.
+  - **A verified join** is never refused by this rule. It supersedes an active attempt, verified or not, by newest-wins.
+  - **Why the first one wins.** Without a verified identity the keeper can't tell the same person's second try from another client using the name. Refusing the second keeps the place for the one that asked first, as the live-entry rule above keeps it for the one that is in.
+  - **This changes today's behaviour**, where the newer unverified join wins. It breaks no production path: the two server-side `join(playerID:)` constructors assert a verified session, and both wire paths build their session in `preparePlayerSession` from the host's authentication (the audit's reading, on main 991f5851).
+  - **Decided** (Main, by the maintainer's delegation, 2026-12-08; recorded on #1097): the first unverified attempt keeps its claim. The refusal uses `JOIN_ALREADY_JOINED`, and the client retries after the first attempt ends.
+  - **Tests:**
+    - two unverified joins behind one leave, no opt-in: the second gets `alreadyJoined`, no second token is published, and the first applies;
+    - the same on a land that opted in: the second supersedes the first, and only its prepare runs;
+    - an unverified join, then a verified one for the same player: the verified one supersedes it.
+- **The verified attempt's case of that rule (MF10).**
   - The claim is carried by the attempt (§4.7.2), not by the leave marker. The marker closes at the leave's apply or drop, while the verified join may still be in its prepare, its resolve or its queued input.
-  - **The rule:** while a player has an active attempt whose session is verified, an unverified join for that player is refused at intake with `alreadyJoined` (unless the land opted in). It doesn't wait, it publishes no arrival token, so it can't supersede the verified attempt by newest-wins, and it doesn't touch the cap. This holds whatever the verified attempt waits on: a takeover's leave, an ordinary disconnect's leave, or nothing (its resolve or its queued input).
+  - While a player has an active attempt whose session is verified, an unverified join for that player is refused at intake with `alreadyJoined` (unless the land opted in), as the rule above says for any active attempt. It publishes no arrival token, so it can't supersede the verified attempt by newest-wins. This holds whatever the verified attempt waits on: a takeover's leave, an ordinary disconnect's leave, or nothing (its resolve or its queued input).
   - A verified join that arrives while another verified attempt is active supersedes it by newest-wins, as today.
   - This closes #1109 item 3's hole: today J2b and J2c read the marker alone (LK:5257–5259, 5302–5304, **verified**).
   - **Decided (the maintainer, 2026-12-08, option A):** that refusal uses `JOIN_ALREADY_JOINED`. The client retries after the verified attempt ends.
@@ -751,6 +765,12 @@ It travels with the join from intake through the wait, the resolve and the queue
     - after its input is appended, before its tick.
 
     Each asserts the intruder's `alreadyJoined`, that no arrival token was published (the verified attempt isn't superseded), and that the verified join applies.
+- **A prebuilt session is the server's assertion (rev 4.1, the audit's should 2).**
+  - The adapter's public `performJoin` and `admitJoin` take a `PlayerSession` and an `AuthenticatedInfo` as two arguments, and the keeper receives the session unchanged. Nothing binds the authentication to the submitted player (the audit's probe `Plan1129ProbePrebuiltAdmissionDoesNotMixPrincipals`).
+  - **Proposed, for Review to confirm:** the `PlayerSession` is authoritative. A caller of those entries is server code, and the session it passes, `playerID` and `isVerified` included, is its assertion, as with `LandKeeper.join(session:)`. The `AuthenticatedInfo` is carried to the handlers' context and isn't read for identity or eligibility. Their documentation says so, and says that a host passing a session built from a client's unauthenticated claim must leave `isVerified` false.
+  - The wire paths don't use this form: they build the session and its `isVerified` from one source in `preparePlayerSession`. So this is a statement about the server API, not a wire bypass.
+  - The alternative, deriving the session's identity from the `AuthenticatedInfo` inside those entries, changes two public signatures' meaning and is left out of step 6.
+  - **Test:** `performJoin` with a session for `a` (unverified) and an `AuthenticatedInfo` for `b`: the join is `a`'s and is treated as unverified, on a live entry of `a` it gets `alreadyJoined`, and the context's authentication is `b`'s as passed.
 - **#234's stale refusal** stays on the **accepted** ID, in the join's turn, after validate (today LK:7686–7707 via `refusesResolvedJoinInTurn`, KeeperTurnSide.swift:343, **verified**). Intake sees only the session's ID, so the in-turn check is the one that covers a mapped ID. It is a synchronous `callOut` that can fail the land (LK:7688–7702, 5798–5818). On that exit the attempt ends through `finishJoin(.landShuttingDown)`, and the open-verdict counter (§4.7.7) closes too (S5).
 
 #### 4.7.4 The old socket on a takeover (item 4, MF5)
@@ -768,6 +788,11 @@ Today the adapter retires the old session (its membership, tickets, `closeSessio
   - a takeover that succeeds: the old socket is closed exactly once, before the new one's join reply, and the new socket stays open and joined;
   - a takeover whose validate refuses: the old socket is closed, its membership and tickets are gone, the new socket gets `JOIN_DENIED`, and the player has no session (rev 3.3's accepted cost 1);
   - a takeover by a session that reuses the old session's ID: the connection generation keeps the new connection.
+- **Reusing a session ID is not a supported reconnect (rev 4.1, the audit's should 3).**
+  - The case above pins that a retirement decided for the old connection can't close a new one with the same ID. It promises nothing more.
+  - Today a connect with no authentication inherits the authentication cached for that session ID (the audit's probe `Plan1129ProbeReusedAdapterIDDoesNotInheritAuthentication`: the replacement gets the old connection's player, `isGuest: false`). With step 6 that inherited authentication would also make the session verified.
+  - The stock WebSocket transport gives every connection a fresh ID, so no supported path reaches this. Step 6 states the requirement in the transport port's documentation (a transport must not reuse a session ID across connections) and makes no reconnect promise for a reused ID.
+  - Fencing the cached authentication by connection generation is the full fix. It is adapter work outside step 6 and gets its own issue.
 
 #### 4.7.5 Replay (item 5, D1, MF1, MF2, MF3, S9)
 
@@ -951,6 +976,21 @@ These go into §7's step-6 row:
   - if admission failed, or a sync failure failed the land within that segment, the reply is `JoinError.landShuttingDown`, and the land's failure is the cause.
 - **What the record says** when apply ran and admission then failed: the `"join"` event with `disposition = accepted` (validate accepted and apply ran; the state changed), followed in the same pass or frame by the land's failure (`landFailure`, 3.4 on). Replay applies the join, then stops at the recorded failure, as for any input whose segment failed the land.
 - **Test:** a join whose admission port call refuses (a test transport). Assert exactly one reply (`landShuttingDown`), no second `finishJoin` (the debug counter), and the record's accepted join followed by the land failure, replayed without a mismatch.
+
+#### 4.7.12 The audit's probes, as step 6's red tests (rev 4.1)
+
+The audit ran six probes on main 991f5851. Each names something step 6 changes, so each becomes a red test in the step-6 pull request's first commit, written on the harness (#1151) where it drives a keeper.
+
+| The audit's probe | On main today | Step 6's test asserts |
+|---|---|---|
+| `Plan1129ProbeUnverifiedWaiterKeepsItsClaim` | the later unverified token replaces the earlier while both wait behind one leave | the second is refused `alreadyJoined`; the first applies (§4.7.3) |
+| `Plan1129ProbeUnverifiedLiveEntryIsRefused` | an unverified join on a live entry kicks it | `alreadyJoined`, the entry untouched (§4.7.3) |
+| `Plan1129ProbeResolverStartsAfterLeaveApply` | on a tick land the rejoin's OnJoin resolver starts after the old leave is appended and before its write applies | the join's prepare starts only after the leave's apply (§4.7.1) |
+| `Plan1129ProbeJoinAppliesInLaterTick` | one manual tick applies the old leave and the new join at the same tick ID | the join applies in a later tick than the leave (§4.7.1, §4.7.8) |
+| `Plan1129ProbePrebuiltAdmissionDoesNotMixPrincipals` | a prebuilt session and a separate authentication aren't bound to each other | the session is authoritative, as §4.7.3 states |
+| `Plan1129ProbeReusedAdapterIDDoesNotInheritAuthentication` | a connect with no authentication inherits the cached one for its ID | not fixed in step 6 (§4.7.4); the test stays with the issue that fences it |
+
+Not probed, because main has none of it yet: `isVerified`, `alreadyJoined`, the replay round trip and the opt-in. Their tests are rev 4's (Probes, "The step-6 cases").
 
 ## 5. `TransportAdapter<State>` (#546): non-generic in the same shape
 
@@ -1176,6 +1216,10 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 - **Q6 (closed, 2026-12-06).** "Framework-default exits" meant #954's chain exits, which a handler gets from the framework. The defaults for omitted stages are a separate point. §4.3 states both.
 
 ## Probes
+
+### Rev 4.1 (2026-12-09)
+
+Probes: none — this revision folds a second reader's audit, whose six probes ran on main 991f5851 and whose results are quoted on #1097 (issuecomment-7523754027). §4.7.12 lists them with what step 6's tests assert in their place.
 
 ### Rev 4's probes and the tests round 1 asked for (2026-12-08)
 
