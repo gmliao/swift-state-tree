@@ -85,6 +85,29 @@ private func handler(runsIn: FlowRunsIn, fails: Bool, deadline: Duration? = nil)
     definition([join(runsIn: runsIn, deadline: deadline, fails: fails)], commitLink: 0, kind: .handler)
 }
 
+/// A link whose validate refuses.
+private struct LateRefusal: Error {}
+
+/// The flows a begin on an ended core is tried with: a gate's wait, a request, only synchronous
+/// links (which would commit), and a refusing link (whose exit would answer its failure).
+enum LateFlow: String, CaseIterable, Sendable, CustomStringConvertible {
+    case gate, request, synchronous, refusing
+
+    var description: String { rawValue }
+
+    fileprivate var flowDefinition: FlowDefinition<FlowProbeMachine> {
+        switch self {
+        case .gate: joinFlow()
+        case .request: joinFlow(gate: false)
+        case .synchronous: definition([intake(), insert], commitLink: 1)
+        case .refusing:
+            definition([intake(), .validate("refuse", supersedes: nil, takesHold: nil, decision: FlowDecision(
+                validate: { _, _ in .refuse(LateRefusal()) },
+                apply: { _, value, _ in value }))], commitLink: 1)
+        }
+    }
+}
+
 // MARK: - Helpers
 
 private func call(_ actor: FlowProbeActor, _ value: Int, definition: Int = 0,
@@ -393,16 +416,16 @@ struct FlowEngineRuleTests {
 
     // MARK: After the end: a filing the ended core refuses
 
-    @Test("A begin that steps after the end is answered landClosed in its commit, and its hold is released", arguments: [true, false])
-    func beginAfterTheEndIsClosed(gate: Bool) async throws {
-        let actor = FlowProbeActor([joinFlow(gate: gate)])
+    @Test("A begin that steps after the end runs no link and is answered landClosed", arguments: LateFlow.allCases)
+    func beginAfterTheEndIsClosed(flow: LateFlow) async throws {
+        let actor = FlowProbeActor([flow.flowDefinition])
         await actor.send(.end)
-        // A gate's wait (`gate`) or the join's request: the ended core refuses either filing.
         let late = Task { try await actor.sendAndWait(.beginControl(definition: 0, value: 9), cancellation: .ignoresCancel) }
-        #expect(await answer(late) == "\(FlowError.landClosed)")
-        #expect(await actor.reservations == 0, "the intake's hold was never released")
+        #expect(await answer(late) == "\(FlowError.landClosed)", "a link ran on the ended land")
+        // No link ran: the intake's apply took no reservation, and nothing committed.
+        #expect(await actor.reservations == 0, "the intake's apply ran on the ended land")
+        #expect(await actor.committed == [], "a link wrote the model on the ended land")
         #expect(await actor.flows.records.isEmpty, "the instance stayed parked with no answer")
-        #expect(await actor.flows.unfiledClosed == 1)
     }
 
     @Test("MF-2: a deadline serviced first keeps the completion from validate and apply")

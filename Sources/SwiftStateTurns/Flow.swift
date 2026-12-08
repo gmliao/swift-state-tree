@@ -253,8 +253,8 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let finishTrustsCheck = FlowMutations(rawValue: 1 << 18)
     /// `failStop`: a caller's wake doesn't read the recorded failure.
     package static let wakeIgnoresFailure = FlowMutations(rawValue: 1 << 19)
-    /// A filing the ended core refused leaves its instance parked with no answer.
-    package static let unfiledLeftParked = FlowMutations(rawValue: 1 << 20)
+    /// A begin on an ended core runs its links (Review's round 2 on #1118).
+    package static let beginRunsAfterEnd = FlowMutations(rawValue: 1 << 20)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -482,6 +482,13 @@ extension FlowHost {
         staging.begun.append(id)
         if halted(resume: false) {
             exit(record, id, landFailedExit, &staging, &turn)
+            finishStep(&staging, &turn)
+            return
+        }
+        // An ended core (a control input steps after `endAll`): no link runs, so no user code
+        // sees the ended land and no model write is made; the framework answers `landClosed`.
+        if turn.core.rt.ended, !mutant(.beginRunsAfterEnd) {
+            exit(record, id, .framework(FlowError.landClosed), &staging, &turn)
             finishStep(&staging, &turn)
             return
         }
@@ -992,12 +999,13 @@ extension FlowHost {
         return true
     }
 
-    /// A filing the ended core refused (a begin or a gate that stepped after `endAll`): the
-    /// instance can neither park nor resume, so it ends here, in the commit, with the framework's
-    /// `landClosed` and no exit body, and its holds and fence are released.
+    /// A filing the ended core refused: the instance can neither park nor resume, so it ends
+    /// here, in the commit, with the framework's `landClosed` and no exit body, and its holds and
+    /// fence are released. A backstop: `flowBegin` answers a begin on an ended core before any
+    /// link runs, and the end's walk ends every other instance, so no filing reaches an ended
+    /// core today.
     mutating func closeUnfiled(_ record: FlowRecord<Self>, _ id: FlowInstanceID,
                                _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
-        if mutant(.unfiledLeftParked) { return }
         flows.unfiledClosed += 1
         for hold in record.holds {
             flowReleaseHold(hold, of: id)
@@ -1088,7 +1096,7 @@ extension FlowHost {
         for (id, record) in staging.writes { flows.records[id] = record }
         for (id, link, request, deadline) in staging.requests {
             guard var record = flows.records[id] else { continue }
-            if fileRequest(&record, id, link, request, deadline, &turn) || mutant(.unfiledLeftParked) {
+            if fileRequest(&record, id, link, request, deadline, &turn) {
                 flows.records[id] = record
             } else {
                 closeUnfiled(record, id, &staging, &turn)
@@ -1098,7 +1106,7 @@ extension FlowHost {
             guard var record = flows.records[id] else { continue }
             // Rule off: the deadline is computed here, which reads the clock in the commit.
             let filed = limit ?? freshLimit(&record, timeout, &turn)
-            if fileWait(&record, id, caller, key, filed, &turn) || mutant(.unfiledLeftParked) {
+            if fileWait(&record, id, caller, key, filed, &turn) {
                 flows.records[id] = record
             } else {
                 closeUnfiled(record, id, &staging, &turn)
@@ -1117,7 +1125,7 @@ extension FlowHost {
             } else {
                 limit = record.waitDeadline.map { .until($0) }
             }
-            if fileWait(&record, id, caller, key, limit, &turn) || mutant(.unfiledLeftParked) {
+            if fileWait(&record, id, caller, key, limit, &turn) {
                 flows.records[id] = record
             } else {
                 closeUnfiled(record, id, &staging, &turn)
