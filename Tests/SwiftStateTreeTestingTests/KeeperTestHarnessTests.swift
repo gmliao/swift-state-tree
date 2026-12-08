@@ -439,7 +439,7 @@ struct KeeperTestHarnessTests {
         #expect(land.ticksStepped == before)
     }
 
-    @Test("a frozen land is refused by name: its thaw is a timer's, not the test's")
+    @Test("a frozen land is refused by name: it steps no tick until a resume, and the harness has none")
     func frozenLandIsRefused() async throws {
         let (land, _, _) = try await rig(tick: true)
         #expect(await land.keeper.debugFreeze(generation: 1, timeout: .seconds(3600)))
@@ -504,7 +504,6 @@ struct KeeperTestHarnessTests {
         let rejoin = land.begin(join: "p1", client: "b")
         #expect(await land.settle() == .settled)
         let before = land.ticksStepped
-        land.setHangBound(.milliseconds(300))
         let keeper = land.keeper
         let stop = Task { await keeper.forceShutdown() }
         // The shutdown's drain has started before the reply is awaited, so no settle of the
@@ -514,8 +513,8 @@ struct KeeperTestHarnessTests {
             _ = try await land.reply(of: rejoin, within: .ticks(4))
             Issue.record("the join was answered on a land shut down under its hold")
         } catch let failure as HarnessFailure {
-            // The parked call never ends within the bound, so the end itself is the answer.
-            #expect(failure.description.contains("the land ended"))
+            // Named at once, by the hold: no bound is waited out.
+            #expect(failure.description.contains("the land ended with 1 run(s) on onLeave parked on a hold"), "\(failure.description)")
         }
         #expect(land.ticksStepped == before)
         await land.release(.onLeave)

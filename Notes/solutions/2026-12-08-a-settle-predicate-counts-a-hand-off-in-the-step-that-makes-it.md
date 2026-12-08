@@ -55,9 +55,16 @@ at every hand-off.
 
 - The teardown: the settle refuses while `drainRequested && drainPhase == .notStarted`. The
   flag is set in the failing step, so the window is closed by a value that step already wrote.
-- The initialization: the harness builds its keeper with the eager start deferred, attaches its
-  seams, then starts and awaits the initialization itself. No task of the keeper's own is in
-  the path.
+- The initialization: the harness builds its keeper through a named entry that has no eager
+  start (`LandKeeper.init(withoutEagerInitialization:)`), attaches its seams, then starts and
+  awaits the initialization itself. No task of the keeper's own is in the path.
+
+A trap on the way: the first form of that fix bound the keeper's test-only switch
+(`LandKeeperTesting.$defersInitialization`) from the harness, which lives in Sources. A census
+test pins "no source sets it", and the filtered run that verified the fix didn't include it.
+A fix that reaches for a test-only switch from Sources trips the census that guards it: grep
+the switch's own guard test before using it, and give the caller a named entry whose callers
+the census can count.
 - The effect count (#1142) is already of this kind: it is raised in the step that calls `run`,
   before the worker is launched.
 

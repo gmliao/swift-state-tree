@@ -308,9 +308,9 @@ A refused site isn't migrated by one call: its fixture changes, or it moves to a
 - `init(adopting:)` and its refusals, with the one-call migration of the sites where the join is setup.
 
 **Erratum, rev 5.1: what the first pull request holds and what it defers.** It holds the turn driver, the keeper's settle wait and port, joins through `begin`, `leave`, `send` and `jobAnswer`, the hold with its closed protocol (OnLeave tested), the three outcomes, the deadline setting (join, leave and action runs), the refusal of an empty-room timer, the assertion that every keeper effect returns an input, the `ForTesting` ratchet, and one existing suite moved onto it (`TakeoverHandoffTests`). After Review's first round on that pull request it also holds:
-- the harness starts and awaits the land's initialization itself, with its deadline off, and names a failed one;
+- the harness builds its keeper through `LandKeeper.init(withoutEagerInitialization:)`, whose one caller in Sources a census test pins, then starts and awaits the land's initialization itself, with its deadline off, and names a failed one;
 - the settle refuses while a teardown is requested and not started;
-- a frozen land is refused by name, read in the settle's own step from the keeper's freeze state. Rev 5.1's first form read the core's armed timers, which don't include a barrier wait's timeout; that read is gone;
+- a frozen land is refused by name, read in the settle's own step from the keeper's freeze state: it holds its intakes and steps no tick until a resume, and the harness has none. Rev 5.1's first form read the core's armed timers, which don't include a barrier wait's timeout; that read is gone;
 - a join the harness didn't begin is refused by name; `leave` refuses under its own hold; a dropped harness lets its parked runs go.
 
 Deferred to the pull requests that follow, each with its first test:

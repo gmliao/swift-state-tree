@@ -124,8 +124,9 @@ package enum KeeperSettleOutcome: Sendable, Equatable {
     case settled
     /// The land's core ended.
     case ended
-    /// The land is frozen (`debugFreeze`): it rests, but a freeze's timeout thaws it on its own,
-    /// so a harness doesn't step it.
+    /// The land is frozen (`debugFreeze`): it holds its intakes and steps no tick until a resume
+    /// (a freeze's timeout answers its caller and leaves the land frozen). A harness has no
+    /// resume, so it doesn't drive one.
     case frozen
     /// The caller's bound ran out first (the facade's answer; the core never gives it).
     case hung
@@ -1281,7 +1282,7 @@ extension KeeperModel: TurnMachine {
         case .inputDrainIdle: !inputDrainScheduled
         case let .requestedSyncWork(atMost): requestedSyncWork <= atMost
         case let .settled(joinsBegun):
-            // A frozen land answers at once, as frozen: its thaw is a timer's, not the test's.
+            // A frozen land answers at once, as frozen: it holds its intakes until a resume.
             debugFrozen || Self.isSettled(joinsBegun: joinsBegun, arrived: withTestHooks(behavior) { $0.harnessJoinsArrived }, drainScheduled: inputDrainScheduled,
                            syncWork: requestedSyncWork, effects: turn.untrackedEffectsInFlight, held: withTestHooks(behavior) { $0.harnessHeldRuns },
                            teardownPending: drainRequested && drainPhase == .notStarted)

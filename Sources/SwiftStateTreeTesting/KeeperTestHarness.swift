@@ -65,14 +65,10 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         if definition.lifetimeHandlers.destroyWhenEmptyAfter != nil {
             throw HarnessFailure("KeeperTestHarness: the definition \"\(definition.id)\" sets DestroyWhenEmpty, a wall-clock timer; the harness refuses it in this version")
         }
-        // Built with its initialization deferred: the keeper otherwise starts it from a task of
-        // its own, which a first settle could answer ahead of, and which would run before the
-        // seams below are attached.
-        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
-            LandKeeper(
-                definition: definition, initialState: initialState, services: services,
-                autoStartLoops: false, enableLoopPhaseOffset: false, landID: landID)
-        }
+        // Built without the eager start: the keeper otherwise starts its initialization from a
+        // task of its own, which a first settle could answer ahead of, and which would run
+        // before the seams below are attached.
+        let keeper = LandKeeper(withoutEagerInitialization: definition, initialState: initialState, services: services, landID: landID)
         self.keeper = keeper
         hasTicks = definition.lifetimeHandlers.tickHandler != nil
         port = keeper.testPort
@@ -115,14 +111,15 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         case .settled:
             // The keeper counts every join that reaches it, the harness's or not. A join the
             // test made on the keeper directly would stand in for one of the harness's own in
-            // "the begun joins arrived", so it is refused by name.
+            // "the begun joins arrived", so it is refused by name: at this settle, or at the
+            // next when it arrived while one of the harness's own was still on its way.
             let arrived = await port.standing().joinsArrived
             return arrived <= begun ? .settled : .unsupported("\(arrived - begun) join(s) reached the keeper that the harness didn't begin; join through the harness")
         case .frozen:
-            // The keeper's one wait with a timeout is the debug freeze's: a frozen land thaws on
-            // its own when it passes, between a settle and a step. Read in the settle's own
-            // step, from the keeper's freeze state.
-            return .unsupported("the land is frozen (debugFreeze), and a freeze's timeout thaws it on its own; the harness doesn't drive a frozen land")
+            // A frozen land holds its intakes and steps no tick until a resume, and the harness
+            // has no resume (a freeze's timeout answers its caller; it doesn't thaw the land).
+            // Read in the settle's own step, from the keeper's freeze state.
+            return .unsupported("the land is frozen (debugFreeze): it holds its intakes and steps no tick until a resume, and the harness has none; test a freeze on the keeper directly")
         case .ended: return .ended
         case .hung: return .hung
         }
@@ -203,8 +200,16 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             }
             return call.isEnded
         } whenEnded: {
+            // The land ended with runs parked on a hold: the call may be waiting on one of them,
+            // and only the test can let it go. Named at once, as `finish` names an open hold.
+            let parked = self.shared.withLock { shared in
+                shared.armings.filter { !$0.value.runs.isEmpty }.map { "\($0.value.runs.count) run(s) on \($0.key)" }.sorted()
+            }
+            if !parked.isEmpty {
+                throw HarnessFailure("awaited \(call.label)'s reply; the land ended with \(parked.joined(separator: ", ")) parked on a hold; release the hold, then await the reply")
+            }
             // An ended land refused it, or will: the call's own refusal is the answer.
-            await call.ended.wait(giveUp: giveUp)
+            return await call.ended.wait(giveUp: giveUp)
         }
         return try await call.task.value
     }
