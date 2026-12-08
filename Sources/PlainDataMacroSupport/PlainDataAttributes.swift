@@ -48,7 +48,14 @@ public enum PlainDataAttributes {
     /// `@SnapshotConvertible` beside it checks the type instead; `@Payload` and
     /// `@StateNodeBuilder` refuse `@PlainData` with their own messages.
     public static let plainData = Rule(
-        allowed: ["PlainData", "SnapshotConvertible", "Payload", "StateNodeBuilder"],
+        allowed: [
+            "PlainData", "SnapshotConvertible", "Payload", "StateNodeBuilder",
+            // `@TurnMachine` (#954): an extension macro that adds a conformance and one static
+            // method (`_turnMachineCheck`), never a stored member, so nothing it adds escapes
+            // the PlainData check. Allowed, not advertised: a refusal lists what a PlainData type
+            // is, and most aren't machines.
+            "TurnMachine",
+        ],
         advertised: ["PlainData", "SnapshotConvertible"],
         noun: "PlainData type"
     )

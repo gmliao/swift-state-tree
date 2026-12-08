@@ -162,7 +162,9 @@ public enum PlainDataWalk {
     /// The modules a qualified spelling of this project's attribute `name` may name: the module
     /// that declares it and the modules that re-export it.
     public static func modules(declaring name: String) -> Set<String> {
-        name == "PlainData" ? stateTreeModules.union(["SwiftStateTurns"]) : stateTreeModules
+        // `@PlainData` and `@TurnMachine` are declared in SwiftStateTurns, which SwiftStateTree
+        // re-exports.
+        name == "PlainData" || name == "TurnMachine" ? stateTreeModules.union(["SwiftStateTurns"]) : stateTreeModules
     }
 
     /// Whether `attribute` spells this project's attribute `name`: bare, or qualified by a module
