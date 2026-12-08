@@ -315,14 +315,26 @@ struct TurnRulesFixtureTests {
         }
 
         """
-        // A machine's steps in another file than its declaration (the keeper's shape), with a
-        // qualified turn type and a mail step.
+        // A machine's steps in another file than its declaration (the keeper's shape): a mail step.
         files["Sources/App/StepFile.swift"] = """
         extension Declared {
-            mutating func handle(_ input: Int, _ turn: inout SwiftStateTurns.Turn<Declared>) {}
             mutating func handleMail(_ mail: Int, _ turn: inout MailTurn<Declared>) {}
         }
         final class Shared: @unchecked Sendable {}
+
+        """
+        // The qualified turn type alone in its file, so it is what makes the file a machine's.
+        files["Sources/App/QualifiedStep.swift"] = """
+        extension Declared {
+            mutating func handle(_ input: Int, _ turn: inout SwiftStateTurns.Turn<Declared>) {}
+        }
+        final class Shared: @unchecked Sendable {}
+
+        """
+        // A machine in a package under Benchmarks/ (the adopter probe's shape).
+        files["Benchmarks/Probe/Sources/Lib/ProbeSteps.swift"] = """
+        struct Probe: TurnMachine {}
+        final class Gate: @unchecked Sendable {}
 
         """
         // The turn parameter on a line of its own (the keeper's long signatures).
@@ -374,7 +386,9 @@ struct TurnRulesFixtureTests {
             "Sources/App/BadMachine.swift:9: [machine-file]",
             "Sources/App/BadMachine.swift:12: [machine-file]",
             "Sources/App/AttributeMachine.swift:4: [machine-file]",
-            "Sources/App/StepFile.swift:5: [machine-file]",
+            "Sources/App/StepFile.swift:4: [machine-file]",
+            "Sources/App/QualifiedStep.swift:4: [machine-file]",
+            "Benchmarks/Probe/Sources/Lib/ProbeSteps.swift:2: [machine-file]",
             "Sources/App/SplitSignature.swift:7: [machine-file]",
             "Sources/App/TurnClosure.swift:2: [machine-file]",
             "Tests/Marked.swift:1: [allow] a lint-allow marker names a rule",

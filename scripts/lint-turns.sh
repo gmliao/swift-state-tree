@@ -41,9 +41,15 @@
 #                spelling of the attribute (qualified, with arguments, a modifier after it) can
 #                hide a machine, and a machine whose steps live in another file than its
 #                declaration (the keeper: `KeeperModel.swift` declares it, `KeeperMachine.swift`
-#                holds `handle`) is covered where its steps are. The limit: a file that only
+#                holds `handle`) is covered where its steps are. The limits: a file that only
 #                declares a machine's stored data, with its steps elsewhere, is not a machine's
-#                file.
+#                file; a step that takes its turn through a typealias (`typealias StepTurn =
+#                Turn<M>`, then `inout StepTurn`) isn't seen, here or in TurnRulesLint; and this
+#                pattern reads one `.` qualifier (`SwiftStateTurns.Turn`) and no module selector
+#                (`SwiftStateTurns::Turn`), where TurnRulesLint's SwiftSyntax reader takes any
+#                tokens after `inout`. The tests decide, so the difference is safe: don't tune one
+#                reader to match the other. The files read, for every rule: Sources/, Tests/,
+#                Examples/ and Benchmarks/, the trees check-turns-generic-machines.py reads too.
 #   isolated     no `assumeIsolated` outside the boundary files listed below, and no more calls in
 #                a listed file than its count.
 #   unchecked-state  every stored `var` of `TurnCore` (Sources/SwiftStateTurns/TurnCore.swift)
@@ -242,7 +248,7 @@ lint() {  # root
   while IFS= read -r file; do
     [ -n "$file" ] || continue
     strip "$file" >> "$corpus" || return 1
-  done < <(find Sources Tests Examples -name '*.swift' -not -path '*/.build/*' -not -path '*/node_modules/*' 2>/dev/null | sort)
+  done < <(find Sources Tests Examples Benchmarks -name '*.swift' -not -path '*/.build/*' -not -path '*/node_modules/*' 2>/dev/null | sort)
   headers < "$corpus" > "$heads" || return 1
 
   # The rules over the corpus and its headers. A path in the core targets is exempt from
@@ -979,14 +985,25 @@ struct Attributed {
     mutating func handle(_ input: Int, _ turn: inout Turn<Attributed>) { Task { } }
 }
 EOF
-  # A machine's steps in another file than its declaration (the keeper's shape), with a qualified
-  # turn type and a mail step.
+  # A machine's steps in another file than its declaration (the keeper's shape): a mail step.
   cat > "$dir/Sources/App/StepFile.swift" <<'EOF'
 extension Declared {
-    mutating func handle(_ input: Int, _ turn: inout SwiftStateTurns.Turn<Declared>) {}
     mutating func handleMail(_ mail: Int, _ turn: inout MailTurn<Declared>) {}
 }
 final class Shared: @unchecked Sendable {}
+EOF
+  # The qualified turn type alone in its file, so it is what makes the file a machine's.
+  cat > "$dir/Sources/App/QualifiedStep.swift" <<'EOF'
+extension Declared {
+    mutating func handle(_ input: Int, _ turn: inout SwiftStateTurns.Turn<Declared>) {}
+}
+final class Shared: @unchecked Sendable {}
+EOF
+  # A machine in a package under Benchmarks/ (the adopter probe's shape) is read too.
+  mkdir -p "$dir/Benchmarks/Probe/Sources/Lib"
+  cat > "$dir/Benchmarks/Probe/Sources/Lib/ProbeSteps.swift" <<'EOF'
+struct Probe: TurnMachine {}
+final class Gate: @unchecked Sendable {}
 EOF
   # The turn parameter on a line of its own (the keeper's long signatures).
   cat > "$dir/Sources/App/SplitSignature.swift" <<'EOF'
@@ -1100,7 +1117,9 @@ BadMachine.swift:7: [machine-file]
 BadMachine.swift:9: [machine-file]
 BadMachine.swift:12: [machine-file]
 AttributeMachine.swift:4: [machine-file]
-StepFile.swift:5: [machine-file]
+StepFile.swift:4: [machine-file]
+QualifiedStep.swift:4: [machine-file]
+ProbeSteps.swift:2: [machine-file]
 SplitSignature.swift:7: [machine-file]
 TurnClosure.swift:2: [machine-file]
 Marked.swift:1: [allow] a lint-allow marker names a rule
@@ -1151,7 +1170,8 @@ TurnCore.swift:61: [unchecked-state] a stored var'
   fi
   # A listed count that went down must be lowered.
   rm "$dir/Sources/App/Bad.swift" "$dir/Sources/App/BadConformance.swift" "$dir/Sources/App/BadMachine.swift" \
-     "$dir/Sources/App/AttributeMachine.swift" "$dir/Sources/App/StepFile.swift" \
+     "$dir/Sources/App/AttributeMachine.swift" "$dir/Sources/App/StepFile.swift" "$dir/Sources/App/QualifiedStep.swift" \
+     "$dir/Benchmarks/Probe/Sources/Lib/ProbeSteps.swift" \
      "$dir/Sources/App/SplitSignature.swift" "$dir/Sources/App/TurnClosure.swift" \
      "$dir/Sources/App/BadFacade.swift" \
      "$dir/Sources/App/Calls.swift" "$dir/Tests/Marked.swift"
