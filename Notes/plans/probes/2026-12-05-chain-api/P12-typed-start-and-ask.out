@@ -1,0 +1,29 @@
+# commit 9ac0e413fcb0b493fdeedcb3f3bedce8c6204089 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ swiftc -typecheck -swift-version 6 P12-typed-start-and-ask.swift
+exit 0
+
+$ swiftc -typecheck -swift-version 6 -D BEGIN_WITH_ANOTHER_TYPE P12-typed-start-and-ask.swift
+P12-typed-start-and-ask.swift:114:48: error: cannot convert value of type 'Int' to expected argument type 'String'
+    |                                                `- error: cannot convert value of type 'Int' to expected argument type 'String'
+exit 1
+
+$ swiftc -typecheck -swift-version 6 -D CALLER_FLOW_WITHOUT_CALLER P12-typed-start-and-ask.swift
+P12-typed-start-and-ask.swift:118:16: error: cannot convert value of type 'FlowStart<FlowCaller, String>' to expected argument type 'FlowStart<FlowTrigger, String>'
+    |                `- error: cannot convert value of type 'FlowStart<FlowCaller, String>' to expected argument type 'FlowStart<FlowTrigger, String>'
+exit 1
+
+$ swiftc -typecheck -swift-version 6 -D TRIGGER_FLOW_WITH_CALLER P12-typed-start-and-ask.swift
+P12-typed-start-and-ask.swift:122:16: error: cannot convert value of type 'FlowStart<FlowTrigger, Int>' to expected argument type 'FlowStart<FlowCaller, Int>'
+    |                `- error: cannot convert value of type 'FlowStart<FlowTrigger, Int>' to expected argument type 'FlowStart<FlowCaller, Int>'
+exit 1
+
+$ swiftc -typecheck -swift-version 6 -D ASK_OF_ANOTHER_TYPE P12-typed-start-and-ask.swift
+P12-typed-start-and-ask.swift:127:68: error: referencing static method 'ticket()' on 'FlowAsk' requires the types 'Outputs' and 'Ticket' be equivalent
+    |                                                                    `- error: referencing static method 'ticket()' on 'FlowAsk' requires the types 'Outputs' and 'Ticket' be equivalent
+exit 1
+
+$ swiftc -typecheck -swift-version 6 -D GATE_ASK_OF_ANOTHER_TYPE P12-typed-start-and-ask.swift
+P12-typed-start-and-ask.swift:134:26: error: referencing static method 'resolveJoin()' on 'FlowAsk' requires the types 'Ticket' and 'Outputs' be equivalent
+    |                          `- error: referencing static method 'resolveJoin()' on 'FlowAsk' requires the types 'Ticket' and 'Outputs' be equivalent
+exit 1
+
