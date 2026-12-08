@@ -32,6 +32,11 @@
 - ✅ No linter errors
 - ✅ Code comments in English
 - ✅ `scripts/pre-push-checks.sh` passes before every push, to a PR branch or to `main`: CI's build-free checks (lessons, wall-clock polls, ShellCheck 0.11.0, and the deep-research tests or `test_serverenv.py` when the change reaches them). It doesn't replace the build, the tests or E2E.
+- Contributor tools (`scripts/pre-push-checks.sh` checks the first three up front and names each one that is missing):
+  - Swift 6.4.3, first on `PATH` (macOS with swiftly: `~/.swiftly/bin` before `/usr/bin`, or the Command Line Tools' older `swift` wins).
+  - Python 3.12 or later as `python3` (the scripts use `Path.write_text(newline=)`, which needs 3.10, and the text-encoding lint parses repo files that need 3.12).
+  - ShellCheck 0.11.0, the version CI pins (macOS: `brew install shellcheck`, then check `shellcheck --version`; Linux and the devcontainer already install it).
+  - The full `swift test` needs Xcode on macOS: the macro test target needs XCTest, and the Command Line Tools alone can't build it.
 
 ---
 
