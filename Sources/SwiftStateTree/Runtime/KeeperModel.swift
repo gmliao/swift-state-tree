@@ -307,7 +307,7 @@ struct KeeperBehavior<State: StateNodeProtocol>: Sendable {
 /// through the actor, now on the behavior it is lent.
 extension KeeperBehavior {
     /// A land without a tick handler: every turn records under one tick id.
-    var isTickless: Bool { definition.lifetimeHandlers.tickHandler == nil }
+    var isTickless: Bool { ops.tick == nil }
     /// Live keepers' inputs, ticks and initialization run as turns (#546 L2d).
     var routesThroughTurn: Bool { config.mode == .live }
     /// Something reads input records: a recorder, or a replay.

@@ -105,6 +105,10 @@ package final class LandOps: Sendable {
     /// OnInitialize's stages; nil when the land declares none.
     package let initialize: (any StagedEntry)?
     package let onFinalize: (any StagedEntry)?
+    /// The tick handler, as a lifecycle entry; nil on a tickless land (#1097 step 4).
+    package let tick: (any StagedEntry)?
+    /// The sync handler, which reads the state (#1097 step 4).
+    package let sync: (any StateReadEntry)?
     /// OnDestroyWhenEmpty's body, as a lifecycle entry (#1097 step 4).
     package let onDestroyWhenEmpty: (any StagedEntry)?
     package let onJoin: (any StagedEntry)?
@@ -123,6 +127,8 @@ package final class LandOps: Sendable {
         let handlers = definition.lifetimeHandlers
         initialize = handlers.onInitialize?.entry
         onFinalize = handlers.onFinalizeEntry
+        tick = handlers.tickHandler.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) }
+        sync = handlers.syncHandler.map { TypedStateRead<State>($0) }
         onDestroyWhenEmpty = handlers.onDestroyWhenEmpty.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) }
         onJoin = handlers.onJoinEntry
         onLeave = handlers.onLeaveEntry

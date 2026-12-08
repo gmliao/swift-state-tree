@@ -96,7 +96,7 @@ extension KeeperModel {
     /// The sync handler, read-only: it gets the state by value and a context keyed on the last
     /// committed tick. It isn't repeated from the record, so it draws from a copy of the land's
     /// generator, never written back, and its scope drops and counts its outputs (K2-E2).
-    func runSyncHandler(_ behavior: KeeperBehavior<State>, _ side: KeeperTurnSide, _ handler: (State, LandContext) -> Void) {
+    func runSyncHandler(_ behavior: KeeperBehavior<State>, _ side: KeeperTurnSide, _ handler: any StateReadEntry) {
         let ctx = makeContext(behavior, side,
             playerID: behavior.config.systemPlayerID,
             clientID: behavior.config.systemClientID,
@@ -107,7 +107,7 @@ extension KeeperModel {
         let (scoped, scope) = side.openStepScope(ctx, random: detachedRandom(behavior), droppingInto: side.sharedReadOnlyHandlerOutputsDropped)
         defer { scope.close() }
         // Pass state as value (read-only) to emphasize that it should not be modified
-        handler(state, scoped)
+        handler.read(state, scoped)
     }
 
     /// A sync that folds into the tick due within the coincident-sync window: counted once per
