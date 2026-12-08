@@ -25,6 +25,7 @@ struct SyncStreamTestEvent: ServerEventPayload {
 /// Each tick increments `ticks`, emits one event to everyone and requests a sync.
 private func makeSyncStreamLand() -> LandDefinition<SyncStreamTestState> {
     Land("sync-stream-test", using: SyncStreamTestState.self) {
+        AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
         ServerEvents { Register(SyncStreamTestEvent.self) }
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
@@ -206,7 +207,7 @@ struct SyncStreamProducerTests {
         let newer = SessionID("sst-session-2"), newerClient = ClientID("sst-client-2")
         await f.adapter.onConnect(sessionID: newer, clientID: newerClient)
         let joined = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: f.player.rawValue, deviceID: "dev-2", metadata: [:], isVerified: true),
+            playerSession: PlayerSession(playerID: f.player.rawValue, deviceID: "dev-2", metadata: [:]),
             clientID: newerClient,
             sessionID: newer,
             authInfo: nil

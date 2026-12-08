@@ -148,7 +148,7 @@ private struct NewestWinsFixture {
     @discardableResult
     func join(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws -> TransportAdapter<NewestWinsTestState>.JoinResult {
         let result = try await adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
             clientID: client,
             sessionID: session,
             authInfo: nil
@@ -428,7 +428,7 @@ struct TransportAdapterNewestWinsTests {
 
         await f.connect(s1, c1)
         let firstJoin = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
             clientID: c1, sessionID: s1, authInfo: nil
         ))
         let firstSync = Task { await f.adapter.syncStateForNewPlayer(playerID: firstJoin.playerID, sessionID: s1) }
@@ -437,7 +437,7 @@ struct TransportAdapterNewestWinsTests {
         // S2 supersedes S1 and starts its initial sync (marked, held).
         await f.connect(s2, c2)
         let secondJoin = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
             clientID: c2, sessionID: s2, authInfo: nil
         ))
         let secondSync = Task { await f.adapter.syncStateForNewPlayer(playerID: secondJoin.playerID, sessionID: s2) }

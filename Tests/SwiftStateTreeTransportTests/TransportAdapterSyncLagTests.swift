@@ -78,6 +78,7 @@ final class SyncLagManualClock: @unchecked Sendable {
 /// The land of the sync-lag adapter tests: a counter, tags and speeds, changed by actions.
 func syncLagTestLand() -> LandDefinition<SyncLagTestState> {
     Land("sync-lag-test", using: SyncLagTestState.self) {
+        AccessControl { UnverifiedTakeover() }  // takes over by name, without a token (#1097 step 6)
         ClientEvents { Register(SyncLagIncrementEvent.self) }
         ServerEvents { Register(Opcode107MessageEvent.self) }
         Rules {
@@ -815,7 +816,7 @@ struct TransportAdapterSyncLagTests {
         let newer = SessionID("sess-lag-new")
         await f.adapter.onConnect(sessionID: newer, clientID: ClientID("cli-lag-new"))
         let joined = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: f.playerID.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+            playerSession: PlayerSession(playerID: f.playerID.rawValue, deviceID: "dev", metadata: [:]),
             clientID: ClientID("cli-lag-new"),
             sessionID: newer,
             authInfo: nil

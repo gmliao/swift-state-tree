@@ -131,6 +131,7 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
         "concurrency-test",
         using: ConcurrencyTestState.self
     ) {
+        AccessControl { UnverifiedTakeover() }  // takes over by name, without a token (#1097 step 6)
         Rules {
             OnJoin { state, ctx in
                 state.players[ctx.playerID] = "Joined"

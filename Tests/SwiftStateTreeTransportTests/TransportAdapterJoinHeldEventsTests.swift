@@ -136,6 +136,7 @@ private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true, logger: Lo
     let definition: LandDefinition<HeldEventsTestState>
     if tick {
         definition = Land("held-events", using: HeldEventsTestState.self) {
+            AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
             ServerEvents { Register(HeldEventsTestEvent.self) }
             Rules {
                 OnJoin { state, ctx in heldEventsOnJoin(&state, ctx) }
@@ -146,6 +147,7 @@ private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true, logger: Lo
         }
     } else {
         definition = Land("held-events", using: HeldEventsTestState.self) {
+            AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
             ServerEvents { Register(HeldEventsTestEvent.self) }
             Rules {
                 OnJoin { state, ctx in heldEventsOnJoin(&state, ctx) }
@@ -185,7 +187,7 @@ private func joinInTurn(_ fixture: Fixture, session: SessionID, player: PlayerID
     let client = ClientID("c-\(session.rawValue)")
     await fixture.adapter.onConnect(sessionID: session, clientID: client)
     _ = try await fixture.adapter.performJoin(
-        playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+        playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
         clientID: client,
         sessionID: session,
         authInfo: nil,

@@ -78,6 +78,7 @@ extension PPScenarioStep {
 
 private func makePPScenarioLand(landID: String) -> LandDefinition<PPScenarioState> {
     Land(landID, using: PPScenarioState.self) {
+        AccessControl { UnverifiedTakeover() }  // takes over by name through the adapter, without a token (#1097 step 6)
         ClientEvents { Register(PPScenarioStep.self) }
         Rules {
             OnJoin { state, ctx in
@@ -219,7 +220,7 @@ private struct PPScenarioRun<State: StateNodeProtocol> {
     func join(_ name: String, suffix: String = "") async throws {
         let session = SessionID("s-\(name)\(suffix)"), client = ClientID("c-\(name)\(suffix)")
         await adapter.onConnect(sessionID: session, clientID: client)
-        _ = try await adapter.performJoin(playerSession: PlayerSession(playerID: name, isVerified: true), clientID: client, sessionID: session, authInfo: nil)
+        _ = try await adapter.performJoin(playerSession: PlayerSession(playerID: name), clientID: client, sessionID: session, authInfo: nil)
         await adapter.syncStateForNewPlayer(playerID: PlayerID(name), sessionID: session)
         await awaitIdle()
     }
