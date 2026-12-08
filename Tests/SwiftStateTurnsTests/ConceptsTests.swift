@@ -10,7 +10,8 @@ import Testing
 
 /// A room: the lobby's ideas, plus the rest of the core's tools.
 @PlainData
-struct Room: TurnMachine {
+@TurnMachine
+struct Room {
     // docs:room-input
     enum Input: Sendable {
         /// From a connection; withdrawn if that connection closed before the join stepped.
@@ -189,7 +190,8 @@ struct ConceptsTests {
 
 /// The "Follow-ups" section of CoreConcepts.md: a scoreboard that publishes once per round.
 @PlainData
-struct Scoreboard: TurnMachine {
+@TurnMachine
+struct Scoreboard {
     enum Input: Sendable {
         case open
         case round(points: [Int])
@@ -314,7 +316,8 @@ func plainDataDocExampleIsPlain() {
 /// output gate closed on a failure. The next step takes the failure first, and a step that runs
 /// while it lands sees it through `takeMail`.
 @PlainData
-struct Keeper: TurnMachine {
+@TurnMachine
+struct Keeper {
     enum Input: Sendable {
         case tick
     }

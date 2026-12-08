@@ -3,7 +3,8 @@ import SwiftStateTurns
 
 // A class reached through a collection.
 @PlainData
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

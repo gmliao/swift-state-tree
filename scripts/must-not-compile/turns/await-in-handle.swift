@@ -2,7 +2,8 @@
 import SwiftStateTurns
 
 // An await inside a step.
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

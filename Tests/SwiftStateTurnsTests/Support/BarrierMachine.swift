@@ -4,7 +4,8 @@ import SwiftStateTurns
 /// and steps release them, reply to them, end the core or close it. Its log names every way a
 /// payload comes back, so a check can see that each one comes back once.
 @PlainData
-struct BarrierMachine: TurnMachine {
+@TurnMachine
+struct BarrierMachine {
     enum Input: Sendable {
         /// A normal call: waits on `key` holding `payload`, with an optional budget in seconds.
         case wait(String, payload: Int, timeoutSeconds: Int64?)

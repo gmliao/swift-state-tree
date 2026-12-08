@@ -8,7 +8,8 @@ import Testing
 
 /// A machine that arms one timer at `now + duration` and logs when it fires.
 @PlainData
-struct FarTimerMachine: TurnMachine {
+@TurnMachine
+struct FarTimerMachine {
     enum Input: Sendable {
         case arm(seconds: Int64)
         case fired

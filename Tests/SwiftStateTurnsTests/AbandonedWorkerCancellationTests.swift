@@ -6,7 +6,8 @@ import Testing
 /// each abandonment path (a cancel, a deadline, its key's end, `endAll`) must cancel the worker
 /// once, and its late result must go to `handleLateResult`.
 @PlainData
-struct CancelMachine: TurnMachine {
+@TurnMachine
+struct CancelMachine {
     enum Input: Sendable {
         case start(String)
         case make(String, deadlineSeconds: Int64?)

@@ -7,7 +7,8 @@ final class Probe: Sendable {}
 /// each closed in a way a check picks, and abandonment steps that close or make other requests.
 /// Its log names each abandonment and the clock reading its step took.
 @PlainData
-struct DeadlineMachine: TurnMachine {
+@TurnMachine
+struct DeadlineMachine {
     enum Input: Sendable {
         /// Starts key `label` if it isn't live, then makes a request under it with a deadline
         /// of `seconds` (nil: none). The request's work waits at "work <label>".

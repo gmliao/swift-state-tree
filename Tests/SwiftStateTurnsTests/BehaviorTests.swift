@@ -12,7 +12,8 @@ struct TagBehavior: Sendable {
 }
 
 @PlainData
-struct BehaviorMachine: TurnMachine {
+@TurnMachine
+struct BehaviorMachine {
     enum Input: Sendable {
         case go
         case followed

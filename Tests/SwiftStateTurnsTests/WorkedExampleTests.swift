@@ -17,7 +17,8 @@ protocol ProfileStore: Sendable {
 // docs:machine
 /// A lobby that loads a player's profile before seating them, one load at a time.
 @PlainData
-struct Lobby: TurnMachine {
+@TurnMachine
+struct Lobby {
     enum Input: Sendable {
         case join(player: Int)
         case loaded(player: Int, name: String)

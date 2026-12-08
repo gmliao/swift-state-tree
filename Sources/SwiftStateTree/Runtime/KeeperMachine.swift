@@ -711,6 +711,9 @@ enum KeeperReply<State: StateNodeProtocol>: Sendable {
 }
 
 extension KeeperModel: TurnMachine {
+    /// LOCAL 2b PREP: by hand until #1097 PR C makes `KeeperModel` non-generic; then
+    /// `@TurnMachine` goes on its declaration and this conformance drops `: TurnMachine`.
+    static func _turnMachineCheck() {}
     typealias Input = KeeperInput<State>
     typealias Effect = KeeperEffect<State>
     typealias Output = KeeperOutput

@@ -35,7 +35,8 @@ extension Never: OrderMail {
 }
 
 @PlainData
-struct OrderModel<Mail: OrderMail & PlainData>: TurnMachine {
+@TurnMachine(instantiatedInModule: true)
+struct OrderModel<Mail: OrderMail & PlainData> {
     enum Input: Sendable {
         /// External work: queues behind `hold`, scoped to `scope` (sent after the scope's
         /// `scopeEnds`-th end or supersede), withdrawn if `token` ended. `pinned`: queued by a

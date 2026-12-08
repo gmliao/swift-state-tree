@@ -3,7 +3,8 @@ import SwiftStateTurns
 
 // A machine that stores a withdraw token (the core reads tokens; a machine never keeps one).
 @PlainData
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

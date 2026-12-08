@@ -3,7 +3,8 @@ import SwiftStateTurns
 
 // A machine field that can call out: a closure.
 @PlainData
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

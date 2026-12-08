@@ -6,7 +6,8 @@ import SwiftStateTurns
 enum Slot: Hashable, Sendable { case next }
 
 @PlainData
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

@@ -16,7 +16,8 @@ enum JoinShape: Sendable {
 /// disconnects that leave the keeper. It is a model, not the adapter: it keeps only what the
 /// scenarios need. Slice 1 repeats each scenario against the real adapter and keeper.
 @PlainData
-struct MembershipModel: TurnMachine {
+@TurnMachine
+struct MembershipModel {
     enum Input: Sendable {
         /// Other membership work in flight: holds `.membership` until its gate opens.
         case txn(Int, gate: String)
