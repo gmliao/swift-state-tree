@@ -12,6 +12,8 @@
 # file path) counts as the snippet's: a snippet's target builds only it and its prelude, and no
 # prelude uses a macro. The package and its build live under
 # .build/must-not-compile/ (the first run builds the library there; later runs are incremental).
+# The libraries are built first, once: if they don't build, the script prints their errors and
+# stops before any snippet, which would otherwise each fail for that one reason.
 # Usage, from anywhere: scripts/check-must-not-compile.sh
 set -euo pipefail
 
@@ -92,8 +94,16 @@ output="$(swift build --package-path "$package" --scratch-path "$scratch" --targ
 status=$?
 set -e
 if [[ $status -ne 0 ]]; then
-    echo "must-not-compile: the library doesn't build; not checking snippets"
-    { grep -F -- "error:" <<<"$output" || echo "$output"; } | sed -n 1,10p
+    # The located `file:line:col: error:` lines first: swift-build's `error: SwiftCompile …
+    # failed` summaries could crowd them out of the first 10.
+    errors="$({ grep -E -- ':[0-9]+:[0-9]+: error:' <<<"$output"; grep -F -- "error:" <<<"$output" | grep -v -E -- ':[0-9]+:[0-9]+: error:'; } || true)"
+    if [[ -n "$errors" ]]; then
+        echo "must-not-compile: the library doesn't build; not checking snippets"
+        echo "$errors" | sed -n 1,10p
+    else
+        echo "must-not-compile: the library doesn't build (exit $status); not checking snippets"
+        echo "$output" | tail -n 10
+    fi
     exit 1
 fi
 
