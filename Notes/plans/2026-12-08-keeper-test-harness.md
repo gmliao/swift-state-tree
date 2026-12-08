@@ -1,6 +1,6 @@
 # One shared keeper test harness (#1136)
 
-Rev 1, design note. Authors: Code-1 (the API, milestones, bounds, DeterminismCheck, the migration cut, the probe) and Code-2 (§6, flows and the chain API). Code after Review's GO; the first user is #1097 step 6.
+Rev 2, design note (rev 2 adds §13, the layers, and §14, the census of test-only hooks, both asked by the maintainer). Authors: Code-1 (the API, milestones, bounds, DeterminismCheck, the migration cut, the probe) and Code-2 (§6, flows and the chain API). Code after Review's GO; the first user is #1097 step 6.
 
 ## 1. Problem and decision
 
@@ -25,7 +25,7 @@ A tick is stepped only at a settled point. So the number of ticks a script takes
 
 ## 3. The API
 
-Plain async methods on one type. Names are placeholders until Review's GO.
+The loop, the bounds, the holds and the clock live in a driver at the turn-core level; the keeper harness below is built on it (§13). Plain async methods on one type. Names are placeholders until Review's GO.
 
 ```swift
 let land = try await KeeperTestHarness(MyLand.definition)            // loops off; the harness owns ticks
@@ -219,6 +219,27 @@ What it shows:
 - **Assumption:** the keeper can report a call's phase and "all at rest" in one wait. The join's phase comes with step 6's attempt phase. It is tested by the step-6 PR's first commit: this probe's test, asserting exact tick counts (0 on main's timing, 1 on step 6's), red on the prototype's settle and green on the phase wait.
 - **Assumption:** the lockstep rule of §7, the adapter milestones' entry points, and the reevaluation harness. Not probed.
 
+**Probe 2 (run 2026-12-08, origin/main ea8b2a15): the census of test-only hooks.** Command: `git grep -n -E "(func|var|let) +[A-Za-z_0-9]*ForTesting[A-Za-z_0-9]*" origin/main -- Sources`, minus doc-comment lines, then a script that groups by file and classifies by the name's first word (waits, holds and steps; inputs such as `set…`, `append…`, `mark…`; everything else is a read). Output:
+
+```
+adapter+router  a wait/hold/step         13
+adapter+router  b read                   64
+adapter+router  c input/config           22
+keeper          a wait/hold/step         43
+keeper          b read                   80
+keeper          c input/config           25
+other           c outside the harness   105
+turn core       b read                   32
+turn core       c input/config            1
+other           distinct names   99
+keeper          distinct names  132
+adapter+router  distinct names   99
+turn core       distinct names   33
+totals: {'a': 56, 'b': 176, 'c': 153} all 385
+```
+
+Per file, the largest: LandKeeper 103, TransportAdapter 87, TurnCore 21, KeeperOwner 16, WebSocketTransport 13, KeeperTurnSide 13, ReevaluationRecorder 11, LandRouter 10. **Verified:** the counts. **Assumption:** the classification is by name, so a count can be off by a few; each batch checks its own hooks' callers before it deletes one.
+
 **Probes (fold of Code-2's read, 2026-12-08).** None: wording of §4 and §6 only (two flow rows in the at-rest table, the flow's settle stated by §4's rule, `call.applyHeld` as the tickless hold's milestone).
 
 The prototype and the test are not in this change; they go into the step-6 PR as its harness's first test.
@@ -235,3 +256,61 @@ The prototype and the test are not in this change; they go into the step-6 PR as
 2. The behaviour change of `DeterminismCheck`'s `.join` outcome and trace (§7).
 3. `holdApply` holds the held input and every later one (§4), rather than letting later inputs pass.
 4. Whether the harness and the migration go in a pull request of their own before step 6's timing change, since they are green on main's timing (§9). Recommended: yes, it takes about 335 sites out of the step-6 diff. Its cost: that pull request must add a minimal call phase for the join on main's timing (arrived, ended), which step 6 then extends.
+
+## 13. Layers
+
+The test framework sits at the turn-core level. The keeper harness and the adapter harness are built on it, not beside it. Agreed with Code-2, so that #954's test types and these primitives aren't designed twice.
+
+**Layer 1: the turn driver (SwiftStateTurns, package access).** Works on any machine on the turn core.
+
+| Primitive | What it is |
+|---|---|
+| The manual clock | `advance(time:)`; the turn's clock sample comes from it. |
+| Call handles | `begin` returns the caller's `InputID` after intake; the reply is read by ID. |
+| At rest, by phase | One wait, "answer when these calls are all at rest". See below for who classifies. |
+| Settle, check, step | The loop of §2, generic over what one step is. |
+| Bounds and the message frame | The step bound, the hang bound, and "awaited X; after N steps; where the call stands". |
+| Worker holds | `hold`/`release` of a worker's request. The hook sits in the core's driver before it calls `perform`, debug-only, like the core's other test seams. |
+| `parked(at:)` | Reads the engine's `FlowSnapshot` (#954 step 3). |
+
+**Who says a call is at rest.** Not a requirement of `TurnMachine`: that protocol is public, and a test-only requirement would land on every machine. The driver requires a separate package protocol, and the answer comes from three places:
+- **The core** answers what it already records, for any machine: an open request of the caller (running, or held when the driver holds its worker), a registered barrier wait, an armed timer or deadline, a reply already fixed.
+- **The flow engine** answers for flows from its table: a queued resume is running; a result waiting for its input turn needs a step.
+- **The machine** adds only what neither knows. For the keeper: "queued for a tick", and, until #954 step 5, the join's own stages.
+
+A bare machine with no flows adopts the protocol with the core's default and writes no code.
+
+**Layer 2: the keeper harness (SwiftStateTreeTesting).** Adds what is the keeper's:
+- the land kinds: on a tick land one step is one tick, on a tickless land there is no step;
+- the requests: join, leave, send, event, server input;
+- `holdApply` (the keeper's drain batch), `state`, the reevaluation mode;
+- lockstep for `DeterminismCheck`.
+
+**Layer 3: the adapter harness.** Adds the routed join and the `session.registered` and `session.flipped` milestones.
+
+**What stays separate.** #954's `FlowHarness.run` is a synchronous function over a model value: one link, no actor, no clock, no wait. It shares only `FlowSnapshot` and the stage names with the driver. The two are not merged.
+
+**What exists today, and who writes what.**
+- In test targets today (`Tests/SwiftStateTurnsTests`): the manual clock the probe actor takes, `raceHangBound`, the probe fixture's named gates (the hand-made form of the worker hold); in Sources, `waitForQuiescence` on `TurnActor` (one kind per call) and the core's `.awaitTest` waits.
+- #954 step 3 (Code-2): `FlowPhase`, `FlowSnapshot` in release builds, the caller's `InputID` at submission. From step 3 a flow's carried value is erased (`any FlowValue`), so a reply read through the engine is cast by the handle; the keeper's `Reply` type is unaffected.
+- New in layer 1 (the harness work): the driver, the rest wait, the loop, the bounds and messages, the worker hold as a core hook, call handles.
+
+## 14. The test-only hooks in Sources
+
+Sources on main declare 385 `…ForTesting` hooks (probe 2, §10). The harness should shrink that surface, not add to it. Counts by group:
+
+| Group | (a) waits, holds, steps | (b) reads | (c) inputs and configuration |
+|---|---|---|---|
+| Keeper (LandKeeper, KeeperOwner, KeeperTurnSide, LiveLandTurns, the model) | 43 | 80 | 25 |
+| Adapter and router | 13 | 64 | 22 |
+| Turn core | 0 | 32 | 1 |
+| Everything else (transport, NIO, recorder, sync tables, resolvers, …) | | | 105 |
+
+- **(a) Replaced by a milestone or a primitive: 56. Deleted.** A test that waits for a waiter count, a parked hook, a loop flag or a flip-ready flag is asking "is the call at rest, and where". The harness answers that, so the hook has no caller once its tests migrate. Each hook is deleted in the pull request that migrates its last caller: the ones step 6's sites use, in the harness-and-migration pull request (§12, point 4); the rest in #1136's batches, one area each. #1136 closes when group (a) is empty.
+- **(b) Kept, behind one test port: 176.** Reads of counters, tables and flags. They move off the production type's own declaration into one package port per type (`keeper.testPort`, `adapter.testPort`, the core's), in a file of its own, which the harness holds. The keeper's 148 declarations are 132 distinct names: 11 hooks are declared two or three times, as the facade forwards to the owner and the owner to the core. A port read from the core removes the forwarders. The moves ride with #1136's batches; no test changes meaning.
+- **(c) Kept as is: 153.**
+  - 48 on the keeper, the adapter and the core set up a fault or switch a debug check before the run (`set…`, `append…`, `mark…`). Nothing in the harness replaces them; a later pass may move them behind the port as well.
+  - 105 are in types the harness doesn't drive in its first version (the WebSocket transport, the NIO host, the recorder, the sync tables, resolver deadlines). They are out of scope for #1136.
+
+The rule for new code: a pull request that adds a `…ForTesting` wait on the keeper, the adapter or the core, once the harness exists, is asked to use a milestone instead. Making that a lint is a follow-up for #1136.
+
