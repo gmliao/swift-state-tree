@@ -449,6 +449,9 @@ extension LiveLandTurns {
         } catch is CancellationError {
             return nil
         } catch {
+            // `.closed` is the ended core. The other refusals (`.queueFull`, `.withdrawn`) are
+            // read as ended too: a harness makes one call at a time, so its settle doesn't
+            // meet a full mailbox, and either way the land can't be driven further.
             return .ended
         }
     }
