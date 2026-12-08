@@ -69,6 +69,12 @@ package struct JSONRecordBytesSource: PayloadDecodingSource {
         self.bytes = bytes
     }
 
+    /// Bytes this process just recorded (`RecordedPayloadBytes(of:)`), whose making already
+    /// checked the nesting: the keeper decodes a hand-built input's value from them (#1155).
+    package init(recorded bytes: Data) {
+        self.bytes = bytes
+    }
+
     package func decode<T: Decodable>(_ type: T.Type) throws -> T {
         try JSONDecoder().decode(type, from: bytes)
     }
@@ -147,5 +153,19 @@ public enum ReevaluationRecordPayloadError: Error, Equatable, CustomStringConver
                 return "this record's payloads are JSON, and this replay has no JSON decoder"
             }
         }
+    }
+}
+
+extension RecordedPayloadBytes {
+    /// The source the keeper decodes the handler's value from when it records an input (#1155):
+    /// for JSON bytes, the bytes themselves, so the handler applies the value the record holds,
+    /// as `init(typed:)` does, even for a payload whose `encode(to:)` isn't a pure function of its
+    /// value (a hand-built input's tree is encoded to make these bytes, and encoding it again
+    /// could give others). Nil for MessagePack bytes: those are the client's own, which its source
+    /// decodes, so the keeper decodes from that source. For a client input's source only: bytes
+    /// from a `RecordPayloadSource` (nil encoding, never recorded) would skip the nesting check and
+    /// the strict decode that source applies.
+    package var appliedSource: (any PayloadDecodingSource)? {
+        encoding == .json ? JSONRecordBytesSource(recorded: bytes) : nil
     }
 }
