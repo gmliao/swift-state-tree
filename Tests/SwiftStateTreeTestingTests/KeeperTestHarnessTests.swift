@@ -507,13 +507,15 @@ struct KeeperTestHarnessTests {
         land.setHangBound(.milliseconds(300))
         let keeper = land.keeper
         let stop = Task { await keeper.forceShutdown() }
+        // The shutdown's drain has started before the reply is awaited, so no settle of the
+        // reply's can precede it.
+        await keeper.waitUntilDrainStartedForTesting()
         do {
             _ = try await land.reply(of: rejoin, within: .ticks(4))
             Issue.record("the join was answered on a land shut down under its hold")
         } catch let failure as HarnessFailure {
-            Issue.record("PIN ME: \(failure.description)")
-        } catch {
-            Issue.record("PIN ME (join's own error): \(error)")
+            // The parked call never ends within the bound, so the end itself is the answer.
+            #expect(failure.description.contains("the land ended"))
         }
         #expect(land.ticksStepped == before)
         await land.release(.onLeave)
