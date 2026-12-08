@@ -47,27 +47,29 @@ bounded() {  # seconds cmd...
   # signals the same way. That works in bash 3.2 (macOS) and in bash 5 alike. Monitor mode is on
   # only while the two jobs start, and its job-status lines are not shown. A command that reads the
   # terminal would stop in its background group, but these runs read a pipe or a file, never a tty.
+  # Two side effects, as with GNU timeout: Ctrl-C reaches neither the command nor the watcher (they
+  # are not in the terminal's foreground group), and `set -m` may print "child setpgid ...
+  # Operation not permitted" on a rare run (1 in 300 measured); the run is not affected.
   case $- in *m*) monitor=1 ;; esac
   set -m
   # An explicit `<&0`: an asynchronous command's stdin is /dev/null otherwise.
   "$@" <&0 &
   pid=$!
-  # The watcher ends its own sleep when it is stopped, so no `sleep` outlives the run. A TERM that
-  # arrives before `s` is known (between `sleep &` and `s=$!`) is only recorded by the first trap,
-  # and acted on once `s` exists, so that window can't leave a sleep behind.
-  ( stop=0; s=
-    trap 'stop=1' TERM
-    sleep "$seconds" & s=$!
-    trap 'kill "$s" 2> /dev/null; exit 0' TERM
-    if [ "$stop" = 1 ]; then kill "$s" 2> /dev/null; exit 0; fi
-    wait "$s"
+  # The watcher sleeps for the bound, then signals the command's group. Ending it early can't rely
+  # on a TERM trap: measured on bash 3.2, a TERM sent to a subshell that was just forked is either
+  # lost or acted on only after it has forked `sleep`, so a trap leaves that sleep running for the
+  # whole bound (and once, a run hung on the lost signal). So the run ends the watcher with KILL
+  # and then sweeps its process group, which `set -m` made (the watcher is its leader) and which
+  # holds its `sleep`: no leftovers in 300 runs, with the bound expiring or not.
+  ( sleep "$seconds"
     : > "$expired"
     kill -TERM -- "-$pid" 2> /dev/null ) < /dev/null &
   watcher=$!
   [ -n "$monitor" ] || set +m
   wait "$pid" 2> /dev/null || rc=$?
-  kill -TERM "$watcher" 2> /dev/null
+  kill -KILL "$watcher" 2> /dev/null
   wait "$watcher" 2> /dev/null || true
+  kill -KILL -- "-$watcher" 2> /dev/null || true
   if [ -e "$expired" ]; then rm -f "$expired"; return 124; fi
   return "$rc"
 }
