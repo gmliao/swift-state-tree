@@ -157,8 +157,13 @@ inside() {
         if (frame[1] ~ /_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable/) {
           for (i = 2; i <= n; i++) if (dso[i] !~ /libswiftCore|libswift_Concurrency|libFoundation|libdispatch|libc\.so|ld-linux/) break
           own = (i <= n) ? frame[i] : "(none)"
-          caller[own]++
-          if (own ~ /SwiftStateTree\.|SwiftStateTurns\./ && own !~ /SwiftStateTree\.Bench[A-Za-z]*[ .(]|SwiftStateTree\.Bench[A-Za-z]*$/) keeper++
+          # The frame name, with generic arguments dropped: a specialization on BenchState
+          # (generic specialization <BenchState> of KeeperModel.handle) is keeper code.
+          name = own
+          while (gsub(/<[^<>]*>/, "", name) > 0) {}
+          counted = (name ~ /SwiftStateTree\.|SwiftStateTurns\./ && name !~ /Bench|keeperStepBench/)
+          caller[(counted ? "keeper" : "other") "\t" own]++
+          if (counted) keeper++
         }
       }
       n = 0
@@ -178,7 +183,7 @@ inside() {
   sort -rn -o "$out/metadata-callers.txt" "$out/metadata-callers.txt" 2>/dev/null || true
   rm -f "$out/script-m-resolved.out"
   unspecialized=$({ grep -E "KeeperModel.*\.handle\(" "$out/report-m-resolved.txt" || true; } | { grep -v "specialization" || true; } | wc -l)
-  echo "evidence (profile): M resolved: metadata ${meta} % (first own frame in the keeper; all callers in metadata-callers.txt), $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
+  echo "evidence (profile): M resolved: metadata ${meta} % (first own frame in the keeper; every caller in metadata-callers.txt, the counted ones marked keeper), $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
   if [ "$unspecialized" -ne 0 ] || ! awk -v m="$meta" 'BEGIN { exit !(m < 1) }'; then
     echo "gate: STOPPED: M's profile shows generic code (see report-m-resolved.txt)"; exit 1
   fi
