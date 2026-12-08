@@ -182,7 +182,12 @@ public struct Turn<M: TurnMachine>: ~Copyable {
         core.rt.closeRequest(request, .cancelled)
     }
 
-    /// Untracked work. Its result comes back as a control input.
+    /// `TurnWork.effects`, read inside a step: the untracked effects in flight, this step's own
+    /// `run` calls included. For a machine's test wait that it answers in its steps (#1136).
+    package var untrackedEffectsInFlight: Int { core.rt.untrackedEffects }
+
+    /// Untracked work: nothing owns it and nothing cancels it. Its result comes back as a
+    /// control input.
     @inlinable public mutating func run(_ effect: M.Effect) {
         core.rt.effects.append(PendingEffect(effect: effect, request: nil, deadline: nil))
         // Counted from this step, not from the launch: a read between the two sees it.

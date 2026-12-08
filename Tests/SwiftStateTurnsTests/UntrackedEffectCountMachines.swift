@@ -9,6 +9,11 @@ enum CountInput: Sendable {
     /// returns an input. `chain`: whether the result's step runs "`label`2" (which returns nil).
     case run(String, returns: Bool, chain: Bool)
     case done(String, chain: Bool)
+    /// Logs "count n": the count as a step reads it. With a label, the step runs that effect
+    /// first (it returns nothing).
+    case read(running: String?)
+    /// A tracked request for `label` under the key "k", parked at "release `label`".
+    case request(String)
     case start(String)
     case endAll
 }
@@ -20,10 +25,17 @@ enum CountEffect: Sendable {
 enum CountQuery: Sendable { case none }
 
 func countHandle<M: TurnMachine>(_ input: CountInput, _ log: inout [String], _ turn: inout Turn<M>)
-where M.Effect == CountEffect, M.Key == String {
+where M.Effect == CountEffect, M.Key == String, M.Output == String {
     switch input {
     case let .run(label, returns, chain):
         turn.run(.work(label, returns: returns, chain: chain))
+        // With "k" live, the step's output reaches `flush` before the effect is launched.
+        turn.emit("ran \(label)", for: "k")
+    case let .read(label):
+        if let label { turn.run(.work(label, returns: false, chain: false)) }
+        log.append("count \(turn.untrackedEffectsInFlight)")
+    case let .request(label):
+        _ = turn.request(.work(label, returns: true, chain: false), for: "k")
     case let .done(label, chain):
         log.append("done \(label)")
         if chain { turn.run(.work(label + "2", returns: false, chain: false)) }
@@ -90,6 +102,12 @@ protocol CountingActor: Actor {
     func effects(of key: String) -> Int
     func requestsAndFollowUps() -> Int
     func quiet() async -> Bool
+    /// The quiescence waiters registered now.
+    func waiters() -> Int
+    func requests() -> Int
+    func requestsQuiet() async -> Bool
+    /// `pendingWork(.effects)` as each `flush` read it, in order.
+    func flushedCounts() -> [Int]
     func quiet(atMost: Int) async -> Bool
     func quietByDefault() async -> Bool
     func lines() -> [String]
@@ -102,10 +120,19 @@ actor CountActor: TurnActor, CountingActor {
     init(fixture: Fixture) {
         self.fixture = fixture
         core = TurnCore(CountMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: TestClock(fixture: fixture))
+        // A later call into the actor sees the waiter registered ("registered #n").
+        core.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
     }
 
     @concurrent nonisolated func perform(_ effect: CountEffect) async -> CountInput? { await countPerform(effect, fixture) }
-    func flush(_ outputs: consuming [String]) {}
+    private var flushed: [Int] = []
+    func flush(_ outputs: consuming [String]) {
+        for _ in outputs { flushed.append(pendingWork(.effects)) }
+    }
+    func waiters() -> Int { core.quiescenceWaitersForTesting }
+    func requests() -> Int { pendingWork(.requests) }
+    func requestsQuiet() async -> Bool { await waitForQuiescence(.requests) }
+    func flushedCounts() -> [Int] { flushed }
 
     func go(_ input: CountInput) async { await send(input) }
     func effects() -> Int { pendingWork(.effects) }
@@ -127,10 +154,18 @@ actor MailCountActor: TurnActor, CountingActor {
         let core = TurnCore(MailCountMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: TestClock(fixture: fixture))
         self.core = core
         self.mailbox = core.mailbox
+        core.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
     }
 
     @concurrent nonisolated func perform(_ effect: CountEffect) async -> CountInput? { await countPerform(effect, fixture) }
-    func flush(_ outputs: consuming [String]) {}
+    private var flushed: [Int] = []
+    func flush(_ outputs: consuming [String]) {
+        for _ in outputs { flushed.append(pendingWork(.effects)) }
+    }
+    func waiters() -> Int { core.quiescenceWaitersForTesting }
+    func requests() -> Int { pendingWork(.requests) }
+    func requestsQuiet() async -> Bool { await waitForQuiescence(.requests) }
+    func flushedCounts() -> [Int] { flushed }
 
     func go(_ input: CountInput) async { await send(input) }
     func effects() -> Int { pendingWork(.effects) }
