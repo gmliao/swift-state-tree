@@ -1,6 +1,6 @@
 # Turn core mailbox: no edge wake for a post the running segment will take (#1093)
 
-Rev 1.2, plan only. Issue #1093. Rev 1.1: P2 and P3 ran (§ Probes); § 5's counts come from P2; the cost check runs after the merge (§ 7), with a pre-merge exception asked as Q3. Rev 1.2: P4 ran. D is green under `taskset -c 0` on Linux at #1094's head, so the acceptance is macOS's strict pool, with the Linux run kept as a regression check (§ 6). Builds on #1094 (#1076's fix, in review), which moves the edge wake into `ownJob(.edgeWake)`. This plan changes when that wake is scheduled, not how it runs. Both touch the mailbox's wake paths, so this plan stays on its branch until #1094 has a verdict.
+Rev 1.3, plan only. Issue #1093. Rev 1.3: #1094 merged (439dd4cf), so the plan's base is main at d883cccd. The code it cites is unchanged there (`TurnMailbox.append` at :41–53, `post`'s edge wake, the epilogue's remainder wake), and so are the tests it changes or keeps. P2 ran again at d883cccd (§ Probes, P2b). Rev 1.1: P2 and P3 ran (§ Probes); § 5's counts come from P2; the cost check runs after the merge (§ 7), with a pre-merge exception asked as Q3. Rev 1.2: P4 ran. D is green under `taskset -c 0` on Linux at #1094's head, so the acceptance is macOS's strict pool, with the Linux run kept as a regression check (§ 6). Builds on #1094 (#1076's fix, merged), which moved the edge wake into `ownJob(.edgeWake)`. This plan changes when that wake is scheduled, not how it runs.
 
 ## 1. Problem
 
@@ -98,7 +98,7 @@ What the tests must show (§ 5):
 
 ## 5. Order and tests
 
-One pull request after #1094 merges (or rebased onto it), one commit each:
+One pull request from main, one commit each:
 
 1. **Failing-first.**
    - **Count test** (parallel suite). A chain of self-posted mail (`MailOp.postChain`, from #1094's fixtures), started by one send, on a mailbox of capacity 8.
@@ -188,6 +188,17 @@ The measurement, per the host brief rules (never the Mac, never debug):
   ✘ Test "P2: self-post chain wake counts" with 2 test cases failed after 0.217 seconds with 6 issues.
   ```
 - Reading: every self-post made an edge wake (64 of 64). 58 found the mailbox empty. 6 took mail at a budget boundary, ahead of the remainder wake, which then ran once. § 5's planned counts (0 edge, 0 empty, 7 and 8 remainder wakes) are this test's expectations after the change.
+
+**P2b (verified, rev 1.3): P2 again at main d883cccd**, after #1094's merge (439dd4cf).
+- Environment: macOS, Apple Swift 6.4.2, debug. Main at d883cccd, with a throwaway test file (deleted) that runs P2's test: `MailboxActor.started(mailboxCapacity: 8)`, one `send(.script([.postChain("c", from: 1, through: n)]))`, reach "flushed end c", then a 200 ms probe-only sleep before reading `stats` and `ownJobStarts`.
+- Command: `swift test --skip-build --filter Probe1093P2Tests`.
+- Quoted output:
+  ```text
+  P2 n=64 edgeWakes=64 remainderWakes=1 emptyMailboxWakes=58
+  P2 n=65 edgeWakes=65 remainderWakes=1 emptyMailboxWakes=58
+  ✘ Test "P2: self-post chain wake counts" with 2 test cases failed after 0.213 seconds with 6 issues.
+  ```
+- Reading: the same counts as P2 at #1094's pre-merge head. § 5's planned counts (0 edge, 0 empty, 7 and 8 remainder wakes) stand, and this run is the count test's red.
 
 **P3 (verified): a wake takes no ordinal.** Same environment and file as P2. On a recording `MailboxActor` (`onMailTaken`), with the core's next ordinal read through `nextOrdinalForTesting`:
 - post M1 from outside, whose edge wake takes it, and read the ordinal and the record;
