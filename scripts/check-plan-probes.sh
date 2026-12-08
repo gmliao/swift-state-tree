@@ -66,6 +66,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 PLANS = "Notes/plans/"
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$")
@@ -86,8 +87,14 @@ NONE_LINE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Probes(?::(?:\\*\\*|__)
 # Deferral phrases, tied to the probe itself: a status update about design work may say a step is
 # `deferred to #612` or `tbd`, and that isn't a deferred probe. "The probe comes in a later PR" isn't
 # matched either, by design: whether that settles the point is Review's call.
+# A window between the probe and the deferral ends at a sentence or clause mark, and at a comma
+# that starts a new clause (`, and`, `, but`): "the probes hold, and step 4 is deferred" defers
+# the step, not the probe. A `, and`/`, but` that continues the probe's own clause (the next word
+# is a verb of it or the deferral: "the probe is pending, and deferred") doesn't end it. The list
+# of clause ends isn't complete: `, so`, `, while`, `and` without a comma and a dash don't end it.
+CLAUSE = r"(?:(?!,\s*(?:and|but)\s+(?!(?:is|are|was|were|deferred|deferral|tbd)\b))[^.;:])"
 DEFERRED = re.compile(r"\bwill (?:be )?probed?\b|\bprobed? later\b|\bprobes? later\b|\bto be probed\b"
-                      r"|\bprobes?\b[^.;:]{0,40}\bdeferr(?:ed|al)\b|\bprobes?\b[^.;:]{0,20}\btbd\b|\btbd\b[^.;:]{0,20}\bprobes?\b"
+                      r"|\bprobes?\b" + CLAUSE + r"{0,40}\bdeferr(?:ed|al)\b|\bprobes?\b" + CLAUSE + r"{0,20}\btbd\b|\btbd\b" + CLAUSE + r"{0,20}\bprobes?\b"
                       r"|\bred tests? in the (?:PR|pull request)\b|\bfirst commit adds? red tests?\b", re.IGNORECASE)
 NONE_BARE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Probes(?::(?:\\*\\*|__)?|(?:\\*\\*|__):)\\s*none\\s*(?:\u2014|\u2013|-|:)?\\s*$", re.IGNORECASE)
 PROBE_EXTS = (".swift", ".md", ".out")  # ci-prose: workflow plan-index.yml
@@ -194,6 +201,10 @@ def commit_problem(root, sha):
     reachable from HEAD or from a remote-tracking branch (an amend or a rebase leaves the old
     commit in the object store, where CI's clone never has it)."""
     if subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"], cwd=root, capture_output=True).returncode != 0:
+        shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], cwd=root, capture_output=True, text=True)
+        if shallow.stdout.strip() == "true":
+            return (f"commit {sha} is not in this repository, which is a shallow clone: the commit may lie beyond its "
+                    "depth; run `git fetch --unshallow` and check again")
         return f"commit {sha} is not in this repository"
     if subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"], cwd=root, capture_output=True).returncode == 0:
         return ""
@@ -373,7 +384,7 @@ def fallback_self_test():
         def write_commit(extra, message):
             p = pathlib.Path(root) / plan
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(body.format(extra), encoding="utf-8", newline="\n")
+            p.write_bytes(body.format(extra).encode("utf-8"))
             git(root, "add", "-A")
             git(root, "commit", "-q", "-m", message)
             return git(root, "rev-parse", "HEAD").strip()
@@ -428,7 +439,7 @@ def merge_self_test():
         def write(path, text):
             f = pathlib.Path(root) / path
             f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(text, encoding="utf-8", newline="\n")
+            f.write_bytes(text.encode("utf-8"))
 
         def commit(message):
             git(root, "add", "-A")
@@ -591,6 +602,20 @@ def self_test():
         ("`none` saying a probe is tbd fails", {plan: base_plan}, probe_plan("Probes: none \u2014 the probe is tbd.\n", {}), [plan]),
         ("`none` about a step deferred to another issue passes", {plan: base_plan},
          probe_plan("Probes: none \u2014 status update: the initialization step is deferred to #612.\n", {}), []),
+        # #1105, from #1140's delta review: a comma and `and`/`but` end the probe's clause.
+        ("`none` joining a probe clause to a deferred step with `, and` passes", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probes from rev 2 still hold, and step 4 is deferred to #612.\n", {}), []),
+        ("`none` joining them with `, but` passes", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probe from rev 2 still holds, but step 4 is deferred to #612.\n", {}), []),
+        ("`none` with a comma inside the probe's own clause still fails", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probe, for now, is deferred to step 3.\n", {}), [plan]),
+        # Review-2 on #1143: `, and`/`, but` that continue the probe's own clause still defer it.
+        ("`none` with `pending, and deferred` fails", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probe is pending, and deferred to rev 3.\n", {}), [plan]),
+        ("`none` with `failed to build, and is deferred` fails", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probe failed to build, and is deferred to rev 3.\n", {}), [plan]),
+        ("`none` with `not run, but deferred` fails", {plan: base_plan},
+         probe_plan("Probes: none \u2014 the probe is not run, but deferred to step 3.\n", {}), [plan]),
         ("`none` with a step that is tbd passes", {plan: base_plan}, probe_plan("Probes: none \u2014 status update: the naming is tbd.\n", {}), []),
         ("`none` saying the probe comes in a later PR passes, by design (Review judges it)", {plan: base_plan},
          probe_plan("Probes: none \u2014 the probe comes in a later PR.\n", {}), []),
@@ -617,7 +642,7 @@ def self_test():
             for path, text in {"seed": "x\n", **before}.items():
                 p = pathlib.Path(root) / path
                 p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(text, encoding="utf-8", newline="\n")
+                p.write_bytes(text.encode("utf-8"))
             git(root, "add", "-A")
             git(root, "commit", "-q", "-m", "base")
             base_sha = git(root, "rev-parse", "HEAD").strip()
@@ -630,7 +655,7 @@ def self_test():
                     continue
                 staged = not isinstance(text, tuple)
                 p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text((text if staged else text[1]).replace("{BASE}", base_sha).replace("{DANGLING}", dangling), encoding="utf-8", newline="\n")
+                p.write_bytes(((text if staged else text[1]).replace("{BASE}", base_sha).replace("{DANGLING}", dangling)).encode("utf-8"))
                 if staged:
                     git(root, "add", "--", path)
             errors, _ = errors_in(root, "HEAD")
@@ -658,6 +683,31 @@ def self_test():
             message = " ".join(probe_errors(root, "plan.md", entries))  # ci-prose: not read
             ok = want in message
             print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {message!r}, wanted {want!r}"))
+            failed += not ok
+    # Review-2 on #1143: the deferral pattern's windows stay linear on a 1 MB worst-case line.
+    worst = ("probe , and x " * 80_000)[:1_000_000]
+    started = time.monotonic()
+    DEFERRED.search(worst)
+    took = time.monotonic() - started
+    print(f"{'ok  ' if took < 5 else 'FAIL'} self-test: the deferral pattern scans a 1 MB line in under 5 s" + ("" if took < 5 else f": took {took:.1f} s"))
+    failed += took >= 5
+    # #1105, from #1140's review: in a shallow clone, a commit beyond the depth gets a hint.
+    with tempfile.TemporaryDirectory() as root:
+        full, clone = root + "/full", root + "/clone"
+        git(root, "init", "-q", full)
+        for key, value in (("user.email", "t@example.invalid"), ("user.name", "t")):
+            git(full, "config", key, value)
+        for n in ("1", "2"):
+            pathlib.Path(full, "f.txt").write_bytes(n.encode("utf-8"))
+            git(full, "add", "-A")
+            git(full, "commit", "-q", "-m", n)
+        first = git(full, "rev-parse", "HEAD~1").strip()
+        git(root, "clone", "-q", "--depth", "1", "file://" + full, clone)
+        for name, where, want in (("a commit beyond a shallow clone's depth suggests `git fetch --unshallow`", clone, True),
+                                  ("a missing commit in a full clone gets no unshallow hint", full, False)):
+            message = commit_problem(where, first if where == clone else "0" * 40)
+            ok = ("git fetch --unshallow" in message) == want and message.startswith("commit ")
+            print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {message!r}"))
             failed += not ok
     return failed + fallback_self_test() + merge_self_test()
 
