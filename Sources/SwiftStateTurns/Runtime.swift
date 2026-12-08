@@ -178,7 +178,9 @@ struct Runtime<M: TurnMachine> {
     @usableFromInline var releasable: [M.Key] = []
     // What a step leaves for the driver.
     @usableFromInline var effects: [PendingEffect<M>] = []
-    /// Untracked effects (`Turn.run`) whose worker hasn't returned: `TurnWork.effects`.
+    /// Untracked effects (`Turn.run`) in flight, `TurnWork.effects`: from the step that calls
+    /// `run` until the actor processes the worker's return (after that entry's mailbox take,
+    /// before its result steps).
     @usableFromInline var untrackedEffects: Int = 0
     @usableFromInline var outputs: [M.Output] = []
     @usableFromInline var replies: [(InputID, Result<M.Reply, any Error>)] = []

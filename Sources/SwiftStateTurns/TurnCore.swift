@@ -362,6 +362,12 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onEdgeWakeHoldForTesting: (() -> @Sendable () async -> Void)?
+    /// Tests: the same for a continuation job, so a test can land an entry (a worker's return)
+    /// between a capped batch and its continuation (#1136). Debug builds call it.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var onContinuationHoldForTesting: (() -> @Sendable () async -> Void)?
     /// Tests: called on the actor at each mailbox check, after it reads its watermark and before
     /// its first removal, so a test can post there. Observe-only, apart from `post`.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
