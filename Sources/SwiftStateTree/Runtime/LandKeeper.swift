@@ -7656,6 +7656,13 @@ extension KeeperModel {
         // A destroyed land refuses a late join as shutting down (retryable elsewhere), not as full.
         guard !side.isDraining else { throw JoinError.landShuttingDown }
 
+        // The same rule on the accepted ID, before this attempt's own token is published: an
+        // attempt that passed intake while the first was still in its CanJoin resolvers, or a
+        // CanJoin that mapped the session to another player.
+        if refusesSecondUnverifiedAttempt(behavior, call, for: playerID) {
+            throw JoinError.alreadyJoined
+        }
+
         // Check maxPlayers limit after CanJoin handler (using the playerID returned by CanJoin)
         // Skip check if player is already in the room (reconnection scenario)
         // A player whose old session is being kicked has no entry for a while, but still has a reservation.
@@ -7687,6 +7694,17 @@ extension KeeperModel {
         return .holdThenKickCheck(KeeperJoinDecided(call: call, decision: decision, playerID: playerID, reservation: reservation, arrival: arrival))
     }
 
+    /// The first unverified attempt keeps its claim (#1097 step 6, §4.7.3, decided on #1097):
+    /// while `playerID` has an active join attempt (one that published its arrival token and
+    /// hasn't ended), an unverified join for that player is refused, unless the land opted in.
+    /// A verified join isn't refused here: it supersedes by newest-wins.
+    /// The one switch for this rule: returning false gives back newest-wins among unverified
+    /// joins.
+    func refusesSecondUnverifiedAttempt(_ behavior: KeeperBehavior, _ call: KeeperJoinCall, for playerID: PlayerID) -> Bool {
+        guard !call.session.isVerified, !behavior.ops.config.unverifiedTakeover else { return false }
+        return latestJoinArrivals[playerID] != nil
+    }
+
     /// CanJoin's context, under a temporary player ID. A core's J2 builds it again with the
     /// resolvers' outputs (#700 K2-1), since only the outputs come back from the effect; the one
     /// difference, the tick its emits are keyed on, is the read-only scope's to drop.
@@ -7716,6 +7734,9 @@ extension KeeperModel {
         // token and before anything is displaced. A session that only names a player doesn't
         // take over that player's live entry, unless the land opted in.
         if players[PlayerID(call.session.playerID)] != nil, !call.session.isVerified, !behavior.ops.config.unverifiedTakeover {
+            throw JoinError.alreadyJoined
+        }
+        if refusesSecondUnverifiedAttempt(behavior, call, for: PlayerID(call.session.playerID)) {
             throw JoinError.alreadyJoined
         }
         // Call CanJoin handler if defined

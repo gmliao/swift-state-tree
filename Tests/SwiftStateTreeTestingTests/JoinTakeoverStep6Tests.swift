@@ -42,6 +42,33 @@ struct TakeoverLoadResolver: ContextResolver {
     }
 }
 
+/// A leave's resolver, so a leave has a run for the OnLeave hold to park.
+struct TakeoverSaveResolver: ContextResolver {
+    typealias Output = RigValue
+
+    static func resolve(ctx: ResolverContext) async throws -> RigValue { RigValue(value: ctx.clientID.rawValue) }
+}
+
+/// The takeover land with a resolver on its OnLeave.
+func takeoverLandWithALeaveResolver(unverifiedTakeover: Bool) -> LandDefinition<TakeoverState> {
+    Land("takeover-step6-leave", using: TakeoverState.self) {
+        AccessControl {
+            UnverifiedTakeover(unverifiedTakeover)
+        }
+        Rules {
+            OnJoin(resolvers: TakeoverLoadResolver.self) { state, _, ctx in
+                state.joined.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+            OnLeave(resolvers: TakeoverSaveResolver.self) { state, _, ctx in
+                state.left.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+        }
+        Lifetime {
+            Tick(every: .seconds(3600)) { _, _ in }
+        }
+    }
+}
+
 func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false) -> LandDefinition<TakeoverState> {
     Land("takeover-step6", using: TakeoverState.self) {
         AccessControl {
@@ -112,6 +139,104 @@ struct JoinTakeoverStep6Tests {
         try await land.join("p1", client: "b")
         try await land.advance(until: "p1's OnJoin as b", within: .ticks(2)) { $0.joined.count == 2 }
         #expect(try await land.state.left.count == 1)
+        try await land.finish()
+    }
+
+    // MARK: §4.7.3, an attempt's claim against a second unverified join
+
+    /// p1 joined as "a"; its ordinary leave is parked on the OnLeave hold, so p1 has no entry
+    /// and a leave in flight. A join by name then waits behind that leave: an active attempt
+    /// with no entry yet.
+    private func landWithALeaveInFlight(unverifiedTakeover: Bool) async throws -> (land: KeeperTestHarness<TakeoverState>, landID: String, leave: Task<Void, any Error>) {
+        let landID = "takeover-step6-leave:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(
+            takeoverLandWithALeaveResolver(unverifiedTakeover: unverifiedTakeover), initialState: TakeoverState(), landID: landID)
+        try await land.join("p1", client: "a", verified: true)
+        try await land.advance(until: "p1's OnJoin as a", within: .ticks(2)) { $0.joined.count == 1 }
+        land.hold(.onLeave)
+        let parked = HarnessGate()
+        land.onBeforeParkNote { _ in parked.open() }
+        let keeper = land.keeper
+        // The test's own call: ordered by the park below before anything else is begun.
+        let leave = Task { try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a")) }
+        await parked.wait()
+        land.onBeforeParkNote(nil)
+        #expect(await land.settle() == .settled)
+        #expect(await land.keeper.playerCount() == 0)
+        return (land, landID, leave)
+    }
+
+    @Test("a second unverified join while the first waits behind a leave is refused alreadyJoined; the first joins")
+    func firstUnverifiedAttemptKeepsItsClaim() async throws {
+        let (land, landID, leave) = try await landWithALeaveInFlight(unverifiedTakeover: false)
+        let first = land.begin(join: "p1", client: "b")
+        #expect(await land.settle() == .settled)
+        #expect(!first.isEnded)
+        do {
+            try await land.join("p1", client: "c")
+            Issue.record("a second unverified join superseded the first")
+        } catch let refusal as JoinError {
+            guard case .alreadyJoined = refusal else {
+                Issue.record("refused with \(refusal)")
+                return
+            }
+        }
+        await land.release(.onLeave)
+        try await leave.value
+        guard case .allow = try await land.reply(of: first, within: .ticks(4)) else {
+            Issue.record("the first join was denied")
+            return
+        }
+        try await land.advance(until: "p1's OnJoin as b", within: .ticks(2)) { $0.joined.count == 2 }
+        #expect(TakeoverLoads.clients(landID) == ["a", "b"], "the refused join's resolver ran, or the first one's didn't")
+        try await land.finish()
+    }
+
+    @Test("with the land's opt-in, a second unverified join supersedes the first (newest wins)")
+    func optInKeepsNewestWins() async throws {
+        let (land, landID, leave) = try await landWithALeaveInFlight(unverifiedTakeover: true)
+        let first = land.begin(join: "p1", client: "b")
+        #expect(await land.settle() == .settled)
+        let second = land.begin(join: "p1", client: "c")
+        #expect(await land.settle() == .settled)
+        await land.release(.onLeave)
+        try await leave.value
+        guard case .allow = try await land.reply(of: second, within: .ticks(4)) else {
+            Issue.record("the newer join was denied")
+            return
+        }
+        do {
+            _ = try await land.reply(of: first, within: .ticks(2))
+            Issue.record("the older join wasn't superseded")
+        } catch is HarnessFailure {
+            Issue.record("the older join never ended")
+        } catch {}
+        try await land.advance(until: "p1's OnJoin as c", within: .ticks(2)) { $0.joined.count == 2 }
+        #expect(TakeoverLoads.clients(landID) == ["a", "c"])
+        try await land.finish()
+    }
+
+    @Test("a verified join supersedes an unverified attempt that waits behind a leave")
+    func verifiedSupersedesAnUnverifiedAttempt() async throws {
+        let (land, landID, leave) = try await landWithALeaveInFlight(unverifiedTakeover: false)
+        let first = land.begin(join: "p1", client: "b")
+        #expect(await land.settle() == .settled)
+        let second = land.begin(join: "p1", client: "c", verified: true)
+        #expect(await land.settle() == .settled)
+        await land.release(.onLeave)
+        try await leave.value
+        guard case .allow = try await land.reply(of: second, within: .ticks(4)) else {
+            Issue.record("the verified join was denied")
+            return
+        }
+        do {
+            _ = try await land.reply(of: first, within: .ticks(2))
+            Issue.record("the unverified join wasn't superseded")
+        } catch is HarnessFailure {
+            Issue.record("the unverified join never ended")
+        } catch {}
+        try await land.advance(until: "p1's OnJoin as c", within: .ticks(2)) { $0.joined.count == 2 }
+        #expect(TakeoverLoads.clients(landID) == ["a", "c"])
         try await land.finish()
     }
 
