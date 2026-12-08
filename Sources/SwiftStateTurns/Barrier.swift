@@ -275,13 +275,13 @@ extension Turn {
         return released
     }
 
-    /// `release(where:)` with the payload in the predicate: takes only the waits whose key and
-    /// payload `matches`, and leaves every other waiter registered, a waiter on the same key
-    /// included. #954's flow engine releases its own waits with it on a host that also has
+    /// `release(where:)` with the caller and the payload in the predicate: takes only the waits
+    /// whose caller, key and payload `matches`, and leaves every other waiter registered, a
+    /// waiter on the same key included. #954's flow engine releases its own waits with it on a host that also has
     /// waiters of its own (D36): a wait it would take and then not answer would never come back.
-    package mutating func release(matching matches: (M.BarrierKey, M.BarrierPayload) -> Bool) -> [ReleasedWait<M>] {
+    package mutating func release(matching matches: (InputID, M.BarrierKey, M.BarrierPayload) -> Bool) -> [ReleasedWait<M>] {
         if core.rt.barrierWaiters.isEmpty { return [] }
-        let ids = core.rt.barrierWaiters.filter { matches($0.value.key, $0.value.payload) }.keys.sorted { $0.raw < $1.raw }
+        let ids = core.rt.barrierWaiters.filter { matches($0.key, $0.value.key, $0.value.payload) }.keys.sorted { $0.raw < $1.raw }
         let cancelled = core.cancelledCallers?.cancelled(among: ids) ?? []
         var released: [ReleasedWait<M>] = []
         released.reserveCapacity(ids.count)

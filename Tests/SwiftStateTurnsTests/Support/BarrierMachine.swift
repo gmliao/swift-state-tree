@@ -116,10 +116,10 @@ struct BarrierMachine {
         case .releaseAll:
             releaseEach(turn.release(where: { _ in true }), &turn)
         case .releaseOdd(let key):
-            releaseEach(turn.release(matching: { waited, payload in (key == nil || waited == key) && payload % 2 == 1 }), &turn)
+            releaseEach(turn.release(matching: { _, waited, payload in (key == nil || waited == key) && payload % 2 == 1 }), &turn)
         case .teardownThenReleaseOdd:
             turn.endAll()
-            releaseEach(turn.release(matching: { _, payload in payload % 2 == 1 }), &turn)
+            releaseEach(turn.release(matching: { _, _, payload in payload % 2 == 1 }), &turn)
         case .count(let key):
             log.append("count \(key)=\(turn.waiterCount(on: key))")
         case .replyTo(let payload, let value):

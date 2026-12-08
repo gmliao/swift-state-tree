@@ -166,9 +166,7 @@ package enum FlowLink<M: FlowHost>: Sendable {
 /// definition and the start that `add` returns carry it, so a start is matched to the very
 /// definition it was made for, and not to an index and a name another set, or a diverged copy
 /// of the same set, may share. It is no model state and needs no counter.
-package final class FlowSetToken: Sendable {
-    init() {}
-}
+final class FlowSetToken: Sendable {}
 
 /// What a definition declares (plan §3.3): a flow (the join) or a handler (an action as a one-link
 /// chain). The kind sets the result order (MF-5) and the delivery boundary (rev 0.3.4's MF-1).
@@ -433,7 +431,10 @@ package struct FlowTable<M: FlowHost>: Sendable {
     package var lostWaits = 0
     /// Flow waits that ended and weren't their instance's own (`flowWaitEnded`'s tripwire: no
     /// instance on record, or another caller or key than its record's). Only the engine builds
-    /// a flow's payload, so this stays at zero unless the engine is wrong.
+    /// a flow's payload, so this stays at zero unless the engine is wrong, a host waited a
+    /// handed payload again for another caller, or the host ended the core around the engine:
+    /// after a plain `endAll` a flow's own wait has its `.ended` hook queued, and a mail that
+    /// steps first (the engine's end) removes the record before the hook finds it.
     package var strayFlowWaits = 0
     #if DEBUG
     /// String witnesses the tests read: debug builds only, so a release build formats and keeps
@@ -634,12 +635,16 @@ extension FlowHost {
         #endif
     }
 
-    /// Whether a barrier wait on `key` holding `payload` is a flow's that the table has: its
-    /// instance is on record, parked on that key. Every release the engine makes is filtered by
-    /// it (D36).
-    func ownsWait(_ key: BarrierKey, _ payload: BarrierPayload) -> Bool {
+    /// Whether `caller`'s barrier wait on `key` holding `payload` is an instance's own: the
+    /// instance is on record, for that caller, parked on that key. Every release the engine
+    /// makes is filtered by it (D36), and the hook and the lost-wait check match on the same
+    /// three, so every site that receives a flow's payload agrees (D45). A host can't build
+    /// the payload, but it is handed them (a released wait's, the hook's) and could wait one
+    /// again for another caller: that second holder stays registered through every take, and
+    /// the hook's guard ends it.
+    func ownsWait(_ caller: InputID, _ key: BarrierKey, _ payload: BarrierPayload) -> Bool {
         guard let instance = payload.flow, let record = flows.records[instance] else { return false }
-        return record.waitKey == key
+        return record.caller == caller && record.waitKey == key
     }
 
     /// MF-3: an instance a failed check left waiting for the land's end takes no other event.
@@ -719,7 +724,7 @@ extension FlowHost {
             return
         }
         // Only the flows' waits on those keys: a host's own waiter there stays registered.
-        let released = turn.release(matching: { key, payload in matches(key) && ownsWait(key, payload) })
+        let released = turn.release(matching: { caller, key, payload in matches(key) && ownsWait(caller, key, payload) })
         for wait in released {
             guard let id = wait.payload.flow, var record = flows.records[id] else { continue }
             record.waitKey = nil
@@ -739,7 +744,7 @@ extension FlowHost {
     /// for the host to answer or continue. A `.flow` waiter stays registered, whatever its
     /// instance.
     package mutating func flowHostRelease(where matches: (BarrierKey) -> Bool, _ turn: inout Turn<Self>) -> [ReleasedWait<Self>] {
-        turn.release(matching: { key, payload in
+        turn.release(matching: { _, key, payload in
             payload.flow == nil && matches(key)
         })
     }
@@ -993,7 +998,8 @@ extension FlowHost {
         switch why {
         case .ended, .answered:
             flows.waitEndedForAFlow += 1
-            turn.reply(to: ended.caller, .failure(why.error ?? TurnError.closed))
+            // Only where the hook owes the answer: an `.answered` wait's caller has its reply.
+            if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
         case .withdrawn, .timedOut:
             var parked = record
             parked.waitKey = nil
@@ -1436,10 +1442,10 @@ extension FlowHost {
         // The flows' waits only (D36): a host's own waiter stays, on a wake's key for the host
         // to release, and at the end for the driver to end `.ended` through `handleWaitEnded`.
         if staging.takeAllWaits {
-            _ = turn.release(matching: { key, payload in ownsWait(key, payload) })
+            _ = turn.release(matching: { caller, key, payload in ownsWait(caller, key, payload) })
         } else if !staging.takeWaitKeys.isEmpty {
             let keys = staging.takeWaitKeys
-            _ = turn.release(matching: { key, payload in keys.contains(key) && ownsWait(key, payload) })
+            _ = turn.release(matching: { caller, key, payload in keys.contains(key) && ownsWait(caller, key, payload) })
         }
         for (id, record) in staging.removed {
             // Holds: the record's, and the ones this step's applies took for it.
@@ -1583,7 +1589,7 @@ extension FlowHost {
         // The end step itself: every instance ends with the framework's answer, its waits are
         // taken, so the driver ends none of them `.ended`. A host's own waiter isn't the
         // engine's to take (D36): the driver ends it.
-        _ = turn.release(matching: { key, payload in ownsWait(key, payload) })
+        _ = turn.release(matching: { caller, key, payload in ownsWait(caller, key, payload) })
         for id in flows.records.keys.sorted() {
             guard let record = flows.records.removeValue(forKey: id) else { continue }
             witness(.exitLog, "\(id) framework(landFailed)")

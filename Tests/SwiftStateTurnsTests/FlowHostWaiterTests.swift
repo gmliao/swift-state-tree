@@ -220,6 +220,47 @@ struct FlowHostWaiterTests {
         #expect(await actor.registered == [])
     }
 
+    /// A second holder of an instance's payload on the instance's own key (a host can't build
+    /// the payload, but it is handed them; this file builds one through `@testable`). The
+    /// takes match the caller too, so the flow's release, the wake and both ends leave it
+    /// registered, and the hook's guard ends it: counted, and answered once.
+    @Test("A second caller holding an instance's payload on the instance's own key is left by every take and ended by the hook",
+          arguments: HostWaiterHazard.allCases)
+    func sameKeyTwin(_ hazard: HostWaiterHazard) async throws {
+        let actor = HostWaiterActor()
+        let flow = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let instance = try #require(await actor.flowInstance)
+        let caller = try #require(await actor.flowCaller)
+        let twin = Task { try await actor.sendAndWait(.fileFlowWait(key: "k"), cancellation: .cancelsCall) }
+        guard await actor.fixture.reach("barrier wait #2") else { return }
+
+        switch hazard {
+        case .flowRelease: await actor.send(.flowRelease)
+        case .wake:
+            actor.flags.cancel(caller)
+            await actor.send(.wake(caller))
+        case .flowEnd: await actor.send(.flowEnd)
+        case .flowEndSettled:
+            actor.flags.fail("land failed")
+            await actor.send(.flowEnd)
+        case .coreEnd: await actor.send(.coreEnd)
+        }
+        if !hazard.ends {
+            // The take left the twin registered: it is still there, holding the payload.
+            try #require(await actor.registered.map(\.flow) == [instance], "the take took the second holder as the instance's wait")
+            _ = await raceHangBound(flow)
+            await actor.send(.flowEnd)
+        }
+        await actor.send(.noop)
+        // The end's hook reached the twin, and its caller no longer holds a continuation.
+        try #require(await actor.hostUnanswered == false, "the second holder's caller was dropped unanswered")
+        #expect(await raceHangBound(twin).map(outcome) == "\(TurnError.closed)")
+        #expect(await actor.strayFlowWaits == 1)
+        #expect(await actor.log == [], "the host was handed a flow's wait")
+        #expect(await actor.registered == [])
+    }
+
     /// A `.flow` waiter is the engine's wherever it is: one filed on a second key for an
     /// instance parked on "k" isn't that instance's wait (the record names "k"), so the end's
     /// walk leaves it, the driver ends it `.ended`, and `flowWaitEnded` takes it (true) and
