@@ -78,7 +78,8 @@ func countPerform(_ effect: CountEffect, _ fixture: Fixture) async -> CountInput
 
 /// No mailbox.
 @PlainData
-struct CountMachine: TurnMachine {
+@TurnMachine
+struct CountMachine {
     typealias Input = CountInput
     typealias Effect = CountEffect
     typealias Query = CountQuery
@@ -96,7 +97,8 @@ struct CountMachine: TurnMachine {
 
 /// With a mailbox: a completion with nothing to step is no entry there, and runs no segment.
 @PlainData
-struct MailCountMachine: TurnMachine {
+@TurnMachine
+struct MailCountMachine {
     typealias Input = CountInput
     typealias Effect = CountEffect
     typealias Query = CountQuery
