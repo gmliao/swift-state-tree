@@ -519,22 +519,28 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
 
 /// The core's test adopter (K2-2 commit 4c): the production `LiveLandTurns`, with the
 /// differential's hooks (`CoreDiffHooks`) and the test API below.
-typealias KeeperCoreHarness<State: StateNodeProtocol> = LiveLandTurns<State>
+typealias KeeperCoreHarness = LiveLandTurns
+
+extension KeeperModel {
+    /// The model's state as the differential's land state (#1097 step 4: the model holds it
+    /// erased).
+    var diffState: CoreDiffState { state as! CoreDiffState }
+}
 
 /// The differential's gates and logs, as `LiveLandTurns`' one optional hooks entry (plan §15).
-final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @unchecked Sendable {
+final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     private let lock = NSLock()
     private var flushedStore: [KeeperOutput] = []
     private var inputsSeenStore: [String] = []
-    private var armedFlushStore: (input: KeeperInput<State>, query: KeeperQuery)?
-    private var flushQueryAnswersStore: [(answer: KeeperAnswer<State>, pendingAtQuery: [Int64], tickAtQuery: Int64)] = []
+    private var armedFlushStore: (input: KeeperInput, query: KeeperQuery)?
+    private var flushQueryAnswersStore: [(answer: KeeperAnswer, pendingAtQuery: [Int64], tickAtQuery: Int64)] = []
     /// Every output flushed, in order.
     var flushed: [KeeperOutput] { lock.withLock { flushedStore } }
     /// Every input sent and every effect result, by route name, so a case can check that no
     /// deferred input reached the machine.
     var inputsSeen: [String] { lock.withLock { inputsSeenStore } }
     /// §16 item 5: what the armed flush-time query saw.
-    var flushQueryAnswers: [(answer: KeeperAnswer<State>, pendingAtQuery: [Int64], tickAtQuery: Int64)] { lock.withLock { flushQueryAnswersStore } }
+    var flushQueryAnswers: [(answer: KeeperAnswer, pendingAtQuery: [Int64], tickAtQuery: Int64)] { lock.withLock { flushQueryAnswersStore } }
     /// When set, every record hand-off waits here before it runs (released: passes).
     let recordGate: WatermarkGate?
     /// The next record hand-off after `arm` waits here (the freeze cases' held work).
@@ -548,7 +554,7 @@ final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @un
     /// "drain finished" once per flushed `.detachTransport` (Review r1 on #969).
     let drainFinishes = EventLog()
     /// The last `.initializeResolvers` effect's request, kept as it starts.
-    let initializeResolvingSeen = CoreDiffLatest<KeeperInitializeResolving<State>>()
+    let initializeResolvingSeen = CoreDiffLatest<KeeperInitializeResolving>()
     /// Holds the `.initializeResolvers` perform before it starts the run through the box, so a
     /// case can apply a land failure between the `.initialize` step and the start (Review r3 on
     /// #996: the box's nil branch).
@@ -601,13 +607,13 @@ final class CoreDiffHooks<State: StateNodeProtocol>: LiveLandTurnsTestHooks, @un
         lock.withLock { flushedStore.append(contentsOf: outputs) }
         for case .detachTransport in outputs { drainFinishes.append("drain finished") }
     }
-    func noteInitializeResolving(_ resolving: KeeperInitializeResolving<State>) { initializeResolvingSeen.set(resolving) }
+    func noteInitializeResolving(_ resolving: KeeperInitializeResolving) { initializeResolvingSeen.set(resolving) }
     func noteInitializeRecord(hasSubmission: Bool) { recordHandOffs.append(hasSubmission ? "awaiting the hand-off" : "no submission") }
     func noteFollowUpWake(_ id: UInt64) { followUpWakes.append("wake \(id)") }
 
-    func armFlush(send input: KeeperInput<State>, thenAsk query: KeeperQuery) { lock.withLock { armedFlushStore = (input, query) } }
-    func afterFlush(_ turns: isolated LiveLandTurns<State>) {
-        guard let (input, question) = lock.withLock({ () -> (input: KeeperInput<State>, query: KeeperQuery)? in defer { armedFlushStore = nil }; return armedFlushStore }) else { return }
+    func armFlush(send input: KeeperInput, thenAsk query: KeeperQuery) { lock.withLock { armedFlushStore = (input, query) } }
+    func afterFlush(_ turns: isolated LiveLandTurns) {
+        guard let (input, question) = lock.withLock({ () -> (input: KeeperInput, query: KeeperQuery)? in defer { armedFlushStore = nil }; return armedFlushStore }) else { return }
         // The core's flush: a send is queued behind this flush, and a query is answered in place,
         // as its own step (TurnActor.swift's flush rules).
         turns.sendNoted(input)
@@ -621,7 +627,7 @@ extension LiveLandTurns {
     /// A harness over a keeper's core twin. Its owner answers `.startLoops` at once: the twin
     /// has no loops to configure, so `.initializeDone` stands for loops configured (Review on
     /// #966, MF2 (c)), and a case drives `.tickDue` itself.
-    init(_ twin: (model: KeeperModel<State>, behavior: KeeperBehavior<State>, store: KeeperSideStore, owner: LandKeeper<State>), recordGate: WatermarkGate? = nil,
+    init(_ twin: (model: KeeperModel, behavior: KeeperBehavior, store: KeeperSideStore, owner: any KeeperOwnerIdentity), recordGate: WatermarkGate? = nil,
          clock: CoreDiffClock? = nil) {
         self.init(
             model: twin.model, behavior: twin.behavior, store: twin.store, owner: twin.owner,
@@ -636,22 +642,22 @@ extension LiveLandTurns {
                     turns.sendNoted(.initializeDone(tickLoopConfigured: true, syncLoopConfigured: true))
                 }
             },
-            hooks: CoreDiffHooks<State>(recordGate: recordGate)
+            hooks: CoreDiffHooks(recordGate: recordGate)
         )
     }
 
     /// The owner keeper (the pair keeps its source alive), for the cases that name it.
-    nonisolated var owner: LandKeeper<State> { ownerKeeper! }
+    nonisolated var owner: any AnyObject & Sendable { ownerKeeper! }
 
     /// The differential's hooks (every harness has them).
-    nonisolated var diff: CoreDiffHooks<State> { hooks as! CoreDiffHooks<State> }
+    nonisolated var diff: CoreDiffHooks { hooks as! CoreDiffHooks }
     nonisolated var recordGate: WatermarkGate? { diff.recordGate }
     nonisolated var armedRecordGate: CoreDiffArmedGate { diff.armedRecordGate }
     nonisolated var followUpHold: CoreDiffArmedGate { diff.followUpHold }
     nonisolated var armedDrainStartGate: CoreDiffArmedGate { diff.armedDrainStartGate }
     nonisolated var armedFailureTeardownGate: CoreDiffArmedGate { diff.armedFailureTeardownGate }
     nonisolated var drainFinishes: EventLog { diff.drainFinishes }
-    nonisolated var initializeResolvingSeen: CoreDiffLatest<KeeperInitializeResolving<State>> { diff.initializeResolvingSeen }
+    nonisolated var initializeResolvingSeen: CoreDiffLatest<KeeperInitializeResolving> { diff.initializeResolvingSeen }
     nonisolated var recordHandOffs: EventLog { diff.recordHandOffs }
     nonisolated var initializeStartGate: CoreDiffArmedGate { diff.initializeStartGate }
     nonisolated var startLoopsGate: CoreDiffArmedGate { diff.startLoopsGate }
@@ -663,10 +669,10 @@ extension LiveLandTurns {
     nonisolated var followUpWakes: EventLog { diff.followUpWakes }
     var flushed: [KeeperOutput] { diff.flushed }
     var inputsSeen: [String] { diff.inputsSeen }
-    var flushQueryAnswers: [(answer: KeeperAnswer<State>, pendingAtQuery: [Int64], tickAtQuery: Int64)] { diff.flushQueryAnswers }
+    var flushQueryAnswers: [(answer: KeeperAnswer, pendingAtQuery: [Int64], tickAtQuery: Int64)] { diff.flushQueryAnswers }
 
     /// §16 item 5: the next flush sends `input`, then asks `query`.
-    func armFlush(send input: KeeperInput<State>, thenAsk query: KeeperQuery) {
+    func armFlush(send input: KeeperInput, thenAsk query: KeeperQuery) {
         diff.armFlush(send: input, thenAsk: query)
     }
 
@@ -730,18 +736,18 @@ extension LiveLandTurns {
     }
 
     /// Sends an input that has no reply; its step and flush run before this returns.
-    func drive(_ input: KeeperInput<State>) {
+    func drive(_ input: KeeperInput) {
         sendNoted(input)
     }
 
-    func call(_ input: KeeperInput<State>) async throws -> KeeperReply<State> {
+    func call(_ input: KeeperInput) async throws -> KeeperReply {
         diff.noteInput(input.routeName)
         return try await sendAndWait(input, cancellation: .ignoresCancel)
     }
 
     /// A call whose task's cancel withdraws it (`.cancelsCall`): the facade's joins from commit 4.
     /// A barrier wait it is in ends `.withdrawn` (#953), and the caller gets `CancellationError`.
-    func callCancellable(_ input: KeeperInput<State>) async throws -> KeeperReply<State> {
+    func callCancellable(_ input: KeeperInput) async throws -> KeeperReply {
         diff.noteInput(input.routeName)
         return try await sendAndWait(input, cancellation: .cancelsCall)
     }
@@ -755,11 +761,11 @@ extension LiveLandTurns {
     // The sync entries (`syncTurnNow(via:reason:ticket:)`, `syncTurnTicket(via:)`) are the
     // facade's own since K2-2 commit 4d-1 (`KeeperOwner.swift`): the cases call them there.
 
-    func ask(_ question: KeeperQuery) -> KeeperAnswer<State> {
+    func ask(_ question: KeeperQuery) -> KeeperAnswer {
         query(question)
     }
 
-    func differentialRead() -> KeeperDifferentialRead<State> {
+    func differentialRead() -> KeeperDifferentialRead {
         let model = core.read { copy $0 }
         let keys = core.barrierKeysForTesting
         let barrier = (
@@ -1233,7 +1239,7 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
         "log \(log), players \(players), next sequence \(nextSequence), tick \(lastCommittedTick), reservations \(reservations), pending \(pendingSequences), held \(heldResults), work \(inFlightWork), drain \(inputDrainScheduled), jobs \(actionJobs), services \(playerServices), violations \(violations), destroy ticket \(holdsDestroyTicket), failure \(failure.map(\.description) ?? "-")"
     }
 
-    init(_ read: KeeperDifferentialRead<CoreDiffState>) {
+    init(_ read: KeeperDifferentialRead) {
         let model = read.model
         var others: [String: String] = [:]
         for child in Mirror(reflecting: model).children {
@@ -1246,7 +1252,7 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
         isDraining = read.isDraining
         mailboxFailure = read.mailboxFailure
         pendingSyncTurnAfterTurn = read.pendingSyncTurnAfterTurn
-        log = model.state.log
+        log = (model.state as! CoreDiffState).log
         players = model.players.reduce(into: [:]) { out, entry in
             out[entry.key.rawValue] = [entry.value.clientID?.rawValue ?? "-", entry.value.lastSessionID?.rawValue ?? "-", "\(entry.value.generation.rawValue)"]
         }
@@ -1269,7 +1275,7 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
 /// sentinel and mailbox the core shares. Named a pair until K2-3, when the actor keeper beside it
 /// went (decision B, #135).
 struct CoreDiffPair {
-    let harness: KeeperCoreHarness<CoreDiffState>
+    let harness: KeeperCoreHarness
     let landID: String
     /// The twin's source, whose sentinel and mailbox the core shares (nil for a core built by hand).
     var source: LandKeeper<CoreDiffState>? = nil
@@ -1440,7 +1446,7 @@ struct LiveCoreKeeper {
     }
 
     /// The core's model and side, read through the keeper's core.
-    func read() async -> KeeperDifferentialRead<CoreDiffState> {
+    func read() async -> KeeperDifferentialRead {
         guard let core = keeper.liveTurns else { preconditionFailure("LiveCoreKeeper: built on the core") }
         return await core.differentialRead()
     }
@@ -1625,7 +1631,7 @@ struct KeeperCoreDifferentialTests {
         guard await pair.harness.waitForInputs(named: "joinStepped", count: steps + 1) else { return }
         let after = await pair.harness.differentialRead().model
         #expect(after.players[PlayerID("p1")] == nil, "a join cancelled before the insert inserted its player: \(after.players.keys)")
-        #expect(after.pendingItems.isEmpty && !after.state.log.contains("join:p1"), "a voided join left an OnJoin: pending \(after.pendingItems.count), log \(after.state.log)")
+        #expect(after.pendingItems.isEmpty && !after.diffState.log.contains("join:p1"), "a voided join left an OnJoin: pending \(after.pendingItems.count), log \(after.diffState.log)")
         #expect(after.latestJoinArrivals.isEmpty, "the voided join's token outlived it: \(after.latestJoinArrivals)")
         // Voided before J2: CanJoin's handler never ran (Review r8 on #1004, m5a).
         #expect(CoreDiffCanJoinCalls.count(pair.landID) == canJoinCalls, "J2 ran for a cancelled caller: CanJoin called \(CoreDiffCanJoinCalls.count(pair.landID) - canJoinCalls) time(s)")
@@ -1654,7 +1660,7 @@ struct KeeperCoreDifferentialTests {
         guard await valueWithinHangBound(left) != nil else { Issue.record("the leave never returned"); return }
         let after = await pair.harness.differentialRead().model
         #expect(after.players[PlayerID("p1")] == nil, "a rejoin cancelled before the insert inserted its player: \(after.players.keys)")
-        #expect(after.state.log.filter { $0 == "join:p1" }.count == 1, "a voided rejoin applied an OnJoin: \(after.state.log)")
+        #expect(after.diffState.log.filter { $0 == "join:p1" }.count == 1, "a voided rejoin applied an OnJoin: \(after.diffState.log)")
     }
 
     @Test("The join's cancel contract (MF2 on #1004), after the insert: a join cancelled while its OnJoin resolver runs completes. The caller gets the real result, the player stays, and OnJoin is applied")
@@ -1684,7 +1690,7 @@ struct KeeperCoreDifferentialTests {
         guard case let .success(outcome) = answer, case .allow = outcome.decision else { Issue.record("a join cancelled after the insert didn't complete: \(answer)"); return }
         let after = await pair.harness.differentialRead().model
         #expect(after.players[PlayerID("p1")] != nil, "the completed join's player is gone: \(after.players.keys)")
-        #expect(after.state.log.contains("join:p1"), "the completed join's OnJoin wasn't applied: \(after.state.log)")
+        #expect(after.diffState.log.contains("join:p1"), "the completed join's OnJoin wasn't applied: \(after.diffState.log)")
     }
 
     private func coreJoinTask(_ pair: CoreDiffPair, _ player: String, _ client: String) -> Task<KeeperJoinOutcome, any Error> {
@@ -1741,7 +1747,7 @@ struct KeeperCoreDifferentialTests {
         let core = await pair.harness.differentialRead().model
         #expect(isCancellation(answer), "void: \(answer)")
         #expect(core.players[PlayerID("p1")] == nil, "no insert: core \(core.players.keys)")
-        #expect(core.state.log.contains("leave:p1"), "the core applies the kick's OnLeave: \(core.state.log)")
+        #expect(core.diffState.log.contains("leave:p1"), "the core applies the kick's OnLeave: \(core.diffState.log)")
         // A live keeper, which runs on the core (4d-5), answers as the test core.
         let live = await LiveCoreKeeper.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "mf2-div-c")
         guard (try? await live.joinTask("p1", "c1").value) != nil, await live.read().model.players[PlayerID("p1")] != nil else { Issue.record("the live keeper's set-up join"); return }
@@ -1755,7 +1761,7 @@ struct KeeperCoreDifferentialTests {
         guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
         let liveModel = await live.read().model
         #expect(isCancellation(liveAnswer) && liveModel.players[PlayerID("p1")] == nil, "the live keeper voids it: \(liveAnswer), players \(liveModel.players.keys)")
-        #expect(liveModel.state.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(liveModel.state.log)")
+        #expect(liveModel.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(liveModel.diffState.log)")
     }
 
     @Test("MF2 (e): a join cancelled while its OnJoin resolver runs (after the insert) completes with the real result, on the test core and on a live keeper (4d-5) under a resolver deadline, as by default")
@@ -1777,8 +1783,8 @@ struct KeeperCoreDifferentialTests {
         onJoinGate.release()
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the core's join never ended"); return }
         let core = await pair.harness.differentialRead().model
-        #expect((try? answer.get()) != nil && core.players[PlayerID("p1")] != nil && core.state.log.contains("join:p1"),
-                "the core completes: \(answer), players \(core.players.keys), log \(core.state.log)")
+        #expect((try? answer.get()) != nil && core.players[PlayerID("p1")] != nil && core.diffState.log.contains("join:p1"),
+                "the core completes: \(answer), players \(core.players.keys), log \(core.diffState.log)")
         // A live keeper, which runs on the core (4d-5), answers as the test core. Its core has no
         // test hooks, so the case can't wait for the cancel's wake to step; the join completes
         // whether the wake steps before OnJoin's resolver ends or after.
@@ -1795,8 +1801,8 @@ struct KeeperCoreDifferentialTests {
         liveOnJoinGate.release()
         guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
         let liveModel = await live.read().model
-        #expect((try? liveAnswer.get()) != nil && liveModel.players[PlayerID("p1")] != nil && liveModel.state.log.contains("join:p1"),
-                "the live keeper on the core completes: \(liveAnswer), players \(liveModel.players.keys), log \(liveModel.state.log)")
+        #expect((try? liveAnswer.get()) != nil && liveModel.players[PlayerID("p1")] != nil && liveModel.diffState.log.contains("join:p1"),
+                "the live keeper on the core completes: \(liveAnswer), players \(liveModel.players.keys), log \(liveModel.diffState.log)")
     }
 
     @Test("The join's cancel contract, before the insert: a cancel wins over a CanJoin resolver's error. A join cancelled while its CanJoin resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)")
@@ -1867,7 +1873,7 @@ struct KeeperCoreDifferentialTests {
         guard await pair.harness.waitForInputs(named: "joinCallerCancelled", count: wakes + 1) else { return }
         let after = await pair.harness.differentialRead().model
         #expect(after.players.isEmpty && after.latestJoinArrivals.isEmpty, "players \(after.players.keys), tokens \(after.latestJoinArrivals)")
-        #expect(after.state.log.filter { $0 == "join:p1" }.count == 1, "the voided rejoin applied an OnJoin: \(after.state.log)")
+        #expect(after.diffState.log.filter { $0 == "join:p1" }.count == 1, "the voided rejoin applied an OnJoin: \(after.diffState.log)")
     }
 
     @Test("The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin resolver or handler, no insert (Review r8, should 3; r9)")
@@ -1987,7 +1993,7 @@ struct KeeperCoreDifferentialTests {
     /// The core's W6c/W6d set-up: a tickless land whose p1 leave is held in OnLeave, and a
     /// cancellable rejoin waiting in the barrier behind it, with `cancel` armed to cancel it from
     /// inside the step that fires `probeName`.
-    private func cancellableRejoinBehindALeave(_ name: String, cancelAt probeName: String) async -> (pair: CoreDiffPair, gate: WatermarkGate, left: Task<String, Never>, joined: Task<KeeperReply<CoreDiffState>, any Error>, cancel: CoreDiffCancelOnProbe, stale: EventLog)? {
+    private func cancellableRejoinBehindALeave(_ name: String, cancelAt probeName: String) async -> (pair: CoreDiffPair, gate: WatermarkGate, left: Task<String, Never>, joined: Task<KeeperReply, any Error>, cancel: CoreDiffCancelOnProbe, stale: EventLog)? {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), name)
         guard await valueWithinHangBound(Task { await coreJoin(pair, "p1", "c1") }) != nil else { Issue.record("the set-up join never returned"); return nil }
         let gate = WatermarkGate()
@@ -2333,7 +2339,7 @@ struct KeeperCoreDifferentialTests {
         let seen = await harness.inputsSeen
         #expect(drainEndCount.value == 1, "one drain took both actions: \(drainEndCount.value) drain ends")
         #expect(seen.filter { $0 == "recordTaken" }.count == 2, "\(seen)")
-        #expect(await harness.differentialRead().model.state.log.suffix(2) == ["action:1", "action:2"])
+        #expect((await harness.differentialRead().model.state as! CoreDiffState).log.suffix(2) == ["action:1", "action:2"])
     }
 
     @Test("A tickless action's failure rides the record effect: while its record is in flight the model's in-flight table owns it, with no violation, and the caller gets the error after the record (K2-2 plan, item 15, K22-Q5)")
@@ -2563,7 +2569,7 @@ struct KeeperCoreDifferentialTests {
     /// two traces and records entry by entry (decision B, #135).
     private struct TracePair {
         let source: LandKeeper<CoreDiffState>
-        let harness: KeeperCoreHarness<CoreDiffState>
+        let harness: KeeperCoreHarness
         let coreLandID: String
         let coreTrace: CoreDiffTrace
         let coreTransport: CoreDiffTraceTransport
@@ -2788,7 +2794,7 @@ struct KeeperCoreDifferentialTests {
             #expect(CoreDiffHandlerReentry.isArmed(pair.landID), "the failed land ran the tick handler")
             let modelLater = await pair.harness.differentialRead().model
             #expect(modelLater.lastCommittedTickId == modelAfter.lastCommittedTickId, "the failed land committed a tick")
-            #expect(modelLater.state.log == modelAfter.state.log, "the failed land's state changed: \(modelLater.state.log)")
+            #expect((modelLater.state as! CoreDiffState).log == (modelAfter.state as! CoreDiffState).log, "the failed land's state changed: \((modelLater.state as! CoreDiffState).log)")
             #expect(await source.reentryViolationsForTesting == violationsAfter)
             #expect(await source.lateReentriesAppliedForTesting == lateAfter)
             #expect(await pair.harness.differentialRead().failure == coreFailure, "the first failure stays")
@@ -2820,7 +2826,7 @@ struct KeeperCoreDifferentialTests {
         #expect(answers[0].tickAtQuery == before.lastCommittedTickId, "\(answers[0].tickAtQuery)")
         let after = await harness.differentialRead().model
         #expect(after.lastCommittedTickId == before.lastCommittedTickId + 1, "the sent tick stepped after the flush")
-        #expect(after.state.log.contains("action:3"), "the queued tick applied the query's action: \(after.state.log)")
+        #expect(after.diffState.log.contains("action:3"), "the queued tick applied the query's action: \(after.diffState.log)")
         #expect(await harness.inputsSeen.suffix(2) == ["syncDue", "tickDue"])
     }
 
@@ -2870,7 +2876,7 @@ private func valueWithinHangBound<T: Sendable>(_ task: Task<T, Never>) async -> 
 }
 
 /// A harness call's reply, bounded as `resultWithinHangBound` is.
-private func replyWithinHangBound(_ pair: CoreDiffPair, _ input: KeeperInput<CoreDiffState>) async -> Result<KeeperReply<CoreDiffState>, any Error>? {
+private func replyWithinHangBound(_ pair: CoreDiffPair, _ input: KeeperInput) async -> Result<KeeperReply, any Error>? {
     await resultWithinHangBound(Task { try await pair.harness.call(input) })
 }
 
@@ -2900,7 +2906,7 @@ private func initializationCause(_ error: any Error) -> String {
 /// on #966: the wrapper type alone lets another failure pass).
 private func expectInitializationCauses(
     _ pair: CoreDiffPair,
-    early: Result<KeeperReply<CoreDiffState>, any Error>?,
+    early: Result<KeeperReply, any Error>?,
     _ expected: String,
     sourceLocation: SourceLocation = #_sourceLocation
 ) async {
@@ -3598,7 +3604,7 @@ extension KeeperCoreDifferentialTests {
         // resolver or AfterFinalize effect came back.
         let seen = await pair.harness.inputsSeen
         #expect(!seen.contains("destroyHandlerResolved") && !seen.contains("afterFinalizeReturned"), "\(seen)")
-        #expect(!model.state.log.contains("destroyWhenEmpty") && !model.state.log.contains("finalize"), "a destroy handler ran: \(model.state.log)")
+        #expect(!(model.state as! CoreDiffState).log.contains("destroyWhenEmpty") && !(model.state as! CoreDiffState).log.contains("finalize"), "a destroy handler ran: \((model.state as! CoreDiffState).log)")
         #expect(await pair.harness.destroyHandlerOutputsDropped() == 0)
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.shutdown) }) else {
             Issue.record("the stop after the drain wasn't answered"); return
@@ -3623,7 +3629,7 @@ extension KeeperCoreDifferentialTests {
         #expect(teardowns == 1 && starts == 0, "the failed initialization claimed an ordinary drain: teardowns \(teardowns), starts \(starts)")
         let model = await pair.harness.differentialRead().model
         #expect(model.initializationPhase == .failed && model.drainPhase == .finished, "\(model.initializationPhase), \(model.drainPhase)")
-        #expect(!model.state.log.contains("destroyWhenEmpty") && !model.state.log.contains("finalize"), "a destroy handler ran: \(model.state.log)")
+        #expect(!(model.state as! CoreDiffState).log.contains("destroyWhenEmpty") && !(model.state as! CoreDiffState).log.contains("finalize"), "a destroy handler ran: \((model.state as! CoreDiffState).log)")
         let coreFailure = await pair.harness.differentialRead().failure
         #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
     }
@@ -3649,11 +3655,11 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.waitForInputs(named: "initializeDone", count: 1) else { return }
         let current = await pair.harness.differentialRead().model.loopEpoch
         #expect(current > 0, "the initialization's finish bumped the epoch")
-        let before = await pair.harness.differentialRead().model.state.log
+        let before = (await pair.harness.differentialRead().model.state as! CoreDiffState).log
         await pair.harness.drive(.tickDue(fold: nil, foldStart: nil, epoch: current &- 1))
-        #expect(await pair.harness.differentialRead().model.state.log == before, "a stale tick ran")
+        #expect((await pair.harness.differentialRead().model.state as! CoreDiffState).log == before, "a stale tick ran")
         await pair.harness.drive(.tickDue(fold: nil, foldStart: nil, epoch: current))
-        #expect(await pair.harness.differentialRead().model.state.log == before + ["tick"])
+        #expect((await pair.harness.differentialRead().model.state as! CoreDiffState).log == before + ["tick"])
     }
 
     @Test("A second stop joins the first and is answered with it, and a third after the drain finished is answered at once, on the core (K2-2 commit 1b; Review r1 on #969, MF1 (a))")
@@ -3833,7 +3839,7 @@ extension KeeperCoreDifferentialTests {
         // The result keeps the error's type only: `.landClosed` is a `LandInputRejection`.
         #expect(coreResult == .failed(nil, "LandInputRejection"), "the held action re-enters behind the shutdown: \(coreResult)")
         let core = await harness.differentialRead().model
-        #expect(!core.state.log.contains("input:9") && !core.state.log.contains("action:2"), "\(core.state.log)")
+        #expect(!core.diffState.log.contains("input:9") && !core.diffState.log.contains("action:2"), "\(core.diffState.log)")
         #expect(core.serverInputsHeldWhileFrozen.isEmpty && !core.debugFrozen && core.debugInFlightWork == 0,
                 "held \(core.serverInputsHeldWhileFrozen.count), frozen \(core.debugFrozen), work \(core.debugInFlightWork)")
         #expect(core.drainPhase == .finished, "drain phase \(core.drainPhase)")
@@ -3957,7 +3963,7 @@ extension KeeperCoreDifferentialTests {
         #expect(coreFroze == true, "core \(String(describing: coreFroze))")
         await harness.drive(.resume(generation: 2))
         await pair.expectClean("after the kick")
-        #expect(await harness.differentialRead().model.state.log.contains("input:9"))
+        #expect((await harness.differentialRead().model.state as! CoreDiffState).log.contains("input:9"))
     }
 
     @Test("The intake is its own barrier: while frozen a tickless action is held in its step, a second freeze answers true with nothing applied, and the resume runs it (Review on #948, MF3)")
@@ -4182,7 +4188,17 @@ extension KeeperCoreDifferentialTests {
         if settleCase == .settleCheck {
             corePort.armWitnessReentry(source)
         }
-        func describe(_ outcome: KeeperSettleTurnOutcome<CoreDiffState>) -> String {
+        func describe(_ outcome: KeeperSettleTurnOutcome) -> String {
+            switch outcome {
+            case .settled(_, _, _, let planned): "settled planned=\(planned)"
+            case .timedOut: "timedOut"
+            case .released: "released"
+            case .closed(let failure): "closed \(failure.map { "\($0.kind)" } ?? "-")"
+            case .refused(let refusal): "refused \(refusal)"
+            case .failed(let failure): "failed \(failure.kind)"
+            }
+        }
+        func describe(_ outcome: LandSettleTurnOutcome<CoreDiffState>) -> String {
             switch outcome {
             case .settled(_, _, _, let planned): "settled planned=\(planned)"
             case .timedOut: "timedOut"
@@ -4475,8 +4491,7 @@ extension KeeperCoreDifferentialTests {
             // request; a resolution carrying another sequence is a broken flow.
             guard await gate.waitUntilEntered("the core's OnInitialize resolver"),
                   let resolving = pair.harness.initializeResolvingSeen.value else { return }
-            let stale = KeeperInitializeResolving<CoreDiffState>(
-                handler: resolving.handler,
+            let stale = KeeperInitializeResolving(
                 ctx: resolving.ctx,
                 sequence: resolving.sequence + 1,
                 sequenceAfterTake: resolving.sequenceAfterTake,
@@ -4934,7 +4949,7 @@ struct KeeperCoreAdmissionTests {
 /// K2-2 commit 3c: the sync follow-ups on the core, each a tracked request under `.land` whose
 /// effect carries its follow-up's ID (rev 3's MF5), and the tickless refusal lifted (MF6).
 extension KeeperCoreDifferentialTests {
-    private func noFollowUpLeft(_ harness: KeeperCoreHarness<CoreDiffState>, sourceLocation: SourceLocation = #_sourceLocation) async {
+    private func noFollowUpLeft(_ harness: KeeperCoreHarness, sourceLocation: SourceLocation = #_sourceLocation) async {
         let read = await harness.differentialRead()
         #expect(read.violations.isEmpty, "\(read.violations)", sourceLocation: sourceLocation)
         #expect(read.model.requestedSyncWork == 0 && read.pendingSyncTurnAfterTurn == "-", "work \(read.model.requestedSyncWork), slot \(read.pendingSyncTurnAfterTurn)", sourceLocation: sourceLocation)
@@ -5092,7 +5107,7 @@ extension KeeperCoreDifferentialTests {
         // The turn's record taken answers the kick's wait (`.recordTaken`).
         guard await pair.harness.waitForInputs(named: "recordTaken", count: 1) else { return }
         let read = await pair.harness.differentialRead()
-        #expect(read.model.state.log.contains("input:9"), "\(read.model.state.log)")
+        #expect((read.model.state as! CoreDiffState).log.contains("input:9"), "\((read.model.state as! CoreDiffState).log)")
         #expect(read.model.debugInFlightWork == 0 && read.coreWaitsLeft == 0, "work \(read.model.debugInFlightWork), waits \(read.coreWaitsLeft)")
         #expect(read.violations.isEmpty, "\(read.violations)")
         await pair.expectClean("after the server input's turn")
@@ -5126,7 +5141,7 @@ extension KeeperCoreDifferentialTests {
         // The turn's record taken answers the kick's wait (`.recordTaken`).
         guard await pair.harness.waitForInputs(named: "recordTaken", count: 1) else { return }
         let read = await pair.harness.differentialRead()
-        #expect(read.model.state.log.contains("input:9"), "\(read.model.state.log)")
+        #expect((read.model.state as! CoreDiffState).log.contains("input:9"), "\((read.model.state as! CoreDiffState).log)")
         #expect(read.model.debugInFlightWork == 0 && read.coreWaitsLeft == 0, "work \(read.model.debugInFlightWork), waits \(read.coreWaitsLeft)")
         await pair.expectClean("after the resumed input's turn")
     }
@@ -5478,7 +5493,18 @@ struct KeeperFacadeSyncEntryTests {
         var testDescription: String { rawValue }
     }
 
-    private static func describe(_ outcome: KeeperSettleTurnOutcome<CoreDiffState>) -> String {
+    private static func describe(_ outcome: KeeperSettleTurnOutcome) -> String {
+        switch outcome {
+        case .settled(_, _, _, let planned): "settled planned=\(planned)"
+        case .timedOut: "timedOut"
+        case .released: "released"
+        case .closed(let failure): "closed \(failure.map { "\($0.kind)" } ?? "-")"
+        case .refused(let refusal): "refused \(refusal)"
+        case .failed(let failure): "failed \(failure.kind)"
+        }
+    }
+
+    private static func describe(_ outcome: LandSettleTurnOutcome<CoreDiffState>) -> String {
         switch outcome {
         case .settled(_, _, _, let planned): "settled planned=\(planned)"
         case .timedOut: "timedOut"
@@ -5497,7 +5523,7 @@ struct KeeperFacadeSyncEntryTests {
     }
 
     /// The facade's call of `entry` through `port`, as the callback makes it.
-    private static func call(_ entry: Entry, on turns: isolated LiveLandTurns<CoreDiffState>, via port: CoreDiffTraceTransport) -> String {
+    private static func call(_ entry: Entry, on turns: isolated LiveLandTurns, via port: CoreDiffTraceTransport) -> String {
         switch entry {
         case .setTransport: turns.setTransport(nil); return "-"
         case .syncTurnNow: return "\(turns.syncTurnNow(via: port, reason: .syncNow))"
@@ -5761,7 +5787,7 @@ struct KeeperFacadeSyncEntryTests {
         }, read: { (await pair.harness.differentialRead(), tracker.traceForTesting) })
 
         #expect(calledBack.value == "-", "the encoder's callback ran: \(String(describing: calledBack.value))")
-        #expect(!read.model.state.log.contains("event:\(n)"), "the batch didn't apply: \(read.model.state.log)")
+        #expect(!(read.model.state as! CoreDiffState).log.contains("event:\(n)"), "the batch didn't apply: \((read.model.state as! CoreDiffState).log)")
         #expect(read.model.pendingItems.isEmpty, "the failure dropped the batch")
         #expect(read.failure?.kind == .keeperReentry && read.failure?.detail == "requestJoinSyncTurn was called while a turn body ran", "\(String(describing: read.failure))")
         let after = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
@@ -5920,7 +5946,7 @@ struct KeeperFacadeJoinLeaveTests {
         guard let liveResult = await valueWithinHangBound(liveLeft) else { Issue.record("the live keeper's leave never returned"); return }
         let liveModel = await live.read().model
         #expect(liveResult == "done", "the live keeper on the core returns: \(liveResult)")
-        #expect(liveModel.state.log.contains("leave:p1") && liveModel.players[PlayerID("p1")] == nil, "the live keeper on the core applies OnLeave: \(liveModel.state.log)")
+        #expect(liveModel.diffState.log.contains("leave:p1") && liveModel.players[PlayerID("p1")] == nil, "the live keeper on the core applies OnLeave: \(liveModel.diffState.log)")
     }
 }
 
@@ -6228,17 +6254,17 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.waitForInputs(named: "inputDrainDue", count: drainSteps + 1) else { return }
         let held = await pair.harness.differentialRead().model
         let applied = kind == .action ? "action:\(n)" : "event:\(n)"
-        #expect(!held.state.log.contains(applied), "the input applied after the drain was requested: \(held.state.log)")
+        #expect(!held.diffState.log.contains(applied), "the input applied after the drain was requested: \(held.diffState.log)")
         #expect(held.pendingItems.count == 1, "the input is left for the drain to drop")
         hold.release()
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
         let done = await pair.harness.differentialRead().model
         #expect(done.pendingItems.isEmpty, "the drain dropped the input")
-        #expect(!done.state.log.contains(applied), "the dropped input applied: \(done.state.log)")
+        #expect(!done.diffState.log.contains(applied), "the dropped input applied: \(done.diffState.log)")
     }
 }
 
 /// Arms the core's empty-room ticket, as a last leave does, on the core's executor.
-private func armDestroyTicketForTesting(_ core: isolated KeeperCoreHarness<CoreDiffState>) -> DestroyTicket {
+private func armDestroyTicketForTesting(_ core: isolated KeeperCoreHarness) -> DestroyTicket {
     core.store.withSide { $0.replaceDestroyTicket() }
 }

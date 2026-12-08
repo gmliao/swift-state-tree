@@ -36,7 +36,8 @@ static __thread int tracing __attribute__((tls_model("initial-exec")));
 static __thread int64_t count __attribute__((tls_model("initial-exec")));
 
 /// With ALLOCATION_COUNTER_TRACE set (and not "0"), each counted allocation writes its
-/// backtrace to stderr (`backtrace_symbols_fd` doesn't allocate), to name the allocations
+/// backtrace to stderr (fd 2, which `swift test` forwards on its stdout;
+/// `backtrace_symbols_fd` doesn't allocate), to name the allocations
 /// behind a budget. Counting stops meanwhile: `backtrace`'s first call loads libgcc_s, which
 /// allocates. The caller's errno is kept.
 static void trace_allocation(void) {

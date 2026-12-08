@@ -608,7 +608,7 @@ private extension Result where Failure == any Error {
 
 /// Posts `failure` to the core right after the first "leave" step, from the core's post-step
 /// hook: it is stepped before the leave's queued `.inputDrainDue` (K2-3, droppedLeaveArmsNoDestroyTimer).
-private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns<ShutdownTurnState>, _ failure: LandFailure) {
+private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns, _ failure: LandFailure) {
     let fired = LeaveStepOnce()
     core.store.withSide { side in
         side.onInputSteppedForTesting = { [unowned core] name in
@@ -621,7 +621,7 @@ private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns<ShutdownTurnSt
 /// At the end of the stop's step (`onInputSteppedForTesting`, step "shutdown"), posts the empty
 /// room timer's firing with `ticket` as the core's next input: it steps before the input drain the
 /// stop queued behind it.
-private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns<ShutdownTurnState>, _ ticket: DestroyTicket) {
+private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns, _ ticket: DestroyTicket) {
     let fired = LeaveStepOnce()
     core.store.withSide { side in
         side.onInputSteppedForTesting = { [unowned core] name in

@@ -27,7 +27,7 @@
 #    - the evidence that M specialized, which stops the gate if missing: `nm` shows a
 #      specialization of `KeeperModel.handle` and of `TurnActor.runSegment` on `BenchState`, and
 #      `perf report` on M's resolved run shows no samples in the unspecialized `KeeperModel.handle`
-#      and a metadata share under 1 %;
+#      and a metadata share under 1 % (samples in the runtime's metadata functions whose first own frame is in SwiftStateTree or SwiftStateTurns, the bench's Bench* types excluded, plus those whose walk finds no own frame or an [unknown] one, which can't be ruled out; recorded with --call-graph fp --user-callchains);
 #    - per kind and build, three runs of (instructions:u of N = 200,000 actions - of 0 actions) / N,
 #      and their median; the checksums must be equal between M and X for each kind;
 #    - the verdict: X's median within 5 % of M's, per kind.
@@ -35,6 +35,21 @@
 # medians, the checksums and the verdict, and keeps them in the output directory.
 #
 # Inside the container it runs itself again as `gate.sh --inside`.
+#
+# On a failure nothing is thrown away: every perf and bench call keeps its stdout, its stderr and its
+# exit status in the output directory (`<step>.out`, `<step>.err`, `<step>.status`) and prints the
+# stderr's tail, and the scratch directory (both worktrees, the shared cache, the builds) is kept and
+# its path printed, with the commands that remove it. KEEP_SCRATCH=always keeps it on a pass too;
+# KEEP_SCRATCH=never removes it on a failure as well.
+#
+# perf writes its files (the sample data, the counter output) to a directory local to the container
+# and the gate copies them into the output directory: on Docker Desktop with WSL2, perf can't write
+# to the Windows bind mount (`failed to write perf data, error: Bad address`, exit 255).
+#
+# A build killed by a signal (a compiler crash, "Stack dump:", but also an OOM kill or an external
+# SIGTERM: the pattern can't tell them apart) is built once more, and the crash
+# is kept in `build-<side>.crash-1.log` and noted in `build-retries.txt`; a second crash, or any
+# other build error, stops the gate.
 set -euo pipefail
 
 N=${N:-200000}
@@ -47,20 +62,43 @@ LIMIT_PCT=5
 # stops the gate. A false PASS is the failure that matters.
 die() { echo "gate: FAILED: $*"; exit 1; }
 
+# Runs `cmd...` with its stdout in `$out/<step>.out`, its stderr in `$out/<step>.err` and its exit
+# status in `$out/<step>.status`. On a non-zero status it prints the stderr's last lines and the
+# status, and returns the status.
+logged() {  # out step cmd...
+  local out=$1 step=$2 status=0
+  shift 2
+  "$@" > "$out/$step.out" 2> "$out/$step.err" || status=$?
+  echo "$status" > "$out/$step.status"
+  if [ "$status" -ne 0 ]; then
+    echo "gate: '$*' exited with status $status; the last lines of its stderr ($out/$step.err):"
+    tail -n 20 "$out/$step.err" | sed 's/^/  | /'
+  fi
+  return "$status"
+}
+
+# A compiler crash, as opposed to an error in the code: a frontend signal or a stack dump.
+is_compiler_crash() {  # log
+  grep -qE "Stack dump:|compile command failed due to signal|PLEASE submit a bug report|error: .*signal [0-9]+" "$1"
+}
+
 # One run: sets `instr` (instructions:u) and `sum` (the checksum) for `bin kind actions`.
 measure() {  # bin kind actions out
   local bin=$1 kind=$2 actions=$3 out=$4 line
-  perf stat -x, -e instructions:u -o "$out/stat.tmp" -- taskset -c "$CPUS" "$bin" "$kind" "$actions" > "$out/app.tmp" \
-    || die "perf stat or the bench failed: $bin $kind $actions"
-  instr=$(awk -F, '/instructions/ {print $1; exit}' "$out/stat.tmp")
-  [[ $instr =~ ^[0-9]+$ ]] && [ "$instr" -gt 0 ] || die "instructions:u isn't a positive count ('$instr'): $bin $kind $actions"
-  line=$(cat "$out/app.tmp")
+  logged "$out" "measure" perf stat -x, -e instructions:u -o "$perfdir/stat.tmp" -- taskset -c "$CPUS" "$bin" "$kind" "$actions" \
+    || die "perf stat or the bench failed: $bin $kind $actions (see measure.err, measure.status)"
+  instr=$(awk -F, '/instructions/ {print $1; exit}' "$perfdir/stat.tmp")
+  [[ $instr =~ ^[0-9]+$ ]] && [ "$instr" -gt 0 ] \
+    || { cp "$perfdir/stat.tmp" "$out/stat-failed.txt"; die "instructions:u isn't a positive count ('$instr'): $bin $kind $actions (see stat-failed.txt)"; }
+  line=$(cat "$out/measure.out")
   [[ $line =~ ^kind=$kind\ actions=$actions\ checksum=([0-9]+)$ ]] || die "unexpected bench output '$line': $bin $kind $actions"
   sum=${BASH_REMATCH[1]}
 }
 
 inside() {
   local out=/out work=/work cache=/work/cache
+  # perf's files, local to the container (see the header); `measure` reads it too.
+  perfdir=$(mktemp -d /tmp/keeper-step-perf.XXXXXX)
   local -A product=([m]=KeeperStepBenchM [x]=KeeperStepBench)
   local -A bin
   echo "N=$N CPUS=$CPUS limit=${LIMIT_PCT} %" | tee "$out/parameters.txt"
@@ -69,8 +107,19 @@ inside() {
     local cmd=(swift build -c release --product "${product[$side]}" -Xswiftc -enforce-exclusivity=checked
       --cache-path "$cache" --disable-automatic-resolution)
     echo "build $side ($(cat "$work/$side.sha")): ${cmd[*]}" | tee -a "$out/build-commands.txt"
-    (cd "$work/$side" && "${cmd[@]}") > "$out/build-$side.log" 2>&1 \
-      || { grep -m 20 "error:" "$out/build-$side.log" || tail -20 "$out/build-$side.log"; die "the $side build"; }
+    local attempt status
+    for attempt in 1 2; do
+      status=0
+      (cd "$work/$side" && "${cmd[@]}") > "$out/build-$side.log" 2>&1 || status=$?
+      [ "$status" -ne 0 ] || break
+      if [ "$attempt" -eq 1 ] && is_compiler_crash "$out/build-$side.log"; then
+        cp "$out/build-$side.log" "$out/build-$side.crash-1.log"
+        echo "build $side: the compiler crashed (status $status); building once more (build-$side.crash-1.log)" | tee -a "$out/build-retries.txt"
+        continue
+      fi
+      grep -m 20 -E "error:|Stack dump:" "$out/build-$side.log" || tail -20 "$out/build-$side.log"
+      die "the $side build (status $status, attempt $attempt; see build-$side.log)"
+    done
     bin[$side]="$(cd "$work/$side" && "${cmd[@]}" --show-bin-path)/${product[$side]}"
     [ -x "${bin[$side]}" ] || die "no binary at ${bin[$side]}"
   done
@@ -79,27 +128,79 @@ inside() {
   nm "${bin[m]}" | awk '{print $NF}' | swift demangle > "$out/symbols-m.txt" || die "nm or swift demangle on M"
   [ -s "$out/symbols-m.txt" ] || die "no symbols read from M"
   local handle runseg
-  handle=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of .*KeeperModel.*\.handle\(" "$out/symbols-m.txt" || true; } | wc -l)
-  runseg=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of .*TurnActor\.runSegment\(" "$out/symbols-m.txt" || true; } | wc -l)
+  handle=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of SwiftStateTree\.KeeperModel(<[^>]*>)?\.handle\(" "$out/symbols-m.txt" || true; } | wc -l)
+  runseg=$({ grep -E "^(merged )?generic specialization <.*BenchState.*> of \(extension in SwiftStateTurns\):SwiftStateTurns\.TurnActor\.runSegment\(" "$out/symbols-m.txt" || true; } | wc -l)
   echo "evidence (symbols): M has $handle specialization(s) of KeeperModel.handle and $runseg of TurnActor.runSegment on BenchState" | tee -a "$out/evidence.txt"
   if [ "$handle" -eq 0 ] || [ "$runseg" -eq 0 ]; then
     echo "gate: STOPPED: M didn't specialize (see symbols-m.txt)"; exit 1
   fi
-  perf record -q -e instructions:u -c 200003 -o "$out/perf-m-resolved.data" -- taskset -c "$CPUS" "${bin[m]}" resolved "$N" > /dev/null \
-    || die "perf record on M"
-  perf report -q -i "$out/perf-m-resolved.data" --stdio --no-children --sort dso,symbol > "$out/report-m-resolved.raw" 2> "$out/report-m-resolved.err" \
-    || { cat "$out/report-m-resolved.err"; die "perf report on M"; }
+  logged "$out" "record-m-resolved" perf record --call-graph fp --user-callchains -e instructions:u -c 200003 -o "$perfdir/perf-m-resolved.data" -- taskset -c "$CPUS" "${bin[m]}" resolved "$N" \
+    || die "perf record on M (see record-m-resolved.err, record-m-resolved.status)"
+  # Kept with the evidence at once, so a failed report or script below still leaves the data.
+  cp "$perfdir/perf-m-resolved.data" "$out/" || die "copying perf-m-resolved.data into $out"
+  logged "$out" "report-m-resolved" perf report -q -i "$perfdir/perf-m-resolved.data" --stdio --no-children --sort dso,symbol \
+    || die "perf report on M (see report-m-resolved.err)"
+  mv "$out/report-m-resolved.out" "$out/report-m-resolved.raw"
   { grep -E '^ +[0-9]' "$out/report-m-resolved.raw" || true; } | sed -E 's/ {2,}/  /g' | swift demangle > "$out/report-m-resolved.txt" \
     || die "swift demangle on M's report"
   [ -s "$out/report-m-resolved.txt" ] || die "M's perf report has no sample lines (see report-m-resolved.raw)"
-  local meta unspecialized
-  meta=$({ grep -E '_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable' "$out/report-m-resolved.txt" || true; } \
-    | awk '{gsub("%", "", $1); s += $1} END {printf "%.2f", s}')
+  local meta total bound unspecialized
+  # The metadata share counts only the samples whose first own frame is the keeper's: a sample in
+  # the runtime's metadata functions is walked up its call chain past the runtime, Foundation and
+  # libc, and counted when the first frame left is in SwiftStateTree or SwiftStateTurns, and not
+  # the bench's own types (Bench*, compiled into SwiftStateTree for M), whose payload Codable is
+  # the harness's cost. The evidence profile is separate from the measured `perf stat`.
+  # bash with pipefail, not `sh -c`: under dash a failed `perf script` left an empty pipe and a
+  # 0.00 % share that passed.
+  logged "$out" "script-m-resolved" bash -o pipefail -c "perf script -i '$perfdir/perf-m-resolved.data' -F ip,sym,dso | swift demangle" \
+    || die "perf script on M (see script-m-resolved.err)"
+  read -r meta total bound < <(awk -v callers="$out/metadata-callers.txt" '
+    function flush() {
+      if (n > 0) {
+        total++
+        if (frame[1] ~ /_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCacheKey|swift_getWitnessTable/) {
+          for (i = 2; i <= n; i++) if (dso[i] !~ /libswiftCore|libswift_Concurrency|libFoundation|libdispatch|libc\.so|ld-linux/) break
+          own = (i <= n) ? frame[i] : "(none)"
+          # The frame name, with generic arguments dropped: a specialization on BenchState
+          # (generic specialization <BenchState> of KeeperModel.handle) is keeper code.
+          name = own
+          while (gsub(/<[^<>]*>/, "", name) > 0) {}
+          counted = (name ~ /SwiftStateTree\.|SwiftStateTurns\./ && name !~ /Bench|keeperStepBench/)
+          # No own frame, or one perf left unnamed: such a sample may be keeper code.
+          unresolved_frame = (own == "(none)" || own ~ /^\[unknown\]/)
+          caller[(counted ? "keeper" : (unresolved_frame ? "unresolved" : "other")) "\t" own]++
+          if (counted) keeper++
+          else if (unresolved_frame) unresolved++
+        }
+      }
+      n = 0
+    }
+    /^[[:space:]]*$/ { flush(); next }
+    {
+      line = $0; sub(/^[[:space:]]*[0-9a-f]+[[:space:]]+/, "", line)
+      d = line; sub(/.*\(/, "", d); sub(/\)[[:space:]]*$/, "", d)
+      sub(/[[:space:]]*\([^()]*\)[[:space:]]*$/, "", line)
+      n++; frame[n] = line; dso[n] = d
+    }
+    END {
+      flush()
+      for (c in caller) printf "%d\t%s\n", caller[c], c > callers
+      share = (total > 0) ? 100 * keeper / total : 0
+      bound = (total > 0) ? 100 * (keeper + unresolved) / total : 0
+      printf "%.2f %d %.2f\n", share, total, bound
+    }' "$out/script-m-resolved.out")
+  [ "${total:-0}" -gt 0 ] || die "M's perf script has no samples (see script-m-resolved.err)"
+  sort -rn -o "$out/metadata-callers.txt" "$out/metadata-callers.txt" 2>/dev/null || true
+  rm -f "$out/script-m-resolved.out"
   unspecialized=$({ grep -E "KeeperModel.*\.handle\(" "$out/report-m-resolved.txt" || true; } | { grep -v "specialization" || true; } | wc -l)
-  echo "evidence (profile): M resolved: metadata ${meta} %, $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
-  if [ "$unspecialized" -ne 0 ] || ! awk -v m="$meta" 'BEGIN { exit !(m < 1) }'; then
+  echo "evidence (profile): M resolved: metadata ${meta} % of $total samples (first own frame in the keeper), ${bound} % with the unresolved ones (no own frame, or [unknown]; every caller in metadata-callers.txt, marked keeper, unresolved or other), $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
+  # The unresolved samples count against the limit: keeper plus unresolved must stay under 1 %.
+  if [ "$unspecialized" -ne 0 ] || ! awk -v m="$bound" 'BEGIN { exit !(m < 1) }'; then
     echo "gate: STOPPED: M's profile shows generic code (see report-m-resolved.txt)"; exit 1
   fi
+  # The state's layout, from X (its main has the mode): whether the erased state is boxed.
+  logged "$out" layout "${bin[x]}" layout || die "X's layout mode failed (see layout.err)"
+  echo "evidence (layout): $(cat "$out/layout.out")" | tee -a "$out/evidence.txt"
 
   # The statistic: per kind and side, three runs of (I(N) - I(0)) / N, compared by their unrounded
   # medians.
@@ -129,7 +230,13 @@ inside() {
     echo "$kind: M median ${median[m]}, X median ${median[x]}, X - M = $(printf '%.2f' "$delta") % (limit ${LIMIT_PCT} %), checksum ${checksum[x]}, N=$N CPUS=$CPUS: $pass" \
       | tee -a "$out/verdict.txt"
   done
-  rm -f "$out/stat.tmp" "$out/app.tmp"
+  # A build the compiler crashed on and that passed on its second attempt is part of the verdict.
+  if [ -s "$out/build-retries.txt" ]; then
+    { echo "note: a build was retried after a compiler crash; the crash logs are kept:"
+      sed 's/^/  /' "$out/build-retries.txt"; } | tee -a "$out/verdict.txt"
+  fi
+  rm -rf "$perfdir"
+  rm -f "$out/measure.out" "$out/measure.err" "$out/measure.status"
   exit "$verdict"
 }
 
@@ -147,11 +254,21 @@ out="$(mkdir -p "${3:-out-keeper-step-gate}" && cd "${3:-out-keeper-step-gate}" 
 if command -v cygpath > /dev/null; then out="$(cygpath -m "$out")"; fi
 image="$(grep -hoE 'swift:6\.4\.3-noble@sha256:[0-9a-f]{64}' .github/workflows/build-and-test.yml | head -1)"
 [ -n "$image" ] || { echo "gate: no pinned swift:6.4.3-noble digest in .github/workflows/build-and-test.yml" >&2; exit 1; }
+# A reused output directory starts empty of the appended files, so a failed rerun can't leave an
+# earlier run's PASS lines under its SHAs.
+rm -f "$out/runs.txt" "$out/verdict.txt" "$out/evidence.txt" "$out/build-commands.txt" "$out/build-retries.txt" "$out/metadata-callers.txt"
 echo "gate: M $m_sha, X $x_sha, image $image" | tee "$out/shas.txt"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/keeper-step-gate.XXXXXX")"
 if command -v cygpath > /dev/null; then work="$(cygpath -m "$work")"; fi
 cleanup() {
+  local status=$?
+  local keep=${KEEP_SCRATCH:-on-failure}
+  if [ "$keep" = always ] || { [ "$keep" = on-failure ] && [ "$status" -ne 0 ]; }; then
+    echo "gate: exit status $status; the scratch directory is kept: $work" >&2
+    echo "gate: remove it with: git worktree remove --force '$work/m'; git worktree remove --force '$work/x'; rm -rf '$work'" >&2
+    return
+  fi
   git worktree remove --force "$work/m" 2> /dev/null || true
   git worktree remove --force "$work/x" 2> /dev/null || true
   rm -rf "$work"
