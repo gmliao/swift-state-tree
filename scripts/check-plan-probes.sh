@@ -263,7 +263,7 @@ def probe_set_errors(root, paths, check_commit=True):
         if (pathlib.Path(root) / out).is_file():
             errors += out_errors(root, out, check_commit)
             if not sources:
-                errors.append(f"{out}: no source beside it ({stem} with {' or '.join(SOURCE_EXTS)}): an output with nothing to rerun isn't a probe")
+                errors.append(f"{out}: no source beside it ({stem} plus one of {', '.join(SOURCE_EXTS)}): an output with nothing to rerun isn't a probe")
         elif out not in missing:
             errors.append(f"{stem}: no {out}: a probe is its source and its output")
     return errors
@@ -362,6 +362,8 @@ def resolve_base(root, base, fallback=""):
             return git(root, "merge-base", target, "HEAD").strip(), f"{why}: comparing with the merge base of {fallback}"
         except subprocess.CalledProcessError:
             pass
+    if fallback and not target:
+        return None, f"::error::plan probes: {why}, and {fallback} is not in this clone: fetch it"
     if fallback:
         hint = ""
         if git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
@@ -591,7 +593,7 @@ def self_test():
          probe_plan(entry, {**valid, pf + ".out": "# commit {BASE} \u00b7 Apple Swift version 6.4.3\n"}), [plan]),
         ("an `.out` whose body is blank lines fails", {plan: base_plan},
          probe_plan(entry, {**valid, pf + ".out": "# commit {BASE} \u00b7 Apple Swift version 6.4.3\n\n  \n"}), [plan]),
-        # #1105, from cloud2's run: a probe can be a Python or a shell script too.
+        # #1146: a probe can be a Python or a shell script too.
         ("a `.py` source with its `.out` passes", {plan: base_plan},
          probe_plan(f"P2: {pf}.py, {pf}.out.\n", {pf + ".py": "print('ok')\n", pf + ".out": out_ok}), []),
         ("a `.sh` source with its `.out` passes", {plan: base_plan},
@@ -705,7 +707,8 @@ def self_test():
     took = time.monotonic() - started
     print(f"{'ok  ' if took < 5 else 'FAIL'} self-test: the deferral pattern scans a 1 MB line in under 5 s" + ("" if took < 5 else f": took {took:.1f} s"))
     failed += took >= 5
-    # #1105, from 1143-linux: no merge base in a shallow clone gets the unshallow hint.
+    # #1146: no merge base gets the unshallow hint in a shallow clone, not in a full one, and a
+    # fallback the clone doesn't have is told to fetch it.
     with tempfile.TemporaryDirectory() as root:
         full, clone = root + "/full", root + "/clone"
         git(root, "init", "-q", full)
@@ -719,10 +722,14 @@ def self_test():
         git(full, "checkout", "-q", "--orphan", "other")
         git(full, "commit", "-q", "-m", "unrelated")
         git(root, "clone", "-q", "--depth", "1", "--no-single-branch", "file://" + full, clone)
-        _, why = resolve_base(clone, "", "origin/" + trunk)
-        ok = "no merge base" in why and "git fetch --unshallow" in why
-        print(f"{'ok  ' if ok else 'FAIL'} self-test: no merge base in a shallow clone suggests `git fetch --unshallow`" + ("" if ok else f": got {why!r}"))
-        failed += not ok
+        for name, where, fallback, want, hint in (
+                ("no merge base in a shallow clone suggests `git fetch --unshallow`", clone, "origin/" + trunk, "no merge base", True),
+                ("no merge base in a full clone has no unshallow hint", full, trunk, "no merge base", False),
+                ("a fallback that isn't in the clone is told to fetch it", clone, "origin/nowhere", "origin/nowhere is not in this clone: fetch it", False)):
+            _, why = resolve_base(where, "", fallback)
+            ok = want in why and ("git fetch --unshallow" in why) == hint
+            print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": got {why!r}"))
+            failed += not ok
     # #1105, from #1140's review: in a shallow clone, a commit beyond the depth gets a hint.
     with tempfile.TemporaryDirectory() as root:
         full, clone = root + "/full", root + "/clone"
