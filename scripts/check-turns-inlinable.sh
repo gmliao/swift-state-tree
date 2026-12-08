@@ -13,6 +13,15 @@
 # (internal ones become `@usableFromInline`, so the copy still compiles), and expects the same
 # check to find nothing. A check that passes there can't tell the two apart.
 #
+# The cross-package adopter (#1097 §8, case 2): Benchmarks/TurnsAdopterProbe, its own package that
+# depends on SwiftStateTurns by path. Its step path must be specialized on the app's concrete actor
+# (E, `ProbeApp.GameLand`) and on the library's non-generic actor (C, `ProbeLib.ErasedLand`). Its
+# standing negative control is G, a generic actor declared in the library and instantiated by the
+# app (`ProbeLib.GenericLand<ProbeApp.GameState>`): the check must find its step path unspecialized.
+# Then the runtime detector (`TurnDiagnostics`): the adopter built with
+# `-Xswiftc -assert-config -Xswiftc Debug` runs `ProbeApp detector`, which fails unless the detector
+# is compiled in, G reports (the canary) and E and C don't.
+#
 # Usage: scripts/check-turns-inlinable.sh [scratch path]   (default .build)
 # Needs the build slot (it builds both benches, then both again in the control).
 set -euo pipefail
@@ -46,12 +55,18 @@ MAILBOX_REQUIRED='SwiftStateTurns.TurnCore.step(
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.takeMail(
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.mailboxWoke('
 
+# The adopter's step path, specialized on its E and C actors and not on its G actor.
+ADOPTER_REQUIRED='(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.runSegment(
+(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.drainProducts(
+(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.complete('
+
 # Builds product $3 (default TurnsBench) in release in package $1 with scratch path $2; prints its
 # path. Fails when the build fails, so a stale binary from an earlier build is never read.
-build_bench() {  # package scratch [product]
+build_bench() {  # package scratch [product] [extra swift build arguments...]
   local log product="${3:-TurnsBench}"
+  local extra=("${@:4}")
   log="$(mktemp)"
-  if ! (cd "$1" && swift build -c release --product "$product" --scratch-path "$2") > "$log" 2>&1; then
+  if ! (cd "$1" && swift build -c release --product "$product" --scratch-path "$2" ${extra[@]+"${extra[@]}"}) > "$log" 2>&1; then
     grep -m 20 -E "error:" "$log" >&2 || tail -20 "$log" >&2
     rm -f "$log"
     echo "check-turns-inlinable: FAILED: the release build of $product failed" >&2
@@ -59,7 +74,7 @@ build_bench() {  # package scratch [product]
   fi
   rm -f "$log"
   local binary
-  binary="$(cd "$1" && swift build -c release --product "$product" --scratch-path "$2" --show-bin-path)/$product"
+  binary="$(cd "$1" && swift build -c release --product "$product" --scratch-path "$2" ${extra[@]+"${extra[@]}"} --show-bin-path)/$product"
   [ -x "$binary" ] || { echo "check-turns-inlinable: FAILED: no $product binary at $binary" >&2; return 1; }
   echo "$binary"
 }
@@ -125,7 +140,7 @@ import PackageDescription
 
 let package = Package(
     name: "TurnsInlinableControl",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     dependencies: [$syntax],
     targets: [
         .target(name: "SwiftStateTurns", dependencies: ["SwiftStateTurnsMacros"], path: "Sources/SwiftStateTurns"),
@@ -181,3 +196,28 @@ if [ "$control_missing" != "$REQUIRED" ] || [ "$control_follow_up_missing" != "$
   exit 1
 fi
 echo "check-turns-inlinable: negative control: none of them specialized without @inlinable, as expected"
+
+# The cross-package adopter (case 2), its negative control (G) and the runtime detector.
+adopter="$root/Benchmarks/TurnsAdopterProbe"
+cp Package.resolved "$adopter/Package.resolved"
+adopter_binary="$(build_bench "$adopter" "$scratch/turns-adopter" ProbeApp)"
+adopter_missing="$(missing_in "$adopter_binary" 'ProbeApp\.GameLand' "$ADOPTER_REQUIRED")" || exit 1
+adopter_missing="$adopter_missing$(missing_in "$adopter_binary" 'ProbeLib\.ErasedLand' "$ADOPTER_REQUIRED")" || exit 1
+if [ -n "$adopter_missing" ]; then
+  echo "check-turns-inlinable: FAILED: the adopter's step path isn't specialized on its concrete actors (E, C) for:"
+  awk '{ print "  " $0 }' <<<"$adopter_missing"
+  exit 1
+fi
+generic_missing="$(missing_in "$adopter_binary" 'ProbeLib\.GenericLand<ProbeApp\.GameState' "$ADOPTER_REQUIRED")" || exit 1
+if [ "$generic_missing" != "$ADOPTER_REQUIRED" ]; then
+  echo "check-turns-inlinable: FAILED: the negative control (G, a generic actor from the library) has specializations for:"
+  grep -v -x -F -f <(printf '%s\n' "$generic_missing") <<<"$ADOPTER_REQUIRED" | sed 's/^/  /' || true
+  echo "(the check can't tell a generic adopter actor from a concrete one)"
+  exit 1
+fi
+echo "check-turns-inlinable: adopter: specialized on E and C, not on G (the negative control), as expected"
+detector_binary="$(build_bench "$adopter" "$scratch/turns-adopter-detector" ProbeApp -Xswiftc -assert-config -Xswiftc Debug)"
+if ! "$detector_binary" detector; then
+  echo "check-turns-inlinable: FAILED: the runtime detector's check (ProbeApp detector)"
+  exit 1
+fi

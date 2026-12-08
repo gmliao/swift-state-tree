@@ -337,9 +337,9 @@ package struct KeeperTurnSide {
         transport.noteJoinInputsConsumed(results)
     }
 
-    /// The transport's refusal of a stale join by its resolved player, only on the in-turn path
-    /// as the keeper's `admitJoiningInTurn`; off that path the transport keeps its check by the
-    /// requested player alone. A port call: a body makes it inside `callOut`.
+    /// The transport's refusal of a stale join by its resolved player, only on the in-turn path;
+    /// off that path the transport keeps its check by the requested player alone. A port call: a
+    /// body makes it inside `callOut`.
     func refusesResolvedJoinInTurn<State>(_ behavior: KeeperBehavior<State>, playerID: PlayerID, sessionID: SessionID) -> Bool {
         guard syncsInTurn(behavior), let transport = attachedTransport else { return false }
         return transport.refusesResolvedJoin(playerID: playerID, sessionID: sessionID)

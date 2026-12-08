@@ -127,7 +127,10 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
     let attachedTransport: String
     let attachedSyncsInTurn: Bool
 
-    init(model: KeeperModel<State>, side: KeeperTurnSide) {
+    /// `barrier` is the core's barrier as the harness reads it (`TurnCore.barrierKeysForTesting`):
+    /// every waiter, and the parked `.test` and `.actionJobs` waits among them. The actor's own read
+    /// has no barrier.
+    init(model: KeeperModel<State>, side: KeeperTurnSide, barrier: (waiters: Int, tests: Int, actionJobs: Int) = (0, 0, 0)) {
         self.model = model
         attachedTransport = side.attachedTransport.map { String(describing: type(of: $0)) } ?? "-"
         attachedSyncsInTurn = side.attachedSyncsInTurn
@@ -137,15 +140,19 @@ struct KeeperDifferentialRead<State: StateNodeProtocol>: Sendable {
         // dropped ones, the job slots' waits and ready replies, the job lane, the held intakes,
         // and the model's barrier waits (the freeze's and the initialization's: Review on #966;
         // the stop's two lists: Review r2 on #969; `waitUntilDrained`'s, 4d-4; the in-flight work
-        // and input-drain idle waits: Review r3 on #1074).
+        // and input-drain idle waits: Review r3 on #1074). Waits that moved onto the core's barrier
+        // (#953) are counted there, so the barrier's count is added (Review on #1100): a caller
+        // left parked on `.tick`, `.drained` or the rest shows here, not only in `expectClean`.
+        // The two gate counters count waits the barrier already holds, so they aren't added
+        // (#1105): each one's distance from its barrier count is. A counter left high, or driven
+        // below its count, shows here, and the signed counters can't cancel a leaked waiter.
         let replies = side.coreInputReplies
         coreWaitsLeft = replies.waits.count + replies.dropped.count + replies.slots.waits.count + replies.slots.ready.count
             + replies.jobStarts.count + replies.jobReleases.count + replies.heldWhileFrozen.count
-            + model.coreBarrierWaits.freeze.values.reduce(0) { $0 + $1.count } + model.coreBarrierWaits.initialized.count
-            + model.coreBarrierWaits.drained.count + model.coreBarrierWaits.drainEnded.count + model.coreBarrierWaits.stopsAwaitingInitialization.count
-            + model.coreBarrierWaits.actionJobs.count + model.coreBarrierWaits.ticks.count
-            + model.coreBarrierWaits.inFlightWork.count + model.coreBarrierWaits.inputDrainIdle.count
+            + model.stopCallersAfterEnd.count
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
+            + barrier.waiters
+            + abs(model.testWaitsParked - barrier.tests) + abs(model.actionJobWaitsParked - barrier.actionJobs)
         holdsDestroyTicket = side.destroyTicket != nil
         lastDestroyTicket = side.lastDestroyTicketForTesting
         failure = side.failure
@@ -179,7 +186,7 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     /// A `waitForInputDrainIdleForTesting` caller parked in the core barrier (Review r2 on #1074).
     var inputDrainIdleWaitParked: (@Sendable () -> Void)?
     /// The callers that parked on a running initialization, and on a freeze's drain, since the
-    /// start (`KeeperWaitCount`, `.awaitWaitCount`). Counters on the core's executor only; kept
+    /// start (`KeeperWaitCount`, `.awaitTest(.waitCount)`). Counters on the core's executor only; kept
     /// out of the model, so the differential's digest doesn't see a count the actor path never
     /// keeps (Review r1 on #1074).
     var initializationArrivals = 0
@@ -195,8 +202,25 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     var syncWorkWaitParked: (@Sendable () -> Void)?
     /// A `waitForInFlightWorkForTesting` caller parked in the core (Review r1 on #1074, MF2).
     var inFlightWorkWaitParked: (@Sendable () -> Void)?
-    /// A waiter-count test wait (`.awaitWaitCount`) parked in the core's barrier.
+    /// A waiter-count test wait (`.awaitTest(.waitCount)`) parked in the core's barrier.
     var waitCountWaitParked: (@Sendable () -> Void)?
+    /// The per-kind witness of the test waits (#953 §6): parks, and exits (released, withdrawn
+    /// or ended), since the start. Tests read these, never the current waiters.
+    var testWaitParks: [KeeperTestWaitKind: Int] = [:]
+    var testWaitExits: [KeeperTestWaitKind: Int] = [:]
+    /// Steps that passed `answerTestWaits`' gate and scanned the barrier (#953 §4): flat once no
+    /// test wait is parked, so a gate left high shows here.
+    var testWaitReleaseScans = 0
+    /// The generations of the freeze callers each bulk release answered, in answer order
+    /// (`releaseFreezeWaits`, #953 S-2): generation first, then arrival. Nil until a test installs
+    /// it (`[]`), so a land frozen and resumed again and again keeps no history (Review on #1100).
+    var freezeReleaseGenerations: [UInt64]?
+    /// The plain waits' exit witness, by `KeeperBarrierKey.witnessKind` (#953 §6, Review on #1100
+    /// MF-2): the callers an explicit release answered (`releasePlainWaits`, `endCore`'s included)
+    /// and the ones the barrier's `.ended` backstop answered (`handleWaitEnded`). Tests read these
+    /// to tell the two apart: both answer an ended core's caller the same.
+    var plainWaitReleases: [String: Int] = [:]
+    var plainWaitBackstops: [String: Int] = [:]
     /// `waitForDrainTaskForTesting` about to await the core's failure teardown task (Review r2 on
     /// #1063): a wait that returns without awaiting it never calls this.
     var teardownWaitParked: (@Sendable () -> Void)?

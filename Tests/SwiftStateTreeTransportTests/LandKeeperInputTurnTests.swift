@@ -262,6 +262,24 @@ private struct InputTurnFixture {
         )
     }
 
+    /// Holds the inputs `start` sends at a freeze until `count` of them are held, then resumes:
+    /// the core applies them in one batch (K2-3: the core takes no `.inputDrain` hold, and a
+    /// resume releases the held inputs together). Returns `start`'s value and the batch sizes
+    /// logged after the resume.
+    func batchedBehindFreeze<T>(_ count: Int, generation: UInt64 = 1, _ start: () -> T) async throws -> (T, [Int]) {
+        #expect(await keeper.debugFreeze(generation: generation, timeout: .seconds(2)))
+        let held = ClosedGateProbeCounter(label: "input-held-frozen")
+        await keeper.setInTurnProbeForTesting { [log] in log.append($0); held.probe($0) }
+        let started = start()
+        #expect(await held.wait(count: count), "inputs held by the freeze")
+        let resumedAt = log.snapshot.count
+        await keeper.debugResume(generation: generation)
+        let sizes = { [log] in
+            log.snapshot.dropFirst(resumedAt).compactMap { $0.hasPrefix("input-batch-") ? Int($0.dropFirst("input-batch-".count)) : nil }
+        }
+        return (started, sizes())
+    }
+
     /// Waits until `count` inputs are pending.
     func waitForPending(_ count: Int) async throws {
         for _ in 0..<400 where await keeper.pendingItemSequencesForTesting().count < count {
@@ -362,84 +380,68 @@ struct LandKeeperInputTurnTests {
         #expect(await f.keeper.currentState().total == 100)
     }
 
-    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
-    @Test("the 64-input cap: other keeper jobs run between two input turns, without a recorder", .actorPath)
-    func otherJobsRunBetweenInputTurns() async throws {
+    /// The 64-input cap on the core (K2-3; it replaces the actor's `otherJobsRunBetweenInputTurns`,
+    /// which held `.inputDrain`). A batch that applied an input ends its step at
+    /// `.awaitRecordTaken`, and the next batch comes in a later step, after `.recordTaken`: other
+    /// work reaches the core between the two batches. The first batch's record is held at
+    /// `.turnRecord` (its effect, off the core); a read of the queue then runs and sees the 10
+    /// inputs of the second batch still queued, and the hold is released (#1089 r1, S-3: no
+    /// sleep or busy wait inside a step).
+    ///
+    /// The freeze holds all the inputs, so the resume puts them in the queue in one step and one
+    /// drain takes them as a batch of 64 and a batch of 10.
+    @Test("the 64-input cap on the core: work reaches the core between a batch's step and the next batch")
+    func otherJobsRunBetweenInputTurnsOnTheCore() async throws {
         let f = try await InputTurnFixture.make()
         let keeper = f.keeper
         let log = f.log
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
         let limit = LandKeeper<InputTurnTestState>.inputTurnBatchLimit
         let count = limit + 10
-        let gate = InputTurnGate()
-        await keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.wait() })
-        let spawned = InputTurnSwitch()
-        let started = InputTurnSwitch()
+        #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(30)))
+        let firstBatch = InputTurnSwitch()
+        let held = ClosedGateProbeCounter(label: "input-held-frozen")
         await keeper.setInTurnProbeForTesting { label in
             log.append(label)
-            guard label == "input-batch-\(limit)", !spawned.isOn else { return }
-            spawned.set(true)
-            Task {
-                started.set(true)
-                await keeper.recordInTurnProbeForTesting("other-job")
-            }
-            blockUntil { started.isOn }
-            usleep(5_000)
+            held.probe(label)
+            if label == "input-batch-\(limit)" { firstBatch.set(true) }
         }
+        // The first record after the first batch's step: that batch's.
+        let record = TestGate(), first = FirstArrivalOnly()
+        await keeper.installHolds(HoldRegistry.at(.turnRecord) {
+            if firstBatch.isOn, first.isFirst() { await record.arrive() }
+        })
         let actions = Task {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 for _ in 0..<count {
-                    group.addTask { try await f.add(1) }
+                    group.addTask { _ = try await f.add(1) }
                 }
                 try await group.waitForAll()
             }
         }
-        for _ in 0..<400 where await gate.waiting == 0 {
-            try await safeTaskSleep(for: .milliseconds(5))
+        // Every input is held by the freeze before the resume.
+        guard await held.wait(count: count) else {
+            Issue.record("the freeze never held all \(count) inputs: \(held.seen)"); return
         }
-        try await f.waitForPending(count)
-        await keeper.installHolds(nil)
-        await gate.release()
+        await keeper.debugResume(generation: 1)
+        guard await record.waitForArrivals(1) else {
+            Issue.record("the first batch's record never reached its hold"); record.open(); return
+        }
+        let seen = await keeper.pendingItemSequencesForTesting().count
+        record.open()
         try await actions.value
+        await keeper.installHolds(nil)
 
-        let entries = log.snapshot
-        let first = try #require(entries.firstIndex(of: "input-batch-\(limit)"), "entries: \(entries)")
-        let other = try #require(entries.firstIndex(of: "other-job"), "entries: \(entries)")
-        let second = try #require(entries.firstIndex(of: "input-batch-\(count - limit)"), "entries: \(entries)")
-        #expect(first < other && other < second, "the job ran between the two batches: \(entries)")
+        #expect(log.batchSizes.suffix(2) == [limit, count - limit], "control: one drain, a batch of \(limit) then \(count - limit): \(log.batchSizes)")
+        #expect(seen == count - limit, "the read ran between the two batches (it saw \(count - limit) inputs queued), not after both (it saw \(seen))")
         #expect(await keeper.currentState().total == count)
     }
 
-    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
-    @Test("a tickless client event's caller returns once its turn applied it (#55)", .actorPath)
-    func clientEventCallerWaitsForItsTurn() async throws {
+    @Test("a throwing tickless client event's error reaches its caller once, and the event isn't run again (#55)")
+    func throwingClientEventFailsItsCallerOnce() async throws {
         let f = try await InputTurnFixture.make()
-        let before = await f.keeper.currentState().total
-        let gate = TestGate()
-        await f.keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.arrive() })
-        let returned = InputTurnSwitch()
-        let caller = Task {
-            try await f.sendBump(3)
-            returned.set(true)
-            return await f.keeper.currentState().total
-        }
-        // The event's drain is held before its turn: the caller is still waiting for it.
-        #expect(await gate.waitForArrivals(1))
-        #expect(!returned.isOn, "the call returned before the event's turn ran")
-        #expect(await f.keeper.pendingItemSequencesForTesting().count == 1)
-        await f.keeper.installHolds(nil)
-        gate.open()
-        // When the call returns, the event is applied.
-        #expect(try await caller.value == before + 3)
-    }
-
-    /// On both paths (Review r2 on #1074: it holds nothing the core lacks). Each path throws
-    /// with its own amount, so the shared run counter tells the two apart.
-    @Test("a throwing tickless client event's error reaches its caller once, and the event isn't run again (#55)", arguments: [LandKeeperPath.actor, .core])
-    func throwingClientEventFailsItsCallerOnce(path: LandKeeperPath) async throws {
-        let f = try await LandKeeperTesting.$path.withValue(path) { try await InputTurnFixture.make() }
-        #expect((f.keeper.liveTurns != nil) == (path == .core))
         let runs = InputTurnEventRuns.shared
-        let bad = path == .actor ? -7 : -11
+        let bad = -11
         let before = await f.keeper.currentState().total
         // Bounded (Review r3 on #1074): each input is awaited at most the hang bound.
         guard case let .finished(.success(thrown)) = await raceDeadline(.seconds(10), { () async -> Bool in
@@ -458,38 +460,6 @@ struct LandKeeperInputTurnTests {
         #expect(runs.value(bad) == 1, "the failed event ran again")
         #expect(await f.keeper.currentState().total == before + 3)
         #expect(await f.keeper.pendingItemSequencesForTesting().isEmpty)
-    }
-
-    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
-    @Test("client events applied by one drain each get their own outcome; no in-flight work is left behind", .actorPath)
-    func clientEventsInOneDrainGetTheirOwnOutcomes() async throws {
-        let f = try await InputTurnFixture.make()
-        let before = await f.keeper.currentState().total
-        let gate = TestGate()
-        await f.keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.arrive() })
-        // Each input's queueing, reported by the keeper in the segment that appends it.
-        let (queuedInputs, queued) = AsyncStream.makeStream(of: Void.self)
-        var queuedIterator = queuedInputs.makeAsyncIterator()
-        await f.keeper.setInTurnProbeForTesting { label in
-            if label == "client-event-queued" || label == "action-queued" { queued.yield() }
-        }
-        // The first event schedules the drain; the others queue behind its hold, so one drain
-        // applies all three.
-        let failing = Task { try await f.sendBump(-1) }
-        #expect(await gate.waitForArrivals(1))
-        let bump = Task { try await f.sendBump(5) }
-        let add = Task { try await f.add(2) }
-        for _ in 0..<3 { _ = await queuedIterator.next() }
-        #expect(await f.keeper.pendingItemSequencesForTesting().count == 3)
-        await f.keeper.setInTurnProbeForTesting(nil)
-        await f.keeper.installHolds(nil)
-        gate.open()
-        await #expect(throws: InputTurnHandlerError.self) { try await failing.value }
-        try await bump.value
-        #expect(try await add.value == 2)
-        #expect(await f.keeper.currentState().total == before + 7)
-        #expect(await withinHangBound { await f.keeper.waitForInFlightWorkForTesting() }, "in-flight work left behind by the events' callers")
-        #expect(await f.keeper.debugInFlightWorkForTesting() == 0)
     }
 
     @Test("a client event the closing land rejects is logged below error level and sends no error frame")
@@ -519,61 +489,6 @@ struct LandKeeperInputTurnTests {
         let after = await f.transport.texts(for: f.session).dropFirst(framesBefore)
         #expect(!after.contains(where: { $0.contains(ErrorCode.eventHandlerError.rawValue) }),
                 "a rejected event sent an error frame: \(Array(after))")
-        let rejected = records.all.filter { $0.message == "Client event rejected" }
-        #expect(rejected.count == 1 && rejected.allSatisfy { $0.level < .error },
-                "records: \(records.all)")
-        #expect(!records.all.contains(where: { $0.level >= .error }), "records: \(records.all)")
-    }
-
-    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
-    @Test("a client event queued behind the shutdown gets landClosed when the shutdown turn drops it; the adapter sends no error frame (#55)", .actorPath)
-    func queuedClientEventDroppedAtShutdownSendsNoErrorFrame() async throws {
-        let records = InputTurnLogRecords()
-        let f = try await InputTurnFixture.make(logger: Logger(label: "input-turn-test") { _ in
-            InputTurnRecordingLogHandler(records: records)
-        })
-        let keeper = f.keeper
-        let adapter = f.adapter
-        let session = f.session
-        let gate = TestGate()
-        await keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.arrive() })
-        let (queuedInputs, queued) = AsyncStream.makeStream(of: String.self)
-        var queuedIterator = queuedInputs.makeAsyncIterator()
-        await keeper.setInTurnProbeForTesting { label in
-            if label == "shutdown-queued" || label == "client-event-queued" { queued.yield(label) }
-        }
-        // The shutdown input is queued and its drain held; intake is still open, so the two
-        // events queue behind it. The shutdown turn then drops them (`dropPendingInputs`).
-        let shutdown = Task { await keeper.forceShutdown() }
-        #expect(await queuedIterator.next() == "shutdown-queued")
-        #expect(await gate.waitForArrivals(1))
-        let direct = Task { try await f.sendBump(6) }
-        #expect(await queuedIterator.next() == "client-event-queued")
-        let framesBefore = await f.transport.texts(for: session).count
-        let message = TransportMessage.event(event: .fromClient(event: AnyClientEvent(InputTurnBumpEvent(amount: 4))))
-        let data = try JSONEncoder().encode(message)
-        let viaAdapter = Task { await adapter.onMessage(data, from: session) }
-        #expect(await queuedIterator.next() == "client-event-queued")
-        #expect(await keeper.pendingItemSequencesForTesting().count == 3)
-        await keeper.installHolds(nil)
-        gate.open()
-        await shutdown.value
-
-        // The caller waiting for the dropped event's turn gets `landClosed`.
-        do {
-            try await direct.value
-            Issue.record("the dropped event's caller returned")
-        } catch {
-            #expect(error as? LandInputRejection == .landClosed, "got \(error)")
-        }
-        await viaAdapter.value
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
-        #expect(await keeper.currentState().total == 0, "a dropped event was applied")
-
-        // Through the adapter: a debug record, no error frame, no error-level record.
-        let after = await f.transport.texts(for: session).dropFirst(framesBefore)
-        #expect(!after.contains(where: { $0.contains(ErrorCode.eventHandlerError.rawValue) }),
-                "a dropped event sent an error frame: \(Array(after))")
         let rejected = records.all.filter { $0.message == "Client event rejected" }
         #expect(rejected.count == 1 && rejected.allSatisfy { $0.level < .error },
                 "records: \(records.all)")
@@ -618,31 +533,6 @@ struct LandKeeperInputTurnTests {
         #expect(total == 3, "state \(total)")
     }
 
-    // `.actorPath`: holds `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps, with no hold between a batch's inputs
-    @Test("a throw at P in a batch: the input before P succeeds, P fails and is removed", .actorPath)
-    func throwAfterInnocentInputInOneBatch() async throws {
-        let f = try await InputTurnFixture.make()
-        let gate = InputTurnGate()
-        // Both inputs wait in the queue, so one turn applies them together.
-        await f.keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.wait() })
-        let first = Task { try await f.add(1) }
-        try await f.waitForPending(1)
-        let poison = Task { try await f.add(-5) }
-        try await f.waitForPending(2)
-        await f.keeper.installHolds(nil)
-        await gate.release()
-        let firstResult = (try? await first.value) ?? nil
-        var failed = false
-        do { _ = try await poison.value } catch { failed = true }
-        let pending = await f.keeper.pendingItemSequencesForTesting()
-        let total = await f.keeper.currentState().total
-        #expect(firstResult == 1, "the input before P succeeds: \(String(describing: firstResult))")
-        #expect(failed, "P's caller gets its error")
-        #expect(pending.isEmpty, "P is removed, not left pending: \(pending)")
-        // 1 only: P was refused before it wrote (#586).
-        #expect(total == 1, "state \(total)")
-    }
-
     @Test("a failed in-turn plan on a tickless land ends the land at its first throw (#535 row 15)")
     func failedPlanEndsTheLand() async throws {
         let f = try await InputTurnFixture.make()
@@ -667,6 +557,52 @@ struct LandKeeperInputTurnTests {
         #expect(!after.contains { $0.contains("/total") }, "no state frame from the failed plan: \(after)")
         // Intake is closed: a later input is refused.
         await #expect(throws: (any Error).self) { try await f.add(1, sync: true) }
+    }
+
+    /// The core's version of `clientEventsInOneDrainGetTheirOwnOutcomes` (K2-3): the three
+    /// inputs are batched behind a freeze instead of an `.inputDrain` hold.
+    @Test("client events applied in one batch each get their own outcome; no in-flight work is left behind (core)")
+    func clientEventsInOneBatchGetTheirOwnOutcomes() async throws {
+        let f = try await InputTurnFixture.make()
+        let before = await f.keeper.currentState().total
+        let ((failing, bump, add), _) = try await f.batchedBehindFreeze(3) {
+            (Task { try await f.sendBump(-1) }, Task { try await f.sendBump(5) }, Task { try await f.add(2) })
+        }
+        await #expect(throws: InputTurnHandlerError.self) { try await failing.value }
+        try await bump.value
+        #expect(try await add.value == 2)
+        #expect(f.log.snapshot.contains("input-batch-3"), "one batch applied the three: \(f.log.snapshot)")
+        #expect(await f.keeper.currentState().total == before + 7)
+        #expect(await withinHangBound { await f.keeper.waitForInFlightWorkForTesting() }, "in-flight work left behind by the events' callers")
+        #expect(await f.keeper.debugInFlightWorkForTesting() == 0)
+    }
+
+    /// The core's version of `throwAfterInnocentInputInOneBatch` (K2-3): both inputs batched
+    /// behind a freeze.
+    @Test("a throw at P in a batch: the input before P succeeds, P fails and is removed (core)")
+    func throwAfterInnocentInputInOneBatchOnTheCore() async throws {
+        let f = try await InputTurnFixture.make()
+        // Sent in order: the second waits until the first is held, so P is second in the batch.
+        #expect(await f.keeper.debugFreeze(generation: 1, timeout: .seconds(2)))
+        let before = f.log.snapshot.count
+        let held = ClosedGateProbeCounter(label: "input-held-frozen")
+        await f.keeper.setInTurnProbeForTesting { [log = f.log] in log.append($0); held.probe($0) }
+        let first = Task { try await f.add(1) }
+        #expect(await held.wait(count: 1))
+        let poison = Task { try await f.add(-5) }
+        #expect(await held.wait(count: 2))
+        await f.keeper.debugResume(generation: 1)
+        let firstResult = (try? await first.value) ?? nil
+        var failed = false
+        do { _ = try await poison.value } catch { failed = true }
+        let pending = await f.keeper.pendingItemSequencesForTesting()
+        let total = await f.keeper.currentState().total
+        #expect(f.log.snapshot.dropFirst(before).contains("input-batch-2"), "one batch: \(f.log.snapshot.dropFirst(before))")
+        #expect(firstResult == 1, "the input before P succeeds: \(String(describing: firstResult))")
+        #expect(failed, "P's caller gets its error")
+        #expect(pending.isEmpty, "P is removed, not left pending: \(pending)")
+        // 1 only: P was refused before it wrote (#586).
+        #expect(total == 1, "state \(total)")
     }
 
     @Test("freeze and resume interleaved with a deferred writer retry: the change still goes out once")

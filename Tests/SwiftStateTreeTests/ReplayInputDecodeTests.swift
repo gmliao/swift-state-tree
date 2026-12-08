@@ -73,12 +73,9 @@ struct ReplayInputDecodeTests {
         )
         let source = try JSONReevaluationSource(data: data)
         let keeper = LandKeeper<ReplayDecodeState>(
-            definition: Self.definition(),
+            reevaluating: Self.definition(),
             initialState: ReplayDecodeState(),
-            mode: .reevaluation,
-            reevaluationSource: source,
-            autoStartLoops: false
-        )
+            source: source)
         let walks = PayloadNesting.WalkCounter()
         await PayloadNesting.$walks.withValue(walks) {
             await keeper.stepTickOnce()

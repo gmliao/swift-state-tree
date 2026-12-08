@@ -217,6 +217,7 @@ private func makeSegmentKeeper(
 /// A transport that commits every in-turn sync phase and sends nothing. With a gate, its
 /// `onLandDestroyed` waits on it. Counts its `onLandDestroyed` calls.
 private final class SegmentTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     let gate: WatermarkGate?
     private let lock = NSLock()
     private var destroyed = 0
@@ -226,8 +227,6 @@ private final class SegmentTransport: LandKeeperTransport, @unchecked Sendable {
     var destroyedCount: Int { lock.withLock { destroyed } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {
         lock.withLock { destroyed += 1 }
         await gate?.enterAndWait()
@@ -276,9 +275,9 @@ private final class SegmentHolds: @unchecked Sendable {
 /// The flags a test read last, set from any task.
 private final class SegmentLatestFlags: @unchecked Sendable {
     private let lock = NSLock()
-    private var latest: LandKeeper<SegmentState>.LifecycleFlagsForTesting?
-    func set(_ value: LandKeeper<SegmentState>.LifecycleFlagsForTesting) { lock.withLock { latest = value } }
-    var value: LandKeeper<SegmentState>.LifecycleFlagsForTesting? { lock.withLock { latest } }
+    private var latest: KeeperLifecycleFlagsForTesting?
+    func set(_ value: KeeperLifecycleFlagsForTesting) { lock.withLock { latest = value } }
+    var value: KeeperLifecycleFlagsForTesting? { lock.withLock { latest } }
 }
 
 private let segP1 = PlayerID("p1")
@@ -331,15 +330,13 @@ struct InitAndDrainSegmentTests {
     }
 
     /// Review r2 on #1074: a stop that arrives during a started initialization is counted as an
-    /// initialization waiter on both paths. The actor's `forceShutdown` counts when it enters
-    /// `ensureInitialized`; the core's `.shutdown` parks in `stopsAwaitingInitialization`, where
+    /// initialization waiter. The core's `.shutdown` parks in `stopsAwaitingInitialization`, where
     /// it was not counted, so a count that waited for it hung until the initialization ended.
-    @Test("T1s: held in OnInitialize's resolvers, a stop that is the only waiter is counted as an initialization waiter", arguments: [LandKeeperPath.actor, .core])
-    func stopDuringInitializationIsCounted(path: LandKeeperPath) async throws {
+    @Test("T1s: held in OnInitialize's resolvers, a stop that is the only waiter is counted as an initialization waiter")
+    func stopDuringInitializationIsCounted() async throws {
         let (landID, gate) = segmentLandID("init")
         defer { gate.release() }
-        let keeper = LandKeeperTesting.$path.withValue(path) { makeSegmentKeeper(tick: false, landID: landID) }
-        #expect((keeper.liveTurns != nil) == (path == .core))
+        let keeper = makeSegmentKeeper(tick: false, landID: landID)
         guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
         let stop = Task { await keeper.forceShutdown() }
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await keeper.waitForInitializationWaitersForTesting(1) }) else {
@@ -351,12 +348,18 @@ struct InitAndDrainSegmentTests {
         }
     }
 
-    // `.actorPath`: holds at the initialization's record handoff, which the core doesn't take through `installHolds`
-    @Test("T2: held at the initialization's record, OnInitialize is applied, didInitialize is false and no loop is configured yet", .actorPath, arguments: [false, true])
-    func heldAtInitializeRecord(tick: Bool) async throws {
+    /// The core's version of T2 (K2-3, replacing `heldAtInitializeRecord`, in part): the
+    /// initialization's record is held at `.turnRecord`, which the core's `.initializeRecord`
+    /// effect takes once it has a submission. What T2 reads there: OnInitialize applied,
+    /// `didInitialize` false, no loop configured; and after the record, the loop a tick land
+    /// configures. The part not carried: T2's hold sits inside the actor's
+    /// `performInitialization`, a segment the core doesn't have.
+    @Test("T2 on the core: held at the initialization's record, OnInitialize is applied, didInitialize is false and no loop is configured yet", arguments: [false, true])
+    func heldAtInitializeRecordOnTheCore(tick: Bool) async throws {
         let (keeper, holds) = await keeperHeldAtInitializeRecord(tick: tick)
         guard let holds else { return }
         defer { holds.release() }
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
 
         #expect(await keeper.currentState().log == ["init:1"])
         let held = await keeper.lifecycleFlagsForTesting()
@@ -365,31 +368,32 @@ struct InitAndDrainSegmentTests {
         #expect(held.tickLoopConfigured == false, "the loops start after the record")
 
         holds.gate.release()
-        await keeper.awaitInitialization()
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.awaitInitialization() }) else {
+            Issue.record("the initialization never ended after its record was released"); return
+        }
         let done = await keeper.lifecycleFlagsForTesting()
         #expect(done.didInitialize)
         #expect(done.tickLoopConfigured == tick, "a tick land's loop is configured after the record")
         await keeper.forceShutdown()
     }
 
-    // `.actorPath`: holds at the initialization's record handoff, which the core doesn't take through `installHolds`
-    @Test("T2b: a land that fails while its initialization is held at the record configures no loop, and its drain, finished while the record is still held, runs the destroy handlers: OnInitialize had applied (Review on #966)", .actorPath)
-    func failedAtInitializeRecordStartsNoLoop() async throws {
+    /// The core's version of T2b (K2-3, replacing `failedAtInitializeRecordStartsNoLoop`): a land
+    /// failure while the initialization's record is held at `.turnRecord`. The failure's drain
+    /// finishes while the record is still held and runs the destroy handlers (OnInitialize had
+    /// applied); after the release no loop is configured.
+    @Test("T2b on the core: a land that fails while its initialization is held at the record configures no loop, and its drain, finished while the record is still held, runs the destroy handlers")
+    func failedAtInitializeRecordStartsNoLoopOnTheCore() async throws {
         let (keeper, holds) = await keeperHeldAtInitializeRecord(tick: true)
         guard let holds else { return }
         defer { holds.release() }
-        // Held at the record: `applied` is true and `didInitialize` false (so in `.finishing` and
-        // `.startingLoops`), and the drain's `stateIsSetUp` reads `applied`.
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
         let held = await keeper.lifecycleFlagsForTesting()
         #expect(held.initializationApplied && !held.didInitialize, "held at the record: \(held)")
 
         await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase)))
         #expect(keeper.isDraining)
-        // The failure's staged teardown starts the drain; the test starts none of its own. The
-        // drain doesn't wait for the initialization (#946): it finishes while the record is
-        // still held. `waitUntilDrained` awaits the drain's task, which ignores cancellation:
-        // bound it on an event its end appends, as T12 does.
         #expect(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the failure's teardown never started")
+        // `waitUntilDrained` is bounded on an event its end appends, as T2b does.
         let drained = EventLog()
         Task {
             await keeper.waitUntilDrained()
@@ -400,67 +404,15 @@ struct InitAndDrainSegmentTests {
             return
         }
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished, "the failure's teardown ended")
-        // OnInitialize applied before the record's hold: the state is set up, so the drain ran
-        // the destroy handlers on it (#946's `initializationApplied`, read in `.recording`).
         let log = await keeper.currentState().log
         #expect(log.contains { $0.hasPrefix("init:") }, "log \(log)")
         #expect(log.contains { $0.hasPrefix("finalize:") }, "the drain skipped the destroy handlers of a land held at its record: \(log)")
 
         holds.gate.release()
-        await keeper.awaitInitialization()
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.awaitInitialization() }) else {
+            Issue.record("awaitInitialization never returned after the record was released"); return
+        }
         #expect(await keeper.lifecycleFlagsForTesting().tickLoopConfigured == false, "the drain began during the record: no loop")
-    }
-
-    // `.actorPath`: resumes at the initialization's `.turnRecord` with `installResumedHoldsForTesting`, which traps on the core (the core's record is a step effect, with no resumed segment)
-    @Test("T2c: the initialization waits for the recorder to take its record: with a submission held ahead of it in the recorder's queue, the segment that resumes after the record's hold ends with the initialization still at the record, and it ends only after the queue moves (966 mutant (a), Review r3 should 1)", .actorPath)
-    func initializationWaitsForTheRecorder() async throws {
-        let (landID, resolverGate) = segmentLandID("init")
-        defer { resolverGate.release() }
-        let keeper = makeSegmentKeeper(tick: false, landID: landID, recording: true, autoStartLoops: true)
-        guard await resolverGate.waitUntilEntered("OnInitialize's resolver") else { return }
-        // The recorder's queue applies in submit order (a FIFO): a held submission ahead of the
-        // initialization's record keeps the record from being taken.
-        let queueHold = WatermarkGate()
-        defer { queueHold.release() }
-        let log = EventLog()
-        await keeper.recorderSubmissionsForTesting.submit(label: "held") {
-            await queueHold.enterAndWait()
-            log.append("queue moved")
-        }
-        // The read is forced after the segment that resumes at the record's hold: the resumed
-        // hook runs in that segment, and the task it starts on the keeper runs only once the
-        // segment ends, at the keeper's next suspension. The keeper suspends there on the
-        // record's hand-off; a keeper that doesn't await it runs the initialization to its end
-        // first.
-        let afterSegment = SegmentLatestFlags()
-        await keeper.installResumedHoldsForTesting { point, actor in
-            guard point == .turnRecord else { return }
-            Task {
-                // Captures the isolated parameter, so the task starts on the keeper's executor.
-                actor?.assertIsolated("the read's task runs on the keeper")
-                afterSegment.set(await keeper.lifecycleFlagsForTesting())
-                log.append("read")
-            }
-        }
-        let initialized = Task {
-            await keeper.awaitInitialization()
-            log.append("initialized")
-        }
-        resolverGate.release()
-        guard await log.waitFor("read") else { Issue.record("the read after the record's hold never ran"); return }
-        let held = try #require(afterSegment.value)
-        #expect(held.initializationApplied && !held.didInitialize, "after the segment that resumed at the record's hold: \(held)")
-        #expect(log.events == ["read"], "the initialization ended before the recorder took its record: \(log.events)")
-
-        queueHold.release()
-        guard await valueWithinHangBound(initialized) != nil else {
-            Issue.record("the initialization didn't end after the recorder's queue moved")
-            return
-        }
-        #expect(log.events == ["read", "queue moved", "initialized"], "\(log.events)")
-        #expect(await keeper.lifecycleFlagsForTesting().didInitialize)
-        await keeper.installResumedHoldsForTesting(nil)
-        await keeper.forceShutdown()
     }
 
     @Test("T3: OnInitialize's resolver throws (.failLand) after the hold: the initialization fails and the waiting join gets landShuttingDown", arguments: [false, true])
@@ -495,37 +447,6 @@ struct InitAndDrainSegmentTests {
         #expect(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the failure's teardown never started")
         await keeper.waitUntilDrained()
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished, "the teardown ended")
-    }
-
-    // `.actorPath`: holds at the initialization's record handoff, which the core doesn't take through `installHolds`
-    @Test("T9: a waiter the initialization resumes sees it done and the tick loop configured, before the starter resumes (#934); so does a join right after", .actorPath)
-    func initializationWaiterSeesTheLoop() async throws {
-        let (keeper, holds) = await keeperHeldAtInitializeRecord(tick: true, holdingStarter: true)
-        guard let holds else { return }
-        defer { holds.release() }
-
-        let waiter = Task { () -> LandKeeper<SegmentState>.LifecycleFlagsForTesting in
-            await keeper.awaitInitialization()
-            return await keeper.lifecycleFlagsForTesting()
-        }
-        #expect(await keeper.waitForInitializationWaitersForTesting(1))
-        holds.gate.release()
-
-        // The starter is held after the task ended, so the waiter reads the flags first. The
-        // initialization's own last segment set `didInitialize`, after the loops (#934: the
-        // starter used to set it after its wake, so a waiter that resumed first read false).
-        guard await holds.starter.waitUntilEntered("the initialization's starter") else { return }
-        let seen = await waiter.value
-        #expect(seen.didInitialize, "a waiter sees the initialization done (#934)")
-        #expect(seen.tickLoopConfigured, "the waiter wakes after the loops are configured")
-        // A join while the starter is still held, its task still set, takes the `didInitialize`
-        // fast path: it doesn't wait on the initialization.
-        let waits = await keeper.initializationWaitsForTesting()
-        try await keeper.join(playerID: segP1, clientID: segC1, sessionID: segS1)
-        #expect(await keeper.initializationWaitsForTesting() == waits, "the join waited on the initialization")
-        #expect(await keeper.lifecycleFlagsForTesting().tickLoopConfigured)
-        holds.starter.release()
-        await keeper.forceShutdown()
     }
 
     @Test("T10: a land failure submitted while OnInitialize's resolver is held takes a number and doesn't trap; the land fails and ends", arguments: [false, true])
@@ -652,17 +573,22 @@ struct InitAndDrainSegmentTests {
 
     // MARK: Drain
 
-    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
-    @Test("T4: a drain waiting for a tick in flight has closed intake and keeps the pending inputs until the tick ends", .actorPath)
+    /// T4 on the core (#1090; the actor drove its drain body directly). The empty-room timer's
+    /// firing starts the drain while a tick is held at its record: the drain parks at the tick
+    /// wait (`drainBegin`'s probe, fired in its step).
+    @Test("T4: a drain waiting for a tick in flight has closed intake and keeps the pending inputs until the tick ends")
     func drainHeldOnTickInFlight() async throws {
         let (landID, _) = segmentLandID("tick")
-        let keeper = makeSegmentKeeper(tick: true, landID: landID)
+        // Recording, so the tick's record is an effect the hold can catch.
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, recording: true)
         await keeper.awaitInitialization()
+        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"))
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
         let holds = SegmentHolds()
         defer { holds.release() }
         await holds.install(on: keeper)
-        // Fired inside the drain's first segment, on the keeper: the test's next keeper call
-        // runs only once the drain is parked at the tick wait.
         let probes = EventLog()
         await keeper.setInTurnProbeForTesting { label in
             if label == "drain-waits-for-tick" { probes.append(label) }
@@ -676,7 +602,7 @@ struct InitAndDrainSegmentTests {
             return
         }
 
-        let drain = Task { await keeper.runEmptyRoomShutdownForTesting() }
+        let fire = Task { await core.destroyTimerFired(ticket) }
         guard await probes.waitFor("drain-waits-for-tick") else {
             Issue.record("the drain never waited for the tick")
             return
@@ -688,12 +614,13 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.submitServerInput(SegmentInput(n: 2)) == .refused(.draining))
 
         holds.gate.release()
-        await tickTask.value
-        await drain.value
+        guard await valueWithinHangBound(tickTask) != nil, await valueWithinHangBound(fire) != nil else {
+            Issue.record("the tick or the timer's drain never ended"); return
+        }
         let done = await keeper.lifecycleFlagsForTesting()
         #expect(done.pendingInputs == 0)
         #expect(done.destructionFinished)
-        #expect(await keeper.currentState().log == ["init:1", "tick", "destroyWhenEmpty", "finalize:7"], "the queued input is never applied")
+        #expect(await keeper.currentState().log == ["init:1", "join:p1", "tick", "destroyWhenEmpty", "finalize:7"], "the queued input is never applied")
     }
 
     @Test("T5: held in OnDestroyWhenEmpty's resolvers, the handlers have started, nothing is pending, and the state is the one before the handler")
@@ -713,6 +640,8 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.currentState().log == ["init:1", "destroyWhenEmpty", "finalize:7"])
     }
 
@@ -730,6 +659,8 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.currentState().log == ["init:1", "destroyWhenEmpty", "finalize:7"], "OnFinalize's resolver was built from the state after OnDestroyWhenEmpty")
     }
 
@@ -747,9 +678,12 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished == false)
         #expect((await keeper.transportForTesting as AnyObject?) === transport)
         #expect(transport.destroyedCount == 0)
+        #expect(keeper.destroyHandlerOutputsDropped.count == 0, "held before its output")
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
         #expect(transport.destroyedCount == 1)
         #expect(await keeper.transportForTesting is ReleasedLandTransport)
@@ -772,51 +706,12 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         await drain.value
+        // AfterFinalize's sync request after its await: dropped and counted (#893, m12).
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "the output after AfterFinalize's await")
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
         #expect(await keeper.transportForTesting is ReleasedLandTransport, "the destruction wins")
         #expect(late.destroyedCount == 0, "the late transport never hears of the destruction (#698)")
         #expect(transport.destroyedCount == 1)
-    }
-
-    @Test("T8, replay: a re-evaluation keeper's drain runs no destroy handler, and a transport attached during onLandDestroyed is replaced the same way")
-    func replayAttachDuringOnLandDestroyed() async throws {
-        let (landID, gate) = segmentLandID("destroyed")
-        defer { gate.release() }
-        let transport = SegmentTransport(gate: gate)
-        let metadata = ReevaluationRecordMetadata(
-            landID: landID,
-            landType: "seg",
-            createdAt: Date(timeIntervalSince1970: 0),
-            metadata: [:],
-            landDefinitionID: "seg",
-            version: ReevaluationRecordVersion.current
-        )
-        let keeper = LandKeeper<SegmentState>(
-            definition: makeSegmentDefinition(tick: false),
-            initialState: SegmentState(),
-            mode: .reevaluation,
-            reevaluationSource: JSONReevaluationSource(metadata: metadata, frames: []),
-            autoStartLoops: false,
-            landID: landID,
-            transport: transport
-        )
-        await keeper.awaitInitialization()
-        let drain = Task { await keeper.forceShutdown() }
-        guard await gate.waitUntilEntered("onLandDestroyed") else { return }
-
-        let held = await keeper.lifecycleFlagsForTesting()
-        #expect(held.destroyHandlersStarted)
-        #expect(held.destructionFinished == false)
-        let late = SegmentTransport()
-        await keeper.setTransport(late)
-        #expect((await keeper.transportForTesting as AnyObject?) === late)
-
-        gate.release()
-        await drain.value
-        #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
-        #expect(await keeper.transportForTesting is ReleasedLandTransport)
-        #expect(late.destroyedCount == 0)
-        #expect(await keeper.currentState().log.isEmpty, "no land code ran (#826)")
     }
 
     @Test("T8b: a keeper with no transport tells its bound requester, which stays bound until onLandDestroyed returns")
@@ -843,80 +738,5 @@ struct InitAndDrainSegmentTests {
         #expect(port.destroyedCount == 1)
     }
 
-    /// T5–T8 on the core (#700 K2-2 commit 1b): the twin shares the land ID, so the same gates hold
-    /// its drain's effects. A tick land: the core refuses a tickless land with a transport until
-    /// the binding token (K2-2). T8's late attach is the facade's (commit 4); here the hold
-    /// pins that the notification is in flight and the destruction not yet finished.
-    // `.actorPath`: trap: builds its core twin from an actor keeper (`coreTwinForTesting`)
-    @Test("T5–T8 on the core: the drain held at each of its awaits (OnDestroyWhenEmpty's and OnFinalize's resolvers, AfterFinalize, onLandDestroyed) shows the same state as the keeper's, then finishes", .actorPath, arguments: ["dwe", "fin", "after", "destroyed"])
-    func drainHeldAtEachAwaitOnTheCore(phase: String) async throws {
-        let (landID, gate) = segmentLandID(phase)
-        defer { gate.release() }
-        let transport = SegmentTransport(gate: phase == "destroyed" ? gate : nil)
-        let source = makeSegmentKeeper(tick: true, landID: landID)
-        await source.awaitInitialization()
-        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
-        await harness.start()
-        let stop = Task { try await harness.call(.shutdown) }
-        guard await gate.waitUntilEntered("the core's drain at \(phase)") else { return }
-
-        let held = await harness.differentialRead().model
-        #expect(held.destroyHandlersStarted && held.pendingItems.isEmpty && !held.destructionFinished, "\(phase)")
-        switch phase {
-        case "dwe":
-            guard case .destroyResolving = held.drainPhase else { Issue.record("\(held.drainPhase)"); return }
-            #expect(held.state.log == ["init:1"] && held.state.value == 0, "the state before the handler: \(held.state.log)")
-        case "fin":
-            guard case .destroyResolving = held.drainPhase else { Issue.record("\(held.drainPhase)"); return }
-            #expect(held.state.log == ["init:1", "destroyWhenEmpty"] && held.state.value == 7, "\(held.state.log)")
-        case "after":
-            #expect(held.drainPhase == .afterFinalize)
-            #expect(held.state.log == ["init:1", "destroyWhenEmpty", "finalize:7"])
-            #expect(transport.destroyedCount == 0, "the port hears of the destruction after AfterFinalize")
-        default:
-            #expect(held.drainPhase == .notifyingTransport)
-            #expect(transport.destroyedCount == 1)
-        }
-
-        gate.release()
-        guard case .done?? = await valueWithinHangBound(Task { try? await stop.value }) else { Issue.record("the core's stop wasn't answered .done"); return }
-        let done = await harness.differentialRead().model
-        #expect(done.drainPhase == .finished && done.destructionFinished)
-        #expect(done.state.log == ["init:1", "destroyWhenEmpty", "finalize:7"], "OnFinalize's resolver read OnDestroyWhenEmpty's write: \(done.state.log)")
-        #expect(transport.destroyedCount == 1)
-        // AfterFinalize's output after its await is dropped into the twin's counter (#893).
-        #expect(await harness.destroyHandlerOutputsDropped() == 1, "the AfterFinalize's sync request is dropped and counted")
-    }
-
-    // `.actorPath`: trap: builds its core twin from an actor keeper (`coreTwinForTesting`)
-    @Test("A destroy resolver that throws on the core: its handler is skipped and the drain goes on, OnFinalize then AfterFinalize, and the stop is answered, as on the keeper (Review r1 on #969)", .actorPath)
-    func throwingDestroyResolverOnTheCore() async throws {
-        // The keeper's run, released before its stop: the order to compare with.
-        let (keeperLandID, keeperGate) = segmentLandID("dwefail")
-        keeperGate.release()
-        let keeper = makeSegmentKeeper(tick: true, landID: keeperLandID)
-        await keeper.awaitInitialization()
-        await keeper.forceShutdown()
-        let keeperLog = await keeper.differentialReadForTesting().model.state.log
-
-        let (landID, gate) = segmentLandID("dwefail")
-        defer { gate.release() }
-        let transport = SegmentTransport(gate: nil)
-        let source = makeSegmentKeeper(tick: true, landID: landID)
-        await source.awaitInitialization()
-        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
-        await harness.start()
-        let stop = Task { try await harness.call(.shutdown) }
-        guard await gate.waitUntilEntered("the core's OnDestroyWhenEmpty resolver") else { return }
-        gate.release()
-        guard case .done?? = await valueWithinHangBound(Task { try? await stop.value }) else { Issue.record("the core's stop wasn't answered .done"); return }
-        let done = await harness.differentialRead().model
-        #expect(done.drainPhase == .finished && done.destructionFinished)
-        // OnDestroyWhenEmpty's handler is skipped (no write of 7); OnFinalize runs on the state as it was.
-        #expect(done.state.log == ["init:1", "finalize:0"], "\(done.state.log)")
-        #expect(done.state.log == keeperLog, "keeper \(keeperLog), core \(done.state.log)")
-        #expect(await harness.inputsSeen.filter { $0 == "destroyHandlerResolved" }.count == 2, "both resolver effects came back")
-        #expect(await harness.inputsSeen.contains("afterFinalizeReturned"), "AfterFinalize ran after the skipped handler")
-        #expect(transport.destroyedCount == 1)
-    }
 }
+

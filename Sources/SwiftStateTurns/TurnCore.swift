@@ -140,10 +140,27 @@ public final class TurnCore<M: TurnMachine> {
     /// shared executor to refuse a call made from inside a step before it reaches the core,
     /// whose own stop for that call ends the process (#700 K2, plan draft 7 §4.2).
     package var isStepping: Bool { borrows < 0 }
+    /// Whether the driver's segment is running now: the steps it takes after an entry's own
+    /// (due follow-ups, queued sends, released inputs, abandonments) and their products, `flush`
+    /// included, or an entry's mailbox take (mail). False between entries, inside a `read` made
+    /// between them, and in an entry's own step (a `send`, a `query`, a completion, a timer),
+    /// where `isStepping` is the read that says so. A collaborator the segment calls reads it,
+    /// with `isStepping` and `isReading`, to refuse a call into this core before it queues or
+    /// nests (#546 B1, plan `2026-12-05-adapter-b1-b2-on-the-turn-core.md` §4.2).
+    package var isInSegment: Bool { inSegment }
+    /// Whether a `read` borrow is open now (the borrow state is above 0): a `query` or a step
+    /// from inside it stops the process. False between steps, in every step and in `flush`
+    /// (#546 B1).
+    package var isReading: Bool { borrows > 0 }
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
     @usableFromInline var inSegment = false
+    /// This core's step path reported itself unspecialized (`TurnDiagnostics`): once per core.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var unspecializedStepReported = false
     /// Sends and calls made while a step or a batch was running, each with the scope-end clock
     /// at its arrival.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
@@ -249,18 +266,27 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var gateLaunchesForTesting = 0
-    /// Workers launched since one last yielded (`launchYieldBudget`).
+    /// The core's own jobs started since one last yielded (`ownJobYieldBudget`): workers, gates,
+    /// continuations, mailbox wakes and the sleeper's hops, each charged once at its start on the
+    /// actor (#1076).
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
-    @usableFromInline var launchesSinceYield = 0
-    /// Tests: how many workers were chosen to yield before their effect (`launchYieldBudget`).
-    /// Counted in every build configuration on purpose, so a release-build test run checks the
-    /// cadence too; one write per budget's launches.
+    @usableFromInline var ownJobsSinceYield = 0
+    /// Tests: how many own jobs yielded at their start (`ownJobYieldBudget`). Counted in every
+    /// build configuration on purpose, so a release-build test run checks the cadence too; one
+    /// write per budget's jobs.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
-    @usableFromInline package var launchYieldsForTesting = 0
+    @usableFromInline package var ownJobYieldsForTesting = 0
+    /// Tests: own jobs started, per site, counted at the job's start on the actor (not when it
+    /// is scheduled, as `TurnStats.continuationJobs` is), so a cadence test can show it reached
+    /// its site. Counted in every build configuration, as `ownJobYieldsForTesting`.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var ownJobStartsForTesting = OwnJobStarts()
     /// Follow-ups taken by the current continuation job at its start, to step in this batch.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
@@ -294,8 +320,9 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onQuiescenceRegistrationForTesting: (() -> Void)?
-    /// Tests: called once at the start of each continuation job, before it takes the due
-    /// follow-ups, in every build configuration; a test sees the job boundaries with it.
+    /// Tests: called once at the start of each continuation job's synchronous entry
+    /// (`continueBatch`), after the job's charge and any yield (`ownJob`, #1076), before it takes
+    /// the due follow-ups, in every build configuration; a test sees the job boundaries with it.
     /// It runs on the actor, between steps, after the job's flag clears and before the job takes
     /// the due follow-ups. Observe-only: a hook that called `send` or `query` would run a nested
     /// segment there, ahead of the capture. It costs one nil check per job, not per segment.
@@ -309,8 +336,10 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var mailBudget = 0
-    /// Set while an epilogue's remainder wake is scheduled and hasn't started, so a flood of
-    /// entries that spend their budget schedules one (a post's own wake isn't coalesced).
+    /// Set while an epilogue's remainder wake is scheduled and its synchronous entry hasn't run,
+    /// so a flood of entries that spend their budget schedules one (a post's own wake isn't
+    /// coalesced). It stays set through the wake's charge and yield (`ownJob`, #1076); the wake's
+    /// entry clears it.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
@@ -321,7 +350,8 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var onMailboxCheckForTesting: (() -> Void)?
-    /// Tests: called on the actor at the start of each mailbox wake (`mailboxWoke`), before its mailbox
+    /// Tests: called on the actor at the start of each mailbox wake's synchronous entry
+    /// (`mailboxWoke`), after the job's charge and any yield (`ownJob`, #1076), before its mailbox
     /// take; a test sees the wake boundaries with it. Observe-only.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
@@ -481,17 +511,21 @@ public final class TurnCore<M: TurnMachine> {
     /// A compaction needs at least this many stale entries, and at least half the heap stale.
     @inlinable static var compactionFloor: Int { 64 }
 
-    /// Every this many launched workers (effects and follow-up gates), one yields before its
-    /// effect. A chain of effect workers whose effects never suspend (a result whose step
-    /// launches the next worker) runs on the actor's executor job after job and never gives its
-    /// thread back, so on a pool of one or two threads it starves every other task, timers
-    /// included (#1074). The yield offers the thread back once per budget, as Tokio's coop budget
-    /// and Erlang's reductions do. `Task.yield` is a scheduling opportunity, not a guaranteed
-    /// hand-off; a strict-pool probe with N = 64 kept an unrelated actor and a 200 ms timer
-    /// running at about 63 % of the unyielding chain's rate. This covers worker chains only:
-    /// `continueBatch`, a due-now timer wake and self-fed mail can also reschedule without a
-    /// worker, and they are #1076's, with a host setting for the budget.
-    @inlinable package static var launchYieldBudget: Int { 64 }
+    /// Every this many of the core's own jobs, one yields at its start, on the actor, before it
+    /// reads anything. Own jobs are the ones the core schedules for itself: effect workers and
+    /// follow-up gates (#1074), continuations (`continueBatch`), mailbox wakes, at the edge and
+    /// for the remainder, and the sleeper's hops (#1076). Each is charged once, by the job itself
+    /// when it starts, to one counter per core: a chain that reschedules itself through any mix
+    /// of them (a worker whose result arms an `.afterBatch` follow-up, a due-now timer, self-fed
+    /// mail) runs on the actor's executor job after job and never gives its thread back, so on a
+    /// pool of one or two threads it starves every other task, timers included. The yield offers
+    /// the thread back once per budget, as Tokio's coop budget and Erlang's reductions do.
+    /// `Task.yield` is a scheduling opportunity, not a guaranteed hand-off; a strict-pool probe
+    /// with N = 64 kept an unrelated actor and a 200 ms timer running at about 63 % of the
+    /// unyielding worker chain's rate. A worker's return is the same job resuming, not a new
+    /// one, and isn't charged. Loops inside one entry are #1088's: no yield between jobs reaches
+    /// them.
+    @inlinable package static var ownJobYieldBudget: Int { 64 }
 
     /// Whether `entry`'s request is open, its follow-up's gate deadline still pending, or its
     /// timer still its key's current one.
@@ -709,4 +743,29 @@ public final class TurnCore<M: TurnMachine> {
         var turn = Turn<M>(core: self, input: nil)
         return machine.answer(query, &turn)
     }
+}
+
+/// The core's own jobs that start through `TurnActor.ownJob` (#1076). A plain enum, not a
+/// closure: a closure made in `post`, which is `nonisolated`, couldn't call the actor's
+/// synchronous entries.
+@usableFromInline enum OwnJobKind: Sendable {
+    /// A continuation job (`continueBatch`).
+    case continuation
+    /// The mailbox wake a post that found the mailbox empty scheduled.
+    case edgeWake
+    /// The epilogue's wake for mail a spent budget left.
+    case remainderWake
+}
+
+/// Tests: the core's own jobs started, per site (`TurnCore.ownJobStartsForTesting`).
+@usableFromInline package struct OwnJobStarts: Sendable, Equatable {
+    @usableFromInline package var workers = 0
+    @usableFromInline package var gates = 0
+    @usableFromInline package var continuations = 0
+    @usableFromInline package var edgeWakes = 0
+    @usableFromInline package var remainderWakes = 0
+    /// The sleeper's hops onto the actor (`timerWokeJob`), superseded ones included.
+    @usableFromInline package var timerHops = 0
+
+    @inlinable package init() {}
 }

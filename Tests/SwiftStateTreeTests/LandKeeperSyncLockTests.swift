@@ -84,6 +84,7 @@ private func makeDirtyFlagsKeeper() -> LandKeeper<DirtyFlagsTestState> {
 /// An in-turn transport whose sync phase records the dirty fields of the state it was handed and
 /// commits with `clearDirtyFlags` (a plan that diffed every synced field, or not).
 private final class DirtyFlagsPhaseSpy: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var seen: [Set<String>] = []
     let clearDirtyFlags: Bool

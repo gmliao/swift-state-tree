@@ -8,6 +8,11 @@
 /// Released with no effect in flight, the actor and its core go away, and the core cancels its
 /// timer task. A `sendAndWait` still waiting then is a bug (a debug
 /// assertion), so an adopter ends its keys (`endAll`) and answers its callers first.
+///
+/// An actor is non-generic. The core's step path is `@inlinable` and is specialized only where
+/// the actor's type is concrete: a generic actor declared in one module and instantiated from
+/// another runs the generic copy, several times slower per step, with no error. `TurnDiagnostics`
+/// reports it in a build made for that.
 public protocol TurnActor: Actor {
     /// `PlainData`: only a machine that `@PlainData` checked can be run.
     associatedtype M: TurnMachine & PlainData
@@ -157,11 +162,12 @@ extension TurnActor {
     /// budget. A mail posted after a check's watermark, or while an entry is admitting its
     /// own input, steps after that step, at the next check. False when the mailbox is
     /// full: the mail isn't stored (the first pending mail wins) and the refusal is counted.
-    /// The post that finds the mailbox empty schedules one wake (`mailboxWoke`).
+    /// The post that finds the mailbox empty schedules one wake (`mailboxWoke`), an own job
+    /// charged when it starts on the actor (`ownJob`).
     @inlinable public nonisolated func post(_ mail: M.Mail) -> Bool {
         guard let mailbox else { fatalError("TurnActor: post on an actor whose machine takes no mail") }
         guard let wasEmpty = mailbox.append(mail) else { return false }
-        if wasEmpty { Task { await self.mailboxWoke() } }
+        if wasEmpty { Task { await self.ownJob(.edgeWake) } }
         return true
     }
 
@@ -177,8 +183,29 @@ extension TurnActor {
         await beforeAppend()
         guard let wasEmpty = mailbox.append(mail) else { return false }
         await afterAppend()
-        if wasEmpty { Task { await self.mailboxWoke() } }
+        if wasEmpty { Task { await self.ownJob(.edgeWake) } }
         return true
+    }
+
+    /// One of the core's own jobs, started on the actor (#1076): it takes its charge first
+    /// (`takesOwnJobYield`) and, on every `TurnCore.ownJobYieldBudget`-th one, yields here, before
+    /// it reads anything, then runs the job's synchronous entry. Other entries can run during
+    /// the yield, as they can before a job starts; each pending flag (`continuationScheduled`,
+    /// `mailboxWakeScheduled`) stays set across it and is cleared by its owner, so no second job
+    /// is scheduled meanwhile.
+    @inlinable func ownJob(_ kind: OwnJobKind) async {
+        let core = self.core
+        switch kind {
+        case .continuation: core.ownJobStartsForTesting.continuations &+= 1
+        case .edgeWake: core.ownJobStartsForTesting.edgeWakes &+= 1
+        case .remainderWake: core.ownJobStartsForTesting.remainderWakes &+= 1
+        }
+        if takesOwnJobYield(core) { await Task.yield() }
+        switch kind {
+        case .continuation: continueBatch()
+        case .edgeWake: mailboxWoke()
+        case .remainderWake: mailboxWoke(remainder: true)
+        }
     }
 
     /// The mailbox's wake: an ordinary entry. It finds the mailbox empty when an entry took the
@@ -460,6 +487,17 @@ extension TurnActor {
         runSegment()
     }
 
+    /// The sleeper's hop, one of the core's own jobs (#1076): it takes its charge on the actor
+    /// first and, on every `TurnCore.ownJobYieldBudget`-th one, yields here, on the actor, before
+    /// `timerWoke` reads anything. A hop that a re-arm superseded during the yield is dropped by
+    /// `timerWoke`'s generation check; its charge counts, since the job ran.
+    @inlinable func timerWokeJob(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) async -> TurnInstant? {
+        let core = self.core
+        core.ownJobStartsForTesting.timerHops &+= 1
+        if takesOwnJobYield(core) { await Task.yield() }
+        return timerWoke(target, generation: generation, incarnation: incarnation)
+    }
+
     /// The core's timer woke for `target` (#621 item 2, Notes/plans/2026-11-21-turns-shared-
     /// deadline-timer.md §3.4). It steps the entries due at `target`, each as its own entry and
     /// batch, in (instant, arm order), and returns the instant to sleep until next; nil ends the
@@ -650,7 +688,9 @@ extension TurnActor {
     }
 
     /// Starts the core's one sleeping task. It touches no core state: it sleeps, hops to
-    /// `timerWoke` and sleeps until the instant that returns. Held weakly between hops, so it
+    /// `timerWokeJob` and sleeps until the instant that returns. Its start takes no charge, and
+    /// nothing is counted in the task: each hop is one of the core's own jobs, charged on the
+    /// actor (#1076). Held weakly between hops, so it
     /// doesn't keep a released actor alive. Woken early (cancelled) or on time, it still hops,
     /// and the actor drops a superseded wake by its generation. Detached at `.medium`: it serves
     /// every later deadline and timer, so it takes neither the priority nor the task-locals of
@@ -668,7 +708,7 @@ extension TurnActor {
             while true {
                 await clock.sleep(until: target)
                 guard let actor = self else { return }
-                guard let next = await actor.timerWoke(target, generation: generation, incarnation: incarnation) else { return }
+                guard let next = await actor.timerWokeJob(target, generation: generation, incarnation: incarnation) else { return }
                 target = next
             }
         }
@@ -714,7 +754,7 @@ extension TurnActor {
         if core.continuationScheduled { return }
         core.continuationScheduled = true
         core.counters.continuationJobs += 1
-        Task { self.continueBatch() }
+        Task { await self.ownJob(.continuation) }
     }
 
     /// Whether a completion changes state: it has a result to step, or its request is still open
@@ -853,6 +893,14 @@ extension TurnActor {
     @inlinable func runSegment() {
         let core = self.core
         if core.inSegment { return }
+        #if !DEBUG && !TURNS_UNSPECIALIZED_CHECK_OFF
+        // The unspecialized-step detector (`TurnDiagnostics`, #1097): in an optimized build each
+        // check folds to a constant, so a specialized copy keeps none of it.
+        if _isDebugAssertConfiguration(), !core.unspecializedStepReported, !_isConcrete(Self.self) {
+            core.unspecializedStepReported = true
+            TurnDiagnostics.noteUnspecializedStep(Self.self)
+        }
+        #endif
         core.inSegment = true
         defer { core.inSegment = false }
         var budget = core.maxReleasesPerBatch
@@ -933,7 +981,7 @@ extension TurnActor {
             let hold = core.onRemainderWakeForTesting?()
             Task {
                 await hold?()
-                await self.mailboxWoke(remainder: true)
+                await self.ownJob(.remainderWake)
             }
         }
         // Checked here, not in the call: an empty check inline costs a load, a call per segment
@@ -1080,15 +1128,18 @@ extension TurnActor {
         return !core.rt.releasing.isEmpty && core.rt.releasing.contains(caller)
     }
 
-    /// Whether the worker launched now yields before its effect: one in every
-    /// `TurnCore.launchYieldBudget` launches, so a chain of effect workers that never suspend
-    /// offers the actor's thread back (#1074). Worker chains only; see `launchYieldBudget`.
-    @inlinable func takesLaunchYield() -> Bool {
-        let core = self.core
-        core.launchesSinceYield &+= 1
-        guard core.launchesSinceYield >= TurnCore<M>.launchYieldBudget else { return false }
-        core.launchesSinceYield = 0
-        core.launchYieldsForTesting &+= 1
+    /// Charges one of the core's own jobs, at its start on the actor, and says whether it yields
+    /// there: one in every `TurnCore.ownJobYieldBudget` charges, across every site, so a chain
+    /// that reschedules itself through any mix of them offers the actor's thread back (#1074,
+    /// #1076). Called by the job itself, as its first statement, so the charges are counted in
+    /// the order the jobs run.
+    /// The job passes the core it already read, so a job reads `self.core` (a protocol
+    /// requirement, a witness call where unspecialized) once for its charge.
+    @inlinable func takesOwnJobYield(_ core: TurnCore<M>) -> Bool {
+        core.ownJobsSinceYield &+= 1
+        guard core.ownJobsSinceYield >= TurnCore<M>.ownJobYieldBudget else { return false }
+        core.ownJobsSinceYield = 0
+        core.ownJobYieldsForTesting &+= 1
         return true
     }
 
@@ -1097,11 +1148,14 @@ extension TurnActor {
         let incarnation = core.incarnation
         let effect = pending.effect
         let id = pending.request
-        let yields = takesLaunchYield()
         // Held strongly: an effect, once launched, runs and its result is handled (a weak
         // capture would drop an effect whose task hadn't started when the actor was released).
+        // The task inherits the actor's isolation, so its first statement, the charge, runs on
+        // the actor when the job starts (#1076).
         let worker = Task {
-            if yields { await Task.yield() }
+            let core = self.core
+            core.ownJobStartsForTesting.workers &+= 1
+            if self.takesOwnJobYield(core) { await Task.yield() }
             let input = await self.perform(effect)
             self.complete(id, input, incarnation: incarnation)
         }
@@ -1123,10 +1177,12 @@ extension TurnActor {
         #if DEBUG
         core.gateLaunchesForTesting &+= 1
         #endif
-        let yields = takesLaunchYield()
-        // Held strongly, as an effect's task: a launched gate runs and its return is handled.
+        // Held strongly, as an effect's task: a launched gate runs and its return is handled. Its
+        // charge is its first statement, on the actor, as a worker's.
         Task {
-            if yields { await Task.yield() }
+            let core = self.core
+            core.ownJobStartsForTesting.gates &+= 1
+            if self.takesOwnJobYield(core) { await Task.yield() }
             let input = await self.perform(effect)
             self.gateReturned(id, input, incarnation: incarnation)
         }

@@ -1,0 +1,951 @@
+# Specialize the keeper's action path: C, with LandOps as the land's single erasure point (#1097)
+
+Rev 3.3.2, 2026-12-06. Plan only. Base: main 51ed25b4 (#1089, K2-3, merged); every anchor below is at that commit.
+
+**What rev 3.3.2 folds.** Code-2's cross-read (through Main): the join's turn also refuses an accepted player whose leave is in flight (§4.6, order step 4.3 and the mapping lands' cost).
+
+**What rev 3.3.1 folded.** Review's preliminary read of rev 3.3 (no must-fix; the verdict waits for Codex high), its shoulds, all in §4.6 and §7:
+- a takeover whose old leave is dropped (its resolver failed or timed out): the join proceeds, and the land can see it;
+- identity: every entry point that sets `isVerified`; the opt-in moves from `NIOLandServerConfiguration` to the land's `AccessControl`, so it reaches every keeper whatever hosts it; who relies on reconnect by name (the maintainer's confirmation of the default is pending, through Main);
+- the mapping lands lose the takeover, a stated cost;
+- §7's step 6 row lists the new public API, and `JoinError.alreadyJoined` breaks exhaustive switches;
+- a docs line on what a save in the leave's resolve sees.
+
+**What rev 3.3 folded.** The maintainer's decisions of 2026-12-06 (through Main), and Review's verdict on rev 3.2 (issuecomment-7450124818: no must-fix outside the takeover; rev 3.1's must-fix closed):
+- **a foundation rule,** stated as §4.2's invariant: for every handler and every #954 link, validate and apply run back-to-back in one turn segment, and the framework never awaits between them. A design that collides reshapes to fit; it never re-runs validate or adds an exception. Rev 3.2's validate re-run is withdrawn;
+- **the takeover** (§4.6, rewritten, again to be read in full), after Review's early input (a reconnect's lost update): the old session's leave completes fully, its resolve and its apply, before the new join's prepare; then the join's validate and apply in one turn. A takeover needs a verified identity; an unverified rejoin is refused unless the land opts in;
+- **Review's two shoulds on rev 3.2:** which old records stop replaying, with a format-minor marker (§4.6, Replay), and what an observer's join on a reevaluation keeper runs (§4.6, "An observer's join").
+
+Validate stays pure, with rev 3.2's moves of CanJoin's effects.
+
+**What rev 3.2 folded.**
+- **A plan change, to be read in full: the join handler (§4.6, new).** The maintainer's direction (2026-12-06, through Main): CanJoin and OnJoin merge into one join handler, a one-link chain like an action, so every resolve runs before any write. Main's addendum: a validate that can run twice must be free of side effects, so the join's validate takes the read-only `ValidateContext`, which reverses rev 3.1's answer to rev 3's MF-3 (§4.6 lists what the affected tests pin and where each effect goes). The merge is step 6, and PR B now leaves CanJoin and OnJoin alone (§10).
+- **Review's NOT GO on rev 3.1** (issuecomment-7449986347), one must-fix: M's recipe also needs the driver in the library (§10 PR C), with evidence that M specialized, the statistic, and pinned flags. Its shoulds and nits are folded where they land: the legacy join mapping (§4.6), the non-generic resolver metadata and the public inits (§4.4, §7), the settle outcomes' `Sendable` and the owner box keeping `AnyObject` (§3.1, §4.4), §12's stale sentence, P9 re-run with `-assert-config Debug` (§8.1), step 6's per-entry services (§4.6), `onResolverFailure` on the chain start (§10), and the census label (§3.2).
+- **Code-2's finding from #954's P9** (through Main): inside `Rules`, the Plan/Void validate pair plus an unannotated ternary turned a seam error elsewhere in a 16-link chain into "unable to type-check this expression in reasonable time". The rule (§4.3): single handlers keep the pair and the unannotated shorthand, because P13's E1–E3 show the error lands on the right handler in 0.3 s; a multi-link #954 Flow link writes its verdict type.
+
+**What rev 3.1 folded.** Review's NOT GO on rev 3 (issuecomment-7449721016), with its seven must-fix items, shoulds and nits, and the maintainer's four decisions of 2026-12-06 (through Main):
+- **The spelling** (§4.3): data and structure use the result-builder DSL (`Land`, `Rules`); a process uses the chaining API, never two spellings. A handler's stages are a one-link chain with trailing closures, the method named after the first stage: `HandleAction(X.self).prepare { } validate: { } apply: { }`. The closure-only `HandleAction(X.self) { }` stays as the apply-only shorthand. P13 re-runs P11 on this spelling.
+- **Q4, client events stay resolver-free** (§4.5): they are notifications, and work that needs a resolver uses an action. Rev 3's step 7 and its record change are dropped, not deferred. HandleEvent has no prepare stage.
+- **Q5, the inference rule's spelling** (§4.2): `-> Verdict<P> in` is the documented primary form for a guard-first validate; `Verdict { … }` around throwing guards is the secondary form, for migrating today's throwing validates.
+- **Three main-line PRs** (§10): A = steps 0 + 1, B = steps 2 + 3, C = steps 4 + 5; each merges before the next opens. Step 6 and step 8 follow as their own PRs. Step 4's M is built from PR B's merged main (§10).
+
+| Review rev 3 | Where rev 3.1 answers it |
+|---|---|
+| MF-1 `JoinDecision` Sendable; `.allow`/`.deny` patterns | §4.2 (`Verdict: Sendable where Plan: Sendable`), §11 (22 pattern sites) |
+| MF-2 CanJoin's two refusal routes | §4.6 (rev 3.1 had it in §4.5): `.refuse` takes the throw route; what changes on the client; the tests |
+| MF-3 CanJoin's context | rev 3.1 kept CanJoin's scoped `LandContext`; rev 3.2 reverses it with the pure validate (§4.6) |
+| MF-4 the erased entry's type | §4.4: `StagedEntry`/`JoinEntry`, protocols with generic methods; P13 `POS_RUN` calls one entry with `T == State` and on an opened existential |
+| MF-5 the settle outcome; LandOps' missing edges | §3.1 (`LandSettleTurnOutcome<State>`), §4.4 (the edges) |
+| MF-6 the facade symbol check | §8: the facade is generic by design, priced by the budget, not a symbol |
+| MF-7 step 4's M | §10 PR C: M built from PR B's merged main, recipe and commands |
+
+**What rev 3 folded.** Rev 3 folds the maintainer's decisions of 2026-12-05 on #1097:
+- **C, not E** (issuecomment-7438694095).
+- **Public API may change where needed** (issuecomment-7439576693). There are no external users, so there are no deprecations and no typealias bridges, and each step's PR lists its public changes.
+- **LandOps is the land's single erasure point.** It is built once per land and shared by `KeeperModel` and the adapter's machine. Only `LandKeeper<State>` and `TransportAdapter<State>` stay, as thin generic facades (issuecomment-7439593365, §5).
+- **MF-1 goes to option (a): split the storage, and unify the DSL on four stages** (issuecomment-7439689507, §4.2–§4.5). The stages are decode / prepare / resolve / validate / apply. `resolvers:` becomes `prepare:`, validate returns accept or refuse, and OnJoin, OnLeave and CanJoin move off `ContextResolver`. (Rev 3 also gave client events resolver forms; Q4 dropped that in rev 3.1.)
+- **#87 is closed by types** through this (#87, 2026-12-06): after step 2 no handler stage can throw after it writes. What that does and doesn't cover is in §4.5: a later failure of an accepted input (its response encode, its sync) still ends the land with the write kept, as today.
+
+It also folds:
+- Review's shoulds and nits on rev 2 (issuecomment-7439551422; §3, §6, §8, §9);
+- Main's two additions: the test migration (§11), and the facade's own cost with the guard's reach (§12, probe P12);
+- Code-1's three items before step 1: no typealias bridges (§4.1, §7); the State-carrying lifecycle types and how each goes non-generic (§3.1); the adapter's actor allow-listed from #546 B1 until step 8, with a non-generic `AdapterMachine` (§5);
+- a full answer to #954's design-input checklist, D1–D26 (§9).
+
+Rev 2b's open-in-place (b) is not withdrawn. It remains the way the erased **apply** reaches the state (§4.4), because it costs no allocation (P8). What changes is the storage: the stages are stored and called apart.
+
+## 1. Summary
+
+Since #1074, a land's action runs through unspecialized generic code, because the keeper's actor and machine are generic over the user's `State` and compiled in `SwiftStateTree`. The evidence (§2) still settles the line: **C for the whole machine**. `KeeperModel`, its inputs, effects, replies and answers, `KeeperBehavior` and `LiveLandTurns` become non-generic. The state is held as `any StateNodeProtocol`, and the State-dependent operations go through one per-land table, `LandOps`, built from the `LandDefinition<State>`.
+
+Rev 3 widens three things:
+- **LandOps serves the adapter too.** `TransportAdapter<State>`'s State-dependent work is four sites (§5): the sync-table classes, the layout tables, two downcasts and the freeze's settled state. All four fit LandOps. The adapter's machine is non-generic from #546's B1; its actor goes non-generic in the same shape at step 8, with #546's B2 (§5).
+- **The DSL gets one shape for every staged entry** (§4.2–§4.3). Entries have up to four stages:
+  - `prepare`: sync, reads, can't fail;
+  - `resolve`: async; the only stage that throws;
+  - `validate`: sync, reads, returns `Verdict<Plan>`;
+  - `apply`: sync, writes, can't fail.
+
+  The definition stores each entry's stages behind one erased entry (§4.4), and LandOps collects them. P13 shows the whole overload set, in the chain spelling, type-checks in a 26-node land inside `Rules {}` and `Lifetime {}` with no expression over 4 ms. It also confirms one inference rule users must know (§4.2): a `return .refuse(…)` before the first `.accept(x)` leaves `Plan` uninferred.
+- **The generic facade's own cost is measured** (P12, §12). Main's question for the maintainer was whether a table built inside the generic facade still pays metadata, and what the facade's hops cost.
+
+## 2. Evidence
+
+Unchanged from rev 2b, so it is not repeated: P1–P4 and P8–P10, in the Probes section. In short:
+- **The keeper floor** (P1, P2). Arm M, the land inside `SwiftStateTree`, costs 177.7 k (plain) and 365.2 k (resolved) instructions:u per action. Arm A, today's shape, costs 441.5 k and 700.7 k. A concrete actor over a generic machine (E-shell) recovers only 51–53 % of the gap.
+- **The core layer** (P3, P4), k per action:
+
+  | G | E | EI | C | CL |
+  |---|---|---|---|---|
+  | 99.6 | 31.9 | 17.2 | 20.9 | 21.1 |
+
+  CL is C with the table built generically in the library; it adds 0 % metadata.
+
+**New in rev 3:**
+- **P11:** the four-stage DSL type-checks, in rev 3's labelled-init spelling (§4.2).
+- **P13 (rev 3.1):** the same in the chain spelling, with the erased entry of §4.4 run (§4.2–§4.4).
+- **P12:** a generic facade over the non-generic core (§12).
+
+## 3. The line, re-anchored at 51ed25b4
+
+### 3.1 What becomes non-generic, and what stays generic (P6, re-run)
+
+**Seventeen types are declared `<State: StateNodeProtocol>` in `Sources/SwiftStateTree/Runtime`.**
+- `LandKeeper` (LandKeeper.swift:157)
+- `KeeperModel` (KeeperModel.swift:13)
+- `KeeperBehavior` (:265)
+- `KeeperActionJob` (:510)
+- `KeeperInput`, `KeeperJoinStage`, `KeeperAnswer`, `KeeperEffect` and `KeeperReply` (KeeperMachine.swift:135/447/602/615/710)
+- `KeeperOwner` (KeeperOwner.swift:16)
+- `KeeperDifferentialRead` (KeeperSideStore.swift:103)
+- `LiveLandTurnsOwnerBox`, `LiveLandTurnsReference` and `LiveLandTurns` (LiveLandTurns.swift:81/140/149)
+- `SyncOutputDriverBox` (ReevaluationEngine.swift:605)
+- `SyncOutputShadow` and `SyncOutputReplayDriver` (SyncOutputVerifier.swift:249/717)
+
+Two protocols are tied to `State` as well: `LiveLandTurnsTestHooks<State>` (LiveLandTurns.swift:15) and `LandKeeperProtocol` (an associated type).
+
+**`actor LandKeeper` (LK:157–3649) nests 35 types and 6 typealiases.**
+- Five carry a `State`-typed field:
+  - `SettleTurnOutcome` (`.settled(state: State, …)`, LK:1712);
+  - `DestroyHandlerStep` (`(inout State, LandContext) -> Void`, LK:1962);
+  - `AfterFinalizeStep` (`snapshot: State` and an async handler, LK:1973);
+  - `InitializeResolving` (`InitializeHandler<State>`, LK:1996);
+  - `TwinSource` (`KeeperModel<State>`, LK:2214).
+- `DrainRequest` and `InitializeRequest` carry one indirectly.
+- The other 28 types have no `State` field. They are generic only because they are nested.
+
+**Correcting rev 2's row (should).** These cases carry the State-typed lifecycle types:
+- `KeeperInput.initializeResolved` (:214) and `.destroyHandlerResolved` (:223);
+- `KeeperEffect.initializeResolvers` (:634), `.destroyResolvers` (:640) and `.afterFinalize` (:643);
+- `KeeperAnswer.settle` (:610).
+
+Once those types are erased (§4.4), the cases carry erased values. **How each goes non-generic** (Code-1's item 2; step 1 hoists them, step 4 erases them):
+
+| Type | Today's `State` field | After step 4 | Who reads it |
+|---|---|---|---|
+| `InitializeResolving` (LK:1996) | `handler: InitializeHandler<State>`; its `ResolverContext` snapshot (LK:7149) | `KeeperInitializeResolving`: no handler field, since the stages live in `LandOps.initialize` (§4.4) and the step that applies reads them there; the snapshot is already `any StateNodeProtocol` (`ResolverContext.currentState`) | `KeeperInput.initializeResolved` (:214), `KeeperEffect.initializeResolvers` (:634), `LiveLandTurnsTestHooks` |
+| `DestroyHandlerStep` (LK:1962) | `handler: (inout State, LandContext) -> Void` | `KeeperDestroyHandlerStep`: `kind: DestroyHandlerKind` (`.onDestroyWhenEmpty` / `.onFinalize`), and the handler is looked up in `LandOps` by kind when the step applies, through the in-place apply of §4.4 | `KeeperInput.destroyHandlerResolved` (:223), `KeeperEffect.destroyResolvers` (:640), `DrainRequest` |
+| `AfterFinalizeStep` (LK:1973) | `snapshot: State`; `handler: (State, LandContext) async -> Void` | `KeeperAfterFinalizeStep`: `snapshot: any StateNodeProtocol`; `handler: @Sendable (any StateNodeProtocol, LandContext) async -> Void`, built once in `LandOps` from the typed closure (it opens and rebinds the snapshot, as a read does in §4.4) | `KeeperEffect.afterFinalize` (:643), `DrainRequest`, LiveLandTurns.swift:609, ReplayLegacy:1013 |
+| `SettleTurnOutcome` (LK:1711) | `.settled(state: State, …)` | two types (Review MF-5). The core's: `package enum KeeperSettleTurnOutcome: Sendable { case settled(state: any StateNodeProtocol, tickId: Int64, membershipEpoch: UInt64, planned: Bool); case timedOut, released; case closed(LandFailure?); case refused(InTurnSettleRefusal); case failed(LandFailure) }`. The facade's: `package enum LandSettleTurnOutcome<State: StateNodeProtocol>: Sendable`, the same six cases with `state: State` (`State` is `Sendable` through `StateNodeProtocol`). Both conform to `Sendable`, as today's outcome does: the core's travels in `KeeperAnswer: Sendable`, the facade's crosses `forwardSync` (Review's should on rev 3.1). `LandKeeper.settleTurn(via:fence:) -> LandSettleTurnOutcome<State>` (LK:1743) maps every case one for one, casting `state` with `as! State` in `.settled` and passing the five others through; it is the only map. `TransportAdapter<State>` (TA:6509–6523) reads the typed outcome until step 8, then the core's. KCD's reads take the core's type at :4024–4037; its settle helper at :5320 serves both paths (:5343 on `LiveLandTurns`, :5391 on the facade), so it takes both types (nit) | `KeeperAnswer.settle` (:610), KeeperOwner.swift:93, TA:6509/6522, KCD |
+| `TwinSource` (LK:2214) | `model: KeeperModel<State>` | holds the non-generic `KeeperModel` | KeeperOwner.swift:677/682, LK:2222 |
+| `DrainRequest`, `InitializeRequest` | through the three above | follow them, with no field of their own changed | |
+
+The new names drop `LandKeeper<State>.` and take a `Keeper` prefix where the bare name would be ambiguous at the top level (`KeeperSettleTurnOutcome`, `KeeperSettleFence`). `AfterFinalizeStep`'s wrapper casts the snapshot to an owned `S` (`snapshot as! S`, a copy) before it awaits the handler: the pointer rebind the reads use gives no borrow that lives across an `await` (Review's should). Step 1 moves the types without changing their fields. Step 4 changes the fields as above.
+
+| Stays generic | Why |
+|---|---|
+| `LandKeeper<State>` | the public, typed facade: `currentState() -> State`, `LandDefinition<State>` in, the tests' entry (§11, §12) |
+| `TransportAdapter<State>` | the same, for the transport (§5) |
+| `SyncOutputShadow`, `SyncOutputReplayDriver`, `SyncOutputDriverBox` | the replay verifier, built per land by `ReevaluationEngine` and off the live path. They hold `State` values (`window: [Int64: State]`, SyncOutputVerifier.swift:722) and a `SyncEngine(for: State.self)`. Nothing here needs them erased; #612 decides their shape |
+| `LandDefinition<State>`, `LifetimeHandlers<State>`, the DSL's node types | the user's typed declaration. LandOps is built from them (§4.4) |
+
+Everything else in the first list loses `<State>`. `TwinSource` and `KeeperDifferentialRead` hold the non-generic `KeeperModel`. `KeeperOwner` and its boxes follow `LiveLandTurns`.
+
+### 3.2 Every site that uses `State` itself (re-run; rev 2's misses folded)
+
+**Handler calls on the model's state, in place: 11 sites** (rev 3 said 12, counting ReplayLegacy:158, which is the initialization; nit):
+- LandKeeper.swift: :6334 (OnInitialize), :6360 and :6383 (OnJoin and OnLeave), :6467 (action), :6534 (event), :6575 (server input), :6754 (tick), :7012 (OnFinalize) and :7433;
+- LandKeeper+ReplayLegacy.swift: :824 (tick) and :158, the replayed OnInitialize, which calls the handler with `&m.state` (nit: it belongs in the census under that label; the count of 11 includes it).
+
+**Calls that pass the state by value:**
+- CanJoin (LK:7714);
+- the sync handler (KeeperModel+Drivers.swift:110);
+- AfterFinalize (`step.handler(step.snapshot, scoped)`, ReplayLegacy:1013, LiveLandTurns.swift:609).
+
+**Resolver builds** (should):
+- the resolved action (LK:4523, `resolvers.build((state, decodedAction), …)`);
+- OnFinalize (LK:6981);
+- OnInitialize (LK:7139).
+
+**`ResolverContext(…currentState: state)`:**
+- LK:4211 (`makeResolverContext`, which feeds `KeeperActionJobStart`, KeeperMachine.swift:494);
+- LK:5213, :5582 and :7815;
+- the snapshot in `DestroyHandlerStep` (LK:6991) and in `InitializeResolving` (LK:7149).
+
+**Ports:**
+- `runSyncPhaseInTurn` (LK:6169, KeeperModel+Drivers.swift:161);
+- `runSettlePhaseInTurn` (LK:7662, after `let copy = state` at :7647).
+
+Both requirements are already generic over `S` (LandKeeperTransport.swift:198, :327).
+
+**Others:**
+- `state.clearDirty()` (LK:6005, :7678);
+- `liveStateHash`;
+- `KeeperModel.init(state:landRandom:)` (KeeperModel.swift:257, called at LK:1195);
+- the replay reads: `stateAfter = model.state` (ReplayLegacy:403) and `replayPassObserver: (Int64, State)` (LK:453, set at ReplayLegacy:486).
+
+How each is reached after step 4 is in §4.4's table.
+
+## 4. Shape
+
+### 4.1 The keeper
+
+- `LiveLandTurns: TurnActor` is non-generic, with `M = KeeperModel`, so its step path is compiled concrete in `SwiftStateTree` (P3/P4 arm C).
+- `LandKeeper<State>` stays a public generic actor and the land's typed API:
+  - its init builds `LandOps` from the definition and erases the initial state;
+  - its State-returning reads (`currentState()`, `currentStateLocated()`, the replay observer) cast once at the edge, with `as! State`. The cast can't fail, because the keeper built the state from that type;
+  - every other entry forwards. P12 prices the forwarding (§12).
+- The nested types move to the top level as non-generic `Keeper…` types (step 1). The public ones (`LifecycleKind`, `PendingLifecycleItem`, `PendingAction<ID>`) move outright, and their users follow in the same PR (§11). **No typealias keeps an old `LandKeeper<State>.X` spelling** (Code-1's item 1): rev 2b's §7 line that said typealiases would keep them is withdrawn, and step 1 and §7 agree.
+- `KeeperSettleTurnOutcome.settled` carries `any StateNodeProtocol` inside the keeper. The facade's `settleTurn` (LK:1743) maps every case to `LandSettleTurnOutcome<State>`, which its Transport caller reads (TransportAdapter.swift:6522), until step 8 erases that caller too (§3.1).
+- No macro and no generated actor (§4 of rev 2b, upheld). D25 (§9) leaves the `@TurnMachine` macro to #954.
+
+### 4.2 The four stages and the verdict
+
+| Stage | When | Reads | Writes | Fails | Async |
+|---|---|---|---|---|---|
+| decode | framework, at intake (live) or record read (replay) | the payload | no | a payload that doesn't decode is dropped or refused, as today | no |
+| prepare | at admission, in the turn that takes the input | `State`, the input, `ValidateContext` | no | **can't** | no |
+| resolve | the resolvers prepare returned, as one job off the actor | services | no | **throws**: the only stage that does | yes |
+| validate | in the applying turn, against the **current** state | `State`, the input, the outputs, `ValidateContext` (CanJoin: its scoped `LandContext`, §4.5) | no | returns `.refuse(error)`; can't throw | no |
+| apply | right after an `.accept`, in the same call (§4.4) | | `inout State`, `LandContext` (events, sync, random) | **can't** | no |
+
+The verdict is a public generic enum:
+
+```swift
+/// What `validate` decides (#1097): the input happens with this plan, or it is refused.
+public enum Verdict<Plan> {
+    case accept(Plan)
+    case refuse(any Error)
+}
+/// `JoinDecision` crosses actors (rev 3.1, Review MF-1); `any Error` is `Sendable`.
+extension Verdict: Sendable where Plan: Sendable {}
+extension Verdict where Plan == Void {
+    /// `.accept` with nothing to pass to `apply`.
+    public static var accept: Verdict<Void> { .accept(()) }
+}
+extension Verdict {
+    /// A plan computed by code that throws: a throw becomes the refusal. Before the write, as
+    /// every refusal is.
+    public init(catching body: () throws -> Plan)
+}
+/// CanJoin's verdict: the player admitted, or the refusal.
+public typealias JoinDecision = Verdict<PlayerID>
+extension Verdict where Plan == PlayerID {
+    public static func allow(playerID: PlayerID) -> Self { .accept(playerID) }
+    /// The message is the router's for a denial today ("Join denied", LandRouter.swift:1184).
+    public static func deny(reason: String?) -> Self { .refuse(JoinError.custom(reason ?? "Join denied")) }
+}
+```
+
+- **`Plan` is unconstrained; `Verdict` is `Sendable` when its plan is** (rev 3.1, Review MF-1). Rev 3 said `Verdict` never crosses an actor. A plan doesn't: validate and apply run in one call (§4.4). But `JoinDecision` does: it is stored in the `Sendable` structs `KeeperJoinDecided` and `KeeperJoinOutcome` (KeeperJoinTypes.swift:26–37), carried by `KeeperReply.join`, and returned from `LandKeeper.join` and `LandKeeperProtocol` (LK:1828–1860, LandKeeperProtocol.swift:24–30). The conditional conformance compiles with `Plan` unconstrained (P13), so there is still no `Plan: Sendable` source break.
+- **`.refuse` carries the error the caller gets.** It is the error `validate` throws today, with the same mapping per entry (§4.5).
+- **`JoinDecision` keeps its constructors, not its patterns.** `.allow(playerID:)` and `.deny(reason:)` are now static helpers, so every construction compiles unchanged, but they can't be patterns. The 22 `case .allow` / `case .deny` match sites (5 in Sources, 17 in Tests) become `.accept(let id)` / `.refuse(let e)` (§11). After §4.5's routing most of the Sources sites go.
+- **`Verdict` is the type #954 uses** (D26): a chain link's validate returns it.
+
+**The invariant** (the maintainer's foundation rule, 2026-12-06, rev 3.3). For every handler, and every link of a #954 Flow, **validate and apply run back-to-back in one turn segment: the framework never awaits between them.** Async work goes before validate (prepare and resolve) or after apply (an effect the apply issues, a sink). A design that collides with the rule is reshaped to fit; it never re-runs validate and never adds an exception. §4.6's takeover is the first case reshaped. The guards:
+- **structural:** a validate closure is called only from the entry's `validateApply` (§4.4) and the join entry's `decideApply` (§4.6), both non-`async` methods called from a turn body, itself a non-`async` `mutating func` ("a segment never awaits", LK:2611);
+- **lint** (step 3, beside the SwiftSyntax turn rules): a validate closure stored in an entry is called only from those methods, and neither is ever `async`;
+- **debug:** the turn driver asserts at each await it performs that no verdict is open (a counter on the turn side, raised when a validate returns and lowered when its apply or refusal finishes), so a later change that splits the two fails in every debug test that crosses it.
+
+**The inference rule (P11 and P13, cases C1–C16).** In a multi-statement `validate`, Swift solves the statements in order. So a `return .refuse(e)` before the first `return .accept(x)` leaves `Plan` uninferred: "generic parameter 'Plan' could not be inferred". Today's throwing form doesn't have this problem, because `throw` carries no type (C8 compiles). P13 gives the same split in the chain spelling, with `@Sendable` stage closures under `-swift-version 6`:
+
+These spellings fail:
+- C1–C4, C7: guards that refuse, then accept;
+- C6 (a chain outside a builder): "cannot infer type of closure parameter 'plan'";
+- C12: the same in a resolver form.
+
+These compile with no annotation:
+- C9: the accept first;
+- C11: an `if` expression;
+- C13: the no-plan form, `Verdict<Void>`;
+- C14 and C16: `Verdict { … }` around throwing guards.
+
+These compile with one annotation:
+- C5: `-> Verdict<P> in`;
+- C10: apply's plan parameter typed;
+- C15: one `Verdict<P>.refuse`.
+
+**The documented forms (the maintainer, Q5, 2026-12-06).** A guard-first validate writes `-> Verdict<P> in`; that is the primary form in the docs. `Verdict { … }` around throwing guards is the secondary form, for migrating today's throwing validates. The migration (§11) uses whichever keeps a site's body unchanged.
+
+### 4.3 Every entry's forms, in the chain spelling (the maintainer, 2026-12-06)
+
+**The rule.** A handler's stages are a one-link chain. The entry's call starts it (`HandleAction(X.self)`, `OnInitialize()`, `CanJoin()`), and one method call, named after the first stage present, takes every stage as a trailing closure: `.prepare { } validate: { } apply: { }`, `.prepare { } apply: { }`, `.validate { } apply: { }`. The closure-only call, `HandleAction(X.self) { state, action, ctx in }`, stays as the apply-only shorthand: it is today's form, unchanged.
+
+**Two kinds of default, kept apart.**
+- **Omitted stages.** A stage left out takes the framework's default: no `prepare`, nothing is resolved; no `validate`, the input is accepted with no plan (`Verdict<Void>.accept`); the closure-only call is apply alone. So every chain ends in `apply` (CanJoin: in `validate`). A chain's start alone is not a node: `HandleAction(X.self)` with no stage doesn't build (P13 `MNC_BARE_START`: "no exact matches in call to static method 'buildExpression'").
+- **Framework-default exits** (Main's wording of the maintainer's line, clarified 2026-12-06). These are #954's chain exits: `onDrain`, `onSuperseded`, `onCancelled` and `onFailure`. A #954 Flow writes all four. A handler, a one-link chain, gets them from the framework, as today's behaviour:
+  - drain: the caller gets today's refusal for a land that is closing (the `landClosed`-style answer);
+  - failure (a resolve that throws, or a validate that refuses): the caller gets that error (§4.5);
+  - superseded and cancelled: today's behaviour, unchanged.
+
+  #1097 adds no exit and changes none. When #954 adds the chain's exits, a handler's are these defaults.
+
+`Rk` stands for k resolvers:
+
+| k | `prepare` returns | outputs passed on (`Outk`) |
+|---|---|---|
+| 1 | `R1?` | `R1.Output?` |
+| 2 | `(R1?, R2?)` | `(R1.Output?, R2.Output?)` |
+| 3 | `(R1?, R2?, R3?)` | `(R1.Output?, R2.Output?, R3.Output?)` |
+
+Every resolver form returns `ResolvingNode<Node, Services>` with `Rk.Dependencies == Services`, as today. Every closure is `@escaping @Sendable`, as today. The starts take `fileID: String = #fileID, line: Int = #line`, which the chain carries to the node as its `site`. S is `State`.
+
+| Entry | Forms (count) | Start and methods (the exact closure types) |
+|---|---|---|
+| `HandleAction` | 9: k = 0, 1, 2 × (apply only, plan, no plan) | shorthand `HandleAction(_: A.Type, fileID:line:, _ body: (inout S, A, LandContext) -> A.Response) -> AnyActionHandler<S>`. Start `HandleAction(_: A.Type, fileID:line:) -> ActionChain<A>`; `ActionChain<A>.validate(_: (S, A, ValidateContext) -> Verdict<Plan>, apply: (inout S, A, Plan, LandContext) -> A.Response) -> AnyActionHandler<S>`; the same with `Verdict<Void>` and `apply: (inout S, A, LandContext) -> A.Response`; `.prepare(_: (S, A, ValidateContext) -> Rk, apply: (inout S, A, Outk, LandContext) -> A.Response)`; `.prepare(_:validate: (S, A, Outk, ValidateContext) -> Verdict<Plan>, apply: (inout S, A, Outk, Plan, LandContext) -> A.Response)` and the `Verdict<Void>` variant, each `-> ResolvingNode<AnyActionHandler<S>, Services>` |
+| `HandleEvent` | 3: apply only, plan, no plan | shorthand `(_: E.Type, …, _ body: (inout S, E, LandContext) -> Void)`; `EventChain<E>.validate(_:apply:)` with `Verdict<Plan>` / `Verdict<Void>`. **No `prepare`** (Q4): `EventChain` has no such method (P13 `MNC_EVENT_PREPARE`: "value of type 'EventChain<Chat>' has no member 'prepare'") |
+| `HandleServerInput` | 3 (no resolvers) | as HandleEvent, on `ServerInputChain<I>` |
+| `OnInitialize` | 12: k = 0–3 × (apply only, plan, no plan) | shorthand `OnInitialize(fileID:line:, _ body: (inout S, LandContext) -> Void) -> LifetimeDirective<S>`. Start `OnInitialize(onResolverFailure: InitializeResolverFailure = .failLand, fileID:line:) -> InitializeChain`; `.validate(_: (S, ValidateContext) -> Verdict<Plan>, apply: (inout S, Plan, LandContext) -> Void)` and the `Verdict<Void>` variant; `.prepare(_: (S, ValidateContext) -> Rk, apply: (inout S, Outk, LandContext) -> Void)`; `.prepare(_:validate: (S, Outk, ValidateContext) -> Verdict<Plan>, apply: (inout S, Outk, Plan, LandContext) -> Void)` and the `Verdict<Void>` variant. Inside `Lifetime {}`, as today. `onResolverFailure:` moves from the resolver forms to the start; it is used at 4 sites in Tests and Examples |
+| `OnFinalize` | 4: apply only; prepare + apply, k = 1–3 | shorthand as OnInitialize's; `FinalizeChain.prepare(_: (S, ValidateContext) -> Rk, apply: (inout S, Outk, LandContext) -> Void)`. Inside `Lifetime {}` |
+| `HandleJoin` (step 6, §4.6) | 12: k = 0–3 × (validate only, apply only, validate + apply) | shorthand `HandleJoin(fileID:line:, _ body: (inout S, LandContext) -> Void)`: apply only, admitting the session's player. Start `HandleJoin(fileID:line:) -> JoinChain`; `.validate(_: (S, PlayerSession, ValidateContext) -> JoinDecision)` and `.validate(_:apply: (inout S, LandContext) -> Void)`; `.prepare(_: (S, PlayerSession, ValidateContext) -> Rk, apply: (inout S, Outk, LandContext) -> Void)`, `.prepare(_:validate: (S, PlayerSession, Outk, ValidateContext) -> JoinDecision)` and `.prepare(_:validate:apply: (inout S, Outk, LandContext) -> Void)`. Until step 6, `CanJoin` and `OnJoin` keep today's forms |
+| `HandleLeave` (step 6) | 4: apply only; prepare + apply, k = 1–3 | shorthand `HandleLeave(fileID:line:, _ body: (inout S, LandContext) -> Void)`; `LeaveChain.prepare(_: (S, ValidateContext) -> Rk, apply: (inout S, Outk, LandContext) -> Void)`; `ValidateContext` carries the leaver's identity. A leave can't be refused: no validate. Until step 6, `OnLeave` keeps today's forms |
+| `Tick`, `StateSync`, `DestroyWhenEmpty`, `AfterFinalize` | unchanged | no stages: a tick and the destroy handler must happen; sync and AfterFinalize read only |
+
+- **Why OnFinalize and HandleLeave have no validate.** Each must happen: the land is ending (OnFinalize); a leave always happens (HandleLeave). HandleJoin has one: it is today's CanJoin decision (§4.6).
+
+  A refusal would have nothing to act on. They have prepare and apply.
+- **Counts.** PR B leaves 43 forms, as today: HandleAction 9, HandleEvent 3, HandleServerInput 3, OnInitialize 12, OnFinalize 4, and the untouched OnJoin 4, OnLeave 4, CanJoin 4. Step 6 replaces CanJoin's and OnJoin's 8 with HandleJoin's 12, and OnLeave's 4 with HandleLeave's 4: 47 forms. Rev 3's 49 included HandleEvent's 6 resolver forms, which Q4 drops. Each entry gains its chain start and chain type, a `struct` holding the site and, for OnInitialize, `onResolverFailure`.
+- **The Plan/Void pair and the error path** (Code-2's #954 P9, through Main). Single handlers keep the pair (`Verdict<Plan>` with a plan-taking apply, `Verdict<Void>` with a plan-free apply) and an unannotated validate. P13's E1–E3 put 16 handlers in one `Rules`, alternating unannotated ternary validates of both kinds, with one broken apply (`dx + "x"`) at the ninth: the error lands on that handler ("cannot convert value of type 'String' to expected argument type 'Int'") in 0.317 s unannotated (E1), 0.303 s annotated (E2), against 0.249 s with no error (E3). So a handler, a one-link chain, keeps the shorthand. A link of a multi-link #954 Flow writes its verdict type (`-> Verdict<P> in`), in line with "seam types written out": that is #954's rule, and both plans state it in these words.
+- **P13 models the whole set** in one module: the chain types, the real builder nesting (handlers inside `Rules {}`, OnInitialize and OnFinalize inside `Lifetime {}`), `@Sendable` closures and the `fileID:`/`line:` defaults, and a land of 26 nodes using every form, unannotated except where §4.2's rule needs `-> Verdict<P> in`. Results:
+  - typecheck 0.217–0.237 s (median 0.226 s); the same file without the land takes 0.146–0.156 s (median 0.148 s);
+  - the slowest single expression is 4 ms (the budget is 200 ms, the method of the DSL plan's D0 #4);
+  - a throwing body in `validate`, `prepare` or `apply` doesn't compile ("invalid conversion from throwing function …");
+  - another State's node is refused; an event's `prepare` and a bare start don't build.
+
+  P13 is still a model. PR B runs `-warn-long-expression-type-checking=200` on the real test targets (Review's should).
+
+### 4.4 The storage: one erased entry per handler, and LandOps
+
+**In the definition (step 2).** Each staged node holds its stages in one entry value, typed on the land's `State`, the input, the outputs, the plan and the output, and stored behind a protocol whose methods are generic over the state (Review MF-4):
+
+```swift
+/// What one entry's validate-then-apply did (#1097).
+package enum EntryRun<Output> {
+    case applied(Output)
+    case refused(any Error)
+    case wrongType            // the payload isn't this entry's type (the decode stage's check)
+}
+
+/// One staged entry (action, event, server input, OnInitialize, OnFinalize, OnJoin, OnLeave),
+/// erased on everything but the state, which its methods take generically: the same entry is
+/// called with `T == State` (step 3, the typed model) and on an opened existential (step 4).
+package protocol StagedEntry: Sendable {
+    /// Its resolvers' names, services type and site, for registration. Non-generic: today's
+    /// `ResolverDeclaration<Input>` also stores the typed build, which stays in `prepare`.
+    var declaration: ResolverDeclarationInfo? { get }
+    /// prepare: the resolvers to run; empty when the entry declares none. Reads; can't fail.
+    func prepare<T: StateNodeProtocol>(_ state: borrowing T, _ input: any Sendable, _ ctx: ValidateContext) -> [any AnyResolverExecutor]
+    /// Decodes the outputs once, validates against the current state and, on an accept, applies
+    /// in the same call: the plan never leaves it.
+    func validateApply<T: StateNodeProtocol>(_ state: inout T, _ input: any Sendable, _ ctx: LandContext) -> EntryRun<any ResponsePayload>
+}
+
+/// The join's entry (step 6, §4.6): prepare, then validate and apply in one call (§4.2's invariant).
+package protocol JoinEntry: Sendable {
+    var declaration: ResolverDeclarationInfo? { get }
+    func prepare<T: StateNodeProtocol>(_ state: borrowing T, _ session: PlayerSession, _ ctx: ValidateContext) -> [any AnyResolverExecutor]
+    /// In the join's input turn: validate (pure), then `admit` (the framework's in-segment steps:
+    /// the slot, the player limit, the insert, returning the apply's context or a refusal), then
+    /// the join's write (today's OnJoin). Nothing awaits inside.
+    func decideApply<T: StateNodeProtocol>(_ state: inout T, _ session: PlayerSession, _ outputs: JoinOutputs, _ ctx: ValidateContext,
+                                           admit: (inout T, PlayerID) -> Result<LandContext, JoinError>) -> Result<PlayerID, any Error>
+}
+/// What the join's prepare resolved, read once and kept from the resolve to the apply.
+package struct JoinOutputs: Sendable { let held: [String: HeldResolverOutput] }
+/// A resolver set's registration facts, non-generic (Review's should on rev 3.1).
+package struct ResolverDeclarationInfo: Sendable { let names: [String]; let servicesType: Any.Type; let site: String? }
+
+/// The one implementation, built by the DSL's chain methods; `Out` is the outputs' tuple (`Outk`).
+package struct TypedEntry<S: StateNodeProtocol, I: Sendable, Out, Plan, R>: StagedEntry {
+    let prepareStage: (@Sendable (S, I, ValidateContext) -> [any AnyResolverExecutor])?
+    let outputs: @Sendable (LandContext) -> Out                 // reads the slots once
+    let validate: @Sendable (S, I, Out, ValidateContext) -> Verdict<Plan>
+    let apply: @Sendable (inout S, I, Out, Plan, LandContext) -> R
+    let respond: @Sendable (R) -> any ResponsePayload         // an action's response; `Void` → the empty one
+
+    package func validateApply<T: StateNodeProtocol>(_ state: inout T, _ input: any Sendable, _ ctx: LandContext) -> EntryRun<any ResponsePayload> {
+        precondition(T.self == S.self)
+        guard let i = input as? I else { return .wrongType }
+        let out = outputs(ctx)
+        return withUnsafeMutablePointer(to: &state) {
+            $0.withMemoryRebound(to: S.self, capacity: 1) { s in
+                switch validate(s.pointee, i, out, ValidateContext(ctx)) {
+                case .refuse(let e): return .refused(e)
+                case .accept(let plan): return .applied(respond(apply(&s.pointee, i, out, plan, ctx)))
+                }
+            }
+        }
+    }
+    // prepare<T> is the same rebind through withUnsafePointer.
+}
+```
+
+- **How it is called.** Step 3, with the model still typed: `entry.validateApply(&model.state, action, ctx)`, `T == State`. Step 4, with `model.state: any StateNodeProtocol`: a generic helper `func run<T: StateNodeProtocol>(_ s: inout T, …) -> EntryRun<…> { entry.validateApply(&s, …) }` called as `run(&model.state, …)`, which SE-0352 opens in place. P13's `POS_RUN` runs both on one entry: "typed: refused: notFound gold: 5", "typed: applied: true gold: 2", "opened: applied: true gold: 2", "opened: wrong type".
+- **The same entry at validate and at apply.** They are one call, so there is nothing to select twice, and the plan stays typed inside it: rev 3's plan-as-`Any` box and its paragraph go.
+- **The outputs are read once** (Review's should): `outputs(ctx)` reads the resolver slots once per input and passes the same value to validate and apply. On replay that is one decode and at most one warning per output, as today's two-stage forms (LandDSL+Resolvers.swift:101–104).
+- **The typed response.** `apply` returns the action's `A.Response`; `respond` boxes it as `any ResponsePayload`, the form `AnyActionHandler.invokeTyped` returns today (LandDefinition.swift:391). An event, a server input and a lifecycle entry return `Void`.
+- **The join** (step 6) has the framework's in-segment steps between its validate and its apply (the slot, the player limit, the insert), passed in as `admit`, a synchronous closure; the takeover's wait precedes prepare (§4.6), so nothing awaits between them. Until step 6, PR B stores today's CanJoin closure (throwing, read-only) and OnJoin closure in two package entries of the same protocols' shapes, so PR C can erase them without a public change.
+- **What P13 doesn't model** (Review's should): the registration metadata, the `ResponsePayload` bridge, `JoinEntry.prepare` and an accepted join. PR B's unit tests cover the first three on the real types; step 6's tests the join.
+- **The forms with no validate** store an always-accept validate, `.accept(())`.
+- **`.wrongType` keeps each kind's current answer:**
+  - an action refuses with `LandError.invalidActionType`, as `makeActionHandler` throws today;
+  - an event is skipped and logged. That is the `Bool` contract of `invokeDecoded` (LK:6534–6543), not a refusal (Review MF-1 of rev 2);
+  - a server input traps, as `ServerInput.swift`'s precondition does.
+- **The validate context.** Every stored validate takes `ValidateContext`; the entry builds it from the step's `LandContext` (`ValidateContext(ctx)`), as `TypedEntry.validateApply` shows (nit). From step 6 that includes the join's, which no longer takes a `LandContext` (§4.6). Until then, CanJoin's package entry keeps today's scoped `LandContext`.
+- **Public and package.** The protocols, `TypedEntry` and `EntryRun` are `package`. The public surface is the chain methods of §4.3 and the nodes they return; the nodes' stored entry is `package` (§7). The public `AnyActionHandler` and `AnyClientEventHandler` inits (LandDefinition.swift:311, :418), which delegate to the fused package inits PR B removes, go too: a node is built by the DSL only. Nothing in Tests or Examples calls them (`grep` at 51ed25b4: 0 sites).
+- **The fused closures go:**
+  - `AnyActionHandler.handler`, `AnyClientEventHandler.handler/.decodedHandler`, `AnyServerInputHandler.handler`, `InitializeHandler.invoke`, `OnJoinNode.handler`, `OnLeaveNode.handler`, `CanJoinNode.handler`;
+  - the package fused inits (LandDefinition.swift:262/335/430, ServerInput.swift:96);
+  - and with them, the one test that builds one: `LandRandomStepTests.swift:433` ("draws before a handler throws are kept") can't be expressed any more and is deleted, not rewritten (Review's should).
+- **The public invokers** `AnyActionHandler.invoke` / `invokeErased` (LandDefinition.swift:373–388) and `AnyClientEventHandler.invoke` go too (public change, §7). Their 5 test users (§11) call the entry.
+
+**LandOps (step 3)**, built once per land from the `LandDefinition<State>` in `LandKeeper<State>.init`, is non-generic. It holds:
+- per entry (keyed as today), its `any StagedEntry` / `any JoinEntry`, taken from the definition's nodes as they are: the erasure point is the entry, built once by the DSL;
+- the state's metatype and its `init()` (the refused read's fallback, the model's init);
+- the adapter's per-type factories (§5);
+- the definition's non-generic parts: id, config, registries, intervals, the services type, `duplicateHandlers`, `clientEventMismatches`, `unrecognizedNodes`, `resolverDeclarationProblems`;
+- **the edges rev 3 missed** (Review MF-5):
+  - **the server inputs:** per declared type, its `ObjectIdentifier` and its typed decoder from the record form, so the identity check of LK:3920–3922 (`ObjectIdentifier(handler.inputType) == ObjectIdentifier(type(of: input))`) and replay's decode run on LandOps, not on `LandDefinition<State>`;
+  - **the registration check:** `SyncRegistration.cachedProblems(State.self)`, computed once at the build and stored as its result; `acceptsServices` as the definition's erased closure (`(Any) -> Bool`, LK:7085–7090); the declared services type's name. The check of LK:7077–7104 then reads only LandOps and the keeper's config;
+  - **the owner:** `LiveLandTurnsOwnerBox` (LiveLandTurns.swift:81–96) becomes non-generic: `weak var stored: AnyObject?` with the same lock and `hadKeeper`, its `isReleased` answer unchanged. It hands out the object itself, because the port's witness `runsSyncPhaseInTurn(of: AnyObject)` (LandKeeperTransport.swift:91) is compared with `===` by the adapter (TA:134); passing an `ObjectIdentifier` would change that public witness (Review's should). The core never calls the keeper through it;
+  - **`LandKeeper.definition`** stays a stored property of the facade, typed. Nothing in the core reads it after step 4: its reads in the machine (`behavior.definition`) move to LandOps' fields above, which step 4's PR lists by site.
+
+The state is reached as follows:
+
+| Use | How | Sites |
+|---|---|---|
+| validate + apply (writes) | the entry's `validateApply<T>`, on the model's state opened in place (SE-0352): `precondition(T.self == S.self)`, then `withMemoryRebound(to: S.self)`, a rebind to the identical type (rev 2b (b), P8: 663 instructions, 0 mallocs boxed at -O) | every handler call of §3.2 |
+| prepare, CanJoin, the sync handler (reads) | the existential opened as `T`, then the same identity rebind through `withUnsafePointer` | §3.2's by-value calls and resolver builds |
+| AfterFinalize (read across an await) | cast to an owned `S` (`as! S`) before the await (§3.1) | ReplayLegacy:1013, LiveLandTurns.swift:609 |
+| `clearDirty`, hash and snapshot, the sync and settle ports, `ResolverContext.currentState` | no entry: SE-0352 opens the existential at the generic call, or the value is already `any StateNodeProtocol` | LK:6005/7678, `liveStateHash`, LK:6169/7662, `makeResolverContext` |
+| `State()` | the stored metatype's `init()` | the refused read's fallback, the model's init |
+
+**What the split buys.** The write runs in one non-throwing call after a non-throwing validate. Since the throwing closures are gone, the existential is never left half-written by a throw, whatever the open-in-place shape's soundness argument.
+
+**The tests that pin it** (step 3, so the same test runs on the typed model in step 3 and on the erased one in step 4):
+- buffer identity: a state with a reserved-capacity array, and an apply that writes a fixed index. The buffer's base address is unchanged across an accepted action at -Onone; only the address is held;
+- stage order: a refusal writes nothing and runs no apply; an accept runs apply once with the plan validate returned and the outputs read once. P13's `POS_RUN` is that test's shape.
+
+### 4.5 Behaviour per entry (what changes for a caller)
+
+**Three outcomes, kept apart** (Review's should on #87):
+- **a refusal:** validate returned `.refuse(e)`; nothing was written; the caller gets `e`;
+- **an apply:** the write, which can't fail;
+- **a later land failure:** an accepted input that writes and then fails after the write, as today: its response encode (`.responseEncode`, TA:5850–5862) or its sync, closes the gate and ends the land, with the write kept (there is no rollback). #1097 doesn't change this. #87's "closed by types" covers the handler's own stages only: none can throw after it writes.
+
+| Entry | A refusal (`.refuse(e)`) | What changes |
+|---|---|---|
+| action | the caller gets `e`, as for a `validate` throw today (`ACTION_HANDLER_ERROR`; a tick land's caller had its ACK). Recorded before validate, as today, so replay refuses it the same way | `resolvers:` → `.prepare { }`; the chain spelling |
+| client event | tickless: an error payload to the client; tick: logged, as today | **no resolver forms and no prepare stage** (the maintainer, Q4): events are notifications; work that needs a resolver uses an action. The record is unchanged. The docs state the rule |
+| server input | the input fails alone, nothing written, recorded, as today | the chain spelling |
+| OnInitialize | the initialization fails, as a `validate` throw does today (`JOIN_DENIED`, retryable, no destroy handlers) | `resolvers:` → `.prepare { }` |
+| join and leave | unchanged in PR B | step 6 merges CanJoin and OnJoin into HandleJoin and renames OnLeave to HandleLeave (§4.6) |
+| OnFinalize | n/a | `resolvers:` → `.prepare { }` |
+
+### 4.6 The join handler (rev 3.2, new: a plan change, to be read in full)
+
+**Open for step 6's own plan round:** #1109 tracks the ten non-blocking items from Review's GO on rev 3.3.2 (issuecomment-7453095128). They are: the leave's end as the takeover waits on it; the attempt's ownership from intake to every end; takeover eligibility; the old socket on a refused takeover; the replay marker's layer and which joins are recorded; the observer's membership; the §4.2 guards' precision; the inventory; §7's completeness; and a nit. They belong to step 6, its own PR after PR C, not to PR C. This section is settled in that round.
+
+**The direction** (the maintainer, 2026-12-06, through Main). CanJoin and OnJoin merge into one join handler, a one-link chain like an action. Every resolve runs before any write, so the window in which a player is inserted while its OnJoin resolvers are still pending disappears, and with it the rollback case. It lands in step 6, with #769 R3.
+
+**Today, at 51ed25b4** (the order, read from the code; Probes, "the join's order"):
+1. J1, the CanJoin request: CanJoin's resolvers run as a job (`runCanJoinResolvers`, LK:1878).
+2. J2, `joinDecide` (LK:7700): CanJoin (LK:7714, a scoped `LandContext` with a detached generator), the stale-join refusal (#234), the drain refusal, the player limit (LK:7750, `roomIsFull`), the rejoin reservation and the arrival token.
+3. J2b, `joinKickCheck` (LK:5295), after the join hold: the fence, then the kick decision (LK:5314) or the wait for a previous leave (`awaitLeave`).
+4. The kick, the old session's leave with its OnLeave (LK:1911), or the wait (`awaitLeaveEnd`).
+5. J2c, `joinAfterKick` (LK:5340): the fence again, and the slot by identity.
+6. J3, `joinInsert` (LK:5368): the entry is inserted; if OnJoin declares resolvers, they are requested now (LK:5434) and the entry is marked `onJoinPending`.
+7. The OnJoin resolvers run as a job. On failure, `onJoinResolversFailed` (LK:5537) removes the entry: the rollback.
+8. J4, `joinAppend`: the OnJoin input is appended (recorded as the `"join"` lifecycle event with its `resolverOutputs`, ActionRecorder.swift:422), and applied in input order.
+
+So CanJoin already precedes any kick today; what moves is step 7, from after the insert to before J2.
+
+**The shape.**
+
+```swift
+HandleJoin()
+    .prepare { state, session, ctx in (Profile(id: session.playerID), Ban(id: session.playerID)) }   // today's CanJoin and OnJoin resolvers together
+    validate: { state, session, outputs, ctx -> JoinDecision in                                        // today's CanJoin decision; pure
+        guard outputs.1 != true else { return .deny(reason: "banned") }
+        return .allow(playerID: PlayerID(session.playerID))
+    }
+    apply: { state, outputs, ctx in state.players[ctx.playerID] = PlayerInfo(level: outputs.0 ?? 1) }  // today's OnJoin write
+```
+
+**The rule** (§4.2's invariant): **nothing awaits between a validate and its apply.** Rev 3.2's re-run of validate after a framework wait is withdrawn. A join is an input, like an action: its async part (prepare and resolve) comes first, and validate and apply run in the join's input turn, in one segment.
+
+**The takeover** (rev 3.3; Review's early input on rev 3.2, through Main). A takeover is a join of a player who already has an entry: a reconnect from a new connection. Today OnJoin's resolvers run after the kick's leave (steps 4 and 7 above), so the rejoin's resolver reads what the old session's OnLeave saved. Rev 3.2 put every join resolver before J2, so before the kick: the rejoin would load the data as it stood before the old session's save, a lost update. Rev 3.3 orders the handoff as the classic does (a session handoff drains the old owner's writes before the new owner reads; Orleans completes a grain's deactivation, `OnDeactivateAsync`, before it places a new activation of the same identity): **the old session's leave completes fully before the new join reads anything.**
+
+The order after step 6:
+1. **intake**, in the turn that takes the join: the arrival token (newest wins, #940), the stale-join and drain refusals, the identity check (below). If the session's verified `PlayerID` has an entry, or a leave of it is in flight, the takeover starts: the old entry's leave is submitted as an ordinary leave (its entry removed in that segment, as L1 does today) and the place is reserved for the joiner (the rejoin reservation, kept).
+2. **the wait**, if a takeover started: for the old leave's **end**, applied or dropped. The leave runs its `HandleLeave` prepare, resolve and apply in input order (the leave below); its window marker ends on both outcomes (`endLeaveInFlight`, LK:4751, called from the append, the drop and `leaveResolversFailed`, LK:5224). This await precedes the join's prepare; nothing of the join has validated.
+3. **prepare and resolve**, after the fence (a newer attempt of the player arrived meanwhile: `.superseded`): every join resolver, from the session, in one job. A failure refuses the join (the throw route below); nothing was inserted.
+4. **the join input's turn**, one segment (tickless: its own input turn; tick land: a tick turn, in input order):
+   1. the drain refusal and the fence;
+   2. **validate**, on the current state, with the outputs. A refusal ends the join here, with nothing written;
+   3. the accepted `PlayerID`'s slot: if it has an entry, **or a leave of it is in flight** (its entry already removed in L1, its apply not yet run), the join is refused with `JoinError.alreadyJoined` (new). This happens when validate mapped the session to another player, or when an entry or a leave arrived since intake. Today J2c checks both (LK:5356 the leave in flight, LK:5359 the entry). No takeover and no wait start inside the turn: either would put an await between validate and apply (§4.2)
+   4. the player limit (`roomIsFull`), counting the reservation;
+   5. **the insert** and the join's **apply** (today's OnJoin write), then the admission through the transport port, in this segment, as today's live join admits in its step (K2-3).
+
+**The maintainer's confirmation** (2026-12-06, through Main, on rev 3.3.2): the takeover's three costs are accepted as this section states them:
+1. a takeover whose validate refuses leaves the player with no session;
+2. an unverified rejoin of a live entry is refused by default, with `AccessControlConfig.unverifiedTakeover` as the opt-in;
+3. after a dropped old leave the join proceeds, and `ValidateContext.takeover` tells the land.
+
+**User docs** (step 6, the join guide), from the same decision: a check whose failure should keep the old session (a ban, the account's state) belongs at intake, in the host's `AuthInfoResolver` or the adapter's session. That runs before the takeover starts. In validate the check runs after the old session has left.
+
+**A dropped old leave** (Review's should on rev 3.3). Today a leave whose resolvers fail or pass their deadline is dropped: its write doesn't run, its sequence is a gap, and the metric counts it (`leaveResolversFailed`, LK:5224; ResolverDeadlineTests:349). In a takeover, the join **proceeds**: the old entry is already removed, so refusing the joiner would leave the player locked out and recover nothing the failed save lost; Orleans makes the same choice (a throwing `OnDeactivateAsync` still completes the deactivation). The land decides whether that is acceptable: the join's prepare and validate see `ValidateContext.takeover` (new: `nil`, `.applied` or `.dropped`), so a land that must not run on unsaved data refuses with its own error. **User docs** (step 6, the join guide): the handoff guarantee, that a rejoin reads what the old session's leave saved, holds only for a leave whose resolve succeeded.
+
+**What the takeover costs.** The old session goes before validate runs. A takeover whose validate refuses (the player was banned since the old session joined) leaves the player with no session, where today CanJoin refused before the kick and the old session stayed. Rev 3.3 accepts that: the joiner is the same verified player, whose newest connection is the one that counts (#940), and a refused player has no claim on the old session. Step 6's test pins it.
+
+**Lands without verified identity** (Main's question; my call). The takeover has to find the old entry at intake, before validate, by the session's `PlayerID`; so the session's `PlayerID` must be the player's, which only a verified identity says. Today `PlayerSession.isGuest` is true only with no token and no requested ID (TA:2214–2216): a join that names a `playerID` without a token is neither a guest nor verified. Step 6 adds `PlayerSession.isVerified` (public, default `false`).
+- **An unverified join whose `PlayerID` has a live entry is refused** at intake with `JoinError.alreadyJoined`, before prepare. "Treat it as a new player" can't work: its `PlayerID` collides with the entry, and validate would have to invent another. A takeover would let a client that only names a player evict that player's verified session; today the land's CanJoin could refuse it before the kick, and after rev 3.3 nothing runs before the kick. An unverified join of a player whose leave is in flight (the old connection already closed) isn't a takeover: it waits for that leave's end and proceeds, so a reconnect after a disconnect works by name as today.
+- **The opt-in** is the land's, in its `AccessControl` block (`AccessControlConfig.unverifiedTakeover`, default `false`; rev 3.3 had it on `NIOLandServerConfiguration`). It reaches the keeper through the definition's `LandConfig`, the way `maxPlayers` does, so it holds for a keeper hosted by NIO, by a test's `LandManager` or by none. A land whose clients are trusted (behind an authenticating gateway, the demos, tests) sets it and keeps today's takeover by name, with the cost above.
+- **Guests** get a fresh `PlayerID` at each join, so they never take over.
+
+**Who sets `isVerified`** (at 51ed25b4, every place a `PlayerSession` is built in Sources):
+- `TransportAdapter.preparePlayerSession` (TA:2161): `true` when the join has authenticated info (`authInfo ?? membershipCoordinator.authInfo(for:)`, TA:2169), so a token validated by the host's `AuthInfoResolver` (NIOLandHost.swift:637–661, NIOJWT.swift:235); `false` otherwise. Both the adapter's own join (TA:6125) and the router's (LandRouter.swift:1048, `sessionToAuthInfo`) build through it;
+- the adapter's `createGuestSession` (TA:929): `false`;
+- the legacy server-side joins by `PlayerID` (`LandKeeper.join(playerID:)`, LK:1790; `KeeperOwner.join(playerID:)`, KeeperOwner.swift:193): `true`: the server names the player;
+- `LandKeeper.join(session:)` (LK:1828) and `LandKeeperProtocol.join`: the caller's session as given; server code that builds a session and means a takeover sets `isVerified: true`;
+- the benchmarks' sessions (TransportAdapterSyncBenchmarkRunner.swift:263, TransportAdapterConcurrentStabilityBenchmarkRunner.swift:159): the default, `false`; they never rejoin a joined player;
+- `LandManager` and `LandTypeRegistry` build no session (they pass the adapter's or the caller's).
+
+**Who relies on reconnect by name without a token** (default `false`; the maintainer's confirmation pending, through Main). Neither demo authenticates (GameServer and DemoServer: "NIO has no JWT", GameServer/main.swift:24, DemoServer/main.swift:26), so their named joins are unverified:
+- **E2E:** `Tools/CLI/scenarios/game/test-join-supersede.json` (two clients with one `playerID`, #69/#92: a takeover by name) needs the GameDemo land's opt-in; `cookie/test-onjoin.json` names a `playerID` and step 6 checks whether it rejoins a live entry;
+- **the TypeScript SDK:** `join` sends an optional `playerID` (protocol.ts:1069–1096); its reconnect (session.ts:82, live/replay switching) rejoins after the old connection closed, so it waits for the old leave and proceeds, not a takeover. Step 6 runs its tests against the change;
+- **Swift tests:** every test that joins a joined player again by name without a token (the newest-wins and takeover tests: TransportAdapterNewestWinsTests, RoutedJoinSupersededTests, JoinReplacedDuringOnJoinTests, RejoinHoldsPlaceTests, the differential `second-session`) sets the opt-in on its land or a verified session; step 6 lists each.
+
+**The mapping lands lose the takeover** (Review's should on rev 3.3, a stated cost). A land whose validate accepts a `PlayerID` other than the session's (LegacyJoinAdmissionTests:30 `"mapped"`, LandRouterJoinAttemptTests:163) is refused with `alreadyJoined` when the mapped player has an entry: the takeover looks up the session's ID at intake, and none can start inside the turn. A land that needs both maps the identity before the keeper, in the host's `AuthInfoResolver` or the adapter's session, so the session's `PlayerID` is already the mapped one. The same holds while the mapped player is leaving: its leave in flight refuses the join with the same `alreadyJoined` (Code-2's cross-read of rev 3.3.1), where today's J2c waited for it. One case serves both. The race needs a mapping land and a leave in its window, and a client that retries after the refusal joins once the leave has applied. A second, retryable case would add public API for that window alone.
+
+**A tick land** (Main's question). The takeover's leave applies in a tick turn, as a leave input; the join's prepare and resolve start after it, so the join applies in a later tick turn, its validate and apply in that turn's one segment. They never share a tick turn.
+
+**What goes from the join path.** The kick in the middle of a join (J2b's kick decision, the awaited leave at LK:1911, J2c `joinAfterKick` and its second fence) and the join hold between the decision and the kick: the wait now precedes prepare. `onJoinPending`, `runOnJoinResolvers`, `onJoinResolversFailed` and the rollback go: nothing is inserted before the join's turn. **What stays:** the arrival fence, the rejoin reservation (now from the takeover's start to the join's turn), the leave window (`leavesInFlight`, which the takeover waits on).
+
+**The probe for "no await between validate and apply"** (Main asked for one with HoldPoints). It runs on step 6's code (on today's code the join has five awaits between CanJoin and OnJoin's write; Probes, "the join's order"):
+- **structural and debug:** §4.2's guards;
+- **the test** (step 6's acceptance): a takeover on a tickless land and on a tick land, with every keeper hold point on the join and leave paths (`LandKeeperHoldPoint.join`, `.leave`, `.actionJobStart`, `.turnRecord`, `.inputDrain`) installed as recording holds that release at once. The holds hit, in order, are recorded with markers from the join's validate and apply: none falls between them, and the old session's leave apply precedes the join's prepare.
+
+**Validate is pure** (Main's addendum, kept in rev 3.3). It never runs twice, but validate takes the read-only `ValidateContext` anyway, as every validate does: no random, no events, no sync requests, only `PureLandServices` (ValidateContext.swift:37–41). It must be deterministic on the state, the session and the outputs. This reverses rev 3.1's answer to rev 3's MF-3, which kept CanJoin's scoped `LandContext`. What today's tests pin there, and where each goes:
+
+| Test | What it pins in CanJoin | After step 6 |
+|---|---|---|
+| LandRandomStepTests:332 "CanJoin and the sync handler draw from copies" | CanJoin draws the land's next value from a detached copy | the CanJoin half is deleted (validate has no generator); the sync-handler half stays. Draws for a join go in apply, from the land's generator, recorded and replayed like OnJoin's today |
+| LandRandomStepTests:366 "CanJoin with a resolver takes its copy after the resolver; the recorded run replays" | the copy is taken after the resolver | deleted with the CanJoin draw; the "replays" half is covered by the join's apply drawing after its resolver, which the rewritten test asserts on a recorded run |
+| ReadOnlyHandlerOutputsTests:42–46, :155–161 | CanJoin's emits and sync requests are dropped and counted (8 = 3 CanJoins × 2 + the sync handler × 2) | CanJoin's emits are removed from the land (validate can't emit); the count becomes 2, the sync handler's. The test's land already emits from OnJoin, which becomes the join's apply |
+| AfterFinalizeRaceTests:108–112, :129 | the actor is held inside CanJoin's segment, which writes the output collector, while AfterFinalize emits off the actor | the held segment moves to the join's apply, which writes the collector (its emits are kept, not dropped). The assertions about AfterFinalize's emit stay (`destroyHandlerOutputsDropped == 1`, `lateStepOutputs == 0`); `readOnlyHandlerOutputsDropped == 2` goes |
+| HandlerServiceMarkerTests:65–69 | an observer's join on a replaying keeper runs CanJoin with its join services as an override, and CanJoin calls a sink (`MarkerStats.note()`) | a sink isn't pure, so validate can't call it. The test observes the override through the verdict instead: a pure marker service read in validate, which refuses unless the override is there. On a replaying keeper the observer's apply is skipped, as OnJoin is today, so validate is where the override is visible |
+
+**Replay.** The join's prepare returns every join resolver, so the `"join"` lifecycle record's `resolverOutputs` holds all of them, keyed by name as today.
+- **The takeover's record:** two records, in the order live ran them: the old entry's `"leave"` (with its resolver outputs), then the new entry's `"join"` (with all of its resolver outputs). The join takes its sequence when its input is appended, after its resolve, so after the leave's. No new field and no version bump; replay applies both as it applies a leave and a join today.
+- **Replay doesn't run validate,** as it doesn't run CanJoin today (LK:7711): it applies the join input with the recorded outputs.
+- **Old records** (Review's should on rev 3.2). Records made before step 6 hold only OnJoin's outputs in their `"join"` event, and CanJoin drew from a detached copy of the generator, which the land's sequence didn't see. So a pre-step-6 record does **not** replay after step 6 when its land's merged apply reads a former CanJoin resolver output (replayed as nil), or draws where its CanJoin drew (the draw now advances the land's generator): both show as a hash mismatch. Records do outlive a build: the record log carries a format version (`ReevaluationRecordLog.formatVersion`, 3.5 at 51ed25b4, ReevaluationRecordLog.swift:27), and a newer build replays an older minor. So step 6 adds a marker: the minor goes to 3.6, a 3.5 record still replays, and a mismatch found at or after a 3.5 record's first `"join"` event is reported with the cause ("recorded before #1097 step 6: CanJoin's outputs and draws aren't in this record"). The fixtures:
+  - **checked in:** only the differential goldens (`Tests/SwiftStateTreeNIOTests/Differential/Golden/`, 15 scenarios). DiffLand's CanJoin (DiffLand.swift:120) reads no resolver and draws nothing, so the goldens aren't of that kind; `second-session` (a takeover) changes with the takeover's order, and `refused-joins` with the refusal route, and step 6 regenerates both;
+  - **recorded in the test run:** the 4 files that declare both CanJoin and OnJoin with resolvers (ActionJobTests, KeeperCoreDifferentialTests, LandRandomStepTests, ResolverValueTests) and LandRandomStepTests:366 record and replay in the same run, so they re-record by themselves.
+
+**An observer's join on a reevaluation keeper** (Review's should on rev 3.2). Today a replay viewer's join runs CanJoin and CanJoin's resolvers, then skips OnJoin (LK:5411, `mode != .reevaluation`; OnLeave the same at LK:5175). After step 6 it runs the join's prepare, resolve and validate, and skips apply. So the former OnJoin resolvers (a profile load) run too, and their outputs are dropped. Rev 3.3 takes that cost (one extra resolve per viewer join) over a second, viewer-only prepare. Resolvers run off the turn, and a viewer join is rare. Step 6's HandlerServiceMarkerTests rewrite (the table above) asserts the resolve ran and the apply didn't.
+
+**What the tests lose** (step 6 lists each case and whether its behaviour still exists): the OnJoin-pending window tests of JoinReplacedDuringOnJoinTests (19 tests, #860), and the kick-in-the-middle and OnJoin-pending cases in ActionJobTests, AsyncResolverConsistencyTests, KeeperCoreDifferentialTests, ResolverDeadlineTests, IntakeAdmittedMembershipTests, RoutedJoinSupersededTests and TransportAdapterNewestWinsTests. Newest-wins, the rejoin reservation (RejoinHoldsPlaceTests) and the leave window (DrainTurnTests) stay.
+
+**What prepare sees.** prepare runs before validate, so it sees the session, not the `PlayerID` validate will accept. Today OnJoin's resolvers see the accepted ID. At 51ed25b4, two lands accept an ID other than the session's (LegacyJoinAdmissionTests:30 `"mapped"`, LandRouterJoinAttemptTests:163, a prefix strip); neither declares OnJoin resolvers. A resolver keyed by the accepted ID derives it in prepare.
+
+**Per-entry services** (Review's should on rev 3.1). Today a join or leave resolver reads the merged per-entry `LandServices` through `ResolverContext.services` (ResolverContext.swift:67–71), while `ResolverValueExecutor` reads the keeper's `resolverServices` (Resolver.swift:87, LK:4172). After step 6, the join's prepare reads the per-entry bag through `ValidateContext.entryServices` (new, read-only, present on the join's prepare only) and builds each `Resolver` value with what it needs; the resolve itself reads the land's `Services` through `Dependencies`. KeeperPlayerServicesTests' `PlayerServicesJoinResolver` (:75) migrates that way; its leave resolver (:62) goes with the leave's resolvers (below), and the test's leave assertion reads the outgoing entry's services in the leave's apply, through `ctx.services`, as its OnLeave body already does (:104–105).
+
+**The leave.** `HandleLeave` keeps OnLeave's shape: prepare (its resolvers, from the outgoing entry), resolve, apply; no validate, since a leave can't be refused. Its order is today's: the entry is removed in the leave's first segment (L1), the resolve runs in the leave window, and the apply runs in input order. A takeover waits for that apply (above). A save that a rejoin must read belongs in the leave's resolve, which completes before the rejoin's prepare starts. That save sees the state captured at the leave's prepare, not what the leave's apply computes from it (step 6's docs say so). A sink called from apply (`LandSinkService`, HandlerServices.swift:37) is fire-and-forget, and no join waits for it.
+- **Today's OnLeave resolvers** (`grep -rn 'OnLeave(resolvers'` at 51ed25b4): 15 sites, 14 in Tests and 1 in Examples: ActionJobTests:1071, AsyncResolverConsistencyTests:82, DrainTurnTests:273, JoinReplacedDuringOnJoinTests:123/:148, KeeperCoreDifferentialTests:404, KeeperPlayerServicesTests:104, RejoinHoldsPlaceTests:78, ResolverDeadlineTests:90/:101/:119, ResolverValueTests:480, IntakeAdmittedMembershipTests:153, RoutedJoinSupersededTests:129, and the GameDemo's ResolverTestLand:402 (`state.leaves += 1`). None of their writes reads the output (every body binds it `_`). They exercise the leave window: its deadline, a drain during it, a join waiting for it, its services. Each becomes `HandleLeave(…).prepare { } apply: { }` with its body; the tests of a join waiting for the window become takeover tests.
+
+**The refusal route.** Every refusal, from intake (`alreadyJoined`), the resolve, validate or the in-segment steps, takes the throw route: the keeper's join throws the error. `.deny(reason:)` is `.refuse(JoinError.custom(reason ?? "Join denied"))`.
+- **The router** maps it with `joinErrorResponse` (LandRouter.swift:1701): `JOIN_DENIED` with the reason, where a denial today got the fixed "Join denied" (LandRouter.swift:1172–1186). The code is unchanged; a nil reason keeps the message.
+- **The legacy adapter join** maps a thrown error with `AdapterErrorMapping.mapJoinFailure` (AdapterErrorMapping.swift:20), which has no `.custom` branch: a reason containing "full" (any case) answers `JOIN_ROOM_FULL` "Room is full", any other answers `JOIN_DENIED` with the error's description (`custom("…")`). Today a denial there takes the nil route. Step 6 adds a `.custom(m)` branch answering `JOIN_DENIED` with `m`, before the "full" heuristic, so both paths give the reason.
+- **The legacy `join(playerID:)` overload** (LK:1795) throws `JoinError.custom(reason ?? "join denied")` today; its nil default becomes "Join denied", one case change (LegacyJoinAdmissionTests:57 updates).
+- **The keeper's types:** an accepted join's outcome carries the `PlayerID`; `LandKeeper.join(session:…)` and `LandKeeperProtocol.join` return `PlayerID` (public, §7). The adapter's `switch outcome.decision` (TA:2393–2456) loses its `.deny` arm. `JoinDecision` becomes `Verdict<PlayerID>` in step 6, and the 22 pattern sites (§11) move with it.
+- **The tests:** the router's reason is asserted at LandRouterJoinAttemptTests:307, whose fixture already returns `.deny(reason: "denied")`; the legacy rollback stays asserted at TransportAdapterErrorHandlingTests:109; LandDSLTests:362 (a throw of `roomIsFull`) is unchanged.
+
+**Names.** `HandleJoin` and `HandleLeave`, as `HandleAction`: the handler of an input. `CanJoin`, `OnJoin` and `OnLeave` are removed (public, step 6). Each is once per land (#796), as today's are. Leave has prepare and apply and no validate: it can't be refused.
+
+**Migration** (step 6; counts at 51ed25b4 over Tests and Examples): `CanJoin` 32 sites in 20 files, of which 6 with resolvers; `OnJoin` 188 sites, of which 19 with resolvers; `OnLeave` 73 sites, of which 15 with resolvers (the leave's inventory above).
+- **scripted:** `OnJoin { body }` → `HandleJoin { body }`, `OnLeave { body }` → `HandleLeave { body }`, and the join's metatype forms' labels into the chain;
+- **by hand:** the 15 `OnLeave(resolvers:)` sites, onto `HandleLeave`'s prepare (the leave above);
+- **by hand:** each land with a CanJoin (20 files): its CanJoin and its OnJoin become one `HandleJoin().validate { } apply: { }`, with `throw` → `return .refuse(…)`, emits and draws moved per the table above, and the `ContextResolver`s turned into `Resolver` values built in prepare (below).
+
+**The resolvers' inventory** (#769 R3; Review's should on rev 3):
+- `ContextResolver` conformers: 27 in Tests and 4 in Examples, 36 declarations counting the fixtures; 36 metatype calls (`resolvers: X.self`). `ResolverFeasibilityTests:150–219` uses `any ContextResolver.Type`, and is rewritten onto `Resolver` values. The public `ResolverExecutorWrapper` goes (§7).
+- What prepare captures: the state and the session directly, the per-entry bag through `ValidateContext.entryServices` (above). Step 6's PR shows one conformer of each kind rewritten.
+- **Output names are unchanged for non-generic types.** Both forms name an output `convertResolverTypeToPropertyName(baseTypeName)` (Resolver.swift:67), but a generic type's full name and base name differ (ResolverExecutor.swift:36 vs Resolver.swift:67). Every current conformer is non-generic, so recorded outputs keep their keys when the `Resolver` value type keeps the old type's name. Step 6's PR states it and checks it with a recorded fixture.
+
+**The tests that pin the order** (step 6), with `HoldPoints`, never timing:
+- **already on main's side:** `TakeoverHandoffTests` (PR #1107), Review's handoff test written against today's code; step 6 keeps it green (Probes, "The takeover's handoff");
+- **no await between validate and apply:** the probe above, tickless and tick;
+- **the handoff** (Review's test): the old session's leave resolver persists X to a store, the rejoin's join resolver reads X, and the join's apply writes what it read; the state shows X. A hold on the leave's resolver keeps the join's prepare from starting until it is released (a recorded marker);
+- **a refused takeover:** the joiner is verified, the old session joined, validate refuses: the join is refused, the old session's leave is recorded, and no entry remains (the cost above);
+- **an unverified rejoin:** of a live entry, refused with `alreadyJoined` and the old session still joined; with `unverifiedTakeover` on, the takeover runs; of a player whose leave is in flight, it waits and joins;
+- **a dropped old leave:** the leave's resolver held past its deadline: the join proceeds, its validate sees `takeover == .dropped`, and a land refusing on it refuses;
+- **the takeover's record:** a recorded takeover replays, the leave then the join;
+- **no window:** a join whose resolver fails is refused with nothing inserted, and an action submitted for the player meanwhile is answered as for a player not joined.
+
+## 5. `TransportAdapter<State>` (#546): non-generic in the same shape
+
+**The audit** (at 51ed25b4; TA = TransportAdapter.swift). `State` has a real use in four places. Everything after extraction is the non-generic `StateSnapshot`, `StatePatch` and `StateUpdate`; the encoders and the send path never see `State`.
+
+1. **The sync-table classes** `SyncTableBroadcastDiff<State>` and `SyncTablePerPlayerDiff<State>` (SyncTables.swift:1593/1880, built at TA:1117/1135).
+   - Their `planDiff`, `stageSeed`, `stageSeedIfAbsent` and `stageReseed` take `_ state: State` (SyncTables.swift:1664/1682/1945/2034/2046).
+   - They are built from `State._syncTableFields() -> [SyncTableField<Self>]?` (StateNodeProtocol.swift:249/255). That puts `Self` inside a generic argument of a result, so it **can't be erased**, only used where the type is opened.
+   - **A LandOps factory** builds them per type and returns an erased box (a protocol whose diff methods take `any StateNodeProtocol` and rebind inside). Their other members (`apply`, `liveDigestForm`, `viewPatches`, `lastSentSnapshot`, `isSeeded`, `kinds`, `fieldNames`, `clear`) don't mention `State` and go on the box as they are.
+2. **The layout and order tables**: `SyncEngine(for: State.self)` (TA:413), `CanonicalPatchOrder.forState` and `AtomicLayoutTable.forState` (TA:1068/1071/1099). These are metatype lookups behind `ObjectIdentifier`-keyed caches; LandOps builds them once.
+3. **Two downcasts** `state as? State` (TA:3094, :6615). They go: the port hands the existential on.
+4. **The freeze's settled state** `DebugFreezeState<State>.Settled.state` (DebugFreeze.swift:130). It becomes `any StateNodeProtocol`.
+
+**What opens without an entry.** Every `SyncEngine` call that takes the state takes it by value and returns non-`State` types:
+- `extractBroadcastSnapshot`, `extractPerPlayerSnapshot`, `extractWithSnapshotForSync` and `lateJoinSnapshot`;
+- the dirty reads;
+- `computeSyncModes`.
+
+So they open from `any StateNodeProtocol` (SE-0352). The `SyncEngine` diff calls take snapshots and patches only. StateNodeProtocol has no associated types; its only requirements that can't be called on an existential are `init()` and the two `_syncTable…` statics, which are the factory's.
+
+**Decision: the adapter's machine is non-generic from #546's B1; its actor goes non-generic at step 8, on LandOps** (Code-1's item 3, with Code-2's #546 rev 16.3 note).
+- **B1, as Code-2 proposes.** `AdapterMachine` is non-generic from the start. B1's machine is empty, so it holds no `State` anyway. The actor `TransportAdapter<State>` conforms to `TurnActor` while still generic, and sits on the lint's allow-list (§8.1 item 4) with the reason "the adapter actor's erasure is #1097 step 8". The runtime detector logs it once per core; it is log-only, so nothing fails.
+  - The cost of that interim: the adapter's step path runs unspecialized for its few B1 steps. There is no adapter action path on the core in B1, so #1087's per-action cost isn't in it.
+- **Step 8 ships in #546's B2 PR** (the maintainer, 2026-12-06; #546 plan rev 16.4, which states it in B2's acceptance). The adapter's actor goes non-generic on LandOps' factories, as below, and the allow-list entry is removed in that PR. The PR that moves adapter work onto the turn core thus never leaves an unspecialized adapter step path on the hot path. If B2 is ready before PR C (steps 4 and 5) has merged, B2 waits.
+- `TransportAdapter<State>` stays a thin public facade for `LandManager<State>`, `LandRouter<State>` and `LandTypeRegistry<State>`. These hold no `State` value; they stay generic because they take the user's `LandDefinition<State>` factory.
+- The adapter plan's B1 (2026-12-05-adapter-b1-b2-on-the-turn-core.md:155) declares `AdapterMachine<State>` generic, "with no type erasure or box". **That plan is to be revised:**
+  - the machine is non-generic;
+  - B2's commit queries carry the state as `any StateNodeProtocol` and the tables as the erased boxes;
+  - the plan states that the stored part never held a `State` value.
+
+  This is recorded as a design input on #546.
+- **Cost.** Today the adapter's sync path runs generic `SyncEngine` code unspecialized (Review's should: §5's "already go through the conformance" was loose). After erasure it runs the same generic code through opened existentials: the metadata is the one the state already has, and nothing is instantiated per call. The CL arm is that shape on the core, and it measured 0 % metadata (P4).
+
+  The measurement is the host EncodingBenchmark A/B after step 8 merges (the standing rule: on the merged SHA, never holding a merge).
+- **The lint (§8.1 item 4):** `AdapterMachine` needs no entry. `TransportAdapter` has one from B1 until step 8.
+
+## 6. The replay and reevaluation keepers (#612)
+
+- **They share the machine.** A reevaluation keeper is `LandKeeper<State>(reevaluating:…)`, built by `ReevaluationEngine` (ReevaluationEngine.swift:302). Both keeper kinds share the non-generic `KeeperModel` and `LandOps`.
+- **The legacy sites go through the table's entries.** The two legacy replay sites (ReplayLegacy:158, :824) use the same entries as the live path.
+- **The replay owner's 11 keeper entries stay on the generic `LandKeeper<State>` and forward** (D14, Review's should): `awaitInitialization`, `currentState`, `replaySequenceExhausted`, `replayedInitializeRefusal`, `setReplayFailureEnd`, `setReplayPassObserver`, `setReplayRecordsPassOrdinals`, `setReplayRecordsRejected`, `stepTickOnce`, `takeRecordedPassMismatch` and `tickId`.
+  - `currentState` casts at the edge.
+  - The observer is stored erased, as `(Int64, any StateNodeProtocol)`; the facade wraps the caller's typed closure with `as! State` (ReplayLegacy:486). That is the observer's edge cast.
+- **The replay verifier's `SyncOutput*` types stay generic** (§3.1).
+- **The modify access keeps its check (should).** The replay keeper's handlers run under an actor-stored-property modify access, which release builds still check dynamically, so a re-entrant getter traps before it reads. With apply opened in place, that check stays the guard on that path.
+
+  The comments that claim Swift's check covers the *live* path "in release builds too" are wrong: `TurnCore`'s storage is `@exclusivity(unchecked)` in release. The three Review named (LK:6201–6207, LandContext.swift:13–19, KeeperModel.swift:250–251, the last without the release claim), plus a fourth at StateNodeProtocol.swift:235–237, are fixed in step 4. Step 4 also states the invariant: the machine's state is read only inside a step, or through `TurnCore.read`.
+- **Replay's semantics don't change**, and no record format changes (rev 3's event-record change went with Q4). Neither does the replay land.
+
+## 7. Public API
+
+Public API may change (the maintainer, for #1097). Each PR lists its changes, with `swift package diagnose-api-breaking-changes` against main quoted.
+
+| PR (steps) | Public changes |
+|---|---|
+| A (0, 1) | `TurnDiagnostics.unspecializedStep` and its mode setting (SwiftStateTurns, §8.1); `LandKeeper<State>`'s nested public types move to the top level (`LifecycleKind`, `PendingLifecycleItem`, `PendingAction<ID>`), with no typealias for the old spellings |
+| B (2, 3) | `Verdict` (`Sendable` when the plan is); the chain spelling of §4.3 for HandleAction, HandleEvent, HandleServerInput, OnInitialize and OnFinalize: the starts, the chain types and their methods; their labelled forms (`resolvers:`, `validate:`/`apply:`) removed, the shorthands kept; `AnyActionHandler.invoke`/`invokeErased` and `AnyClientEventHandler.invoke` removed; the public `AnyActionHandler` and `AnyClientEventHandler` inits removed (§4.4); `InitializeHandler` loses its public stored closure and init. CanJoin, OnJoin and OnLeave don't change in PR B. `AnyServerInputHandler`'s two-stage init and invoker are internal today, so they aren't public changes (nit) |
+| C (4, 5) | none (internal) |
+| step 6 | `HandleJoin` and `HandleLeave` (§4.6); `CanJoin`, `OnJoin`, `OnLeave`, `CanJoinNode`, `OnJoinNode` and `OnLeaveNode` removed; `JoinDecision = Verdict<PlayerID>`; `LifetimeHandlers.canJoin`/`onJoin` replaced by the join entry; `LandKeeper.join(session:…)` and `LandKeeperProtocol.join` return `PlayerID` and throw on a refusal; `ValidateContext.entryServices`; `ContextResolver`, the metatype forms and `ResolverExecutorWrapper` removed (#769 R3); new: `PlayerSession.isVerified` (default `false`; its init gains the parameter, defaulted), `AccessControlConfig.unverifiedTakeover` and its `AccessControl` spelling, `ValidateContext.takeover` and its enum, `JoinError.alreadyJoined`. `JoinError` is a public non-frozen enum in a package built without library evolution, so the new case **breaks an exhaustive `switch`** in a client; in this repository the only one is the router's `joinErrorResponse` (LandRouter.swift:1701–1722), which gains an arm answering `JOIN_DENIED` "Player already joined" (no new wire code), and the legacy `mapJoinFailure` answers the same through its `default` |
+| step 8 | none outside Transport's package types |
+
+**The docs** change in PR B (Review's should): `docs/core/land-dsl`, `resolver`, `quickstart`, `FAQ` and `transport/auth`, each with its `.zh-TW.md` (the bilingual-sync rule), and `Resolver/README.md`; and the 35 or so `resolvers: {` occurrences in doc comments. They state the chain spelling, §4.2's documented forms (Q5), and that HandleEvent has no prepare stage (Q4). Step 6 updates the join and leave pages (`transport/auth` included) for HandleJoin, HandleLeave and the pure validate.
+
+## 8. The CI guard (extends #760's `check-turns-inlinable.sh`)
+
+Unchanged from rev 2b in substance:
+- **Case 1, the keeper.** `Sources/KeeperStepBench`, a land declared outside `SwiftStateTree`. It lands in PR A, so PR B's merged main has it for step 4's M (§10); the symbol case runs from PR C. Its symbols must show a non-generic `KeeperModel.handle`, and `TurnActor`'s step path specialized on `LiveLandTurns`.
+- **Case 2, the adopter.** A trimmed `Benchmarks/TurnsAdopterProbe`, arms E and C, lands in PR A.
+- **The standing negative control.** P9's G shape, which must report, and must fail the symbol check.
+- **The budget.** `KeeperStepBench`'s per-step instruction count on the host, against a recorded budget.
+
+**The facade and the table** (Main's question 3, §12; rev 3.1 corrects rev 3, Review MF-6):
+- **The symbol checks stay on the machine.** They assert the concrete machine (`KeeperModel.handle` non-generic) and the specialized step path on `LiveLandTurns`. They assert nothing about the facade: its entries (`LandKeeper.submitAction`, `handleClientEvent`, `submitServerInput`, …) are generic out-of-line functions in `SwiftStateTree` by design, since §12 keeps them isolated and not inlinable, and P12 found exactly that (only generic copies of `FacadeLand`'s entries) at 0 % metadata. Rev 3's assertion that no generic copy exists would fail the intended build; it is withdrawn.
+- **LandOps' entries are built once by construction,** not by a symbol: the only code that makes a `StagedEntry` is the DSL's chain methods and shorthands, and LandOps takes the entries from the definition's nodes without wrapping them (§4.4). A unit test in PR B pins it: two keepers built from one definition hold the same entry instances (`ObjectIdentifier` of a class-boxed probe entry). Rev 3's "entry closures are the ones built in `LandOps.init`" claim is dropped.
+- **The facade and the table are priced by the budget.** A table entry compiled generically is the CL shape: it runs with the metadata it captured, so its cost is in instructions, not in a symbol (P4: +0.8 %; P12: CL vs C). A generic facade entry is the CF shape (P12). Only `KeeperStepBench`'s budget on the host sees either: step 4's gate and the recorded budget read instructions and the metadata share. A table entry that instantiated metadata per call would show as metadata samples, as A's 36.5 % did.
+- **The runtime detector covers neither** (rev 2b §8.1 item 3: it sees a generic actor only). The docs say so.
+
+### 8.1 What the turn core provides, so the next adopter can't fall into this
+
+Rev 2b's §8.1 stands:
+1. the rule in the docs;
+2. the CI symbol checks;
+3. the log-only runtime detector, for the generic-actor half only, gated on `_isDebugAssertConfiguration()`, with a per-core one-shot `Bool`. **How `KeeperStepBench` alone makes it fatal** (Review's should): not by a compile-time define, which an executable can't pass to its dependency's compilation and which a package-wide define would give every target. The mode is a runtime setting in SwiftStateTurns, `TurnDiagnostics.unspecializedStepMode` (`.log` by default, `.fatal`), which `KeeperStepBench`'s `main` sets before it builds a keeper. It has effect only where the detector runs, so the bench's fatal job is a separate invocation, `swift build -c release --product KeeperStepBench -Xswiftc -assert-config -Xswiftc Debug`: optimized code generation (P9: the check tells the shapes apart only when optimized) with the debug assert configuration that turns the detector on. The flag reaches every module of that one invocation, which is the point, and no other build. P9 re-run with that flag pair (rev 3.2, Probes): G 1,000 of 1,000 unspecialized, C 0, E 0, the same as plain `-O`; `-Onone` reports all three, as before. The symbol case runs on the plain release build;
+4. the source lint, `scripts/check-turns-generic-machines.py`, with an exact allow-list (Review's should: its scope stated):
+   - **scope:** `Sources/` and `Tests/`, as P10 read them;
+   - **entries from PR A until PR C:** `KeeperModel` (its `TurnMachine` extension) and `LiveLandTurns`, reason "#1097 PR C erases them";
+   - **from #546 B1 until step 8:** `TransportAdapter`, reason "the adapter actor's erasure is #1097 step 8";
+   - **permanent, in `Tests/`:** `OrderModel` and `OrderActor` (SwiftStateTurnsTests), reason "the turn core's own generic test machine, which tests the core, not an adopter". `AdapterMachine` needs no entry.
+
+   D25's `@TurnMachine` macro is the compile-time check, deferred to #954. §11's D25 line is corrected accordingly.
+
+## 9. #954's design inputs: every row
+
+The checklist (#954 issuecomment-7429672558 and the rows appended after it) asks every plan touching flows to answer every row: handled, deferred, or not applicable.
+
+| Row | Answer |
+|---|---|
+| D1 | **Handled, the stage types.** A link's stages are §4.2's. Its effect and result input are cases of the non-generic `KeeperEffect` and `KeeperInput`. A link's payload isn't state-free: `KeeperActionJobStart` (KeeperMachine.swift:494) carries a `ResolverContext` whose `currentState` is the state as `any StateNodeProtocol` (LK:4211). The seam work (ticket, re-read, exits) is #954's |
+| D2 | Not applicable: phase enums are #954's |
+| D3 | **Handled for the stages.** prepare, validate and apply are synchronous by type (non-async closures), so resolve is the only seam an entry has. Hiding one is a compile error (P11 and P13 MNC cases) |
+| D4 | Deferred to #954. Each erased entry keeps its `site` (`fileID:line`) and kind for naming |
+| D5 | **Partly handled** (§4.6): the join becomes a one-link chain, [a takeover's leave, completed] → prepare → resolve → validate → [the in-segment framework steps] → apply, validate and apply in one segment (§4.2's invariant, which #954's links follow too). The join's prototype beyond one link, and its exits, are #954's |
+| D6 | Not applicable: the join's cancel contract is unchanged; `KeeperCoreDifferentialTests` stay green through PRs A–C and step 6 |
+| D7–D10 | Not applicable: scheduling and budget rows (#1076, #954); #1097 adds no follow-up, timer or self-fed path |
+| D11 | **Handled.** A single stage runs by name against a typed state: an entry runs alone against a typed state or an opened existential (P13 `POS_RUN`); validate and apply run in one call by design (§4.4), so a single stage alone is #954's to expose; `LandKeeper<State>`'s init erases a typed state |
+| D12 | **Handled for #1097's tests.** The new tests (buffer identity, stage order, the entries built once, and step 6's join order, takeover handoff and refusal route) assert values, not timing, and wait only on turn completions; they pass on one CPU by construction |
+| D13 | Not applicable |
+| D14 | **Handled** (§6): the 11 entries stay on `LandKeeper<State>` and forward; the observer's edge cast is named |
+| D15 | Not applicable: no reentrancy exception moves. Step 4 fixes the four wrong comments |
+| D16, D17 | Not applicable: the ports change only their state parameter's type |
+| D18 | Not applicable: the cross-core seam (#1083 §4.2.1) is unchanged; step 8 erases the adapter's state type, not its calls |
+| D19–D21 | Not applicable |
+| D22 | (a) Deferred to #954: a link's cost is measured on the non-generic machine. (b) Partial: the generic step path and the generic `handle` are removed; the facade's forwarding remains, priced by P12 (§12). (c) Still owed by #954: `KeeperStepBench`'s budget runs on the host, and CI runs only symbol checks |
+| D23 | Not applicable: no stage stages a user-code effect before a port call. apply's context outputs are the ones today's handlers have |
+| D24 | **Answered by this plan.** The types D24 names lose `<State>` (§3.1), and `LandKeeper<State>` stays as the facade. #954's plan answers its D24 against this table |
+| D25 | **Compatible.** After step 4 no generic `TurnMachine` remains in `Sources/`. After step 8 no generic `TurnActor` remains: `TransportAdapter` is allow-listed from #546 B1 until then (§5). `LandKeeper<State>` and, after step 8, `TransportAdapter<State>` are plain actors, not conformers. The interim guard is step 0's |
+| D26 | **Handled** (§4.2, §4.3). `Verdict` and the stage names are #954's. Rev 3 said #954's chain used `Prepare`, `Validate` and `Apply` as builder components; that was wrong. The maintainer's decision (2026-12-06): data and structure use the result-builder DSL, a process uses the chaining API, never two spellings. A handler's stages are a one-link chain, `HandleAction(X.self).prepare { } validate: { } apply: { }`, which is §4.3's spelling. A longer #954 chain adds links with the same method names and closure shapes: prepare reads and returns the resolvers, validate returns `Verdict<Plan>`, apply writes and can't fail. #954 reviews §4.3's signatures before PR B is final |
+
+A design input for #546 (§5): `AdapterMachine` is non-generic from B1; the actor is allow-listed until step 8 puts it on LandOps' factories.
+
+## 10. Steps, in three main-line PRs (the maintainer, 2026-12-06)
+
+PR A, PR B and PR C each merge before the next opens: no stack. Step 6 and step 8 follow as their own PRs and don't block the performance fix. Rev 3's step 7 is dropped (Q4).
+
+**PR A = steps 0 + 1.**
+0. **The SwiftStateTurns guards** (rev 2b MF-5): the docs' rule, the log-only detector and its mode setting (§8.1), the lint with its exact allow-list, §8's case 2 and the negative control. **`KeeperStepBench` lands here** (its land, its harness, `run.sh` and the gate script below), so that PR B's merged main has it.
+1. **Hoist the nested types.** A pure move, with no typealias for the old spellings. Its proof is the existing tests; 8 test files name nested types (§11).
+
+**PR B = steps 2 + 3.**
+2. **The four-stage DSL, part 1** (public). `Verdict`; the chain spelling (§4.3) for HandleAction, HandleEvent, HandleServerInput, OnInitialize and OnFinalize; the entry storage (§4.4), with today's CanJoin and OnJoin closures in package entries (no public change to them; §4.6 is step 6). The keeper's call sites run the entries:
+   - prepare where `resolvers.build` runs today;
+   - `validateApply` where the fused `invoke` runs.
+
+   It also includes the scripted migration (§11) and the docs (§7). **Acceptance also** checks that `OnInitialize(onResolverFailure: .continue)` still reaches the keeper through the real directive, now on the chain's start (InitializeTwoStageTests:57, LandDSL.swift:696, LK:7219; Review's should). There is no record change. Closes #87, in §4.5's sense. **Acceptance** keeps §4.5's three outcomes apart: a refusal test (nothing written, the error mapped), an apply test, and the existing response-encode failure test (the land ends, the write kept), unchanged.
+3. **LandOps.** Built in the keeper's init from the definition's entries (§4.4), with the edges of §4.4. The model is still `State`-typed, and the entries are called with `T == State`. The buffer-identity, stage-order and built-once tests land here.
+
+**PR C = steps 4 + 5.**
+4. **The non-generic machine.** Rev 2b's step 3:
+   - `KeeperModel.state: any StateNodeProtocol`;
+   - every keeper type of §3.1 loses `<State>`; `LandSettleTurnOutcome<State>` is the facade's typed outcome (§3.1);
+   - the facade erases on the way in and casts at the edge;
+   - `KeeperStepBench`'s fatal mode is on in its CI job;
+   - the allow-list's keeper entries go;
+   - the four exclusivity comments of §6 are fixed, and the invariant is stated;
+   - the "Declared last: its size depends on the land" comment on `KeeperModel.state` (KeeperModel.swift:252) goes, since an existential's size doesn't (nit).
+
+   **The gate** (Review MF-7; the maintainer, 2026-12-06: M is built from PR B's merged main). Instructions:u per action, plain and resolved; X must be within 5 % of M on both kinds.
+   - **M:** PR B's merged SHA on main, with `KeeperStepBench`'s land **and its driver** compiled into `SwiftStateTree` (Review MF-1 on rev 3.1). The keeper specializes where it is instantiated, so the land's type alone in the library would leave the executable instantiating `LandKeeper<BenchState>` and the library's step path running unspecialized: that is arm A (441.5 k plain), not M (177.7 k). `KeeperStepBench` is two files from PR A on: `BenchLand.swift` (the state, the actions, the definition) and `BenchDriver.swift`, the shared typed driver, `func keeperStepBenchRun(kind: BenchKind, actions: Int) async throws -> UInt64` (it builds `LandKeeper<BenchState>`, runs the workload, returns the checksum), as P1's `_probe1087RunInModule` (f14e7515, `Sources/SwiftStateTree/Probe1087/Probe1087Land.swift:72`) was. For M, `gate.sh` copies both files into `Sources/SwiftStateTree/_BenchLand/` in a scratch worktree at that SHA, marks the driver `public`, and builds the bench's `M` executable, whose `main` only parses its arguments and calls `SwiftStateTree.keeperStepBenchRun`. The two files are the same at that SHA and at PR C's head; PR C doesn't change them.
+   - **X:** PR C's head, with both files in the bench's own module, as shipped.
+   - **Evidence that M specialized,** printed by `gate.sh`, which stops if either is missing: (1) the symbols: `nm` on M's binary, demangled, shows a specialization of `KeeperModel.handle` (and of `TurnActor.runSegment`) on `BenchState`; (2) the profile: `perf report` on M's resolved run shows no samples in the unspecialized `KeeperModel.handle` and a metadata share under 1 % (A had 36.5 %).
+   - **The statistic.** Per kind (plain, resolved) and per build: instructions:u per action = (instructions:u of a run of N = 200,000 actions − instructions:u of a run of 0 actions, which builds, initializes and tears down the same keeper) / N. Each is measured 3 times; the gate compares the medians: X's median within 5 % of M's, per kind.
+   - **Pinned builds.** Both worktrees build against one dependency cache, resolved once from `Package.resolved` at PR B's SHA into a shared `--cache-path` and built with `--disable-automatic-resolution`, offline (`--network none`). Both use the same command, `swift build -c release --product <arm> -Xswiftc -enforce-exclusivity=checked`, with no other flag; `gate.sh` prints both command lines and each `swift --version`.
+   - **One container, one recipe:** `Benchmarks/KeeperStepBench/gate.sh <M-sha> <X-sha>` runs in one container from the pinned `swift:6.4.3-noble` image (by digest) with `perf`, on CPUs 10–11. It prints the two SHAs, the evidence, the per-run numbers, the medians and the checksums, which must be equal between M and X for each kind. The commands and the output go in PR C's description and in the plan's Probes.
+   - Suspects on a miss, ranked: (1) the facade's hops, which P12 prices on the probe (§12); (2) the edge cast and the existential opens; (3) the table's indirect calls. A miss holds the step and goes to the maintainer with the profile. The host's EncodingBenchmark A/B runs after the merge.
+5. **The keeper's symbol case**, as §8 states it (the machine only).
+
+**Then, each its own PR:**
+6. **The join handler and #769 R3** (§4.6). CanJoin and OnJoin merge into `HandleJoin`; OnLeave becomes `HandleLeave`; prepare takes `Resolver` values; validate is pure, and validate and apply run in one segment; a takeover's leave completes before the join's prepare, and an unverified rejoin of a live entry is refused unless the land opts in (`AccessControl`); the record format's minor goes to 3.6; the join's window and rollback go; every refusal takes the throw route, with the legacy mapping's `.custom` branch; `JoinDecision` becomes `Verdict<PlayerID>` and the 22 pattern sites move. `ContextResolver`, the 9 metatype forms and `ResolverExecutorWrapper` are removed. Tests: §4.6's order, handoff, refused-takeover, unverified-rejoin and no-window tests, the pinned tests' rewrites, and one recorded fixture replayed.
+8. **The adapter's actor on LandOps** (§5), in #546's B2 PR, which waits for PR C (the maintainer, 2026-12-06). #546 B1 lands first with a non-generic `AdapterMachine` and the actor allow-listed; this step removes the entry.
+
+Size: PR A is small; PR B is wide (the DSL, the migration, the docs) and holds the design (§4.4); PR C is wide but mechanical, and carries the gate.
+
+## 11. Test migration
+
+Counts by `grep -F` over `Tests/**/*.swift` at 51ed25b4. They are files / lines; Main's counts were taken with another pattern, and the differences are small.
+
+| Reference | Files / lines | Changes in | How |
+|---|---|---|---|
+| `LandKeeper<` | 173 / 641 | none | `LandKeeper<State>` keeps its name, its inits and its typed API (§4.1). Tests build and drive the facade exactly as today; most of the 173 files don't change |
+| `LandKeeper<X>.Nested` | 8 files (`InitializeResolving` 4, `SettleTurnOutcome` 3, `SettleFence` 3, `PendingItem` 3, `LifecycleFlagsForTesting` 3, 8 others once or twice) | PR A (step 1) | the hoisted names, mechanically |
+| `LandKeeper(` | 32 / 51 | none | as above |
+| `LandDefinition<` | 133 / 263 | none | the definition stays generic |
+| `KeeperModel`, `LiveLandTurns`, `KeeperInput`, `KeeperReply`, `KeeperAnswer`, `KeeperBehavior`, `KeeperDifferentialRead` with `<…>` | 10 files: `KeeperModel<` 47, `LiveLandTurns<` 10, `KeeperInput<` 8, `KeeperReply<` 5, `KeeperAnswer<` 4, `KeeperDifferentialRead<` 3, `KeeperBehavior<` 1 | PR C (step 4) | the internals tests: `KeeperCensusTests`, `KeeperCoreDifferentialTests`, `KeeperCorePathTests`, `KeeperPlainFormsConformanceTests`, `RemovePendingItemsTests`, `ShutdownTurnTests`, `LandKeeperAllocationBudgetTests`, `IntakeAdmittedMembershipTests`, plus the turns tests' `MembershipActor` and `ModelHoldsLintTests` (names only). They drop `<State>`; a test that reads `model.state` as `State` casts; KCD's settle reads take `KeeperSettleTurnOutcome` or `LandSettleTurnOutcome<State>` (§3.1). Their assertions don't change |
+| labelled forms: `resolvers:` (closure forms: HandleAction 54, OnInitialize 25, OnFinalize 6) and `validate:`/`apply:` | `resolvers:` 53 / 139 in Tests, 2 closure forms elsewhere (VisibilityTestLand.swift:484, ResolverTestLand.swift:407; rev 3's "6" counted metatype forms, nit); `validate:` 32 in Tests, 2 in Examples | PR B (step 2) | **scripted:** a SwiftSyntax pass rewrites each labelled call into the chain spelling, keeping every closure body and parameter list: `E(X.self, resolvers: p, validate: v, apply: a)` → `E(X.self).prepare { p } validate: { v } apply: { a }`; `E(X.self, resolvers: p) { b }` → `E(X.self).prepare { p } apply: { b }`; `E(X.self, validate: v, apply: a)` → `E(X.self).validate { v } apply: { a }`; `onResolverFailure:` moves to the start. Matched by entry name (as the DSL plan's D2 tool did), kept in `Tools/Codemods/` for the PR and deleted in its last commit. A re-run is a no-op, and re-running at the base reproduces the commit. The shorthands are untouched |
+| `resolvers: X.self` (OnJoin 16, OnLeave 14, CanJoin 6 forms) | 36 metatype calls; `ContextResolver` conformers 27 in Tests and 4 in Examples (36 declarations counting fixtures; rev 3 said 21); `ResolverFeasibilityTests:150–219` (`any ContextResolver.Type`) | step 6 | **by hand,** listed by PR B's script: a `ContextResolver` becomes a `Resolver` value built in the join's or leave's prepare (§4.6) |
+| validate bodies | the 34 `validate:` sites above | PR B (step 2) | **by hand,** after the script: `throw e` → `return .refuse(e)`, `return p` → `return .accept(p)`, with `-> Verdict<P> in` where a refusal comes first (the documented form, §4.2), or the body wrapped in `Verdict { … }` where it calls throwing code |
+| `CanJoin` and `OnJoin` → `HandleJoin`; `OnLeave` → `HandleLeave` | CanJoin 32 sites / 20 files; OnJoin 188; OnLeave 73 | step 6 | §4.6's migration: the renames scripted, each land with a CanJoin merged by hand (its 8 `throw JoinError…` lines become `return .refuse(…)`), and the pinned tests of §4.6's table rewritten as it says |
+| `case .allow` / `case .deny` patterns (Review MF-1 on rev 3) | 22 sites: 5 in Sources (LK:1795, :7718, KeeperOwner.swift:194, TA:2393, :2454), 17 in Tests (among them LandDSLTests:307/1182, TransportTestHelpers:48, KCD:1355/1627/1863, SingleValuedNodeTests:125); plus the optional pattern `.allow?` at SingleValuedNodeTests:124, which becomes `.accept?` (nit) | step 6 | **by hand:** the helpers can't be patterns. With the throw route, `join` returns the `PlayerID`, so a test that matched `.allow(let id)` reads the value, and one that matched `.deny` catches the error (`JoinError.custom`). A site that still holds a `JoinDecision` (the join entry's own result) matches `.accept(let id)` / `.refuse(let e)` |
+| `LifetimeHandlers.canJoin` called directly | SingleValuedNodeTests:124 (with `try`) | step 6 | onto the join entry's `decideApply` with an `admit` that refuses nothing: no `try`, the result a `JoinDecision` |
+| `AnyActionHandler`, `.invoke(`, `invokeTyped`, `invokeErased`, `InitializeHandler` | 6 / 7, 4 / 8, 1 / 2, 1 / 3, 1 / 4 | PR B (step 2) | rewritten onto the entry's `validateApply`. `LandRandomStepTests:433` ("draws before a handler throws are kept") is deleted: no stage can throw after a draw any more |
+| `HandleEvent(` | 38 / 83 | PR B, labelled forms only | the script's chain rewrite; no new forms (Q4) |
+| docs | the 5 pages and their `.zh-TW.md`, `Resolver/README.md`, about 35 doc-comment examples | PR B | by hand, with §7's list |
+
+**What asserts behaviour, and what reaches internals:**
+- **Behaviour.** Every test that builds a land with the DSL and drives `LandKeeper<State>` or the adapter asserts behaviour, and its assertions don't change in any step. That includes #1090's ports of the actor-path tests (#1092): they drive the facade.
+- **Internals.** The 10 files above reach `KeeperModel`, `LiveLandTurns` or the machine's inputs. They change type spellings in step 4, not assertions.
+- **The two DSL steps change how a test declares a handler,** not what it asserts, except in step 6: the join refusal tests read the error instead of a `.deny` value, and the tests of §4.6's table change as it lists. PR B's scripted commit and its by-hand commit are separate, so Review can check the mechanical part apart. Neither builds alone (a site with both `resolvers:` and a throwing `validate:` needs both): they are reviewed apart and built together, at the PR's head (nit).
+- **CanJoin's context tests** (LandRandomStepTests:332–400, ReadOnlyHandlerOutputsTests, AfterFinalizeRaceTests:108–112, HandlerServiceMarkerTests:65–69) are unchanged through PR C and change in step 6, as §4.6's table says: rev 3.1 kept CanJoin's `LandContext`; rev 3.2's pure validate reverses that.
+
+**D25 compatibility.** The tests keep constructing through `LandKeeper<State>`. That is an actor facade, not a `TurnMachine`, and no generic machine is introduced for tests: the facade drives the same non-generic `KeeperModel` production runs. There is one path: tests and production share the facade, LandOps and the machine, so there's nothing like the actor path K2-3 deleted. In `Sources/`, D25's macro, rejecting a generic machine, finds none after PR C. In `Tests/`, the turn core's own generic test machine (`OrderModel`, `OrderActor`) remains, allow-listed (§8.1 item 4); rev 3's "finds none" was false for `Tests/`.
+
+## 12. The generic facade's own cost, and the guard's reach (P12)
+
+Main's three questions for the maintainer, answered with P12's numbers. P12 extends the adopter probe (`wip/1087-turns-adopter-probe` @ 10444069) with three arms over C's non-generic core:
+- **CF:** a generic facade actor `FacadeLand<State>` in the library. It builds the table inside itself, generically (`libraryBuilt`, as LandOps would be built in `LandKeeper<State>.init`), and forwards with the two awaited hops `LandKeeper.submitAction` makes (`startOwned`, then the submit, LK:2734).
+- **CFN:** the same forward, `nonisolated`: no hop onto the facade itself.
+- **CFI:** CFN `@inlinable`.
+
+k instructions:u per action, median of 3 (the adopter probe's land-shaped machine on SwiftStateTurns, 200,000 actions):
+
+| Arm | plain | CMO | metadata (plain / CMO) | the core's loop samples |
+|---|---|---|---|---|
+| C: the app builds the table, the app calls the core | 20.90 | 20.91 | 0 % / 0 % | all specialized |
+| CL: the library builds the table generically | 21.07 | 20.90 | 0 % / 0 % | all specialized |
+| **CF: CL behind a generic facade actor, two hops** | **21.66** | **21.49** | 0 % / 0 % | all specialized |
+| CFN: CF's forward nonisolated | 22.58 | 22.53 | 0 % / 0 % | all specialized |
+| CFI: CFN `@inlinable` | 22.56 | 22.34 | 0 % / 0 % | all specialized (0.1 % generic, plain) |
+
+1. **The table built inside the generic facade.** No metadata per call. CL against C costs +0.17 k (+0.8 %) in the plain build and nothing under CMO, with 0 % metadata in both. The table's closures run generic code, but with the metadata they captured when the table was built, once, so nothing is instantiated per call. The table can stay built in `LandKeeper<State>.init` from the `LandDefinition<State>`, with no `@inlinable` builder and no user-module code.
+2. **The facade's residual cost.** The facade's own cost is CF − CL: +0.59 k plain and +0.59 k CMO per action, with 0 % metadata. It is the two awaited hops, not generic code: the facade's entries show 0.06–0.14 % of samples each.
+   - **It is an adopter-probe number, not a gate argument** (Review's should; rev 3 compared it with M). `FacadeLand` and `ErasedLand` run on separate default executors, and the probe's `startOwned()` is empty; `LandKeeper` and `LiveLandTurns` share one `LandExecutorHost` executor (LiveLandTurns.swift:59–75), and the keeper's `startOwned()` runs its guards. The facade's real cost is in X, and step 4's gate measures it on `KeeperStepBench` (§10).
+   - **`@inlinable` doesn't remove it.** CFI is no better than CFN (22.56 vs 22.58 plain). Both are worse than CF by about +0.9 k, because a nonisolated async forward from a generic type hops through the global executor (`swift_task_switch` 2.68 % and `swift_task_enqueue` 0.55 % of CFN's samples). Making the forward `@inlinable` would expose the facade's stored core (`@usableFromInline let core`) and every type in the forward's signature, and it buys nothing here.
+   - **Recommendation:** keep the facade's entries isolated and not inlinable, as today. If a later profile shows the hop, the remedy is one hop instead of two: forward `startOwned` inside the core's submit, not in the facade. That isn't `@inlinable`.
+3. **How the guard catches a fallback in the facade or the table:** §8. The symbol checks stay on the machine; the facade's entries are generic by design. A table closure compiled generically runs on captured metadata (CL), so it costs instructions, not metadata. Only the host budget (`KeeperStepBench`) prices the facade and the table, and the gate's 5 % holds them.
+
+## 13. Open questions for the maintainer
+
+- **Q1 (answered).** C, not E.
+- **Q2.** `LandKeeper<State>` stays the public generic facade. P12 answers its cost; the question is in §12's recommendation.
+- **Q3 (answered).** MF-1 (a), with the four-stage DSL.
+- **Q4 (answered, 2026-12-06).** Client events are notifications and stay resolver-free; work that needs a resolver uses an action. Step 7 and the record change are dropped (§4.5).
+- **Q5 (answered, 2026-12-06).** `-> Verdict<P> in` is the documented primary form for a guard-first validate; `Verdict { … }` around throwing guards is the secondary form, for migration (§4.2).
+- **Q6 (closed, 2026-12-06).** "Framework-default exits" meant #954's chain exits, which a handler gets from the framework. The defaults for omitted stages are a separate point. §4.3 states both.
+
+## Probes
+
+- **Step 8's placement (2026-12-06):** no probe needed. Step 8 now ships in #546's B2 PR, which waits for PR C; nothing about the code's shape changes. The allow-list lint (§8.1 item 4) checks that the entry is gone.
+
+Environment, unless a line says otherwise: Swift 6.4.3 (`swift:6.4.3-noble`; perf runs in `sst-perf:6.4.3-noble`), x86_64 Linux, release, CPUs 10–11, no network. Reads were at 66e5b60f for P1–P10 and at 51ed25b4 for rev 3 and rev 3.1.
+
+- **Rev 3's reads (51ed25b4).** The State-typed sites of §3.1, §3.2 and §6, and the adapter audit of §5, were re-run by grep and read at 51ed25b4. Counts:
+  - 17 generic types in Runtime; 35 nested types, of which 5 carry `State`;
+  - 11 in-place handler sites (rev 3 said 12; ReplayLegacy:158 is the initialization);
+  - `<State>` appears 154 times on 121 lines of KeeperMachine.swift.
+  The test counts of §11 come from `grep -F` over `Tests/**/*.swift`.
+- **Rev 3.2's reads (51ed25b4): the join's order.** The order quoted in §4.6 comes from reading the join path at 51ed25b4, with `grep -n` over `LandKeeper.swift` for `runCanJoinResolvers`, `joinDecide`, `joinKickCheck`, `joinAfterKick`, `joinInsert`, `onJoinResolverRequest`, `onJoinResolversFailed` and `joinAppend`. The lines: J1 LK:1878 (`case let .runCanJoinResolvers`), J2 LK:7700 (`mutating func joinDecide`; CanJoin at :7714, the player limit at :7750 throwing `roomIsFull` at :7759), J2b LK:5295 (`joinKickCheck`; `.kick` returned at :5317), the kick's leave LK:1911, J2c LK:5340 (`joinAfterKick`), J3 LK:5368 (`joinInsert`; the OnJoin resolver request at :5434 after `players[playerID] = playerSession` at :5403), the rollback LK:5537. So at 51ed25b4 CanJoin precedes any kick, and OnJoin's resolvers follow the insert. Counts for §4.6's migration: `grep -rn 'CanJoin {\|CanJoin('` over Tests and Examples 32 (20 files), `OnJoin {\|OnJoin(` 188, `OnLeave {\|OnLeave(` 73; `CanJoin(resolvers` 6, `OnJoin(resolvers` 19, `OnLeave(resolvers` 15; `onJoinPending` in Sources 8. The accepted-ID count: `.allow(playerID: PlayerID(session.playerID))` 19 times, and two other spellings (LegacyJoinAdmissionTests:30, LandRouterJoinAttemptTests:163) in files with no `OnJoin(resolvers`.
+- **Rev 3.3's reads (51ed25b4): the leave, identity and records.** `grep -rn -A3 'OnLeave(resolvers' Tests Examples`: 15 sites (§4.6's list), every body binding the output `_`. `LeaveRequest` (LK:2550) and `leaveBegin` (LK:5116): the entry removed in L1's segment (LK:5161), the reevaluation skip at LK:5175, the window marker `leavesInFlight` (11 uses in LK, 14 in SwiftStateTree). The join's reevaluation skip at LK:5411. Identity: TA:2214–2216 (`finalIsGuest = requestedPlayerID == nil && jwtAuthInfo == nil`). Records: `ReevaluationRecordLog.formatVersion` (3, 5) at ReevaluationRecordLog.swift:27, and the newer-minor refusal at :237. The checked-in records: `ls Tests/SwiftStateTreeNIOTests/Differential/Golden` (15 scenarios plus `index`), all from DiffLand, whose CanJoin (DiffLand.swift:120) reads no resolver and draws nothing.
+- **Rev 3.3.1's reads (51ed25b4): identity and the dropped leave.** `grep -rn 'PlayerSession(' Sources`: TA:929 (guest), TA:2219 inside `preparePlayerSession` (TA:2161; its auth info at TA:2169), reached from TA:6125 and LandRouter.swift:1048; LK:1790 and KeeperOwner.swift:193 (the joins by `PlayerID`); the two benchmark runners; none in LandManager or LandTypeRegistry. Auth over NIO: NIOLandHost.swift:637–661, NIOJWT.swift:235; the demos' "NIO has no JWT" at GameServer/main.swift:24 and DemoServer/main.swift:26. The leave's end: `endLeaveInFlight` LK:4751, `leaveResolversFailed` LK:5224, ResolverDeadlineTests:349. `LandConfig`/`AccessControlConfig` in LandConfig.swift:6/:40. `JoinError` (JoinTypes.swift:55) is switched exhaustively only at LandRouter.swift:1701 (`grep -rn 'case \.roomIsFull' Sources Tests Examples`). E2E scenarios naming a `playerID`: `grep -rln 'playerI[dD]' Tools/CLI/scenarios` gives test-join-supersede.json and cookie/test-onjoin.json. The SDK's join options at protocol.ts:1069–1096, its reconnect at session.ts:82.
+- **Rev 3.3.2's read (51ed25b4): J2c's two checks.** `joinAfterKick` (LK:5340): the leave in flight at LK:5356 (`leavesInFlight[decided.playerID]`, which answers `.awaitLeave`), the entry at LK:5359. `grep -n '2×\|17–19' ` over the plan finds no citation of Code-2's withdrawn figure.
+- **The takeover's handoff, against today's code** (Main's probe, run in the cloud: Swift 6.4.3, Linux, debug). It is the regression guard step 6 must keep green: `TakeoverHandoffTests`, PR #1107, at `test/1097-handoff-guard` @ 5bf534cb. A rejoin kicks the old session. The old session's OnLeave resolver saves to a fake store, held on a `TestGate`; the rejoin's OnJoin resolver reads it. The test runs on a tickless and a tick land.
+  - **Run A, unchanged code:** `swift test --filter TakeoverHandoffTests` passed, 1 test with 2 cases, in 0.028 s.
+  - **Run B, a local mutant** (not committed): the join goes on without waiting for the kick's leave. In the core's `.kick` (KeeperMachine.swift:2665), `leaveDrive` gets `.reply(nil)` and is followed at once by `.joinAfterKick`; J2c (LK:5356) skips `awaitLeave` for the kicked generation. Red in 5 of 5 runs, each with exactly 6 issues. The failing lines, for `tick → true` and `tick → false`:
+    - :147 `!insertedEarly`: the rejoin was admitted before the old session's leave completed;
+    - :158 `store.reads == ["p1:a=none","p1:b=saved-by-a"]`;
+    - :159 `loaded == […, "p1:b=saved-by-a"]`.
+    No run passed. An earlier head (9037c807), whose first check depended on scheduling, was also red 5 of 5, at its :138/:144/:145.
+  - **So today's order holds** (OnJoin's resolvers run after the kick's leave), and the guard catches a reorder deterministically.
+- **P9 re-run with the debug assert configuration (rev 3.2).** P9's file as it stands, split into `Lib.swift` and `main.swift`, in `sst-dev64` (Swift 6.4.3, x86_64 Linux), each configuration built as P9's header says, with the configuration's flags on both `swiftc` calls:
+  ```
+  == swiftc -O
+  G (generic driver in the library): unspecialized steps = 1000 of 1000
+  C (non-generic driver in the library): unspecialized steps = 0 of 1000
+  E (concrete driver in the app): unspecialized steps = 0 of 1000
+  == swiftc -O -assert-config Debug
+  G (generic driver in the library): unspecialized steps = 1000 of 1000
+  C (non-generic driver in the library): unspecialized steps = 0 of 1000
+  E (concrete driver in the app): unspecialized steps = 0 of 1000
+  == swiftc -Onone
+  G (generic driver in the library): unspecialized steps = 1000 of 1000
+  C (non-generic driver in the library): unspecialized steps = 1000 of 1000
+  E (concrete driver in the app): unspecialized steps = 1000 of 1000
+  ```
+- **P13 E1–E3, the error path (rev 3.2).** Added to the P13 file (`-DE1`, `-DE2`, `-DE3`): 16 handlers in one `Rules`, alternating a `Verdict<Int>` ternary validate and a `Verdict<Void>` ternary validate; E1 and E3 unannotated, E2 with `-> Verdict<…> in`; E1 and E2 with the ninth handler's apply broken (`dx + "x"`). `time swiftc -typecheck -swift-version 6 -D<E> -Xfrontend -warn-long-expression-type-checking=200 P13.swift`:
+  - E1: one error, at the ninth handler, "cannot convert value of type 'String' to expected argument type 'Int'"; no slow-expression warning; 0.317 s;
+  - E2: the same error at the same handler; 0.303 s;
+  - E3: exit 0, no warning; 0.249 s.
+- **Rev 3.1's Q6 note (5ec2c7dd):** prose only. It states #954's exits apart from the omitted-stage defaults; it runs no probe, and the signatures P13 checked don't change.
+- **P13, the chain spelling and the erased entry (rev 3.1).** `2026-12-05-concrete-keeper-actor-p13.swift`, with its overloads generated by `2026-12-05-concrete-keeper-actor-p13-gen.py` (both next to this plan; the recipe is in the Swift file's header). P11's model re-done in §4.3's spelling: the 8 chain starts and types, 43 forms, `@Sendable` closures, `fileID:`/`line:` defaults, `Rules {}` and `Lifetime {}` builders as LandDSL.swift has them, `Verdict: Sendable where Plan: Sendable`, and §4.4's `StagedEntry`/`JoinEntry` with `TypedEntry`. Run with `swiftc -typecheck -swift-version 6` in `sst-dev64` (`swift:6.4.3-noble`), 2026-12-06:
+  - `-Xfrontend -warn-long-expression-type-checking=200`: exit 0, no warning. With `=1`, the slowest expressions: 4 at 4 ms, 6 at 3 ms, 8 at 2 ms.
+  - typecheck, 7 runs sorted: P13 `0.217 0.220 0.221 0.226 0.230 0.232 0.237`; without the land: `0.146 0.147 0.148 0.148 0.149 0.150 0.156`.
+  - must-not-compile, each exit 1:
+    - `-DMNC_THROW_IN_VALIDATE`: "invalid conversion from throwing function of type '@Sendable (GameState, Buy, ValidateContext) throws -> Verdict<Item>' to non-throwing function type '@Sendable (GameState, Buy, ValidateContext) -> Verdict<Item>'";
+    - `-DMNC_THROW_IN_PREPARE`: "invalid conversion from throwing function of type '@Sendable (GameState, Buy, ValidateContext) throws -> Price?' to non-throwing function type …";
+    - `-DMNC_THROW_IN_APPLY`: "invalid conversion from throwing function of type '@Sendable (inout GameState, Buy, LandContext) throws -> Buy.Response' …";
+    - `-DMNC_OTHER_STATE`: "cannot convert value of type 'OnJoinNode<OtherState>' to expected argument type 'OnJoinNode<GameState>'";
+    - `-DMNC_EVENT_PREPARE`: "value of type 'EventChain<Chat>' has no member 'prepare'";
+    - `-DMNC_BARE_START`: "no exact matches in call to static method 'buildExpression'".
+  - inference, each alone: C1–C4, C7, C12 exit 1 "generic parameter 'Plan' could not be inferred"; C6 exit 1 "cannot infer type of closure parameter 'plan' without a type annotation"; C5, C8 (control), C9, C10, C11, C13, C14, C15, C16 exit 0.
+  - `-DPOS_RUN` (built and run):
+    ```
+    typed: refused: notFound gold: 5
+    typed: applied: true gold: 2
+    opened: applied: true gold: 2
+    opened: wrong type
+    prepare: ["Price"]
+    resolved: applied, gold: 4
+    canJoin: 2 refuse(pos.JoinError.custom("level"))
+    nodes: 26
+    ```
+- **P1–P10:** as in rev 2b; their texts follow unchanged.
+- **P11, the four-stage DSL type-checks (rev 3).** `2026-12-05-concrete-keeper-actor-p11.swift` (next to this plan; the run recipe is in its header). It is a one-module model of the DSL:
+  - the typed builder;
+  - `Verdict`;
+  - every entry's overload set as rev 3's §4.3 listed it (49 forms, in the labelled-init spelling; P13 supersedes it for rev 3.1);
+  - erased stage storage;
+  - a land of 36 nodes using every form.
+
+  Run with `swiftc -typecheck` in `sst-dev64` (`swift:6.4.3-noble`, 12 CPUs):
+  - `-warn-long-expression-type-checking=200`: exit 0, no warning. The three slowest expressions at the 1 ms threshold are 4, 4 and 4 ms.
+  - Typecheck time, 7 runs, sorted: 0.205 0.205 0.206 0.208 0.208 0.209 0.215 s. The same file without the land: 0.128 0.129 0.129 0.130 0.130 0.130 0.131 s.
+  - Must-not-compile, first error:
+    - `MNC_THROW_IN_VALIDATE`: "invalid conversion from throwing function of type '(GameState, Buy, ValidateContext) throws -> Verdict<Item>' to non-throwing function type '(GameState, Buy, ValidateContext) -> Verdict<Item>'";
+    - `MNC_THROW_IN_PREPARE`: "… throws -> Price?' to non-throwing function type …";
+    - `MNC_THROW_IN_APPLY`: "… '(inout GameState, Buy, LandContext) throws -> Buy.Response' … to non-throwing function type …";
+    - `MNC_OTHER_STATE`: "cannot convert value of type 'LifecycleNode<OtherState>' to expected argument type 'LifecycleNode<GameState>'".
+  - Inference, errors per case: C1=2 C2=2 C3=2 C4=2 C5=0 C6=2 C7=2 C8=0 C9=0 C10=0 C11=0 C12=2 C13=0 C14=0 C15=0 C16=0. The failing cases' errors are "generic parameter 'Plan' could not be inferred" and "cannot infer type of closure parameter 'plan' without a type annotation". The case list is in the file.
+  - `-DPOS_RUN` output: `refused: notFound gold: 5`, `applied: true gold: 2`, `wrong type: not this handler's payload`, `nodes: 36`.
+  - The ternary timing (T1–T4, 3 runs each): no expression over 10 ms, alone or in place in the land. The 258 ms seen once was in a run where another statement of the same builder failed (C12's shape, since annotated).
+- **P12, the generic facade (rev 3).** Branch `wip/1087-turns-adopter-probe` @ 10444069, `ARMS="C CL CF CFN CFI" ./run.sh 200000`, the build offline from resolved dependencies. Builds offline from dependencies resolved before the run (`swift package resolve` per build path), in `sst-perf:6.4.3-noble`, CPUs 10–11, `--network none`. The new arms are in `ProbeLib/ProbeMachine.swift` (`FacadeLand<State>`: `act`, `actNonisolated`, `actInlinable`) and in `ProbeApp/main.swift`. Per-run instructions:u per action:
+  - plain: C 20902.9 / 20897.5 / 20897.6; CL 21139.5 / 21065.0 / 21065.9; CF 21657.0 / 21654.6 / 21655.8; CFN 22600.4 / 22580.8 / 22584.2; CFI 22562.2 / 22558.2 / 22629.0;
+  - CMO: C 20908.8 / 20908.9 / 20900.3; CL 20905.3 / 20902.8 / 20903.6; CF 21463.8 / 21493.4 / 21491.1; CFN 22539.9 / 22530.6 / 22420.4; CFI 22324.7 / 22340.0 / 22392.3.
+
+  `bucket.txt`: metadata 0.0 % in all ten builds and arms; the core's loop samples specialized in all, with generic 0.0 % except CFI plain at 0.1 %. CFN's report: `swift_task_switch` 2.68 %, `swift_task_enqueue` 0.55 %, `swift_task_enqueueGlobalImpl` 0.11 %. `FacadeLand`'s entries have no specialized copy in the binary's symbols: they run generic, at 0 % metadata. Outputs are archived as `code3-runs/adopter-1087/out4-cf` on the 7600X.
+
+### Rev 2b's probes (P1–P10), unchanged
+
+- **P1, the keeper floor (arms M and A).** Branch `wip/1087-keeper-floor-probe` @ f14e7515 on 66e5b60f, `Benchmarks/KeeperProbe1087/run.sh 50000` (now `BUILDS=floor`). It produced the M and A rows of §2, with the specializations and sample sites. Posted on #1087 (issuecomment-7437780986).
+- **P2, E-shell.** The same branch @ 077104d8, `BUILDS=eshell`: `-DPROBE1087_ESHELL` puts `@_semantics("optimize.sil.specialize.generic.never") @inline(never)` on `KeeperModel`'s `handle`, `answer`, `handleAbandoned` and `inputPolicy`.
+  - Results: plain 305.3 / 307.1 / 305.7 k; resolved 521.9 / 522.0 / 526.6 k. Metadata 23.6 % and 17.0 %.
+  - `specializations-eshell.txt` lists `TurnActor.sendAndWait`, `runSegment`, `drainProducts`, `launch` and `complete` specialized on `LiveLandTurns<Probe1087State>`, and no specialized `KeeperModel.handle`.
+  - The samples in `handle` are all in the generic copy.
+- **P3, the adopter probe (G, E, EI, C).** Branch `wip/1087-turns-adopter-probe` @ 05ea318a, `Benchmarks/TurnsAdopterProbe/run.sh 200000`. Posted on #1087 (issuecomment-7437490745).
+- **P4, CL.** The same branch @ 48d1d01d, `ARMS="C CL"`: `ProbeOps.libraryBuilt(for:)` builds the table in `ProbeLib`, generically. Results: C 20.91 / 20.92 / 20.91 k plain and 20.92 / 20.90 / 20.90 k CMO; CL 21.07 / 21.01 / 21.07 k plain and 20.89 / 20.87 / 20.89 k CMO. Metadata 0 % in all four; the step path is specialized in all four. CL is +0.8 % over C in the plain build and equal under CMO.
+- **P5, the EI surface.** #1087's SIL step at 3c728337: a walk of the serialized SIL from `LandKeeper.submitAction` on the CMO probe branch `wip/1087-cmo-probe` (c4865ce9). It reached 1,168 `SwiftStateTree`/`SwiftStateTurns` functions, 120 of them without a serialized body.
+- **P6, the type survey.** A read at 66e5b60f, with two greps over `Sources/SwiftStateTree/Runtime`:
+  - one for types declared `<State: StateNodeProtocol>` (17 results);
+  - one for the types nested in `actor LandKeeper` (35 results), each body read for a `State`-typed field.
+  Only the four lifecycle types of §3.1 have one. The `&m.state` invocation sites were counted by grep: 9 in `LandKeeper.swift`, 2 in `LandKeeper+ReplayLegacy.swift`.
+- **P7, a `PlainData` machine holding the state existentially.** P3's arm C compiles a `@PlainData` machine with `var state: any ProbeStateBase` (`ProbeStateBase: PlainData`) and mutates it in place through `mutate(as:)`. `StateNodeProtocol` refines `PlainData` (`StateNodeProtocol.swift:36`), so `KeeperModel` can hold `any StateNodeProtocol` under `@PlainData`.
+- **P8, how an erased entry mutates a large state (rev 1).** A one-file `swiftc -O` program, `2026-12-05-concrete-keeper-actor-p8.swift` (next to this plan; the run recipe and the malloc shim are in its header), with an `LD_PRELOAD` malloc counter, in `swift:6.4.3-noble` with perf. It reports instructions:u and mallocs per call = (X(20k) − X(0)) / 20k.
+  - The state: `BigState`, with a 10k-element `[Int]` (append and remove-first per call), a 64-element `Set<Int>` and an `Int`.
+  - The storage: the state is a `Model` field of a class-held core; the entries sit in a table and are built generically from a typed handler.
+  - Instructions undercount a bulk copy (`rep movsb` counts once), so the malloc count is the signal.
+
+  Results (instructions per call / mallocs per call):
+
+  | shape | handler | `clearDirty`-like (Set) |
+  |---|---|---|
+  | M: concrete state | 171 / 0 | 852 / 0 |
+  | copy-out, non-throwing | 697 / 0 (moved by the optimizer) | 1,333 / 0 |
+  | **copy-out, throwing** | **1,609 / 1** | **3,132 / 1** |
+  | open in place, throwing | 620 / 0 | 1,234 / 0 |
+  | move out and back, throwing | 1,015 / 0 | 1,666 / 0 |
+  | final class box | 370 / 0 | 1,190 / 0 |
+  | control: a second reference held | 1,615 / 1 | 3,179 / 1 |
+  | read (cast to a `let`) | 579 / 0 | n/a |
+
+  The control's malloc shows the counter catches a full copy, and throwing copy-out matches the control. The throwing concrete floor is 142 / 717.
+- **P8, rev 2: the split shape, -O and -Onone, inline and boxed state.** The same program, extended with `splitcopy` (a throwing prepare on the state as a `let`, then a non-throwing apply that copies the value out and back) and `splitconsume` (the same, with `(consume state) as! S`). `-DBOXED_STATE` adds four `Int`s, so the state no longer fits the existential's 3-word inline buffer and lives in a heap box. A real land state does too. Instructions / mallocs per call:
+
+  | shape | inline, -O | inline, -Onone | boxed, -O | boxed, -Onone |
+  |---|---|---|---|---|
+  | M (concrete) | 171 / 0 | 3,272 / 1.01 | 171 / 0 | 3,270 / 1.01 |
+  | copy-out, throwing | 1,608 / 1 | 5,319 / 2.01 | 1,966 / 2 | 5,733 / 3.01 |
+  | open in place, throwing | 620 / 0 | 4,439 / 1.01 | 663 / 0 | 4,473 / 1.01 |
+  | split, copy-out apply | 1,748 / 0 | 6,768 / 2.01 | 2,184 / 1 | 7,177 / 3.01 |
+  | **split, consume apply** | 1,753 / 0 | 5,964 / 1.01 | 2,189 / 1 | 6,441 / 2.01 |
+
+  M's -Onone malloc is the debug build's own, in the handler.
+  - **The array is never copied by the split shapes at -O.** At -Onone, only the `consume` variant avoids the copy.
+  - **The boxed state's extra malloc** for both split shapes is the new box `state = s` makes. Copy-out's second malloc is the array's full copy.
+  - **The `clearDirty`-like entry agrees:** boxed -O gives 2,805 / 1 for consume against 1,120 / 0 in place and 3,404 / 2 for throwing copy-out.
+- **P9, the runtime detector.** `2026-12-05-concrete-keeper-actor-p9.swift`: two modules built with `swiftc`, a library (`-enable-library-evolution`) and an app. The library has an `@inlinable` protocol-extension `step` (the position of `TurnActor.runSegment`) that calls a counter when `!_isConcrete(Self.self)`. Steps counted unspecialized, of 1,000 per arm:
+
+  | arm | -O | -Onone |
+  |---|---|---|
+  | G: a generic driver in the library, instantiated by the app | 1,000 | 1,000 |
+  | C: a non-generic driver in the library | 0 | 1,000 |
+  | E: a concrete driver in the app | 0 | 1,000 |
+
+  Swift 6.4.3, x86_64 Linux. In optimized builds the check tells today's shape from both fixes; at -Onone it can't, so it's gated to optimized builds. (That sentence is rev 2's claim about the actor half; §8 corrects its reach: the detector sees a generic actor, not a generic machine behind a concrete one.)
+- **P10, the source lint.** A Python reader over `Sources/` and `Tests/` at 66e5b60f. It looks for a declaration or extension whose inheritance clause (before any `where`) names `TurnMachine` or `TurnActor`, on a type declared with a generic clause. Its output:
+  - `Sources/`: `extension KeeperModel: TurnMachine` (`KeeperMachine.swift:724`, declared generic at `KeeperModel.swift:13`) and `actor LiveLandTurns` (`LiveLandTurns.swift:149`);
+  - `Tests/`: `OrderActor` (`GeneratedOrderTests.swift:89`) and `OrderModel` (`Support/OrderModel.swift:38`).
+
+  The core's own `<M: TurnMachine>` helpers (`Turn`, `Runtime`, `ReleasedWait`, …) aren't reported: they are constrained on a machine, not conformers.
+- **Arm CF** (rev 2b: "not yet run"): run in rev 3 as P12.

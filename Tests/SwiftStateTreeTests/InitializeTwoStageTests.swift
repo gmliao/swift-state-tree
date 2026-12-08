@@ -140,6 +140,7 @@ private func makeReplayDefinition(voidForm: Bool = false, tickless: Bool = false
 /// Notes `onLandDestroyed` (and wakes `waitUntilDestroyed()`), and counts the events the keeper
 /// sends in turn.
 private final class InitStageTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var destroyedFlag = false
     private var destroyWaiters: [CheckedContinuation<Void, Never>] = []
@@ -162,8 +163,6 @@ private final class InitStageTransport: LandKeeperTransport, @unchecked Sendable
     }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async { lock.withLock { sent += 1 } }
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {
         let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
             destroyedFlag = true
@@ -275,7 +274,7 @@ private func saveRecord(_ keeper: LandKeeper<RoomState>, dropInitializeRecord: B
             let from = try #require(frames.firstIndex { ($0["tickId"] as? Int) == 0 })
             let to = try #require(frames.firstIndex { ($0["tickId"] as? Int) == 1 })
             var events = try #require(frames[from]["lifecycleEvents"] as? [[String: Any]])
-            let item = try #require(events.firstIndex { ($0["kind"] as? String) == LandKeeper<RoomState>.LifecycleKind.initialize.rawValue })
+            let item = try #require(events.firstIndex { ($0["kind"] as? String) == LifecycleKind.initialize.rawValue })
             var moved = events.remove(at: item)
             moved["tickId"] = 1
             frames[from]["lifecycleEvents"] = events
@@ -616,7 +615,10 @@ struct InitializeTwoStageTests {
         #expect(Engine.initializeVerdict(.failed(reason: "earlier"), afterTickRefusal: nil) == .failed(reason: "earlier"))
     }
 
-    @Test("Calls waiting while OnInitialize's resolver is held get the refusal: a join JOIN_DENIED, an action LandInitializationError, a server input draining")
+    // The resolver waits on a gate, so the OnInitialize deadline is off: the gate's window is
+    // unbounded on a starved runner (#1077; the rule of
+    // Notes/solutions/2026-11-17-a-gated-test-under-a-wall-clock-deadline.md).
+    @Test("Calls waiting while OnInitialize's resolver is held get the refusal: a join JOIN_DENIED, an action LandInitializationError, a server input draining", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
     func waitersGetTheRefusal() async throws {
         let key = DeliveryGates.freshKey()
         let transport = InitStageTransport()
@@ -658,34 +660,6 @@ struct InitializeTwoStageTests {
         #expect(await input.value == .refused(.draining))
         _ = try await withinDeadline("the land is torn down") { () async -> Void in await transport.waitUntilDestroyed() }
         #expect(await keeper.currentState().log == [], "no handler ran")
-    }
-
-    // Deadlines off: the resolver's init deadline would end the initialization too, which also
-    // resumes the watcher with `false`. Only the cancellation may resume it here.
-    // `.actorPath`: trap: watches the actor's initialization watcher table (`registered:`)
-    @Test("A cancelled wait for initialization waiters returns false, while the initialization is still held", .actorPath, .resolverDeadlinesOff)
-    func cancelledWaiterWaitReturnsFalse() async throws {
-        let key = DeliveryGates.freshKey()
-        // Released on every exit, a late entry included.
-        defer { DeliveryGates.gate(key).release() }
-        let keeper = try await makeKeeper(makeWaitDefinition(), landID: "init-wait:\(key)")
-        guard await DeliveryGates.gate(key).waitUntilEntered() else { return }
-        let (registrations, registered) = AsyncStream<Void>.makeStream()
-        let wait = Task { await keeper.waitForInitializationWaitersForTesting(1, registered: { registered.yield() }) }
-        defer {
-            registered.finish()
-            wait.cancel()
-        }
-        // Cancelled once its watcher is registered, so the cancellation handler resumes it.
-        let notice = try await withinDeadline("the watcher registers") { () async -> Bool in
-            var notices = registrations.makeAsyncIterator()
-            return await notices.next() != nil
-        }
-        guard let notice else { return }
-        try #require(notice, "the watcher registered")
-        wait.cancel()
-        let reached = try await withinDeadline("the cancelled wait returns") { await wait.value }
-        #expect(reached == false)
     }
 
     @Test("Two stages with .failLand: a resolver that throws fails the initialization before validate runs, counted as a resolver failure")

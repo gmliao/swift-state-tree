@@ -6,20 +6,17 @@
 import SwiftStateTree
 
 /// Runs `wait` under `testHangBound`: `true` when it returned on its own, `false` when the bound
-/// ran out first. `wait` must return when its task is cancelled (the bound cancels it), as the
-/// keeper's and the router's test waits do.
+/// ran out first. `wait` runs in its own task, and the bound doesn't await it: a task group would
+/// wait for its cancelled child, so a wait that ignores cancellation (the keeper's
+/// `.ignoresCancel` test waits) would hang past the bound (Review on #1089). On the bound the
+/// task is cancelled and left to end on its own.
 package func withinHangBound(_ wait: @escaping @Sendable () async -> Void) async -> Bool {
-    await withTaskGroup(of: Bool.self) { group in
-        group.addTask {
-            await wait()
-            return true
-        }
-        group.addTask {
-            try? await safeTaskSleep(for: testHangBound)
-            return false
-        }
-        let first = await group.next() ?? false
-        group.cancelAll()
-        return first
+    let ended = EventLog()
+    let task = Task {
+        await wait()
+        ended.append("returned")
     }
+    let returned = await ended.waitFor("returned")
+    if !returned { task.cancel() }
+    return returned
 }

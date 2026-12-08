@@ -6,9 +6,8 @@ import Testing
 
 /// A settle port that runs in turn for any keeper and answers an empty settle.
 private final class SettlePortFake: LandKeeperSettlePort, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -24,7 +23,7 @@ private final class SettlePortFake: LandKeeperSettlePort, @unchecked Sendable {
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-private func isSettled(_ outcome: LandKeeper<RoutingPinState>.SettleTurnOutcome) -> Bool {
+private func isSettled(_ outcome: KeeperSettleTurnOutcome<RoutingPinState>) -> Bool {
     if case .settled = outcome { return true }
     return false
 }
@@ -44,7 +43,7 @@ struct SettleFenceBindingTests {
         return keeper
     }
 
-    private static let fence = LandKeeper<RoutingPinState>.SettleFence(
+    private static let fence = KeeperSettleFence(
         generation: 1, deadline: ContinuousClock.now + .seconds(3600)
     )
 

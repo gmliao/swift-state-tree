@@ -118,7 +118,7 @@ Rev 1's P2 (`probe/1055-tick` @ f545638b, a hold in the adapter) is withdrawn. I
 - `LandKeeper.swift:1326-1328`: `private func ensureInitialized() async throws { try throwIfInitializationFailed(); if model.didInitialize { return } …`.
 - `submit`: `debugWaitWhileFrozen()` sits inside `if isTickless`.
 
-From the stamp's capture to the intake segment, the only `await` that gives up the executor is the routing call, which comes before #1053's check (T4c holds it).
+From the stamp's capture to the intake segment, the only `await` in production that gives up the executor is the routing call, which comes before #1053's check. T4c's hold is a test seam right before `route`, not a second production await.
 
 **P4, both paths reach one intake check (verified, read).** The actor path's entries and the core's four inputs call the same model functions:
 ```
@@ -189,7 +189,8 @@ The drops come before the check. A v2 of the probe labelled each outcome by flip
 
 The read that explains the zero (Review on #1067): on an initialized land, the facade's `.awaitInitialized` steps inside `sendAndWait`'s continuation closure (`TurnActor.swift:59-62`), with `submit` stepping inline (`:352-361`). So the facade gives up no executor between the adapter's check and the intake. A probe alone can't show that a window is absent; the read and the probe together do.
 
-Outside the debug freeze, an adapter leave doesn't reach the gap. (A tickless freeze parks the frame after the check, and an adapter disconnect can end the entry while it is parked; the fix refuses it, as T1 shows.) The windows that remain are keeper-only changes: a kick (Tk), a host's direct `keeper.leave` across the route call (T4c), and the debug freeze (T1, T2, T2k, T6).
+Outside the debug freeze, an adapter leave doesn't reach the gap. (A tickless freeze parks the frame after the check, and an adapter disconnect can end the entry while it is parked: `onDisconnect` → the membership queue's `handleDisconnectQueued`, which invalidates the stamp and unbinds the session, then awaits `keeper.leave`. The fix refuses the parked frame as `left`; T1d runs that path, where T1 ends the entry with a direct keeper call.) Through NIO this window doesn't open: `WebSocketSessionHandler` runs a session's connect, message batches and disconnect on one `InboundTaskChain` (`InboundTaskChain.swift:14-25`, each operation starts after the previous one returned), so a socket close waits for the parked frame's `onMessage`. T1d calls `adapter.onDisconnect` directly while `onMessage` is suspended, as a delegate caller with no per-session order can (a direct host call, another `Transport`, `LandRouter.onDisconnect`): it guards the adapter's contract, since `TransportDelegate` promises no per-session order, not a NIO-reachable path. The windows that remain are keeper-only changes: a kick (Tk), a host's direct `keeper.leave` across the route call (T4c), and the debug freeze (T1, T1d, T2, T2k, T6).
+- **febd61e7 (T1d's m1 result in § Tests):** no new probe of its own. It quotes the m1 mutant run already made (Linux, at e0b1ea83, `let ticket = SenderTicket.unfenced` shadowing the parameter in `rejectSenderIfSuperseded`): killed, with T1d failing on both paths and inputs at `IntakeAdmittedMembershipTests.swift`:391–393 while its own control stays green, and 11 of 21 tests failing in all. § Tests replaces the earlier "pending" sentence with it.
 
 ## Design
 
@@ -273,10 +274,11 @@ Each test is in one class. "Both paths" means the actor path and `LandKeeperTest
 | T6 | Actor only until PR C. A host join (`registerSession`); T1's window. | Not applied; `left`. |
 | T6r | T6 with a keeper rejoin and a re-registration in the window, then a new frame. | Only the new frame is applied (100, not 107). |
 
-**Red under m1** (the intake treats `.entry` as `.unfenced`, main's check), shown on this branch instead of on main: T4c was written after the fix (its control is the route-call gate); Tk's control waits for the intake's probe label, which main doesn't have. m1's run on Tk covers both paths (rev 5).
+**Red under m1** (the intake treats `.entry` as `.unfenced`, main's check), shown on this branch instead of on main: T4c and T1d were written after the fix (T4c's control is the route-call gate); Tk's control waits for the intake's probe label, which main doesn't have. m1's run on Tk covers both paths (rev 5). T1d's m1 run (Linux, at e0b1ea83, whose Sources differ from this head's only in comments; m1 as `let ticket = SenderTicket.unfenced` shadowing the parameter in `rejectSenderIfSuperseded`): killed, no trap or hang; T1d fails on both paths and both inputs at its three outcome assertions (total, log, refusals: `IntakeAdmittedMembershipTests.swift:391`, `:392`, `:393`), while its own control (the disconnect's keeper leave removed the entry) stays green. m1 undoes the whole check, so the same run also fails T1, T2, T2k, T4c, T5, T6, T6d, T6r, T8 and Tk (11 of 21 tests); the registration and binding cases, T4a, T4b, T6t, T7, T8d, T9 and the direct-caller pin stay green.
 
 | Test | What it runs | Expected on the fix |
 |---|---|---|
+| T1d | T1 with an adapter disconnect (`onDisconnect`: unbind, then the keeper's leave) instead of a keeper leave. | Not applied; refusal `left`. |
 | T4c | Both paths. A frame held at `.inboundRouteCall`; a keeper leave (and, in the second row, a keeper join); release. | Not applied; `left` / `replaced`. |
 | Tk | Both paths, OnLeave resolvers gated. A second session's library join kicks the first; while the kick's resolvers wait, the first session sends. | Not applied; `left`. |
 
@@ -299,7 +301,7 @@ Each test is in one class. "Both paths" means the actor path and `LandKeeperTest
 
 | Mutant | What it changes | Expected red |
 |---|---|---|
-| m1 | The intake treats `.entry` as `.unfenced` | T1, T2, T2k, T4c, Tk, T6, T6r, T6d, T5's stale rows, T8 |
+| m1 | The intake treats `.entry` as `.unfenced` | T1, T1d, T2, T2k, T4c, Tk, T6, T6r, T6d, T5's stale rows, T8 |
 | m2 | With `.entry`, only the client and session are compared when an entry exists | T2, T2k, T4c's rejoin row, T6r, T6d, T5's `staleAfterRejoin` |
 | m3 | `InboundSender.ticket` is always `.unfenced` | T4a, T4b, T6t, T6d, T4c, Tk, and every fails-first row through the adapter |
 | m4 | The admission binds `.unfenced`; `performJoin` writes the generation after the join returns | T4b |

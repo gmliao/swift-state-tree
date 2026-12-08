@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct ShutdownTurnState: StateNodeProtocol {
@@ -97,7 +98,7 @@ private func makeShutdownDefinition(tick: Bool, destroyWhenEmpty: Bool = false) 
                 }
             }
             Lifetime {
-                // Started by the test (`runEmptyRoomShutdownForTesting`), not by the timer.
+                // Fired by the test (`destroyTimerFired` with the armed ticket), not by the clock.
                 DestroyWhenEmpty(after: .seconds(3600)) { _, _ in }
                 OnFinalize { state, _ in
                     state.log.append("finalize")
@@ -131,6 +132,7 @@ private func makeShutdownDefinition(tick: Bool, destroyWhenEmpty: Bool = false) 
 /// In-turn sync for every keeper; counts what would reach a client: sync phases that include
 /// the sync, and server events. Not an actor: its synchronous calls need no isolation.
 private final class ShutdownInTurnTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var syncs = 0
     private var events = 0
@@ -141,8 +143,6 @@ private final class ShutdownInTurnTransport: LandKeeperTransport, @unchecked Sen
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {
         lock.withLock { events += 1 }
     }
-    func syncNowFromTransport() async {}
-    func syncBroadcastOnlyFromTransport() async {}
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -246,11 +246,9 @@ private func replayKeeper(tick: Bool, destroyWhenEmpty: Bool = false, frames: [R
         version: ReevaluationRecordVersion.current
     )
     let keeper = LandKeeper<ShutdownTurnState>(
-        definition: makeShutdownDefinition(tick: tick, destroyWhenEmpty: destroyWhenEmpty),
+        reevaluating: makeShutdownDefinition(tick: tick, destroyWhenEmpty: destroyWhenEmpty),
         initialState: ShutdownTurnState(),
-        mode: .reevaluation,
-        reevaluationSource: JSONReevaluationSource(metadata: metadata, frames: frames),
-        autoStartLoops: false,
+        source: JSONReevaluationSource(metadata: metadata, frames: frames),
         landID: "shutdown-turn:replay"
     )
     return keeper
@@ -289,29 +287,6 @@ private func recordedAdd(_ amount: Int, sequence: Int64, tickId: Int64, player: 
 
 @Suite("Forced shutdown as a turn (#382)", .timeLimit(.minutes(1)))
 struct ShutdownTurnTests {
-    // `.actorPath`: holds at `.shutdownTurnApplied`, which the core doesn't take
-    @Test("The clear, the drop and the drain flag are seen together right after the shutdown turn, before the destroy", .actorPath, arguments: ShutdownPath.allCases)
-    func oneTurn(path: ShutdownPath) async throws {
-        let keeper = try await makeKeeper(path)
-        try await join(keeper, path, [(p1, c1, s1), (p2, c2, s2)])
-        #expect(await keeper.playerCount() == 2)
-
-        let gate = WatermarkGate()
-        await keeper.installHolds(HoldRegistry.at(.shutdownTurnApplied) { await gate.enterAndWait() })
-        let shutdown = Task { await keeper.forceShutdown() }
-        guard await gate.waitUntilEntered("the shutdown turn applies") else { return }
-
-        #expect(await keeper.playerCount() == 0, "the players are cleared in the turn")
-        #expect(await keeper.pendingItemSequencesForTesting().isEmpty, "nothing is left queued")
-        #expect(keeper.isDraining, "the drain flag is set in the turn")
-        #expect(keeper.destructionCause == .forceShutdown)
-        #expect(await !keeper.currentState().log.contains("finalize"), "the destroy runs after the turn")
-        #expect(await !keeper.currentState().log.contains { $0.hasPrefix("leave:") }, "no OnLeave runs")
-
-        gate.release()
-        await shutdown.value
-        #expect(await keeper.currentState().log.last == "finalize")
-    }
 
     @Test("A frozen land's forceShutdown ends the freeze and returns; the intake it held is rejected", arguments: ShutdownPath.allCases)
     func frozenLand(path: ShutdownPath) async throws {
@@ -342,11 +317,14 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log.last == "finalize")
     }
 
-    // `.actorPath`: holds a tick's `.turnRecord` on a land that records nothing; the core takes that hold only when it hands a recorder submission off, so with no recorder it never arrives
-    @Test("Tick land: no tick starts between the wait for the tick in flight and the shutdown turn", .actorPath)
-    func tickStopGate() async throws {
-        // In-turn tick land: a tick holds at its record, still in flight.
-        let keeper = try await makeKeeper(.tick, transport: ShutdownInTurnTransport())
+    /// The core's version (K2-3, replacing `tickStopGate`): on a recording tick land the core's
+    /// `.awaitTickRecord` takes `.turnRecord`, so the tick in flight is held there. The stop
+    /// commits at its stop gate while the tick is in flight; a tick asked for then doesn't start,
+    /// and no drain begins until the held tick's record is taken.
+    @Test("Tick land on the core: no tick starts between the wait for the tick in flight and the shutdown turn")
+    func tickStopGateOnTheCore() async throws {
+        let keeper = try await makeKeeper(.tick, recording: true, transport: ShutdownInTurnTransport())
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
         try await join(keeper, .tick, [(p1, c1, s1)])
         let ticksBefore = await keeper.currentState().log.filter { $0 == "tick" }.count
 
@@ -362,44 +340,20 @@ struct ShutdownTurnTests {
 
         let shutdown = Task { await keeper.forceShutdown() }
         guard await signals.wait(for: "shutdown-stop-gate") else { return }
-        // A tick asked for now doesn't start.
-        await keeper.stepTickOnce()
+        // A tick asked for now doesn't start, and the call doesn't park.
+        guard case .finished = await raceDeadline(.seconds(10), { await keeper.stepTickOnce() }) else {
+            Issue.record("a tick asked for after the stop gate parked"); return
+        }
         #expect(await keeper.currentState().log.filter { $0 == "tick" }.count == ticksBefore + 1)
         #expect(!keeper.isDraining)
 
         gate.release()
         await tickInFlight.value
-        await shutdown.value
+        guard case .finished = await raceDeadline(.seconds(10), { await shutdown.value }) else {
+            Issue.record("the stop never returned after the tick's record"); return
+        }
         #expect(await keeper.currentState().log.filter { $0 == "tick" }.count == ticksBefore + 1)
         #expect(await keeper.currentState().log.last == "finalize")
-    }
-
-    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
-    @Test("Concurrent forceShutdown calls queue one shutdown input and all return", .actorPath)
-    func concurrentCallsShareOneShutdown() async throws {
-        let keeper = try await makeKeeper(.inTurn)
-        let signals = KeeperProbeSignals()
-        await keeper.setInTurnProbeForTesting(signals.probe)
-        try await join(keeper, .inTurn, [(p1, c1, s1)])
-        // The join's drain has ended, so the shutdown's drain starts at the hold.
-        guard await signals.waitForInputDrainIdle(keeper) else { return }
-
-        let gate = WatermarkGate()
-        await keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.enterAndWait() })
-        let first = Task { await keeper.forceShutdown() }
-        let second = Task { await keeper.forceShutdown() }
-        // Both calls have joined the flight, and the shutdown's drain holds.
-        guard await signals.wait(for: "force-shutdown-joined", count: 2) else { return }
-        guard await gate.waitUntilEntered("the shutdown's input drain holds") else { return }
-        #expect(await keeper.pendingItemSequencesForTesting().count == 1)
-
-        await keeper.installHolds(nil)
-        gate.release()
-        guard try await withinDeadline("both calls return", { () async -> Void in
-            await first.value
-            await second.value
-        }) != nil else { return }
-        #expect(await keeper.currentState().log == ["join:p1", "finalize"])
     }
 
     @Test("Tickless: a leave queued before the shutdown runs its OnLeave; a join after it is rejected", arguments: [ShutdownPath.inTurn, .portless])
@@ -431,26 +385,42 @@ struct ShutdownTurnTests {
         }
     }
 
-    // `.actorPath`: holds at `.shutdownTurnApplied`, which the core doesn't take
-    @Test("The shutdown turn sends nothing: no sync phase with the sync, no server event", .actorPath)
-    func shutdownTurnSendsNoFrame() async throws {
+    /// The core's version (K2-3, replacing `shutdownTurnSendsNoFrame`): the core has no
+    /// `.shutdownTurnApplied` hold, so the test holds the drain's start (`.drainStart`), which
+    /// comes right after the shutdown turn on a tickless land: the turn has applied (its item
+    /// left the queue) and no destroy handler has run. Nothing was sent by then.
+    @Test("The shutdown turn on the core sends nothing: no sync phase with the sync, no server event")
+    func shutdownTurnSendsNoFrameOnTheCore() async throws {
         let transport = ShutdownInTurnTransport()
         let keeper = try await makeKeeper(.inTurn, transport: transport)
+        #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
         try await join(keeper, .inTurn, [(p1, c1, s1)])
         await keeper.waitForInFlightWorkForTesting()
 
         let gate = WatermarkGate()
-        await keeper.installHolds(HoldRegistry.at(.shutdownTurnApplied) { await gate.enterAndWait() })
+        await keeper.installHolds(holdsDrainStart: true) { point in
+            if point == .drainStart { await gate.enterAndWait() }
+        }
         let before = transport.outputs
         let shutdown = Task { await keeper.forceShutdown() }
-        guard await gate.waitUntilEntered("the shutdown turn applies") else { return }
+        guard await gate.waitUntilEntered("the drain after the shutdown turn starts") else { return }
+        #expect(await keeper.pendingItemSequencesForTesting().isEmpty, "control: the shutdown turn applied its item")
+        #expect(!(await keeper.currentState().log.contains("finalize")), "control: no destroy handler ran yet")
         #expect(transport.outputs == before)
         gate.release()
-        await shutdown.value
+        guard case .finished = await raceDeadline(.seconds(10), { await shutdown.value }) else {
+            Issue.record("the stop never returned"); return
+        }
+        #expect(await keeper.currentState().log.last == "finalize")
     }
 
-    // `.actorPath`: trap: runs an actor turn body directly (`runInputTurnForTesting` / `applyPendingItemForTesting` / `runTestBodyForTesting` / `runEmptyRoomShutdownForTesting`)
-    @Test("Tickless: an empty-room drain that starts before the shutdown turn drops its input; forceShutdown waits for that drain", .actorPath)
+    /// On the core (#1090; the actor drove its drain body under its `.inputDrain` hold). The stop
+    /// queues its shutdown input; at the end of the stop's step the empty-room timer's firing is
+    /// posted, so it steps before the queued input drain and starts the drain first. That drain
+    /// drops the shutdown input, which never applies, and the stop joins it: it stays parked
+    /// while the drain is held at its start and returns once the destruction completes. The cause
+    /// stays the empty-room timeout.
+    @Test("Tickless: an empty-room drain that starts before the shutdown turn drops its input; forceShutdown waits for that drain")
     func emptyRoomDrainBeforeTheTurn() async throws {
         let keeper = try await makeKeeper(.inTurn, destroyWhenEmpty: true)
         let signals = KeeperProbeSignals()
@@ -458,26 +428,38 @@ struct ShutdownTurnTests {
         try await join(keeper, .inTurn, [(p1, c1, s1)])
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await keeper.playerCount() == 0)
-        // The leave's input drain has ended, so the shutdown's drain starts at the hold.
-        guard await signals.waitForInputDrainIdle(keeper) else { return }
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        await fireTimerAfterTheStopStep(core, ticket)
+        let drainStart = WatermarkGate()
+        defer { drainStart.release() }
+        await keeper.installHolds(holdsDrainStart: true) { point in
+            if point == .drainStart { await drainStart.enterAndWait() }
+        }
 
-        let gate = WatermarkGate()
-        await keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.enterAndWait() })
-        let shutdown = Task { await keeper.forceShutdown() }
-        // The shutdown input is queued, and the drain it scheduled holds.
-        guard await signals.wait(for: "shutdown-queued") else { return }
-        guard await gate.waitUntilEntered("the shutdown's input drain holds") else { return }
-
-        await keeper.runEmptyRoomShutdownForTesting()
-        guard try await withinDeadline("forceShutdown returns after that drain", { await shutdown.value }) != nil else { return }
+        let stopReturned = EventLog()
+        let shutdown = Task { await keeper.forceShutdown(); stopReturned.append("stop returned") }
+        guard await drainStart.waitUntilEntered("the timer's drain starts") else { return }
+        #expect(signals.count("shutdown-queued") == 1, "the stop never queued its shutdown input")
+        #expect(await core.shutdownTurnAppliedForTesting() == false, "the shutdown input applied before the drain")
+        // Read on the core (Review r2 on #1092): the stop is parked, still waiting for its turn,
+        // with its caller among the drain's waiters; an empty log alone would also fit a stop
+        // answered early whose task hasn't run yet.
+        let parked = await core.parkedStopForTesting()
+        #expect(parked.awaitingItsTurn && parked.drainWaiters == 1, "the stop isn't parked: \(parked)")
+        #expect(stopReturned.events.isEmpty, "the stop returned before the destruction completed")
+        drainStart.release()
+        guard await stopReturned.waitFor("stop returned") else { Issue.record("the stop never returned"); return }
+        await shutdown.value
         #expect(keeper.destructionCause == .emptyTimeout)
+        #expect(await core.shutdownTurnAppliedForTesting() == false, "the dropped shutdown input applied")
         #expect(await keeper.currentState().log == ["join:p1", "leave:p1", "finalize"])
-        await keeper.installHolds(nil)
-        gate.release()
     }
 
-    // `.actorPath`: holds at `.inputDrain`, which the core never takes: its drain runs as `.inputDrainDue` steps
-    @Test("Tickless: a leave whose OnLeave input the land's failure drops before its turn throws landClosed and arms no destroy timer; applied, the same leave arms it (#897)", .actorPath, arguments: [ShutdownPath.inTurn, .portless], [true, false])
+    /// The core's version (K2-3): the core takes no `.inputDrain` hold, so the failure is posted
+    /// from the hook after the leave's own step (`onInputSteppedForTesting`, step "leave"). It
+    /// is stepped before the leave's queued `.inputDrainDue`, which would apply its OnLeave.
+    @Test("Tickless: a leave whose OnLeave input the land's failure drops before its turn throws landClosed and arms no destroy timer; applied, the same leave arms it (#897)", arguments: [ShutdownPath.inTurn, .portless], [true, false])
     func droppedLeaveArmsNoDestroyTimer(path: ShutdownPath, dropped: Bool) async throws {
         let keeper = try await makeKeeper(path, destroyWhenEmpty: true)
         let signals = KeeperProbeSignals()
@@ -488,24 +470,20 @@ struct ShutdownTurnTests {
         // The drain cancels a timer armed before it starts (`drainBegin`), so the arm itself is
         // counted, not only the timer left at the end.
         let armedBefore = signals.count("destroy-timer-installed")
-
-        // The leave's OnLeave input is appended, and the drain that would apply it holds.
-        let gate = WatermarkGate()
-        await keeper.installHolds(HoldRegistry.at(.inputDrain) { await gate.enterAndWait() })
-        let leave = Task { () -> (any Error)? in
-            do { try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1); return nil } catch { return error }
-        }
-        guard await gate.waitUntilEntered("the leave's input drain holds") else { return }
-        #expect(await keeper.playerCount() == 0)
+        let core = try #require(keeper.liveTurns)
         if dropped {
             // A failure found in a segment (as the output gate's) drops the pending inputs at
             // once. forceShutdown can't drop this one on a tickless land: its shutdown input
             // queues behind the OnLeave, which its drain applies first.
-            await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "#897", position: LandFailurePosition(stage: .syncPhase)))
+            await failAfterTheLeaveStep(core, LandFailure(kind: .syncPlan, detail: "#897", position: LandFailurePosition(stage: .syncPhase)))
         }
-        await keeper.installHolds(nil)
-        gate.release()
+        let leave = Task { () -> (any Error)? in
+            do { try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1); return nil } catch { return error }
+        }
+        // `withinDeadline` answers `Error??`: nil when it timed out (recorded), `.some(nil)` for
+        // a leave that returned.
         guard let ended = try await withinDeadline("the leave returns", { await leave.value }) else { return }
+        #expect(await keeper.playerCount() == 0)
         if dropped {
             #expect(ended as? LandInputRejection == .landClosed, "the leave \(String(describing: ended))")
             #expect(signals.count("destroy-timer-installed") == armedBefore, "a closing land armed the destroy timer")
@@ -519,8 +497,8 @@ struct ShutdownTurnTests {
             #expect(await keeper.destroyTimerForTesting() != nil, "the applied leave left no timer")
             let log = await keeper.currentState().log
             #expect(log == ["join:p1", "leave:p1"], "log \(log)")
-            await keeper.forceShutdown()
         }
+        await keeper.forceShutdown()
     }
 
     // MARK: - Record and replay
@@ -572,41 +550,7 @@ struct ShutdownTurnTests {
         }
     }
 
-    @Test("Replay: the shutdown ends the replay only; a viewer stays, a new viewer joins, and the last leave arms the empty-room destroy")
-    func replayShutdownKeepsTheViewers() async throws {
-        let keeper = await replayKeeper(tick: true, destroyWhenEmpty: true, frames: [
-            ReevaluationTickFrame(
-                tickId: 0,
-                actions: [],
-                clientEvents: [],
-                lifecycleEvents: [recordedLifecycle("join", sequence: 1, tickId: 0, player: "p1")]
-            ),
-            ReevaluationTickFrame(
-                tickId: 1,
-                actions: [],
-                clientEvents: [],
-                lifecycleEvents: [recordedLifecycle("shutdown", sequence: 2, tickId: 1)]
-            ),
-        ])
-        let viewer = PlayerID("viewer"), viewerClient = ClientID("cv"), viewerSession = SessionID("sv")
-        try await keeper.join(playerID: viewer, clientID: viewerClient, sessionID: viewerSession)
-        await keeper.stepTickOnce()
-        await keeper.stepTickOnce()
-        await keeper.stepTickOnce()
-        #expect(await keeper.takeRecordedPassMismatch(for: 1) == nil)
-        #expect(await keeper.currentState().log == ["join:p1", "tick"])
-        #expect(await keeper.playerCount() == 1, "the viewer stays")
-        #expect(!keeper.isDraining, "the replay land stays open")
-
-        let late = PlayerID("late"), lateClient = ClientID("cl"), lateSession = SessionID("sl")
-        try await keeper.join(playerID: late, clientID: lateClient, sessionID: lateSession)
-        try await keeper.leave(playerID: late, clientID: lateClient, sessionID: lateSession)
-        #expect(await keeper.destroyTimerForTesting() == nil)
-        try await keeper.leave(playerID: viewer, clientID: viewerClient, sessionID: viewerSession)
-        #expect(await keeper.destroyTimerForTesting() != nil, "the last leave arms the empty-room destroy")
-    }
-
-    @Test("Replay: inputs recorded after the shutdown event are not applied, and the shutdown frame runs no tick handler")
+    @Test("Replay: inputs recorded after the shutdown event are not applied, the shutdown frame runs no tick handler, and the replay keeper doesn't drain")
     func replayStopsAtShutdown() async throws {
         let keeper = await replayKeeper(tick: true, frames: [
             ReevaluationTickFrame(
@@ -635,6 +579,8 @@ struct ShutdownTurnTests {
         #expect(await keeper.currentState().log == ["join:p1", "tick"])
         #expect(await keeper.currentState().total == 0)
         #expect(await keeper.playerCount() == 0)
+        // The shutdown ends the replay only: the replay keeper doesn't drain.
+        #expect(!keeper.isDraining, "the replay land stays open")
     }
 
     @Test("Replay: a lifecycle kind this build doesn't know fails the tick, instead of being replayed as initialize")
@@ -658,4 +604,47 @@ private extension Result where Failure == any Error {
         if case .failure(let error) = self { return error as? LandInputRejection }
         return nil
     }
+}
+
+/// Posts `failure` to the core right after the first "leave" step, from the core's post-step
+/// hook: it is stepped before the leave's queued `.inputDrainDue` (K2-3, droppedLeaveArmsNoDestroyTimer).
+private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns<ShutdownTurnState>, _ failure: LandFailure) {
+    let fired = LeaveStepOnce()
+    core.store.withSide { side in
+        side.onInputSteppedForTesting = { [unowned core] name in
+            guard name == "leave", fired.take() else { return }
+            core.assumeIsolated { $0.sendNoted(.failLandForTesting(failure)) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the leave's step; it posts the failure as the next input
+        }
+    }
+}
+
+/// At the end of the stop's step (`onInputSteppedForTesting`, step "shutdown"), posts the empty
+/// room timer's firing with `ticket` as the core's next input: it steps before the input drain the
+/// stop queued behind it.
+private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns<ShutdownTurnState>, _ ticket: DestroyTicket) {
+    let fired = LeaveStepOnce()
+    core.store.withSide { side in
+        side.onInputSteppedForTesting = { [unowned core] name in
+            guard name == "shutdown", fired.take() else { return }
+            core.assumeIsolated { $0.sendNoted(.destroyTimerFired(ticket)) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the stop's step; it posts the timer's firing as the next input
+        }
+    }
+}
+
+extension LiveLandTurns {
+    /// Whether the tickless shutdown input applied (`completeShutdownTurn`).
+    fileprivate func shutdownTurnAppliedForTesting() -> Bool { core.read { $0.shutdownTurnApplied } }
+
+    /// Whether the stop still waits for its shutdown turn, and how many callers wait for the
+    /// drain (the core's barrier, key `.drained`, #953).
+    fileprivate func parkedStopForTesting() -> (awaitingItsTurn: Bool, drainWaiters: Int) {
+        (core.read { $0.stopPhase == .awaitingShutdownTurn }, core.barrierKeysForTesting.filter { $0 == .drained }.count)
+    }
+}
+
+/// True on its first `take` only.
+private final class LeaveStepOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+    func take() -> Bool { lock.withLock { defer { taken = true }; return !taken } }
 }

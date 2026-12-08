@@ -58,7 +58,7 @@ extension KeeperModel {
     // MARK: - The tickless input drain (`runInputDrain`)
 
     /// The next input turn's batch: at most `limit` ready inputs, in order.
-    func nextInputTurnBatch(limit: Int) -> [PendingItem] {
+    func nextInputTurnBatch(limit: Int) -> [KeeperPendingItem] {
         Array(readyPendingItemsInOrder().prefix(limit))
     }
 
@@ -71,7 +71,7 @@ extension KeeperModel {
     /// response never leaves before its input is recorded. Returns the core's waits among them
     /// with their outcomes, for the step to answer next (#700 K2-1); none on the keeper's side.
     @discardableResult
-    mutating func resumeInputTurnWaiters(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, for batch: [PendingItem]) -> [(KeeperCoreInputWait, Result<InputOutcome, any Error>)] {
+    mutating func resumeInputTurnWaiters(_ behavior: KeeperBehavior<State>, _ side: inout KeeperTurnSide, for batch: [KeeperPendingItem]) -> [(KeeperCoreInputWait, Result<InputOutcome, any Error>)] {
         var coreWaits: [(KeeperCoreInputWait, Result<InputOutcome, any Error>)] = []
         for item in batch {
             // The result, and its error, are taken before the branch.
@@ -127,7 +127,7 @@ extension KeeperModel {
         return fold
     }
 
-    /// The sync-only turn's body (`runSyncOnlyTurn`), moved unchanged. Static, with the model as
+    /// The sync-only turn's body, moved unchanged from the actor's sync-only turn. Static, with the model as
     /// its first parameter, so the text is the old closure's: `m` is the hold.
     static func syncOnlyTurnBody(
         _ m: inout KeeperModel<State>,
