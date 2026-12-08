@@ -71,7 +71,12 @@ struct FlowProbeMachine: FlowHost {
         case beginControl(definition: Int, value: Int)
         /// A flow with no caller (a trigger): nobody is answered.
         case trigger(definition: Int, value: Int)
+        /// A typed flow's begin through its start (`FlowSet.add`): a caller's, and a trigger's.
+        case call(FlowStart<FlowProbeMachine, FlowCaller, Int>, value: Int)
+        case fire(FlowStart<FlowProbeMachine, FlowTrigger, Int>, value: Int)
         case resume(FlowInstanceID)
+        /// The instance's timer armed for the instant.
+        case timer(FlowInstanceID, at: TurnInstant)
         case result(FlowSeam, Result<Int, any Error>)
         /// Releases the barrier key: the event a gate waits for (a leave's end).
         case release(String)
@@ -120,8 +125,10 @@ struct FlowProbeMachine: FlowHost {
     init(rules: FlowRules, mutations: FlowMutations) { flows = FlowTable(rules: rules, mutations: mutations) }
 
     func inputPolicy(for input: Input) -> InputPolicy<ProbeKey> {
-        if case .begin = input { return .normal(waitsFor: nil, belongsTo: nil) }
-        return .control
+        switch input {
+        case .begin, .call: return .normal(waitsFor: nil, belongsTo: nil)
+        default: return .control
+        }
     }
 
     mutating func handle(_ input: Input, _ turn: inout Turn<FlowProbeMachine>) {
@@ -133,11 +140,20 @@ struct FlowProbeMachine: FlowHost {
             flowBegin(definition, caller: turn.input, value: value, &turn)
         case .trigger(let definition, let value):
             flowBegin(definition, caller: nil, value: value, &turn)
+        case .call(let start, let value):
+            if let caller = turn.input { flowBegin(start, caller: caller, value: value, &turn) }
+            turn.behavior.board.event("begun")
+        case .fire(let start, let value):
+            flowBegin(start, value: value, &turn)
         case .resume(let id):
             flowResume(id, &turn)
             turn.behavior.board.event("resumed")
+        case .timer(let id, let at):
+            flowTimer(id, at: at, &turn)
+            turn.behavior.board.event("timer")
         case .result(let seam, let result):
             flowResult(seam, result.map { $0 }, &turn)
+            turn.behavior.board.event("result")
         case .release(let key):
             flowRelease(where: { $0 == key }, &turn)
             // An output, so the actor's flush runs between this step and the resumes it queued.
@@ -196,6 +212,7 @@ struct FlowProbeMachine: FlowHost {
     static func flowDefinitions(_ behavior: ProbeBehavior) -> [FlowDefinition<FlowProbeMachine>] { behavior.definitions }
     static func flowKey(_ instance: FlowInstanceID) -> ProbeKey { .flow(instance) }
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
+    static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at: at) }
     static func flowEffect(_ seam: FlowSeam, _ request: ProbeRequest) -> Effect { .flow(seam, request) }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining() -> Bool { draining }
