@@ -275,6 +275,8 @@ let package = Package(
                 "SwiftStateTreeDeterministicMath",
                 "SwiftStateTreeMessagePack",
                 "SwiftStateTreeTestSupport",
+                "SwiftStateTreeTesting",
+                "SwiftStateTurnsTesting",
                 .product(name: "Logging", package: "swift-log"),
                 .product(name: "Crypto", package: "swift-crypto"),
             ],
@@ -371,12 +373,19 @@ let package = Package(
         // imports no test framework: a failure is a thrown error, which fails a test in either.
         .target(
             name: "SwiftStateTreeTesting",
-            dependencies: ["SwiftStateTree"],
+            dependencies: ["SwiftStateTree", "SwiftStateTurnsTesting"],
             path: "Sources/SwiftStateTreeTesting"
+        ),
+        // 🧪 The turn driver (#1136): the loop, the bounds and the messages a test harness over a
+        // turn machine shares. Its own target, so none of it sits in the module that ships the core.
+        .target(
+            name: "SwiftStateTurnsTesting",
+            dependencies: [],
+            path: "Sources/SwiftStateTurnsTesting"
         ),
         .testTarget(
             name: "SwiftStateTreeTestingTests",
-            dependencies: ["SwiftStateTreeTesting", "SwiftStateTree", "SwiftStateTreeTestSupport"],
+            dependencies: ["SwiftStateTreeTesting", "SwiftStateTurnsTesting", "SwiftStateTree", "SwiftStateTreeTestSupport"],
             path: "Tests/SwiftStateTreeTestingTests"
         ),
 

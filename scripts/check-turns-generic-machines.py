@@ -20,14 +20,21 @@ Three rules, each with an exact list:
   can be written by hand, so the requirement alone doesn't refuse it. A declaration is matched
   by its own attributes; an extension by the macro'd declaration of the same qualified name in
   the same file. A namesake in another file or nested in another type doesn't cover it.
-- **the opt-out**: every `@TurnMachine(instantiatedInModule: true)`. It is the one place the
-  compile-time check takes the author's word, so each use is listed with its reason.
+- **the opt-out**: every generic declaration (or one nested in a generic type) that carries
+  `@TurnMachine`, which compiles only with `instantiatedInModule: true`, and every declaration that
+  spells that argument. It is the one place the compile-time check takes the author's word, so each
+  use is listed with its reason. The rule is structural: a generic declaration with the macro is
+  an opt-out whatever its argument's spelling (a trailing comma, a line break).
+
+Each list names a type by its qualified name (`Outer.Inner` for a nested one).
 
 A type is generic when it has a generic clause (`struct Name<...>`,
 `actor Name<...>`, ...) or is nested in a type that is generic, on the type's own body or in an
 extension of it: `LandKeeper<State>`'s nested types were generic that way. Scope: Swift files under
-Sources/, Tests/ and Benchmarks/ (the packages there depend on this one by path; CI builds
-`Benchmarks/TurnsAdopterProbe` in `scripts/check-turns-inlinable.sh`). Comments and string literals are ignored; a declaration whose header spans
+Sources/, Tests/, Benchmarks/ and Examples/ (the packages in the last two depend on this one by
+path; CI builds `Benchmarks/TurnsAdopterProbe` in `scripts/check-turns-inlinable.sh`, and an
+`Examples/` package is an adopter's shape). `scripts/lint-turns.sh`'s `machine-file` rule and its
+Swift twin read the same four trees; a reader added later should too. Comments and string literals are ignored; a declaration whose header spans
 several lines is read as one. The core's own `<M: TurnMachine>` helpers (`Turn`, `Runtime`,
 `ReleasedWait`, ...) aren't conformers: they are constrained on a machine, and so is an extension
 with only a `where` clause.
@@ -35,11 +42,11 @@ with only a `where` clause.
 Known limits, each a deliberate bypass rather than a shape written by accident: a typealias of
 `TurnMachine`, `TurnActor` or a refining protocol named in the inheritance clause; backticked or
 non-ASCII identifiers; raw strings (`#"..."#`) and nested interpolation, which the string
-blanking can misread; and between `@TurnMachine` and the declaration's keyword only attributes
-and access modifiers are read (`nonisolated`, `indirect` or an attribute whose arguments nest
-parentheses there makes the macro unseen, so a machine written that way that also spells the
-conformance is reported as lacking the macro: a false finding, and a loud one). A SwiftSyntax
-version would close them.
+blanking can misread; and between `@TurnMachine` and the declaration's keyword, attributes and
+modifier words (`public`, `final`, `nonisolated`, ...) are read, but an attribute whose arguments
+nest parentheses there makes the macro unseen. Then a machine that also spells the conformance is
+reported as lacking the macro (a false finding), and one that spells no conformance gives no
+finding at all: a generic one's opt-out goes unlisted. A SwiftSyntax version would close them.
 
 The allow-list below is exact: a conformer not on it fails, and so does an entry that no
 conformer matches any more (a stale entry would let a later one back in). Each entry names its
@@ -59,7 +66,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-SCOPE = ["Sources", "Tests", "Benchmarks"]
+SCOPE = ["Sources", "Tests", "Benchmarks", "Examples"]
 PROTOCOLS = {"TurnActor"}
 MACHINE = {"TurnMachine"}
 
@@ -95,7 +102,7 @@ OPT_OUT = {
 
 MACRO_BEFORE = re.compile(
     r"@(?:(?:SwiftStateTurns|SwiftStateTree|SwiftStateTreeNIO)(?:::|\.))?TurnMachine\b(?:\s*\([^)]*\))?"
-    r"(?:\s+(?:@[A-Za-z_][A-Za-z0-9_.:]*(?:\s*\([^)]*\))?|public|package|internal|fileprivate|private|final))*\s*$"
+    r"(?:\s+(?:@[A-Za-z_][A-Za-z0-9_.:]*(?:\s*\([^)]*\))?|[a-z][A-Za-z]*))*\s*$"
 )
 
 DECL = re.compile(r"\b(actor|struct|class|enum|extension)\s+([A-Za-z_][A-Za-z0-9_.]*)\s*(<)?")
@@ -208,10 +215,25 @@ def scan(root: Path) -> list[tuple[str, str, int]]:
     protocols = refining(sources)
     decls = [(p, d) for p, text in sources.items() for d in declarations(text)]
 
-    # A type is generic when it, or a type it is nested in, has a generic clause. Nested names are
-    # qualified by the types around them (an extension's own name is already qualified), and the
-    # set is grown to a fixed point, since an extension can nest a type in a generic one declared
-    # in another file.
+    generic = generic_types(decls)
+    found = []
+    for p, (kind, name, own, enclosing, pos, head) in decls:
+        if not inherits(head) & protocols:
+            continue
+        outer = ".".join(e[1] for e in enclosing)
+        full = f"{outer}.{name}" if outer else name
+        # An extension may name its type qualified (`extension Outer.Inner`): any generic
+        # prefix makes it generic.
+        if any(prefix in generic for prefix in prefixes(full)):
+            found.append((str(p.relative_to(root)), full, sources[p].count("\n", 0, pos) + 1))
+    return found
+
+
+def generic_types(decls) -> set[str]:
+    """The qualified names of the generic types. A type is generic when it, or a type it is nested
+    in, has a generic clause. Nested names are qualified by the types around them (an extension's
+    own name is already qualified), and the set is grown to a fixed point, since an extension can
+    nest a type in a generic one declared in another file."""
     generic: set[str] = set()
     while True:
         before = len(generic)
@@ -223,18 +245,7 @@ def scan(root: Path) -> list[tuple[str, str, int]]:
             if own or any(prefix in generic for prefix in prefixes(outer)):
                 generic.add(full)
         if len(generic) == before:
-            break
-    found = []
-    for p, (kind, name, own, enclosing, pos, head) in decls:
-        if not inherits(head) & protocols:
-            continue
-        outer = ".".join(e[1] for e in enclosing)
-        full = f"{outer}.{name}" if outer else name
-        # An extension may name its type qualified (`extension Outer.Inner`): any generic
-        # prefix makes it generic.
-        if any(prefix in generic for prefix in prefixes(full)):
-            found.append((str(p.relative_to(root)), name.split(".")[-1], sources[p].count("\n", 0, pos) + 1))
-    return found
+            return generic
 
 
 def machine_facts(root: Path):
@@ -251,6 +262,7 @@ def machine_facts(root: Path):
         outer = ".".join(e[1] for e in enclosing)
         return f"{outer}.{name}" if outer else name
 
+    generic = generic_types(decls)
     # The macro'd declarations, by file and qualified name.
     with_macro: set[tuple[Path, str]] = set()
     opted_out = []
@@ -262,7 +274,9 @@ def machine_facts(root: Path):
             continue
         full = qualified(kind, name, enclosing)
         with_macro.add((p, full))
-        if re.search(r"\(\s*instantiatedInModule\s*:\s*true\s*\)", m.group(0)):
+        # Structural: a generic declaration (or one nested in a generic type) that carries the macro
+        # has opted out, since the macro refuses it otherwise, whatever its argument's spelling.
+        if any(prefix in generic for prefix in prefixes(full)) or re.search(r"\binstantiatedInModule\s*:\s*true\b", m.group(0)):
             opted_out.append((str(p.relative_to(root)), full, sources[p].count("\n", 0, pos) + 1))
     bare = []
     for p, (kind, name, _, enclosing, pos, head) in decls:
@@ -465,6 +479,36 @@ def self_test() -> int:
     failures += expect("an unlisted opt-out", check(root, {}, {}, {}), 1, "takes @TurnMachine(instantiatedInModule: true)")
     failures += expect("a stale opt-out entry", check(root, {}, {}, {**opted, ("Tests/A/Gone.swift", "Gone"): "a reason"}), 1,
                        "matches no @TurnMachine(instantiatedInModule: true)")
+    d.cleanup()
+    # #1148 follow-ups. The opt-out is structural: a generic declaration with the macro is an
+    # opt-out whatever its arguments' spelling, and a modifier word may sit between the attribute
+    # and the keyword (`nonisolated`, SE-0449).
+    for name, text in (("a modifier word after the attribute", "@TurnMachine(instantiatedInModule: true) nonisolated struct G<T> {}\n"),
+                       ("a trailing comma in the argument", "@TurnMachine(instantiatedInModule: true,)\nstruct G<T> {}\n"),
+                       ("a generic declaration with the bare macro", "@TurnMachine\nstruct G<T> {}\n"),
+                       ("a type nested in a generic one", "struct Outer<T> {\n  @TurnMachine\n  struct G {}\n}\n")):
+        d, root = tree({"Tests/A/Generic.swift": text})
+        full = "Outer.G" if "Outer" in text else "G"
+        failures += expect(f"an unlisted opt-out, {name}", check(root, {}, {}, {}), 1, "takes @TurnMachine(instantiatedInModule: true)")
+        failures += expect(f"a listed opt-out, {name}", check(root, {}, {}, {("Tests/A/Generic.swift", full): "a reason"}), 0)
+        d.cleanup()
+    # A machine in an extension isn't seen as generic, so only the argument's reader takes its
+    # opt-out: with any spelling the parser accepts (a trailing comma).
+    d, root = tree({"Tests/A/Ext.swift": "struct Outer {}\nextension Outer {\n  @TurnMachine(instantiatedInModule: true,)\n  struct G {}\n}\n"})
+    failures += expect("an unlisted opt-out in an extension, with a trailing comma", check(root, {}, {}, {}), 1,
+                       "takes @TurnMachine(instantiatedInModule: true)")
+    failures += expect("a listed opt-out in an extension, with a trailing comma",
+                       check(root, {}, {}, {("Tests/A/Ext.swift", "Outer.G"): "a reason"}), 0)
+    d.cleanup()
+    # The generic actors are listed by qualified name, as the machines are.
+    d, root = tree({"Sources/A/Nested.swift": "struct Outer<T> {\n  actor Inner: TurnActor {}\n}\n"})
+    failures += expect("a nested generic actor listed by its qualified name",
+                       check(root, {("Sources/A/Nested.swift", "Outer.Inner"): "a reason"}, {}, {}), 0)
+    failures += expect("a nested generic actor unlisted names its qualified name", check(root, {}, {}, {}), 1, "generic Outer.Inner conforms")
+    d.cleanup()
+    # Examples/ is in scope: an adopter's package there is the macro-less actor's shape.
+    d, root = tree({"Examples/Demo/Sources/App/Room.swift": "actor Room<S>: TurnActor {}\n"})
+    failures += expect("a generic actor under Examples/", check(root, {}, {}, {}), 1, "Examples/Demo/Sources/App/Room.swift:1: generic Room conforms")
     d.cleanup()
     # The canary may be named only in its own file and in KeeperStepBench.
     with tempfile.TemporaryDirectory() as d:

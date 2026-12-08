@@ -482,6 +482,29 @@ struct KeeperCensusTests {
         #expect(uses.contains { $0.contains("if LandKeeperTesting.defersInitialization { return }") }, "\(uses)")
     }
 
+    @Test("init(withoutEagerInitialization:) has one caller in Sources: the keeper's test harness (#1136)")
+    func initWithoutEagerInitializationHasOneCaller() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        var uses: [String] = []
+        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
+        while let file = files?.nextObject() as? URL {
+            guard file.pathExtension == "swift" else { continue }
+            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
+            for (index, line) in lines.enumerated() {
+                let code = line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? String(line)
+                guard code.contains("withoutEagerInitialization") || code.contains("startsInitialization: false") else { continue }
+                uses.append("\(file.lastPathComponent):\(index + 1): \(code.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        // The entry's declaration and its `startsInitialization: false` in LandKeeper.swift, and
+        // the harness's call. Another caller would be a production path that builds a land
+        // without its eager initialization.
+        #expect(uses.count == 3, "\(uses)")
+        #expect(uses.filter { $0.hasPrefix("LandKeeper.swift:") }.count == 2, "\(uses)")
+        #expect(uses.contains { $0.hasPrefix("KeeperTestHarness.swift:") && $0.contains("LandKeeper(withoutEagerInitialization:") }, "\(uses)")
+    }
+
     /// K2-3 deleted the actor path's test selector: a live keeper always builds its core. No
     /// source or test names the selector, its enum or the suite trait that set it.
     @Test("Nothing names the deleted keeper-path selector (#700 K2-3)")

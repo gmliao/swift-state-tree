@@ -127,6 +127,24 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
     private let installed = Atomic<Bool>(false)
     private var stored = HoldPoints<LandKeeperHoldPoint>()
     private var detoursDrainStart = false
+    /// Whether a test harness is attached (#1136): read without the lock, as `installed` is, so a
+    /// production core pays one atomic load per resolver run.
+    private let harnessAttached = Atomic<Bool>(false)
+    private var harnessStored = KeeperHarnessSeams()
+
+    /// The attached harness's seams, or nil when none is attached.
+    var harness: KeeperHarnessSeams? {
+        guard harnessAttached.load(ordering: .acquiring) else { return nil }
+        return lock.withLock { harnessStored }
+    }
+
+    /// Attaches (or, with nil, detaches) a test harness's seams.
+    func attachHarness(_ seams: KeeperHarnessSeams?) {
+        lock.withLock {
+            harnessStored = seams ?? KeeperHarnessSeams()
+            harnessAttached.store(seams != nil, ordering: .releasing)
+        }
+    }
 
     /// The installed hold points, or empty ones when no hook is installed.
     var holds: HoldPoints<LandKeeperHoldPoint> {
@@ -152,6 +170,25 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
             detoursDrainStart = hook != nil && holdsDrainStart
             installed.store(hook != nil, ordering: .releasing)
         }
+    }
+}
+
+/// A resolver run a test harness can hold, by its handler's kind (#1136).
+package enum KeeperResolverRunKind: Hashable, Sendable {
+    case canJoin, onJoin, onLeave
+}
+
+/// What an attached test harness gives the keeper (#1136).
+package struct KeeperHarnessSeams: Sendable {
+    /// Awaited by a resolver run of the kind before it starts.
+    package var resolverHold: (@Sendable (KeeperResolverRunKind) async -> Void)?
+    /// Whether initialization, join, leave and action resolver runs take no deadline. A harness-built land is
+    /// never settled with a wall-clock deadline armed under a run a test holds or gates.
+    package var resolverDeadlinesOff = false
+
+    package init(resolverHold: (@Sendable (KeeperResolverRunKind) async -> Void)? = nil, resolverDeadlinesOff: Bool = false) {
+        self.resolverHold = resolverHold
+        self.resolverDeadlinesOff = resolverDeadlinesOff
     }
 }
 
@@ -508,9 +545,9 @@ actor LiveLandTurns: TurnActor {
         case let .join(request, stage, caller):
             switch request {
             case let .runCanJoinResolvers(resolverContext, landContext):
-                result = .joinStepped(stage, caller: caller, await Self.resolve(handlers.canJoinResolverExecutors, resolverContext, landContext, .canJoin, counter))
+                result = .joinStepped(stage, caller: caller, await harnessRun(.canJoin) { await Self.resolve(handlers.canJoinResolverExecutors, resolverContext, landContext, .canJoin, counter) })
             case let .runOnJoinResolvers(_, _, resolverContext, landContext):
-                result = .joinStepped(stage, caller: caller, await Self.resolve(handlers.onJoinResolverExecutors, resolverContext, landContext, .onJoin, counter))
+                result = .joinStepped(stage, caller: caller, await harnessRun(.onJoin) { await Self.resolve(handlers.onJoinResolverExecutors, resolverContext, landContext, .onJoin, counter) })
             default:
                 assertionFailure("LiveLandTurns: a join effect that isn't a resolver run: \(request)")
                 result = nil
@@ -520,7 +557,7 @@ actor LiveLandTurns: TurnActor {
                 assertionFailure("LiveLandTurns: a leave effect that isn't a resolver run: \(request)")
                 return nil
             }
-            result = .leaveStepped(capture, continuation, await Self.resolve(handlers.onLeaveResolverExecutors, resolverContext, landContext, .onLeave, counter))
+            result = .leaveStepped(capture, continuation, await harnessRun(.onLeave) { await Self.resolve(handlers.onLeaveResolverExecutors, resolverContext, landContext, .onLeave, counter) })
         case let .syncFollowUp(id, kind, port):
             // The follow-up's wake (K2-2 commit 3c), as the keeper's staged Task: at once, after
             // the delay, or once the writer drained; a cancelled wait returns early.
@@ -556,14 +593,18 @@ actor LiveLandTurns: TurnActor {
             // comes back as `.actionResolved`.
             let resolved = LiveLandTurnsResolved()
             let holds = keeperHolds.holds
+            // An attached test harness's deadline setting covers an action's resolvers too.
+            let deadlinesOff = keeperHolds.harness?.resolverDeadlinesOff ?? false
             let task = Task<Void, Never> {
                 // The keeper's `.actionJobStart` hold, at its seam: the job's task started, its
                 // resolvers not yet (the values were built at admission, #769 §3.2).
                 await holds.at(.actionJobStart)
                 do {
-                    let ctx = try await ResolverExecutor.executeResolvers(
-                        executors: start.executors, resolverContext: start.resolverContext,
-                        landContext: start.landContext, abandonment: start.box.abandonment)
+                    let ctx = try await Self.withResolverDeadlines(off: deadlinesOff) {
+                        try await ResolverExecutor.executeResolvers(
+                            executors: start.executors, resolverContext: start.resolverContext,
+                            landContext: start.landContext, abandonment: start.box.abandonment)
+                    }
                     resolved.set(.success(ctx.getAllResolverOutputs()))
                 } catch {
                     resolved.set(.failure(error))
@@ -584,15 +625,19 @@ actor LiveLandTurns: TurnActor {
             // which a land failure cancels (#955), then this task's cancellation, read here
             // (Notes/solutions/2026-11-27-a-core-step-reads-the-drivers-task-not-the-callers.md).
             let abandonment = ResolverAbandonment(kind: .onInitialize, counter: counter, metrics: ResolverDeadline.metrics)
+            // An attached test harness's deadline setting covers the initialization's run too.
+            let deadlinesOff = keeperHolds.harness?.resolverDeadlinesOff ?? false
             let makeRun = {
                 Task { () -> Result<LandContext, any Error> in
                     do {
-                        return .success(try await ResolverExecutor.executeInitializeResolvers(
-                            executors: resolving.executors,
-                            resolverContext: resolving.resolverContext,
-                            landContext: resolving.ctx,
-                            abandonment: abandonment
-                        ))
+                        return .success(try await ResolverDeadline.$initOverrideForTesting.withValue(deadlinesOff ? .zero : ResolverDeadline.initOverrideForTesting) {
+                            try await ResolverExecutor.executeInitializeResolvers(
+                                executors: resolving.executors,
+                                resolverContext: resolving.resolverContext,
+                                landContext: resolving.ctx,
+                                abandonment: abandonment
+                            )
+                        })
                     } catch {
                         return .failure(error)
                     }
@@ -651,7 +696,32 @@ actor LiveLandTurns: TurnActor {
             result = .shutdownRecorded
         }
         if let result, let hooks { hooks.noteInput(result.routeName) }
+        // A test harness's settle is re-checked at the end of the keeper's steps (#1136). Every
+        // effect handled above returns an input, so its return runs a step; the two paths that
+        // return nothing left earlier (a tracked request, and a failed assertion). An effect
+        // that returned nothing here would lower the core's count with no step to re-check in.
+        assert(result != nil, "LiveLandTurns: an effect returned no input; a harness's settle would not be re-checked")
         return result
+    }
+
+    /// A join's or a leave's resolver run, through an attached test harness's seams (#1136): its
+    /// hold first, then the run, with resolver deadlines off when the harness asked. One atomic
+    /// load when no harness is attached.
+    private nonisolated func harnessRun<T: Sendable>(_ kind: KeeperResolverRunKind, _ run: @Sendable () async -> T) async -> T {
+        guard let harness = keeperHolds.harness else { return await run() }
+        if let hold = harness.resolverHold { await hold(kind) }
+        return await Self.withResolverDeadlines(off: harness.resolverDeadlinesOff, run)
+    }
+
+    /// Runs `run` with resolver deadlines off when a test harness asked (#1136): the setting is
+    /// bound in the run's own task, so it holds whichever task began the call.
+    private nonisolated static func withResolverDeadlines<T: Sendable>(off: Bool, _ run: @Sendable () async throws -> T) async rethrows -> T {
+        guard off else { return try await run() }
+        // The per-kind overrides are read ahead of the general one, so they are emptied too: a
+        // test's short deadline for one kind doesn't reach a run the harness drives.
+        return try await ResolverDeadline.$kindOverridesForTesting.withValue([:]) {
+            try await ResolverDeadline.$overrideForTesting.withValue(.zero) { try await run() }
+        }
     }
 
     func flush(_ outputs: consuming [KeeperOutput]) {

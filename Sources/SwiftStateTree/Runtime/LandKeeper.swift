@@ -809,6 +809,36 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         )
     }
 
+    /// A live keeper whose initialization the caller starts: no eager start, loops off. For the
+    /// keeper's test harness alone (`KeeperTestHarness`, #1136), which attaches its seams first
+    /// and then starts and awaits `initialize()` itself. `KeeperCensusTests` pins the harness as
+    /// this entry's one caller in Sources: any other would be a production path that builds a
+    /// land without its eager initialization.
+    package init(
+        withoutEagerInitialization definition: LandDefinition<State>,
+        initialState: State,
+        services: LandServices = LandServices(),
+        landID: String? = nil
+    ) {
+        self.init(
+            building: definition,
+            resolverServices: nil,
+            initialState: initialState,
+            mode: .live,
+            reevaluationSource: nil,
+            payloadDecoders: .jsonOnly,
+            reevaluationSink: nil,
+            services: services,
+            enableLiveStateHashRecording: false,
+            autoStartLoops: false,
+            enableLoopPhaseOffset: false,
+            landID: landID,
+            transport: nil,
+            logger: nil,
+            startsInitialization: false
+        )
+    }
+
     /// The designated init, private (K2-3, decision A): a live keeper comes from the live inits
     /// above, a re-evaluation keeper only from `init(reevaluating:…)`, the runner's shape with no
     /// transport and no loops. So no keeper reaches the actor body's live-shaped members a
@@ -827,7 +857,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         enableLoopPhaseOffset: Bool,
         landID: String?,
         transport: LandKeeperTransport?,
-        logger: Logger?
+        logger: Logger?,
+        startsInitialization: Bool = true
     ) {
         precondition(mode == .live || (transport == nil && !autoStartLoops),
                      "LandKeeper: a re-evaluation keeper has no transport and runs no loops (K2-3, decision A)")
@@ -1016,6 +1047,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // A failed initialization (#104) tears the land down itself; its callers get the error.
         // Tests that copy a model before its initialization defer it (`LandKeeperTesting`).
         if LandKeeperTesting.defersInitialization { return }
+        // The test harness's entry (`init(withoutEagerInitialization:)`) starts it itself.
+        guard startsInitialization else { return }
         if let liveTurns {
             // The core path's eager start, weak as the actor path's `[weak self]`: the keeper holds
             // its core, so a keeper dropped before this runs initializes nothing (Review r2 on
@@ -3877,8 +3910,9 @@ extension KeeperModel {
         }
 
         //
-        // A descriptor with a decode keeps today's order: decode first, refusing a payload that
-        // doesn't decode (#521, #537), then the bytes the record keeps (#700 K1a).
+        // A descriptor with a decode refuses a payload that doesn't decode (#521, #537); a
+        // recording land makes the bytes the record keeps (#700 K1a) first, since it decodes from
+        // them (#1155).
         // One without (the public descriptor init's) takes the bytes first, so their refusal of a
         // payload the record can't hold (too deep, a non-finite number) stays ahead of the decode,
         // as before. Then it decodes with the descriptor's type, as its handler did at apply, and
@@ -3893,17 +3927,23 @@ extension KeeperModel {
         }
         let payload: KeeperPendingClientEventPayload
         let recorded: RecordedPayloadBytes?
+        // A recording land decodes the event from the recorded bytes when they are JSON (#1155),
+        // as an action is; not recording, from its source, as before.
         if let decode = descriptor.decodeClientEvent {
             do {
                 try event.source.validateRecordable()
-                payload = .decoded(try decode(event.source))
             } catch {
                 throw ClientEventPayloadError(eventType: event.type, underlying: error)
             }
             recorded = try recordedBytes()
+            do {
+                payload = .decoded(try decode(recorded?.appliedSource ?? event.source))
+            } catch {
+                throw ClientEventPayloadError(eventType: event.type, underlying: error)
+            }
         } else {
             recorded = try recordedBytes()
-            payload = KeeperModel.decodeWithDescriptorType(descriptor, event.source)
+            payload = KeeperModel.decodeWithDescriptorType(descriptor, recorded?.appliedSource ?? event.source)
         }
 
         try side.rejectIfLandClosed()
@@ -4348,10 +4388,13 @@ extension KeeperModel {
         // today's round trip refuses in the whole tree first, so nothing is refused at apply.
         let source = envelope.source
         try source.validateRecordable()
-        let decodedAction = try source.decodeAction(actionPayloadType)
         // The bytes the record keeps (#700 K1a), only when something reads records: those of the
-        // decoder this action was just decoded with.
+        // decoder the action is decoded with. A recording land decodes the action from them when
+        // they are JSON (#1155): a hand-built tree is encoded to make them, and the handler must
+        // apply the value they hold, not one from a second encode. Not recording, the action is
+        // decoded from its source, as before.
         let recorded = behavior.recordsInputs ? try RecordedPayloadBytes(of: source) : nil
+        let decodedAction = try (recorded?.appliedSource ?? source).decodeAction(actionPayloadType)
 
         // Intake segment: the sender check, the sequence and the ticket (the sender's entry
         // generation). After the resolvers' await, only `deliverResolvedAction` runs, which

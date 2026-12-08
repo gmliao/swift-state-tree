@@ -44,6 +44,7 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 |--------|------|
 | **SwiftStateTree** | Core DSL: `Land`, `@Sync`, `StateTree`, `Runtime`, `SchemaGen`, macros (`@StateNodeBuilder`, `@Payload`) |
 | **SwiftStateTurns** | Turn core: `TurnActor`, `TurnCore`, `@PlainData` (its macros in `SwiftStateTurnsMacros`); a dependency of SwiftStateTree, its MessagePack target and Transport |
+| **SwiftStateTurnsTesting** | Test support, `package` only: the turn driver a test harness is built on (settle, check, step; bounds; failure messages). `SwiftStateTreeTesting`'s `KeeperTestHarness` uses it |
 | **SwiftStateTreeTransport** | Framework-agnostic layer: `WebSocketTransport`, `TransportAdapter`, `LandManager`, `LandRouter`, `LandTypeRegistry`, `LandRealm` |
 | **SwiftStateTreeNIO** | NIO hosting: `NIOLandHost` (actor), `NIOLandServer`, `NIOWebSocketServer`, `NIOAdminRoutes`, `ReevaluationFeature` |
 | **SwiftStateTreeNIOProvisioning** | Optional middleware for control-plane registration (`ProvisioningHTTPClient`) |
@@ -66,7 +67,7 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 ### Testing Structure
 
 - **Swift Testing framework** (not XCTest). Use `@Test("description")` and `#expect()`.
-- Test modules: `SwiftStateTreeTests`, `SwiftStateTreeTransportTests`, `SwiftStateTreeNIOTests`, `SwiftStateTreeMacrosTests`, `SwiftStateTreeDeterministicMathTests`
+- Test modules: `SwiftStateTreeTests`, `SwiftStateTreeTransportTests`, `SwiftStateTreeNIOTests`, `SwiftStateTreeMacrosTests`, `SwiftStateTreeDeterministicMathTests`, `SwiftStateTreeTestingTests`, `SwiftStateTurnsTests`
 - E2E scenarios live in `Tools/CLI/scenarios/{land-type}/` as JSON files
 - Before submitting PRs: `swift test` must pass + E2E tests must pass
 
