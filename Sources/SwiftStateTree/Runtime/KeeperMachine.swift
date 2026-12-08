@@ -2266,7 +2266,7 @@ extension KeeperModel {
     /// the record's submission flushed in the step, where the keeper awaits it (plan §4.4: the
     /// recorder's serial sink keeps the order).
     mutating func tickDueStep(_ behavior: KeeperBehavior<State>, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel<State>>, fold: PendingFold?, foldStart: ContinuousClock.Instant?) {
-        guard let handler = behavior.definition.lifetimeHandlers.tickHandler else {
+        guard let handler = behavior.ops.tick else {
             preconditionFailure("K2-1: a tickless land's tick is routed with the input drain")
         }
         // `stepTickOnce`'s call (a loop sends without one): answered when the tick ended.
@@ -2351,7 +2351,7 @@ extension KeeperModel {
         // queue for the drain to drop.
         shutdownRequested = true
         endDebugFreezeForShutdown(&turn, landEnd: store.debugDrainLandEnd)
-        if behavior.definition.lifetimeHandlers.tickHandler != nil {
+        if behavior.ops.tick != nil {
             store.withSide { side in side.probe?("shutdown-stop-gate") }
             if ticksInFlight > 0 {
                 stopPhase = .waitingForTick
@@ -2519,7 +2519,7 @@ extension KeeperModel {
     ) -> PendingFold? {
         // The only sync while frozen is the settle cycle run by the transport.
         guard !debugFrozen else { return nil }
-        if let handler = behavior.definition.lifetimeHandlers.syncHandler {
+        if let handler = behavior.ops.sync {
             // The handler runs outside any frame: a refusal from a callback in it ends the land
             // here, before the sync-only turn below reads the failure (Review r1 on #997, MF1).
             // A failed land then ends its tickless turn record and neither folds nor syncs (Review

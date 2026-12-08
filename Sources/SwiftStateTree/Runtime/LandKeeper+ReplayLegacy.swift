@@ -536,7 +536,7 @@ extension LandKeeper {
 
         // A tickless land in re-evaluation still steps through the recorded ticks: each step
         // applies that tick's recorded inputs and flushes their events under it (#268).
-        let tickHandler = definition.lifetimeHandlers.tickHandler
+        let tickHandler = behavior.ops.tick
 
         // Double-check: if tickTask is nil, we're in shutdown, don't run (unless manually stepping)
         if !allowWhenNoTickTask {
@@ -826,7 +826,7 @@ extension LandKeeper {
         // shutdown frame binds nothing.
         if !model.shutdownTurnApplied, let tickHandler {
             model.withHandlerStep(behavior, turnSide, ctx) { m, ctx in
-                tickHandler(&m.state, ctx)
+                runLifecycle(tickHandler, &m.state, ctx)
             }
         }
 

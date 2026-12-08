@@ -3000,7 +3000,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
         // Execute optional read-only callback if provided
         // This callback is read-only and should NOT modify state
-        if let handler = definition.lifetimeHandlers.syncHandler {
+        if let handler = behavior.ops.sync {
             model.runSyncHandler(behavior, turnSide, handler)
         }
 
@@ -5006,7 +5006,7 @@ extension KeeperModel {
                     ticket: job.ticket,
                     input: job.input
                 )
-                if behavior.definition.lifetimeHandlers.tickHandler == nil {
+                if behavior.ops.tick == nil {
                     // Tickless: the turn or pass that applies it answers, after its record.
                     // Delivered, it is out of the job table's cancellations (`completed`).
                     ticklessJobTurns.insert(sequence)
@@ -5225,7 +5225,7 @@ extension KeeperModel {
         pendingItems.append(pendingItem)
 
         // A tickless land applies it now, in an input turn the caller waits for.
-        if behavior.definition.lifetimeHandlers.tickHandler == nil {
+        if behavior.ops.tick == nil {
             return .awaitInputTurn(sequence: capture.sequence)
         }
 
@@ -5417,7 +5417,7 @@ extension KeeperModel {
     ) -> KeeperJoinRequest {
         let outcome = KeeperJoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
         // If there's no tick handler, process lifecycle immediately (backward-compatible mode)
-        guard behavior.definition.lifetimeHandlers.tickHandler == nil else { return .done(outcome) }
+        guard behavior.ops.tick == nil else { return .done(outcome) }
         if admission == .admittedCompletesInTurn {
             // Admitted in the turn: the transport completes the join when a turn consumes
             // the input (`noteJoinInputsConsumed`) and a sync phase commits for it. Nobody
@@ -6656,7 +6656,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior<State>,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        handler: (inout State, LandContext) -> Void,
+        handler: any StagedEntry,
         tickId: Int64,
         transport: (any LandKeeperTransport)?,
         fold: PendingFold?,
@@ -6705,7 +6705,7 @@ extension KeeperModel {
         // Sequence watermark W2 (before the tick handler).
         let sequenceBeforeTickHandler = sequence.next
         withHandlerStep(behavior, side, ctx) { m, ctx in
-            handler(&m.state, ctx)
+            runLifecycle(handler, &m.state, ctx)
         }
         lastCommittedTickId = tickId
 

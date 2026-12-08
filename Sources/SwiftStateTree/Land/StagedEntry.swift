@@ -178,6 +178,28 @@ func runLifecycle<State: StateNodeProtocol>(_ entry: any StagedEntry, _ state: i
     }
 }
 
+/// A handler that reads the state and writes nothing: the sync handler (#1097 step 4). Stored
+/// erased on everything but the state, read through the identity rebind of §4.4.
+package protocol StateReadEntry: Sendable {
+    func read<T: StateNodeProtocol>(_ state: T, _ ctx: LandContext)
+}
+
+package struct TypedStateRead<S: StateNodeProtocol>: StateReadEntry {
+    private let body: @Sendable (S, LandContext) -> Void
+
+    package init(_ body: @escaping @Sendable (S, LandContext) -> Void) {
+        self.body = body
+    }
+
+    package func read<T: StateNodeProtocol>(_ state: T, _ ctx: LandContext) {
+        precondition(T.self == S.self, "read entry for \(S.self) run with \(T.self)")
+        // An identity rebind: `T` is `S`.
+        withUnsafePointer(to: state) {
+            $0.withMemoryRebound(to: S.self, capacity: 1) { body($0.pointee, ctx) }
+        }
+    }
+}
+
 /// CanJoin's entry until step 6 (#1097 §4.4, §4.6): today's closure, read-only and throwing,
 /// stored erased on everything but the state. Step 6 replaces it with the join's entry
 /// (prepare, then validate and apply in one call).
