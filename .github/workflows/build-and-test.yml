@@ -184,11 +184,6 @@ jobs:
       id: build
       run: swift build --build-tests
 
-    # Handler bodies that must not compile (#586): a throw after the write, a wrong response type,
-    # validate's context. Each snippet builds as a target of a generated package under .build/.
-    - name: Must-not-compile snippets
-      run: scripts/check-must-not-compile.sh
-
     # The whole suite.
     - name: Tests
       id: tests
@@ -383,8 +378,43 @@ jobs:
           row "Determinism trace across processes (compare)" "$DETERMINISM_TRACE_OUTCOME" determinism-compare
         } >> "$GITHUB_STEP_SUMMARY"
 
+  # The handler bodies that must not compile (#586), apart from the build job: its own builds take
+  # longer than the build job's tests (#1131). Each snippet builds as a target of a generated package
+  # under .build/, so this job needs no build of the test targets first.
+  must-not-compile:
+    name: must-not-compile
+    needs: prose-gate
+    if: ${{ !cancelled() && needs.prose-gate.outputs.prose_only != 'true' && (github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full'))) }}
+    runs-on: ubuntu-22.04 # Linux runner (matching production environment)
+    container:
+      image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
+    # The script took 16 minutes inside build, plus a cold library build here. It also runs when
+    # the library doesn't compile, and then tries every snippet with no early exit.
+    timeout-minutes: 60
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # SwiftPM's shared cache, as in the build job: keyed by the image digest and the tracked
+    # Package.resolved files. .build is not cached.
+    - name: SwiftPM shared cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/org.swift.swiftpm
+        key: swiftpm-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a-${{ hashFiles('Package.resolved', 'Examples/*/Package.resolved') }}
+        restore-keys: |
+          swiftpm-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a-
+
+    - name: Show toolchain
+      run: swift --version
+
+    # Handler bodies that must not compile (#586): a throw after the write, a wrong response type,
+    # validate's context. Each snippet builds as a target of a generated package under .build/.
+    - name: Must-not-compile snippets
+      run: scripts/check-must-not-compile.sh
+
   # The turn core in release (its debug run is the build job's `swift test`): the ordered,
-  # model and runtime-stop checks, and the step path's specialization for a client's machine.
+  # model and runtime-stop checks.
   # Also the keeper and transport tests in release.
   turns-release:
     name: release (turns, keeper, transport)
@@ -494,6 +524,37 @@ jobs:
         swift test -c release -Xswiftc -DTURNS_EXCLUSIVITY_CHECKED --filter "SwiftStateTurnsTests|SwiftStateTurnsMacrosTests" 2>&1 | tee "$log"
         scripts/check-test-run.sh "$log" "Run the turn core's tests in release with exclusivity checked"
       timeout-minutes: 40
+
+  # The step path's specialization for a client's machine, apart from the turns-release job: its
+  # release builds are the longest step there (#1131). The script builds the root tree and three
+  # scratch trees in release from nothing and runs a binary, hence the job's own limit.
+  turns-specialization:
+    name: release (specialization check)
+    needs: prose-gate
+    if: ${{ !cancelled() && needs.prose-gate.outputs.prose_only != 'true' && (github.event_name != 'pull_request' || inputs.full_matrix || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:full'))) }}
+    runs-on: ubuntu-22.04
+    container:
+      image: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
+    # The step took 26 minutes inside turns-release, which had built the root tree in release
+    # already; here that build starts cold. 90 is about three times that, so a hang can't hold
+    # a runner for the 360-minute default.
+    timeout-minutes: 90
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # SwiftPM's shared cache, as in the build job: keyed by the image digest and the tracked
+    # Package.resolved files. .build is not cached.
+    - name: SwiftPM shared cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/org.swift.swiftpm
+        key: swiftpm-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a-${{ hashFiles('Package.resolved', 'Examples/*/Package.resolved') }}
+        restore-keys: |
+          swiftpm-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a-
+
+    - name: Show toolchain
+      run: swift --version
 
     - name: Check the step path's specialization
       run: scripts/check-turns-inlinable.sh
