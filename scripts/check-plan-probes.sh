@@ -329,9 +329,13 @@ def changed_probe_dirs(root, base):
 
 
 def probe_dir(named):
-    """The directory a named probe path is in, or the directory itself when it names one."""
+    """The directory a named probe path is in, or the directory itself when it names one: a name
+    ending in `/`, or one with no extension (`Notes/plans/probes/x`, a directory written without
+    its slash; every probe file has an extension)."""
     path = named.rstrip(".,;:")
-    return path if path.endswith("/") else posixpath.dirname(path) + "/"
+    if path.endswith("/"):
+        return path
+    return posixpath.dirname(path) + "/" if posixpath.splitext(path)[1] else path + "/"
 
 
 def probe_change_errors(root, base, only=None):
@@ -714,6 +718,8 @@ def self_test():
         ("a change directly in probes/ doesn't check a plan naming a subdirectory's files",
          {**probe_plan(entry), "Notes/plans/probes/legacy.swift": "// old\n"},
          {"Notes/plans/probes/legacy.swift": "// edited\n"}, []),
+        ("a probe-only change checks a plan naming its directory without the slash", probe_plan("P2: see Notes/plans/probes/p.\n"),
+         {pf + ".out": out_ok}, [plan]),
         ("a probe-only re-run with a valid `.out` passes", probe_plan(entry), {pf + ".out": out_ok}, []),
         ("a probe-only deletion of a file no plan names passes", {**probe_plan(entry), "Notes/plans/probes/q/P1-y.out": out_ok},
          {"Notes/plans/probes/q/P1-y.out": None}, []),

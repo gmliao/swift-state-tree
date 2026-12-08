@@ -112,7 +112,9 @@ case_() {  # name, expected exit, required output line (grep -E), setup command 
   [ -f "$stdinfile" ] || : > "$stdinfile"
   if [ "$stdinmode" = open-pipe ]; then
     # The holder keeps the pipe open until the run is over (the done file), then ends: no orphan.
-    out="$(cd "$dir" && bounded 240 env ${gitdir:+GIT_DIR="$gitdir"} ${extraenv:+"$extraenv"} PATH="${prefix:+$prefix:}$PATH" bash scripts/pre-push-checks.sh "$base" < <({ while [ ! -e "$done" ]; do sleep 1; done; } 2> /dev/null) 2>&1)" || rc=$?
+    # It also ends when $tmp is gone: when this case is the last one run (a filter), the EXIT trap
+    # can remove $tmp, the done file with it, before the holder's next poll, and it would loop on.
+    out="$(cd "$dir" && bounded 240 env ${gitdir:+GIT_DIR="$gitdir"} ${extraenv:+"$extraenv"} PATH="${prefix:+$prefix:}$PATH" bash scripts/pre-push-checks.sh "$base" < <({ while [ ! -e "$done" ] && [ -d "$tmp" ]; do sleep 1; done; } 2> /dev/null) 2>&1)" || rc=$?
     : > "$done"
   else
     out="$(cd "$dir" && env ${gitdir:+GIT_DIR="$gitdir"} ${extraenv:+"$extraenv"} PATH="${prefix:+$prefix:}$PATH" bash scripts/pre-push-checks.sh "$base" < "$stdinfile" 2>&1)" || rc=$?
