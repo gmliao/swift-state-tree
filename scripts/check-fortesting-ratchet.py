@@ -54,13 +54,16 @@ def render(counts: dict) -> str:
 
 
 def parse(text: str):
-    """The baseline's table, or None when a line isn't `<count> <file>`."""
+    """The baseline's table, or None when a line isn't `<count> <file>` or names a file twice
+    (the later line would hide the earlier one)."""
     table = {}
     for line in text.splitlines():
         if not line.strip():
             continue
         parts = line.split(None, 1)
         if len(parts) != 2 or not parts[0].isdigit():
+            return None
+        if parts[1].strip() in table:
             return None
         table[parts[1].strip()] = int(parts[0])
     return table
@@ -73,7 +76,7 @@ def check(root: pathlib.Path, base_baseline=None) -> int:
         return 1
     baseline = parse(baseline_path.read_text(encoding="utf-8"))
     if baseline is None:
-        print(f"check-fortesting-ratchet: {BASELINE} has a line that isn't `<count> <file>`", file=sys.stderr)
+        print(f"check-fortesting-ratchet: {BASELINE} has a line that isn't `<count> <file>`, or names a file twice", file=sys.stderr)
         return 1
     now = count(root)
     failed = 0
@@ -128,6 +131,7 @@ def self_test() -> int:
         ("Tests/ isn't counted", {"Sources/M/A.swift": [hook], "Tests/T/A.swift": [hook, hook]}, "1 Sources/M/A.swift\n", None, 0, None),
         ("no baseline file", {"Sources/M/A.swift": [hook]}, None, None, 1, None),
         ("a baseline line that isn't a count", {"Sources/M/A.swift": [hook]}, "one Sources/M/A.swift\n", None, 1, None),
+        ("a file named twice in the baseline", {"Sources/M/A.swift": [hook]}, "5 Sources/M/A.swift\n1 Sources/M/A.swift\n", None, 1, None),
         ("a raise over the base's baseline warns", {"Sources/M/A.swift": [hook, hook]}, "2 Sources/M/A.swift\n", "1 Sources/M/A.swift\n", 0, True),
         ("an empty base baseline is no base", {"Sources/M/A.swift": [hook]}, "1 Sources/M/A.swift\n", "", 0, False),
         ("one file up and one down against the base warns for the raised one", {"Sources/M/A.swift": [hook, hook], "Sources/M/B.swift": []}, "2 Sources/M/A.swift\n", "1 Sources/M/A.swift\n1 Sources/M/B.swift\n", 0, "BASELINE RAISED: Sources/M/A.swift 1 -> 2"),
@@ -173,6 +177,9 @@ def main() -> int:
         args = args[1:]
     base = None
     if args[:1] == ["--base-baseline"]:
+        if len(args) < 2:
+            print("check-fortesting-ratchet: --base-baseline needs a file", file=sys.stderr)
+            return 2
         base = pathlib.Path(args[1])
         args = args[2:]
     root = pathlib.Path(args[0]) if args else pathlib.Path(__file__).resolve().parent.parent

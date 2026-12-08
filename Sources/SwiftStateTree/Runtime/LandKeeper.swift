@@ -813,9 +813,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// keeper's test harness alone (`KeeperTestHarness`, #1136), which attaches its seams first
     /// and then starts and awaits `initialize()` itself. `KeeperCensusTests` pins the harness as
     /// this entry's one caller in Sources: any other would be a production path that builds a
-    /// land without its eager initialization.
+    /// land without its eager initialization. `optOut` makes any reference to the entry name
+    /// its type, even a typed `.init` without labels, so the census sees every use.
     package init(
         withoutEagerInitialization definition: LandDefinition<State>,
+        optOut: KeeperEagerInitializationOptOut,
         initialState: State,
         services: LandServices = LandServices(),
         landID: String? = nil
@@ -7775,6 +7777,13 @@ final class KeeperOutputCollector: @unchecked Sendable {
 struct SyncTurnFollowUp {
     let port: any LandKeeperTransport
     let binding: SyncTurnTicket
+}
+
+/// The argument of `LandKeeper.init(withoutEagerInitialization:optOut:...)`, the keeper test
+/// harness's entry (#1136). It carries nothing: its type is spelled at every use of the entry,
+/// a typed `.init` reference included, and `KeeperCensusTests` counts those spellings.
+package struct KeeperEagerInitializationOptOut: Sendable {
+    package init() {}
 }
 
 /// Test switches read when a keeper is built (not in a step). Test-only: `package`, so no
