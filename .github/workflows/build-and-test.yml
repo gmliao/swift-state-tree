@@ -1014,7 +1014,7 @@ jobs:
     - name: Install the Swift 6.4.3 toolchain
       run: |
         set -euo pipefail
-        curl -fsSL --retry 3 -o "$RUNNER_TEMP/swift.pkg" "$SWIFT_PKG_URL"
+        curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/swift.pkg" "$SWIFT_PKG_URL"
         echo "$SWIFT_PKG_SHA256  $RUNNER_TEMP/swift.pkg" | shasum -a 256 -c -
         sudo installer -pkg "$RUNNER_TEMP/swift.pkg" -target /
         echo "/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr/bin" >> "$GITHUB_PATH"
