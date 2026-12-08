@@ -1,4 +1,4 @@
-# commit 3af274fee670a103e4556242c43809dcee40a56f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# commit 7dc8cdcf750e443e18efd9bc47567f2a38ee321d · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
 $ swiftc -swift-version 6 -parse-as-library -emit-module -module-name Core -package-name probe Core.swift -o Core.swiftmodule
 exit 0
 
