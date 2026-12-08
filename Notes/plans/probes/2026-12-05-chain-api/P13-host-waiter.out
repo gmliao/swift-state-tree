@@ -1,0 +1,20 @@
+# commit 933184b7f05cd2f1c005ae3e0f8cd08c6185ac63 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+$ swift test --filter D36ProbeTests
+✘ hazard → .flowEnd at D36ProbeTests.swift:74:9: Expectation failed: log == [... "host f1001 ended" ...]   (log → [])
+✘ hazard → .flowRelease at D36ProbeTests.swift:70:51: Expectation failed: registered == [FlowInstanceID(raw: 1001)]   (registered → [])
+✘ hazard → .wake at D36ProbeTests.swift:70:51: Expectation failed: registered == [FlowInstanceID(raw: 1001)]   (registered → [])
+✘ hazard → .flowEnd at D36ProbeTests.swift:75:9: Expectation failed: unanswered == false   (unanswered → true)
+✘ hazard → .flowRelease at D36ProbeTests.swift:74:9: Expectation failed: log == [... "host f1001 released"]   (log → [])
+✘ hazard → .wake at D36ProbeTests.swift:74:9: Expectation failed: log == [... "host f1001 released"]   (log → [])
+✘ hazard → .flowRelease at D36ProbeTests.swift:75:9: Expectation failed: unanswered == false   (unanswered → true)
+✘ hazard → .wake at D36ProbeTests.swift:75:9: Expectation failed: unanswered == false   (unanswered → true)
+✘ hazard → .flowRelease at D36ProbeTests.swift:78:9: Expectation failed: answer == "success 1001"   (answer → "cancelled", only the test's cleanup cancel answered it)
+✘ hazard → .flowEnd at D36ProbeTests.swift:78:9: Expectation failed: answer == "closed"   (answer → "cancelled")
+✘ hazard → .wake at D36ProbeTests.swift:78:9: Expectation failed: answer == "success 1001"   (answer → "cancelled")
+✘ Test "a host waiter survives the engine's take and gets its own outcome once" with 3 test cases failed after 0.005 seconds with 11 issues.
+
+Controls, as the run's report gives them (the line numbers above are the file's as it ran, five
+lines above this copy's, which adds a header comment):
+1. the host waiter on a key of its own: .flowRelease and .wake pass; .flowEnd fails (log → [], unanswered → true).
+2. the same with the core's plain turn.endAll() in place of flowEndAll: "Test ... with 3 test cases passed after 0.003 seconds".
+3. the end's final check failing (the settle path): "D36 settlements=1", and .flowEnd fails (log → [], unanswered → true).
