@@ -30,6 +30,21 @@ Controls room visibility and player limit:
 
 - `AllowPublic(true|false)`
 - `MaxPlayers(Int)`
+- `UnverifiedTakeover(true|false)`, off by default
+
+### Who may take over a joined player
+
+A join names a player. When that player is already in the land, the join is a takeover: the old session is removed and the new one takes its place.
+
+A session is verified when the server vouches for the player it names: the connection was authenticated, or server code made the join with `LandKeeper.join(playerID:)`. `PlayerSession.isVerified` holds this.
+
+- A verified session takes over. Example: a signed-in player opens the game on a second device, and the first device is disconnected.
+- A session that isn't verified is refused with `JoinError.alreadyJoined` (`JOIN_ALREADY_JOINED` on the wire). The player in the land stays. Without this rule, any client that knows a player's ID could push that player out.
+- While one unverified join for a player is still on its way in, a second unverified join for the same player is refused the same way. The first one keeps its place.
+
+`UnverifiedTakeover(true)` turns both refusals off: a join by name takes over, and the newest join wins. Use it where the clients are trusted, such as behind a gateway that authenticates them, in a demo, or in a test.
+
+Limit: a client with no authentication that reconnects by name can be refused with `JOIN_ALREADY_JOINED` until the server has seen its old connection close. After a connection that dropped without closing, that can take up to about 50 seconds (the keepalive's ping interval plus its pong timeout). The client retries, or the land turns `UnverifiedTakeover` on.
 
 ## ClientEvents / ServerEvents
 

@@ -792,7 +792,7 @@ Today the adapter retires the old session (its membership, tickets, `closeSessio
   - The case above pins that a retirement decided for the old connection can't close a new one with the same ID. It promises nothing more.
   - Today a connect with no authentication inherits the authentication cached for that session ID (the audit's probe `Plan1129ProbeReusedAdapterIDDoesNotInheritAuthentication`: the replacement gets the old connection's player, `isGuest: false`). With step 6 that inherited authentication would also make the session verified.
   - The stock WebSocket transport gives every connection a fresh ID, so no supported path reaches this. Step 6 states the requirement in the transport port's documentation (a transport must not reuse a session ID across connections) and makes no reconnect promise for a reused ID.
-  - Fencing the cached authentication by connection generation is the full fix. It is adapter work outside step 6 and gets its own issue.
+  - Fencing the cached authentication by connection generation is the full fix. It is adapter work outside step 6, tracked in #1159.
 
 #### 4.7.5 Replay (item 5, D1, MF1, MF2, MF3, S9)
 

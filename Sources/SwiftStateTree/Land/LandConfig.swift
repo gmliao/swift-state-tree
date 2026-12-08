@@ -49,8 +49,10 @@ public struct AccessControlConfig: Sendable {
     public var allowPublic: Bool
     /// Whether a join whose session isn't verified (`PlayerSession.isVerified`) may take over a
     /// player's live entry by naming the player (#1097 step 6). Off by default: such a join is
-    /// refused with `JoinError.alreadyJoined`. A land whose clients are trusted (behind an
-    /// authenticating gateway, a demo, a test) turns it on.
+    /// refused with `JoinError.alreadyJoined`, and so is a second unverified join for a player
+    /// while a first join for that player is still on its way in. A land whose clients are
+    /// trusted (behind an authenticating gateway, a demo, a test) turns it on: a join by name
+    /// takes over, and the newest join wins.
     public var unverifiedTakeover: Bool
 
     public init(
