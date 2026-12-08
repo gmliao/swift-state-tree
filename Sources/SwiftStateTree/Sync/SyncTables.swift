@@ -323,6 +323,9 @@ private func syncTableSyncedFieldTypes<N: StateNodeProtocol>(_: N.Type) -> [Any.
 }
 
 /// `==` on `V`, when `V` is `Equatable`.
+// Never specialized: SILCombine crashed on its `Int` specialization (#1117); remove once
+// Swift is fixed (#1127).
+@_semantics("optimize.sil.specialize.generic.never")
 private func syncTableEquality<V>(of type: V.Type) -> ((V, V) -> Bool)? {
     guard let equatable = type as? any Equatable.Type else { return nil }
     func open<E: Equatable>(_: E.Type) -> (V, V) -> Bool {
