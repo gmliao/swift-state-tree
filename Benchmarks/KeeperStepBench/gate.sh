@@ -35,6 +35,20 @@
 # medians, the checksums and the verdict, and keeps them in the output directory.
 #
 # Inside the container it runs itself again as `gate.sh --inside`.
+#
+# On a failure nothing is thrown away: every perf and bench call keeps its stdout, its stderr and its
+# exit status in the output directory (`<step>.out`, `<step>.err`, `<step>.status`) and prints the
+# stderr's tail, and the scratch directory (both worktrees, the shared cache, the builds) is kept and
+# its path printed, with the commands that remove it. KEEP_SCRATCH=always keeps it on a pass too;
+# KEEP_SCRATCH=never removes it on a failure as well.
+#
+# perf writes its files (the sample data, the counter output) to a directory local to the container
+# and the gate copies them into the output directory: on Docker Desktop with WSL2, perf can't write
+# to the Windows bind mount (`failed to write perf data, error: Bad address`, exit 255).
+#
+# A build whose compiler crashed (a frontend signal, "Stack dump:") is built once more, and the crash
+# is kept in `build-<side>.crash-1.log` and noted in `build-retries.txt`; a second crash, or any
+# other build error, stops the gate.
 set -euo pipefail
 
 N=${N:-200000}
@@ -47,20 +61,43 @@ LIMIT_PCT=5
 # stops the gate. A false PASS is the failure that matters.
 die() { echo "gate: FAILED: $*"; exit 1; }
 
+# Runs `cmd...` with its stdout in `$out/<step>.out`, its stderr in `$out/<step>.err` and its exit
+# status in `$out/<step>.status`. On a non-zero status it prints the stderr's last lines and the
+# status, and returns the status.
+logged() {  # out step cmd...
+  local out=$1 step=$2 status=0
+  shift 2
+  "$@" > "$out/$step.out" 2> "$out/$step.err" || status=$?
+  echo "$status" > "$out/$step.status"
+  if [ "$status" -ne 0 ]; then
+    echo "gate: '$*' exited with status $status; the last lines of its stderr ($out/$step.err):"
+    tail -n 20 "$out/$step.err" | sed 's/^/  | /'
+  fi
+  return "$status"
+}
+
+# A compiler crash, as opposed to an error in the code: a frontend signal or a stack dump.
+is_compiler_crash() {  # log
+  grep -qE "Stack dump:|compile command failed due to signal|PLEASE submit a bug report|error: .*signal [0-9]+" "$1"
+}
+
 # One run: sets `instr` (instructions:u) and `sum` (the checksum) for `bin kind actions`.
 measure() {  # bin kind actions out
   local bin=$1 kind=$2 actions=$3 out=$4 line
-  perf stat -x, -e instructions:u -o "$out/stat.tmp" -- taskset -c "$CPUS" "$bin" "$kind" "$actions" > "$out/app.tmp" \
-    || die "perf stat or the bench failed: $bin $kind $actions"
-  instr=$(awk -F, '/instructions/ {print $1; exit}' "$out/stat.tmp")
-  [[ $instr =~ ^[0-9]+$ ]] && [ "$instr" -gt 0 ] || die "instructions:u isn't a positive count ('$instr'): $bin $kind $actions"
-  line=$(cat "$out/app.tmp")
+  logged "$out" "measure" perf stat -x, -e instructions:u -o "$perfdir/stat.tmp" -- taskset -c "$CPUS" "$bin" "$kind" "$actions" \
+    || die "perf stat or the bench failed: $bin $kind $actions (see measure.err, measure.status)"
+  instr=$(awk -F, '/instructions/ {print $1; exit}' "$perfdir/stat.tmp")
+  [[ $instr =~ ^[0-9]+$ ]] && [ "$instr" -gt 0 ] \
+    || { cp "$perfdir/stat.tmp" "$out/stat-failed.txt"; die "instructions:u isn't a positive count ('$instr'): $bin $kind $actions (see stat-failed.txt)"; }
+  line=$(cat "$out/measure.out")
   [[ $line =~ ^kind=$kind\ actions=$actions\ checksum=([0-9]+)$ ]] || die "unexpected bench output '$line': $bin $kind $actions"
   sum=${BASH_REMATCH[1]}
 }
 
 inside() {
   local out=/out work=/work cache=/work/cache
+  # perf's files, local to the container (see the header); `measure` reads it too.
+  perfdir=$(mktemp -d /tmp/keeper-step-perf.XXXXXX)
   local -A product=([m]=KeeperStepBenchM [x]=KeeperStepBench)
   local -A bin
   echo "N=$N CPUS=$CPUS limit=${LIMIT_PCT} %" | tee "$out/parameters.txt"
@@ -69,8 +106,19 @@ inside() {
     local cmd=(swift build -c release --product "${product[$side]}" -Xswiftc -enforce-exclusivity=checked
       --cache-path "$cache" --disable-automatic-resolution)
     echo "build $side ($(cat "$work/$side.sha")): ${cmd[*]}" | tee -a "$out/build-commands.txt"
-    (cd "$work/$side" && "${cmd[@]}") > "$out/build-$side.log" 2>&1 \
-      || { grep -m 20 "error:" "$out/build-$side.log" || tail -20 "$out/build-$side.log"; die "the $side build"; }
+    local attempt status
+    for attempt in 1 2; do
+      status=0
+      (cd "$work/$side" && "${cmd[@]}") > "$out/build-$side.log" 2>&1 || status=$?
+      [ "$status" -ne 0 ] || break
+      if [ "$attempt" -eq 1 ] && is_compiler_crash "$out/build-$side.log"; then
+        cp "$out/build-$side.log" "$out/build-$side.crash-1.log"
+        echo "build $side: the compiler crashed (status $status); building once more (build-$side.crash-1.log)" | tee -a "$out/build-retries.txt"
+        continue
+      fi
+      grep -m 20 -E "error:|Stack dump:" "$out/build-$side.log" || tail -20 "$out/build-$side.log"
+      die "the $side build (status $status, attempt $attempt; see build-$side.log)"
+    done
     bin[$side]="$(cd "$work/$side" && "${cmd[@]}" --show-bin-path)/${product[$side]}"
     [ -x "${bin[$side]}" ] || die "no binary at ${bin[$side]}"
   done
@@ -85,10 +133,12 @@ inside() {
   if [ "$handle" -eq 0 ] || [ "$runseg" -eq 0 ]; then
     echo "gate: STOPPED: M didn't specialize (see symbols-m.txt)"; exit 1
   fi
-  perf record -q -e instructions:u -c 200003 -o "$out/perf-m-resolved.data" -- taskset -c "$CPUS" "${bin[m]}" resolved "$N" > /dev/null \
-    || die "perf record on M"
-  perf report -q -i "$out/perf-m-resolved.data" --stdio --no-children --sort dso,symbol > "$out/report-m-resolved.raw" 2> "$out/report-m-resolved.err" \
-    || { cat "$out/report-m-resolved.err"; die "perf report on M"; }
+  logged "$out" "record-m-resolved" perf record -e instructions:u -c 200003 -o "$perfdir/perf-m-resolved.data" -- taskset -c "$CPUS" "${bin[m]}" resolved "$N" \
+    || die "perf record on M (see record-m-resolved.err, record-m-resolved.status)"
+  logged "$out" "report-m-resolved" perf report -q -i "$perfdir/perf-m-resolved.data" --stdio --no-children --sort dso,symbol \
+    || die "perf report on M (see report-m-resolved.err)"
+  mv "$out/report-m-resolved.out" "$out/report-m-resolved.raw"
+  cp "$perfdir/perf-m-resolved.data" "$out/" || die "copying perf-m-resolved.data into $out"
   { grep -E '^ +[0-9]' "$out/report-m-resolved.raw" || true; } | sed -E 's/ {2,}/  /g' | swift demangle > "$out/report-m-resolved.txt" \
     || die "swift demangle on M's report"
   [ -s "$out/report-m-resolved.txt" ] || die "M's perf report has no sample lines (see report-m-resolved.raw)"
@@ -129,7 +179,13 @@ inside() {
     echo "$kind: M median ${median[m]}, X median ${median[x]}, X - M = $(printf '%.2f' "$delta") % (limit ${LIMIT_PCT} %), checksum ${checksum[x]}, N=$N CPUS=$CPUS: $pass" \
       | tee -a "$out/verdict.txt"
   done
-  rm -f "$out/stat.tmp" "$out/app.tmp"
+  # A build the compiler crashed on and that passed on its second attempt is part of the verdict.
+  if [ -s "$out/build-retries.txt" ]; then
+    { echo "note: a build was retried after a compiler crash; the crash logs are kept:"
+      sed 's/^/  /' "$out/build-retries.txt"; } | tee -a "$out/verdict.txt"
+  fi
+  rm -rf "$perfdir"
+  rm -f "$out/measure.out" "$out/measure.err" "$out/measure.status"
   exit "$verdict"
 }
 
@@ -152,6 +208,13 @@ echo "gate: M $m_sha, X $x_sha, image $image" | tee "$out/shas.txt"
 work="$(mktemp -d "${TMPDIR:-/tmp}/keeper-step-gate.XXXXXX")"
 if command -v cygpath > /dev/null; then work="$(cygpath -m "$work")"; fi
 cleanup() {
+  local status=$?
+  local keep=${KEEP_SCRATCH:-on-failure}
+  if [ "$keep" = always ] || { [ "$keep" = on-failure ] && [ "$status" -ne 0 ]; }; then
+    echo "gate: exit status $status; the scratch directory is kept: $work" >&2
+    echo "gate: remove it with: git worktree remove --force '$work/m'; git worktree remove --force '$work/x'; rm -rf '$work'" >&2
+    return
+  fi
   git worktree remove --force "$work/m" 2> /dev/null || true
   git worktree remove --force "$work/x" 2> /dev/null || true
   rm -rf "$work"
