@@ -267,7 +267,7 @@ struct KeeperModel {
     /// The invariant: the machine's state is read only inside a step or through `TurnCore.read`.
     /// The core's storage is `@exclusivity(unchecked)` in release builds, so Swift doesn't check
     /// this on the live path. The core's entries that refuse during a step (`keeperReentry`; test
-    /// entries aside) do, and `TurnCore`'s own borrow check is the backstop: `read`, a step and
+    /// entries and `submitLandFailure`, which queues behind the step on purpose, aside) do, and `TurnCore`'s own borrow check is the backstop: `read`, a step and
     /// `query` stop the process when entered from inside a step, in release builds too.
     var state: any StateNodeProtocol
 

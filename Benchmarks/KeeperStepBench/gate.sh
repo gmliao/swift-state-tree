@@ -27,7 +27,7 @@
 #    - the evidence that M specialized, which stops the gate if missing: `nm` shows a
 #      specialization of `KeeperModel.handle` and of `TurnActor.runSegment` on `BenchState`, and
 #      `perf report` on M's resolved run shows no samples in the unspecialized `KeeperModel.handle`
-#      and a metadata share under 1 % (samples in the runtime's metadata functions whose first own frame is in SwiftStateTree or SwiftStateTurns, the bench's Bench* types excluded; recorded with --call-graph fp --user-callchains);
+#      and a metadata share under 1 % (samples in the runtime's metadata functions whose first own frame is in SwiftStateTree or SwiftStateTurns, the bench's Bench* types excluded, plus those whose walk finds no own frame or an [unknown] one, which can't be ruled out; recorded with --call-graph fp --user-callchains);
 #    - per kind and build, three runs of (instructions:u of N = 200,000 actions - of 0 actions) / N,
 #      and their median; the checksums must be equal between M and X for each kind;
 #    - the verdict: X's median within 5 % of M's, per kind.
@@ -144,7 +144,7 @@ inside() {
   { grep -E '^ +[0-9]' "$out/report-m-resolved.raw" || true; } | sed -E 's/ {2,}/  /g' | swift demangle > "$out/report-m-resolved.txt" \
     || die "swift demangle on M's report"
   [ -s "$out/report-m-resolved.txt" ] || die "M's perf report has no sample lines (see report-m-resolved.raw)"
-  local meta total unspecialized
+  local meta total bound unspecialized
   # The metadata share counts only the samples whose first own frame is the keeper's: a sample in
   # the runtime's metadata functions is walked up its call chain past the runtime, Foundation and
   # libc, and counted when the first frame left is in SwiftStateTree or SwiftStateTurns, and not
@@ -154,7 +154,7 @@ inside() {
   # 0.00 % share that passed.
   logged "$out" "script-m-resolved" bash -o pipefail -c "perf script -i '$perfdir/perf-m-resolved.data' -F ip,sym,dso | swift demangle" \
     || die "perf script on M (see script-m-resolved.err)"
-  read -r meta total < <(awk -v callers="$out/metadata-callers.txt" '
+  read -r meta total bound < <(awk -v callers="$out/metadata-callers.txt" '
     function flush() {
       if (n > 0) {
         total++
@@ -166,8 +166,11 @@ inside() {
           name = own
           while (gsub(/<[^<>]*>/, "", name) > 0) {}
           counted = (name ~ /SwiftStateTree\.|SwiftStateTurns\./ && name !~ /Bench|keeperStepBench/)
-          caller[(counted ? "keeper" : "other") "\t" own]++
+          # No own frame, or one perf left unnamed: such a sample may be keeper code.
+          unresolved_frame = (own == "(none)" || own ~ /^\[unknown\]/)
+          caller[(counted ? "keeper" : (unresolved_frame ? "unresolved" : "other")) "\t" own]++
           if (counted) keeper++
+          else if (unresolved_frame) unresolved++
         }
       }
       n = 0
@@ -182,14 +185,17 @@ inside() {
     END {
       flush()
       for (c in caller) printf "%d\t%s\n", caller[c], c > callers
-      printf "%.2f %d\n", (total > 0 ? 100 * keeper / total : 0), total
+      share = (total > 0) ? 100 * keeper / total : 0
+      bound = (total > 0) ? 100 * (keeper + unresolved) / total : 0
+      printf "%.2f %d %.2f\n", share, total, bound
     }' "$out/script-m-resolved.out")
   [ "${total:-0}" -gt 0 ] || die "M's perf script has no samples (see script-m-resolved.err)"
   sort -rn -o "$out/metadata-callers.txt" "$out/metadata-callers.txt" 2>/dev/null || true
   rm -f "$out/script-m-resolved.out"
   unspecialized=$({ grep -E "KeeperModel.*\.handle\(" "$out/report-m-resolved.txt" || true; } | { grep -v "specialization" || true; } | wc -l)
-  echo "evidence (profile): M resolved: metadata ${meta} % of $total samples (first own frame in the keeper; every caller in metadata-callers.txt, the counted ones marked keeper), $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
-  if [ "$unspecialized" -ne 0 ] || ! awk -v m="$meta" 'BEGIN { exit !(m < 1) }'; then
+  echo "evidence (profile): M resolved: metadata ${meta} % of $total samples (first own frame in the keeper), ${bound} % with the unresolved ones (no own frame, or [unknown]; every caller in metadata-callers.txt, marked keeper, unresolved or other), $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
+  # The unresolved samples count against the limit: keeper plus unresolved must stay under 1 %.
+  if [ "$unspecialized" -ne 0 ] || ! awk -v m="$bound" 'BEGIN { exit !(m < 1) }'; then
     echo "gate: STOPPED: M's profile shows generic code (see report-m-resolved.txt)"; exit 1
   fi
   # The state's layout, from X (its main has the mode): whether the erased state is boxed.
@@ -248,6 +254,9 @@ out="$(mkdir -p "${3:-out-keeper-step-gate}" && cd "${3:-out-keeper-step-gate}" 
 if command -v cygpath > /dev/null; then out="$(cygpath -m "$out")"; fi
 image="$(grep -hoE 'swift:6\.4\.3-noble@sha256:[0-9a-f]{64}' .github/workflows/build-and-test.yml | head -1)"
 [ -n "$image" ] || { echo "gate: no pinned swift:6.4.3-noble digest in .github/workflows/build-and-test.yml" >&2; exit 1; }
+# A reused output directory starts empty of the appended files, so a failed rerun can't leave an
+# earlier run's PASS lines under its SHAs.
+rm -f "$out/runs.txt" "$out/verdict.txt" "$out/evidence.txt" "$out/build-commands.txt" "$out/build-retries.txt" "$out/metadata-callers.txt"
 echo "gate: M $m_sha, X $x_sha, image $image" | tee "$out/shas.txt"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/keeper-step-gate.XXXXXX")"
