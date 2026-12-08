@@ -3,7 +3,8 @@ import SwiftStateTurns
 
 // A class stored inside an `#if` block is checked under the same condition.
 @PlainData
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

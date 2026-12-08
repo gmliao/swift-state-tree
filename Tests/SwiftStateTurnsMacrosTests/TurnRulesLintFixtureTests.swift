@@ -259,6 +259,18 @@ struct TurnRulesFixtureTests {
         for row in boundaries { files[row.path] = boundaryFile(row.count) }
         files["Sources/SwiftStateTurns/TurnCore.swift"] = goodTurnCore
         files["Sources/App/Good.swift"] = goodSource
+        // The rule's stated limit, not wanted behaviour: a file that only declares a machine's
+        // stored data (no conformance clause, no turn) isn't read as a machine's file, so the
+        // task and the shared class in it go unreported.
+        files["Sources/App/Declared.swift"] = """
+        @PlainData
+        @TurnMachine
+        struct Declared { var n: Int }
+        final class Sentinel: @unchecked Sendable {}
+        func worker() { Task { } }
+        func reads(_ turn: Turn<Declared>, _ value: inout Int) {}
+
+        """
         files["Sources/App/SplitConformance.swift"] = goodConformance
         files["Sources/SwiftStateTurns/Core.swift"] = coreSource
         // The first marked file carries the shapes the markers allow; every other listed file
@@ -294,6 +306,42 @@ struct TurnRulesFixtureTests {
         files["Sources/App/Bad.swift"] = badSource
         files["Sources/App/BadConformance.swift"] = "extension Elsewhere: TurnActor {}\n"
         files["Sources/App/BadMachine.swift"] = badMachine
+        // A machine declared with the attribute alone: its file is a machine's by its step.
+        files["Sources/App/AttributeMachine.swift"] = """
+        @PlainData
+        @TurnMachine
+        struct Attributed {
+            mutating func handle(_ input: Int, _ turn: inout Turn<Attributed>) { Task { } }
+        }
+
+        """
+        // A machine's steps in another file than its declaration (the keeper's shape), with a
+        // qualified turn type and a mail step.
+        files["Sources/App/StepFile.swift"] = """
+        extension Declared {
+            mutating func handle(_ input: Int, _ turn: inout SwiftStateTurns.Turn<Declared>) {}
+            mutating func handleMail(_ mail: Int, _ turn: inout MailTurn<Declared>) {}
+        }
+        final class Shared: @unchecked Sendable {}
+
+        """
+        // The turn parameter on a line of its own (the keeper's long signatures).
+        files["Sources/App/SplitSignature.swift"] = """
+        extension Declared {
+            mutating func step(
+                _ input: Int,
+                _ turn: inout Turn<Declared>
+            ) {}
+        }
+        func later() { Task { } }
+
+        """
+        // A turn in a closure type.
+        files["Sources/App/TurnClosure.swift"] = """
+        typealias MailStep = (inout MailTurn<Declared>) -> Void
+        final class Kept: @unchecked Sendable {}
+
+        """
         files["Sources/App/BadFacade.swift"] = "actor LandKeeper {\n    package func crossed() {\n        transport.assumeIsolated { _ in }\n    }\n    public func bareSelf() { assumeIsolated { _ in } }\n}\n"
         files["Tests/Marked.swift"] = """
         let y = 0 // \(marker)isolated:
@@ -325,6 +373,10 @@ struct TurnRulesFixtureTests {
             "Sources/App/BadMachine.swift:7: [machine-file]",
             "Sources/App/BadMachine.swift:9: [machine-file]",
             "Sources/App/BadMachine.swift:12: [machine-file]",
+            "Sources/App/AttributeMachine.swift:4: [machine-file]",
+            "Sources/App/StepFile.swift:5: [machine-file]",
+            "Sources/App/SplitSignature.swift:7: [machine-file]",
+            "Sources/App/TurnClosure.swift:2: [machine-file]",
             "Tests/Marked.swift:1: [allow] a lint-allow marker names a rule",
             "Tests/Marked.swift:3: [allow] one lint-allow marker per line",
             "Tests/Marked.swift: [allow] 1 marker(s), 0 listed",

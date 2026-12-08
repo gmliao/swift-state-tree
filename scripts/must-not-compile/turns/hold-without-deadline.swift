@@ -2,7 +2,9 @@
 import SwiftStateTurns
 
 // A holding request without a deadline: a hold always carries one.
-struct Mach: TurnMachine {
+@PlainData
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

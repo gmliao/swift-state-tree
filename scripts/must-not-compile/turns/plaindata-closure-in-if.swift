@@ -3,7 +3,8 @@ import SwiftStateTurns
 
 // A closure inside an `#if` block is checked like one outside it.
 @PlainData
-struct Mach: TurnMachine {
+@TurnMachine
+struct Mach {
     typealias Input = Int
     typealias Effect = Int
     typealias Output = Int

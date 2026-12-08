@@ -28,27 +28,6 @@ enum ProbeKey: Hashable, Sendable {
     case land
 }
 
-/// What is written from outside the core: the land's failure mailbox (#732's
-/// `LandFailureMailbox`) and the `.ignoresCancel` callers' set-once cancel flags.
-final class ProbeBoard: @unchecked Sendable {
-    private let lock = NSLock()
-    private var failure: String?
-    private var cancelled: Set<InputID> = []
-    private var onEvent: (@Sendable (String) -> Void)?
-
-    /// A step's event for the test to reach ("late #n": a late result stepped).
-    func event(_ name: String) { lock.withLock { onEvent }?(name) }
-    func onEvent(_ hook: @escaping @Sendable (String) -> Void) { lock.withLock { onEvent = hook } }
-
-    var landFailure: String? { lock.withLock { failure } }
-    func fail(_ reason: String) { lock.withLock { if failure == nil { failure = reason } } }
-    /// The mailbox reads clear again: a final check that reads a condition other than the one
-    /// the engine recorded (the release's fail-stop case).
-    func recover() { lock.withLock { failure = nil } }
-    func cancel(_ caller: InputID) { lock.withLock { _ = cancelled.insert(caller) } }
-    func isCancelled(_ caller: InputID) -> Bool { lock.withLock { cancelled.contains(caller) } }
-}
-
 struct ProbeBehavior: Sendable {
     let definitions: [FlowDefinition<FlowProbeMachine>]
     let board: ProbeBoard
@@ -62,6 +41,7 @@ enum ProbeMail: Sendable {
 /// A core-level host for #954's engine: begins flows, releases barrier keys, drains (dropping
 /// the land inputs appended for `.inputTurn` links), ticks (taking them) and ends.
 @PlainData
+@TurnMachine
 struct FlowProbeMachine: FlowHost {
     enum Input: Sendable {
         /// A normal call: begins `definition` with `value`, the call's caller as its caller.
@@ -227,142 +207,4 @@ struct FlowProbeMachine: FlowHost {
         defer { pendingLand = [] }
         return pendingLand
     }
-}
-
-/// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
-/// (returning early when cancelled), and acts on the actor first when its request says so.
-actor FlowProbeActor: TurnActor {
-    let core: TurnCore<FlowProbeMachine>
-    nonisolated let mailbox: TurnMailbox<ProbeMail>?
-    nonisolated let fixture: Fixture
-    nonisolated let clock: TestClock
-    nonisolated let board: ProbeBoard
-    private(set) var acts: [Bool] = []
-
-    /// `FLOW_PROBE_RULES_OFF` (comma-separated rule names) turns rules off for a failing-first
-    /// run: with a rule off the engine is plan rev 0.3.3's, and that rule's cases fail.
-    static var rulesFromEnvironment: FlowRules {
-        let names: [String: FlowRules] = [
-            "liveCallerCancel": .liveCallerCancel, "wakeThroughSeam": .wakeThroughSeam,
-            "oneTerminalPerRequest": .oneTerminalPerRequest, "settleOnFailedCheck": .settleOnFailedCheck,
-            "stageUntilCommit": .stageUntilCommit, "dropStepOwnsInputTurn": .dropStepOwnsInputTurn,
-            "resultOrderPerKind": .resultOrderPerKind, "scopeAtAct": .scopeAtAct,
-            "deliveryEndsCancel": .deliveryEndsCancel, "waitKeepsItsOutcome": .waitKeepsItsOutcome,
-            "settleClearsEvents": .settleClearsEvents, "failStop": .failStop,
-            "deadlinesBeforeCheck": .deadlinesBeforeCheck,
-        ]
-        var rules = FlowRules.all
-        for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_RULES_OFF", defaultValue: "").split(separator: ",") {
-            guard let rule = names[String(name)] else { fatalError("unknown rule \(name)") }
-            rules.remove(rule)
-        }
-        return rules
-    }
-
-    /// `FLOW_PROBE_MUTANT` (comma-separated names): another wrong implementation per rule, which
-    /// that rule's cases must also catch.
-    static var mutationsFromEnvironment: FlowMutations {
-        let names: [String: FlowMutations] = [
-            "flagOnlyCancel": .flagOnlyCancel, "deliveryEndsCancelForFlows": .deliveryEndsCancelForFlows,
-            "rewaitFullTimeout": .rewaitFullTimeout, "walkKeepsInFlight": .walkKeepsInFlight,
-            "settleKeepsResumeFlags": .settleKeepsResumeFlags, "dropCleanupWithoutReply": .dropCleanupWithoutReply,
-            "refuseEveryAct": .refuseEveryAct, "actReadsMirrorOnly": .actReadsMirrorOnly,
-            "wakeSkipsSuperseded": .wakeSkipsSuperseded, "waitsFiledEagerly": .waitsFiledEagerly,
-            "handlerLosesLoneFailure": .handlerLosesLoneFailure, "rewaitEarliestDeadline": .rewaitEarliestDeadline,
-            "actSkipsBody": .actSkipsBody, "settleSkipsInputTurns": .settleSkipsInputTurns,
-            "failStopResumesOnly": .failStopResumesOnly, "requestDeadlineInCommit": .requestDeadlineInCommit,
-            "releaseTrustsCheck": .releaseTrustsCheck, "actIgnoresFailure": .actIgnoresFailure,
-            "finishTrustsCheck": .finishTrustsCheck, "wakeIgnoresFailure": .wakeIgnoresFailure,
-            "beginRunsAfterEnd": .beginRunsAfterEnd,
-        ]
-        var mutations: FlowMutations = []
-        for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
-            guard let mutation = names[String(name)] else { fatalError("unknown mutant \(name)") }
-            mutations.insert(mutation)
-        }
-        return mutations
-    }
-
-    init(_ definitions: [FlowDefinition<FlowProbeMachine>], rules: FlowRules = rulesFromEnvironment,
-         mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture()) {
-        let clock = TestClock(fixture: fixture)
-        let board = ProbeBoard()
-        self.fixture = fixture
-        self.clock = clock
-        self.board = board
-        let core = TurnCore(machine: FlowProbeMachine(rules: rules, mutations: mutations), behavior: ProbeBehavior(definitions: definitions, board: board),
-                            queueLimit: 64, maxReleasesPerBatch: 16, clock: clock)
-        core.onDiagnostic = { event in fixture.observe(event) }
-        board.onEvent { name in fixture.openCounted(name) }
-        self.core = core
-        self.mailbox = core.mailbox
-    }
-
-    @concurrent nonisolated func perform(_ effect: FlowProbeMachine.Effect) async -> FlowProbeMachine.Input? {
-        switch effect {
-        case .flow(let seam, let request):
-            fixture.open("at " + request.gate)
-            _ = await fixture.waitUnlessCancelled(request.gate)
-            if request.acts {
-                // The act's body opens "act body <instance>": a test sees that it ran.
-                let fixture = fixture
-                let current = await flowAct(seam) { fixture.open("act body \(seam.instance)") }
-                await noteAct(current)
-            }
-            return .result(seam, request.fails ? .failure(ProbeFailure(value: request.value)) : .success(request.value))
-        case .block(let gate):
-            fixture.open("at " + gate)
-            _ = await fixture.waitUnlessCancelled(gate)
-            return .unblocked
-        }
-    }
-
-    /// Cancelled by the next flush: between the release's step and the resume it queued.
-    private var cancelOnFlush: Task<Int, any Error>?
-
-    func flush(_ outputs: consuming [Int]) {
-        if let task = cancelOnFlush {
-            cancelOnFlush = nil
-            task.cancel()
-        }
-    }
-
-    func cancel(onNextFlush task: Task<Int, any Error>) { cancelOnFlush = task }
-
-    #if DEBUG
-    // The deadline hook is the core's debug-only seam (`onDeadlineClosedForTesting`), so these
-    // helpers and the cases that use them exist in debug builds only (rev 0.3.5, MF-2).
-
-    /// An act for `seam` from this actor's own executor, between steps (a synchronous
-    /// collaborator), right after the next deadline closes its request, before its abandonment.
-    func actWhenTheDeadlineCloses(_ seam: FlowSeam) {
-        // Strong, and one-shot: the hook clears itself, which breaks the core-to-actor cycle.
-        // Not `unowned`: an Asserts toolchain's SIL verifier refuses an unowned capture as the
-        // isolated argument of `flowAct` (Windows CI, 6.4.3+Asserts). Not `weak`: the closure
-        // would lose the actor's isolation.
-        core.onDeadlineClosedForTesting = { _ in
-            self.core.onDeadlineClosedForTesting = nil
-            self.noteAct(self.flowAct(seam) {})
-        }
-    }
-
-    /// Calls `hook` right after the next deadline closes its request, before its abandonment.
-    /// The hook must not capture this actor strongly (the core holds it).
-    func onDeadlineClosed(_ hook: @escaping @Sendable (RequestID) -> Void) {
-        core.onDeadlineClosedForTesting = hook
-    }
-    #endif
-
-    private func noteAct(_ current: Bool) {
-        acts.append(current)
-        fixture.open("acted \(acts.count)")
-    }
-
-
-    func read<T>(_ body: (borrowing FlowProbeMachine) -> T) -> T { core.read(body) }
-    var flows: FlowTable<FlowProbeMachine> { core.read { $0.flows } }
-    var log: [String] { core.read { $0.log } }
-    var reservations: Int { core.read { $0.reservations } }
-    var committed: [Int] { core.read { $0.committed } }
-    var barrierWaiters: Int { core.barrierWaitersForTesting }
 }

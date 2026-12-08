@@ -10,7 +10,8 @@ enum DemoError: Error, Sendable, Equatable {
 /// token-guarded inputs, `queue`, timers and the clock. It logs what each step did, so a check
 /// compares the log with the order the rule requires.
 @PlainData
-struct DemoMachine: TurnMachine {
+@TurnMachine
+struct DemoMachine {
     enum Input: Sendable {
         case setup                       // issues .io and .other
         case ping                        // an empty step

@@ -31,6 +31,11 @@ package actor TurnsUnspecializedCanary<Value: PlainData & Sendable>: TurnActor {
 /// The canary's machine: one input, which stores its value and answers it.
 @PlainData
 package struct TurnsUnspecializedCanaryMachine<Value: PlainData & Sendable>: TurnMachine {
+    /// Written by hand: `@TurnMachine` refuses a generic machine, and its opt-out says the
+    /// machine is instantiated only in its own module, which the canary isn't (the bench
+    /// instantiates it from another module on purpose).
+    package static func _turnMachineCheck() {}
+
     package enum Input: Sendable {
         case ping(Value)
     }

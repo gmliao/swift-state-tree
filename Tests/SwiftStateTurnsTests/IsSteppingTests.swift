@@ -8,7 +8,8 @@ import SwiftStateTurns
 import Testing
 
 @PlainData
-struct SteppingMachine: TurnMachine {
+@TurnMachine
+struct SteppingMachine {
     enum Input: Sendable {
         case go
         case followed

@@ -5,7 +5,8 @@ import Foundation
 import SwiftStateTurns
 
 @PlainData
-struct MailBenchMachine: TurnMachine {
+@TurnMachine
+struct MailBenchMachine {
     enum Input: Sendable {
         case setup
         case emit
@@ -64,7 +65,8 @@ actor MailBenchActor: TurnActor {
 
 /// `MailBenchMachine` without mail: the mailbox-off side.
 @PlainData
-struct MailboxOffBenchMachine: TurnMachine {
+@TurnMachine
+struct MailboxOffBenchMachine {
     typealias Input = MailBenchMachine.Input
     typealias Effect = Never
     typealias Output = Int

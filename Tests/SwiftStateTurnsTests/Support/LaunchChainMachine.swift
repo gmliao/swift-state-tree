@@ -6,7 +6,8 @@ import SwiftStateTurns
 /// (`launchGate`). `.start`'s caller is answered with the step count when the chain ends. The
 /// first step emits `firstStep`.
 @PlainData
-struct LaunchChainMachine: TurnMachine {
+@TurnMachine
+struct LaunchChainMachine {
     @PlainData
     enum Via: Sendable, Equatable {
         case effect

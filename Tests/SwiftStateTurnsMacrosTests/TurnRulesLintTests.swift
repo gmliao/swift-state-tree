@@ -12,8 +12,16 @@
 //   let-mailbox      a TurnActor's `mailbox` member is a stored `nonisolated let` with no
 //                    initial value, and every assignment to it reads `core.mailbox` (#725).
 //                    No allow marker covers it.
-//   machine-file     no task, `nonisolated(unsafe)` or `@unchecked Sendable` in a file that
-//                    declares a TurnMachine, outside Sources/SwiftStateTurns.
+//   machine-file     no task, `nonisolated(unsafe)` or `@unchecked Sendable` in a machine's
+//                    file, outside Sources/SwiftStateTurns. A file is a machine's when it
+//                    spells a `TurnMachine` conformance in a clause, or names a turn as an
+//                    `inout` type anywhere (`inout Turn<…>`, `inout MailTurn<…>`, qualified
+//                    or not: a step's parameter, on its own line or not, a closure type, a
+//                    typealias): only a step is handed one. The attribute `@TurnMachine` is
+//                    never read, so no spelling of it hides a machine, and a machine whose
+//                    steps are in another file than its declaration is covered where its
+//                    steps are. The limit: a file that only declares a machine's stored
+//                    data, with its steps elsewhere, is not a machine's file.
 //   isolated         no `assumeIsolated` outside the boundary files listed below, and no more
 //                    calls in a listed file than its count.
 //   unchecked-state  every stored var of TurnCore carries `@exclusivity(unchecked)` under
@@ -136,6 +144,8 @@ enum TurnRulesLint {
         var assumeIsolatedLines: [Int] = []
         var taskLines: [Int] = []
         var unsafeLines: [Int] = []
+        /// Whether the file names a turn as an `inout` type (`inout Turn<…>`, `inout MailTurn<…>`).
+        var takesTurn = false
         var types: [TypeFact] = []
         var candidates: [Candidate] = []
         /// One entry per class named TurnCore: its findings and its count of stored vars.
@@ -237,7 +247,7 @@ enum TurnRulesLint {
             if isCore(path) { continue }
 
             // machine-file
-            if facts.types.contains(where: { $0.turnMachine && $0.kind != .protocolType }) {
+            if facts.takesTurn || facts.types.contains(where: { $0.turnMachine && $0.kind != .protocolType }) {
                 let lines = Set((facts.taskLines + facts.unsafeLines).filter { !facts.allows($0, "machine-file") })
                 for line in lines.sorted() {
                     out.append("\(path):\(line): [machine-file] no task, nonisolated(unsafe) or @unchecked Sendable in a machine's file")
@@ -403,6 +413,13 @@ private final class FactsVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: AttributedTypeSyntax) -> SyntaxVisitorContinueKind {
+        // `inout Turn<…>` or `inout MailTurn<…>`, qualified or not: the code is a step's.
+        let tokens = node.tokens(viewMode: .sourceAccurate).map(\.text)
+        if let start = tokens.firstIndex(of: "inout") {
+            for index in tokens.indices where index > start && index + 1 < tokens.count {
+                if (tokens[index] == "Turn" || tokens[index] == "MailTurn"), tokens[index + 1] == "<" { facts.takesTurn = true }
+            }
+        }
         let unchecked = node.attributes.contains { element in
             element.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "unchecked"
         }
