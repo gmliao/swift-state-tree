@@ -97,7 +97,9 @@ DEFERRED = re.compile(r"\bwill (?:be )?probed?\b|\bprobed? later\b|\bprobes? lat
                       r"|\bprobes?\b" + CLAUSE + r"{0,40}\bdeferr(?:ed|al)\b|\bprobes?\b" + CLAUSE + r"{0,20}\btbd\b|\btbd\b" + CLAUSE + r"{0,20}\bprobes?\b"
                       r"|\bred tests? in the (?:PR|pull request)\b|\bfirst commit adds? red tests?\b", re.IGNORECASE)
 NONE_BARE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Probes(?::(?:\\*\\*|__)?|(?:\\*\\*|__):)\\s*none\\s*(?:\u2014|\u2013|-|:)?\\s*$", re.IGNORECASE)
-PROBE_EXTS = (".swift", ".md", ".out")  # ci-prose: workflow plan-index.yml
+# A probe source is Swift, a Markdown note, or a Python or shell script; its output is the `.out`.
+SOURCE_EXTS = (".swift", ".md", ".py", ".sh")  # ci-prose: workflow plan-index.yml
+PROBE_EXTS = SOURCE_EXTS + (".out",)
 EXAMPLE_DIR = "Notes/plans/probes/_example/"
 # What an inline-output entry from before #1137 should become, in every "no probe file" failure.
 MIGRATION = ("an inline-output entry from before #1137 moves to the file form: put the probe at "
@@ -237,7 +239,7 @@ def out_errors(root, path, check_commit=True):
 
 def probe_set_errors(root, paths, check_commit=True):
     """The problems of the probe files an entry names. A probe is a pair: `P1-<slug>.swift` (or
-    `.md`) and `P1-<slug>.out`; a named source needs its `.out`, a named `.out` needs its source,
+    `.md`, `.py`, `.sh`) and `P1-<slug>.out`; a named source needs its `.out`, a named `.out` needs its source,
     and the example under `_example/` is no plan's evidence."""
     errors, missing, stems = [], set(), []
     for path in paths:
@@ -247,7 +249,7 @@ def probe_set_errors(root, paths, check_commit=True):
         elif path.startswith(EXAMPLE_DIR):
             errors.append(f"{path}: the example shows the form and is no plan's evidence: cite a probe of this plan")
         elif ext not in PROBE_EXTS:
-            errors.append(f"{path}: not a probe file: a probe is P1-<slug>.swift (or .md) and its P1-<slug>.out; "
+            errors.append(f"{path}: not a probe file: a probe is P1-<slug>.swift (or .md, .py, .sh) and its P1-<slug>.out; "
                           "output kept in another file doesn't count")
         elif not (pathlib.Path(root) / path).is_file():
             errors.append(f"{path}: no such file")
@@ -257,11 +259,11 @@ def probe_set_errors(root, paths, check_commit=True):
             stems.append(stem)
     for stem in dict.fromkeys(stems):
         out = stem + ".out"
-        sources = [stem + e for e in (".swift", ".md") if (pathlib.Path(root) / (stem + e)).is_file()]  # ci-prose: workflow plan-index.yml
+        sources = [stem + e for e in SOURCE_EXTS if (pathlib.Path(root) / (stem + e)).is_file()]
         if (pathlib.Path(root) / out).is_file():
             errors += out_errors(root, out, check_commit)
             if not sources:
-                errors.append(f"{out}: no source beside it ({stem}.swift or {stem}.md): an output with nothing to rerun isn't a probe")
+                errors.append(f"{out}: no source beside it ({stem} with {' or '.join(SOURCE_EXTS)}): an output with nothing to rerun isn't a probe")
         elif out not in missing:
             errors.append(f"{stem}: no {out}: a probe is its source and its output")
     return errors
@@ -361,7 +363,10 @@ def resolve_base(root, base, fallback=""):
         except subprocess.CalledProcessError:
             pass
     if fallback:
-        return None, f"::error::plan probes: {why}, and no merge base with {fallback}"
+        hint = ""
+        if git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+            hint = ": this is a shallow clone, and the merge base may lie beyond its depth; run `git fetch --unshallow` and check again"
+        return None, f"::error::plan probes: {why}, and no merge base with {fallback}{hint}"
     if why == "no base":
         return None, "no base (a new branch's first push): nothing to compare"
     return None, f"::error::plan probes: {why}"
@@ -586,6 +591,15 @@ def self_test():
          probe_plan(entry, {**valid, pf + ".out": "# commit {BASE} \u00b7 Apple Swift version 6.4.3\n"}), [plan]),
         ("an `.out` whose body is blank lines fails", {plan: base_plan},
          probe_plan(entry, {**valid, pf + ".out": "# commit {BASE} \u00b7 Apple Swift version 6.4.3\n\n  \n"}), [plan]),
+        # #1105, from cloud2's run: a probe can be a Python or a shell script too.
+        ("a `.py` source with its `.out` passes", {plan: base_plan},
+         probe_plan(f"P2: {pf}.py, {pf}.out.\n", {pf + ".py": "print('ok')\n", pf + ".out": out_ok}), []),
+        ("a `.sh` source with its `.out` passes", {plan: base_plan},
+         probe_plan(f"P2: {pf}.sh, {pf}.out.\n", {pf + ".sh": "echo ok\n", pf + ".out": out_ok}), []),
+        ("a `.py` source with no `.out` fails", {plan: base_plan},
+         probe_plan(f"P2: {pf}.py.\n", {pf + ".py": "print('ok')\n"}), [plan]),
+        ("a source of an unknown kind (`.rb`) with its `.out` fails", {plan: base_plan},
+         probe_plan(f"P2: {pf}.rb, {pf}.out.\n", {pf + ".rb": "puts 1\n", pf + ".out": out_ok}), [plan]),
         ("an `.md` source with its `.out` passes", {plan: base_plan},
          probe_plan(f"P2: {pf}.md, {pf}.out.\n", {pf + ".md": "A throwaway test.\n", pf + ".out": out_ok}), []),
         ("a pair named by its `.out` alone passes when the source exists", {plan: base_plan}, probe_plan(f"P2: {pf}.out.\n"), []),
@@ -691,6 +705,24 @@ def self_test():
     took = time.monotonic() - started
     print(f"{'ok  ' if took < 5 else 'FAIL'} self-test: the deferral pattern scans a 1 MB line in under 5 s" + ("" if took < 5 else f": took {took:.1f} s"))
     failed += took >= 5
+    # #1105, from 1143-linux: no merge base in a shallow clone gets the unshallow hint.
+    with tempfile.TemporaryDirectory() as root:
+        full, clone = root + "/full", root + "/clone"
+        git(root, "init", "-q", full)
+        for key, value in (("user.email", "t@example.invalid"), ("user.name", "t")):
+            git(full, "config", key, value)
+        for n in ("1", "2"):
+            pathlib.Path(full, "f.txt").write_bytes(n.encode("utf-8"))
+            git(full, "add", "-A")
+            git(full, "commit", "-q", "-m", n)
+        trunk = git(full, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        git(full, "checkout", "-q", "--orphan", "other")
+        git(full, "commit", "-q", "-m", "unrelated")
+        git(root, "clone", "-q", "--depth", "1", "--no-single-branch", "file://" + full, clone)
+        _, why = resolve_base(clone, "", "origin/" + trunk)
+        ok = "no merge base" in why and "git fetch --unshallow" in why
+        print(f"{'ok  ' if ok else 'FAIL'} self-test: no merge base in a shallow clone suggests `git fetch --unshallow`" + ("" if ok else f": got {why!r}"))
+        failed += not ok
     # #1105, from #1140's review: in a shallow clone, a commit beyond the depth gets a hint.
     with tempfile.TemporaryDirectory() as root:
         full, clone = root + "/full", root + "/clone"
