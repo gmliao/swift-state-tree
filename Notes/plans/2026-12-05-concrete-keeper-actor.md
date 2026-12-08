@@ -798,6 +798,7 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 
 ## Probes
 
+- **§4.2's compiler guard (2026-12-08, Review r1 on #1116):** no separate probe. `StagedEntryGuardTests` (SwiftSyntax over StagedEntry.swift) asserts the five stored stages are `private`, with a fixture case that a widened stage is flagged; the full debug `swift test` on macOS passed with the stages private (1636 tests in the main run).
 - **Step 8's placement (2026-12-06):** no probe needed. Step 8 now ships in #546's B2 PR, which waits for PR C; nothing about the code's shape changes. The allow-list lint (§8.1 item 4) checks that the entry is gone.
 
 Environment, unless a line says otherwise: Swift 6.4.3 (`swift:6.4.3-noble`; perf runs in `sst-perf:6.4.3-noble`), x86_64 Linux, release, CPUs 10–11, no network. Reads were at 66e5b60f for P1–P10 and at 51ed25b4 for rev 3 and rev 3.1.
