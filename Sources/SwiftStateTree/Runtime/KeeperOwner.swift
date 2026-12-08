@@ -153,6 +153,7 @@ extension LiveLandTurns {
         do {
             try await ensureInitialized()
         } catch {
+            await noteJoinNotTakenForHarness()
             throw JoinError.landShuttingDown
         }
         // The keeper's `.join`. The core's steps are synchronous, so no hold can sit between a
@@ -173,7 +174,11 @@ extension LiveLandTurns {
             }
         } catch let error as TurnError where error == .closed {
             // A closed intake: the land is draining, the keeper's `landShuttingDown`.
+            await noteJoinNotTakenForHarness()
             throw JoinError.landShuttingDown
+        } catch let error as TurnError {
+            await noteJoinNotTakenForHarness()
+            throw error
         }
         guard case let .join(result) = reply else {
             preconditionFailure("LiveLandTurns: .join answers .join")
@@ -411,6 +416,49 @@ extension LiveLandTurns {
         // the step's side borrow traps on (Review r3 on #1074), as `waitForWaitCountForTesting`.
         bindOwned()
         _ = try? await callNoted(.awaitTest(.inputDrainIdle), cancellation: .cancelsCall)
+    }
+
+    // MARK: The test harness (#1136)
+
+    /// A join that returns without its input being taken (a failed initialization, a refused
+    /// send): no step counted it, so an attached harness is told in a step of its own. On a
+    /// closed core that note is refused too; the harness's settle then answers `ended`.
+    private func noteJoinNotTakenForHarness() async {
+        guard keeperHolds.harness != nil else { return }
+        _ = await noteForHarness(.joinNotTaken)
+    }
+
+    /// A harness's note, in a step. False when the core refused it (it has ended).
+    @discardableResult
+    func noteForHarness(_ note: KeeperHarnessNote) async -> Bool {
+        (try? await callNoted(.awaitTest(.harnessNote(note)), cancellation: .ignoresCancel)) != nil
+    }
+
+    /// A harness's settle: one wait, answered at the end of the step that leaves its condition
+    /// true. `ended` when the core ended, or refused the wait; nil when the caller was cancelled
+    /// (the facade's bound).
+    func settleForHarness(joinsBegun: Int) async -> KeeperSettleOutcome? {
+        bindOwned()
+        do {
+            guard case let .settle(outcome) = try await callNoted(.awaitTest(.settled(joinsBegun: joinsBegun)), cancellation: .cancelsCall) else {
+                preconditionFailure("LiveLandTurns: a settle answers .settle")
+            }
+            return outcome
+        } catch is CancellationError {
+            return nil
+        } catch {
+            return .ended
+        }
+    }
+
+    /// Tests of the harness: called in the step that parks a settle wait.
+    func setSettleWaitParkedHook(_ hook: (@Sendable () -> Void)?) {
+        store.testHooks.settleWaitParked = hook
+    }
+
+    /// The harness's join counts: arrived, and finished.
+    func harnessJoinCounts() -> (arrived: Int, finished: Int) {
+        (store.testHooks.harnessJoinsArrived, store.testHooks.harnessJoinsFinished)
     }
 
     /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in
