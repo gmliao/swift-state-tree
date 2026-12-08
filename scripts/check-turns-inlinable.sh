@@ -231,7 +231,7 @@ fi
 # in the build where the detector runs: its `main` sets `TurnDiagnostics.unspecializedStepMode`
 # to `.fatal`, so a keeper core that ran unspecialized would stop it.
 keeper_binary="$(build_bench "$root" "$scratch" KeeperStepBench)"
-keeper_missing="$(missing_in "$keeper_binary" 'SwiftStateTree\.(LiveLandTurns|KeeperModel)' "$KEEPER_REQUIRED")" || exit 1
+keeper_missing="$(missing_in "$keeper_binary" 'SwiftStateTree\.(LiveLandTurns|KeeperModel)[,>]' "$KEEPER_REQUIRED")" || exit 1
 if [ -n "$keeper_missing" ]; then
   echo "check-turns-inlinable: FAILED: the keeper's step path isn't specialized on LiveLandTurns/KeeperModel for:"
   awk '{ print "  " $0 }' <<<"$keeper_missing"
@@ -252,16 +252,19 @@ echo "check-turns-inlinable: keeper: KeeperStepBench ran plain and resolved with
 # The canary (TurnsUnspecializedCanary, a generic actor from SwiftStateTurns): it must report in
 # the detector's build, and the same mode must fail in the plain release build, where the
 # detector is compiled out. Without the second leg a canary that never checks would pass.
-if ! "$keeper_fatal_binary" canary; then
-  echo "check-turns-inlinable: FAILED: the keeper bench's canary didn't report in the detector's build"
+# Exit 0 and the canary's own success line: a mode that exited 0 without checking would fail.
+if ! canary_out="$("$keeper_fatal_binary" canary 2>&1)" \
+  || ! grep -q "^canary: the detector is compiled in and reported .*TurnsUnspecializedCanary.* once$" <<<"$canary_out"; then
+  echo "check-turns-inlinable: FAILED: the keeper bench's canary didn't report in the detector's build:"
+  printf '%s\n' "$canary_out" | tail -20
   exit 1
 fi
-# The expected failure only: exit 1 with the canary's own "compiled in false" line. A trap, a
-# crash or a loader error exits otherwise and fails the check.
+# The expected failure only: exit 1 with the canary's own line, "compiled in false", the ping
+# answered and no report. A trap, a crash or a loader error exits otherwise and fails the check.
 canary_status=0
 canary_err="$("$keeper_binary" canary 2>&1 >/dev/null)" || canary_status=$?
-if [ "$canary_status" -ne 1 ] || ! grep -q "canary: FAILED: compiled in false" <<<"$canary_err"; then
-  echo "check-turns-inlinable: FAILED: the keeper bench's canary in a plain release build should exit 1 with 'compiled in false'; it exited $canary_status:"
+if [ "$canary_status" -ne 1 ] || ! grep -q "canary: FAILED: compiled in false, answer 7, reports \[\]" <<<"$canary_err"; then
+  echo "check-turns-inlinable: FAILED: the keeper bench's canary in a plain release build should exit 1 with 'compiled in false, answer 7, reports []'; it exited $canary_status:"
   printf '%s\n' "$canary_err" | tail -20
   exit 1
 fi

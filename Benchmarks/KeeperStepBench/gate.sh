@@ -46,7 +46,8 @@
 # and the gate copies them into the output directory: on Docker Desktop with WSL2, perf can't write
 # to the Windows bind mount (`failed to write perf data, error: Bad address`, exit 255).
 #
-# A build whose compiler crashed (a frontend signal, "Stack dump:") is built once more, and the crash
+# A build killed by a signal (a compiler crash, "Stack dump:", but also an OOM kill or an external
+# SIGTERM: the pattern can't tell them apart) is built once more, and the crash
 # is kept in `build-<side>.crash-1.log` and noted in `build-retries.txt`; a second crash, or any
 # other build error, stops the gate.
 set -euo pipefail
@@ -135,22 +136,25 @@ inside() {
   fi
   logged "$out" "record-m-resolved" perf record --call-graph fp --user-callchains -e instructions:u -c 200003 -o "$perfdir/perf-m-resolved.data" -- taskset -c "$CPUS" "${bin[m]}" resolved "$N" \
     || die "perf record on M (see record-m-resolved.err, record-m-resolved.status)"
+  # Kept with the evidence at once, so a failed report or script below still leaves the data.
+  cp "$perfdir/perf-m-resolved.data" "$out/" || die "copying perf-m-resolved.data into $out"
   logged "$out" "report-m-resolved" perf report -q -i "$perfdir/perf-m-resolved.data" --stdio --no-children --sort dso,symbol \
     || die "perf report on M (see report-m-resolved.err)"
   mv "$out/report-m-resolved.out" "$out/report-m-resolved.raw"
-  cp "$perfdir/perf-m-resolved.data" "$out/" || die "copying perf-m-resolved.data into $out"
   { grep -E '^ +[0-9]' "$out/report-m-resolved.raw" || true; } | sed -E 's/ {2,}/  /g' | swift demangle > "$out/report-m-resolved.txt" \
     || die "swift demangle on M's report"
   [ -s "$out/report-m-resolved.txt" ] || die "M's perf report has no sample lines (see report-m-resolved.raw)"
-  local meta unspecialized
+  local meta total unspecialized
   # The metadata share counts only the samples whose first own frame is the keeper's: a sample in
   # the runtime's metadata functions is walked up its call chain past the runtime, Foundation and
   # libc, and counted when the first frame left is in SwiftStateTree or SwiftStateTurns, and not
   # the bench's own types (Bench*, compiled into SwiftStateTree for M), whose payload Codable is
   # the harness's cost. The evidence profile is separate from the measured `perf stat`.
-  logged "$out" "script-m-resolved" sh -c "perf script -i '$perfdir/perf-m-resolved.data' -F ip,sym,dso | swift demangle" \
+  # bash with pipefail, not `sh -c`: under dash a failed `perf script` left an empty pipe and a
+  # 0.00 % share that passed.
+  logged "$out" "script-m-resolved" bash -o pipefail -c "perf script -i '$perfdir/perf-m-resolved.data' -F ip,sym,dso | swift demangle" \
     || die "perf script on M (see script-m-resolved.err)"
-  meta=$(awk -v callers="$out/metadata-callers.txt" '
+  read -r meta total < <(awk -v callers="$out/metadata-callers.txt" '
     function flush() {
       if (n > 0) {
         total++
@@ -178,12 +182,13 @@ inside() {
     END {
       flush()
       for (c in caller) printf "%d\t%s\n", caller[c], c > callers
-      printf "%.2f", (total > 0 ? 100 * keeper / total : 0)
+      printf "%.2f %d\n", (total > 0 ? 100 * keeper / total : 0), total
     }' "$out/script-m-resolved.out")
+  [ "${total:-0}" -gt 0 ] || die "M's perf script has no samples (see script-m-resolved.err)"
   sort -rn -o "$out/metadata-callers.txt" "$out/metadata-callers.txt" 2>/dev/null || true
   rm -f "$out/script-m-resolved.out"
   unspecialized=$({ grep -E "KeeperModel.*\.handle\(" "$out/report-m-resolved.txt" || true; } | { grep -v "specialization" || true; } | wc -l)
-  echo "evidence (profile): M resolved: metadata ${meta} % (first own frame in the keeper; every caller in metadata-callers.txt, the counted ones marked keeper), $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
+  echo "evidence (profile): M resolved: metadata ${meta} % of $total samples (first own frame in the keeper; every caller in metadata-callers.txt, the counted ones marked keeper), $unspecialized sample line(s) in an unspecialized KeeperModel.handle" | tee -a "$out/evidence.txt"
   if [ "$unspecialized" -ne 0 ] || ! awk -v m="$meta" 'BEGIN { exit !(m < 1) }'; then
     echo "gate: STOPPED: M's profile shows generic code (see report-m-resolved.txt)"; exit 1
   fi

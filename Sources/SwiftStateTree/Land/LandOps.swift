@@ -6,7 +6,8 @@ import Foundation
 // `LandDefinition<State>`. It holds each handler's entry as the DSL built it (the erasure point is
 // the entry, not this table: nothing here wraps one), and the definition's facts the keeper reads
 // that don't need `State`: the registration check's results and the server inputs' identities and
-// decoders. Its methods take the state generically; the keeper calls them with `T == State`.
+// decoders. Its methods take the state generically; the keeper calls them on its model's state, an
+// `any StateNodeProtocol` opened at the call.
 
 /// A land's operations, built once from its definition. Immutable.
 package final class LandOps: Sendable {

@@ -30,7 +30,8 @@ reason and when it goes.
 The detector's canary (`TurnsUnspecializedCanary`, listed) is generic on purpose. A second check
 keeps library code from instantiating it: its name may appear in `Sources/` only in its own file
 and in `Sources/KeeperStepBench/` (comments aside; a string literal counts, so a use inside an
-interpolation can't hide).
+interpolation can't hide). Its known limit: a typealias or factory added to the canary's own file,
+which the check skips, would let library code reach it under another name (a deliberate bypass).
 
 Usage: scripts/check-turns-generic-machines.py [--self-test] [repo root]
 """

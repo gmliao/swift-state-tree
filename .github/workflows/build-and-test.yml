@@ -497,6 +497,7 @@ jobs:
 
     - name: Check the step path's specialization
       run: scripts/check-turns-inlinable.sh
+      timeout-minutes: 60
 
   # The Examples packages have their own test targets and builds, which the root `swift test`
   # does not cover. One configuration: the GameDemo tests drive keepers without a transport.
