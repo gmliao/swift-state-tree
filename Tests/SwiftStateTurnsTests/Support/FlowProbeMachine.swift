@@ -314,7 +314,14 @@ actor FlowProbeActor: TurnActor {
     /// An act for `seam` from this actor's own executor, between steps (a synchronous
     /// collaborator), right after the next deadline closes its request, before its abandonment.
     func actWhenTheDeadlineCloses(_ seam: FlowSeam) {
-        core.onDeadlineClosedForTesting = { [unowned self] _ in self.noteAct(self.flowAct(seam) {}) }
+        // Strong, and one-shot: the hook clears itself, which breaks the core-to-actor cycle.
+        // Not `unowned`: an Asserts toolchain's SIL verifier refuses an unowned capture as the
+        // isolated argument of `flowAct` (Windows CI, 6.4.3+Asserts). Not `weak`: the closure
+        // would lose the actor's isolation.
+        core.onDeadlineClosedForTesting = { _ in
+            self.core.onDeadlineClosedForTesting = nil
+            self.noteAct(self.flowAct(seam) {})
+        }
     }
 
     /// Calls `hook` right after the next deadline closes its request, before its abandonment.
