@@ -888,7 +888,7 @@ struct FlowBuilderTests {
             await actor.send(.fire(foreign, value: 3))
         }
         let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
-        #expect(text.contains("flow TriggerLink") && text.contains("flow JoinLink"), "\(text)")
+        #expect(text.contains("flow TriggerLink") && text.contains("flow JoinLink of another set"), "\(text)")
     }
 
     @Test("end() stops on a flow whose two validate links both claim a scope, one of each spelling, and names the count")
@@ -921,15 +921,32 @@ struct FlowBuilderTests {
             _ = try? await actor.sendAndWait(.call(foreign, value: 7), cancellation: .ignoresCancel)
         }
         let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
-        #expect(text.contains("flow JoinLink") && text.contains("flow TriggerLink"), "\(text)")
+        #expect(text.contains("flow JoinLink") && text.contains("flow TriggerLink of another set"), "\(text)")
     }
 
-    @Test("A start's check: its index is in the host's flows, and the flow there has its name")
+    @Test("A start of a twin set stops the process: the same flow at the same index of another set isn't this host's")
+    func startOfATwinSet() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            // Two sets built alike: the same flow, index, origin, call type and name.
+            var mine = FlowSet<FlowProbeMachine>()
+            _ = mine.add(triggeredTypedFlow())
+            var twin = FlowSet<FlowProbeMachine>()
+            let foreign = twin.add(triggeredTypedFlow())
+            let actor = FlowProbeActor(mine.definitions)
+            await actor.send(.fire(foreign, value: 3))
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow TriggerLink of another set"), "\(text)")
+    }
+
+    @Test("A start's check: its index is in the host's flows, and the flow there is its set's")
     func startCheck() {
-        #expect(flowStartError(index: 1, name: "leave", definitions: ["join", "leave"]) == nil)
-        let outOfRange = flowStartError(index: 2, name: "leave", definitions: ["join", "leave"]) ?? ""
+        let mine = [(name: "join", sameSet: true), (name: "leave", sameSet: true)]
+        #expect(flowStartError(index: 1, name: "leave", definitions: mine) == nil)
+        let outOfRange = flowStartError(index: 2, name: "leave", definitions: mine) ?? ""
         #expect(outOfRange.contains("leave") && outOfRange.contains("2 flows"), "\(outOfRange)")
-        let another = flowStartError(index: 0, name: "leave", definitions: ["join", "leave"]) ?? ""
-        #expect(another.contains("leave") && another.contains("join"), "\(another)")
+        // The same index and the same name, in another set: the name doesn't make it this set's.
+        let twin = flowStartError(index: 1, name: "leave", definitions: [(name: "join", sameSet: false), (name: "leave", sameSet: false)]) ?? ""
+        #expect(twin.contains("flow leave of another set"), "\(twin)")
     }
 }

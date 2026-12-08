@@ -5,7 +5,7 @@ import Testing
 // D36 (#954 step 3b): a host's own barrier waiter next to a flow's. The engine used to release by
 // key (or every key, at the end) and keep only the waits its records own, so a host waiter was
 // taken out of the table and never answered. The host's payload is `FlowWait<Int>`: its own
-// waiter holds `.host(1001)`, a flow's `.flow(instance)`.
+// waiter holds `.host(1001)`; a flow's holds its instance, which only the engine can build.
 
 final class HostWaiterFlags: @unchecked Sendable {
     private let lock = NSLock()
@@ -139,7 +139,7 @@ struct FlowHostWaiterTests {
         #expect(await raceHangBound(host).map(outcome) == "success 1001")
         // Stop here if the release took it: `flowRelease` would then find nobody, and the read
         // below would wait out its bound.
-        try #require(await actor.registered == [.flow(instance)], "the host's release took the flow's waiter")
+        try #require(await actor.registered.map(\.flow) == [instance], "the host's release took the flow's waiter")
         #expect(await actor.log == ["host 1001 released"])
         #expect(await actor.lostWaits == 0)
 
@@ -181,7 +181,7 @@ struct FlowHostWaiterTests {
         actor.clock.release(through: 5)
         guard await actor.fixture.reach("wait ended #1") else { return }
         try #require(await actor.log == ["host 1001 timedOut"], "the hook didn't leave the host's wait to the host")
-        try #require(await actor.registered == [.flow(instance)], "the host's timeout took the flow's waiter")
+        try #require(await actor.registered.map(\.flow) == [instance], "the host's timeout took the flow's waiter")
         #expect(await raceHangBound(host).map(outcome) == "timedOut")
         #expect(await actor.lostWaits == 0)
 
@@ -208,7 +208,7 @@ struct FlowHostWaiterTests {
         await actor.send(.noop)
         // The flow is still parked on its own wait, with its record.
         try #require(await actor.flowsOnRecord == 1, "the stray's end ended the flow")
-        try #require(await actor.registered == [.flow(instance)], "the flow's own waiter")
+        try #require(await actor.registered.map(\.flow) == [instance], "the flow's own waiter")
         #expect(await raceHangBound(stray).map(outcome) == (timesOut ? "timedOut" : "cancelled"))
         #expect(await actor.strayFlowWaits == 1)
         #expect(await actor.lostWaits == 0)
@@ -244,10 +244,12 @@ struct FlowHostWaiterTests {
         #expect(await actor.registered == [])
     }
 
-    /// The check runs only in a step that commits. Here the wait is lost, and the next engine
-    /// step's final check fails, so that step settles: a check that ran before the final check
-    /// would stage an exit the settlement drops, and count the same lost wait at every step.
-    @Test("A lost wait in a step whose final check fails isn't counted: the land's end answers both callers")
+    /// The check runs in part 1, so it also runs in a step whose final check then fails. The exit
+    /// it staged is dropped with the rest of that step, and the instance, whose wait the check
+    /// consumed, is marked to wait for the land's end: counted once, and not found again by the
+    /// steps that follow. (A check that left the instance as it was would count it at every step.)
+    @Test("A lost wait found in a step whose final check fails is counted once: later steps don't find it again, and the land's end answers both callers",
+          .enabled(if: lostWaitCheckIsBuilt, "the lost-wait check is a debug build's"))
     func lostWaitInAStepThatSettles() async throws {
         let actor = HostWaiterActor()
         let flow = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
@@ -258,14 +260,19 @@ struct FlowHostWaiterTests {
         #expect(await raceHangBound(host).map(outcome) == "success 1001")
 
         actor.flags.fail("land failed")
-        let next = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        let second = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
         // The second begin's step settles, and answers its own caller with the land's failure.
-        #expect(await raceHangBound(next).map(outcome) == "\(FlowError.landFailed("land failed"))")
-        #expect(await actor.lostWaits == 0, "the check ran in a step that settled")
+        #expect(await raceHangBound(second).map(outcome) == "\(FlowError.landFailed("land failed"))")
+        #expect(await actor.lostWaits == 1, "the lost wait is found in the step that settles, in part 1")
+        // Another step that settles: the instance is marked, so it isn't found a second time.
+        let third = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
+        #expect(await raceHangBound(third).map(outcome) == "\(FlowError.landFailed("land failed"))")
+        #expect(await actor.lostWaits == 1, "the same lost wait was counted again")
+        #expect(await actor.flowsOnRecord == 1, "the first flow waits for the land's end")
 
         await actor.send(.flowEnd)
         #expect(await raceHangBound(flow).map(outcome) == "\(FlowError.landFailed("land failed"))")
-        #expect(await actor.lostWaits == 0)
+        #expect(await actor.lostWaits == 1)
         #expect(await actor.flowsOnRecord == 0)
     }
 

@@ -162,6 +162,13 @@ package enum FlowLink<M: FlowHost>: Sendable {
     }
 }
 
+/// A `FlowSet`'s identity: one object per set, compared by identity. Its definitions and its
+/// starts carry it, so a start is matched to the set that made it and not to an index and a
+/// name another set may share. It is no model state and needs no counter.
+package final class FlowSetToken: Sendable {
+    init() {}
+}
+
 /// What a definition declares (plan §3.3): a flow (the join) or a handler (an action as a one-link
 /// chain). The kind sets the result order (MF-5) and the delivery boundary (rev 0.3.4's MF-1).
 package enum FlowKind: Sendable {
@@ -183,6 +190,9 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     // `hasCaller` cleared, its links swapped). That is all `let` gives: the parts are readable in
     // the package and the init takes links, so `package` code can still build a second definition
     // around a typed flow's links, with no `call`.
+    /// The set this definition was added to (`FlowSet.add` sets it, once; nil for a definition
+    /// used outside a set). A start is checked against it.
+    var owner: FlowSetToken?
     package let name: String
     package let links: [FlowLink<M>]
     /// What the flow begins with, checked by `flowBegin` (nil: a hand-built definition, which
@@ -419,9 +429,9 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// Instances a debug build's check found parked on a wait nobody holds any more, and ended
     /// (`FlowError.waitLost`). A release build doesn't run the check and leaves this at zero.
     package var lostWaits = 0
-    /// `.flow` waits that ended and weren't an instance's own (`flowWaitEnded`: no instance on
-    /// record, or another caller or key than its record's): the engine leaves none, so one is
-    /// a wait the host filed as a flow's.
+    /// Flow waits that ended and weren't their instance's own (`flowWaitEnded`'s tripwire: no
+    /// instance on record, or another caller or key than its record's). Only the engine builds
+    /// a flow's payload, so this stays at zero unless the engine is wrong.
     package var strayFlowWaits = 0
     #if DEBUG
     /// String witnesses the tests read: debug builds only, so a release build formats and keeps
@@ -464,13 +474,35 @@ extension Optional: FlowValue where Wrapped: FlowValue {}
 extension Array: FlowValue where Element: FlowValue {}
 
 /// What a barrier wait of a flow host holds (D36): a flow's wait holds its instance, and a wait
-/// of the host's own holds the host's payload. The framework owns the two cases, so the engine
-/// tells a flow's wait by matching `.flow`, with nothing for a host to map or to get wrong.
-package enum FlowWait<HostWait: Sendable>: Sendable {
-    case flow(FlowInstanceID)
-    case host(HostWait)
+/// of the host's own holds the host's payload.
+///
+/// Only the engine can build the flow side: the storage and its `flow` factory are internal to
+/// this module. A host builds `.host(payload)` and reads either side back (`host`, `flow`). So
+/// every wait that holds an instance was filed by the engine, for that instance's caller, on
+/// the key its record names, and the payload decides the owner by construction: there is no
+/// host-filed flow wait for any site to tell apart (an unforgeable token, as a capability or a
+/// newtype with a private constructor).
+package struct FlowWait<HostWait: Sendable>: Sendable {
+    enum Side: Sendable {
+        case flow(FlowInstanceID)
+        case host(HostWait)
+    }
+
+    let side: Side
+
+    /// A wait of the host's own, holding `payload`.
+    package static func host(_ payload: HostWait) -> Self { .init(side: .host(payload)) }
+    /// A flow's wait: the engine's to build.
+    static func flow(_ instance: FlowInstanceID) -> Self { .init(side: .flow(instance)) }
+
+    /// The host's payload, or nil for a flow's wait.
+    package var host: HostWait? { if case .host(let payload) = side { payload } else { nil } }
+    /// The instance whose wait this is, or nil for a wait of the host's own.
+    package var flow: FlowInstanceID? { if case .flow(let instance) = side { instance } else { nil } }
 }
 
+extension FlowWait.Side: Equatable where HostWait: Equatable {}
+extension FlowWait.Side: Hashable where HostWait: Hashable {}
 extension FlowWait: Equatable where HostWait: Equatable {}
 extension FlowWait: Hashable where HostWait: Hashable {}
 
@@ -604,7 +636,7 @@ extension FlowHost {
     /// instance is on record, parked on that key. Every release the engine makes is filtered by
     /// it (D36).
     func ownsWait(_ key: BarrierKey, _ payload: BarrierPayload) -> Bool {
-        guard case .flow(let instance) = payload, let record = flows.records[instance] else { return false }
+        guard let instance = payload.flow, let record = flows.records[instance] else { return false }
         return record.waitKey == key
     }
 
@@ -687,7 +719,7 @@ extension FlowHost {
         // Only the flows' waits on those keys: a host's own waiter there stays registered.
         let released = turn.release(matching: { key, payload in matches(key) && ownsWait(key, payload) })
         for wait in released {
-            guard case .flow(let id) = wait.payload, var record = flows.records[id] else { continue }
+            guard let id = wait.payload.flow, var record = flows.records[id] else { continue }
             record.waitKey = nil
             record.waitDeadline = nil
             if waitsForEnd(record) {
@@ -706,7 +738,7 @@ extension FlowHost {
     /// instance.
     package mutating func flowHostRelease(where matches: (BarrierKey) -> Bool, _ turn: inout Turn<Self>) -> [ReleasedWait<Self>] {
         turn.release(matching: { key, payload in
-            if case .host = payload { matches(key) } else { false }
+            payload.flow == nil && matches(key)
         })
     }
 
@@ -942,17 +974,16 @@ extension FlowHost {
     /// waiter. True: a `.flow` wait, which the engine handled. A host's `handleWaitEnded` calls
     /// this first and returns when it is true (`FlowHost`).
     package mutating func flowWaitEnded(_ ended: ReleasedWait<Self>, _ why: WaitEnd, _ turn: inout Turn<Self>) -> Bool {
-        // False is exactly `.host`: a `.flow` wait is the engine's, on record or not.
-        guard case .flow(let instance) = ended.payload else { return false }
-        // The wait is the instance's own only when the record agrees on all of it: the instance,
-        // its caller and the key it is parked on, as every other take checks (`ownsWait`,
-        // `endLostWaits`). The instance alone isn't enough: a stray `.flow(i)` wait of another
-        // caller on another key would otherwise end `i` while it is still parked, and answer
-        // `i`'s caller for it.
+        // False is exactly a wait of the host's own: a flow's wait is the engine's, always.
+        guard let instance = ended.payload.flow else { return false }
+        // The engine's own tripwire. Only the engine builds a flow's payload (`FlowWait`), so a
+        // flow's wait that ends is its instance's, and the record agrees on the instance, the
+        // caller and the key. If it ever doesn't (an engine bug, or a test that built one), the
+        // wait is counted and answered here and never moves the instance: a real branch, not an
+        // assertion, since the rule cases run the engine with rules off.
         guard let record = flows.records[instance], record.caller == ended.caller, record.waitKey == ended.key else {
-            // A `.flow` wait that isn't an instance's own (a host filed one itself; the engine
-            // leaves none): counted, and its caller answered where the hook owes the answer, as
-            // the default hook does.
+            // Counted, and its caller answered where the hook owes the answer, as the default
+            // hook does.
             flows.strayFlowWaits += 1
             if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
             return true
@@ -1249,17 +1280,16 @@ extension FlowHost {
 
 extension FlowHost {
     mutating func finishStep(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        #if DEBUG
+        // Part 1: the lost-wait check compares the host's keys and stages a framework exit, so
+        // it runs before the final check, as a release build runs neither after it.
+        endLostWaits(&staging, &turn)
+        #endif
         // Fail-stop: a recorded failure settles the step, whatever the check reads now.
         let recorded = rule(.failStop) && !mutant(.finishTrustsCheck) ? flows.landFailure : nil
         if let failure = recorded ?? flowFinalCheck(turn.behavior) {
             settle(&staging, failure, &turn)
         } else {
-            #if DEBUG
-            // Only in a step that commits: an exit staged in a step that settles is dropped, and
-            // the same lost wait would be found and counted again at every later step. The exit
-            // is the framework's answer, so it runs no user code after the check.
-            endLostWaits(&staging, &turn)
-            #endif
             // D27: the commit runs no injected code. It files its waits without their diagnostic
             // and reads no clock (part 1 took the sample); the witness counts a commit that did.
             let sampled = turn.core.hasSampledClock
@@ -1273,13 +1303,15 @@ extension FlowHost {
     }
 
     #if DEBUG
-    /// D36's tripwire, debug builds only (it walks the table in every engine step that commits,
-    /// after that step's final check has passed): an instance
+    /// D36's tripwire, debug builds only (it walks the table in part 1 of every step that goes
+    /// through `finishStep`; `flowRelease` isn't one, so a wait lost before it is found at the
+    /// next such step): an instance
     /// on record as parked whose waiter is no longer registered, and that this step didn't
     /// touch, lost its wait outside the engine (a host's `Turn.release(where:)` on a shared key,
     /// or a `handleWaitEnded` that didn't forward). A released wait steps no hook, so nothing
     /// else can see it. The instance ends here with `FlowError.waitLost`, a framework exit
-    /// staged right before the commit.
+    /// staged in part 1; in a step that settles the exit is dropped and the instance waits for
+    /// the land's end, counted once.
     mutating func endLostWaits(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         guard flows.rules == .all, flows.mutations.isEmpty, !staging.isEndStep else { return }
         var lost: [FlowInstanceID] = []
@@ -1288,7 +1320,7 @@ extension FlowHost {
                   !record.awaitingEnd, !record.resumeQueued,
                   staging.writes[id] == nil, !staging.removed.contains(where: { $0.0 == id }),
                   !staging.consumedWaits.contains(id) else { continue }
-            if let entry = turn.core.rt.barrierWaiters[caller], entry.key == key, case .flow(id) = entry.payload { continue }
+            if let entry = turn.core.rt.barrierWaiters[caller], entry.key == key, entry.payload.flow == id { continue }
             // A wait that ended and whose hook hasn't stepped yet isn't lost: the hook comes.
             if turn.core.rt.settling[caller] != nil { continue }
             lost.append(id)
@@ -1297,6 +1329,9 @@ extension FlowHost {
         for id in lost.sorted() {
             guard var record = flows.records[id] else { continue }
             flows.lostWaits += 1
+            // Its wait is consumed: a step that settles clears it and marks the instance
+            // `awaitingEnd`, so it is counted once and the end's walk answers it.
+            staging.consumedWaits.append(id)
             record.waitKey = nil
             record.waitDeadline = nil
             exit(record, id, .framework(FlowError.waitLost(link: record.link)), &staging, &turn)
@@ -1359,7 +1394,7 @@ extension FlowHost {
         case nil: witness(.waitLimits, "\(id) none")
         }
         let failed: FlowWaitFailure
-        switch turn.registerWait(caller, on: key, holding: .flow(id), limit: limit) {
+        switch turn.registerWait(caller, on: key, holding: FlowWait.flow(id), limit: limit) {
         case .waiting:
             flows.waitsToReport += 1
             return true

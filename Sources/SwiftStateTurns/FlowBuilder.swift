@@ -531,58 +531,66 @@ package struct TypedFlow<M: FlowHost, Origin, Call: FlowValue>: Sendable {
 /// `FlowHost.flowDefinitions` returns, and `add` hands back each flow's start.
 package struct FlowSet<M: FlowHost>: Sendable {
     package private(set) var definitions: [FlowDefinition<M>] = []
+    /// The set's identity, minted once: its definitions and its starts carry it.
+    let token = FlowSetToken()
     package init() {}
 
     /// Adds `flow` and returns its start: the typed way to begin it.
     package mutating func add<Origin, Call>(_ flow: TypedFlow<M, Origin, Call>) -> FlowStart<M, Origin, Call> {
-        definitions.append(flow.definition)
-        return FlowStart(index: definitions.count - 1, name: flow.definition.name)
+        var definition = flow.definition
+        definition.owner = token
+        definitions.append(definition)
+        return FlowStart(index: definitions.count - 1, name: definition.name, owner: token)
     }
 }
 
 /// A flow's start in its host's `FlowSet`: it carries the flow's origin and the type it begins
 /// with, so `flowBegin` takes a caller exactly for a caller's flow, and the flow's own call
 /// type. A start is used with the set that made it, and is kept where the definitions are (the
-/// behavior, built once): it is an index and the flow's name, not model state. `flowBegin`
-/// checks both against the host's definitions, so a start handed to another set's host stops
-/// with both flows named instead of beginning whichever flow sits at its index. What the check
-/// can't tell: a start from another set whose flow at that index has the same name (a flow's
-/// name defaults to its phase enum's unqualified name, and two sets may each hold one).
+/// behavior, built once): it is an index, the flow's name and its set's token, not model state.
+/// `flowBegin` checks that the host's definition at that index was added to the same set, so a
+/// start handed to another set's host stops with both flows named instead of beginning
+/// whichever flow sits at its index, also when the two flows share index, origin, call type and
+/// name. The token is the set's, so a copy of a `FlowSet` value is the same set: build a set
+/// once, then hand out its definitions and its starts.
 package struct FlowStart<M: FlowHost, Origin, Call: FlowValue>: Sendable {
     let index: Int
     let name: String
+    let owner: FlowSetToken
 }
 
-/// What is wrong with a start used against `definitions`, or nil: its index is in range and the
-/// flow there has its name.
-package func flowStartError(index: Int, name: String, definitions: [String]) -> String? {
+/// What is wrong with a start used against the host's `definitions` (each with its name, and
+/// whether the start's set added it), or nil: the index is in range and that definition is the
+/// start's set's.
+package func flowStartError(index: Int, name: String, definitions: [(name: String, sameSet: Bool)]) -> String? {
     guard definitions.indices.contains(index) else {
         return "flow \(name): its start is at \(index), and the host has \(definitions.count) flows: a start is used with the set that made it"
     }
-    if definitions[index] == name { return nil }
-    return "flow \(name): its start is at \(index), where the host has flow \(definitions[index]): a start is used with the set that made it"
+    if definitions[index].sameSet { return nil }
+    return "flow \(name): its start is at \(index), where the host has flow \(definitions[index].name) of another set: a start is used with the set that made it"
 }
 
 extension FlowHost {
     /// Begins a caller's flow for `caller` with `value`.
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ turn: inout Turn<Self>) {
-        checkStart(start.index, start.name, turn.behavior)
+        checkStart(start.index, start.name, start.owner, turn.behavior)
         flowBegin(start.index, caller: caller, value: value, &turn)
     }
 
     /// Begins a trigger's flow with `value`: nobody is answered.
     package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ turn: inout Turn<Self>) {
-        checkStart(start.index, start.name, turn.behavior)
+        checkStart(start.index, start.name, start.owner, turn.behavior)
         flowBegin(start.index, caller: nil, value: value, &turn)
     }
 
     /// A start from another set is the host's own wiring, not a value a worker sent: it stops
     /// the process, naming both flows, in a release build too (`fatalError` prints its message
     /// there; `preconditionFailure` doesn't).
-    func checkStart(_ index: Int, _ name: String, _ behavior: Behavior) {
+    func checkStart(_ index: Int, _ name: String, _ owner: FlowSetToken, _ behavior: Behavior) {
         let definitions = Self.flowDefinitions(behavior)
-        if definitions.indices.contains(index), definitions[index].name == name { return }
-        // The names are listed only for the message.
-        fatalError(flowStartError(index: index, name: name, definitions: definitions.map(\.name)) ?? "flow \(name): its start doesn't fit the host's flows")
+        if definitions.indices.contains(index), definitions[index].owner === owner { return }
+        // The list is built only for the message.
+        let listed = definitions.map { (name: $0.name, sameSet: $0.owner === owner) }
+        fatalError(flowStartError(index: index, name: name, definitions: listed) ?? "flow \(name): its start doesn't fit the host's flows")
     }
 }

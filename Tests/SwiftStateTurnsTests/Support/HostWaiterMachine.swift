@@ -1,4 +1,6 @@
-import SwiftStateTurns
+// `@testable`: only the engine builds a flow's wait (`FlowWait`'s flow side is internal), and
+// `.fileFlowWait` builds one as a host can't, for the cases of the engine's own tripwire.
+@testable import SwiftStateTurns
 
 // D36 (#954 step 3b): a host with a barrier waiter of its own next to a flow's. The machine alone
 // is in this file (its steps start no work and share nothing); its flags, its actor and the cases
@@ -17,9 +19,9 @@ struct HostWaiterMachine: FlowHost {
         case beginTimed
         /// A normal call: the host's own waiter on `key`, with a budget in seconds if given.
         case park(key: String, timeoutSeconds: Int64? = nil)
-        /// A normal call that waits on `key` holding `.flow` of the instance on record, with a
-        /// budget in seconds if given: a wait the host files as a flow's, which the engine never
-        /// does on a second key.
+        /// A normal call that waits on `key` holding the flow side for the instance on record,
+        /// with a budget in seconds if given: a wait no host can file (this file builds it
+        /// through `@testable`), for the engine's tripwire.
         case fileFlowWait(key: String, timeoutSeconds: Int64? = nil)
         case flowRelease
         case flowEnd
@@ -92,7 +94,7 @@ struct HostWaiterMachine: FlowHost {
     /// Answers the host's own waiters among `released`; a flow's, if the release took one, is dropped.
     mutating func answerOwn(_ released: [ReleasedWait<HostWaiterMachine>], _ turn: inout Turn<HostWaiterMachine>) {
         for wait in released {
-            guard case .host(let ticket) = wait.payload else { continue }
+            guard let ticket = wait.payload.host else { continue }
             log.append("host \(ticket) released")
             turn.reply(to: wait.caller, .success(ticket))
         }
@@ -102,7 +104,7 @@ struct HostWaiterMachine: FlowHost {
         // Counted for the test, whichever side the wait was: "wait ended #n".
         defer { turn.behavior.event("wait ended") }
         if flowWaitEnded(ended, why, &turn) { return }
-        guard case .host(let ticket) = ended.payload else { return }
+        guard let ticket = ended.payload.host else { return }
         log.append("host \(ticket) \(why)")
         if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
     }
