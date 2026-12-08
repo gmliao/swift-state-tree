@@ -1,6 +1,6 @@
 # Turn core mailbox: no edge wake for a post the running segment will take (#1093)
 
-Rev 1.4, plan only. Issue #1093. Rev 1.4 answers Review's NOT GO on rev 1.3 with a local prototype's numbers (§ Probes, P5–P9):
+Rev 1.4. Issue #1093. Implemented in #1123 (status update; the design is rev 1.4's). Rev 1.4 answers Review's NOT GO on rev 1.3 with a local prototype's numbers (§ Probes, P5–P9):
 - the first post of a span still makes one edge wake (the seed), so the count test holds it and its counts change;
 - `MailboxTests` 5, 5b and `MailReplayTests` 13zk4 keep their one empty wake;
 - the closing check runs only in a span that removed mail, gated by a core-local flag, so a span that took none takes no new lock and a replay schedules nothing new;
@@ -195,6 +195,8 @@ The measurement, per the host brief rules (never the Mac, never debug):
 - **Q3 (settled, rev 1.4): no pre-merge A/B.** The standing rule decides it: an A/B never gates a merge; it runs after the merge on the merged SHA, and a regression becomes an issue (§ 7). The external-poster cell's only new cost is one `Bool` read in `append`'s existing critical section.
 
 ## Probes
+
+Probes: none — status update (implemented in #1123; its runs are in the PR).
 
 **P1 (verified): the edge-wake flood under #1094's yield.**
 - Environment: macOS, Apple Swift 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1), debug. Branch `wip/1076-recut` at commit 2's content (4f2b1030), plus throwaway diagnostic hooks: a `probeStop()` actor method recording the step count at arrival, and a dump of `ownJobYieldsForTesting`, `ownJobStartsForTesting` and `stats`.
