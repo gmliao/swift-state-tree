@@ -200,7 +200,13 @@ package final class LandOps: Sendable {
     /// The server input handler for a submitted value's type: declared under its name and by
     /// identity.
     package func serverInput(declaring type: Any.Type) -> ServerInput? {
-        guard let handler = serverInputs[String(describing: type)], handler.declares(type) else { return nil }
+        serverInput(named: String(describing: type), declaring: type)
+    }
+
+    /// `serverInput(declaring:)` for a caller that already holds the type's name, so the name
+    /// is built once per input.
+    package func serverInput(named identifier: String, declaring type: Any.Type) -> ServerInput? {
+        guard let handler = serverInputs[identifier], handler.declares(type) else { return nil }
         return handler
     }
 }

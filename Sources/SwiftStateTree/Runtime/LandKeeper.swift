@@ -3776,7 +3776,7 @@ extension KeeperModel {
         let typeIdentifier = String(describing: type(of: input))
         // Declared by identity, not by name alone: a same-named type from another module or
         // scope isn't the declared one.
-        guard let handler = behavior.ops.serverInput(declaring: type(of: input))
+        guard let handler = ops.serverInput(named: typeIdentifier, declaring: type(of: input))
         else { return .refused(.unknownType) }
         guard !side.isDraining else { return .refused(.draining) }
         // Live applies the form the record holds, so replay applies the same value (#387).
