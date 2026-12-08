@@ -174,7 +174,7 @@ check_source_test_helpers() {
 
 # Prints the hits under the repository root $1, sorted.
 scan() {
-  local tmp
+  local tmp status=0
   tmp=$(mktemp -d)
   (
     cd "$1"
@@ -183,12 +183,18 @@ scan() {
       [[ -d Examples ]] && find Examples -path 'Examples/*/Tests/*' -name '*.swift' -not -path '*/.build/*'
     } | LC_ALL=C sort | { grep . || true; } > "$tmp/files"
     if [[ -s "$tmp/files" ]]; then
-      scan_files collect < "$tmp/files" > "$tmp/helpers"
-      source_test_helpers >> "$tmp/helpers"
-      scan_files scan "$tmp/helpers" < "$tmp/files"
+      # `scan` runs in a command substitution, where `set -e` is off: each step's status is
+      # checked by hand, so an awk that fails (a syntax error does) fails the lint (#1120).
+      scan_files collect < "$tmp/files" > "$tmp/helpers" || exit 1
+      source_test_helpers >> "$tmp/helpers" || exit 1
+      scan_files scan "$tmp/helpers" < "$tmp/files" || exit 1
     fi
-  ) | LC_ALL=C sort -t: -k1,1 -k2,2n
+  ) | LC_ALL=C sort -t: -k1,1 -k2,2n || status=1
   rm -rf "$tmp"
+  if [[ $status -ne 0 ]]; then
+    echo "lint-wall-clock-tests: awk failed in scan" >&2
+    return 1
+  fi
 }
 
 # Reads hits on stdin; prints `file rule count` per file and rule, sorted.
@@ -446,6 +452,18 @@ OUT
   set +e; out=$(lint "$tmp/t" "$tmp/base-baseline.txt"); status=$?; set -e
   if [[ $status -ne 0 ]] || grep -q 'BASELINE RAISED' <<< "$out"; then
     echo "lint-wall-clock-tests self-test FAILED: an unchanged baseline (exit $status)"; echo "$out"
+    return 1
+  fi
+  # A scan whose awk fails fails the lint instead of passing it (#1120): a shim first on PATH
+  # breaks the collect pass of `scan_files`.
+  mkdir -p "$tmp/bin"
+  local real_awk
+  real_awk=$(command -v awk)
+  printf '%s\n' '#!/bin/sh' "case \"\$*\" in *mode=collect*) exec '$real_awk' 'BEGIN {' ;; esac" "exec '$real_awk' \"\$@\"" > "$tmp/bin/awk"
+  chmod +x "$tmp/bin/awk"
+  set +e; out=$(PATH="$tmp/bin:$PATH" lint "$tmp/t" "" 2>&1); status=$?; set -e
+  if [[ $status -eq 0 ]] || ! grep -q -F "lint-wall-clock-tests: awk failed in scan" <<< "$out"; then
+    echo "lint-wall-clock-tests self-test FAILED: a broken awk did not fail the lint (exit $status)"; echo "$out"
     return 1
   fi
   echo "lint-wall-clock-tests self-test passed"
