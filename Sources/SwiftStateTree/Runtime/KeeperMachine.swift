@@ -2047,11 +2047,11 @@ extension KeeperModel {
     /// request holds across this join. The entries it made (the player's clear) are recorded
     /// here. A re-entry from the port ends the land in this step, as an admission's does; the
     /// kick's leave then finds the land draining.
-    mutating func retireKickedSessionBody(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch) {
+    mutating func retireKickedSessionBody(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, playerID: PlayerID, sessionID: SessionID, joiningSessionID: SessionID, entryGeneration: Epoch) {
         guard side.storedSyncsInTurn, let port = side.attachedTransport else { return }
         let recordsSyncStream = behavior.config.mode == .live && behavior.reevaluationRecorder != nil
         guard case let .answered(retirement) = callOut(behavior, &side, &outputs, { _, _ in
-            port.retireSessionInStep(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, recordsSyncStream: recordsSyncStream)
+            port.retireSessionInStep(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, recordsSyncStream: recordsSyncStream)
         }), !retirement.syncStreamDrafts.isEmpty else { return }
         let before = behavior.reentrySentinel.reentryViolations
         recordSyncStream(behavior, side, retirement.syncStreamDrafts)
@@ -2820,7 +2820,7 @@ extension KeeperModel {
                     // A session's own rejoin (the kicked entry's session is the one joining) has
                     // no old session to retire: its socket is the joiner's.
                     if let oldSessionID, oldSessionID != made.call.sessionID, m.players[made.playerID] == nil {
-                        m.retireKickedSessionBody(behavior, &side, &outputs, playerID: made.playerID, sessionID: oldSessionID, entryGeneration: kickedGeneration)
+                        m.retireKickedSessionBody(behavior, &side, &outputs, playerID: made.playerID, sessionID: oldSessionID, joiningSessionID: made.call.sessionID, entryGeneration: kickedGeneration)
                     }
                     return request
                 }

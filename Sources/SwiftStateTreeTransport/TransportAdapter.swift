@@ -2136,7 +2136,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// connection that reuses the old one's ID, which a transport must not do): the socket
     /// under that ID is the joiner's. The admission's `supersedeSessions` then finds the old
     /// session gone.
-    func retireSessionIsolated(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, clears: SyncStreamClearSink) {
+    func retireSessionIsolated(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, clears: SyncStreamClearSink) {
         guard membershipCoordinator.playerID(for: sessionID) == playerID,
               membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration) else { return }
         endSupersededSession(sessionID, of: playerID, newSessionID: nil)
@@ -2144,11 +2144,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // never sees it released and allocated again (which could move it). One that fails
         // leaves the player with no session, and then nothing else would release the slot (the
         // old session's disconnect finds no membership). The join whose admission is in flight
-        // (`performJoinQueued`) is the takeover: its exit releases the slot if it ended with no
-        // session for the player. A takeover made on the keeper directly has no such exit
-        // here; its slot stays until the player's next session ends.
-        if expectedAdmissions.count == 1, let joining = expectedAdmissions.keys.first {
-            slotsKeptForTakeover[joining] = playerID
+        // (`performJoinQueued`) of the session the keeper names as taking over: its exit
+        // releases the slot if it ended with no session for the player. A takeover made on the
+        // keeper directly has no such exit here; its slot stays until the player's next
+        // session ends.
+        if expectedAdmissions[joiningSessionID] != nil {
+            slotsKeptForTakeover[joiningSessionID] = playerID
         }
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)

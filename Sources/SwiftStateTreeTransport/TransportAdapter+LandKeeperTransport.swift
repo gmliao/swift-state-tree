@@ -30,10 +30,10 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     /// Called by a turn core in the step that removes a kicked entry, on the shared executor
     /// (#1097 step 6): the old session's retirement, with its clear returned instead of
     /// submitted (the keeper isn't called).
-    public nonisolated func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepSessionRetirement {
+    public nonisolated func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement {
         assumeIsolated { adapter in
             let clears = SyncStreamClearSink(recordsSyncStream: recordsSyncStream)
-            adapter.retireSessionIsolated(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, clears: clears)
+            adapter.retireSessionIsolated(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, clears: clears)
             return InStepSessionRetirement(syncStreamDrafts: clears.drafts)
         }
     }

@@ -145,13 +145,15 @@ public protocol LandKeeperTransport: Sendable {
     /// bound to that entry, so a late or repeated call can't end a newer one. The keeper makes
     /// no call when the session taking over has the kicked entry's own session ID (a session's
     /// own rejoin; or a connection that reuses the old one's ID, which a transport must not
-    /// do): the socket under that ID is the joiner's.
+    /// do): the socket under that ID is the joiner's. `joiningSessionID` is the session taking
+    /// over, so a transport can keep what the two sessions share (the player's slot) until that
+    /// session's join ends.
     ///
     /// The same rules as `admitJoiningSessionInStep` hold during the call (no call to the
     /// keeper, no read of its state). Returns the sync-stream entries the retirement made, for
     /// the keeper to record. Default: nothing is retired here; the transport ends the old
     /// session when it admits the new one.
-    func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepSessionRetirement
+    func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement
 
     /// Whether the transport refuses this join for `playerID`, the player CanJoin resolved: a
     /// stale join attempt that would supersede a newer session of that player (#234).
@@ -411,7 +413,7 @@ extension LandKeeperTransport {
     public func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool { false }
 
     /// Default: nothing is retired in the step.
-    public func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepSessionRetirement { InStepSessionRetirement() }
+    public func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement { InStepSessionRetirement() }
 
     /// Default: nothing.
     public func noteJoinInputsConsumed(_ results: [JoinInputResult]) {}
@@ -490,7 +492,7 @@ public struct JoinInputResult: Sendable, Equatable {
 /// so the land is released, and a count of the calls late keeper work still makes (logged
 /// once), so they are not dropped silently.
 final class ReleasedLandTransport: LandKeeperTransport, @unchecked Sendable {
-    func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepSessionRetirement { InStepSessionRetirement() }
+    func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement { InStepSessionRetirement() }
     func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var count = 0
