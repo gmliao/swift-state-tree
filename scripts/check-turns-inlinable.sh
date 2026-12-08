@@ -60,6 +60,9 @@ ADOPTER_REQUIRED='(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.runSe
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.drainProducts(
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.complete('
 
+# The keeper's step path, specialized on SwiftStateTree's non-generic core and machine.
+KEEPER_REQUIRED='SwiftStateTurns.TurnCore.step(
+(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.runSegment('
 # Builds product $3 (default TurnsBench) in release in package $1 with scratch path $2; prints its
 # path. Fails when the build fails, so a stale binary from an earlier build is never read.
 build_bench() {  # package scratch [product] [extra swift build arguments...]
@@ -221,3 +224,48 @@ if ! "$detector_binary" detector; then
   echo "check-turns-inlinable: FAILED: the runtime detector's check (ProbeApp detector)"
   exit 1
 fi
+
+# The concrete keeper (#1097 PR C): KeeperStepBench declares its land outside SwiftStateTree. The
+# keeper's step path must be specialized on the library's non-generic types (the core's actor
+# `LiveLandTurns`, its machine `KeeperModel`) in the plain release build, and the bench must run
+# in the build where the detector runs: its `main` sets `TurnDiagnostics.unspecializedStepMode`
+# to `.fatal`, so a keeper core that ran unspecialized would stop it.
+keeper_binary="$(build_bench "$root" "$scratch" KeeperStepBench)"
+keeper_missing="$(missing_in "$keeper_binary" 'SwiftStateTree\.(LiveLandTurns|KeeperModel)[,>]' "$KEEPER_REQUIRED")" || exit 1
+if [ -n "$keeper_missing" ]; then
+  echo "check-turns-inlinable: FAILED: the keeper's step path isn't specialized on LiveLandTurns/KeeperModel for:"
+  awk '{ print "  " $0 }' <<<"$keeper_missing"
+  exit 1
+fi
+echo "check-turns-inlinable: keeper: the step path is specialized on LiveLandTurns and KeeperModel"
+keeper_fatal_binary="$(build_bench "$root" "$scratch/keeper-step-fatal" KeeperStepBench -Xswiftc -assert-config -Xswiftc Debug)"
+for kind in plain resolved; do
+  if ! keeper_out="$("$keeper_fatal_binary" "$kind" 2000 2>&1)"; then
+    echo "check-turns-inlinable: FAILED: KeeperStepBench $kind stopped in the detector's build:"
+    printf '%s\n' "$keeper_out" | tail -20
+    exit 1
+  fi
+  grep -q "^kind=$kind actions=2000 checksum=" <<<"$keeper_out" \
+    || { echo "check-turns-inlinable: FAILED: KeeperStepBench $kind printed no result: $keeper_out"; exit 1; }
+done
+echo "check-turns-inlinable: keeper: KeeperStepBench ran plain and resolved with the detector fatal, no report"
+# The canary (TurnsUnspecializedCanary, a generic actor from SwiftStateTurns): it must report in
+# the detector's build, and the same mode must fail in the plain release build, where the
+# detector is compiled out. Without the second leg a canary that never checks would pass.
+# Exit 0 and the canary's own success line: a mode that exited 0 without checking would fail.
+if ! canary_out="$("$keeper_fatal_binary" canary 2>&1)" \
+  || ! grep -q "^canary: the detector is compiled in and reported .*TurnsUnspecializedCanary.* once$" <<<"$canary_out"; then
+  echo "check-turns-inlinable: FAILED: the keeper bench's canary didn't report in the detector's build:"
+  printf '%s\n' "$canary_out" | tail -20
+  exit 1
+fi
+# The expected failure only: exit 1 with the canary's own line, "compiled in false", the ping
+# answered and no report. A trap, a crash or a loader error exits otherwise and fails the check.
+canary_status=0
+canary_err="$("$keeper_binary" canary 2>&1 >/dev/null)" || canary_status=$?
+if [ "$canary_status" -ne 1 ] || ! grep -q "canary: FAILED: compiled in false, answer 7, reports \[\]" <<<"$canary_err"; then
+  echo "check-turns-inlinable: FAILED: the keeper bench's canary in a plain release build should exit 1 with 'compiled in false, answer 7, reports []'; it exited $canary_status:"
+  printf '%s\n' "$canary_err" | tail -20
+  exit 1
+fi
+echo "check-turns-inlinable: keeper: the canary reported in the detector's build and failed without it, as expected"

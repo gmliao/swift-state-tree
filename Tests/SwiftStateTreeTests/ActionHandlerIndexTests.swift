@@ -94,7 +94,7 @@ struct ActionHandlerIndexTests {
         await harness.waitForSubmissions()
         let read = await harness.differentialRead()
         #expect(read.model.pendingItems.isEmpty, "the tick took both items")
-        #expect(read.model.state.applied == [8], "only the valid action's handler ran")
+        #expect((read.model.state as! HandlerIndexState).applied == [8], "only the valid action's handler ran")
         #expect(read.failure == nil)
         let frames = await (try #require(await source.getReevaluationRecorder())).getAllFrames()
         let recorded = frames.flatMap { $0.actions.map(\.sequence) }
@@ -140,7 +140,7 @@ extension ActionHandlerIndexTests {
         await harness.drive(.tickDue(fold: nil, foldStart: nil))
         await harness.waitForSubmissions()
         let read = await harness.differentialRead()
-        #expect(read.model.state.applied == [7])
+        #expect((read.model.state as! HandlerIndexState).applied == [7])
         let frames = await (try #require(await source.getReevaluationRecorder())).getAllFrames()
         #expect(frames.flatMap { $0.actions.map(\.typeIdentifier) } == [String(describing: HandlerIndexCodableControl.self)])
     }

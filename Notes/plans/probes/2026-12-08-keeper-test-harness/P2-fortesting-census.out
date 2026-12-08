@@ -1,0 +1,16 @@
+# commit ea8b2a15d351c6a2172a01f8d3d12ce28c992508 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# git grep -n -E "(func|var|let) +[A-Za-z_0-9]*ForTesting[A-Za-z_0-9]*" origin/main -- Sources | sed 's/^origin\/main://' | grep -v -E "^[^:]+:[0-9]+: *///?" | python3 P2-fortesting-census.py
+adapter+router  a wait/hold/step         13
+adapter+router  b read                   64
+adapter+router  c input/config           22
+keeper          a wait/hold/step         43
+keeper          b read                   80
+keeper          c input/config           25
+other           c outside the harness   105
+turn core       b read                   32
+turn core       c input/config            1
+other           distinct names   99
+keeper          distinct names  132
+adapter+router  distinct names   99
+turn core       distinct names   33
+totals: {'a': 56, 'b': 176, 'c': 153} all 385

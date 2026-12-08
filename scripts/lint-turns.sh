@@ -37,7 +37,9 @@
 #                a listed file than its count.
 #   unchecked-state  every stored `var` of `TurnCore` (Sources/SwiftStateTurns/TurnCore.swift)
 #                carries `@exclusivity(unchecked)` under exactly
-#                `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED`, on the three lines above it (#621), and
+#                `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED`, on the three lines above it (#621), unless
+#                it is the first member under `#if DEBUG` (a debug-only var, which keeps the checks;
+#                comment and blank lines may come between, as TurnRulesLint reads them), and
 #                no `@exclusivity(unchecked)` there sits under any other line or inline on a
 #                declaration (inline it is unchecked in debug builds too). A stored var is a `var`
 #                member with an initial value, or whose brace (on its line or the next) holds
@@ -442,6 +444,14 @@ unchecked_state() {
         } else {
           pending = (line ~ /[{]/) ? "observers" : "bare"; pendingLine = NR; pendingGuarded = guarded
         }
+        guarded = 0
+      } else if (line ~ /^    #if DEBUG[[:space:]]*$/) {
+        # The first member under `#if DEBUG` exists in debug builds only, which keep the checks.
+        guarded = 2
+      } else if (guarded == 2 && (line ~ /^[[:space:]]*\/\// || line ~ /^[[:space:]]*$/)) {
+        # A comment or a blank line before that member: its trivia, as TurnRulesLint reads it.
+      } else if (guarded == 2 && line == "    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED") {
+        # A nested clause: its member is not the first member of the DEBUG clause.
         guarded = 0
       } else if (line != "    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED") {
         guarded = 0
@@ -978,6 +988,33 @@ public final class TurnCore<M: TurnMachine> {
     var uninitialized: Int
     var observedNextBrace: Int
     { didSet { } }
+    #if DEBUG
+    @usableFromInline var debugOnly: Int?
+    var debugSecond = 0
+    #endif
+    #if DEBUG
+    /// A doc line between the condition and the first member.
+    var debugDocumented = 0
+    var debugDocumentedSecond = 0
+    #endif
+    #if DEBUG
+
+    var debugAfterBlank = 0
+    #endif
+    #if DEBUG
+    #else
+    var releaseOnly = 0
+    #endif
+    #if DEBUG
+    #if X
+    var nested = 0
+    #endif
+    #endif
+    #if DEBUG
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    var underBoth = 0
+    #endif
+    #endif
 }
 EOF
   out="$(lint "$dir" 2>&1)" && { echo "self-test: the failing fixture passed"; return 1; }
@@ -1033,7 +1070,12 @@ TurnCore.swift:22: [unchecked-state] a stored var
 TurnCore.swift:25: [unchecked-state] a stored var
 TurnCore.swift:26: [unchecked-state] a stored var
 TurnCore.swift:34: [unchecked-state] a stored var
-TurnCore.swift:35: [unchecked-state] a stored var'
+TurnCore.swift:35: [unchecked-state] a stored var
+TurnCore.swift:39: [unchecked-state] a stored var
+TurnCore.swift:44: [unchecked-state] a stored var
+TurnCore.swift:52: [unchecked-state] a stored var
+TurnCore.swift:56: [unchecked-state] a stored var
+TurnCore.swift:61: [unchecked-state] a stored var'
   while IFS= read -r want; do
     if ! grep -q -F -- "$want" <<<"$out"; then
       echo "self-test: missing '$want' in:"; echo "$out"; return 1

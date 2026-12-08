@@ -189,8 +189,8 @@ extension LiveLandTurns {
     }
 }
 
-extension LiveLandTurns where State == IntakeFenceState {
-    func stateForIntakeFence() -> IntakeFenceState { core.read { $0.state } }
+extension LiveLandTurns {
+    func stateForIntakeFence() -> IntakeFenceState { core.read { $0.state as! IntakeFenceState } }
     func generationForIntakeFence(_ playerID: PlayerID) -> Epoch? { core.read { $0.players[playerID]?.generation } }
 }
 

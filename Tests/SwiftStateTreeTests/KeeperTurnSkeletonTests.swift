@@ -1067,7 +1067,7 @@ struct KeeperTurnFrameTests {
 
 /// A copy of the core's side, taken on its executor (`withSide` checks it). Its `flush` is not
 /// mutating: it runs the staged actions and submits to the recorder's shared sink.
-private func sideCopy(_ core: isolated LiveLandTurns<TurnSkeletonState>) -> KeeperTurnSide {
+private func sideCopy(_ core: isolated LiveLandTurns) -> KeeperTurnSide {
     core.store.withSide { $0 }
 }
 
@@ -1107,7 +1107,7 @@ struct KeeperTurnSkeletonTwinTests {
         #expect(read.failure?.kind == TurnSkeletonFailingPhaseTransport.failure.kind, "the cause: \(String(describing: read.failure))")
         let after = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
         #expect(after.0 - before.0 == 1 && after.1 - before.1 == 1 && after.2 == before.2, "before \(before), after \(after)")
-        #expect(read.model.state.value == 1, "the OnJoin applied before the failure item")
+        #expect((read.model.state as! TurnSkeletonState).value == 1, "the OnJoin applied before the failure item")
     }
 
     /// The actor's `teardownWaitsForTheFailingTurn` on the twin (Review on #1089: KCD's

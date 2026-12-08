@@ -23,7 +23,8 @@
 // A budget that fails low is a saving: lower the budget in the same change. A budget that
 // fails high needs the new allocation named in the change and the budget comment updated.
 // To name them, rerun with ALLOCATION_COUNTER_TRACE=1: each counted allocation writes its
-// backtrace to stderr (`swift demangle`; `llvm-symbolizer --inlining` for inlined frames).
+// backtrace to the runner's stderr, which `swift test` forwards on its stdout (capture with
+// `2>&1`; `swift demangle`; `llvm-symbolizer --inlining` for inlined frames).
 
 import CAllocationCounter
 import Foundation
@@ -114,8 +115,11 @@ struct LandKeeperAllocationBudgetTests {
     /// `inputTurnBody` (`applyInputs`, inlined): 2. Removing the executed item from the pending
     /// queue allocates nothing (`removePendingItems`, a linear match for a small batch).
     ///
-    /// 9 since #1097 step 1 (691d4fbb) hoisted the keeper's nested types: one allocation on the
-    /// unspecialized keeper's action path went; which one is not pinned (Linux-only counter).
+    /// The 2, traced (#1097, Swift 6.4.3, Linux x86_64, release, at 58d030fa): an `Array.append`
+    /// that grows a fresh array in `applyPendingItem`, and a `Dictionary` resize in
+    /// `applyInputs`. Both are per-turn growth of a new collection, so a reserved or reused one
+    /// would save them. The handler call's 7 traced as listed above (`openStepScope` shows as
+    /// its two allocations plus `NSLock.init`).
     static let ticklessActionTurnBudget: Int64 = handlerCallBudget + 2
 
     /// Runs `turns` awaited turns through `step` and returns the counted samples. Each turn

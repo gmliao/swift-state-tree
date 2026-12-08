@@ -45,7 +45,7 @@ extension KeeperModel {
     /// nil when there is nothing to apply. The caller flushes after the borrow ends, then calls
     /// `noteLateReentry`.
     mutating func applyLateReentry(
-        _ behavior: KeeperBehavior<State>,
+        _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
         since violationsBefore: Int
     ) -> (outputs: TurnOutputs, applied: LandFailure)? {
@@ -57,7 +57,7 @@ extension KeeperModel {
 
     /// After the late re-entry's flush: counted, and logged as late (the body's result was
     /// already fixed).
-    static func noteLateReentry(_ behavior: KeeperBehavior<State>, _ applied: LandFailure) {
+    static func noteLateReentry(_ behavior: KeeperBehavior, _ applied: LandFailure) {
         behavior.reentrySentinel.lateReentriesApplied += 1
         behavior.logger.error("A refused re-entry was applied after its turn body returned", metadata: [
             "landID": .string(behavior.config.actualLandID ?? "-"),

@@ -12,8 +12,12 @@ import SwiftStateTurns
 ///
 /// A handler and anything it calls must not call back into its keeper synchronously (through
 /// `assumeIsolated` on a captured keeper, say): the handler's state borrows the keeper's whole
-/// model, so the keeper can't read it until the handler returns, and Swift's run-time
-/// exclusivity check stops the process, in release builds too. Work that needs the keeper goes
+/// model, so the keeper can't read it until the handler returns. On a live keeper, the entries
+/// that reach its core during a step (test entries aside) refuse the call and fail the land
+/// (`keeperReentry`), and the core's own borrow check stops the process on a read or step from
+/// inside a step, in release builds too; Swift doesn't check the live core's storage in release.
+/// On a replay keeper, Swift's run-time exclusivity check stops the process, in release builds
+/// too. Work that needs the keeper goes
 /// through the context: emit an event, request a sync, submit a server input. CanJoin and an
 /// action's `prepare` stage are under the same rule: each gets the state by value, but the
 /// keeper holds its model while it runs.
