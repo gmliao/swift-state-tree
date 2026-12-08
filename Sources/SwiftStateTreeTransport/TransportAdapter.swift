@@ -2103,8 +2103,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         endedSessions.insert(old)
         memberJoinAttempts.removeValue(forKey: old)
         supersededSessionCount += 1
-        // Written after the sync commit in progress, when there is one: a kick's retirement
-        // runs this inside the keeper's step.
+        // Written at once, unless a sync commit is in progress (then when it ends). In a kick's
+        // retirement no commit is in progress, so the line is written inside the keeper's step.
         let total = supersededSessionCount
         logAfterCommit { [logger] in
             logger.info("Session superseded by a newer join of its player", metadata: [
@@ -2516,11 +2516,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                 // The keeper admitted the session in its join's step, and this join returned
                 // after an await. The admission must still stand: its record here, and the
                 // session a member under this entry's ticket. Otherwise it ended meanwhile (a
-                // takeover's kick retired the session, #1097 step 6, or it was torn down), and
-                // admitting it again would bring back a member whose entry is gone. Answered as
-                // the stale refusal.
+                // takeover's kick retired the session, #1097 step 6), and admitting it again
+                // would bring back a member whose entry is gone. Answered as the stale refusal.
+                // A teardown isn't seen here: it removes neither the record nor the ticket.
                 guard let joining = joiningSessions[sessionID],
                       membershipCoordinator.admittedTicket(for: sessionID) == senderTicket else {
+                    // The in-step admission started the session's join waiter, and the kick
+                    // resolved it without removing it; nothing else would.
+                    joinWaiters.removeValue(forKey: sessionID)
                     memberJoinAttempts.removeValue(forKey: sessionID)
                     staleJoinAttemptsRefused += 1
                     return nil

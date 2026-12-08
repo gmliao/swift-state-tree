@@ -378,8 +378,8 @@ struct SupersedeCloseOrderTests {
             )
         }
         await adapter.waitForDetachedClosesForTesting()
-        let closes = await transport.closes + transport.orderedCloses
         await adapter.waitForOutboundIdleForTesting()
+        let closes = await transport.closes + transport.orderedCloses
         // Nothing is superseded or closed, as before step 6. The count is the adapter's own,
         // read in its isolation: a close wrongly queued might not have reached the transport yet.
         #expect(await adapter.supersededSessionCount == 0)

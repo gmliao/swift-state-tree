@@ -203,6 +203,30 @@ func ticklessLandWithAHeldLeave(destroyAfter: Duration) -> LandDefinition<Takeov
     }
 }
 
+/// Holds a keeper's empty-room timer firings at `.destroyTimerFired`: the first one passes (its
+/// gate is open), every later one waits on `later`. A test reads the timer's slot while a later
+/// firing is held, so the read doesn't race the firing it reads.
+private final class TakeoverTimerHolds: @unchecked Sendable {
+    let later = TestGate()
+    private let lock = NSLock()
+    private var arrivals = 0
+
+    func hold() async {
+        let index = lock.withLock { () -> Int in
+            arrivals += 1
+            return arrivals
+        }
+        if index > 1 { await later.arrive() }
+    }
+
+    func install(on keeper: LandKeeper<TakeoverState>) async {
+        await keeper.installHolds { [self] point in
+            guard point == .destroyTimerFired else { return }
+            await hold()
+        }
+    }
+}
+
 @Suite("#1097 step 6: takeover eligibility", .timeLimit(.minutes(5)))
 struct JoinTakeoverStep6Tests {
     /// A land with p1 joined as the client "a", verified, and its OnJoin applied.
@@ -505,11 +529,12 @@ struct JoinTakeoverStep6Tests {
     /// A keeper built by hand, its loops off: the harness refuses a land with `DestroyWhenEmpty`
     /// (a wall-clock timer), and these cases are about that timer. p1 is joined as "a", and a
     /// verified takeover as "b" waits for the kick's leave, which needs a tick nobody stepped.
-    private func soleTakeoverWaitingForItsTick() async throws -> (LandKeeper<TakeoverState>, Task<JoinDecision, any Error>)? {
+    private func soleTakeoverWaitingForItsTick(_ holds: TakeoverTimerHolds = TakeoverTimerHolds()) async throws -> (LandKeeper<TakeoverState>, Task<JoinDecision, any Error>)? {
         let keeper = LandKeeper<TakeoverState>(
             definition: takeoverLand(tick: true, destroyAfter: .milliseconds(1)), initialState: TakeoverState(),
             autoStartLoops: false, landID: "takeover-timer:\(UUID().uuidString)"
         )
+        await holds.install(on: keeper)
         _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
         let rejoin = Task {
             try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
@@ -553,7 +578,9 @@ struct JoinTakeoverStep6Tests {
     /// reservation, and the reservation's end starts the timer over.
     @Test("a sole player's takeover abandoned after the empty-room timer fired: the timer starts over at the reservation's end, and the land is destroyed")
     func emptyRoomTimerStartsOverAfterAnAbandonedTakeover() async throws {
-        guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick() else { return }
+        let holds = TakeoverTimerHolds()
+        defer { holds.later.open() }
+        guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick(holds) else { return }
         #expect(!keeper.isDraining, "the timer destroyed the land during a takeover")
         rejoin.cancel()
         do {
@@ -563,12 +590,21 @@ struct JoinTakeoverStep6Tests {
         } catch {
             Issue.record("the cancelled takeover threw \(error)")
         }
-        // A second timer: its task ends after the drain its firing started.
+        // A second timer. Its firing is held, so the slot is read with the timer still in it:
+        // once the firing drains the land, the drain's start empties the slot.
+        guard await holds.later.waitForArrivals(1) else {
+            Issue.record("no empty-room timer fired after the abandoned takeover")
+            await keeper.forceShutdown()
+            return
+        }
         guard let second = await keeper.destroyTimerForTesting(), !second.isCancelled else {
             Issue.record("no empty-room timer is armed after the abandoned takeover")
             await keeper.forceShutdown()
             return
         }
+        #expect(!keeper.isDraining, "the land is draining before the restarted timer's firing was let go")
+        holds.later.open()
+        // Its task ends after the drain its firing started.
         guard case .finished = await raceDeadline(testHangBound, { await second.value }) else {
             Issue.record("the second timer never ended")
             await keeper.forceShutdown()
@@ -657,6 +693,9 @@ struct JoinTakeoverStep6Tests {
             definition: takeoverLand(tick: true, destroyAfter: .milliseconds(1)), initialState: TakeoverState(),
             autoStartLoops: false, landID: "takeover-timer-two:\(UUID().uuidString)"
         )
+        let holds = TakeoverTimerHolds()
+        defer { holds.later.open() }
+        await holds.install(on: keeper)
         func session(_ player: String) -> PlayerSession { PlayerSession(playerID: player, isVerified: true) }
         _ = try await keeper.join(session: session("p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
         _ = try await keeper.join(session: session("p2"), clientID: ClientID("c"), sessionID: SessionID("c"), services: LandServices())
@@ -680,8 +719,12 @@ struct JoinTakeoverStep6Tests {
 
         second.cancel()
         _ = await second.result
+        // The restarted timer's firing is held, so the slot is read with the timer still in it.
+        try #require(await holds.later.waitForArrivals(1), "the last reservation's end didn't start the timer over: no second firing")
         let restarted = try #require(await keeper.destroyTimerForTesting())
         #expect(restarted != fired, "the last reservation's end didn't start the timer over")
+        #expect(!keeper.isDraining, "the land is draining before the restarted timer's firing was let go")
+        holds.later.open()
         guard case .finished = await raceDeadline(testHangBound, { await restarted.value }) else {
             Issue.record("the restarted timer never ended")
             await keeper.forceShutdown()

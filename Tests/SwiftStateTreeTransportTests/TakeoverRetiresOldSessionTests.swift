@@ -18,6 +18,7 @@ private struct RetireJoinRefused: Error {}
 struct RetireLoaded: ResolverOutput {}
 
 /// Gates of `RetireLoadResolver`, one per held session ID (the routed lands share one land ID).
+/// Process-wide and never removed, so a case gives its held session a fresh ID per run.
 private enum RetireHeldLoads {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
@@ -122,7 +123,8 @@ struct TakeoverRetiresOldSessionTests {
     func successfulTakeover() async throws {
         let (transport, router, manager) = try await retireRouter()
         let log = EventLog()
-        let old = SessionID("s-old"), new = SessionID("held-new")
+        // A fresh ID per run: the resolver's gates are process-wide and keyed by session ID.
+        let old = SessionID("s-old"), new = SessionID("held-new-\(UUID().uuidString)")
         let atLoad = RetireHeldLoads.gate(for: new)
         defer { atLoad.open() }
         await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
@@ -152,7 +154,7 @@ struct TakeoverRetiresOldSessionTests {
         #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == slot, "the player's slot changed across the takeover")
         #expect(await adapter.isJoined(sessionID: new))
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [new])
-        #expect(await container.keeper.currentState().players == [PlayerID("p1"): "held-new"])
+        #expect(await container.keeper.currentState().players == [PlayerID("p1"): new.rawValue])
     }
 
     /// The plan's "a takeover whose validate refuses": the join fails after its kick. Until the
@@ -231,11 +233,11 @@ extension TakeoverRetiresOldSessionTests {
         let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "retire-returning")
         await keeper.setTransport(adapter)
         await keeper.awaitInitialization()
-        let atRecord = TestGate(), atLoad = RetireHeldLoads.gate(for: SessionID("held-replacement"))
+        let old = SessionID("first"), replacement = SessionID("held-replacement-\(UUID().uuidString)")
+        let atRecord = TestGate(), atLoad = RetireHeldLoads.gate(for: replacement)
         defer { atRecord.open(); atLoad.open() }
         await keeper.installHolds(HoldRegistry.at(.turnRecord) { await atRecord.arrive() })
         let player = PlayerSession(playerID: "p", isVerified: true)
-        let old = SessionID("first"), replacement = SessionID("held-replacement")
         await adapter.onConnect(sessionID: old, clientID: ClientID("c-first"))
         // The first join: admitted in its step, its return parked at the turn's record.
         let firstJoin = Task {

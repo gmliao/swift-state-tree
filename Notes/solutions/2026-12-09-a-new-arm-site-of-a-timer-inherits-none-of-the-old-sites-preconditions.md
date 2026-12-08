@@ -51,13 +51,21 @@ when the flag is set and no reservation is left.
 Before adding an arm site for a timer (or a start site for any one-shot), list the states in
 which the existing sites do not arm, and why. The new site's condition must be false in each
 of them, or the reason must not apply. "The room is empty" was the old sites' result, not
-their precondition: each of them also knew that the last OnLeave was queued.
+their precondition: each of them also knew that its own leave's OnLeave was queued.
+
+That knowledge is about the site's own leave only. With two leaves, the first one's append
+arms the timer while the second player's OnLeave resolver still runs, and the land can be
+destroyed with that OnLeave never applied. That happens without any takeover and predates
+this change (#1167). So the old sites are not a safe model either: list the states, don't
+copy a site.
 
 Prefer a condition that names the event the new site compensates for (a firing was ignored)
 over one that describes the state it expects to find (empty, no reservation).
 
 ## Test
 
-A case per state the old sites don't arm in. For the first one: a tickless land with a 1 ms
+A case per state the old sites don't arm in. The second state above (a join that failed
+after its insert) has no case of its own; the flag covers it because no firing was ignored
+there. For the first one: a tickless land with a 1 ms
 `DestroyWhenEmpty`, OnLeave's resolver on a gate, the rejoin cancelled with the gate closed;
 no timer is armed, and the OnLeave applies once the gate opens.
