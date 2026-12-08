@@ -617,4 +617,36 @@ struct JoinTakeoverStep6Tests {
         #expect(await keeper.currentState().left.count == 1, "the OnLeave never applied")
         await keeper.forceShutdown()
     }
+
+    /// The rule isn't only a takeover's: a join waits for any leave of its player that hasn't
+    /// applied. A player who leaves and joins again within one tick (a reconnect) gets the
+    /// OnLeave in the next tick and the OnJoin in the one after; before step 6 both applied in
+    /// the same tick. The tick each handler ran in is what the land's record carries.
+    @Test("a reconnect within one tick on a tick land: the OnLeave applies in the next tick and the new OnJoin in the tick after it")
+    func reconnectWithinOneTickAppliesLeaveThenJoinInSeparateTicks() async throws {
+        let keeper = LandKeeper<TakeoverState>(definition: takeoverLand(tick: true), initialState: TakeoverState(), autoStartLoops: false)
+        let p1 = PlayerSession(playerID: "p1", isVerified: true)
+        _ = try await keeper.join(session: p1, clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        await keeper.stepTickOnce()
+        #expect(await keeper.currentState().joined.count == 1, "control: the first OnJoin applied")
+        try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a"))
+        #expect(await keeper.playerCount() == 0)
+        #expect(await keeper.currentState().left.isEmpty, "control: the OnLeave waits for a tick")
+        let stepper = await JoinTickStepper(keeper)
+        let rejoin = Task {
+            try await keeper.join(session: p1, clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
+        }
+        let ticks = try await stepper.step(untilAnswered: 1, begun: 1)
+        _ = try await rejoin.value
+        #expect(ticks == 1, "the rejoin was answered after \(ticks) tick(s): it waits for the one that applies the leave")
+        #expect(await keeper.currentState().joined.count == 1, "the new OnJoin applied in the leave's tick")
+        await keeper.stepTickOnce()
+        let state = await keeper.currentState()
+        #expect(state.left.count == 1 && state.joined.count == 2, "\(state.left) \(state.joined)")
+        let leftAt = Int(state.left.first?.split(separator: "@").last ?? "") ?? -99
+        let joinedAt = Int(state.joined.last?.split(separator: "@").last ?? "") ?? -99
+        #expect(state.left.first?.hasPrefix("a@") == true && state.joined.last?.hasPrefix("b@") == true, "\(state.left) \(state.joined)")
+        #expect(joinedAt == leftAt + 1, "OnLeave ran in tick \(leftAt), the new OnJoin in tick \(joinedAt)")
+        await keeper.forceShutdown()
+    }
 }
