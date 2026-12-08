@@ -29,16 +29,23 @@ public struct PlayerSession: Sendable {
     public let isGuest: Bool
     /// Additional metadata that can be used for validation.
     public let metadata: [String: String]
-    
+    /// Whether the session's `playerID` is the player's, by an identity the host verified (a
+    /// validated token) or because server code names the player (#1097 step 6). Only a verified
+    /// session takes over a player's live entry, unless the land opts in with
+    /// `AccessControlConfig.unverifiedTakeover`. A guest is never verified.
+    public let isVerified: Bool
+
     public init(
         playerID: String,
         deviceID: String? = nil,
         isGuest: Bool = false,
-        metadata: [String: String] = [:]
+        metadata: [String: String] = [:],
+        isVerified: Bool = false
     ) {
         self.playerID = playerID
         self.deviceID = deviceID
         self.isGuest = isGuest
+        self.isVerified = isVerified
         // Automatically add isGuest flag to metadata when isGuest is true
         var finalMetadata = metadata
         if isGuest {
@@ -64,6 +71,10 @@ public enum JoinError: Error, Sendable {
     /// The Land is shutting down (it became empty and is being destroyed). Retry the join:
     /// `LandManager.getOrCreateLand` creates a fresh instance for the same ID.
     case landShuttingDown
+    /// The player's slot is held by another session (#1097 step 6): an unverified join of a
+    /// player with a live entry, or a join whose accepted `PlayerID` has an entry or a leave in
+    /// flight. Nothing was displaced. Through the router the session gets `JOIN_ALREADY_JOINED`.
+    case alreadyJoined
     /// A newer join of the same player took the player first (#860). Two stages refuse a join
     /// this way:
     /// - **Its OnJoin was pending:** the join's entry was replaced by a newer join, or removed

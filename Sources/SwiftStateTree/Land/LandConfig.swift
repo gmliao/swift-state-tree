@@ -42,13 +42,20 @@ public struct AccessControlConfig: Sendable {
     public var maxPlayers: Int?
     /// Whether the land is public.
     public var allowPublic: Bool
+    /// Whether a join whose session isn't verified (`PlayerSession.isVerified`) may take over a
+    /// player's live entry by naming the player (#1097 step 6). Off by default: such a join is
+    /// refused with `JoinError.alreadyJoined`. A land whose clients are trusted (behind an
+    /// authenticating gateway, a demo, a test) turns it on.
+    public var unverifiedTakeover: Bool
 
     public init(
         maxPlayers: Int? = nil,
-        allowPublic: Bool = true
+        allowPublic: Bool = true,
+        unverifiedTakeover: Bool = false
     ) {
         self.maxPlayers = maxPlayers
         self.allowPublic = allowPublic
+        self.unverifiedTakeover = unverifiedTakeover
     }
 }
 
