@@ -89,10 +89,45 @@ private func makeRecordedAppliedLand() -> LandDefinition<RecordedAppliedState> {
     }
 }
 
-/// The two hand-built inputs a keeper takes with no client bytes.
+/// The land with its client event registered through the public descriptor init, which has no
+/// decode: the keeper decodes the event with the descriptor's type (`decodeWithDescriptorType`).
+private func makeRecordedAppliedLandWithUndecodedEvents() -> LandDefinition<RecordedAppliedState> {
+    let definition = makeRecordedAppliedLand()
+    let registry = EventRegistry<AnyClientEvent>(registered: definition.clientEventRegistry.registered.map {
+        AnyEventDescriptor(type: $0.type, eventName: $0.eventName, direction: $0.direction)
+    })
+    return LandDefinition(
+        id: definition.id,
+        stateType: definition.stateType,
+        clientEventRegistry: registry,
+        serverEventRegistry: definition.serverEventRegistry,
+        config: definition.config,
+        actionHandlers: definition.actionHandlers,
+        eventHandlers: definition.eventHandlers,
+        serverInputHandlers: definition.serverInputHandlers,
+        duplicateHandlers: definition.duplicateHandlers,
+        clientEventMismatches: definition.clientEventMismatches,
+        unrecognizedNodes: definition.unrecognizedNodes,
+        resolverDeclarationProblems: definition.resolverDeclarationProblems,
+        lifetimeHandlers: definition.lifetimeHandlers,
+        servicesType: definition.servicesType,
+        acceptsServices: definition.acceptsServices
+    )
+}
+
+/// The hand-built inputs a keeper takes with no client bytes: an action, and a client event
+/// whose descriptor has a decode (the DSL's `Register`) or has none (the public init).
 enum RecordedAppliedInput: String, CaseIterable, Sendable, CustomTestStringConvertible {
     case action
     case clientEvent
+    case undecodedClientEvent
+
+    var isEvent: Bool { self != .action }
+
+    /// The land this input is registered in.
+    func land() -> LandDefinition<RecordedAppliedState> {
+        self == .undecodedClientEvent ? makeRecordedAppliedLandWithUndecodedEvents() : makeRecordedAppliedLand()
+    }
 
     var testDescription: String { rawValue }
 }
@@ -142,11 +177,11 @@ private func makeRecordedAppliedPlainLand() -> LandDefinition<RecordedAppliedPla
 
 @Suite("A hand-built input's record holds the value its handler applied (#1155)", .serialized)
 struct RecordedAppliedBytesTests {
-    @Test("The replayed record applies the tag the live handler applied, for an action and a client event",
+    @Test("The replayed record applies the tag the live handler applied, for an action and a client event with or without a descriptor decode",
           arguments: RecordedAppliedInput.allCases)
     func recordHoldsTheAppliedValue(input: RecordedAppliedInput) async throws {
         let keeper = LandKeeper<RecordedAppliedState>(
-            definition: makeRecordedAppliedLand(),
+            definition: input.land(),
             initialState: RecordedAppliedState(),
             enableLiveStateHashRecording: true,
             autoStartLoops: false,
@@ -171,7 +206,7 @@ struct RecordedAppliedBytesTests {
                                payload: AnyCodable(RecordedAppliedAction(tag: 0))),
                 playerID: player, clientID: client, sessionID: session
             )
-        case .clientEvent:
+        case .clientEvent, .undecodedClientEvent:
             try await keeper.handleClientEvent(AnyClientEvent(RecordedAppliedEvent(tag: 0)),
                                                playerID: player, clientID: client, sessionID: session)
         }
@@ -187,13 +222,13 @@ struct RecordedAppliedBytesTests {
         // The direct check: the tag the record holds is the one the live handler applied.
         let contents = try ReevaluationRecordLogReader.read(Array(Data(contentsOf: URL(fileURLWithPath: path))))
         let recordedPayloads = contents.frames.flatMap { frame in
-            input == .action ? frame.actions.map(\.payload) : frame.clientEvents.map(\.payload)
+            input.isEvent ? frame.clientEvents.map(\.payload) : frame.actions.map(\.payload)
         }
         let recordedPayload = try #require(recordedPayloads.first, "\(input): the record holds the input")
         let recordedTag = try JSONDecoder().decode(RecordedAppliedTag.self, from: recordedPayload).tag
         #expect(recordedTag == live.applied, "\(input): recorded tag \(recordedTag), live state applied \(live.applied)")
         let replay = LandKeeper<RecordedAppliedState>(
-            reevaluating: makeRecordedAppliedLand(),
+            reevaluating: input.land(),
             initialState: RecordedAppliedState(),
             source: try ReevaluationRecordFile.openSource(filePath: path)
         )

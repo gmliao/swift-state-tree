@@ -162,7 +162,9 @@ extension RecordedPayloadBytes {
     /// as `init(typed:)` does, even for a payload whose `encode(to:)` isn't a pure function of its
     /// value (a hand-built input's tree is encoded to make these bytes, and encoding it again
     /// could give others). Nil for MessagePack bytes: those are the client's own, which its source
-    /// decodes, so the keeper decodes from that source.
+    /// decodes, so the keeper decodes from that source. For a client input's source only: bytes
+    /// from a `RecordPayloadSource` (nil encoding, never recorded) would skip the nesting check and
+    /// the strict decode that source applies.
     package var appliedSource: (any PayloadDecodingSource)? {
         encoding == .json ? JSONRecordBytesSource(recorded: bytes) : nil
     }
