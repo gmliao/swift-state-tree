@@ -1,6 +1,8 @@
 # One shared keeper test harness (#1136)
 
-Rev 5, design note. §6 was written with the #954 work, so the two aren't designed twice. Code after Review's GO; the first user is #1097 step 6.
+Rev 5.1, design note. §6 was written with the #954 work, so the two aren't designed twice. Code after Review's GO; the first user is #1097 step 6.
+
+What rev 5.1 changes, with the harness's first pull request: §3's row for a pending action's answer, an erratum on what that pull request defers (§9), and the probe files named by path (§10).
 
 What rev 5 changes, after Review's read of rev 4 (text only, no new mechanism): the settle stays the keeper's own test wait, as P5 ran it; the hold's protocol is closed; deadlines are a per-keeper setting; each method names its entry; the drain hold is cut down to a design with its first test; §7 matches what `DeterminismCheck` does today; P5's control is worded as far as it reaches.
 
@@ -100,7 +102,7 @@ try await land.finish()
 | `join` | `begin` plus `advance(until: call.ended)`; returns the reply or throws the refusal. |
 | `leave`, `event`, `serverInput` | The keeper's own entry, awaited (`leave`, `handleClientEvent`, the server-input submit), then a settle. No handle in the first version. |
 | `send` | `submitAction`, which returns at intake: the response, or "pending" with a sequence. Then a settle. |
-| `result(of: sequence)` | A pending action's response, read after the ticks that apply it. |
+| `jobAnswer(of: sequence)` | A pending action's job answer, as production's `awaitActionResult` gives it: an ACK on a tick land (the handler's response goes to the sender through the transport, after the tick that applies the action), the handler's response on a tickless one. Erratum, rev 5.1: rev 5 called it `result(of:)` and said "response". |
 | `advance(ticks: n)` | Settles, then steps `n` ticks, settling after each. |
 | `advance(until: milestone, within:)` | Settle, check, step, until the milestone holds. |
 | `advance(until: label, within:, predicate)` | The same on a synchronous predicate over the state. |
@@ -305,6 +307,15 @@ A refused site isn't migrated by one call: its fixture changes, or it moves to a
 - the per-keeper deadline setting, and the refusal of a definition with an empty-room timer;
 - `init(adopting:)` and its refusals, with the one-call migration of the sites where the join is setup.
 
+**Erratum, rev 5.1: what the first pull request holds and what it defers.** It holds the turn driver, the keeper's settle wait and port, joins through `begin`, `leave`, `send` and `jobAnswer`, the hold with its closed protocol (OnLeave tested), the three outcomes, the deadline setting (join, leave and action runs), the refusal of an empty-room timer, the assertion that every keeper effect returns an input, the `ForTesting` ratchet, and one existing suite moved onto it (`TakeoverHandoffTests`). The settle also reads the core's armed timers and refuses a land that has one. Deferred to the pull requests that follow, each with its first test:
+- `init(adopting:)`, its refusals and the one-call migration;
+- `event` and `serverInput`, and the table rows of §3 they confirm;
+- tests that arm the CanJoin and OnJoin holds (the points are in);
+- the generation between a settle and a step;
+- `finish()`'s "never ended" case, which no join can reach before step 6.
+
+One case in the list above was never red: a join begun on an ended land. Its task ends on its own, so the reply read the refusal whichever way the settle answered. The case pins the behaviour.
+
 **The benchmark and runner sites.** Of the 9 that join and then tick, at least two are in the `Examples/GameDemo` package (a benchmark and the reevaluation runner; its tests join a keeper directly too). A `package` harness doesn't reach another package. Under step 6's timing those sites either step their own tick through the public API, or wait for a public harness entry. That is a decision for the maintainer when step 6 lands.
 
 Each further piece arrives in the change that needs it, with its first test written first and run red:
@@ -322,11 +333,11 @@ Sources and observed output are files under `Notes/plans/probes/2026-12-08-keepe
 
 | Probe | Files | Answer |
 |---|---|---|
-| P1 | `P1-prototype-on-main.md`, `.out` | **Verified:** the API's shape compiles against main and drives `TakeoverHandoffTests`' test on a tickless and a tick land with one body; a bound that runs out throws a message naming what was awaited. **Verified:** settling on the keeper's idleness steps ticks on a guess (1 tick for a join that needs none, 2 in one run of 7). |
-| P2 | `P2-fortesting-census.py`, `.out` | **Verified:** 385 `…ForTesting` declarations in Sources; by group 148 keeper, 99 adapter and router, 33 turn core, 105 elsewhere. |
-| P3 | `P3-fortesting-kinds.py`, `.out` | **Verified:** 359 distinct names. **Assumption:** the split by name into five kinds (37, 51, 80, 186, 5). |
-| P4 | `P4-settle-by-phase.md`, `.out` | **Verified:** the core's `waitForQuiescence([.followUps, .requests])` does not see the keeper's resolvers (6 of 300 runs stepped a tick on a guess). **Verified, for one script with one call in flight at a time:** counting join and leave resolver effects in flight gives the same ticks in every run. Superseded by P5 for the held case. |
-| P5 | `P5-held-resolver-at-rest.md`, `.out` | **Verified:** with one settle wait checked in one segment (arrived, no drain scheduled, effects in flight minus held runs is 0), an OnLeave run held by the harness is at rest: the settle returns, the state is read, 0 ticks are stepped. 300 of 300 in every batch of ten, on both land kinds. **Not shown by its control:** see below. |
+| P1 | `Notes/plans/probes/2026-12-08-keeper-test-harness/P1-prototype-on-main.md`, `Notes/plans/probes/2026-12-08-keeper-test-harness/P1-prototype-on-main.out` | **Verified:** the API's shape compiles against main and drives `TakeoverHandoffTests`' test on a tickless and a tick land with one body; a bound that runs out throws a message naming what was awaited. **Verified:** settling on the keeper's idleness steps ticks on a guess (1 tick for a join that needs none, 2 in one run of 7). |
+| P2 | `P2-fortesting-census.py`, `.out` (same folder) | **Verified:** 385 `…ForTesting` declarations in Sources; by group 148 keeper, 99 adapter and router, 33 turn core, 105 elsewhere. |
+| P3 | `P3-fortesting-kinds.py`, `.out` (same folder) | **Verified:** 359 distinct names. **Assumption:** the split by name into five kinds (37, 51, 80, 186, 5). |
+| P4 | `Notes/plans/probes/2026-12-08-keeper-test-harness/P4-settle-by-phase.md`, `Notes/plans/probes/2026-12-08-keeper-test-harness/P4-settle-by-phase.out` | **Verified:** the core's `waitForQuiescence([.followUps, .requests])` does not see the keeper's resolvers (6 of 300 runs stepped a tick on a guess). **Verified, for one script with one call in flight at a time:** counting join and leave resolver effects in flight gives the same ticks in every run. Superseded by P5 for the held case. |
+| P5 | `Notes/plans/probes/2026-12-08-keeper-test-harness/P5-held-resolver-at-rest.md`, `Notes/plans/probes/2026-12-08-keeper-test-harness/P5-held-resolver-at-rest.out` | **Verified:** with one settle wait checked in one segment (arrived, no drain scheduled, effects in flight minus held runs is 0), an OnLeave run held by the harness is at rest: the settle returns, the state is read, 0 ticks are stepped. 300 of 300 in every batch of ten, on both land kinds. **Not shown by its control:** see below. |
 
 **P4's reach, as its output shows it.** One script, one call in flight at a time, no action and no refusal. On the tick land the exact pattern (0, 1, 0, 1 ticks for the join, its load, the rejoin, its load) is main's timing: a join is answered without a tick, and its OnJoin write lands at the next tick. On the tickless land a tick count can't show a guess, since nothing is stepped; what those rows show is that no wait failed at a point wrongly called settled. Its held case ran on the tick land only, 20 times, and decided "did not return" by a 50 ms sleep; P5 replaces it. The `.out` file holds four of its batches in full; the others were read on the terminal and not kept.
 
@@ -346,6 +357,8 @@ Sources and observed output are files under `Notes/plans/probes/2026-12-08-keepe
 - lockstep and trace format 3 (§7);
 - the adapter harness: its milestones, its timers, and its settle, whose list is longer than the keeper's (inbound drains, action-response tasks, repair tasks, the join waiter's timeout, the writer, a router disconnect, a noted failure);
 - how many of the 335 sites `init(adopting:)` accepts (§9).
+
+**Probes (rev 5.1, 2026-12-08).** None new; the table above names the files of P1, P4 and P5 by path. P2 and P3 have Python sources, which the probes check doesn't take as a pair yet, so they keep the short form until it does. The pull request's tests are its own evidence, listed in its body.
 
 **Probes (rev 5, 2026-12-08).** None new: text only. P5's control is reworded as not showing registration, and P1's count corrected to six runs of seven.
 
