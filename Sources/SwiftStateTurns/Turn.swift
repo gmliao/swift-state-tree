@@ -73,7 +73,7 @@ public struct Turn<M: TurnMachine>: ~Copyable {
             core.scopeEnded(key)
         }
         core.rt.counter &+= 1
-        core.rt.live[key] = core.rt.counter
+        core.rt.live[key] = Generation(raw: core.rt.counter)
         return superseded
     }
 
@@ -139,7 +139,7 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     @inlinable public func isLive(_ key: M.Key) -> Bool { core.rt.live[key] != nil }
 
     @inlinable public func generation(of key: M.Key) -> Generation? {
-        core.rt.live[key].map(Generation.init(raw:))
+        core.rt.live[key]
     }
 
     // MARK: Work
