@@ -948,8 +948,10 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await adapter.getPlayerSlot(for: player) == nil)
         #expect(await adapter.sessionTicketForTesting(id) == nil)
         #expect(await !adapter.joinEndStateForTesting(id).waiter)
-        // The player's tail ran: the admission's seed is followed by a clear in the record. The
-        // slot alone doesn't show it (the end item's exit releases the slot whatever the arm did).
+        // The player's tail ran: it records the player's clear, as the disconnect's item does
+        // for a player's last session. (No seed precedes it here: the join was closed before
+        // its first sync.) The slot alone doesn't show the tail: the end item's exit releases
+        // the slot whatever the arm did.
         await keeper.stepTickOnce()
         await keeper.waitForRecorderSubmissionsForTesting()
         let recorder = try #require(await keeper.getReevaluationRecorder())
@@ -957,7 +959,7 @@ extension TakeoverRetiresOldSessionTests {
             if case .marker(let marker) = entry { return String(describing: marker.kind) }
             return nil
         }
-        #expect(markers == ["seed", "clear"], "the undone admission's sync record: \(markers)")
+        #expect(markers == ["clear"], "the undone admission's sync record: \(markers)")
         await keeper.forceShutdown()
     }
 
