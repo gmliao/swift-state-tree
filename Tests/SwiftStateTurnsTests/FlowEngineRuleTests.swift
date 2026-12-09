@@ -1484,4 +1484,94 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.endedTwice == 0)
         await actor.send(.end)
     }
+
+    @Test("#1213: a wake ends each flagged peer through its own seam (a superseded one answers superseded); the unflagged keep their deadlines")
+    func aWakeOnAMixedSharedKey() async throws {
+        let actor = FlowProbeActor([joinFlow(gateTimeout: .seconds(5), scope: "p"),
+                                    joinFlow(gateTimeout: .seconds(5))])
+        let stale = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        actor.clock.advance(to: 1)
+        let early = call(actor, 2)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        actor.clock.advance(to: 2)
+        let current = call(actor, 3)
+        try #require(await actor.fixture.reach("barrier wait #3"))
+        actor.clock.advance(to: 3)
+        let late = call(actor, 4, definition: 1)
+        try #require(await actor.fixture.reach("barrier wait #4"))
+        let a = try #require(await caller(of: 1, actor))
+        let c = try #require(await caller(of: 3, actor))
+        actor.board.cancel(a)
+        actor.board.cancel(c)
+        actor.clock.advance(to: 4)
+        await actor.send(.wake(c))
+        #expect(await actor.barrierWaiters == 2)
+        #if DEBUG
+        #expect(await actor.flows.exitLog == ["f3 cancelled", "f1 superseded"])
+        #expect(Array(await actor.flows.waitLimits.suffix(2)) == ["f2 until 6s", "f4 until 8s"])
+        #endif
+        #expect(await answer(current) == "cancelled")
+        #expect(await answer(stale) == "\(ProbeRefusal.superseded)")
+        await actor.send(.wake(a))
+        #expect(await actor.flows.endedTwice == 0)
+        actor.clock.advance(to: 6)
+        #expect(await answer(early) == "\(ProbeRefusal.superseded)")
+        actor.clock.advance(to: 8)
+        #expect(await answer(late) == "\(FlowError.deadline(link: 1))")
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a nil after a refused act takes its order: a handler's noResult first, a superseded scope, a recorded failure", arguments: ["handler", "superseded", "failed"])
+    func aNilAfterTheOtherRefusals(reason: String) async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "act", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, holdsAct: true,
+                                               returnsNil: .afterARefusedAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let flow = definition([intake(scope: "p"), link], kind: reason == "handler" ? .handler : .flow)
+        let actor = FlowProbeActor([flow, definition([intake(scope: "p"), insert])])
+        defer {
+            actor.fixture.open("work")
+            actor.fixture.open("act release")
+        }
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at work"))
+        actor.fixture.open("work")
+        try #require(await actor.fixture.reach("act hold"))
+        switch reason {
+        case "handler":
+            try #require(await cancelIgnoringCaller(of: 7, actor))
+        case "superseded":
+            let newer = call(actor, 8, definition: 1)
+            #expect(await answer(newer) == "success 8")
+        default:
+            actor.board.fail("failed before act")
+            await actor.send(.check)
+        }
+        #expect(await actor.turnStats.openRequests == 1, "control: the competing event didn't close the request")
+        actor.fixture.open("act release")
+        try #require(await actor.fixture.reach("abandoned noResult #1"))
+        #expect(await actor.acts == [false])
+        #expect(await actor.turnStats.openRequests == 0)
+        #expect(await actor.flows.inFlight.isEmpty)
+        #expect(await actor.flows.retiring.isEmpty)
+        if reason == "failed" {
+            let records = await actor.flows.records
+            #expect(records.values.first?.awaitingEnd == true)
+            #expect(records.count == 1)
+            #expect(await actor.turnStats.pendingWaiters == 1)
+            #expect(await actor.reservations == 1)
+            await actor.send(.end)
+            #expect(outcome(await task.result) == "\(FlowError.landFailed("failed before act"))")
+        } else {
+            let expected = reason == "handler" ? "\(FlowError.noResult(link: 1))" : "\(ProbeRefusal.superseded)"
+            #expect(await answer(task) == expected)
+        }
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.latest.isEmpty)
+        #expect(await actor.reservations == 0)
+        #expect(await actor.turnStats.liveKeys == 0)
+        await actor.send(.end)
+    }
 }
