@@ -216,7 +216,7 @@ let package = Package(
             name: "SwiftStateTurnsTests",
             // SwiftStateTree only for the documentation's comparison (a hand-fixed actor with
             // GenerationTable); the turn core itself doesn't depend on it.
-            dependencies: ["SwiftStateTurns", "SwiftStateTree"],
+            dependencies: ["SwiftStateTurns", "SwiftStateTurnsTesting", "SwiftStateTree"],
             path: "Tests/SwiftStateTurnsTests"
         ),
         .testTarget(
@@ -380,7 +380,9 @@ let package = Package(
         // turn machine shares. Its own target, so none of it sits in the module that ships the core.
         .target(
             name: "SwiftStateTurnsTesting",
-            dependencies: [],
+            // SwiftStateTurns for `FlowHarness` (#954 step 3c): a flow's link run by name, and
+            // the invariants after a run. The turn driver itself names nothing of the core.
+            dependencies: ["SwiftStateTurns"],
             path: "Sources/SwiftStateTurnsTesting"
         ),
         .testTarget(

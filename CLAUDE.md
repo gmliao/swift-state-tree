@@ -44,7 +44,7 @@ The dependency chain flows: `SwiftStateTurns` → `SwiftStateTree` → `SwiftSta
 |--------|------|
 | **SwiftStateTree** | Core DSL: `Land`, `@Sync`, `StateTree`, `Runtime`, `SchemaGen`, macros (`@StateNodeBuilder`, `@Payload`) |
 | **SwiftStateTurns** | Turn core: `TurnActor`, `TurnCore`, `@PlainData` (its macros in `SwiftStateTurnsMacros`); a dependency of SwiftStateTree, its MessagePack target and Transport |
-| **SwiftStateTurnsTesting** | Test support, `package` only: the turn driver a test harness is built on (settle, check, step; bounds; failure messages). `SwiftStateTreeTesting`'s `KeeperTestHarness` uses it |
+| **SwiftStateTurnsTesting** | Test support, `package` only: the turn driver a test harness is built on (settle, check, step; bounds; failure messages), which `SwiftStateTreeTesting`'s `KeeperTestHarness` uses, and `FlowHarness` (one link of a flow run by name, and the invariants after a run). Depends on `SwiftStateTurns` |
 | **SwiftStateTreeTransport** | Framework-agnostic layer: `WebSocketTransport`, `TransportAdapter`, `LandManager`, `LandRouter`, `LandTypeRegistry`, `LandRealm` |
 | **SwiftStateTreeNIO** | NIO hosting: `NIOLandHost` (actor), `NIOLandServer`, `NIOWebSocketServer`, `NIOAdminRoutes`, `ReevaluationFeature` |
 | **SwiftStateTreeNIOProvisioning** | Optional middleware for control-plane registration (`ProvisioningHTTPClient`) |

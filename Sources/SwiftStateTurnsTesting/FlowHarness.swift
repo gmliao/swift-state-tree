@@ -1,0 +1,196 @@
+// Sources/SwiftStateTurnsTesting/FlowHarness.swift
+//
+// #954 step 3c (plan `Notes/plans/2026-12-05-chain-api.md` §6): test support for flows. One link
+// run by name against a given model, with no actor, no core and no hold; and the invariants a
+// flow host's model must satisfy after a run.
+
+import SwiftStateTurns
+
+/// Test support for flows on the engine (`FlowHost`).
+package enum FlowHarness {
+    /// What one link did when it ran.
+    package enum LinkOutcome<M: FlowHost> {
+        /// The link handed this value on: an `apply`, an accepted `validate` or `prepare`
+        /// decision, a gate that opened. The model it returned with holds the link's writes.
+        case next(any FlowValue)
+        /// The link's `validate` refused: the flow's `onFailure` would get this error. Nothing
+        /// was written.
+        case refused(any Error)
+        /// A gate parked its caller on this key.
+        case wait(M.BarrierKey, timeout: Duration?)
+        /// A `.prepare` link, or a gate, filed this request. Run the link again with
+        /// `ctx: .result(value)` for the step its result comes in.
+        case request(M.FlowRequest, deadline: Duration?)
+        /// An `.after` link's delay, or a gate's deferred re-check.
+        case after(Duration)
+        /// The value isn't the type the link declares for it. Three places, and the engine
+        /// answers two of them:
+        /// - the first link's carried value against what the flow begins with (`link: 0`): the
+        ///   engine's answer at the begin, `FlowError.mismatch`, whatever kind the link is;
+        /// - a request's result against what a `.prepare` link or a gate resolves: the engine's
+        ///   answer in the result's step;
+        /// - a later typed `validate` link's carried value: the harness's own answer. The
+        ///   engine traps there (the builder checked the chain, so only a test can hand it
+        ///   one); a test gets this line instead of losing its process.
+        case mismatch(FlowError)
+    }
+
+    /// One link's run: what it did, the model after it, and what the engine would record for
+    /// the link when its step commits.
+    package struct LinkRun<M: FlowHost> {
+        package let outcome: LinkOutcome<M>
+        /// The model after the link: `model` with the link's writes, or `model` unchanged when
+        /// the link only read.
+        package let model: M
+        /// The scope a `.validate` link claims from its input (`supersedes:`), if it has one.
+        /// The harness reports it; only the engine applies it (the fence is the table's).
+        package let claims: FlowScope?
+        /// The hold a `.validate` link's apply takes (`takesHold:`), when the link was accepted.
+        package let takesHold: String?
+    }
+
+    /// Runs the link named `link` of `flow` once, synchronously, against `model`, as the engine
+    /// runs it inside a step, and returns what it did and the model after it. No actor, no
+    /// core, no instance and no hold: only the link's own closures run, so nothing is filed,
+    /// armed, queued or answered, and no seam check runs before it.
+    ///
+    /// `carried` is the value the previous link handed on (for the first link, what the flow
+    /// begins with). `ctx` is why the link runs:
+    /// - `.first` (the default): its first run. A `.prepare` link returns its request; a gate
+    ///   runs for the first time.
+    /// - `.result(value)`: its request's result. A `.prepare` link runs its `validate` and
+    ///   `apply` on it; a gate's body gets it as its wake.
+    /// - `.released`, `.timer`: a gate's wake. Other links ignore them.
+    ///
+    /// A `carried` of another type than the link takes: `.mismatch` for the first link (the
+    /// engine's answer at the begin) and for a typed `validate` link (the harness's own, where
+    /// the engine traps); a typed `apply` or gate past the first link traps, as in the engine.
+    ///
+    /// A name no link has, or one that two links share, is fatal: a lowered definition's names
+    /// aren't checked to be distinct, and running the first of two would run the wrong link.
+    package static func run<M: FlowHost>(
+        _ flow: FlowDefinition<M>, link name: String, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
+    ) -> LinkRun<M> {
+        let named = flow.links.indices.filter { flow.links[$0].name == name }
+        guard let index = named.first else {
+            fatalError("FlowHarness: flow \(flow.name) has no link named \(name); its links are \(flow.links.map(\.name))")
+        }
+        guard named.count == 1 else {
+            fatalError("FlowHarness: flow \(flow.name) has \(named.count) links named \(name) (at \(named)); name the link by its phase")
+        }
+        return run(flow, at: index, model: model, carried: carried, ctx: ctx)
+    }
+
+    /// The link at `index`, run once (`run(_:link:model:carried:ctx:)`).
+    private static func run<M: FlowHost>(
+        _ flow: FlowDefinition<M>, at index: Int, model: M, carried: any FlowValue, ctx: FlowGateWake
+    ) -> LinkRun<M> {
+        let link = flow.links[index]
+        var model = model
+        func done(_ outcome: LinkOutcome<M>, claims: FlowScope? = nil, takesHold: String? = nil) -> LinkRun<M> {
+            LinkRun(outcome: outcome, model: model, claims: claims, takesHold: takesHold)
+        }
+        func decided(_ result: Result<any FlowValue, any Error>, claims: FlowScope? = nil, hold: String? = nil) -> LinkRun<M> {
+            switch result {
+            case .success(let value): done(.next(value), claims: claims, takesHold: hold)
+            case .failure(let error): done(.refused(error), claims: claims)
+            }
+        }
+        // The engine checks what a flow begins with against its declaration, before any link.
+        if index == 0, let wrong = flow.call?.mismatch(carried, link: 0) { return done(.mismatch(wrong)) }
+        switch link {
+        case .apply(_, let apply):
+            return done(.next(apply(&model, carried)))
+        case .validate(_, let supersedes, let takesHold, let decision):
+            // The harness's own answer past the first link: the engine traps on this value.
+            if let wrong = decision.input?.mismatch(carried, link: index) { return done(.mismatch(wrong)) }
+            // The engine claims the scope from the link's input before its validate.
+            let claims = supersedes?(carried)
+            return decided(decision.run(&model, carried), claims: claims, hold: takesHold)
+        case .prepare(_, let deadline, _, let prepare, let decision):
+            guard case .result(let resolved) = ctx else { return done(.request(prepare(model, carried), deadline: deadline)) }
+            if let wrong = decision.input?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
+            return decided(decision.run(&model, resolved))
+        case .gate(_, _, let resolves, let body):
+            if case .result(let resolved) = ctx, let wrong = resolves?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
+            switch body(model, carried, ctx) {
+            case .open(let value): return done(.next(value))
+            case .wait(let key, let timeout): return done(.wait(key, timeout: timeout))
+            case .request(let request, let deadline): return done(.request(request, deadline: deadline))
+            case .after(let delay): return done(.after(delay))
+            }
+        case .after(_, let delay):
+            return done(.after(delay))
+        }
+    }
+
+    /// `run(_:link:model:carried:ctx:)` for a typed flow, the link named by its phase:
+    /// `FlowHarness.run(join, .intake, model: model, carried: 7)`.
+    ///
+    /// The link is the phase's position: a typed flow has one link per case of its phase enum,
+    /// in the declared order, so two phases with one description are still two links. A phase
+    /// of another flow's enum is fatal (a typed flow doesn't carry its phase type, so the
+    /// compiler can't refuse it): its position names no link here, or a link of another name.
+    package static func run<M: FlowHost, Origin, Call, Phase: FlowPhase>(
+        _ flow: TypedFlow<M, Origin, Call>, _ link: Phase, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
+    ) -> LinkRun<M> {
+        let definition = flow.definition
+        let index = link.flowIndex
+        guard index < definition.links.count, definition.links[index].name == link.flowName else {
+            fatalError("FlowHarness: \(Phase.self).\(link.flowName) isn't a phase of flow \(definition.name); its links are \(definition.links.map(\.name))")
+        }
+        return run(definition, at: index, model: model, carried: carried, ctx: ctx)
+    }
+
+    /// What is wrong with a flow host's model after a run that ended every flow (a test's last
+    /// check, plan §6), one line each; empty when nothing is.
+    /// - Each instance ended once: `endedTwice` is 0, and no instance is on record.
+    /// - Nothing of an instance is left: no request in flight, none retiring (so every late
+    ///   result has come), no input turn pending, no scope still claimed.
+    /// - Every hold was released: `held`, the host's own count of the holds its links took
+    ///   (the engine frees a hold through `flowReleaseHold`; the count is the host's). It has
+    ///   no default: a call that left it out would read as "every hold was released" and have
+    ///   checked nothing. A host that takes no hold writes `held: 0`.
+    /// - No wait went wrong: none lost, none a stray, and none ended by the core's own end
+    ///   in place of the engine's walk (the D28 backstop).
+    /// - The commit read no clock (D27).
+    /// - `domain`: the test's own invariant (one session per player, for a join); it returns
+    ///   what is wrong, or nil.
+    ///
+    /// A test that ends its run with late results still out checks after the last one; one that
+    /// expects a count to be nonzero (a case about a lost wait) reads that count itself and
+    /// names it in `allowing`.
+    package static func violations<M: FlowHost>(
+        after model: M, held: Int, allowing: Set<Allowed> = [], domain: (M) -> String? = { _ in nil }
+    ) -> [String] {
+        let flows = model.flows
+        var found: [String] = []
+        func check(_ allowed: Allowed?, _ holds: Bool, _ text: @autoclosure () -> String) {
+            if holds { return }
+            if let allowed, allowing.contains(allowed) { return }
+            found.append(text())
+        }
+        check(nil, flows.endedTwice == 0, "\(flows.endedTwice) instance(s) ended twice")
+        check(nil, flows.records.isEmpty, "\(flows.records.count) instance(s) still on record: \(flows.records.keys.sorted())")
+        check(nil, flows.inFlight.isEmpty, "\(flows.inFlight.count) request(s) still in flight")
+        check(.retiring, flows.retiring.isEmpty, "\(flows.retiring.count) request(s) still retiring: a late result hasn't come")
+        check(nil, flows.inputTurns.isEmpty, "\(flows.inputTurns.count) input turn(s) still pending")
+        check(nil, flows.latest.isEmpty, "\(flows.latest.count) scope(s) still claimed: \(flows.latest.keys.map(\.name).sorted())")
+        check(nil, held == 0, "\(held) hold(s) not released")
+        check(.lostWaits, flows.lostWaits == 0, "\(flows.lostWaits) wait(s) lost outside the engine")
+        check(.strayFlowWaits, flows.strayFlowWaits == 0, "\(flows.strayFlowWaits) flow wait(s) ended that were no instance's own")
+        check(.waitEndedForAFlow, flows.waitEndedForAFlow == 0, "\(flows.waitEndedForAFlow) flow wait(s) ended by the core's end or a reply, not by the engine")
+        check(nil, flows.commitClockReads == 0, "\(flows.commitClockReads) commit(s) read the clock")
+        if let wrong = domain(model) { found.append("the domain's invariant: \(wrong)") }
+        return found
+    }
+
+    /// A count `violations(after:)` lets be nonzero, for the case that is about it.
+    package enum Allowed: Hashable, Sendable {
+        /// Requests whose worker hasn't returned yet (checked before the last late result).
+        case retiring
+        case lostWaits
+        case strayFlowWaits
+        case waitEndedForAFlow
+    }
+}
