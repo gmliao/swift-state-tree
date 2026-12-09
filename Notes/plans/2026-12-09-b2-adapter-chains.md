@@ -187,7 +187,7 @@ The concrete-keeper plan's §5 audit (`2026-12-05-concrete-keeper-actor.md`, at 
 | 4 | the freeze's settled state `DebugFreezeState<State>.Settled` | :940, :7110, :7210–7257 | `any StateNodeProtocol` |
 | 5 | **the keeper reference** `private let keeper: LandKeeper<State>` | :112; the inits at :1027, :1066 | `any AdapterKeeperPort` (§4.2) |
 
-About 13 private functions take `state: State` (TA:4661, 4864, 4869, 5225, 5474, 5509, 5726, 5732, 5739, 5750, 5923, 6216); they take `any StateNodeProtocol`.
+Twelve private functions take `state: State` (TA:4661, 4864, 4869, 5225, 5474, 5509, 5726, 5732, 5739, 5750, 5923, 6216); they take `any StateNodeProtocol`.
 
 ### 4.2 The keeper seam
 
@@ -195,7 +195,7 @@ The adapter calls 25 keeper members at about 48 sites (and the standard library'
 - `currentStateLocated()` returns `State` (LandKeeper.swift:1200);
 - `settleTurn(via:fence:)` returns `LandSettleTurnOutcome<State>` (:1379).
 
-The live owner already has erased twins of both: `(any StateNodeProtocol)?` (KeeperOwner.swift:664) and `KeeperSettleTurnOutcome` (:93). They are unwired until #700's cutover.
+The live owner already has erased twins of both: `(state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool)` (KeeperOwner.swift:664) and `KeeperSettleTurnOutcome` (:93). They are unwired until #700's cutover.
 
 **Choice: (ii), `LandKeeperProtocol` reshaped, refined by a package protocol.** The maintainer leans to it so the public protocol gets a real use, and approved changing it: it is unreleased, and only `LandKeeper` conforms.
 - **`public protocol LandKeeperProtocol: Actor`**, with no `associatedtype`: the land's endpoint surface. Every member is async and takes and returns `Sendable` values, so an implementation other than `LandKeeper` can conform. Its members:
@@ -203,16 +203,25 @@ The live owner already has erased twins of both: `(any StateNodeProtocol)?` (Kee
   - `leave(playerID:clientID:) async throws`;
   - `handleActionEnvelope(_:playerID:clientID:sessionID:) async throws -> AnyCodable`;
   - `handleClientEvent(_:playerID:clientID:sessionID:) async throws`;
-  - `stateSnapshot() async -> StateSnapshot`, the erased state read, which replaces the `currentState() -> State` requirement. It needs a new name: `LandKeeper`'s typed `currentState() -> State` can't witness an erased return, and it keeps its 566 call sites as a plain method. `StateSnapshot` is public, `Codable` and `Sendable`.
+  - `stateSnapshot() async throws -> StateSnapshot`, the erased state read, which replaces the `currentState() -> State` requirement. It needs a new name: `LandKeeper`'s typed `currentState() -> State` can't witness an erased return, and it keeps its 566 call sites as a plain method. `StateSnapshot` is public, `Codable` and `Sendable`.
   - Limit: `join` takes `LandServices`, which isn't `Codable`. That is true today too; an implementation that isn't local would need a services token. Not fixed here.
 - **`package protocol AdapterKeeperPort: LandKeeperProtocol`**: the adapter's local-only members, which can't cross a process. The adapter holds one `any AdapterKeeperPort`. Its members, from the 25 the adapter calls:
   - the executor: `unownedExecutor`, and `recordsSyncStream` and `submitSyncStream`, which the adapter calls inside `assumeIsolated`;
-  - the turn: `settleTurn(via:fence:)` (erased, returning the live owner's `KeeperSettleTurnOutcome`), `syncTurnNow`, `syncTurnTicket`, `requestJoinSyncTurn`, `currentStateLocated()` (erased, returning `(any StateNodeProtocol)?` as the live owner does);
+  - the turn: `settleTurnErased(via:fence:) -> KeeperSettleTurnOutcome` and `currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool)`, the live owner's types, under names of their own (below); `syncTurnNow`, `syncTurnTicket`, `requestJoinSyncTurn`;
   - membership: `joinReportingAdmission`, `makeJoin`, `leaveEntry`, `entrySession`;
   - actions and the freeze: `submitAction`, `awaitActionResult`, `debugDrain`, `debugResume`;
   - failure and mode: `submitLandFailure`, `notePendingFailure`, `failure`, `isDraining`, `isLive`, `hasPeriodicSync`;
   - tests: `hasRequestedSyncWorkForTesting`, `waitForRequestedSyncTurnsForTesting`.
   Of the adapter's calls, three are in the public protocol (`join`, `leave`, `handleClientEvent`); the other 22 and the two in-closure members are in the package one.
+- **The two erased port members get names of their own.** `LandKeeper` keeps its typed `settleTurn(via:fence:) -> LandSettleTurnOutcome<State>` and `currentStateLocated() -> (state: State, …)`, which tests call. A requirement under the same name with the erased type doesn't work either way (Review's probe, swiftc 6.4.2 `-typecheck`):
+  - with the typed method alone, `LandKeeper` "does not conform";
+  - with an erased overload added beside it, the untyped call sites become "ambiguous use". There are such sites in KeeperCorePathTests, SyncStreamProducerTests, SettleFenceBindingTests, KeeperTurnSkeletonTests and TickLandFailureBeforeFirstTickTests.
+
+  So the requirements are `settleTurnErased(via:fence:)` and `currentStateLocatedErased()`, as `stateSnapshot()` is for `currentState()`. Their witnesses on `LandKeeper` erase the typed result, and the adapter calls only these.
+- **`stateSnapshot()`'s contract.**
+  - **Broadcast fields only:** the state as any client sees it, from `extractBroadcastSnapshot`. It holds no per-player fields and no `serverOnly` fields. A full read would hand `serverOnly` fields to anything holding the public protocol. The adapter needs none: it reads the state itself through `currentStateLocatedErased()`, on the package port.
+  - **It throws** what the broadcast builder throws (`SyncError` when a value can't be converted), as all three snapshot builders do.
+  - **During a step it throws, and never returns an empty snapshot.** The typed `currentState()` answers a read refused during a core step with the facade's empty state (LandKeeper.swift:1192–1194). An empty snapshot from the public protocol would look like a real, empty land. So `stateSnapshot()` throws a refusal there; the error's type and name are fixed in the erasure PR. Only a caller on the keeper's executor, inside a step (a port's callback), can make that call; no production caller does.
 - **What breaks.** Nothing in Sources, Tests, Examples or Benchmarks names `LandKeeperProtocol` or its `State`; `LandKeeper` is its only conformer. The public changes are: the `associatedtype State` is dropped, and the `currentState()` requirement becomes `stateSnapshot()`. `LandKeeper.currentState()` stays. The PR quotes `diagnose-api-breaking-changes`. Two design notes describe the old shape; they are marked stale in this revision: `Notes/design/DESIGN_SYSTEM_ARCHITECTURE.md` §2, and `Notes/design/DESIGN_DISTRIBUTED_ACTORS.md`'s `DistributedLandKeeper<State>` sketch. The protocol's doc comment, which today names future distributed-actor support, is reworded neutrally in the erasure PR: "The land's endpoint surface. Its members stay async and Sendable, so an implementation other than `LandKeeper` can conform."
 
 Options rejected:
@@ -268,6 +277,8 @@ One PR per area; small same-area items batched, one commit each; the next opens 
 | Per-session lane on the core's `Hold` (P3) | P3 (§ Probes), a throwaway machine: Key `.session(Int)`, a request holding `.untilWorkerReturns(.session(1))`, `.work(s,n)` = `.normal(waitsFor: .session(s))`, queueLimit 2 | **Per-key FIFO**: work(1,1), work(1,2) parked and stepped in send order right after the worker's result released the hold. **Other keys pass**: work(2,1) stepped while session 1 was held. **`.control` bypasses**: ctl(1,9) stepped and answered while held. **queueFull**: the third parked input was refused with `TurnError.queueFull`. | **queueLimit is land-wide**: the refusal reads `rt.parkedCount >= queueLimit` (`TurnActor.swift`:430–431), and `parkedCount` is one total across all keys (`Runtime.swift`:158 at f8fc9f3a, :174 at 08a2b019). P3 shows a key's own third input refused; the cross-key refusal is this code reading, not shown by the probe. One session's backlog can refuse another session's held input. An input whose key isn't held is never checked. | **Core gap (SwiftStateTurns), not the keeper's:** B3 decides between a per-key cap in the core and a land-wide limit sized for the worst case. It also picks the hold deadline that bounds a held CanJoin (the request's deadline ends the hold). |
 
 ## Probes
+
+Probes: none — Review's round on rev 0.2: the renaming rests on Review's own `-typecheck` probe (quoted in §4.2), and `stateSnapshot()`'s contract is a decision, read from the snapshot builders and the facade's code.
 
 Probes: none — rev 0.2's wording fix of the protocol's doc line (§4.2) changes no design point.
 
