@@ -354,7 +354,7 @@ def check(root, package, filtered):
             continue
         for f in sorted(directory.rglob("*.swift")):
             files += 1
-            errors += check_source(str(f.relative_to(root)), f.read_text(encoding="utf-8"))
+            errors += check_source(f.relative_to(root).as_posix(), f.read_text(encoding="utf-8"))
     return errors, files
 
 
