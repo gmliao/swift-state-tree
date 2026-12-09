@@ -89,28 +89,14 @@ struct PendingEffect<M: TurnMachine> {
     }
 }
 
-/// A timer for the driver to arm on the core's timer. Its input stays in `Runtime.timers`.
-@usableFromInline
-struct PendingTimer<M: TurnMachine> {
-    @usableFromInline var key: M.Key
-    @usableFromInline var generation: UInt64
-    @usableFromInline var instant: TurnInstant
-
-    @inlinable init(key: M.Key, generation: UInt64, instant: TurnInstant) {
-        self.key = key
-        self.generation = generation
-        self.instant = instant
-    }
-}
-
-/// A key's current timer: its generation and the input it steps.
+/// A key's current timer: its ticket and the input it steps.
 @usableFromInline
 struct ArmedTimer<M: TurnMachine> {
-    @usableFromInline var generation: UInt64
+    @usableFromInline var ticket: TimerTicket<M.Key>
     @usableFromInline var input: M.Input
 
-    @inlinable init(generation: UInt64, input: M.Input) {
-        self.generation = generation
+    @inlinable init(ticket: TimerTicket<M.Key>, input: M.Input) {
+        self.ticket = ticket
         self.input = input
     }
 }
@@ -162,13 +148,11 @@ struct Runtime<M: TurnMachine> {
     /// (a request closed in the step that made it was never inserted): it only decides when the heap
     /// is compacted (`TurnCore.compactDeadlinesIfStale`).
     @usableFromInline var staleDeadlines = 0
-    // Timers: the current one per key, by generation, with its input. A replaced or dropped
+    // Timers: the current one per key, by ticket, with its input. A replaced or dropped
     // timer's input is released here at once; its heap entry, plain data, stays stale.
-    @usableFromInline var nextTimer: UInt64 = 0
     @usableFromInline var timers: [M.Key: ArmedTimer<M>] = [:]
-    /// The current timers' generations, to their keys: a heap entry's ticket finds its timer.
-    @usableFromInline var timerKeys: [UInt64: M.Key] = [:]
-    @usableFromInline var timersToArm: [PendingTimer<M>] = []
+    /// The current timers' tickets, to their keys: a heap entry's ticket finds its timer.
+    @usableFromInline var keyTimers = KeyedTimers<M.Key>()
     // Queued normal inputs, by hold key.
     @usableFromInline var parked: [M.Key: FIFO<Parked<M>>] = [:]
     @usableFromInline var parkedCount = 0
@@ -231,11 +215,9 @@ struct Runtime<M: TurnMachine> {
     /// step in between does.
     /// By caller, so the hook's step takes its own without reading the others'.
     @usableFromInline var barrierRemovalsHeld: [InputID: [(BarrierRegistrationID, M.BarrierPayload)]] = [:]
-    /// The live barrier timeouts' generations, to their callers: a heap entry of kind `.barrier`
-    /// is live while its generation is here. Fresh per registration, so a re-wait gets a new one.
-    @usableFromInline var nextBarrierTimer: UInt64 = 0
-    @usableFromInline var barrierTimers: [UInt64: InputID] = [:]
-    @usableFromInline var barrierTimersToArm: [(UInt64, TurnInstant)] = []
+    /// The live barrier timeouts' tickets, to their callers: a heap entry of kind `.barrier`
+    /// is live while its ticket is here. Fresh per registration, so a re-wait gets a new one.
+    @usableFromInline var barrierTimers = KeyedTimers<InputID>()
     /// Registered waits that ended without a release (a published reply, `endAll`), for the
     /// driver to step through `handleWaitEnded`, in order.
     @usableFromInline var waitsEnded = FIFO<WaitEnded<M>>()
@@ -335,7 +317,7 @@ struct Runtime<M: TurnMachine> {
 
     @inlinable mutating func dropTimer(of key: M.Key) {
         if let old = timers.removeValue(forKey: key) {
-            timerKeys.removeValue(forKey: old.generation)
+            keyTimers.cancel(old.ticket)
             staleDeadlines &+= 1
             dirty = true
         }

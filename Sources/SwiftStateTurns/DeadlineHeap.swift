@@ -9,7 +9,7 @@
 package enum DeadlineKind: UInt8, Equatable, Sendable {
     /// A request's or a follow-up gate's deadline (`RequestID`).
     case request
-    /// A key's timer (`Runtime.timerKeys`).
+    /// A key's timer (`Runtime.keyTimers`).
     case timer
     /// A barrier wait's timeout (`Runtime.barrierTimers`).
     case barrier
