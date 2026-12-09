@@ -706,7 +706,7 @@ extension TurnActor {
     /// Arms the machine timers staged since the last flush. Out of line: the flush is inlined into
     /// every send, and this loop runs only in a flush after a step that armed a timer.
     /// One replaced or dropped in the step that armed it isn't armed.
-    @inline(never) @usableFromInline func armStagedTimers() {
+    @inlinable @inline(never) func armStagedTimers() {
         for timer in core.rt.keyTimers.takeStaged() where core.rt.keyTimers.owner(ofRaw: timer.ticket.raw) != nil {
             armDeadline(timer.instant, timer: timer.ticket)
         }
@@ -714,7 +714,7 @@ extension TurnActor {
 
     /// Arms the barrier timeouts staged since the last flush; out of line as `armStagedTimers`.
     /// One whose wait ended in the step that armed it isn't armed.
-    @inline(never) @usableFromInline func armStagedTimeouts() {
+    @inlinable @inline(never) func armStagedTimeouts() {
         for timer in core.rt.barrierTimers.takeStaged() {
             guard let caller = core.rt.barrierTimers.owner(ofRaw: timer.ticket.raw) else { continue }
             core.rt.barrierWaiters[caller]?.armed = true
