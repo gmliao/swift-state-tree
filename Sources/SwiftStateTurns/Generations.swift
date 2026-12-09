@@ -87,9 +87,10 @@ package struct Reservation<Key: Hashable & Sendable>: Hashable, Sendable, Custom
 package enum ReservedIssue<Key: Hashable & Sendable>: Hashable, Sendable {
     /// The reservation's generation is the key's current one: its ticket.
     case current(Ticket<Key>)
-    /// The key was issued after the reservation was taken (by a later reservation, `issue` or
-    /// `renew`), also if that generation has ended since; or `endAll` came after the reservation;
-    /// or the reservation had ended already. The key's current generation is left as it is.
+    /// The key was issued at a greater epoch than the reservation's (a later reservation issued
+    /// for it, whenever it was issued; a later `issue` or `renew`), also if that generation has
+    /// ended since; or the reservation had ended already (issued, withdrawn, or ended by
+    /// `endAll`). The key's current generation is left as it is.
     case superseded
 }
 
@@ -107,8 +108,6 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
     /// Per key, the epochs `renew` moved on to the current one: the key's current lineage only,
     /// which `issue` and `end` drop.
     private var renewedFrom: [Key: Set<Epoch>] = [:]
-    /// The epoch `endAll` minted last: a reservation taken before it is superseded.
-    private var endedAll: Epoch = Epoch(rawValue: 0)
     /// The reservations taken and not yet issued or withdrawn.
     private var outstanding: Set<Epoch> = []
     /// Per key, its latest issue while a reservation was outstanding; kept after `end`. Only a
@@ -128,8 +127,8 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
         return Ticket(key: key, epoch: epoch)
     }
 
-    /// Records `epoch`, just minted, as `key`'s latest issue if a reservation (older, as every
-    /// outstanding one is) may still be issued for it.
+    /// Records `epoch`, minted by this call (`issue`, `renew`), as `key`'s latest issue while a
+    /// reservation is outstanding: every outstanding one is older than a new epoch.
     private mutating func mark(_ key: Key, _ epoch: Epoch) {
         if !outstanding.isEmpty { marks[key] = epoch }
     }
@@ -165,9 +164,9 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
     }
 
     /// Starts `key`'s generation at `reservation`'s place, and ends the reservation. Current only
-    /// if `key` wasn't issued after the reservation was taken (by a later reservation, `issue` or
-    /// `renew`), also if that generation has ended since, and no `endAll` came after it;
-    /// otherwise `.superseded`, and the key's current generation stays.
+    /// if `key` wasn't issued at a greater epoch (a later reservation, `issue` or `renew`), also
+    /// if that generation has ended since, and the reservation hadn't ended (`endAll` ends every
+    /// outstanding one); otherwise `.superseded`, and the key's current generation stays.
     ///
     /// An attempt that started before its key's latest issue works from what it read before that
     /// issue's generation, which may have changed the key's data (a session that saved on leave):
@@ -176,11 +175,12 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
         let epoch = reservation.epoch
         // Read the mark before ending the reservation, which may drop it.
         let latest = marks[key]
-        guard endReservation(epoch), epoch > endedAll else { return .superseded }
+        guard endReservation(epoch) else { return .superseded }
         if let latest, latest > epoch { return .superseded }
         current[key] = epoch
         renewedFrom.removeValue(forKey: key)
-        mark(key, epoch)
+        // A reservation's epoch isn't new: mark it only for the outstanding ones older than it.
+        if let oldest = outstanding.min(), oldest < epoch { marks[key] = epoch }
         return .current(Ticket(key: key, epoch: epoch))
     }
 
@@ -224,13 +224,13 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
     }
 
     /// Ends every key's current generation (a teardown). The counter keeps counting, so no
-    /// ticket issued before becomes current again, and no reservation taken before is issued
-    /// (each still ends by `issue(_:reserved:)`, answered `.superseded`, or `withdraw`).
+    /// ticket issued before becomes current again. It is the reservations' fence too: it ends
+    /// every outstanding one, so an attempt cut short by the teardown is answered `.superseded`
+    /// and its `withdraw` does nothing, and nothing is kept for one that never ends.
     package mutating func endAll() {
         current.removeAll()
         renewedFrom.removeAll()
-        endedAll = counter.next()
-        // Every outstanding reservation is older than the fence: no mark is needed.
+        outstanding.removeAll()
         marks.removeAll()
     }
 

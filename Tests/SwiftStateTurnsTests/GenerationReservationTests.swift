@@ -32,6 +32,8 @@ struct GenerationReservationTests {
         }
         #expect(table.isCurrent(winner))
         #expect(table.ticket(for: "p") == winner)
+        #expect(winner.epoch == newer.epoch)
+        #expect(table.reservationCounts == (outstanding: 0, marks: 0))
     }
 
     @Test("A superseded issue leaves the current ticket alone, also one renewed from it")
@@ -114,6 +116,8 @@ struct GenerationReservationTests {
         let late = table.issue("p", reserved: older)
         #expect(late == .superseded)
         #expect(table.ticket(for: "p") == nil)
+        // The refused reservation ended too.
+        #expect(table.reservationCounts == (outstanding: 0, marks: 0))
     }
 
     @Test("A plain issue or a renewal after the reservation, ended since, also refuses it", arguments: [false, true])
@@ -166,17 +170,22 @@ struct GenerationReservationTests {
         #expect(table.reservationCounts == (outstanding: 0, marks: 0))
     }
 
-    @Test("Ending the oldest reservation drops only the marks no remaining reservation is older than")
+    @Test("Ending the oldest reservation drops only the marks no remaining reservation is older than, and keeps the ones that still refuse")
     func marksPrunedToTheOldestOutstanding() throws {
         var table = GenerationTable<String>()
         let first = table.reserve()
         table.issue("a")
         let second = table.reserve()
         table.issue("b")
-        #expect(table.reservationCounts == (outstanding: 2, marks: 2))
+        let third = table.reserve()
+        #expect(table.reservationCounts == (outstanding: 3, marks: 2))
         table.withdraw(first)
-        #expect(table.reservationCounts == (outstanding: 1, marks: 1))
-        let lateA = table.issue("a", reserved: second)
+        #expect(table.reservationCounts == (outstanding: 2, marks: 1))
+        // `b`'s mark, kept, still refuses the reservation taken before it; `a`'s, dropped, refused
+        // nothing still outstanding.
+        let lateB = table.issue("b", reserved: second)
+        #expect(lateB == .superseded)
+        let lateA = table.issue("a", reserved: third)
         #expect(lateA != .superseded)
         #expect(table.reservationCounts == (outstanding: 0, marks: 0))
     }
@@ -209,6 +218,8 @@ struct GenerationReservationTests {
         let otherIssue = table.issue("q", reserved: other)
         let held = try #require(ticket(otherIssue))
         table.endAll()
+        // The fence ends every outstanding reservation, and keeps no mark.
+        #expect(table.reservationCounts == (outstanding: 0, marks: 0))
         #expect(!table.isCurrent(held))
         let refused = table.issue("p", reserved: before)
         #expect(refused == .superseded)
