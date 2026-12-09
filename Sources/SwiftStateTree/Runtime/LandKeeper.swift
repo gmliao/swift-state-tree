@@ -68,11 +68,6 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     /// The initialization's starter (the caller that created its task), after the task ended
     /// and before the starter clears it (#934): a waiter that resumes first runs here.
     case initializationStarterResumed
-    /// A join's cancel while it waits for its player's leave (#943), before it removes its
-    /// waiter.
-    case leaveEndWaiterCancel
-    /// The same cancel, after it removed its waiter or found it gone.
-    case leaveEndWaiterCancelled
     /// The start of each input drain, before its first turn.
     case inputDrain
     /// A tickless server input's task, before it waits for (or runs) the turn applying it.
@@ -1550,21 +1545,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 arrived = (decided.arrival, decided.playerID)
                 await holds.at(.join)
                 request = try withTurn { m, side, outputs in try m.joinKickCheck(behavior, &side, &outputs, decided) }
-            case let .awaitLeave(decided, leavingGeneration):
-                // Registered before any suspension since J2b's (or J2c's) segment, as
-                // `awaitInputTurn`'s.
-                try await awaitLeaveEnd(of: decided.playerID)
-                // A cancel whose hop came after the release found the waiter gone: honored in
-                // J2c's segment, before it can insert (#943), and after its drain check, so a
-                // land that is ending still answers `landShuttingDown` (W6d). A cancel whose hop
-                // beats the release throws `CancellationError` from `awaitLeaveEnd` instead: on a
-                // draining land, the answer depends on when the hop lands.
-                let cancelledWhileWaiting = Task.isCancelled
-                request = try withTurn { m, side, outputs in
-                    guard !side.isDraining else { throw JoinError.landShuttingDown }
-                    if cancelledWhileWaiting { throw CancellationError() }
-                    return try m.joinAfterKick(behavior, &side, &outputs, decided, kickedGeneration: leavingGeneration)
-                }
+            case .awaitLeave:
+                // Unreachable off the core: only a live keeper sets a leave marker
+                // (`leaveBegin` returns before it in reevaluation mode), and a live keeper joins
+                // on its core. Refused rather than parked, since nothing here would release it;
+                // a throw, not a trap, so the regression case records it as a failure.
+                throw JoinError.custom("Unexpected leave in flight during re-evaluation")
             case let .kick(decided, oldClientID, oldSessionID, kickedGeneration):
                 // Kick old connection by calling leave
                 // This will call OnLeave handler and clean up state
@@ -1856,78 +1842,27 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Test hook: the joins waiting for `player`'s leave in flight.
     package func leaveEndWaiterCountForTesting(_ player: PlayerID) async -> Int {
         // The core path: the joins parked in the core's barrier (Review r2 on #1074).
-        if let liveTurns { return await liveTurns.leaveEndWaiterCountForTesting(player) }
-        return turnSide.leaveEnds.count(player)
+        guard let liveTurns else { return Self.reevaluationKeeperParksNoJoin(player) }
+        return await liveTurns.leaveEndWaiterCountForTesting(player)
     }
 
     /// Test hook: returns once `count` joins wait for `player`'s leave in flight, or when its
     /// task is cancelled (a test bounds it with `withinHangBound`).
     package func waitForLeaveEndWaitersForTesting(_ player: PlayerID, count: Int) async {
         // The core path: the joins parked on the player's leave in the core's barrier.
-        if let liveTurns { return await liveTurns.waitForWaitCountForTesting(.leaveEnd(player), atLeast: count) }
-        guard turnSide.leaveEnds.count(player) < count else { return }
-        let id = turnSide.leaveEnds.makeID()
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if Task.isCancelled {
-                    continuation.resume()
-                    return
-                }
-                turnSide.leaveEndWaiterWatchersForTesting[id] = (player, count, continuation)
-            }
-        } onCancel: {
-            Task { await self.cancelLeaveEndWaiterWatcherForTesting(id) }
+        guard let liveTurns else {
+            // Off the core no join parks (`reevaluationKeeperParksNoJoin`): a positive count
+            // would never be reached, so it is refused instead of hanging.
+            precondition(count <= 0, "waitForLeaveEndWaitersForTesting: a re-evaluation keeper parks no join on a leave")
+            return
         }
+        await liveTurns.waitForWaitCountForTesting(.leaveEnd(player), atLeast: count)
     }
 
-    private func cancelLeaveEndWaiterWatcherForTesting(_ id: UInt64) {
-        turnSide.leaveEndWaiterWatchersForTesting.removeValue(forKey: id)?.continuation.resume()
-    }
-
-    /// J2b's wait for the player's leave in flight (#943). The waiter is resumed exactly once:
-    /// by the segment that ends the leave's window, or with `CancellationError` by its own
-    /// cancel, whichever removes it from the table first. A join already cancelled never
-    /// registers.
-    private func awaitLeaveEnd(of playerID: PlayerID) async throws {
-        let id = turnSide.leaveEnds.makeID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                turnSide.leaveEnds.park(playerID, id: id, continuation)
-                let count = turnSide.leaveEnds.count(playerID)
-                let ready = turnSide.leaveEndWaiterWatchersForTesting.filter { $0.value.player == playerID && $0.value.count <= count }
-                for (watcher, entry) in ready {
-                    turnSide.leaveEndWaiterWatchersForTesting[watcher] = nil
-                    entry.continuation.resume()
-                }
-            }
-        } onCancel: {
-            Task { await self.cancelLeaveEndWaiter(id, of: playerID) }
-        }
-    }
-
-    /// The waiter's cancel: resumes it only if this call removed it; a leave's end that ran
-    /// first already took it out and resumed it.
-    private func cancelLeaveEndWaiter(_ id: UInt64, of playerID: PlayerID) async {
-        await holds.at(.leaveEndWaiterCancel)
-        if turnSide.leaveEnds.cancel(playerID, id: id) {
-            turnSide.leaveEndWaiterCancelsForTesting.removed += 1
-        } else {
-            turnSide.leaveEndWaiterCancelsForTesting.foundGone += 1
-        }
-        await holds.at(.leaveEndWaiterCancelled)
-    }
-
-    /// Test hook: the waiters' cancels so far (#943): those that removed and resumed their
-    /// waiter, and those that found it already resumed by its leave's end.
-    package func leaveEndWaiterCancelsForTesting() -> (removed: Int, foundGone: Int) {
-        // Actor-only: the keeper's own state, which the core path never steps (Review r2 on #1074).
-        precondition(liveTurns == nil, "leaveEndWaiterCancelsForTesting reads or writes the actor path's own state")
-        return turnSide.leaveEndWaiterCancelsForTesting
-    }
+    /// A re-evaluation keeper (`liveTurns == nil`) parks no join on a leave: only a live
+    /// keeper's `leaveBegin` sets the leave marker (it returns before the marker in reevaluation
+    /// mode), and a live keeper joins on its core. So the count off the core is 0.
+    private static func reevaluationKeeperParksNoJoin(_ player: PlayerID) -> Int { 0 }
 
     /// Test hook: whether the slot of `sequence` holds its outcome, unread.
     package func actionSlotIsFilledForTesting(_ sequence: Int64) -> Bool {
@@ -4709,12 +4644,12 @@ extension KeeperModel {
     }
 
     /// Ends the leave of the entry with `generation` (#943), in the segment that ends its window
-    /// (the OnLeave input's apply, its drop, its resolvers' failure; #1097 step 6, §4.7.1), and
-    /// resumes the joins that wait for it: each re-checks in its own J2c. A marker of another generation is left alone.
+    /// (the OnLeave input's apply, its drop, its resolvers' failure; #1097 step 6, §4.7.1). The
+    /// joins that wait for it are parked in the core's barrier and released by the step's
+    /// `.leaveEnd(player, generation)` path (`KeeperMachine`); each re-checks in its own J2c. A marker of another generation is left alone.
     mutating func endLeaveInFlight(_ side: inout KeeperTurnSide, of playerID: PlayerID, generation: Epoch) {
         guard leavesInFlight[playerID] == generation else { return }
         leavesInFlight[playerID] = nil
-        side.leaveEnds.release(playerID)
         // Tests: the leave's end, in its step, before a waiting join is released.
         side.probe?("leave-ended")
     }
@@ -4722,11 +4657,10 @@ extension KeeperModel {
     /// The drain's start ends every leave in flight (#943), once the drain flag is set: the
     /// waiters resume and find the land draining (J2c). Called in the segment that sets the
     /// flag, after it: `failLand`, the live shutdown turn (`completeShutdownTurn`) and
-    /// `shutdownIfIdle` (the turnless paths). A teardown that clears `players` before the flag
+    /// `shutdownIfIdle` (the turnless paths); the core releases the parked joins. A teardown that clears `players` before the flag
     /// leaves them to it. Idempotent.
     mutating func endAllLeavesInFlight(_ side: inout KeeperTurnSide) {
         leavesInFlight.removeAll()
-        side.leaveEnds.releaseAll()
         // Tests: the drain's end of the leaves, in its step, before a waiting join is released.
         side.probe?("leaves-ended-for-drain")
     }

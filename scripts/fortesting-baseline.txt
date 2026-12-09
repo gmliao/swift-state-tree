@@ -9,9 +9,9 @@
 5 Sources/SwiftStateTree/Runtime/KeeperModel.swift
 16 Sources/SwiftStateTree/Runtime/KeeperOwner.swift
 1 Sources/SwiftStateTree/Runtime/KeeperSideStore.swift
-13 Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift
+11 Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift
 1 Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift
-104 Sources/SwiftStateTree/Runtime/LandKeeper.swift
+102 Sources/SwiftStateTree/Runtime/LandKeeper.swift
 7 Sources/SwiftStateTree/Runtime/LiveLandTurns.swift
 1 Sources/SwiftStateTree/Runtime/ReevaluationRecordLog.swift
 12 Sources/SwiftStateTree/Runtime/ReevaluationRecorder.swift

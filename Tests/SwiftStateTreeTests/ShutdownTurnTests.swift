@@ -648,3 +648,63 @@ private final class LeaveStepOnce: @unchecked Sendable {
     private var taken = false
     func take() -> Bool { lock.withLock { defer { taken = true }; return !taken } }
 }
+
+// The keeper's own leave-end barrier (`KeyedBarrierWaits`) was deleted as unreachable: a join
+// parks on a leave only when the player's leave marker is set, only a live keeper's
+// `leaveBegin` sets it, and every live keeper joins on its core. These two cases pin both halves.
+
+/// A re-evaluation keeper (no core) never opens a leave window, so its join never parks: the
+/// leave sets no marker, the count hook reads 0, and a rejoin and a takeover rejoin complete.
+@Test("A re-evaluation keeper's leave sets no leave marker, so no join parks on it", arguments: [false, true])
+private func reevaluationKeeperParksNoJoinOnALeave(withSource: Bool) async throws {
+    let keeper = withSource
+        ? await replayKeeper(tick: true, frames: [])
+        : LandKeeper(reevaluating: makeShutdownDefinition(tick: true), initialState: ShutdownTurnState(), source: nil)
+    let player = PlayerID("viewer")
+    let client = ClientID("first")
+    #expect(keeper.liveTurns == nil)
+    try await keeper.join(playerID: player, clientID: client, sessionID: SessionID("first"))
+    try await keeper.leave(playerID: player, clientID: client)
+    #expect(await keeper.playerCount() == 0)
+    #expect(await keeper.leavesInFlightForTesting().isEmpty, "a re-evaluation leave opened a leave window")
+    #expect(await keeper.leaveEndWaiterCountForTesting(player) == 0)
+    // A join that found a leave in flight would throw (the driver refuses `.awaitLeave`).
+    try await keeper.join(playerID: player, clientID: ClientID("second"), sessionID: SessionID("second"))
+    // A second session of the player: the kick and its leave, then the recheck after it.
+    try await keeper.join(playerID: player, clientID: client, sessionID: SessionID("replacement"))
+    #expect(await keeper.playerCount() == 1)
+    let entry = try #require(await keeper.entrySession(for: player))
+    try await keeper.leaveEntry(playerID: player, generation: entry.generation)
+    #expect(await keeper.playerCount() == 0)
+    #expect(await keeper.leavesInFlightForTesting().isEmpty)
+}
+
+/// Every live keeper initializer assigns the core before the keeper can take a join, even with
+/// its initialization deferred, so a live join always parks in the core's barrier.
+@Test("Every live keeper initializer assigns the turn core")
+private func everyLiveKeeperInitializerAssignsTheCore() async throws {
+    let definition = makeShutdownDefinition(tick: false)
+    let typed = Land("typed", using: ShutdownTurnState.self, services: TypedLandTestServices.self) {
+        Rules { OnLeave { state, _ in state.log.append("leave") } }
+    }
+    let keepers = LandKeeperTesting.$defersInitialization.withValue(true) {
+        [
+            LandKeeper(definition: definition, initialState: ShutdownTurnState(), autoStartLoops: false),
+            LandKeeper(land: typed, resolverServices: TypedLandTestServices(tag: "probe"),
+                       initialState: ShutdownTurnState(), autoStartLoops: false),
+            LandKeeper(definition: definition, resolverServices: nil, initialState: ShutdownTurnState(), autoStartLoops: false),
+            LandKeeper(withoutEagerInitialization: definition, optOut: KeeperEagerInitializationOptOut(),
+                       initialState: ShutdownTurnState())
+        ]
+    }
+    for (name, keeper) in zip(["public definition", "public typed", "package factory", "test harness"], keepers) {
+        #expect(keeper.liveTurns != nil, "\(name)")
+        guard let core = keeper.liveTurns else { continue }
+        let player = PlayerID("live")
+        let client = ClientID("client")
+        try await keeper.join(playerID: player, clientID: client, sessionID: SessionID("session"))
+        try await keeper.leave(playerID: player, clientID: client)
+        #expect(await keeper.playerCount() == 0)
+        #expect(keeper.liveTurns === core)
+    }
+}

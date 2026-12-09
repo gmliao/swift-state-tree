@@ -22,7 +22,7 @@ enum KeeperKey: Hashable, Sendable {
 enum KeeperBarrierKey: Hashable, Sendable {
     /// The end of `player`'s leave in flight of the entry `generation` (#943): released by the
     /// step that ends it, the leave's own (`endLeaveInFlight`) or the drain's start
-    /// (`endAllLeavesInFlight`), as the keeper's `leaveEnds.release` (the barrier plan's §4).
+    /// (`endAllLeavesInFlight`), by the release at the step's end (the barrier plan's §4).
     case leaveEnd(PlayerID, generation: Epoch)
     /// A test's wait (`.awaitTest`, #953 W4): one namespace for every test-only wait, so no
     /// production key or model field carries one. Released where each kind was answered before
@@ -2814,7 +2814,7 @@ extension KeeperModel {
                 case .waiting:
                     store.withSide { side in side.probe?("join-awaits-leave") }
                 case .refused(_, .cancelled):
-                    // The keeper's `awaitLeaveEnd`: a join already cancelled never registers.
+                    // A join already cancelled never registers.
                     finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: made, caller: caller)
                 case .refused(_, .ended):
                     // After the core ended (`endCore`, 4d-4): only `Turn.endAll()` makes `wait`
@@ -3067,10 +3067,10 @@ extension KeeperModel {
         }
     }
 
-    /// The keeper's `leaveEnds.release` (#943), at the end of any step: a join waiting on a leave
+    /// The release of the joins parked on a leave (#943), at the end of any step: a join waiting on a leave
     /// whose marker is gone (its own end, `endLeaveInFlight`, or the drain's, `endAllLeavesInFlight`)
-    /// or replaced by another generation's is released, and J2c runs with it, as the keeper's
-    /// resumed join does after `awaitLeaveEnd`. Oldest first by `InputID`.
+    /// or replaced by another generation's is released, and J2c runs with it. Oldest first by
+    /// `InputID`.
     /// Returns whether it released a wait.
     @discardableResult
     mutating func releaseEndedLeaveWaits(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) -> Bool {
