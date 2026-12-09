@@ -13,6 +13,15 @@ struct ProbeRequest: Sendable {
     /// With `acts`: the act waits behind a test's hold first ("act hold" opens, "act release"
     /// lets it go). Debug builds only; a release build's act has no hold.
     var holdsAct: Bool = false
+    /// The worker returns no input (#1207): `.always` at once after its gate, `.afterARefusedAct`
+    /// when its act was refused (with `acts`), breaking the worker's contract either way.
+    var returnsNil: ProbeNilResult = .never
+}
+
+/// When a probe worker returns no input instead of its result (#1207).
+@PlainData
+enum ProbeNilResult: Sendable {
+    case never, always, afterARefusedAct
 }
 
 struct ProbeFailure: Error, Equatable {

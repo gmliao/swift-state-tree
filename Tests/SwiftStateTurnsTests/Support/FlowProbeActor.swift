@@ -105,6 +105,7 @@ actor FlowProbeActor: TurnActor {
             "beginRunsAfterEnd": .beginRunsAfterEnd, "beginIgnoresCancel": .beginIgnoresCancel,
             "actIgnoresCancel": .actIgnoresCancel, "claimBeforeDecision": .claimBeforeDecision,
             "beginIgnoresDrain": .beginIgnoresDrain,
+            "noResultIgnored": .noResultIgnored,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
@@ -134,6 +135,7 @@ actor FlowProbeActor: TurnActor {
         case .flow(let seam, let request):
             fixture.open("at " + request.gate)
             _ = await fixture.waitUnlessCancelled(request.gate)
+            if request.returnsNil == .always { return nil }
             if request.acts {
                 // The act's body opens "act body <instance>": a test sees that it ran.
                 let fixture = fixture
@@ -148,6 +150,7 @@ actor FlowProbeActor: TurnActor {
                 let current = await flowAct(seam) { fixture.open("act body \(seam.instance)") }
                 #endif
                 await noteAct(current)
+                if !current, request.returnsNil == .afterARefusedAct { return nil }
             }
             return .result(seam, request.fails ? .failure(ProbeFailure(value: request.value)) : .success(request.value))
         case .block(let gate):

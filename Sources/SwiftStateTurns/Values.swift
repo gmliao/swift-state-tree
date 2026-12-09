@@ -203,6 +203,10 @@ public struct TurnWork: OptionSet, Sendable {
 /// Why a request closed without its completion.
 public enum Abandonment: Sendable, Equatable {
     case keyEnded, deadline, cancelled
+    /// The request's worker returned no input (#1207). Stepped only on a core whose machine is a
+    /// flow host, where a request's result is what moves its flow: without this step the flow
+    /// would wait for a result that never comes. Other cores close such a request silently.
+    case noResult
 }
 
 /// Why a normal input never stepped.

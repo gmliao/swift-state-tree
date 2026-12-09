@@ -497,7 +497,15 @@ extension TurnActor {
                 // on the same hold in that step) never leaves the key free in between.
                 if let hold = record.hold { core.rt.held[hold, default: 0] += 1 }
                 core.rt.closeRequest(id, nil)
-                if let input { core.step(input, caller: nil) }
+                if let input {
+                    core.step(input, caller: nil)
+                } else if TurnCore<M>.isFlowHost {
+                    // A flow's worker that returned no input (#1207): its flow steps the
+                    // abandonment, in this segment, so it isn't left waiting for a result. Queued
+                    // here, not through `closeRequest`'s reason, since the worker has returned:
+                    // nothing late is to be retired.
+                    core.rt.abandoned.append((id, .noResult))
+                }
                 if let hold = record.hold { core.rt.releaseHold(hold) }
                 // Taken after the step: while it runs, `wait` sees these replies as staged.
                 if let waiting = core.rt.repliesAfter.removeValue(forKey: id) { core.rt.replies.append(contentsOf: waiting) }

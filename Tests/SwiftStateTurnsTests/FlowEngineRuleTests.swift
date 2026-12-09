@@ -1096,6 +1096,42 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("#1207: a worker that returns no input after its refused act doesn't orphan the flow: the result seam's cancel answers, and nothing is left to retire")
+    func aNilAfterARefusedActEndsTheFlow() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "act", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, returnsNil: .afterARefusedAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([link])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at work"))
+        try #require(await cancelIgnoringCaller(of: 7, actor))
+        actor.fixture.open("work")
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await actor.acts == [false])
+        #expect(await answer(task) == "cancelled")
+        #expect(await quiesces(actor), "the request stayed open after its worker returned nil")
+        #expect(await actor.flows.records.isEmpty, "a request closed with no result orphaned its flow")
+        #expect(await actor.flows.retiring.isEmpty, "the engine expects a late result from a worker that returned nil")
+        await actor.send(.end)
+    }
+
+    @Test("#1207: a worker that returns no input for a live instance with no seam exit breaks its contract: the flow fails with noResult")
+    func aNilWithNoSeamExitFailsTheFlow() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, returnsNil: .always) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([link])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at work"))
+        actor.fixture.open("work")
+        #expect(await answer(task) == "\(FlowError.noResult(link: 0))")
+        #expect(await actor.flows.records.isEmpty)
+        #expect(await actor.flows.retiring.isEmpty)
+        await actor.send(.end)
+    }
+
     @Test("#1182: a refused validate link doesn't take the scope from the instance that holds it")
     func audit20RefusedClaim() async throws {
         let refuse: FlowLink<FlowProbeMachine> = .validate("intake", supersedes: { _ in FlowScope("p") },

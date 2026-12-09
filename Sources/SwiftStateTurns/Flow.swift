@@ -41,6 +41,12 @@ package struct FlowSeam: Hashable, Sendable {
 /// The engine's own failures.
 package enum FlowError: Error, Equatable, Sendable {
     case deadline(link: Int)
+    /// A request's worker returned no input while its instance waited for the result (#1207).
+    /// Under the worker's contract a worker returns its result input, also after a refused act
+    /// (`flowAct`), so this is a broken worker: the framework's failure, through `onFailure`,
+    /// when no seam exit (a recorded failure, the drain, a supersede, the caller's cancel)
+    /// answers first.
+    case noResult(link: Int)
     case gateBound(link: Int)
     /// A `runsIn: .inputTurn` link's input was dropped before its turn (the land closing).
     case landClosed
@@ -361,6 +367,9 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let claimBeforeDecision = FlowMutations(rawValue: 1 << 23)
     /// A begin on a draining land runs link 0 for a flow that refuses during a drain (#1208).
     package static let beginIgnoresDrain = FlowMutations(rawValue: 1 << 24)
+    /// A request whose worker returned no input leaves its live instance as it was: the flow
+    /// waits for a result that never comes (#1207).
+    package static let noResultIgnored = FlowMutations(rawValue: 1 << 26)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1088,14 +1097,16 @@ extension FlowHost {
         guard let seam = flows.inFlight[request] else { return false }
         let oneTerminal = rule(.oneTerminalPerRequest)
         guard var record = flows.records[seam.instance], record.inFlight == request, !waitsForEnd(record) else {
-            // The instance already ended (the end's walk, an exit): cleanup only.
+            // The instance already ended (the end's walk, an exit): cleanup only. A worker that
+            // returned no input has returned: nothing late is to be retired.
             flows.inFlight.removeValue(forKey: request)
-            flows.retiring.insert(seam)
+            if why != .noResult { flows.retiring.insert(seam) }
             witness(.retiredBy, "\(request) abandonment")
             if !oneTerminal, why == .deadline { flows.endedTwice += 1 }
             return true
         }
-        guard why == .deadline else {
+        if why == .noResult, mutant(.noResultIgnored) { return true }
+        guard why == .deadline || why == .noResult else {
             // `.keyEnded`: the instance's own end closed it; `.cancelled` the engine never asks.
             // The record is live here only if the host ended a flow key itself, which §4.6 leaves
             // to the engine: the instance would stay parked with no terminal event.
@@ -1109,7 +1120,7 @@ extension FlowHost {
         staging.consumedRequests.append((request, seam.instance))
         record.inFlight = nil
         flows.inFlight.removeValue(forKey: request)
-        flows.retiring.insert(seam)
+        if why != .noResult { flows.retiring.insert(seam) }
         witness(.retiredBy, "\(request) abandonment")
         // D48: the request is retired and its event consumed; a recorded failure then runs no
         // seam (the drain predicate, the caller's flag) and reads no definition.
@@ -1118,12 +1129,14 @@ extension FlowHost {
             finishStep(&staging, &turn)
             return true
         }
-        let deadline = FlowError.deadline(link: seam.link)
-        // §4.4's table: a request's deadline takes the kind's order (a handler routes it first).
+        // A deadline, or a worker that returned no input (#1207): its failure, in the result
+        // seam's order (§4.4's table: a handler routes it first; otherwise the drain, a
+        // supersede and the caller's cancel answer before it).
+        let failure: FlowError = why == .noResult ? .noResult(link: seam.link) : .deadline(link: seam.link)
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
         let kind: FlowExitKind = oneTerminal
-            ? (seamExit(record, seam.instance, .abandonment, failure: deadline, order: order(of: definition), &turn) ?? .failure(deadline))
-            : .failure(deadline)
+            ? (seamExit(record, seam.instance, .abandonment, failure: failure, order: order(of: definition), &turn) ?? .failure(failure))
+            : .failure(failure)
         exit(record, seam.instance, kind, &staging, &turn)
         finishStep(&staging, &turn)
         return true
