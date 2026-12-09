@@ -1,0 +1,4 @@
+# commit f8fc9f3a9ffca8da0b606a3abca28b6f1f90fae2 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac; swiftc -parse-as-library P-E1-generic-alias-facade.swift: built with no diagnostics
+E1 construct: S1 dotInit: S1 metatype: AdapterCore ping: 1
+E1 same type for any State: true
