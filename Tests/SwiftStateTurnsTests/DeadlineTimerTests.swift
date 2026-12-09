@@ -449,6 +449,21 @@ struct DeadlineTimerTests {
         #expect(f.count(of: "stale timer") == 0)
     }
 
+    @Test("12: a timer replaced or dropped in the step that armed it is never armed: only the replacement enters the heap, and nothing is reached stale")
+    func replacedInItsArmingStepIsNotArmed() async {
+        let f = Fixture()
+        let a = DeadlineActor(fixture: f)
+        await a.send(.armThenEnd(1, seconds: 5))
+        #expect(await a.timer().entries == 0)
+        await a.send(.armTwice(2, first: 5, second: 6))
+        #expect(await a.timer().entries == 1)
+        a.clock.release(through: 6)
+        await f.reach("timer wake #1")
+        #expect(await a.log == ["tick 2 at 6"])
+        #expect(await a.timer().entries == 0)
+        #expect(f.count(of: "stale timer") == 0)
+    }
+
     @Test("13: entries armed during a wake, earlier than or equal to one still to fire, fire on later wakes: 3@4 on the second, 4@5 on the third")
     func armedDuringAWakeWaitsForALaterOne() async {
         let f = Fixture()
