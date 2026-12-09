@@ -1391,7 +1391,7 @@ extension TakeoverRetiresOldSessionTests {
         intake.open()
         await voidedJoin.value
         await router.waitForDisconnectForwardsForTesting()
-        await keeper.installHolds { _ in }
+        await keeper.installHolds(nil)
         #expect(await keeper.entrySession(for: PlayerID("p4")) == nil, "the voided join inserted an entry")
 
         // 2. A join whose connection leaves after its insert, while OnJoin's resolver runs.
@@ -1405,8 +1405,8 @@ extension TakeoverRetiresOldSessionTests {
         await router.waitForDisconnectForwardsForTesting()
         load.open()
         await leftJoin.value
-        if tick { await keeper.stepTickOnce() }
-        await adapter.waitForMembershipQueueIdleForReplayCase()
+        // The handler returns after the join's end item, which has submitted the entry's leave;
+        // on a tick land one tick applies OnJoin and then OnLeave.
         if tick { await keeper.stepTickOnce() }
         #expect(await keeper.entrySession(for: PlayerID("p5")) == nil, "the join that left kept its entry")
 
