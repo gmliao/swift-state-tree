@@ -677,9 +677,12 @@ extension TakeoverRetiresOldSessionTests {
         let id = SessionID("final-frame-\(point)"), player = PlayerID("p"), returned = TestGate()
         defer { returned.open() }
         await adapter.installHolds(HoldRegistry.at(point) { await returned.arrive() })
+        // The router's mark for the attempt, as the router passes it.
+        let attemptEnd = JoinAttemptEnd()
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
-                                        sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
+                                        sessionID: id, authInfo: nil, connectionGeneration: nil,
+                                        joinResponse: { _, _ in Data() }, joinAttempt: 1, joinDeadline: nil, attemptEnd: attemptEnd)
         }
         try #require(await returned.waitForArrivals(1))
         await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: id)
@@ -687,6 +690,8 @@ extension TakeoverRetiresOldSessionTests {
         returned.open()
         let outcome = try await join.value
         #expect(outcome == nil)
+        // The close was the join's answer: the router reads this mark and sends nothing more.
+        #expect(attemptEnd.isAnsweredByClose, "a join ended by its session's close wasn't marked as answered by it")
         #expect(await adapter.joinEndStateForTesting(id).ended)
         #expect(await !transport.playerSessionsForTesting(player).contains(id))
         #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
@@ -1514,6 +1519,9 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [second])
         outcome.open()
         await firstJoin.value
+        // Read while the session's disconnect is still held: the router drops the session's
+        // count with the session.
+        #expect(await router.refusedHandshakeFramesForTesting(first) == 0, "the supersede was counted against the first connection")
         forwarding.open()
         // The close is delivered by the first connection's own send queue: wait for it.
         #expect(await log.waitFor("first close \(SessionClose.Code.superseded)"), "\(log.events)")
@@ -1523,7 +1531,6 @@ extension TakeoverRetiresOldSessionTests {
         // of the frame), never "Join denied".
         #expect(!log.events.contains("first says Join denied"), "\(log.events)")
         #expect(log.events.filter { $0.hasPrefix("first close") } == ["first close \(SessionClose.Code.superseded)"], "\(log.events)")
-        #expect(await router.refusedHandshakeFramesForTesting(first) == 0, "the supersede was counted against the first connection")
         // The adapter's own count: the end item threw the supersede, it didn't answer the
         // stale refusal.
         #expect(await adapter.staleJoinAttemptsRefused == 0, "a superseded admission was answered as a stale refusal")
@@ -1616,7 +1623,10 @@ extension TakeoverRetiresOldSessionTests {
 
     /// The server closes a session with a last frame between the keeper's admission and the
     /// join's end. That close was the join's answer: the router sends no second error and
-    /// doesn't count the join's frame against the connection.
+    /// doesn't count the join's frame against the connection. In this fixture the transport
+    /// reports the close's disconnect to the router at once, which ends the router's attempt
+    /// before the handler returns, so these expectations hold with or without the adapter's
+    /// mark; the mark itself is pinned on the adapter (`finalFrameClose`).
     @Test("A final-frame close between the admission and the join's end, through the router: no second answer, and the frame isn't counted")
     func closedAdmissionIsAnsweredByItsClose() async throws {
         let log = EventLog()
@@ -1640,11 +1650,13 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.sendFinalFrameAndClose(last, kind: .text, to: id)
         outcome.open()
         await join.value
+        // Read while the session's disconnect is still held: the router drops the session's
+        // count with the session.
+        #expect(await router.refusedHandshakeFramesForTesting(id) == 0, "a join the server closed was counted against its connection")
         forwarding.open()
         #expect(await log.waitFor("closed close"), "\(log.events)")
         await adapter.waitForOutboundIdleForTesting()
         #expect(log.events.filter { $0.hasPrefix("closed says") } == ["closed says the last frame"], "a second answer followed the session's last frame: \(log.events)")
-        #expect(await router.refusedHandshakeFramesForTesting(id) == 0, "a join the server closed was counted against its connection")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
         #expect(await land.keeper.entrySession(for: PlayerID("p1")) == nil)
         await land.keeper.forceShutdown()
