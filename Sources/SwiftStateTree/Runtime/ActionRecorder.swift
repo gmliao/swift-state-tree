@@ -84,6 +84,16 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
     /// writes. A server input's bytes are canonical MessagePack, whatever this says.
     public let payloadEncoding: RecordPayloadEncoding?
 
+    /// Whether the record's numbers were read from JSON (#1203): true in the metadata of a record
+    /// read from JSON bytes, and in a 3.x record converted from one, which keeps it
+    /// (`ReevaluationRecorder.setMetadata(_:keepingVersion:)`); nil in a recording, whose numbers
+    /// keep the float/integer split. A JSON number doesn't keep it (`2.0` reads back as `2`), so a
+    /// replay of such a record decodes an integer into a `Double` or a `Float` when it converts
+    /// exactly (`ReevaluationSource.readsJSONRecord`), as replay from the JSON record does. An
+    /// optional key, written by no recording: a reader that doesn't know it replays the record
+    /// strictly, as before it existed.
+    public let numbersFromJSON: Bool?
+
     /// The encoding of an entry that names none: `payloadEncoding`, or `json` when absent.
     package var effectivePayloadEncoding: RecordPayloadEncoding { payloadEncoding ?? .json }
 
@@ -104,7 +114,8 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
         recordsSyncStream: Bool? = nil,
         syncConfig: ReevaluationSyncConfig? = nil,
         schemaFingerprint: String? = nil,
-        payloadEncoding: RecordPayloadEncoding? = nil
+        payloadEncoding: RecordPayloadEncoding? = nil,
+        numbersFromJSON: Bool? = nil
     ) {
         self.landID = landID
         self.landType = landType
@@ -123,17 +134,28 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
         self.syncConfig = syncConfig
         self.schemaFingerprint = schemaFingerprint
         self.payloadEncoding = payloadEncoding
+        self.numbersFromJSON = numbersFromJSON
     }
 
     /// This metadata with `version` set to the version this build writes, and the recorder's
     /// schema fingerprint in place of the caller's when it has one.
+    /// A recording's numbers are this build's, so `numbersFromJSON` is dropped.
     func stampedWithCurrentVersion(schemaFingerprint recorderFingerprint: String? = nil) -> ReevaluationRecordMetadata {
-        stamped(version: ReevaluationRecordVersion.current, schemaFingerprint: recorderFingerprint)
+        copy(version: ReevaluationRecordVersion.current, schemaFingerprint: recorderFingerprint ?? schemaFingerprint, numbersFromJSON: nil)
     }
 
     /// This metadata with `version` set to `version`, and the recorder's schema fingerprint in
-    /// place of the caller's when it has one.
+    /// place of the caller's when it has one. `numbersFromJSON` is kept: for a conversion.
     func stamped(version: String?, schemaFingerprint recorderFingerprint: String? = nil) -> ReevaluationRecordMetadata {
+        copy(version: version, schemaFingerprint: recorderFingerprint ?? schemaFingerprint, numbersFromJSON: numbersFromJSON)
+    }
+
+    /// This metadata as a record read from JSON bytes holds it: `numbersFromJSON` set.
+    func readFromJSON() -> ReevaluationRecordMetadata {
+        copy(version: version, schemaFingerprint: schemaFingerprint, numbersFromJSON: true)
+    }
+
+    private func copy(version: String?, schemaFingerprint: String?, numbersFromJSON: Bool?) -> ReevaluationRecordMetadata {
         ReevaluationRecordMetadata(
             landID: landID,
             landType: landType,
@@ -150,8 +172,9 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
             hardwareInfo: hardwareInfo,
             recordsSyncStream: recordsSyncStream,
             syncConfig: syncConfig,
-            schemaFingerprint: recorderFingerprint ?? schemaFingerprint,
-            payloadEncoding: payloadEncoding
+            schemaFingerprint: schemaFingerprint,
+            payloadEncoding: payloadEncoding,
+            numbersFromJSON: numbersFromJSON
         )
     }
 
@@ -159,7 +182,7 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
         case landID, landType, createdAt, metadata, landDefinitionID, initialStateHash, landConfig
         case rngSeedCoding = "rngSeed"
         case ruleVariantId, ruleParams, version, extensions, hardwareInfo, recordsSyncStream, syncConfig
-        case schemaFingerprint, payloadEncoding
+        case schemaFingerprint, payloadEncoding, numbersFromJSON
     }
 }
 

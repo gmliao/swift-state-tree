@@ -141,7 +141,9 @@ public actor ReevaluationRecorder {
     /// as given, unchecked (nil, malformed or unreadable included): the caller checks that this
     /// build reads it (`ReevaluationRecordVersion.isReadable`). It labels the whole log, turns
     /// already written included, since the last header gives the log its version: call it
-    /// once, before the first turn.
+    /// once, before the first turn. With it, `numbersFromJSON` is kept too, so a record converted
+    /// from JSON keeps its allowance (#1203); without it, the mark is dropped: a fresh
+    /// recording's numbers are this build's own.
     public func setMetadata(_ metadata: ReevaluationRecordMetadata, keepingVersion: Bool = false) {
         let stamped = keepingVersion
             ? metadata.stamped(version: metadata.version, schemaFingerprint: schemaFingerprint)

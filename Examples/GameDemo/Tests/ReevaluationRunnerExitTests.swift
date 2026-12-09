@@ -157,6 +157,29 @@ struct ReevaluationRunnerExitTests {
         #expect(read[1].landFailure == failure)
     }
 
+    @Test("--convert marks a JSON record's numbers as read from JSON, and the mark survives JSON → 3.x → JSON → 3.x (#1203)")
+    func convertKeepsTheJSONAllowance() async throws {
+        let runner = try Self.builtRunner()
+        let scratch = try Self.makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let json = try Self.writeRecord(schemaFingerprint: nil, in: scratch)
+        let threeX = scratch.appendingPathComponent("record.sstr")
+        let view = scratch.appendingPathComponent("view.json")
+        let again = scratch.appendingPathComponent("again.sstr")
+        for (arguments, label) in [([json.path, threeX.path], "to 3.x"), ([threeX.path, view.path], "to JSON"), ([view.path, again.path], "to 3.x again")] {
+            let result = try #require(try Self.run(runner, ["--convert"] + arguments, label: label))
+            #expect(result.status == 0, "\(label): \(result.text.suffix(400))")
+        }
+        for url in [threeX, again] {
+            let source = try ReevaluationRecordFile.openSource(filePath: url.path)
+            #expect(source.readsJSONRecord, "\(url.lastPathComponent): the converter dropped the JSON allowance")
+            #expect(try await source.getMetadata().numbersFromJSON == true)
+        }
+        let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: view)) as? [String: Any])
+        let header = try #require(object["recordMetadata"] as? [String: Any])
+        #expect(header["numbersFromJSON"] as? Bool == true)
+    }
+
     @Test("--time-open refuses a record past --max-replay-ticks with exit 14 and prints no timing, JSON or 3.x")
     func timeOpenRefusesALongRecord() throws {
         let runner = try Self.builtRunner()

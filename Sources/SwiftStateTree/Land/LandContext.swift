@@ -377,7 +377,8 @@ package struct RecordedResolverOutput: Sendable {
     package let typeIdentifier: String
     package let payload: Payload
     /// The JSON view's integer-to-float allowance (`CanonicalMessagePack.decode(_:from:integralFloats:)`):
-    /// true when the record was read from its JSON view, which doesn't keep the float/integer split.
+    /// true when the record's numbers were read from JSON (`ReevaluationSource.readsJSONRecord`:
+    /// a JSON view, or a 3.x record converted from one, #1203), since JSON doesn't keep the split.
     package let integralFloats: Bool
 
     /// Encodes `value` once. A tree that can't be encoded is held as its failure: nesting past

@@ -120,7 +120,8 @@ extension LandKeeper {
 
     /// A record's resolver outputs as the replayed handler reads them: each held as recorded, and
     /// decoded by `LandContext`'s subscript with the record's codec when the handler asks (#707).
-    /// The JSON view gets its integer-to-float allowance, as its recorded events do
+    /// A record whose numbers were read from JSON (a JSON view, or a 3.x record converted from
+    /// one, #1203) gets the integer-to-float allowance, as its recorded events do
     /// (`ReevaluationReplayFrame.integralFloats(for:)`).
     func replayedResolverOutputs(
         _ recorded: [String: ReevaluationRecordedResolverOutput]
