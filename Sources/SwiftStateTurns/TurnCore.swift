@@ -258,13 +258,12 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline package var timerWakesForTesting = 0
-    /// Tests: called on the actor at each wake of the core's timer that isn't foreign, with
-    /// whether it was superseded, before it steps anything. Observe-only, as
-    /// `onContinuationJobForTesting`; one nil check per wake.
+    /// Tests: the core's hooks, all of them (`TurnTestHooks`). One stored value, so a hook that
+    /// isn't set costs the nil check it cost as a property of its own.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
-    @usableFromInline package var onTimerWakeForTesting: ((_ superseded: Bool) -> Void)?
+    @usableFromInline package var hooks = TurnTestHooks()
     /// Tests: entries in the deadline heap that are still live.
     package var liveDeadlinesForTesting: Int { deadlines.storage.reduce(0) { $0 + (deadlineIsLive($1) ? 1 : 0) } }
     /// Tests: entries in the deadline heap, stale ones included.
@@ -322,22 +321,6 @@ public final class TurnCore<M: TurnMachine> {
     @usableFromInline var nextQuiescenceWaiter: UInt64 = 0
     /// Tests: how many quiescence waiters are registered.
     package var quiescenceWaitersForTesting: Int { quiescenceWaiters.count }
-    /// Tests: called where a quiescence wait registers, after its re-check and before the entry,
-    /// so a test can see on which executor that runs.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onQuiescenceRegistrationForTesting: (() -> Void)?
-    /// Tests: called once at the start of each continuation job's synchronous entry
-    /// (`continueBatch`), after the job's charge and any yield (`ownJob`, #1076), before it takes
-    /// the due follow-ups, in every build configuration; a test sees the job boundaries with it.
-    /// It runs on the actor, between steps, after the job's flag clears and before the job takes
-    /// the due follow-ups. Observe-only: a hook that called `send` or `query` would run a nested
-    /// segment there, ahead of the capture. It costs one nil check per job, not per segment.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onContinuationJobForTesting: (() -> Void)?
     /// How much more mail this entry may step: `mailbox.capacity` at each entry, spent by
     /// the entry's mailbox take and by every check in its segment.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
@@ -358,66 +341,6 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var tookMailThisSpan = false
-    /// Tests: called on the actor in the epilogue, after the segment's last check and before its
-    /// closing check, so a test can post there (#1093). Debug builds call it.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onBeforeCloseCheckForTesting: (() -> Void)?
-    /// Tests: called on the actor when an edge wake's job starts, after its count; the closure it
-    /// returns is awaited there, so a test can hold that wake (#1093). Debug builds call it.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onEdgeWakeHoldForTesting: (() -> @Sendable () async -> Void)?
-    /// Tests: the same for a continuation job, so a test can land an entry (a worker's return)
-    /// between a capped batch and its continuation (#1136). Debug builds call it.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onContinuationHoldForTesting: (() -> @Sendable () async -> Void)?
-    /// Tests: called on the actor at each mailbox check, after it reads its watermark and before
-    /// its first removal, so a test can post there. Observe-only, apart from `post`.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onMailboxCheckForTesting: (() -> Void)?
-    /// Tests: called on the actor at the start of each mailbox wake's synchronous entry
-    /// (`mailboxWoke`), after the job's charge and any yield (`ownJob`, #1076), before its mailbox
-    /// take; a test sees the wake boundaries with it. Observe-only.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onMailboxWakeForTesting: (() -> Void)?
-    /// Tests: called on the actor when the epilogue schedules a remainder wake (for mail a spent
-    /// budget left, or that a closing check found, #1093), so a test counts it as it is
-    /// scheduled. The closure it returns is awaited at the start of that wake's task, before it
-    /// hops onto the actor, so a test can hold the wake.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onRemainderWakeForTesting: (() -> @Sendable () async -> Void)?
-    /// Tests: called on the actor at an entry's boundary (`entryBoundary`), after its mailbox take
-    /// and ordinal and before its own work, so a test can post there: a completion, a deadline, a
-    /// timer, a gate's return, a cancellation and a withdrawn release's refusal (none for a stale
-    /// arrival, which takes no ordinal). Observe-only, apart from `post`.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onEntryBoundaryForTesting: (() -> Void)?
-    /// Tests: called on the actor right before a published reply resumes its caller (the
-    /// drain's replies phase, a barrier caller's released answer, a plain withdraw), so a check
-    /// sees the order of resumes against flushes and steps from inside the segment. Observe-only.
-    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
-    @exclusivity(unchecked)
-    #endif
-    @usableFromInline package var onResumeForTesting: ((InputID) -> Void)?
-    /// Tests: called in a deadline's entry right after it closed `request` with `.deadline`,
-    /// before its `handleAbandoned` steps, so a test can post mail that steps in between (#954
-    /// step 1, MF-2).
-    #if DEBUG
-    @usableFromInline package var onDeadlineClosedForTesting: ((RequestID) -> Void)?
-    #endif
     /// The next boundary's ordinal, counted over every step the core dispatches (inputs,
     /// releases, follow-ups, answers, completions, timers, abandonments) and every entry's own
     /// work (an admission, a completion, a deadline, a timer, a gate's return; plan §3.9); a mailbox

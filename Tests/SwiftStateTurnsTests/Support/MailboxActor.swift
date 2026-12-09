@@ -33,19 +33,19 @@ actor MailboxActor: TurnActor {
         let wakes = self.wakes
         let jobs = self.jobs
         // Between steps, so the reads are allowed.
-        core.onMailboxWakeForTesting = { [unowned core] in
+        core.hooks.onMailboxWakeForTesting = { [unowned core] in
             wakes.mark(core.read { $0.log.count })
             fixture.openCounted("wake")
         }
         let atNextJob = self.atNextJob
-        core.onContinuationJobForTesting = { [unowned core] in
+        core.hooks.onContinuationJobForTesting = { [unowned core] in
             jobs.mark(core.read { $0.log.count })
             fixture.openCounted("job")
             atNextJob.take()?()
         }
-        core.onTimerWakeForTesting = { superseded in fixture.openCounted(superseded ? "superseded" : "timer wake") }
+        core.hooks.onTimerWakeForTesting = { superseded in fixture.openCounted(superseded ? "superseded" : "timer wake") }
         let atNextBoundary = self.atNextBoundary
-        core.onEntryBoundaryForTesting = { atNextBoundary.take()?() }
+        core.hooks.onEntryBoundaryForTesting = { atNextBoundary.take()?() }
         let records = self.records
         if let replay {
             core.replayMail(replay)
@@ -112,7 +112,7 @@ actor MailboxActor: TurnActor {
     /// "remainder go".
     func holdRemainderWakes() {
         let fixture = self.fixture
-        core.onRemainderWakeForTesting = {
+        core.hooks.onRemainderWakeForTesting = {
             fixture.openCounted("remainder")
             return { await fixture.wait("remainder go") }
         }
@@ -137,7 +137,7 @@ actor MailboxActor: TurnActor {
 
     /// Sets the mailbox check's hook: `body` runs at each check, after its watermark is read.
     func onMailboxCheck(_ body: (@Sendable () -> Void)?) {
-        core.onMailboxCheckForTesting = body
+        core.hooks.onMailboxCheckForTesting = body
     }
 
     var log: [String] { core.read { $0.log } }

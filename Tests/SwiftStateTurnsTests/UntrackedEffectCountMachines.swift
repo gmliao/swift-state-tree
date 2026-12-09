@@ -147,7 +147,7 @@ actor CountActor: TurnActor, CountingActor {
         self.fixture = fixture
         core = TurnCore(CountMachine(), queueLimit: 64, maxReleasesPerBatch: maxReleasesPerBatch, clock: TestClock(fixture: fixture))
         // A later call into the actor sees the waiter registered ("registered #n").
-        core.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
+        core.hooks.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
     }
 
     @concurrent nonisolated func perform(_ effect: CountEffect) async -> CountInput? { await countPerform(effect, fixture) }
@@ -180,7 +180,7 @@ actor MailCountActor: TurnActor, CountingActor {
         let core = TurnCore(MailCountMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: TestClock(fixture: fixture))
         self.core = core
         self.mailbox = core.mailbox
-        core.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
+        core.hooks.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
         // A completion with nothing to step opens "idle completion #n".
         core.onDiagnostic = { event in fixture.observe(event) }
     }
@@ -212,7 +212,7 @@ extension CountActor {
     /// "continuation go".
     func holdContinuations() {
         let fixture = self.fixture
-        core.onContinuationHoldForTesting = {
+        core.hooks.onContinuationHoldForTesting = {
             fixture.openCounted("continuation")
             return { await fixture.wait("continuation go") }
         }

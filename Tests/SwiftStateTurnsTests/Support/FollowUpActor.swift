@@ -27,7 +27,7 @@ actor FollowUpActor: TurnActor {
         let jobs = self.jobs
         // Between steps (the job starts before its segment), so the read is allowed. It opens
         // "job #n" too, so a test can wait for a job without polling.
-        core.onContinuationJobForTesting = { [unowned core] in
+        core.hooks.onContinuationJobForTesting = { [unowned core] in
             jobs.mark(core.read { $0.log.count })
             fixture.openCounted("job")
         }
@@ -56,7 +56,7 @@ actor FollowUpActor: TurnActor {
         core.onDiagnostic = { event in fixture.observe(event) }
         // A quiescence wait opens "registered #n" when it stores its waiter, in the segment that
         // stores it, so a later call into the actor sees the waiter registered.
-        core.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
+        core.hooks.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
         return core
     }
 
@@ -182,7 +182,7 @@ actor QueueFollowUpActor: TurnActor {
     func watchRegistrations(_ onActor: RegistrationLog) {
         let executor = self.executor
         let fixture = self.fixture
-        core.onQuiescenceRegistrationForTesting = {
+        core.hooks.onQuiescenceRegistrationForTesting = {
             onActor.append(executor.isCurrent)
             fixture.open("registering")
         }

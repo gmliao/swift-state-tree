@@ -13,7 +13,7 @@ extension MailboxActor {
     /// waits for "edge go". Debug builds only call the seam.
     func holdEdgeWakes() {
         let fixture = self.fixture
-        core.onEdgeWakeHoldForTesting = {
+        core.hooks.onEdgeWakeHoldForTesting = {
             fixture.openCounted("edge")
             return { await fixture.wait("edge go") }
         }
@@ -24,7 +24,7 @@ extension MailboxActor {
     func atNextClose(_ body: @escaping @Sendable () -> Void) {
         let once = OneShot()
         once.set(body)
-        core.onBeforeCloseCheckForTesting = { once.take()?() }
+        core.hooks.onBeforeCloseCheckForTesting = { once.take()?() }
     }
 }
 #endif

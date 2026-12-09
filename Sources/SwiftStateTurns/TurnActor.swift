@@ -158,7 +158,7 @@ extension TurnActor {
         let core = self.core
         guard TurnCore<M>.usesMailbox else { return }
         core.noteDispatch()
-        core.onEntryBoundaryForTesting?()
+        core.hooks.onEntryBoundaryForTesting?()
     }
 
     // MARK: The mailbox
@@ -208,8 +208,8 @@ extension TurnActor {
         case .remainderWake: core.ownJobStartsForTesting.remainderWakes &+= 1
         }
         #if DEBUG
-        if case .edgeWake = kind, let hold = core.onEdgeWakeHoldForTesting?() { await hold() }
-        if case .continuation = kind, let hold = core.onContinuationHoldForTesting?() { await hold() }
+        if case .edgeWake = kind, let hold = core.hooks.onEdgeWakeHoldForTesting?() { await hold() }
+        if case .continuation = kind, let hold = core.hooks.onContinuationHoldForTesting?() { await hold() }
         #endif
         if takesOwnJobYield(core) { await Task.yield() }
         switch kind {
@@ -226,7 +226,7 @@ extension TurnActor {
     /// while a remainder wake is pending.
     @inlinable func mailboxWoke(remainder: Bool = false) {
         let core = self.core
-        core.onMailboxWakeForTesting?()
+        core.hooks.onMailboxWakeForTesting?()
         if remainder { core.mailboxWakeScheduled = false }
         if let mailbox = core.mailbox, mailbox.isEmpty { core.counters.emptyMailboxWakes += 1 }
         // A replay's mail comes from its record only, never from a wake: a replayed `flush` that
@@ -277,7 +277,7 @@ extension TurnActor {
         let core = self.core
         if core.mailBudget == 0 { return false }
         let watermark = mailbox.watermark
-        core.onMailboxCheckForTesting?()
+        core.hooks.onMailboxCheckForTesting?()
         var stepped = false
         while core.mailBudget > 0, let mail = mailbox.removeHead(atOrBelow: watermark) {
             core.mailBudget -= 1
@@ -376,7 +376,7 @@ extension TurnActor {
         guard let waiter = core.waiters.removeValue(forKey: id) else { return }
         _ = core.rt.withdraw(caller: id)
         core.counters.cancelledCalls += 1
-        core.onResumeForTesting?(id)
+        core.hooks.onResumeForTesting?(id)
         waiter.resume(throwing: CancellationError())
     }
 
@@ -547,11 +547,11 @@ extension TurnActor {
         // every entry.
         guard core.sleeperGeneration == generation else {
             core.supersededWakesForTesting &+= 1
-            core.onTimerWakeForTesting?(true)
+            core.hooks.onTimerWakeForTesting?(true)
             return nil
         }
         core.timerWakesForTesting &+= 1
-        core.onTimerWakeForTesting?(false)
+        core.hooks.onTimerWakeForTesting?(false)
         core.compactDeadlinesIfStale()
         core.sleeperAwake = true
         // The due list is taken first: an entry a step arms during this wake isn't due in it,
@@ -687,7 +687,7 @@ extension TurnActor {
             if core.rt.open[id] != nil {
                 core.rt.closeRequest(id, .deadline)
                 #if DEBUG
-                core.onDeadlineClosedForTesting?(id)
+                core.hooks.onDeadlineClosedForTesting?(id)
                 #endif
             } else {
                 // A follow-up's gate deadline: the follow-up closes unrun.
@@ -768,7 +768,7 @@ extension TurnActor {
     @inlinable func continueBatch() {
         let core = self.core
         core.continuationScheduled = false
-        core.onContinuationJobForTesting?()
+        core.hooks.onContinuationJobForTesting?()
         if TurnCore<M>.usesMailbox {
             // The follow-ups due at the job's start, captured before the mailbox's take: an
             // `.afterBatch` follow-up a mail arms becomes due after this, so it steps in the
@@ -925,7 +925,7 @@ extension TurnActor {
             waiter.continuation.resume(returning: true)
             return
         }
-        core.onQuiescenceRegistrationForTesting?()
+        core.hooks.onQuiescenceRegistrationForTesting?()
         core.quiescenceWaiters[id] = waiter
     }
 
@@ -1038,7 +1038,7 @@ extension TurnActor {
         var mailLeft = false
         if TurnCore<M>.usesMailbox, let mailbox = core.mailbox {
             #if DEBUG
-            core.onBeforeCloseCheckForTesting?()
+            core.hooks.onBeforeCloseCheckForTesting?()
             #endif
             if core.tookMailThisSpan {
                 core.tookMailThisSpan = false
@@ -1054,7 +1054,7 @@ extension TurnActor {
         #endif
         if TurnCore<M>.usesMailbox, mailLeft, !core.mailboxWakeScheduled {
             core.mailboxWakeScheduled = true
-            let hold = core.onRemainderWakeForTesting?()
+            let hold = core.hooks.onRemainderWakeForTesting?()
             Task {
                 await hold?()
                 await self.ownJob(.remainderWake)
@@ -1084,7 +1084,7 @@ extension TurnActor {
                 for (caller, result) in replies {
                     if TurnCore<M>.usesBarriers, claimForBarrier(caller, result) { continue }
                     if let waiter = core.waiters.removeValue(forKey: caller) {
-                        core.onResumeForTesting?(caller)
+                        core.hooks.onResumeForTesting?(caller)
                         waiter.resume(with: result)
                     }
                 }
@@ -1097,7 +1097,7 @@ extension TurnActor {
                 for (caller, result) in released {
                     core.rt.releasing.remove(caller)
                     if let waiter = core.waiters.removeValue(forKey: caller) {
-                        core.onResumeForTesting?(caller)
+                        core.hooks.onResumeForTesting?(caller)
                         waiter.resume(with: result)
                     }
                 }

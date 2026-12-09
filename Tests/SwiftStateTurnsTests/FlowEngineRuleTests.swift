@@ -465,7 +465,7 @@ struct FlowEngineRuleTests {
 
     #if DEBUG
     // These two step a mail between a deadline's close and its abandonment through the core's
-    // debug-only hook (`onDeadlineClosedForTesting`), so they exist in debug builds only; a
+    // debug-only hook (`hooks.onDeadlineClosedForTesting`), so they exist in debug builds only; a
     // release run would test no interleaving. `walkRetiresOnce` covers the walk in both.
     @Test("MF-2: a drain that steps between the deadline's close and its abandonment wins the reply")
     func drainBetweenCloseAndAbandonment() async {
