@@ -129,12 +129,20 @@ public actor ReevaluationRecorder {
         }
     }
 
-    /// Set record metadata (required before saving). The version is always stamped as
+    /// Set record metadata (required before saving). The version is stamped as
     /// `ReevaluationRecordVersion.current`: the hashes this recorder receives are this build's.
     /// The first call opens the spool file and writes the header; a later call writes another
     /// header, which replaces the first on read.
-    public func setMetadata(_ metadata: ReevaluationRecordMetadata) {
-        let stamped = metadata.stampedWithCurrentVersion(schemaFingerprint: schemaFingerprint)
+    ///
+    /// `keepingVersion`: the metadata's own version is kept instead. For a conversion that only
+    /// changes a record's representation (a JSON record written as a 3.x one): its content is
+    /// the source's, recorded under the source version's rules, and stamping this build's
+    /// version would make a reader apply a newer version's rules to it. The caller checks that
+    /// this build reads that version (`ReevaluationRecordVersion.isReadable`).
+    public func setMetadata(_ metadata: ReevaluationRecordMetadata, keepingVersion: Bool = false) {
+        let stamped = keepingVersion
+            ? metadata.stamped(version: metadata.version, schemaFingerprint: schemaFingerprint)
+            : metadata.stampedWithCurrentVersion(schemaFingerprint: schemaFingerprint)
         self.metadata = stamped
         guard case .recording = phase else { return }
         if writer == nil {

@@ -4,7 +4,8 @@
 // (#521 D15): exit 10 for a record without one, 13 for one of another schema. `--convert` and
 // `--time-open` refuse a record past `--max-replay-ticks` like a replay does (#728): exit 14, and
 // nothing is written. `--convert` refuses a JSON record it can't write as the current version
-// (before 3.7, or a version this build doesn't read) with exit 10, and keeps every frame field. Runs the runner from the same build products as this test bundle, and kills
+// (before 3.7, or a version this build doesn't read) with exit 10, refuses a 3.x record of a
+// version this build doesn't read the same way, and keeps every frame field. Runs the runner from the same build products as this test bundle, and kills
 // it if it doesn't exit in time.
 
 import Foundation
@@ -92,6 +93,34 @@ struct ReevaluationRunnerExitTests {
             let leftovers = try FileManager.default.contentsOfDirectory(atPath: outputDirectory.path)
             #expect(leftovers.isEmpty, "\(label): the refused convert left \(leftovers)")
         }
+    }
+
+    /// Its JSON view writes the fields this build knows, so a 3.x record of a newer version would
+    /// lose the ones it doesn't without a word (#1097 §4.7.0 D1).
+    @Test("--convert refuses a 3.x record of a version this build doesn't read with exit 10 and writes nothing")
+    func convertRefusesANewer3xRecord() async throws {
+        let runner = try Self.builtRunner()
+        let scratch = try Self.makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let newer = "3.\(ReevaluationRecordVersion.payloadBytesMinor + 2)"
+        try #require(!ReevaluationRecordVersion.isReadable(recorded: newer))
+        let recorder = ReevaluationRecorder(spoolDirectory: scratch)
+        await recorder.setMetadata(ReevaluationRecordMetadata(
+            landID: "newer:local", landType: "newer", createdAt: Date(timeIntervalSince1970: 0),
+            metadata: [:], version: newer
+        ), keepingVersion: true)
+        let input = scratch.appendingPathComponent("newer.sstr")
+        try await recorder.save(to: input.path)
+        try #require(ReevaluationRecordLog.hasMagic(try Data(contentsOf: input)), "the record isn't a 3.x record")
+        let outputDirectory = scratch.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        let result = try #require(try Self.run(
+            runner, ["--convert", input.path, outputDirectory.appendingPathComponent("view.json").path], label: newer
+        ))
+        #expect(result.reason == .exit)
+        #expect(result.status == 10, "\(result.text.suffix(400))")
+        #expect(result.text.contains("Conversion not possible"), "\(result.text.suffix(400))")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outputDirectory.path).isEmpty)
     }
 
     @Test("--convert keeps every frame field: server inputs, refused inputs and the land failure come back through JSON → 3.x → JSON")

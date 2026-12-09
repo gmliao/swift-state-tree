@@ -127,6 +127,12 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
     /// This metadata with `version` set to the version this build writes, and the recorder's
     /// schema fingerprint in place of the caller's when it has one.
     func stampedWithCurrentVersion(schemaFingerprint recorderFingerprint: String? = nil) -> ReevaluationRecordMetadata {
+        stamped(version: ReevaluationRecordVersion.current, schemaFingerprint: recorderFingerprint)
+    }
+
+    /// This metadata with `version` set to `version`, and the recorder's schema fingerprint in
+    /// place of the caller's when it has one.
+    func stamped(version: String?, schemaFingerprint recorderFingerprint: String? = nil) -> ReevaluationRecordMetadata {
         ReevaluationRecordMetadata(
             landID: landID,
             landType: landType,
@@ -138,7 +144,7 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
             rngSeed: rngSeed,
             ruleVariantId: ruleVariantId,
             ruleParams: ruleParams,
-            version: ReevaluationRecordVersion.current,
+            version: version,
             extensions: extensions,
             hardwareInfo: hardwareInfo,
             recordsSyncStream: recordsSyncStream,

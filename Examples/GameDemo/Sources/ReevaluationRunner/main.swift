@@ -596,16 +596,23 @@ struct ReevaluationRunnerMain {
             // Opened through the checked source, so a 3.x record past the limit is refused like a
             // JSON one, not only a record that is replayed.
             let source = try ReevaluationRecordLogSource(bytes: Array(data), maxReplayTicks: maxReplayTicks)
+            // The JSON view writes the fields this build knows: a record of a version this build
+            // doesn't read may hold others, which the view would drop without a word.
+            let recorded = try await source.getMetadata().version
+            guard ReevaluationRecordVersion.isReadable(recorded: recorded) else {
+                throw ReevaluationRecordVersionError.incompatible(recorded: recorded, required: ReevaluationRecordVersion.current)
+            }
             try await ReevaluationRecordFile.jsonView(of: source).write(to: URL(fileURLWithPath: output))
             print("✅ Wrote the JSON view of \(input) to \(output)")
             return
         }
         let source = try JSONReevaluationSource(data: data, maxReplayTicks: maxReplayTicks)
         let metadata = try await source.getMetadata()
-        // The binary record is written as the current version, so the JSON one must hold what a
-        // current record holds: a version this build reads (a newer one may hold fields this
-        // build would drop), and payloads as bytes, from 3.7 on (an older one holds trees). Only
-        // the version is checked: converting doesn't need a fingerprint, replaying does.
+        // The binary record keeps the JSON one's version (only the representation changes), and
+        // the JSON one must hold what this build writes: a version this build reads (a newer
+        // one may hold fields this build would drop), and payloads as bytes, from 3.7 on (an
+        // older one holds trees). Only the version is checked: converting doesn't need a
+        // fingerprint, replaying does.
         guard ReevaluationRecordVersion.isCompatible(recorded: metadata.version, required: ReevaluationRecordVersion.current) else {
             throw ReevaluationRecordVersionError.incompatible(recorded: metadata.version, required: ReevaluationRecordVersion.current)
         }
@@ -616,7 +623,7 @@ struct ReevaluationRunnerMain {
         }
         let directory = URL(fileURLWithPath: output).deletingLastPathComponent()
         let recorder = ReevaluationRecorder(spoolDirectory: directory)
-        await recorder.setMetadata(metadata)
+        await recorder.setMetadata(metadata, keepingVersion: true)
         for frame in await source.getAllFrames() {
             // Every field the frame holds, so the binary record reads back as the JSON one.
             await recorder.recordTick(ReevaluationTickRecord(

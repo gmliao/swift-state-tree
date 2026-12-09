@@ -304,3 +304,27 @@ func recorderStampsCurrentVersion() async throws {
     try await recorder.save(to: path)
     #expect(try await ReevaluationRecordFile.openSource(filePath: path).getMetadata().version == ReevaluationRecordVersion.current)
 }
+
+/// A conversion keeps the source record's version (#1097 §4.7.0 D1, MF4): its content was
+/// recorded under that version's rules. The record a conversion writes reads back with the
+/// version it was given, through the saved file too, and the default still stamps this build's.
+@Test("The recorder keeps the metadata's own version when asked, and stamps this build's otherwise")
+func recorderKeepsTheSourceVersion() async throws {
+    let source = "3.6"
+    try #require(source != ReevaluationRecordVersion.current)
+    let recorder = ReevaluationRecorder()
+    let metadata = ReevaluationRecordMetadata(
+        landID: "keep:local", landType: "keep", createdAt: Date(timeIntervalSince1970: 0),
+        metadata: [:], version: source
+    )
+    await recorder.setMetadata(metadata, keepingVersion: true)
+    #expect(await recorder.getMetadata()?.version == source)
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("keep-\(UUID().uuidString).json").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    try await recorder.save(to: path)
+    #expect(try await ReevaluationRecordFile.openSource(filePath: path).getMetadata().version == source)
+
+    let stamping = ReevaluationRecorder()
+    await stamping.setMetadata(metadata)
+    #expect(await stamping.getMetadata()?.version == ReevaluationRecordVersion.current)
+}
