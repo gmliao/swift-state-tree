@@ -322,11 +322,12 @@ struct Runtime<M: TurnMachine> {
     }
 
     @inlinable mutating func dropTimer(of key: M.Key) {
-        if let old = timers.removeValue(forKey: key) {
-            keyTimers.cancel(old.ticket)
-            staleDeadlines &+= 1
-            dirty = true
-        }
+        // Reads only the ticket in place: the timer's input isn't copied out to be dropped.
+        guard let index = timers.index(forKey: key) else { return }
+        keyTimers.cancel(timers.values[index].ticket)
+        timers.remove(at: index)
+        staleDeadlines &+= 1
+        dirty = true
     }
 
     /// The worker of a closed request returned: a hold it kept is released.
