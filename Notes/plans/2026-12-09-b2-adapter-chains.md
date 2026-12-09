@@ -1,8 +1,8 @@
 # B2: the adapter's repair and lag chains on the chain API, with #1097's step 8 (#546, #954 step 4)
 
-**Status:** rev 0, plan only; no code before Review's GO. Inventory read at origin/main 08a2b019 (grep/sed reads by three read-only subagents, one per area; the rows marked ✓ were re-read by Code-2). Line references are at 08a2b019. Since then #1216 (f8fc9f3a) fixed the five router/host gaps R8, R12, R24, R26 and R27 (#1215, closed); their rows keep the 08a2b019 reading and are marked fixed. Design input: #546 plan rev 16.4 (`Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md` §4.1, §4.3–§4.7) and #954 plan rev 0.4.3 (§2.3, §5.3, §7.3).
+**Status:** rev 0.1, plan only. Rev 0 at 6f8c3025 got Review's GO (review 6261654139); rev 0.1 folds its two shoulds (§3 in the built engine's names; an A/B tier per commit) and its nits. Questions 1 and 2 are with the maintainer; § Pull requests keeps its cut until they are answered. Inventory read at origin/main 08a2b019 (grep/sed reads by three read-only subagents, one per area; the rows marked ✓ were re-read by Code-2). Line references are at 08a2b019. Since then #1216 (f8fc9f3a) fixed the five router/host gaps R8, R12, R24, R26 and R27 (#1215, closed); their rows keep the 08a2b019 reading and are marked fixed. Design input: #546 plan rev 16.4 (`Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md` §4.1, §4.3–§4.7) and #954 plan rev 0.4.3 (#1213 brings rev 0.4.4 and its later fix rounds; §3 names what B2 takes from them) (§2.3, §5.3, §7.3).
 
-**Order:** 5a (#1213: #1208, #1207 if folded, #1200) → **this** → 5b. B2 doesn't open before #1097's PR C merged (#546 rev 16.4).
+**Order:** 5a (#1213: #1208, #1207, #1200) → **this** → 5b. B2 doesn't open before #1097's PR C merged (#546 rev 16.4).
 
 ## 1. The question: per-key lanes, or GenerationTable + barrier?
 
@@ -12,7 +12,7 @@ Prior art for lanes: an Orleans grain (one turn at a time per grain ID), Akka cl
 - Of about 90 ordering sites (§2), about 54 are "who wins": a stale continuation is dropped by a ticket, an epoch or a generation.
 - About 37 are "must wait". All but one are rare lifecycle events on one land or one (player, generation): initialization, stop, drain, freeze, tick, create, destroy, shutdown, join-after-leave. Each is already one barrier wait (the keeper's nine `KeeperBarrierKey` cases), a `SingleFlight`, or a drain counter.
 - The one high-throughput many-key order is inbound frames per connection. It already has a lane outside the adapter: NIO's per-connection `InboundTaskChain` (`SwiftStateTreeNIO/InboundTaskChain.swift:8–36`). The writer is one synchronous FIFO per land (`TransportAdapter+Outbound.swift:37–62`).
-- **The turn core already has a per-key lane, unused.** An input whose `inputPolicy` names a held key parks in that key's FIFO (`TurnActor.swift:429–437` ✓, `Hold` in `Values.swift:62–82` ✓). The keeper turns it off: every input is `.normal(waitsFor: nil, belongsTo: nil)` (`KeeperMachine.swift:767` ✓, the protocol default at `Machine.swift:82` ✓). So "a lane per session" is a policy choice on the existing core, not a new primitive.
+- **The turn core already has a per-key lane, unused.** An input whose `inputPolicy` names a held key parks in that key's FIFO (`TurnActor.swift:429–437` ✓, `Hold` in `Values.swift:62–82` ✓). The keeper turns it off: every input is `.normal(waitsFor: nil, belongsTo: nil)` (`KeeperMachine.swift`:777, in `inputPolicy` at :774 ✓, the protocol default at `Machine.swift:82` ✓). So "a lane per session" is a policy choice on the existing core, not a new primitive.
 
 **Where a lane would matter: the adapter's membership queue (B3, not B2).** It is one queue per land (`TransportAdapter.swift:3821–3901` ✓). A join's start item holds it until the keeper's intake, after the CanJoin resolvers (row A3). A disconnect holds it through OnLeave (row A4, `TransportAdapter.swift:1500–1528` ✓). So one slow resolver delays every session of the land (head-of-line; #1190 only lets a join's end pass other sessions' starts). That is a holding problem: once keeper calls are requests whose results come back as inputs, no step holds anything across a resolver. What is left is per-session order (start → end → disconnect of one session), which is the core's `Hold` keyed `.session(id)` (and `.player(id)` for the leave-then-clear, A4). That design belongs to B3 (membership), with its own plan; B2 doesn't touch the queue.
 
@@ -150,14 +150,26 @@ Keeper GAP? items:
 
 Every M row with a high rate and many keys (A14 = R20) already has a lane (NIO's chain). Every other M row is a lifecycle event of one land, one epoch or one (player, generation).
 
-## 3. What B2 does (unchanged from #546 §4.1, §4.3–§4.7, on #954's engine)
+## 3. What B2 does (#546 §4.1, §4.3–§4.7, on #954's engine as built)
 
 - The machine owns the sync and lag state (#546 §4.1's table), `AdapterMachine` non-generic on `LandOps` (#954 §5.3).
-- The repair (A24) and the lag sync (A25) are two trigger flows, `.uncancellable()`, under `.followUp(n)` and `.lagTimer`; every keeper act is `act(_:ifCurrent:)`, fenced at the act; every `perform` returns an input (#1207's contract).
+- The repair (A24) and the lag sync (A25) are two trigger flows, `.uncancellable()`, under `.followUp(n)` and `.lagTimer`. Every keeper act goes through `flowAct(_:_:)` (`Flow.swift`), fenced at the act. Every `perform` returns its result input, also after a refused act (the worker's contract, #1207).
 - `.backgroundIdle` and `.lagSyncRetired(generation)` barrier waits replace `backgroundSyncTasks`; `completesCancelling(by:)` for the bounded waits.
 - The sync commit is #1099's site: the D27 tripwire on it (#954 §4.8).
 - #1097 step 8: `TransportAdapter` non-generic on `LandOps`' factories; its allow-list entry is removed; the inlinable check passes with no adapter entry.
 - Membership (A1–A13), the freeze's control (A29) and the inbound deferral (A15) stay on the actor (B3, B5).
+
+### 3.1 The engine items B2 relies on
+
+Read at #1213's head 54d1fe0f (step 5a, in CI); B2 opens after it merges, and its code PR re-reads each row there.
+
+| Engine item | Where | What B2 needs | B2's use |
+|---|---|---|---|
+| The act: `flowAct(_ seam:, _ body:)` | `Flow.swift`, `TurnActor where M: FlowHost` | each keeper act of the repair and the lag pass, fenced at the act | as built |
+| The act's refusals | `flowAct`'s doc (#1181, #1213) | it refuses on the caller's cancel before the commit link, a superseded scope or a recorded failure, each leaving the open request open; a stale act can also find its request already closed (a deadline, the key's end). On a refusal the worker doesn't act or retry, and returns its result input | as built: the repair and the lag workers keep this contract |
+| A trigger refused on a draining land (D58) | `refusesDuringDrain` (default nil: a flow begun with no caller is refused at `flowBegin`, #1208) | the repair and lag triggers begin with no caller, so a drain refuses them before link 0 | as built: the default; no `runsDuringDrain()` |
+| A worker that returns no input (D60) | `FlowError.noResult(link:)`; a closed request's late nil leaves `retiring` (#1207, #1213) | a broken worker ends its instance through `onFailure` instead of waiting until the land ends | as built: the backstop; B2's tests pin that its workers never return nil |
+| `completesCancelling(by:)` | B2's own (#546 §4.6) | the bounded `.backgroundIdle` / `.lagSyncRetired` waits | **new in B2** |
 
 ## Pull requests
 
@@ -170,18 +182,24 @@ One PR per area; small same-area items batched, one commit each; the next opens 
    4. `.backgroundIdle` / `.lagSyncRetired` waits and `completesCancelling(by:)`; `waitForBackgroundSyncsForTesting` unchanged for its callers.
    5. The actor erased on `LandOps`; the allow-list entry removed.
    6. Plan and docs.
+   A/B (after the merge, on the merged SHA; never gates the GO or the merge; a regression is an issue):
+   - commits 2–4 (the repair flow, the lag flow, the barrier waits) touch the sync commit, the lag timer's passes and the background sync's waits: the small host A/B on the sync path;
+   - commit 5 (the erasure on `LandOps`) moves the adapter's calls behind an existential, the cost #1097 exists for: its own isolated A/B, so its number is attributable. If question 1 splits it into its own PR, that A/B goes with it;
+   - commits 1 and 6 (state and queries; plan and docs): none.
    Mutants (cloud): #546 §4.5's three (retire in `handleAbandoned`; nil `perform` when cancelled; count a nil filing), the fence removed, the tripwire's moved log call.
 2. **Router/host gaps: shipped.** R8, R12, R24, R26 and R27 shipped in #1216 (#1215), outside B2.
-3. **Keeper small items (its own issue).** Delete or use the unused `KeeperKey` cases. Not a B2 dependency.
+3. **Keeper small items: #1219.** Delete or use the unused `KeeperKey` cases. Not a B2 dependency.
 4. **B3's precondition, recorded for B3's plan** (no PR here): leave-before-insert (K-GAP 1) becomes a wait; the land-wide membership queue (A1) becomes per-session/per-player `Hold`s on the core, which removes the head-of-line of A3/A4; A9's one-segment invariant is pinned; A13 and A19 are decided.
 
 ## Design inputs for B3
 
 | Input | Source | What holds today | The gap | Where it belongs |
 |---|---|---|---|---|
-| Per-session lane on the core's `Hold` (P3) | P3 (§ Probes), a throwaway machine: Key `.session(Int)`, a request holding `.untilWorkerReturns(.session(1))`, `.work(s,n)` = `.normal(waitsFor: .session(s))`, queueLimit 2 | **Per-key FIFO**: work(1,1), work(1,2) parked and stepped in send order right after the worker's result released the hold. **Other keys pass**: work(2,1) stepped while session 1 was held. **`.control` bypasses**: ctl(1,9) stepped and answered while held. **queueFull**: the third parked input was refused with `TurnError.queueFull`. | **queueLimit is land-wide**: the refusal reads `rt.parkedCount >= queueLimit` (`TurnActor.swift`:430–431), and `parkedCount` is one total across all keys (`Runtime.swift`:158). One session's backlog can refuse another session's held input. An input whose key isn't held is never checked. | **Core gap (SwiftStateTurns), not the keeper's:** B3 decides between a per-key cap in the core and a land-wide limit sized for the worst case. It also picks the hold deadline that bounds a held CanJoin (the request's deadline ends the hold). |
+| Per-session lane on the core's `Hold` (P3) | P3 (§ Probes), a throwaway machine: Key `.session(Int)`, a request holding `.untilWorkerReturns(.session(1))`, `.work(s,n)` = `.normal(waitsFor: .session(s))`, queueLimit 2 | **Per-key FIFO**: work(1,1), work(1,2) parked and stepped in send order right after the worker's result released the hold. **Other keys pass**: work(2,1) stepped while session 1 was held. **`.control` bypasses**: ctl(1,9) stepped and answered while held. **queueFull**: the third parked input was refused with `TurnError.queueFull`. | **queueLimit is land-wide**: the refusal reads `rt.parkedCount >= queueLimit` (`TurnActor.swift`:430–431), and `parkedCount` is one total across all keys (`Runtime.swift`:158 at f8fc9f3a, :174 at 08a2b019). P3 shows a key's own third input refused; the cross-key refusal is this code reading, not shown by the probe. One session's backlog can refuse another session's held input. An input whose key isn't held is never checked. | **Core gap (SwiftStateTurns), not the keeper's:** B3 decides between a per-key cap in the core and a land-wide limit sized for the worst case. It also picks the hold deadline that bounds a held CanJoin (the request's deadline ends the hold). |
 
 ## Probes
+
+Probes: none — rev 0.1 folds the review: the engine names and #1213's items are read from the code (§3.1), and the A/B tier is a measurement plan, not a design point a probe settles.
 
 - `Notes/plans/probes/2026-12-09-b2-adapter-chains/P3-per-key-lane-on-the-core.md`: yes, the core's `Hold` is a per-session lane today. Parked inputs of one key step in send order once the hold ends, other keys pass, `.control` passes the hold, and a parked input past `queueLimit` is refused with `queueFull`. The gap is that the limit is land-wide (§ Design inputs for B3).
 - The inventory (§2) is a reading of the code at 08a2b019, not a probe: each row names its lines, and the PR that touches a row re-reads it.
