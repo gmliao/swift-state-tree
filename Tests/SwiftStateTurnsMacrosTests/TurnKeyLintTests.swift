@@ -217,6 +217,27 @@ private final class TurnKeyVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    /// An `==` anywhere (file scope, or a member of another type) whose operand names a
+    /// `@TurnKey` type: the compiler finds a file-scope operator as the key's `Equatable`
+    /// witness, so it replaces the synthesized one (Review r0 on #1180). One inside an extension
+    /// of the key is the extension arm's.
+    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        guard node.name.text.filter({ $0 != "`" }) == "==" else { return .visitChildren }
+        var parent = node.parent
+        while let current = parent {
+            if let ext = current.as(ExtensionDeclSyntax.self),
+               TurnKeyLint.names(ext.extendedType.trimmedDescription, oneOf: turnKeys) != nil { return .visitChildren }
+            parent = current.parent
+        }
+        for parameter in node.signature.parameterClause.parameters {
+            if let key = TurnKeyLint.names(parameter.type.trimmedDescription, oneOf: turnKeys) {
+                note(node, TurnKeyLint.equality("==", of: key))
+                break
+            }
+        }
+        return .visitChildren
+    }
+
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
         guard let key = TurnKeyLint.names(node.extendedType.trimmedDescription, oneOf: turnKeys) else { return .visitChildren }
         func scan(_ members: MemberBlockItemListSyntax) {
@@ -314,6 +335,24 @@ struct TurnKeyLintTests {
             .write(to: root.appendingPathComponent("Sources/App/NameEquality.swift"))
         let report = try await scanTurnKeys(try swiftFiles(under: root, in: ["Sources"]), under: root)
         #expect(report == ["Sources/App/NameEquality.swift:2: \(TurnKeyLint.equality("==", of: "Name"))"])
+    }
+
+    @Test("Refused: an == at file scope or in another type whose operand is a @TurnKey type (Review r0 on #1180)")
+    func fileScopeEquality() {
+        let source = """
+            @TurnKey
+            struct Name: Hashable, Sendable { let raw: String }
+            func == (a: Name, b: Name) -> Bool { true }
+            enum Helpers {
+                static func == (lhs: Name, rhs: Name) -> Bool { true }
+            }
+            func == (a: Other, b: Other) -> Bool { true }
+            """
+        let keys = TurnKeyLint.turnKeyNames(in: source)
+        #expect(TurnKeyLint.findings(in: source, path: "Sources/App/Keys.swift", turnKeys: keys) == [
+            PlainDataFinding(line: 3, message: TurnKeyLint.equality("==", of: "Name")),
+            PlainDataFinding(line: 5, message: TurnKeyLint.equality("==", of: "Name")),
+        ])
     }
 
     @Test("Refused outside the core: a hand-written conformance, its witness, the helper, an alias", arguments: [
