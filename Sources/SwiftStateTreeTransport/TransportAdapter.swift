@@ -74,8 +74,8 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A public `registerSession` (#531), after it read the keeper's entry and before it acts
     /// on what it read.
     case registrationAfterKeeperRead
-    /// An operation in the membership queue, behind every earlier one, before it waits for them:
-    /// the event that it is queued (#531).
+    /// An operation in the membership queue, after its place in the queue is taken
+    /// (`enqueueMembership`), before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
     /// A registration (#531), before it records the session's connection generation (and, with
     /// a `WebSocketTransport`, before that transport's await).
@@ -2666,7 +2666,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // disconnect and registration would wait behind it.
         // 1. Start, in the queue: the checks, the attempt's record, and the keeper's join up to
         //    its intake. It also starts the attempt's completion.
-        let completion = try await enqueueMembership(.joinStart, {
+        let completion = try await enqueueMembership(.joinStart(sessionID), {
             await self.startJoinQueued(
                 playerSession: playerSession,
                 clientID: clientID,
@@ -2772,7 +2772,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             // On the adapter, in the segment that resumes with the keeper's answer.
             self.joinAttempts[sessionID]?.keeperReturned = true
             await self.holds.at(.keeperJoinOutcome)
-            return try await self.enqueueMembership(.joinEnd, {
+            return try await self.enqueueMembership(.joinEnd(sessionID), {
                 try await self.finishJoinQueued(ended, clientID: clientID, sessionID: sessionID)
             })
         }
@@ -3818,26 +3818,36 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// What a membership-queue item is, for the queue's order.
-    enum MembershipItemKind {
-        /// A join's start (`startJoinQueued`).
-        case joinStart
-        /// A join's end (`finishJoinQueued`), queued when the keeper's join has returned.
-        case joinEnd
+    enum MembershipItemKind: Equatable {
+        /// A join's start (`startJoinQueued`) for the session.
+        case joinStart(SessionID)
+        /// A join's end (`finishJoinQueued`) for the session, queued when the keeper's join has
+        /// returned.
+        case joinEnd(SessionID)
         /// Anything else: a disconnect, a registration, a flip timeout.
         case other
+
+        /// Whether a join's end of `sessionID` may be placed ahead of this item: only a start of
+        /// another session.
+        func isPassable(byEndOf sessionID: SessionID) -> Bool {
+            if case .joinStart(let session) = self { return session != sessionID }
+            return false
+        }
     }
 
     /// Runs `operation` as an item of the membership queue, after the items ahead of it.
     ///
     /// The order (#1190's follow-up, the maintainer's decision on #1190): items are first in
-    /// first out, except that a join's end goes ahead of the join starts queued after the last
-    /// item that isn't a start. A join's end is work in flight, and a burst of new joins
-    /// (each holding the queue while its CanJoin resolvers run) would otherwise hold every
-    /// answer to the burst's end. An end never moves past a disconnect, a registration or any
-    /// other item that isn't a start, so what a connection's disconnect finds is unchanged;
-    /// ends keep their order among themselves. No item waits forever: an end comes from a
-    /// start that has already run, so the starts it passes wait at most for the ends of the
-    /// joins already started.
+    /// first out, except that a join's end goes ahead of the starts of other sessions queued
+    /// after the last item it may not pass. A join's end is work in flight, and a burst of new
+    /// joins (each holding the queue while its CanJoin resolvers run) would otherwise hold
+    /// every answer to the burst's end. An end never moves past a disconnect, a registration,
+    /// another end or any other item that isn't a start, nor past a start of its own session,
+    /// so each connection's own order is unchanged: a second join of the session queued before
+    /// the end still finds the first attempt's record and is refused, as one attempt per
+    /// session at a time requires. Ends keep their order among themselves. The priority never
+    /// starves a start: an end comes from a start that has already run, so the starts it
+    /// passes wait at most for the ends of the joins already started.
     ///
     /// The place is taken in this segment; the item runs in a task of its own, which the
     /// caller's cancel doesn't reach.
@@ -3847,9 +3857,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     ) async throws -> T {
         nextMembershipItemID += 1
         let id = nextMembershipItemID
-        let place = kind == .joinEnd
-            ? (membershipWaiting.lastIndex { $0.kind != .joinStart }.map { $0 + 1 } ?? 0)
-            : membershipWaiting.count
+        let place: Int
+        if case .joinEnd(let session) = kind {
+            place = membershipWaiting.lastIndex { !$0.kind.isPassable(byEndOf: session) }.map { $0 + 1 } ?? 0
+        } else {
+            place = membershipWaiting.count
+        }
         membershipWaiting.insert((id: id, kind: kind), at: place)
         let task: Task<T, Error> = Task {
             await self.holds.at(.membershipQueued)

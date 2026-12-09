@@ -169,6 +169,8 @@ private func enqueueMembership<T>(
 }
 ```
 
+> **Since #1196:** the chain of tasks above is replaced by an explicit waiting list with one item running at a time, and a join's end goes ahead of the queued starts of other sessions (`TransportAdapter.enqueueMembership`, whose doc states the order).
+
 **Step 3: Wire queue + membership version into join/leave**
 
 ```swift
@@ -341,3 +343,7 @@ When `cost_per_tick × rooms` exceeds the system’s tick budget, the backlog gr
 - leave while async send in-flight → version stamp drops stale send
 - leave then rejoin quickly → old targeted events not delivered
 - reevaluation/resolver results → commit only if membership version unchanged
+
+## Probes
+
+Probes: none — a pointer from Step 2's sketch to the queue as built since #1196; the order's cases are #1196's.
