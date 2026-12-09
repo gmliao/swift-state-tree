@@ -1695,6 +1695,46 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("#1213: a refused registration's resume after a recorded failure reads no host predicate (D48)")
+    func aRefusedResumeAfterARecordedFailure() async throws {
+        let cancel = OneShotHook()
+        let gate: FlowLink<FlowProbeMachine> = .gate("first wait", maxRuns: 1) { _, _, _ in
+            cancel.runOnce()
+            return .wait("leave", timeout: nil)
+        }
+        let actor = FlowProbeActor([definition([intake(), gate])])
+        let fixture = actor.fixture
+        defer { fixture.open("resume hold") }
+        let caller = Task {
+            await fixture.wait("send call")
+            return try await actor.sendAndWait(.hostStep { model, turn in
+                model.flowBegin(0, caller: turn.input, value: 7, &turn)
+                turn.start(.land)
+                turn.request(.block("resume hold"), for: .land,
+                             holding: .untilRequestCloses(.flow(FlowInstanceID(raw: 1)), deadline: .seconds(10)))
+            }, cancellation: .cancelsCall)
+        }
+        cancel.install { caller.cancel() }
+        fixture.open("send call")
+        try #require(await fixture.reach("at resume hold"))
+        try #require(await actor.flows.records.values.first?.waitFailed != nil)
+        #expect(await actor.barrierWaiters == 0)
+        #expect(await answer(caller) == "cancelled", "the caller's hop withdraws it while the resume is held")
+        actor.board.fail("review failure")
+        await actor.send(.check)
+        #expect(await actor.flows.landFailure == "review failure")
+        fixture.open("resume hold")
+        try #require(await fixture.reach("resumed #1"))
+        let counts = actor.board.meter.snapshot
+        #expect(counts.drains == 0)
+        #expect(counts.flags == 0)
+        #expect(counts.definitions == 0)
+        #expect(await actor.flows.records.values.first?.awaitingEnd == true)
+        #expect(await actor.reservations == 1)
+        await actor.send(.end)
+        #expect(await actor.reservations == 0)
+    }
+
     @Test("#1213: a fresh no-waiter refusal after a post-commit cancel still runs onCancelled's cleanup")
     func aFreshNoWaiterRefusalKeepsTheCancelCleanup() async throws {
         let drains = Count()
@@ -1795,6 +1835,30 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.endedTwice == 0)
         #expect(await actor.pendingWork(.requests) == 0)
         await actor.send(.end)
+    }
+
+    @Test("#1213: a nil after a recorded failure consumes its open request and reads no host predicate (D48)")
+    func aNilAfterARecordedFailureReadsNoHost() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, returnsNil: .always) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([intake(), link])])
+        defer { actor.fixture.open("work") }
+        let caller = call(actor, 7)
+        try #require(await actor.fixture.reach("at work"))
+        actor.board.fail("review failure")
+        await actor.send(.check)
+        #expect(await actor.flows.landFailure == "review failure")
+        actor.fixture.open("work")
+        try #require(await actor.fixture.reach("abandoned noResult #1"))
+        let counts = actor.board.meter.snapshot
+        #expect(counts.drains == 0)
+        #expect(counts.flags == 0)
+        #expect(counts.definitions == 0)
+        #expect(await actor.flows.records.values.first?.awaitingEnd == true)
+        await actor.send(.end)
+        #expect(await answer(caller) == "\(FlowError.landFailed("review failure"))")
     }
 
     @Test("#1213: a cancel before its hop during a wake's re-filing keeps the peer's superseded answer")
