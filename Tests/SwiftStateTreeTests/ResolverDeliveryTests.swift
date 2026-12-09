@@ -260,6 +260,10 @@ struct ResolverDeliveryTests {
 
         // Same player, client and session: only the entry's generation tells them apart.
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
+        // The re-join waits for the leave's input to apply (#1097 step 6): on a tick land, a
+        // tick. Stepped by hand here: the action's resolver is still held, so the land doesn't
+        // settle.
+        if tick { await keeper.stepTickOnce() }
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         DeliveryGates.gate(amount).release()
         await expectSenderSuperseded(held)
@@ -362,6 +366,9 @@ struct ResolverDeliveryTests {
         guard let rejected = await sendHeld(keeper, amount: rejectedKey) else { return }
         await keeper.stepTickOnce()
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
+        // The re-join waits for the leave's input to apply (#1097 step 6): a tick, stepped by
+        // hand while the action's resolver is held.
+        await keeper.stepTickOnce()
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         _ = try await keeper.handleActionEnvelope(plain(7), playerID: p2, clientID: c2, sessionID: s2)
         DeliveryGates.gate(rejectedKey).release()

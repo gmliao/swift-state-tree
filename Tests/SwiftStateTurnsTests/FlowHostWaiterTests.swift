@@ -54,7 +54,7 @@ private actor HostWaiterActor: TurnActor {
     var strayFlowWaits: Int { core.read { $0.flows.strayFlowWaits } }
     var flowsOnRecord: Int { core.read { $0.flows.records.count } }
     /// The removed registrations the core holds for the engine's lost-wait check.
-    var journaledRemovals: Int { core.rt.barrierRemovals.count + core.rt.barrierRemovalsHeld.count }
+    var journaledRemovals: Int { core.rt.barrierRemovals.count + core.rt.barrierRemovalsHeld.values.reduce(0) { $0 + $1.count } }
     /// The engine's exit log, a debug build's witness (empty in a release build).
     var exitLog: [String] {
         #if DEBUG
@@ -159,7 +159,8 @@ struct FlowHostWaiterTests {
     /// The lost-wait check's journal holds the removals of the waits the engine filed, and
     /// nothing of the host's own: with a flow parked and no engine step, a host's waits coming
     /// and going leave it empty (it would otherwise grow until the next engine step).
-    @Test("A host's own waits released while a flow is parked leave nothing in the lost-wait journal")
+    @Test("A host's own waits released while a flow is parked leave nothing in the lost-wait journal",
+          .enabled(if: lostWaitCheckIsBuilt, "the lost-wait journal is a debug build's"))
     func hostsRemovalsAreNotJournaled() async throws {
         let actor = HostWaiterActor()
         let flow = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }

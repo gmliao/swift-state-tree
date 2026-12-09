@@ -202,6 +202,20 @@ private struct ReplacedJoinFixture {
         }
     }
 
+    /// A join that kicks an entry whose OnLeave is queued, or that finds a leave in flight, is
+    /// answered only after that leave's input applied (#1097 step 6): on a tick land the test
+    /// steps that tick. On a tickless land the leave applies in its own input turn.
+    func joinStepping(_ client: ClientID, _ session: SessionID) async throws {
+        guard tick else { return try await join(client, session) }
+        try await joinSteppingTicks(keeper) { try await self.join(client, session) }
+    }
+
+    /// A stepper for joins that will wait for a leave's apply, made before the test releases
+    /// that leave; nil on a tickless land, where nothing is stepped.
+    func stepper() async -> JoinTickStepper<ReplacedJoinState>? {
+        tick ? await JoinTickStepper(keeper) : nil
+    }
+
     /// The join in a task; its error, or nil when it returned.
     func joinInTask(_ client: ClientID, _ session: SessionID) -> Task<(any Error)?, Never> {
         Task {
@@ -375,7 +389,7 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(errorA == nil, "A's join \(describe(errorA))")
         await f.settle()
 
-        try await f.join(clientB, SessionID("s-b"))
+        try await f.joinStepping(clientB, SessionID("s-b"))
         await f.settle()
 
         #expect(await f.log == ["join:\(clientA.rawValue)", "leave:\(clientA.rawValue)", "join:\(clientB.rawValue)"])
@@ -477,7 +491,8 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.log == [])
 
         // The append cleared A's pending mark: the kick appends A's OnLeave behind its OnJoin.
-        try await f.join(clientB, SessionID("s-b"))
+        // B is answered after the tick that applies both (#1097 step 6).
+        try await f.joinStepping(clientB, SessionID("s-b"))
         await f.settle()
 
         let log = await f.log
@@ -549,9 +564,12 @@ struct JoinReplacedDuringOnJoinTests {
         }
         #expect(await keeper.playerCount() == 0)
 
-        // A's OnLeave is appended: C resumes after it; B's kick returns. C arrived later, so B is
-        // refused and C joins. The OnLeave comes before C's OnJoin (#943).
+        // A's OnLeave is appended, and B's kick returns: C arrived later, so B is refused. C
+        // resumes once that OnLeave applied (#1097 step 6), and joins. The OnLeave comes before
+        // C's OnJoin (#943).
+        let stepper = await f.stepper()
         leaveGate.release()
+        try await stepper?.step(untilAnswered: 2)
         guard let errorB = await valueWithinHangBound(joinB), let errorC = await valueWithinHangBound(joinC) else {
             Issue.record("tick=\(tick) reporting=\(reporting): a join didn't end")
             return
@@ -600,7 +618,9 @@ struct JoinReplacedDuringOnJoinTests {
         }
 
         // A's leave ends: all three resume, and only D, the latest arrival, inserts.
+        let stepper = await f.stepper()
         leaveAGate.release()
+        try await stepper?.step(untilAnswered: 3)
         guard let errorB = await valueWithinHangBound(joinB),
               let errorC = await valueWithinHangBound(joinC),
               let errorD = await valueWithinHangBound(joinD) else {
@@ -712,7 +732,9 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.playerCount() == 0)
         #expect(await f.keeper.leavesInFlightForTesting()[f.player] != nil)
 
+        let stepper = await f.stepper()
         gate.release()
+        try await stepper?.step()
         guard let leaveError = await valueWithinHangBound(leaveA), let errorC = await valueWithinHangBound(joinC) else {
             Issue.record("tick=\(tick) reporting=\(reporting): A's leave or C's join didn't end")
             return
@@ -740,7 +762,9 @@ struct JoinReplacedDuringOnJoinTests {
             Issue.record("tick=\(tick) reporting=\(reporting): D never waited")
             return
         }
+        let stepper = await f.stepper()
         gate.release()
+        try await stepper?.step(untilAnswered: 2)
         guard await valueWithinHangBound(leaveA) != nil,
               let errorC = await valueWithinHangBound(joinC),
               let errorD = await valueWithinHangBound(joinD) else {
@@ -824,7 +848,9 @@ struct JoinReplacedDuringOnJoinTests {
         let path = tempRecordPath("w9")
         defer { try? FileManager.default.removeItem(atPath: path) }
         guard let (leaveA, joinC) = try await rejoinWaitingForTheLeave(f, clientA: clientA, sessionA: SessionID("s-a"), leaveGate: gate, clientC: clientC, sessionC: sessionC) else { return }
+        let stepper = await f.stepper()
         gate.release()
+        try await stepper?.step()
         guard await valueWithinHangBound(leaveA) != nil, let errorC = await valueWithinHangBound(joinC) else {
             Issue.record("tick=\(tick): A's leave or C's join didn't end")
             return

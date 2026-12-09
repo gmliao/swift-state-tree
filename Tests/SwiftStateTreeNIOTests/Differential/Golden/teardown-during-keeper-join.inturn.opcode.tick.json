@@ -1,7 +1,7 @@
 {
   "cell" : "inturn.opcode.tick",
   "recordedWith" : {
-    "commit" : "978bd25483ddfb0dda7ec0273a46bfe2b876ce5c",
+    "commit" : "ea46e763eca4e20298fea9373a63c959a30b1ec0",
     "toolchain" : "Linux x86_64 Swift version 6.4.3 (swift-6.4.3-RELEASE)"
   },
   "result" : {
@@ -98,11 +98,11 @@
               }
             },
             {
-              "bytes" : "WzEsNSxbIlwvY291bnRlciIsMSwwXSxbIlwvbm90ZXMiLDEseyJwYSI6ImpvaW5lZCJ9XSxbIlwvcGxheWVycyIsMSxbInBiIiwicGEiXV0sWyJcL3RpY2tzIiwxLDNdXQ==",
+              "bytes" : "WzEsNyxbIlwvY291bnRlciIsMSwwXSxbIlwvbm90ZXMiLDEseyJwYSI6ImpvaW5lZCJ9XSxbIlwvcGxheWVycyIsMSxbInBiIiwicGEiXV0sWyJcL3RpY2tzIiwxLDRdXQ==",
               "decoded" : {
                 "json" : [
                   1,
-                  5,
+                  7,
                   [
                     "/counter",
                     1,
@@ -126,7 +126,7 @@
                   [
                     "/ticks",
                     1,
-                    3
+                    4
                   ]
                 ]
               }
@@ -158,11 +158,11 @@
               }
             },
             {
-              "bytes" : "WzIsNyxbIlwvY291bnRlciIsMSwxXSxbIlwvbm90ZXNcL3BhIiwxLCJidW1wZWQgMSJdLFsiXC90aWNrcyIsMSw0XV0=",
+              "bytes" : "WzIsOSxbIlwvY291bnRlciIsMSwxXSxbIlwvbm90ZXNcL3BhIiwxLCJidW1wZWQgMSJdLFsiXC90aWNrcyIsMSw1XV0=",
               "decoded" : {
                 "json" : [
                   2,
-                  7,
+                  9,
                   [
                     "/counter",
                     1,
@@ -176,7 +176,7 @@
                   [
                     "/ticks",
                     1,
-                    4
+                    5
                   ]
                 ]
               }
@@ -264,15 +264,44 @@
               }
             },
             {
-              "bytes" : "WzIsNSxbIlwvdGlja3MiLDEsM11d",
+              "bytes" : "WzIsNSxbIlwvcGxheWVycyIsMSxbInBiIl1dLFsiXC90aWNrcyIsMSwzXV0=",
               "decoded" : {
                 "json" : [
                   2,
                   5,
                   [
+                    "/players",
+                    1,
+                    [
+                      "pb"
+                    ]
+                  ],
+                  [
                     "/ticks",
                     1,
                     3
+                  ]
+                ]
+              }
+            },
+            {
+              "bytes" : "WzIsNyxbIlwvcGxheWVycyIsMSxbInBiIiwicGEiXV0sWyJcL3RpY2tzIiwxLDRdXQ==",
+              "decoded" : {
+                "json" : [
+                  2,
+                  7,
+                  [
+                    "/players",
+                    1,
+                    [
+                      "pb",
+                      "pa"
+                    ]
+                  ],
+                  [
+                    "/ticks",
+                    1,
+                    4
                   ]
                 ]
               }
@@ -292,11 +321,11 @@
               }
             },
             {
-              "bytes" : "WzIsNyxbIlwvY291bnRlciIsMSwxXSxbIlwvdGlja3MiLDEsNF1d",
+              "bytes" : "WzIsOSxbIlwvY291bnRlciIsMSwxXSxbIlwvdGlja3MiLDEsNV1d",
               "decoded" : {
                 "json" : [
                   2,
-                  7,
+                  9,
                   [
                     "/counter",
                     1,
@@ -305,7 +334,7 @@
                   [
                     "/ticks",
                     1,
-                    4
+                    5
                   ]
                 ]
               }
@@ -318,7 +347,7 @@
       }
     },
     "record" : {
-      "bytes" : "U1NUUgMFAAABQoSlY29kZWOkbm9uZaZmb3JtYXSjMy41pGtpbmSmaGVhZGVyqG1ldGFkYXRhi6ljcmVhdGVkQXS0MjAyNy0wMS0xNVQwODowMDowMFqwbGFuZERlZmluaXRpb25JRKxkaWZmZXJlbnRpYWymbGFuZElEsGRpZmZlcmVudGlhbDpvbmWobGFuZFR5cGWsZGlmZmVyZW50aWFsqG1ldGFkYXRhgK9wYXlsb2FkRW5jb2RpbmekanNvbrFyZWNvcmRzU3luY1N0cmVhbcOncm5nU2VlZLAzNTA0YmUzODVkMzllOWYysXNjaGVtYUZpbmdlcnByaW50sDU2NDZkMzcwYzlmNDQ2MWGqc3luY0NvbmZpZ4KsZnVsbFNuYXBzaG90wrRtZXJnZWRCcm9hZGNhc3RGcmFtZcKndmVyc2lvbqMzLjcAAAL/iKRraW5kpHR1cm6vbGlmZWN5Y2xlRXZlbnRzkYuoY2xpZW50SUSiYzGoZGV2aWNlSUSiYzGnaXNHdWVzdMKka2luZKRqb2luqG1ldGFkYXRhgbNzdGF0ZVVwZGF0ZUZlYXR1cmVz2TxbInBhdGhJbmRleCIsICJmaWVsZE1lcmdlIiwgInN5bmNTZXF1ZW5jZSIsICJyb3dBZGRyZXNzaW5nIl2ocGxheWVySUSicGKucmVzb2x2ZWRBdFRpY2v/r3Jlc29sdmVyT3V0cHV0c4Coc2VxdWVuY2UAqXNlc3Npb25JRKNzLWKmdGlja0lkALRzZXF1ZW5jZUJlZm9yZUlucHV0cwG5c2VxdWVuY2VCZWZvcmVUaWNrSGFuZGxlcgGpc3RhdGVIYXNosDU0N2QwZWQ5ZDRkODBjNzirc3luY01hcmtlcnORh6RraW5kpHNlZWSub2JzZXJ2ZWRUaWNrSWQAqHBsYXllcklEonBipnJlam9pbsKoc2VxdWVuY2UBq3N0cmVhbUluZGV4Aah2aWV3SGFzaLA2NjAyMDlkYmFlZWY5NDdkq3N5bmNPdXRwdXRzkomtYnJvYWRjYXN0SGFzaLBhOGM3ZjgzMjI4MWEzOWM1sGVuY29kZURyb3BTY29wZXOQr2V4dHJhY3Rpb25Ecm9wc4ClaW5kZXgArm9ic2VydmVkVGlja0lkAK1wZXJQbGF5ZXJIYXNosGE4YzdmODMyMjgxYTM5YzWoc2VxdWVuY2UBq3N0cmVhbUluZGV4AKh0dXJuS2luZKR0aWNria1icm9hZGNhc3RIYXNosGE4YzdmODMyMjgxYTM5YzWwZW5jb2RlRHJvcFNjb3Blc5CvZXh0cmFjdGlvbkRyb3BzgKVpbmRleAGub2JzZXJ2ZWRUaWNrSWQArXBlclBsYXllckhhc2iwYThjN2Y4MzIyODFhMzljNahzZXF1ZW5jZQGrc3RyZWFtSW5kZXgCqHR1cm5LaW5kqHN5bmNPbmx5pnRpY2tJZAAAAAM2iKRraW5kpHR1cm6vbGlmZWN5Y2xlRXZlbnRzkYuoY2xpZW50SUSiYzKoZGV2aWNlSUSiYzKnaXNHdWVzdMKka2luZKRqb2luqG1ldGFkYXRhgbNzdGF0ZVVwZGF0ZUZlYXR1cmVz2TxbInBhdGhJbmRleCIsICJmaWVsZE1lcmdlIiwgInN5bmNTZXF1ZW5jZSIsICJyb3dBZGRyZXNzaW5nIl2ocGxheWVySUSicGGucmVzb2x2ZWRBdFRpY2sAr3Jlc29sdmVyT3V0cHV0c4Coc2VxdWVuY2UBqXNlc3Npb25JRKNzLWGmdGlja0lkAbRzZXF1ZW5jZUJlZm9yZUlucHV0cwK5c2VxdWVuY2VCZWZvcmVUaWNrSGFuZGxlcgKpc3RhdGVIYXNosGFkZjVlOTVmNzBlYTI3NDirc3luY01hcmtlcnOSh6RraW5kpHNlZWSub2JzZXJ2ZWRUaWNrSWQBqHBsYXllcklEonBhpnJlam9pbsKoc2VxdWVuY2UCq3N0cmVhbUluZGV4BKh2aWV3SGFzaLA1NjQ5ZmFlYmVkYzM3MzNmhaRraW5kpWNsZWFyqHBsYXllcklEonBhpnJlam9pbsKoc2VxdWVuY2UEq3N0cmVhbUluZGV4BqtzeW5jT3V0cHV0c5KJrWJyb2FkY2FzdEhhc2iwZTFjMmJlODMyYmFmNWFmMbBlbmNvZGVEcm9wU2NvcGVzkK9leHRyYWN0aW9uRHJvcHOApWluZGV4AK5vYnNlcnZlZFRpY2tJZAGtcGVyUGxheWVySGFzaLA0MGYxNzZlNmQ5YzY1MzU5qHNlcXVlbmNlAqtzdHJlYW1JbmRleAOodHVybktpbmSkdGlja4mtYnJvYWRjYXN0SGFzaLBhOGM3ZjgzMjI4MWEzOWM1sGVuY29kZURyb3BTY29wZXOQr2V4dHJhY3Rpb25Ecm9wc4ClaW5kZXgBrm9ic2VydmVkVGlja0lkAa1wZXJQbGF5ZXJIYXNosGE4YzdmODMyMjgxYTM5YzWoc2VxdWVuY2UCq3N0cmVhbUluZGV4Bah0dXJuS2luZKhzeW5jT25seaZ0aWNrSWQBAAAD1oika2luZKR0dXJur2xpZmVjeWNsZUV2ZW50c5KLqGNsaWVudElEomMyqGRldmljZUlEomMyp2lzR3Vlc3TCpGtpbmSlbGVhdmWobWV0YWRhdGGBs3N0YXRlVXBkYXRlRmVhdHVyZXPZPFsicGF0aEluZGV4IiwgImZpZWxkTWVyZ2UiLCAic3luY1NlcXVlbmNlIiwgInJvd0FkZHJlc3NpbmciXahwbGF5ZXJJRKJwYa5yZXNvbHZlZEF0VGljawGvcmVzb2x2ZXJPdXRwdXRzgKhzZXF1ZW5jZQKpc2Vzc2lvbklEo3MtYaZ0aWNrSWQCi6hjbGllbnRJRKJjM6hkZXZpY2VJRKJjM6dpc0d1ZXN0wqRraW5kpGpvaW6obWV0YWRhdGGBs3N0YXRlVXBkYXRlRmVhdHVyZXPZPFsicGF0aEluZGV4IiwgImZpZWxkTWVyZ2UiLCAic3luY1NlcXVlbmNlIiwgInJvd0FkZHJlc3NpbmciXahwbGF5ZXJJRKJwYa5yZXNvbHZlZEF0VGljawGvcmVzb2x2ZXJPdXRwdXRzgKhzZXF1ZW5jZQOpc2Vzc2lvbklEpHMtYTKmdGlja0lkArRzZXF1ZW5jZUJlZm9yZUlucHV0cwS5c2VxdWVuY2VCZWZvcmVUaWNrSGFuZGxlcgSpc3RhdGVIYXNosGI4OWQxMjVmNzc4MzFhOTerc3luY01hcmtlcnORh6RraW5kpHNlZWSub2JzZXJ2ZWRUaWNrSWQCqHBsYXllcklEonBhpnJlam9pbsOoc2VxdWVuY2UEq3N0cmVhbUluZGV4CKh2aWV3SGFzaLAzNzRmMzNlMmUyZDQyOTFlq3N5bmNPdXRwdXRzkomtYnJvYWRjYXN0SGFzaLBmNTM0YzBhZGU4Njk2MjdisGVuY29kZURyb3BTY29wZXOQr2V4dHJhY3Rpb25Ecm9wc4ClaW5kZXgArm9ic2VydmVkVGlja0lkAq1wZXJQbGF5ZXJIYXNosGY2MzIyMmUzMzA1ZWE0MGGoc2VxdWVuY2UEq3N0cmVhbUluZGV4B6h0dXJuS2luZKR0aWNria1icm9hZGNhc3RIYXNosGE4YzdmODMyMjgxYTM5YzWwZW5jb2RlRHJvcFNjb3Blc5CvZXh0cmFjdGlvbkRyb3BzgKVpbmRleAGub2JzZXJ2ZWRUaWNrSWQCrXBlclBsYXllckhhc2iwYThjN2Y4MzIyODFhMzljNahzZXF1ZW5jZQSrc3RyZWFtSW5kZXgJqHR1cm5LaW5kqHN5bmNPbmx5pnRpY2tJZAIAAAJoiadhY3Rpb25zkYmoY2xpZW50SUSiYzOka2luZKZhY3Rpb26ncGF5bG9hZMQMeyJhbW91bnQiOjF9qHBsYXllcklEonBhrnJlc29sdmVkQXRUaWNrAq9yZXNvbHZlck91dHB1dHOAqHNlcXVlbmNlBKlzZXNzaW9uSUSkcy1hMq50eXBlSWRlbnRpZmllcq5EaWZmQnVtcEFjdGlvbqRraW5kpHR1cm60c2VxdWVuY2VCZWZvcmVJbnB1dHMFuXNlcXVlbmNlQmVmb3JlVGlja0hhbmRsZXIGrHNlcnZlckV2ZW50c5GGpGtpbmSrc2VydmVyRXZlbnSncGF5bG9hZIKiYnmicGGnY291bnRlcgGoc2VxdWVuY2UFpnRhcmdldIKjaWRzkKRraW5ko2FsbKZ0aWNrSWQDrnR5cGVJZGVudGlmaWVyqkRpZmZCdW1wZWSpc3RhdGVIYXNosGQxMGVmYjhkNjIwMjMwMzKrc3luY01hcmtlcnORhaRraW5kpWNsZWFyqHBsYXllcklEonBhpnJlam9pbsKoc2VxdWVuY2UHq3N0cmVhbUluZGV4C6tzeW5jT3V0cHV0c5GJrWJyb2FkY2FzdEhhc2iwMTJlOWE4MmRkOWJkZjEyNrBlbmNvZGVEcm9wU2NvcGVzkK9leHRyYWN0aW9uRHJvcHOApWluZGV4AK5vYnNlcnZlZFRpY2tJZAOtcGVyUGxheWVySGFzaLBhMDU4NzIxMDg1ZTQxZDFkqHNlcXVlbmNlBqtzdHJlYW1JbmRleAqodHVybktpbmSoc3luY09ubHmmdGlja0lkAwAAAtiIpGtpbmSkdHVybq9saWZlY3ljbGVFdmVudHORi6hjbGllbnRJRKJjM6hkZXZpY2VJRKJjM6dpc0d1ZXN0wqRraW5kpWxlYXZlqG1ldGFkYXRhgbNzdGF0ZVVwZGF0ZUZlYXR1cmVz2TxbInBhdGhJbmRleCIsICJmaWVsZE1lcmdlIiwgInN5bmNTZXF1ZW5jZSIsICJyb3dBZGRyZXNzaW5nIl2ocGxheWVySUSicGGucmVzb2x2ZWRBdFRpY2sDr3Jlc29sdmVyT3V0cHV0c4Coc2VxdWVuY2UGqXNlc3Npb25JRKRzLWEypnRpY2tJZAS0c2VxdWVuY2VCZWZvcmVJbnB1dHMHuXNlcXVlbmNlQmVmb3JlVGlja0hhbmRsZXIHqXN0YXRlSGFzaLA4ZDEyNGJjYmI0MzJkN2M1q3N5bmNNYXJrZXJzkYWka2luZKVjbGVhcqhwbGF5ZXJJRKJwYqZyZWpvaW7CqHNlcXVlbmNlCKtzdHJlYW1JbmRleA6rc3luY091dHB1dHOSia1icm9hZGNhc3RIYXNosDZhMGUzMWYxNDdkYzhlOGWwZW5jb2RlRHJvcFNjb3Blc5CvZXh0cmFjdGlvbkRyb3BzgKVpbmRleACub2JzZXJ2ZWRUaWNrSWQErXBlclBsYXllckhhc2iwYzU4NGY5MGRkYjQ2MmFiM6hzZXF1ZW5jZQerc3RyZWFtSW5kZXgMqHR1cm5LaW5kpHRpY2uJrWJyb2FkY2FzdEhhc2iwYThjN2Y4MzIyODFhMzljNbBlbmNvZGVEcm9wU2NvcGVzkK9leHRyYWN0aW9uRHJvcHOApWluZGV4Aa5vYnNlcnZlZFRpY2tJZAStcGVyUGxheWVySGFzaLBhOGM3ZjgzMjI4MWEzOWM1qHNlcXVlbmNlB6tzdHJlYW1JbmRleA2odHVybktpbmSoc3luY09ubHmmdGlja0lkBAAAAUaGpGtpbmSkdHVybq9saWZlY3ljbGVFdmVudHORi6hjbGllbnRJRKJjMahkZXZpY2VJRKJjMadpc0d1ZXN0wqRraW5kpWxlYXZlqG1ldGFkYXRhgbNzdGF0ZVVwZGF0ZUZlYXR1cmVz2TxbInBhdGhJbmRleCIsICJmaWVsZE1lcmdlIiwgInN5bmNTZXF1ZW5jZSIsICJyb3dBZGRyZXNzaW5nIl2ocGxheWVySUSicGKucmVzb2x2ZWRBdFRpY2sEr3Jlc29sdmVyT3V0cHV0c4Coc2VxdWVuY2UHqXNlc3Npb25JRKNzLWKmdGlja0lkBbRzZXF1ZW5jZUJlZm9yZUlucHV0cwi5c2VxdWVuY2VCZWZvcmVUaWNrSGFuZGxlcgipc3RhdGVIYXNosDRhMWVlODI2OThmMWFiYzmmdGlja0lkBQAAAIuEpGtpbmSkdHVybq9saWZlY3ljbGVFdmVudHORhqRraW5kqHNodXRkb3duqG1ldGFkYXRhgK5yZXNvbHZlZEF0VGljawWvcmVzb2x2ZXJPdXRwdXRzgKhzZXF1ZW5jZQimdGlja0lkBqlzdGF0ZUhhc2iwNGExZWU4MjY5OGYxYWJjOaZ0aWNrSWQGAAAAPoWoY29tcGxldGXDpGtpbmSmZm9vdGVyqW1heFRpY2tJZAavc3luY1N0cmVhbUNvdW50D6l0dXJuQ291bnQH",
+      "bytes" : "U1NUUgMFAAABQoSlY29kZWOkbm9uZaZmb3JtYXSjMy41pGtpbmSmaGVhZGVyqG1ldGFkYXRhi6ljcmVhdGVkQXS0MjAyNy0wMS0xNVQwODowMDowMFqwbGFuZERlZmluaXRpb25JRKxkaWZmZXJlbnRpYWymbGFuZElEsGRpZmZlcmVudGlhbDpvbmWobGFuZFR5cGWsZGlmZmVyZW50aWFsqG1ldGFkYXRhgK9wYXlsb2FkRW5jb2RpbmekanNvbrFyZWNvcmRzU3luY1N0cmVhbcOncm5nU2VlZLAzNTA0YmUzODVkMzllOWYysXNjaGVtYUZpbmdlcnByaW50sDU2NDZkMzcwYzlmNDQ2MWGqc3luY0NvbmZpZ4KsZnVsbFNuYXBzaG90wrRtZXJnZWRCcm9hZGNhc3RGcmFtZcKndmVyc2lvbqMzLjcAAAL/iKRraW5kpHR1cm6vbGlmZWN5Y2xlRXZlbnRzkYuoY2xpZW50SUSiYzGoZGV2aWNlSUSiYzGnaXNHdWVzdMKka2luZKRqb2luqG1ldGFkYXRhgbNzdGF0ZVVwZGF0ZUZlYXR1cmVz2TxbInBhdGhJbmRleCIsICJmaWVsZE1lcmdlIiwgInN5bmNTZXF1ZW5jZSIsICJyb3dBZGRyZXNzaW5nIl2ocGxheWVySUSicGKucmVzb2x2ZWRBdFRpY2v/r3Jlc29sdmVyT3V0cHV0c4Coc2VxdWVuY2UAqXNlc3Npb25JRKNzLWKmdGlja0lkALRzZXF1ZW5jZUJlZm9yZUlucHV0cwG5c2VxdWVuY2VCZWZvcmVUaWNrSGFuZGxlcgGpc3RhdGVIYXNosDU0N2QwZWQ5ZDRkODBjNzirc3luY01hcmtlcnORh6RraW5kpHNlZWSub2JzZXJ2ZWRUaWNrSWQAqHBsYXllcklEonBipnJlam9pbsKoc2VxdWVuY2UBq3N0cmVhbUluZGV4Aah2aWV3SGFzaLA2NjAyMDlkYmFlZWY5NDdkq3N5bmNPdXRwdXRzkomtYnJvYWRjYXN0SGFzaLBhOGM3ZjgzMjI4MWEzOWM1sGVuY29kZURyb3BTY29wZXOQr2V4dHJhY3Rpb25Ecm9wc4ClaW5kZXgArm9ic2VydmVkVGlja0lkAK1wZXJQbGF5ZXJIYXNosGE4YzdmODMyMjgxYTM5YzWoc2VxdWVuY2UBq3N0cmVhbUluZGV4AKh0dXJuS2luZKR0aWNria1icm9hZGNhc3RIYXNosGE4YzdmODMyMjgxYTM5YzWwZW5jb2RlRHJvcFNjb3Blc5CvZXh0cmFjdGlvbkRyb3BzgKVpbmRleAGub2JzZXJ2ZWRUaWNrSWQArXBlclBsYXllckhhc2iwYThjN2Y4MzIyODFhMzljNahzZXF1ZW5jZQGrc3RyZWFtSW5kZXgCqHR1cm5LaW5kqHN5bmNPbmx5pnRpY2tJZAAAAAM2iKRraW5kpHR1cm6vbGlmZWN5Y2xlRXZlbnRzkYuoY2xpZW50SUSiYzKoZGV2aWNlSUSiYzKnaXNHdWVzdMKka2luZKRqb2luqG1ldGFkYXRhgbNzdGF0ZVVwZGF0ZUZlYXR1cmVz2TxbInBhdGhJbmRleCIsICJmaWVsZE1lcmdlIiwgInN5bmNTZXF1ZW5jZSIsICJyb3dBZGRyZXNzaW5nIl2ocGxheWVySUSicGGucmVzb2x2ZWRBdFRpY2sAr3Jlc29sdmVyT3V0cHV0c4Coc2VxdWVuY2UBqXNlc3Npb25JRKNzLWGmdGlja0lkAbRzZXF1ZW5jZUJlZm9yZUlucHV0cwK5c2VxdWVuY2VCZWZvcmVUaWNrSGFuZGxlcgKpc3RhdGVIYXNosGFkZjVlOTVmNzBlYTI3NDirc3luY01hcmtlcnOSh6RraW5kpHNlZWSub2JzZXJ2ZWRUaWNrSWQBqHBsYXllcklEonBhpnJlam9pbsKoc2VxdWVuY2UCq3N0cmVhbUluZGV4BKh2aWV3SGFzaLA1NjQ5ZmFlYmVkYzM3MzNmhaRraW5kpWNsZWFyqHBsYXllcklEonBhpnJlam9pbsKoc2VxdWVuY2UDq3N0cmVhbUluZGV4BqtzeW5jT3V0cHV0c5KJrWJyb2FkY2FzdEhhc2iwZTFjMmJlODMyYmFmNWFmMbBlbmNvZGVEcm9wU2NvcGVzkK9leHRyYWN0aW9uRHJvcHOApWluZGV4AK5vYnNlcnZlZFRpY2tJZAGtcGVyUGxheWVySGFzaLA0MGYxNzZlNmQ5YzY1MzU5qHNlcXVlbmNlAqtzdHJlYW1JbmRleAOodHVybktpbmSkdGlja4mtYnJvYWRjYXN0SGFzaLBhOGM3ZjgzMjI4MWEzOWM1sGVuY29kZURyb3BTY29wZXOQr2V4dHJhY3Rpb25Ecm9wc4ClaW5kZXgBrm9ic2VydmVkVGlja0lkAa1wZXJQbGF5ZXJIYXNosGE4YzdmODMyMjgxYTM5YzWoc2VxdWVuY2UCq3N0cmVhbUluZGV4Bah0dXJuS2luZKhzeW5jT25seaZ0aWNrSWQBAAACk4eka2luZKR0dXJur2xpZmVjeWNsZUV2ZW50c5GLqGNsaWVudElEomMyqGRldmljZUlEomMyp2lzR3Vlc3TCpGtpbmSlbGVhdmWobWV0YWRhdGGBs3N0YXRlVXBkYXRlRmVhdHVyZXPZPFsicGF0aEluZGV4IiwgImZpZWxkTWVyZ2UiLCAic3luY1NlcXVlbmNlIiwgInJvd0FkZHJlc3NpbmciXahwbGF5ZXJJRKJwYa5yZXNvbHZlZEF0VGljawGvcmVzb2x2ZXJPdXRwdXRzgKhzZXF1ZW5jZQKpc2Vzc2lvbklEo3MtYaZ0aWNrSWQCtHNlcXVlbmNlQmVmb3JlSW5wdXRzA7lzZXF1ZW5jZUJlZm9yZVRpY2tIYW5kbGVyA6lzdGF0ZUhhc2iwNDI2YmMwZDljYTY2NTA5MqtzeW5jT3V0cHV0c5KJrWJyb2FkY2FzdEhhc2iwYjAyZDg3YmIwNjQwZDFjOLBlbmNvZGVEcm9wU2NvcGVzkK9leHRyYWN0aW9uRHJvcHOApWluZGV4AK5vYnNlcnZlZFRpY2tJZAKtcGVyUGxheWVySGFzaLBhYWE5YzgyMWI5YmQyNDVhqHNlcXVlbmNlA6tzdHJlYW1JbmRleAeodHVybktpbmSkdGlja4mtYnJvYWRjYXN0SGFzaLBhOGM3ZjgzMjI4MWEzOWM1sGVuY29kZURyb3BTY29wZXOQr2V4dHJhY3Rpb25Ecm9wc4ClaW5kZXgBrm9ic2VydmVkVGlja0lkAq1wZXJQbGF5ZXJIYXNosGE4YzdmODMyMjgxYTM5YzWoc2VxdWVuY2UEq3N0cmVhbUluZGV4CKh0dXJuS2luZKhzeW5jT25seaZ0aWNrSWQCAAADAIika2luZKR0dXJur2xpZmVjeWNsZUV2ZW50c5GLqGNsaWVudElEomMzqGRldmljZUlEomMzp2lzR3Vlc3TCpGtpbmSkam9pbqhtZXRhZGF0YYGzc3RhdGVVcGRhdGVGZWF0dXJlc9k8WyJwYXRoSW5kZXgiLCAiZmllbGRNZXJnZSIsICJzeW5jU2VxdWVuY2UiLCAicm93QWRkcmVzc2luZyJdqHBsYXllcklEonBhrnJlc29sdmVkQXRUaWNrAq9yZXNvbHZlck91dHB1dHOAqHNlcXVlbmNlA6lzZXNzaW9uSUSkcy1hMqZ0aWNrSWQDtHNlcXVlbmNlQmVmb3JlSW5wdXRzBLlzZXF1ZW5jZUJlZm9yZVRpY2tIYW5kbGVyBKlzdGF0ZUhhc2iwN2I0M2Y3NWY1NDkwODliNqtzeW5jTWFya2Vyc5GHpGtpbmSkc2VlZK5vYnNlcnZlZFRpY2tJZAOocGxheWVySUSicGGmcmVqb2luw6hzZXF1ZW5jZQSrc3RyZWFtSW5kZXgKqHZpZXdIYXNosDljNjk1MGI1YWMyN2I2Nzmrc3luY091dHB1dHOSia1icm9hZGNhc3RIYXNosDliYTM2OGI5NmQ0YjE3YjewZW5jb2RlRHJvcFNjb3Blc5CvZXh0cmFjdGlvbkRyb3BzgKVpbmRleACub2JzZXJ2ZWRUaWNrSWQDrXBlclBsYXllckhhc2iwNTNiNDFiMWE0YTk4MzQzNahzZXF1ZW5jZQSrc3RyZWFtSW5kZXgJqHR1cm5LaW5kpHRpY2uJrWJyb2FkY2FzdEhhc2iwYThjN2Y4MzIyODFhMzljNbBlbmNvZGVEcm9wU2NvcGVzkK9leHRyYWN0aW9uRHJvcHOApWluZGV4Aa5vYnNlcnZlZFRpY2tJZAOtcGVyUGxheWVySGFzaLBhOGM3ZjgzMjI4MWEzOWM1qHNlcXVlbmNlBKtzdHJlYW1JbmRleAuodHVybktpbmSoc3luY09ubHmmdGlja0lkAwAAAmiJp2FjdGlvbnORiahjbGllbnRJRKJjM6RraW5kpmFjdGlvbqdwYXlsb2FkxAx7ImFtb3VudCI6MX2ocGxheWVySUSicGGucmVzb2x2ZWRBdFRpY2sDr3Jlc29sdmVyT3V0cHV0c4Coc2VxdWVuY2UEqXNlc3Npb25JRKRzLWEyrnR5cGVJZGVudGlmaWVyrkRpZmZCdW1wQWN0aW9upGtpbmSkdHVybrRzZXF1ZW5jZUJlZm9yZUlucHV0cwW5c2VxdWVuY2VCZWZvcmVUaWNrSGFuZGxlcgasc2VydmVyRXZlbnRzkYaka2luZKtzZXJ2ZXJFdmVudKdwYXlsb2FkgqJieaJwYadjb3VudGVyAahzZXF1ZW5jZQWmdGFyZ2V0gqNpZHOQpGtpbmSjYWxspnRpY2tJZASudHlwZUlkZW50aWZpZXKqRGlmZkJ1bXBlZKlzdGF0ZUhhc2iwZGJkMjI0OGQ2OGIzOWUzOatzeW5jTWFya2Vyc5GFpGtpbmSlY2xlYXKocGxheWVySUSicGGmcmVqb2luwqhzZXF1ZW5jZQerc3RyZWFtSW5kZXgNq3N5bmNPdXRwdXRzkYmtYnJvYWRjYXN0SGFzaLAzMWU0NmYzNmU0YWQzYjQ3sGVuY29kZURyb3BTY29wZXOQr2V4dHJhY3Rpb25Ecm9wc4ClaW5kZXgArm9ic2VydmVkVGlja0lkBK1wZXJQbGF5ZXJIYXNosGU3ZTI3NjZjMTBhNDdmMzCoc2VxdWVuY2UGq3N0cmVhbUluZGV4DKh0dXJuS2luZKhzeW5jT25seaZ0aWNrSWQEAAAC2Iika2luZKR0dXJur2xpZmVjeWNsZUV2ZW50c5GLqGNsaWVudElEomMzqGRldmljZUlEomMzp2lzR3Vlc3TCpGtpbmSlbGVhdmWobWV0YWRhdGGBs3N0YXRlVXBkYXRlRmVhdHVyZXPZPFsicGF0aEluZGV4IiwgImZpZWxkTWVyZ2UiLCAic3luY1NlcXVlbmNlIiwgInJvd0FkZHJlc3NpbmciXahwbGF5ZXJJRKJwYa5yZXNvbHZlZEF0VGljawSvcmVzb2x2ZXJPdXRwdXRzgKhzZXF1ZW5jZQapc2Vzc2lvbklEpHMtYTKmdGlja0lkBbRzZXF1ZW5jZUJlZm9yZUlucHV0cwe5c2VxdWVuY2VCZWZvcmVUaWNrSGFuZGxlcgepc3RhdGVIYXNosDk0NjE3MGNiYjdmNGQ4YTSrc3luY01hcmtlcnORhaRraW5kpWNsZWFyqHBsYXllcklEonBipnJlam9pbsKoc2VxdWVuY2UIq3N0cmVhbUluZGV4EKtzeW5jT3V0cHV0c5KJrWJyb2FkY2FzdEhhc2iwNGIxMzZhZTgzY2VkNDQ2ZLBlbmNvZGVEcm9wU2NvcGVzkK9leHRyYWN0aW9uRHJvcHOApWluZGV4AK5vYnNlcnZlZFRpY2tJZAWtcGVyUGxheWVySGFzaLBkMDkwNTUxOTlhNWI5YTBjqHNlcXVlbmNlB6tzdHJlYW1JbmRleA6odHVybktpbmSkdGlja4mtYnJvYWRjYXN0SGFzaLBhOGM3ZjgzMjI4MWEzOWM1sGVuY29kZURyb3BTY29wZXOQr2V4dHJhY3Rpb25Ecm9wc4ClaW5kZXgBrm9ic2VydmVkVGlja0lkBa1wZXJQbGF5ZXJIYXNosGE4YzdmODMyMjgxYTM5YzWoc2VxdWVuY2UHq3N0cmVhbUluZGV4D6h0dXJuS2luZKhzeW5jT25seaZ0aWNrSWQFAAABRoaka2luZKR0dXJur2xpZmVjeWNsZUV2ZW50c5GLqGNsaWVudElEomMxqGRldmljZUlEomMxp2lzR3Vlc3TCpGtpbmSlbGVhdmWobWV0YWRhdGGBs3N0YXRlVXBkYXRlRmVhdHVyZXPZPFsicGF0aEluZGV4IiwgImZpZWxkTWVyZ2UiLCAic3luY1NlcXVlbmNlIiwgInJvd0FkZHJlc3NpbmciXahwbGF5ZXJJRKJwYq5yZXNvbHZlZEF0VGljawWvcmVzb2x2ZXJPdXRwdXRzgKhzZXF1ZW5jZQepc2Vzc2lvbklEo3MtYqZ0aWNrSWQGtHNlcXVlbmNlQmVmb3JlSW5wdXRzCLlzZXF1ZW5jZUJlZm9yZVRpY2tIYW5kbGVyCKlzdGF0ZUhhc2iwM2Y1Y2JmMjY5MjQxZjBjMqZ0aWNrSWQGAAAAi4Ska2luZKR0dXJur2xpZmVjeWNsZUV2ZW50c5GGpGtpbmSoc2h1dGRvd26obWV0YWRhdGGArnJlc29sdmVkQXRUaWNrBq9yZXNvbHZlck91dHB1dHOAqHNlcXVlbmNlCKZ0aWNrSWQHqXN0YXRlSGFzaLAzZjVjYmYyNjkyNDFmMGMypnRpY2tJZAcAAAA+hahjb21wbGV0ZcOka2luZKZmb290ZXKpbWF4VGlja0lkB69zeW5jU3RyZWFtQ291bnQRqXR1cm5Db3VudAg=",
       "complete" : true,
       "decoded" : {
         "completeness" : "complete",
@@ -446,7 +475,7 @@
                 "kind" : "clear",
                 "playerID" : "pa",
                 "rejoin" : false,
-                "sequence" : 4,
+                "sequence" : 3,
                 "streamIndex" : 6
               }
             ],
@@ -508,45 +537,17 @@
                 "sequence" : 2,
                 "sessionID" : "s-a",
                 "tickId" : 2
-              },
-              {
-                "clientID" : "c3",
-                "deviceID" : "c3",
-                "isGuest" : false,
-                "kind" : "join",
-                "metadata" : {
-                  "stateUpdateFeatures" : "[\"pathIndex\", \"fieldMerge\", \"syncSequence\", \"rowAddressing\"]"
-                },
-                "playerID" : "pa",
-                "resolvedAtTick" : 1,
-                "resolverOutputs" : {
-
-                },
-                "sequence" : 3,
-                "sessionID" : "s-a2",
-                "tickId" : 2
               }
             ],
-            "sequenceBeforeInputs" : 4,
-            "sequenceBeforeTickHandler" : 4,
+            "sequenceBeforeInputs" : 3,
+            "sequenceBeforeTickHandler" : 3,
             "serverEvents" : [
 
             ],
-            "stateHash" : "b89d125f77831a97",
-            "syncMarkers" : [
-              {
-                "kind" : "seed",
-                "observedTickId" : 2,
-                "playerID" : "pa",
-                "rejoin" : true,
-                "sequence" : 4,
-                "streamIndex" : 8,
-                "viewHash" : "374f33e2e2d4291e"
-              }
-            ],
+            "stateHash" : "426bc0d9ca665092",
             "syncOutputs" : [
               {
-                "broadcastHash" : "f534c0ade869627b",
+                "broadcastHash" : "b02d87bb0640d1c8",
                 "encodeDropScopes" : [
 
                 ],
@@ -555,8 +556,8 @@
                 },
                 "index" : 0,
                 "observedTickId" : 2,
-                "perPlayerHash" : "f63222e3305ea40a",
-                "sequence" : 4,
+                "perPlayerHash" : "aaa9c821b9bd245a",
+                "sequence" : 3,
                 "streamIndex" : 7,
                 "turnKind" : "tick"
               },
@@ -572,11 +573,88 @@
                 "observedTickId" : 2,
                 "perPlayerHash" : "a8c7f832281a39c5",
                 "sequence" : 4,
-                "streamIndex" : 9,
+                "streamIndex" : 8,
                 "turnKind" : "syncOnly"
               }
             ],
             "tickId" : 2
+          },
+          {
+            "actions" : [
+
+            ],
+            "clientEvents" : [
+
+            ],
+            "lifecycleEvents" : [
+              {
+                "clientID" : "c3",
+                "deviceID" : "c3",
+                "isGuest" : false,
+                "kind" : "join",
+                "metadata" : {
+                  "stateUpdateFeatures" : "[\"pathIndex\", \"fieldMerge\", \"syncSequence\", \"rowAddressing\"]"
+                },
+                "playerID" : "pa",
+                "resolvedAtTick" : 2,
+                "resolverOutputs" : {
+
+                },
+                "sequence" : 3,
+                "sessionID" : "s-a2",
+                "tickId" : 3
+              }
+            ],
+            "sequenceBeforeInputs" : 4,
+            "sequenceBeforeTickHandler" : 4,
+            "serverEvents" : [
+
+            ],
+            "stateHash" : "7b43f75f549089b6",
+            "syncMarkers" : [
+              {
+                "kind" : "seed",
+                "observedTickId" : 3,
+                "playerID" : "pa",
+                "rejoin" : true,
+                "sequence" : 4,
+                "streamIndex" : 10,
+                "viewHash" : "9c6950b5ac27b679"
+              }
+            ],
+            "syncOutputs" : [
+              {
+                "broadcastHash" : "9ba368b96d4b17b7",
+                "encodeDropScopes" : [
+
+                ],
+                "extractionDrops" : {
+
+                },
+                "index" : 0,
+                "observedTickId" : 3,
+                "perPlayerHash" : "53b41b1a4a983435",
+                "sequence" : 4,
+                "streamIndex" : 9,
+                "turnKind" : "tick"
+              },
+              {
+                "broadcastHash" : "a8c7f832281a39c5",
+                "encodeDropScopes" : [
+
+                ],
+                "extractionDrops" : {
+
+                },
+                "index" : 1,
+                "observedTickId" : 3,
+                "perPlayerHash" : "a8c7f832281a39c5",
+                "sequence" : 4,
+                "streamIndex" : 11,
+                "turnKind" : "syncOnly"
+              }
+            ],
+            "tickId" : 3
           },
           {
             "actions" : [
@@ -587,7 +665,7 @@
                   "amount" : 1
                 },
                 "playerID" : "pa",
-                "resolvedAtTick" : 2,
+                "resolvedAtTick" : 3,
                 "resolverOutputs" : {
 
                 },
@@ -618,23 +696,23 @@
                   ],
                   "kind" : "all"
                 },
-                "tickId" : 3,
+                "tickId" : 4,
                 "typeIdentifier" : "DiffBumped"
               }
             ],
-            "stateHash" : "d10efb8d62023032",
+            "stateHash" : "dbd2248d68b39e39",
             "syncMarkers" : [
               {
                 "kind" : "clear",
                 "playerID" : "pa",
                 "rejoin" : false,
                 "sequence" : 7,
-                "streamIndex" : 11
+                "streamIndex" : 13
               }
             ],
             "syncOutputs" : [
               {
-                "broadcastHash" : "12e9a82dd9bdf126",
+                "broadcastHash" : "31e46f36e4ad3b47",
                 "encodeDropScopes" : [
 
                 ],
@@ -642,14 +720,14 @@
 
                 },
                 "index" : 0,
-                "observedTickId" : 3,
-                "perPlayerHash" : "a058721085e41d1d",
+                "observedTickId" : 4,
+                "perPlayerHash" : "e7e2766c10a47f30",
                 "sequence" : 6,
-                "streamIndex" : 10,
+                "streamIndex" : 12,
                 "turnKind" : "syncOnly"
               }
             ],
-            "tickId" : 3
+            "tickId" : 4
           },
           {
             "actions" : [
@@ -668,13 +746,13 @@
                   "stateUpdateFeatures" : "[\"pathIndex\", \"fieldMerge\", \"syncSequence\", \"rowAddressing\"]"
                 },
                 "playerID" : "pa",
-                "resolvedAtTick" : 3,
+                "resolvedAtTick" : 4,
                 "resolverOutputs" : {
 
                 },
                 "sequence" : 6,
                 "sessionID" : "s-a2",
-                "tickId" : 4
+                "tickId" : 5
               }
             ],
             "sequenceBeforeInputs" : 7,
@@ -682,19 +760,19 @@
             "serverEvents" : [
 
             ],
-            "stateHash" : "8d124bcbb432d7c5",
+            "stateHash" : "946170cbb7f4d8a4",
             "syncMarkers" : [
               {
                 "kind" : "clear",
                 "playerID" : "pb",
                 "rejoin" : false,
                 "sequence" : 8,
-                "streamIndex" : 14
+                "streamIndex" : 16
               }
             ],
             "syncOutputs" : [
               {
-                "broadcastHash" : "6a0e31f147dc8e8e",
+                "broadcastHash" : "4b136ae83ced446d",
                 "encodeDropScopes" : [
 
                 ],
@@ -702,10 +780,10 @@
 
                 },
                 "index" : 0,
-                "observedTickId" : 4,
-                "perPlayerHash" : "c584f90ddb462ab3",
+                "observedTickId" : 5,
+                "perPlayerHash" : "d09055199a5b9a0c",
                 "sequence" : 7,
-                "streamIndex" : 12,
+                "streamIndex" : 14,
                 "turnKind" : "tick"
               },
               {
@@ -717,14 +795,14 @@
 
                 },
                 "index" : 1,
-                "observedTickId" : 4,
+                "observedTickId" : 5,
                 "perPlayerHash" : "a8c7f832281a39c5",
                 "sequence" : 7,
-                "streamIndex" : 13,
+                "streamIndex" : 15,
                 "turnKind" : "syncOnly"
               }
             ],
-            "tickId" : 4
+            "tickId" : 5
           },
           {
             "actions" : [
@@ -743,13 +821,13 @@
                   "stateUpdateFeatures" : "[\"pathIndex\", \"fieldMerge\", \"syncSequence\", \"rowAddressing\"]"
                 },
                 "playerID" : "pb",
-                "resolvedAtTick" : 4,
+                "resolvedAtTick" : 5,
                 "resolverOutputs" : {
 
                 },
                 "sequence" : 7,
                 "sessionID" : "s-b",
-                "tickId" : 5
+                "tickId" : 6
               }
             ],
             "sequenceBeforeInputs" : 8,
@@ -757,8 +835,8 @@
             "serverEvents" : [
 
             ],
-            "stateHash" : "4a1ee82698f1abc9",
-            "tickId" : 5
+            "stateHash" : "3f5cbf269241f0c2",
+            "tickId" : 6
           },
           {
             "actions" : [
@@ -773,19 +851,19 @@
                 "metadata" : {
 
                 },
-                "resolvedAtTick" : 5,
+                "resolvedAtTick" : 6,
                 "resolverOutputs" : {
 
                 },
                 "sequence" : 8,
-                "tickId" : 6
+                "tickId" : 7
               }
             ],
             "serverEvents" : [
 
             ],
-            "stateHash" : "4a1ee82698f1abc9",
-            "tickId" : 6
+            "stateHash" : "3f5cbf269241f0c2",
+            "tickId" : 7
           }
         ],
         "holdsNonNFCText" : false,
@@ -902,11 +980,11 @@
               }
             },
             {
-              "bytes" : "WzEsNSxbIlwvY291bnRlciIsMSwwXSxbIlwvbm90ZXMiLDEseyJwYSI6ImpvaW5lZCJ9XSxbIlwvcGxheWVycyIsMSxbInBiIiwicGEiXV0sWyJcL3RpY2tzIiwxLDNdXQ==",
+              "bytes" : "WzEsNyxbIlwvY291bnRlciIsMSwwXSxbIlwvbm90ZXMiLDEseyJwYSI6ImpvaW5lZCJ9XSxbIlwvcGxheWVycyIsMSxbInBiIiwicGEiXV0sWyJcL3RpY2tzIiwxLDRdXQ==",
               "decoded" : {
                 "json" : [
                   1,
-                  5,
+                  7,
                   [
                     "/counter",
                     1,
@@ -930,7 +1008,7 @@
                   [
                     "/ticks",
                     1,
-                    3
+                    4
                   ]
                 ]
               }
@@ -962,11 +1040,11 @@
               }
             },
             {
-              "bytes" : "WzIsNyxbIlwvY291bnRlciIsMSwxXSxbIlwvbm90ZXNcL3BhIiwxLCJidW1wZWQgMSJdLFsiXC90aWNrcyIsMSw0XV0=",
+              "bytes" : "WzIsOSxbIlwvY291bnRlciIsMSwxXSxbIlwvbm90ZXNcL3BhIiwxLCJidW1wZWQgMSJdLFsiXC90aWNrcyIsMSw1XV0=",
               "decoded" : {
                 "json" : [
                   2,
-                  7,
+                  9,
                   [
                     "/counter",
                     1,
@@ -980,7 +1058,7 @@
                   [
                     "/ticks",
                     1,
-                    4
+                    5
                   ]
                 ]
               }
@@ -1068,15 +1146,44 @@
               }
             },
             {
-              "bytes" : "WzIsNSxbIlwvdGlja3MiLDEsM11d",
+              "bytes" : "WzIsNSxbIlwvcGxheWVycyIsMSxbInBiIl1dLFsiXC90aWNrcyIsMSwzXV0=",
               "decoded" : {
                 "json" : [
                   2,
                   5,
                   [
+                    "/players",
+                    1,
+                    [
+                      "pb"
+                    ]
+                  ],
+                  [
                     "/ticks",
                     1,
                     3
+                  ]
+                ]
+              }
+            },
+            {
+              "bytes" : "WzIsNyxbIlwvcGxheWVycyIsMSxbInBiIiwicGEiXV0sWyJcL3RpY2tzIiwxLDRdXQ==",
+              "decoded" : {
+                "json" : [
+                  2,
+                  7,
+                  [
+                    "/players",
+                    1,
+                    [
+                      "pb",
+                      "pa"
+                    ]
+                  ],
+                  [
+                    "/ticks",
+                    1,
+                    4
                   ]
                 ]
               }
@@ -1096,11 +1203,11 @@
               }
             },
             {
-              "bytes" : "WzIsNyxbIlwvY291bnRlciIsMSwxXSxbIlwvdGlja3MiLDEsNF1d",
+              "bytes" : "WzIsOSxbIlwvY291bnRlciIsMSwxXSxbIlwvdGlja3MiLDEsNV1d",
               "decoded" : {
                 "json" : [
                   2,
-                  7,
+                  9,
                   [
                     "/counter",
                     1,
@@ -1109,17 +1216,17 @@
                   [
                     "/ticks",
                     1,
-                    4
+                    5
                   ]
                 ]
               }
             },
             {
-              "bytes" : "WzIsOCxbIlwvcGxheWVycyIsMSxbInBiIl1dLFsiXC90aWNrcyIsMSw1XV0=",
+              "bytes" : "WzIsMTAsWyJcL3BsYXllcnMiLDEsWyJwYiJdXSxbIlwvdGlja3MiLDEsNl1d",
               "decoded" : {
                 "json" : [
                   2,
-                  8,
+                  10,
                   [
                     "/players",
                     1,
@@ -1130,7 +1237,7 @@
                   [
                     "/ticks",
                     1,
-                    5
+                    6
                   ]
                 ]
               }

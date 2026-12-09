@@ -358,6 +358,93 @@ struct SupersedeCloseOrderTests {
         #expect(await transport.events == ["ordered a:\(SessionClose.Code.superseded)", "frame a2"])
     }
 
+    /// A transport must not reuse a session ID across connections (the stock one refuses it at
+    /// connect). For one that does: the kicked entry's session ID is the one joining now, so the
+    /// keeper retires nothing, and the joining connection is never closed by a retirement
+    /// (#1097 step 6, §4.7.4).
+    @Test("A takeover by a connection that reuses the old session's ID: the retirement doesn't close the joining connection")
+    func reusedSessionIDKeepsTheJoiningConnection() async throws {
+        let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
+        let transport = OrderedCloseRecordingTransport()
+        let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
+        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        for (client, generation) in [(ca, UInt64(5)), (ca2, UInt64(6))] {
+            await adapter.onConnect(sessionID: a, clientID: client)
+            _ = try await adapter.performJoin(
+                playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
+                clientID: client, sessionID: a, authInfo: nil, connectionGeneration: generation
+            )
+        }
+        await adapter.waitForDetachedClosesForTesting()
+        await adapter.waitForOutboundIdleForTesting()
+        let closes = await transport.closes + transport.orderedCloses
+        // Nothing is superseded or closed, as before step 6. The count is the adapter's own,
+        // read in its isolation: a close wrongly queued might not have reached the transport yet.
+        #expect(await adapter.supersededSessionCount == 0)
+        #expect(closes.isEmpty, "the retirement acted on the session that is joining: \(closes)")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
+        #expect(await adapter.isJoined(sessionID: a))
+        await keeper.forceShutdown()
+    }
+
+    /// A session that joins again under its own ID through the keeper (a server-made rejoin, with
+    /// no admission in flight at the adapter): the kick's entry and the joining entry are the
+    /// same session, so there is no old session to retire, and its socket stays open.
+    @Test("A session's own rejoin through the keeper doesn't close its socket")
+    func sameSessionRejoinThroughTheKeeperKeepsItsSocket() async throws {
+        let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
+        let transport = OrderedCloseRecordingTransport()
+        let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
+        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        let session = PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true)
+        _ = try await keeper.join(session: session, clientID: ca, sessionID: a, services: LandServices())
+        await adapter.onConnect(sessionID: a, clientID: ca)
+        await adapter.registerSession(sessionID: a, clientID: ca, playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: 5)
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
+
+        _ = try await keeper.join(session: session, clientID: ca, sessionID: a, services: LandServices())
+        await adapter.waitForOutboundIdleForTesting()
+        await adapter.waitForDetachedClosesForTesting()
+        let closes = await transport.closes + transport.orderedCloses
+        #expect(await adapter.supersededSessionCount == 0)
+        #expect(closes.isEmpty, "the session's own rejoin closed its socket: \(closes)")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
+        await keeper.forceShutdown()
+    }
+
+    /// The retirement's fence, called directly: it acts only on the session that is still the
+    /// member its kicked entry was admitted as. A call that names another player, or another
+    /// generation of the entry (a late call, after the session was admitted again), ends nothing.
+    @Test("The retirement leaves alone a session bound to another player, and one admitted under another generation; the matching call retires it")
+    func retirementFenceByPlayerAndGeneration() async throws {
+        let f = await SupersedeFixture()
+        try await f.join(a, ca, HeldSendConnection())
+        // The entry's generation, read from the keeper; the matching call below shows it is the
+        // one the session was admitted under.
+        let generation = try #require(await f.keeper.playerServiceGenerationsForTesting().players[f.player])
+        let joining = SessionID("joining")
+
+        await f.adapter.retire(playerID: PlayerID("someone-else"), sessionID: a, entryGeneration: generation, joiningSessionID: joining)
+        #expect(await f.adapter.supersededSessionCount == 0, "a retirement for another player ended the session")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [a])
+
+        await f.adapter.retire(playerID: f.player, sessionID: a, entryGeneration: Epoch(rawValue: generation.rawValue + 1), joiningSessionID: joining)
+        #expect(await f.adapter.supersededSessionCount == 0, "a retirement for another generation of the entry ended the session")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [a])
+
+        await f.adapter.retire(playerID: f.player, sessionID: a, entryGeneration: generation, joiningSessionID: joining)
+        #expect(await f.adapter.supersededSessionCount == 1)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        // A repeated call finds nothing left.
+        await f.adapter.retire(playerID: f.player, sessionID: a, entryGeneration: generation, joiningSessionID: joining)
+        #expect(await f.adapter.supersededSessionCount == 1)
+        await f.keeper.forceShutdown()
+    }
+
     @Test("With the writer finished, the supersede still closes the old session, at once")
     func finishedWriterFallsBack() async throws {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
@@ -367,17 +454,18 @@ struct SupersedeCloseOrderTests {
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         for (index, (session, client, generation)) in [(a, ca, UInt64(5)), (a2, ca2, UInt64(6))].enumerated() {
+            if index == 1 {
+                // Nothing more can be written: the writer refuses the close element. Finished
+                // before the second join: its kick retires the old session (#1097 step 6).
+                let writer = await adapter.outboundWriter
+                #expect(await writer.finish(timeout: .seconds(10)))
+                #expect(writer.isFinished)
+            }
             _ = try await keeper.join(
                 session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
                 clientID: client, sessionID: session, services: LandServices()
             )
             await adapter.onConnect(sessionID: session, clientID: client)
-            if index == 1 {
-                // Nothing more can be written: the writer refuses the close element.
-                let writer = await adapter.outboundWriter
-                #expect(await writer.finish(timeout: .seconds(10)))
-                #expect(writer.isFinished)
-            }
             await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: generation)
         }
         #expect(await transport.closeSignal.waitForArrivals(1))
@@ -537,5 +625,13 @@ struct CloseDecisionOrderTests {
         #expect(await !old.events.contains(.sent(error)), "the error went out after the 4016")
         #expect(await old.closes == [SessionClose.Code.landFailed])
         await f.keeper.forceShutdown()
+    }
+}
+
+/// The adapter's retirement, called from the fence case in the adapter's isolation.
+private extension TransportAdapter {
+    /// The retirement a kick's step makes, called directly.
+    func retire(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID) {
+        retireSessionIsolated(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, clears: SyncStreamClearSink(recordsSyncStream: false))
     }
 }

@@ -47,7 +47,7 @@ The commit both chose and removed. Choosing needs the host's values (which key, 
 - **Ownership is the handle.** "Is this wait the instance's own" used to be a comparison of instance, caller and key at every site that received a payload. It is now "is this the registration the record names", so no site compares a key.
 - **Bookkeeping that needs the host's hash is left for a place where it may run.** The per-key counts are updated from a short list at their next read.
 - **The guard comes first.** A recorded failure is read before any lookup, and the shared exit reads the definitions only in the arms that call them.
-- **The debug check reads what changed.** The engine watches the registrations it files; the core journals a watched registration's removal; the check looks at each once, by ID.
+- **The debug check reads what changed.** The engine watches the registrations it files; the core journals a watched registration's removal; the check reads each by ID, and not again while it is held for a pending hook.
 
 What #1157 leaves, measured by Review on #1162: the host's `Key` (the instance's queue key) is still hashed in part 3, where the commit queues a resume, starts a key, arms a timer or files a request; and the core's own removals between steps (a reply's claim, a timeout, a withdrawal, the waits ended after `endAll`) still hash the barrier key. The rule as implemented is about the barrier seam of an engine step.
 

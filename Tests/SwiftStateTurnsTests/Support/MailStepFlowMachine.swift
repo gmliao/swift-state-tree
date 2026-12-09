@@ -5,6 +5,12 @@
 // between a wait's removal and its queued hook. The machine alone is in this file; its actor
 // and the cases are in FlowPartThreeTests.swift.
 
+/// The definitions, and the test's hook for an ended wait (`MailStepHooks`, in the tests' file).
+struct MailStepBehavior: Sendable {
+    let definitions: [FlowDefinition<MailStepFlowMachine>]
+    let hooks: MailStepHooks
+}
+
 /// Flow 0 parks its caller on the key it is begun with; flow 1 is a trigger's with no link. A
 /// `.step` input and a mail both run the test's closure as the step.
 @PlainData
@@ -26,13 +32,18 @@ struct MailStepFlowMachine: FlowHost {
     typealias BarrierKey = MeteredKey
     typealias BarrierPayload = FlowWait<Never>
     typealias FlowRequest = Never
-    typealias Behavior = [FlowDefinition<MailStepFlowMachine>]
+    typealias Behavior = MailStepBehavior
 
     var flows: FlowTable<MailStepFlowMachine> = FlowTable()
     /// What the lost-wait check read in each of a mail's two begins, and the losses it had
     /// counted by the mail's end.
     var looksInMail: [Int] = []
     var lossesInMail: Int = 0
+    /// True: the final check fails with "mail failure".
+    var failsCheck: Bool = false
+    /// What a mail posted from a hook saw: the journal's ready entries, what is still held for
+    /// the other caller, and what the lost-wait check read in that mail's begin.
+    var seenFromAHook: [Int] = []
 
     static func definitions() -> [FlowDefinition<MailStepFlowMachine>] {
         func definition(_ name: String, _ links: [FlowLink<MailStepFlowMachine>], caller: Bool) -> FlowDefinition<MailStepFlowMachine> {
@@ -68,9 +79,11 @@ struct MailStepFlowMachine: FlowHost {
 
     mutating func handleWaitEnded(_ wait: ReleasedWait<Self>, _ why: WaitEnd, _ turn: inout Turn<Self>) {
         _ = flowWaitEnded(wait, why, &turn)
+        // The test's own act at a hook (it may post a mail, which steps before the next hook).
+        turn.behavior.hooks.waitEnded(wait.caller)
     }
 
-    static func flowDefinitions(_ behavior: Behavior) -> [FlowDefinition<Self>] { behavior }
+    static func flowDefinitions(_ behavior: Behavior) -> [FlowDefinition<Self>] { behavior.definitions }
     static func flowKey(_ instance: FlowInstanceID) -> FlowInstanceID { instance }
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at) }
@@ -78,7 +91,7 @@ struct MailStepFlowMachine: FlowHost {
     static func flowReply(_ value: any FlowValue) -> Int { value as? Int ?? -999 }
     func flowIsDraining() -> Bool { false }
     func flowCallerFlag(_: InputID, _: Behavior) -> Bool { false }
-    func flowFinalCheck(_: Behavior) -> String? { nil }
+    func flowFinalCheck(_: Behavior) -> String? { failsCheck ? "mail failure" : nil }
     mutating func flowReleaseHold(_: String, of _: FlowInstanceID) {}
     mutating func flowAppendInputTurn(_: UInt64) {}
     mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
