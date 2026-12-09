@@ -46,8 +46,8 @@ package enum FlowHarness {
         /// the link accepted: a refused link claims nothing (#1182).
         /// The harness reports it; only the engine applies it (the fence is the table's).
         package let claims: FlowScope?
-        /// The hold a `.validate` link's apply takes (`takesHold:`), when the link was accepted.
-        package let takesHold: String?
+        /// What a `.validate` link's apply acquires (`acquires:`), when the link was accepted.
+        package let acquires: String?
     }
 
     /// Runs the link named `link` of `flow` once, synchronously, against `model`, as the engine
@@ -88,12 +88,12 @@ package enum FlowHarness {
     ) -> LinkRun<M> {
         let link = flow.links[index]
         var model = model
-        func done(_ outcome: LinkOutcome<M>, claims: FlowScope? = nil, takesHold: String? = nil) -> LinkRun<M> {
-            LinkRun(outcome: outcome, model: model, claims: claims, takesHold: takesHold)
+        func done(_ outcome: LinkOutcome<M>, claims: FlowScope? = nil, acquires: String? = nil) -> LinkRun<M> {
+            LinkRun(outcome: outcome, model: model, claims: claims, acquires: acquires)
         }
         func decided(_ result: Result<any FlowValue, any Error>, claims: FlowScope? = nil, hold: String? = nil) -> LinkRun<M> {
             switch result {
-            case .success(let value): done(.next(value), claims: claims, takesHold: hold)
+            case .success(let value): done(.next(value), claims: claims, acquires: hold)
             case .failure(let error): done(.refused(error))
             }
         }
@@ -102,13 +102,13 @@ package enum FlowHarness {
         switch link {
         case .apply(_, let apply):
             return done(.next(apply(&model, carried)))
-        case .validate(_, let supersedes, let takesHold, let decision):
+        case .validate(_, let supersedes, let acquires, let decision):
             // The harness's own answer past the first link: the engine traps on this value.
             if let wrong = decision.input?.mismatch(carried, link: index) { return done(.mismatch(wrong)) }
             // The scope comes from the link's input; the engine claims it only when the link
             // accepts (#1182), so a refusal claims nothing.
             let claims = supersedes?(carried)
-            return decided(decision.run(&model, carried), claims: claims, hold: takesHold)
+            return decided(decision.run(&model, carried), claims: claims, hold: acquires)
         case .prepare(_, let deadline, _, let prepare, let decision):
             guard case .result(let resolved) = ctx else { return done(.request(prepare(model, carried), deadline: deadline)) }
             if let wrong = decision.input?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
@@ -149,10 +149,11 @@ package enum FlowHarness {
     /// - Each instance ended once: `endedTwice` is 0, and no instance is on record.
     /// - Nothing of an instance is left: no request in flight, none retiring (so every late
     ///   result has come), no input turn pending, no scope still claimed.
-    /// - Every hold was released: `held`, the host's own count of the holds its links took
-    ///   (the engine frees a hold through `flowReleaseHold`; the count is the host's). It has
-    ///   no default: a call that left it out would read as "every hold was released" and have
-    ///   checked nothing. A host that takes no hold writes `held: 0`.
+    /// - Everything acquired was released: `unreleased`, the host's own count of what its links
+    ///   acquired (`acquires:`) and the engine hasn't released yet (`flowReleaseAcquired`; the
+    ///   count is the host's). It has no default: a call that left it out would read as
+    ///   "everything was released" and have checked nothing. A host that acquires nothing writes
+    ///   `unreleased: 0`.
     /// - No wait went wrong: none lost, none a stray, and none ended by the core's own end
     ///   in place of the engine's walk (the D28 backstop).
     /// - The commit read no clock (D27).
@@ -163,7 +164,7 @@ package enum FlowHarness {
     /// expects a count to be nonzero (a case about a lost wait) reads that count itself and
     /// names it in `allowing`.
     package static func violations<M: FlowHost>(
-        after model: M, held: Int, allowing: Set<Allowed> = [], domain: (M) -> String? = { _ in nil }
+        after model: M, unreleased: Int, allowing: Set<Allowed> = [], domain: (M) -> String? = { _ in nil }
     ) -> [String] {
         let flows = model.flows
         var found: [String] = []
@@ -178,7 +179,7 @@ package enum FlowHarness {
         check(.retiring, flows.retiring.isEmpty, "\(flows.retiring.count) request(s) still retiring: a late result hasn't come")
         check(nil, flows.inputTurns.isEmpty, "\(flows.inputTurns.count) input turn(s) still pending")
         check(nil, flows.latest.isEmpty, "\(flows.latest.count) scope(s) still claimed: \(flows.latest.keys.map(\.name).sorted())")
-        check(nil, held == 0, "\(held) hold(s) not released")
+        check(nil, unreleased == 0, "\(unreleased) acquire(s) not released")
         check(.lostWaits, flows.lostWaits == 0, "\(flows.lostWaits) wait(s) lost outside the engine")
         check(.strayFlowWaits, flows.strayFlowWaits == 0, "\(flows.strayFlowWaits) flow wait(s) ended that were no instance's own")
         check(.waitEndedForAFlow, flows.waitEndedForAFlow == 0, "\(flows.waitEndedForAFlow) flow wait(s) ended by the core's end or a reply, not by the engine")

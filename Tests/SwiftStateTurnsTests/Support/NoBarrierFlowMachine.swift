@@ -67,7 +67,7 @@ struct NoBarrierFlowMachine: FlowHost {
     func flowIsDraining() -> Bool { false }
     func flowCallerFlag(_: InputID, _: NoBarrierBehavior) -> Bool { false }
     func flowFinalCheck(_: NoBarrierBehavior) -> String? { nil }
-    mutating func flowReleaseHold(_: String, of _: FlowInstanceID) {}
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
     mutating func flowAppendInputTurn(_: UInt64) {}
     mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
 }

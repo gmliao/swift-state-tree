@@ -40,7 +40,7 @@ private func intake(scope: String? = nil) -> FlowLink<FlowProbeMachine> {
         model.reservations += 1
         return value
     }
-    return .validate("intake", supersedes: supersedes, takesHold: "reservation", decision: FlowDecision(validate: validate, apply: apply))
+    return .validate("intake", supersedes: supersedes, acquires: "reservation", decision: FlowDecision(validate: validate, apply: apply))
 }
 
 /// The takeover's gate: waits once on "leave" (with `timeout`), then opens. `runs` counts its body.
@@ -76,7 +76,7 @@ private func joinFlow(runsIn: FlowRunsIn = .completion, deadline: Duration? = ni
     return definition(links)
 }
 
-private let insert: FlowLink<FlowProbeMachine> = .validate("insert", supersedes: nil, takesHold: nil, decision: FlowDecision(
+private let insert: FlowLink<FlowProbeMachine> = .validate("insert", supersedes: nil, acquires: nil, decision: FlowDecision(
     validate: { _, value in .accept(value) },
     apply: { model, value, _ in model.committed.append(int(value)); return value }))
 
@@ -106,7 +106,7 @@ enum LateFlow: String, CaseIterable, Sendable, CustomStringConvertible {
         case .request: joinFlow(gate: false)
         case .synchronous: definition([intake(), insert], commitLink: 1)
         case .refusing:
-            definition([intake(), .validate("refuse", supersedes: nil, takesHold: nil, decision: FlowDecision(
+            definition([intake(), .validate("refuse", supersedes: nil, acquires: nil, decision: FlowDecision(
                 validate: { _, _ in .refuse(LateRefusal()) },
                 apply: { _, value, _ in value }))], commitLink: 1)
         }
@@ -767,7 +767,7 @@ struct FlowEngineRuleTests {
         let ended = await actor.flows
         #expect(ended.endedTwice == 0)
         #if DEBUG
-        #expect(ended.holdsReleased.count == 1, "\(ended.holdsReleased)")
+        #expect(ended.acquiresReleased.count == 1, "\(ended.acquiresReleased)")
         #endif
         #expect(await actor.committed == [])
     }
@@ -1045,7 +1045,7 @@ extension FlowEngineRuleTests {
         let drainAtLinkZero = Count()
         let e = ProbeExits()
         let trigger = FlowDefinition<FlowProbeMachine>(
-            name: "trigger", links: [intake(scope: "trigger"), insert], holds: ["reservation"],
+            name: "trigger", links: [intake(scope: "trigger"), insert], acquires: ["reservation"],
             onDrain: { _, link in
                 if link == 0 { drainAtLinkZero.bump() }
                 return .done(42)
@@ -1182,7 +1182,7 @@ extension FlowEngineRuleTests {
     @Test("#1182: a refused validate link doesn't take the scope from the instance that holds it")
     func audit20RefusedClaim() async throws {
         let refuse: FlowLink<FlowProbeMachine> = .validate("intake", supersedes: { _ in FlowScope("p") },
-            takesHold: nil, decision: FlowDecision(validate: { _, _ in .refuse(ProbeRefusal.refused(2)) },
+            acquires: nil, decision: FlowDecision(validate: { _, _ in .refuse(ProbeRefusal.refused(2)) },
                                                     apply: { _, value, _ in value }))
         let actor = FlowProbeActor([joinFlow(gate: false, scope: "p"), definition([refuse])])
         let first = call(actor, 1)
@@ -1221,7 +1221,7 @@ extension FlowEngineRuleTests {
     @Test("#1182: the claimed scope is read from the link's input, not from what its apply returns")
     func theClaimIsReadFromTheLinksInput() async throws {
         let scoped: FlowLink<FlowProbeMachine> = .validate("intake", supersedes: { FlowScope("p\(int($0))") },
-            takesHold: nil, decision: FlowDecision(validate: { _, value in .accept(value) },
+            acquires: nil, decision: FlowDecision(validate: { _, value in .accept(value) },
                                                     apply: { _, value, _ in int(value) + 100 }))
         let actor = FlowProbeActor([definition([scoped, join()])])
         let task = call(actor, 1)
@@ -1397,7 +1397,7 @@ extension FlowEngineRuleTests {
         try #require(await fixture.reach("abandoned noResult #1"))
         let flows = await actor.flows
         #expect(flows.retiring.isEmpty, "the worker returned nil but its flow's request still waits for a result")
-        #expect(FlowHarness.violations(after: await actor.model, held: 0) == [])
+        #expect(FlowHarness.violations(after: await actor.model, unreleased: 0) == [])
         #expect(flows.records.isEmpty && flows.inFlight.isEmpty && flows.latest.isEmpty)
         #expect(flows.endedTwice == 0)
         #expect(await actor.reservations == 0)

@@ -125,7 +125,7 @@ struct FlowProbeMachine: FlowHost {
     var flows: FlowTable<FlowProbeMachine>
     var draining: Bool = false
     var pendingLand: [UInt64] = []
-    /// The reservation a link's apply takes (`takesHold: "reservation"`); every release lowers it.
+    /// The reservation a link's apply takes (`acquires: "reservation"`); every release lowers it.
     var reservations: Int = 0
     /// What the commit links wrote (a join's insert).
     var committed: [Int] = []
@@ -269,7 +269,7 @@ struct FlowProbeMachine: FlowHost {
         return behavior.board.isCancelled(caller)
     }
     func flowFinalCheck(_ behavior: ProbeBehavior) -> String? { behavior.board.landFailure }
-    mutating func flowReleaseHold(_ hold: String, of instance: FlowInstanceID) {
+    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID) {
         reservations -= 1
         log.append("release \(hold) \(instance)")
     }

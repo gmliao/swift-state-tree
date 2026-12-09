@@ -14,7 +14,7 @@ private enum HarnessPause: FlowPhase { case bump, pause }
 /// takeover gate waits for the leave, the commit link files a request and writes its result.
 private func harnessJoin(timeout: Duration? = nil) -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
     Flow(HarnessLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .validate(.intake, yields: Int.self, supersedes: { FlowScope("player \($0)") }, takesHold: "reservation") { model, call -> FlowVerdict<Int> in
+        .validate(.intake, yields: Int.self, supersedes: { FlowScope("player \($0)") }, acquires: "reservation") { model, call -> FlowVerdict<Int> in
             call < 0 || model.draining ? .refuse(ProbeRefusal.refused(call)) : .accept(call * 10)
         } apply: { model, call, plan in
             model.reservations += 1
@@ -36,7 +36,7 @@ private func harnessJoin(timeout: Duration? = nil) -> TypedFlow<FlowProbeMachine
         .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
         .onCancelled { _, _ in .failed(CancellationError()) }
         .onFailure { _, _, error in .failed(error) }
-        .holds("reservation")
+        .acquires("reservation")
         .end()
 }
 
@@ -150,7 +150,7 @@ struct FlowHarnessTests {
         #expect(run.model.reservations == 1)
         #expect(run.model.log == ["intake plan 70"])
         #expect(run.claims == FlowScope("player 7"))
-        #expect(run.takesHold == "reservation")
+        #expect(run.acquires == "reservation")
         // The model handed in is a value: the run wrote its own copy.
         #expect(before.reservations == 0)
         // No instance, no record: the harness ran the link, not the engine.
@@ -162,7 +162,7 @@ struct FlowHarnessTests {
         let run = FlowHarness.run(harnessJoin(), HarnessLink.intake, model: model(), carried: -1)
         #expect(text(run.outcome) == "refused \(ProbeRefusal.refused(-1))")
         #expect(run.model.reservations == 0 && run.model.log.isEmpty)
-        #expect(run.takesHold == nil)
+        #expect(run.acquires == nil)
     }
 
     @Test("A validate link reads the model it is given: the same value is refused against a draining model")
@@ -297,26 +297,26 @@ struct FlowHarnessTests {
         try #require(await actor.fixture.reach("barrier wait #1"))
         // Parked: the instance is on record with its hold and its scope.
         let parked = await actor.read { copy $0 }
-        let midway = FlowHarness.violations(after: parked, held: parked.reservations)
-        #expect(midway == ["1 instance(s) still on record: [f1]", "1 scope(s) still claimed: [\"player 7\"]", "1 hold(s) not released"])
+        let midway = FlowHarness.violations(after: parked, unreleased: parked.reservations)
+        #expect(midway == ["1 instance(s) still on record: [f1]", "1 scope(s) still claimed: [\"player 7\"]", "1 acquire(s) not released"])
         await actor.send(.release("leave"))
         try #require(await actor.fixture.reach("at g7"))
         actor.fixture.open("g7")
         #expect(await raceHangBound(done).map(outcome) == "success 7")
         let finished = await actor.read { copy $0 }
-        #expect(FlowHarness.violations(after: finished, held: finished.reservations) == [])
+        #expect(FlowHarness.violations(after: finished, unreleased: finished.reservations) == [])
 
         let waiting = call(actor, 8)
         try #require(await actor.fixture.reach("barrier wait #2"))
         await actor.send(.end)
         #expect(await raceHangBound(waiting).map(outcome) == "\(ProbeRefusal.landShuttingDown)")
         let ended = await actor.read { copy $0 }
-        #expect(FlowHarness.violations(after: ended, held: ended.reservations) == [])
+        #expect(FlowHarness.violations(after: ended, unreleased: ended.reservations) == [])
     }
 
     private func violations(_ actor: FlowProbeActor, allowing: Set<FlowHarness.Allowed> = []) async -> [String] {
         let model = await actor.read { copy $0 }
-        return FlowHarness.violations(after: model, held: model.reservations, allowing: allowing)
+        return FlowHarness.violations(after: model, unreleased: model.reservations, allowing: allowing)
     }
 
     @Test("Reached on a core: a request in flight, an input turn pending, and a parked caller the host answered itself each have their line")
@@ -440,32 +440,32 @@ struct FlowHarnessTests {
     @Test("Each broken invariant is named: an instance left, one ended twice, a request retiring, a hold kept, a lost wait, the domain's own")
     func eachViolationIsNamed() {
         var broken = model()
-        #expect(FlowHarness.violations(after: broken, held: 0) == [])
+        #expect(FlowHarness.violations(after: broken, unreleased: 0) == [])
         broken.flows.endedTwice = 1
-        #expect(FlowHarness.violations(after: broken, held: 0) == ["1 instance(s) ended twice"])
+        #expect(FlowHarness.violations(after: broken, unreleased: 0) == ["1 instance(s) ended twice"])
         broken.flows.endedTwice = 0
 
         broken.flows.records[FlowInstanceID(raw: 3)] = FlowRecord(definition: 0, link: 0, caller: nil, value: 1)
-        #expect(FlowHarness.violations(after: broken, held: 0) == ["1 instance(s) still on record: [f3]"])
+        #expect(FlowHarness.violations(after: broken, unreleased: 0) == ["1 instance(s) still on record: [f3]"])
         broken.flows.records = [:]
 
         let seam = FlowSeam(instance: FlowInstanceID(raw: 3), generation: Generation(raw: 1), link: 0, filing: 1)
         broken.flows.retiring = [RequestID(raw: 1): seam]
-        #expect(FlowHarness.violations(after: broken, held: 0) == ["1 request(s) still retiring: a late result hasn't come"])
-        #expect(FlowHarness.violations(after: broken, held: 0, allowing: [.retiring]) == [])
+        #expect(FlowHarness.violations(after: broken, unreleased: 0) == ["1 request(s) still retiring: a late result hasn't come"])
+        #expect(FlowHarness.violations(after: broken, unreleased: 0, allowing: [.retiring]) == [])
         broken.flows.retiring = [:]
 
-        #expect(FlowHarness.violations(after: broken, held: 2) == ["2 hold(s) not released"])
+        #expect(FlowHarness.violations(after: broken, unreleased: 2) == ["2 acquire(s) not released"])
 
         broken.flows.lostWaits = 1
         broken.flows.strayFlowWaits = 2
-        #expect(FlowHarness.violations(after: broken, held: 0) == ["1 wait(s) lost outside the engine", "2 flow wait(s) ended that were no instance's own"])
-        #expect(FlowHarness.violations(after: broken, held: 0, allowing: [.lostWaits, .strayFlowWaits]) == [])
+        #expect(FlowHarness.violations(after: broken, unreleased: 0) == ["1 wait(s) lost outside the engine", "2 flow wait(s) ended that were no instance's own"])
+        #expect(FlowHarness.violations(after: broken, unreleased: 0, allowing: [.lostWaits, .strayFlowWaits]) == [])
         broken.flows.lostWaits = 0
         broken.flows.strayFlowWaits = 0
 
         broken.committed = [1, 1]
-        let twice = FlowHarness.violations(after: broken, held: 0) { model in
+        let twice = FlowHarness.violations(after: broken, unreleased: 0) { model in
             Set(model.committed).count == model.committed.count ? nil : "a value committed twice: \(model.committed)"
         }
         #expect(twice == ["the domain's invariant: a value committed twice: [1, 1]"])

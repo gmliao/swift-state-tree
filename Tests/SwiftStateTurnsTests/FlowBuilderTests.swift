@@ -31,7 +31,7 @@ private func typedJoinFlow(_ seen: Seen = Seen(), scope: String? = nil) -> Typed
     var supersedes: (@Sendable (Int) -> FlowScope)?
     if let scope { supersedes = { _ in FlowScope(scope) } }
     return Flow(JoinLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .validate(.intake, yields: Int.self, supersedes: supersedes, takesHold: "reservation") { _, call -> FlowVerdict<Int> in
+        .validate(.intake, yields: Int.self, supersedes: supersedes, acquires: "reservation") { _, call -> FlowVerdict<Int> in
             .accept(call * 10)
         } apply: { model, call, plan in
             seen.note("intake plan \(plan)")
@@ -60,7 +60,7 @@ private func typedJoinFlow(_ seen: Seen = Seen(), scope: String? = nil) -> Typed
             seen.note("failure at \(phase.flowName)")
             return .failed(error)
         }
-        .holds("reservation")
+        .acquires("reservation")
         .end()
 }
 
@@ -302,10 +302,10 @@ struct FlowBuilderTests {
         #expect(flow.name == "JoinLink")
         #expect(flow.links.count == 3)
         guard flow.links.count == 3 else { return }
-        if case .validate(let name, let supersedes, let takesHold, _) = flow.links[0] {
+        if case .validate(let name, let supersedes, let acquires, _) = flow.links[0] {
             #expect(name == "intake")
             #expect(supersedes == nil)
-            #expect(takesHold == "reservation")
+            #expect(acquires == "reservation")
         } else {
             Issue.record("link 0 isn't a validate link")
         }
@@ -324,7 +324,7 @@ struct FlowBuilderTests {
         }
         #expect(flow.commitLink == 2)
         #expect(flow.call?.name == "Int")
-        #expect(flow.holds == ["reservation"])
+        #expect(flow.acquires == ["reservation"])
         #expect(flow.kind == .flow)
     }
 
@@ -363,11 +363,11 @@ struct FlowBuilderTests {
 
     @Test("A flow's holds check: each hold a link takes is declared, and each declared hold is taken")
     func holdsCheck() {
-        #expect(flowHoldsError(declared: [], taken: [], flow: "join") == nil)
-        #expect(flowHoldsError(declared: ["reservation"], taken: ["reservation"], flow: "join") == nil)
-        #expect(flowHoldsError(declared: [], taken: ["reservation"], flow: "join") != nil, "an undeclared hold passed")
-        #expect(flowHoldsError(declared: ["reservation"], taken: [], flow: "join") != nil, "a hold no link takes passed")
-        #expect(flowHoldsError(declared: ["seat"], taken: ["reservation"], flow: "join") != nil, "a hold under another name passed")
+        #expect(flowAcquiresError(declared: [], taken: [], flow: "join") == nil)
+        #expect(flowAcquiresError(declared: ["reservation"], taken: ["reservation"], flow: "join") == nil)
+        #expect(flowAcquiresError(declared: [], taken: ["reservation"], flow: "join") != nil, "an undeclared hold passed")
+        #expect(flowAcquiresError(declared: ["reservation"], taken: [], flow: "join") != nil, "a hold no link takes passed")
+        #expect(flowAcquiresError(declared: ["seat"], taken: ["reservation"], flow: "join") != nil, "a hold under another name passed")
     }
 
     @Test("The engine runs a typed flow to its end: each seam gets its typed value, the plan reaches apply, and the gate hands on that it waited")

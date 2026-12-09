@@ -123,9 +123,9 @@ struct FlowParts<M: FlowHost, Phase: FlowPhase>: Sendable {
     var claims = 0
     /// Whether the flow declared `.unsuperseded()`.
     var unsuperseded = false
-    var holds: [String] = []
-    /// The holds the links take (`takesHold:`), which `end()` checks against `holds`.
-    var takenHolds: [String] = []
+    var acquires: [String] = []
+    /// What the links acquire (`acquires:`), which `end()` checks against `acquires`.
+    var acquiredByLinks: [String] = []
     var onDrain: (@Sendable (M, Int) -> FlowExit<any FlowValue>)?
     var onSuperseded: (@Sendable (M, Int) -> FlowExit<any FlowValue>)?
     var onCancelled: (@Sendable (M, Int) -> FlowExit<any FlowValue>)?
@@ -139,10 +139,10 @@ struct FlowParts<M: FlowHost, Phase: FlowPhase>: Sendable {
         return next
     }
 
-    func claiming(_ claims: Bool, taking hold: String?) -> Self {
+    func claiming(_ claims: Bool, acquiring name: String?) -> Self {
         var next = self
         if claims { next.claims += 1 }
-        if let hold { next.takenHolds.append(hold) }
+        if let name { next.acquiredByLinks.append(name) }
         return next
     }
 
@@ -184,14 +184,15 @@ package func flowClaimsError(claims: Int, flow: String) -> String? {
     return "flow \(flow): \(claims) links claim a scope (supersedes:); an instance has one scope, so one link claims it"
 }
 
-/// What is wrong with a flow's holds, or nil: every hold a link takes (`takesHold:`) is declared
-/// with `.holds(…)`, and every declared hold is taken by a link. The two lists are compared as
-/// sets of names: two links may take the same hold, and the engine releases once per take.
-package func flowHoldsError(declared: [String], taken: [String], flow: String) -> String? {
+/// What is wrong with what a flow acquires, or nil: every name a link acquires (`acquires:`) is
+/// declared with `.acquires(…)`, and every declared name is acquired by a link. The two lists are
+/// compared as sets of names: two links may acquire the same name, and the engine releases once
+/// per acquire. ("Hold" is the turn core's word for a key held while inputs queue behind it.)
+package func flowAcquiresError(declared: [String], taken: [String], flow: String) -> String? {
     let undeclared = taken.filter { !declared.contains($0) }
     let untaken = declared.filter { !taken.contains($0) }
     if undeclared.isEmpty, untaken.isEmpty { return nil }
-    return "flow \(flow): its links take the holds \(taken), it declares \(declared): each hold a link takes is declared, and each declared hold is taken"
+    return "flow \(flow): its links acquire \(taken), it declares \(declared): each name a link acquires is declared, and each declared name is acquired"
 }
 
 /// A link's cast of the value it is handed back to its seam's type. Two kinds of value reach it:
@@ -246,11 +247,11 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
     /// The commit link, as a `.validate`.
     package func validate<Plan: Sendable, Next: FlowValue>(
         _ phase: Phase, yields: Next.Type, commits: FlowCommit,
-        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, takesHold: String? = nil,
+        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
         _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
     ) -> Flow<M, Phase, Origin, Call, Next, FlowNoWaits> {
-        .init(parts: parts.adding(phase, validateLink(phase, supersedes, takesHold, validate, apply), commits: true).claiming(supersedes != nil, taking: takesHold))
+        .init(parts: parts.adding(phase, validateLink(phase, supersedes, acquires, validate, apply), commits: true).claiming(supersedes != nil, acquiring: acquires))
     }
 
     /// The commit link, as a `.prepare`.
@@ -286,15 +287,15 @@ extension Flow {
 
     /// A link that decides with no request: `validate` and `apply` run back to back, one segment.
     /// `supersedes`: the scope it claims when it accepts (once), read from its input; a refusal
-    /// claims nothing (#1182). `takesHold`: a hold its
+    /// claims nothing (#1182). `acquires`: a name its
     /// `apply` takes, provisional until the step commits.
     package func validate<Plan: Sendable, Next: FlowValue>(
         _ phase: Phase, yields: Next.Type,
-        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, takesHold: String? = nil,
+        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
         _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
     ) -> Then<Next> {
-        .init(parts: parts.adding(phase, validateLink(phase, supersedes, takesHold, validate, apply), commits: false).claiming(supersedes != nil, taking: takesHold))
+        .init(parts: parts.adding(phase, validateLink(phase, supersedes, acquires, validate, apply), commits: false).claiming(supersedes != nil, acquiring: acquires))
     }
 
     /// A link with a request: `prepare` returns it, and its result (`Resolved`) reaches
@@ -373,14 +374,14 @@ extension Flow {
     }
 
     func validateLink<Plan: Sendable, Next: FlowValue>(
-        _ phase: Phase, _ supersedes: (@Sendable (Carried) -> FlowScope)?, _ takesHold: String?,
+        _ phase: Phase, _ supersedes: (@Sendable (Carried) -> FlowScope)?, _ acquires: String?,
         _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
         _ apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
     ) -> FlowLink<M> {
         let mismatch = parts.mismatch(phase, Carried.self)
         var scope: (@Sendable (any FlowValue) -> FlowScope)?
         if let supersedes { scope = { erased in supersedes(flowCast(erased, mismatch)) } }
-        return .validate(phase.flowName, supersedes: scope, takesHold: takesHold,
+        return .validate(phase.flowName, supersedes: scope, acquires: acquires,
                          decision: FlowDecision(input: Carried.self, mismatch: mismatch, validate: validate, apply: apply))
     }
 
@@ -410,17 +411,17 @@ extension Flow {
 }
 
 /// A flow whose links are written: its exits, each required exactly once (plan §3.3), and its
-/// holds. `end()` exists only when all four exits are given.
+/// acquires. `end()` exists only when all four exits are given.
 package struct FlowEnding<M: FlowHost, Phase: FlowPhase, Origin, Call: FlowValue, Reply: FlowValue, Drain, Superseded, Cancelled, Failure>: Sendable {
     var parts: FlowParts<M, Phase>
 
-    /// Declares the holds the flow's links take (`takesHold:`). The engine releases a hold an
-    /// instance's record took, on every exit; this list is the flow's statement of them, which
-    /// `end()` checks both ways: a link's hold that isn't declared here is refused, and so is a
-    /// declared hold no link takes. A write an `.apply` makes on its own isn't a hold.
-    package func holds(_ holds: String...) -> Self {
+    /// Declares what the flow's links acquire (`acquires:`). The engine releases what an
+    /// instance's record acquired, on every exit; this list is the flow's statement of it, which
+    /// `end()` checks both ways: a link's acquire that isn't declared here is refused, and so is
+    /// a declared name no link acquires. A write an `.apply` makes on its own isn't an acquire.
+    package func acquires(_ acquires: String...) -> Self {
         var next = self
-        next.parts.holds += holds
+        next.parts.acquires += acquires
         return next
     }
 
@@ -515,7 +516,7 @@ extension FlowEnding where Failure == NoFailureExit {
 
 extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Cancelled == CancelledExit, Failure == FailureExit {
     /// The finished flow. Traps unless every case of the phase enum names exactly one link, in
-    /// the declared order, the holds match the links', `.unsuperseded()` fits and at most one
+    /// the declared order, the acquires match the links', `.unsuperseded()` fits and at most one
     /// link claims a scope: a flow is
     /// checked once, when it is built.
     package func end() -> TypedFlow<M, Origin, Call> {
@@ -525,14 +526,14 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
             fatalError(error)
         }
         if let error = flowClaimsError(claims: parts.claims, flow: parts.name) { fatalError(error) }
-        if let error = flowHoldsError(declared: parts.holds, taken: parts.takenHolds, flow: parts.name) { fatalError(error) }
+        if let error = flowAcquiresError(declared: parts.acquires, taken: parts.acquiredByLinks, flow: parts.name) { fatalError(error) }
         guard let onDrain = parts.onDrain, let onSuperseded = parts.onSuperseded,
               let onCancelled = parts.onCancelled, let onFailure = parts.onFailure else {
             fatalError("flow \(parts.name): an exit is missing")
         }
         return TypedFlow(definition: FlowDefinition(
             name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller,
-            refusesDuringDrain: parts.refusesDuringDrain, commitLink: parts.commitLink, holds: parts.holds,
+            refusesDuringDrain: parts.refusesDuringDrain, commitLink: parts.commitLink, acquires: parts.acquires,
             onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure))
     }
 }
