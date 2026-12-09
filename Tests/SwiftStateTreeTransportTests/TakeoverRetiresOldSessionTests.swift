@@ -667,12 +667,16 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("A final-frame close between the join's end check and its registration: the session isn't registered")
-    func finalFrameClose() async throws {
+    /// Staged at both holds: `.keeperJoinOutcome` is the window a close really lands in (between
+    /// the keeper's admitting step and the end item, an await in production);
+    /// `.keeperJoinReturned` is inside the end item, where production passes straight through.
+    @Test("A final-frame close between the keeper's admission and the join's registration: the session isn't registered",
+          arguments: [TransportAdapterHoldPoint.keeperJoinOutcome, .keeperJoinReturned])
+    func finalFrameClose(at point: TransportAdapterHoldPoint) async throws {
         let (keeper, adapter, transport) = await direct()
-        let id = SessionID("final-frame"), player = PlayerID("p"), returned = TestGate()
+        let id = SessionID("final-frame-\(point)"), player = PlayerID("p"), returned = TestGate()
         defer { returned.open() }
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        await adapter.installHolds(HoldRegistry.at(point) { await returned.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
                                         sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
@@ -685,6 +689,8 @@ extension TakeoverRetiresOldSessionTests {
         #expect(outcome == nil)
         #expect(await adapter.joinEndStateForTesting(id).ended)
         #expect(await !transport.playerSessionsForTesting(player).contains(id))
+        #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await keeper.entrySession(for: player) == nil, "the closed admission's entry stayed in the keeper")
         await keeper.forceShutdown()
     }
 
