@@ -674,7 +674,8 @@ package struct FlowSeamPassage: Sendable, Hashable {
         case wake
         /// A request's abandonment (its deadline).
         case abandonment
-        /// A gate's wait that timed out, in its hook's step or at the resume that found it.
+        /// A gate's wait that timed out, in its hook's step or at the resume that found it. The
+        /// checks are handed the timeout at both, so a timeout nothing overrides is `.failure`.
         case waitExpired
     }
 
@@ -1147,7 +1148,9 @@ extension FlowHost {
             } else {
                 let timeout: FlowExitKind = .failure(FlowError.deadline(link: record.link))
                 let kind: FlowExitKind = why == .withdrawn ? .cancelled
-                    : (rule(.oneTerminalPerRequest) ? (seamExit(parked, instance, .waitExpired, failure: nil, &turn) ?? timeout) : timeout)
+                    : (rule(.oneTerminalPerRequest)
+                        ? (seamExit(parked, instance, .waitExpired, failure: FlowError.deadline(link: record.link), &turn) ?? timeout)
+                        : timeout)
                 exit(parked, instance, kind, &staging, &turn)
             }
             finishStep(&staging, &turn)
@@ -1856,6 +1859,18 @@ extension FlowHost {
 extension FlowInstanceID: PlainData { package static func _plainDataCheck() {} }
 extension FlowScope: PlainData { package static func _plainDataCheck() {} }
 extension FlowSeam: PlainData { package static func _plainDataCheck() {} }
+extension FlowSeamPassage.Entry: PlainData { package static func _plainDataCheck() {} }
+extension FlowSeamPassage.Verdict: PlainData { package static func _plainDataCheck() {} }
+extension FlowSeamPassage: PlainData {
+    package static func _plainDataCheck() {
+        func fields(_ passage: FlowSeamPassage) {
+            PlainDataCheck.field(passage.instance)
+            PlainDataCheck.field(passage.link)
+            PlainDataCheck.field(passage.entry)
+            PlainDataCheck.field(passage.verdict)
+        }
+    }
+}
 extension FlowWaitFailure: PlainData { package static func _plainDataCheck() {} }
 extension FlowRules: PlainData { package static func _plainDataCheck() {} }
 extension FlowMutations: PlainData { package static func _plainDataCheck() {} }
@@ -1896,6 +1911,8 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.holdsReleased)
             PlainDataCheck.field(table.retiredBy)
             PlainDataCheck.field(table.waitLimits)
+            PlainDataCheck.field(table.seamWitness)
+            PlainDataCheck.field(table.seamWitnessDropped)
             #endif
             PlainDataCheck.field(table.mismatches)
             PlainDataCheck.field(table.staleTimers)

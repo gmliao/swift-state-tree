@@ -151,12 +151,43 @@ private func interleavings(_ cancellation: CallerCancellation) -> FlowInterleavi
         ],
         finish: { world in try await finish(world) },
         witness: { world in await world.actor.takeSeamWitness() },
-        violations: { world in await violations(world) })
+        violations: { world in await violations(world) },
+        close: { world in await world.actor.send(.end) })
+}
+
+/// `base` with some of its parts replaced, for the cases about the driver's refusals.
+private func variant(
+    of base: FlowInterleavings<SeamWorld>,
+    begin: ((SeamWorld) async throws -> Void)? = nil,
+    stages: [FlowInterleavings<SeamWorld>.Stage]? = nil,
+    witness: ((SeamWorld) async -> (passages: [FlowSeamPassage], dropped: Int))? = nil,
+    violations: ((SeamWorld) async -> [String])? = nil
+) -> FlowInterleavings<SeamWorld> {
+    FlowInterleavings(
+        make: base.make, begin: begin ?? base.begin, stages: stages ?? base.stages, finish: base.finish,
+        witness: witness ?? base.witness, violations: violations ?? base.violations, close: base.close)
+}
+
+/// The driver's refusal for `run`, as text; "no refusal" when it returned.
+private func refusal(_ driver: FlowInterleavings<SeamWorld>, _ injections: [FlowInterleavings<SeamWorld>.Injection] = []) async -> String {
+    do {
+        _ = try await driver.run(injections)
+        return "no refusal"
+    } catch let failure as HarnessFailure {
+        return failure.description
+    } catch {
+        return "another error: \(error)"
+    }
+}
+
+/// A count a `@Sendable` closure bumps.
+private final class Calls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
 }
 
 private let f1 = FlowInstanceID(raw: 1)
-
-private typealias Injection = FlowInterleavings<SeamWorld>.Injection
 
 private func drain(_ world: SeamWorld) async { await world.actor.send(.drain) }
 
@@ -173,14 +204,21 @@ private func cancelByFlag(_ world: SeamWorld) async throws {
     await world.actor.send(.wake(caller))
 }
 
+/// Sets the first join's caller's flag and sends no wake: the next seam reads it.
+private func flagOnly(_ world: SeamWorld) async throws {
+    let caller = await world.actor.flows.records[f1]?.caller
+    guard let caller else { throw SeamStall(description: "f1 has no caller on record") }
+    world.actor.board.cancel(caller)
+}
+
 private func deadline(_ world: SeamWorld) async throws {
     world.actor.clock.advance(to: 5)
     guard await raceHangBound(world.first) != nil else { throw SeamStall(description: "the deadline never answered the caller") }
 }
 
 /// The first join's passages in a case, as "entry verdict" lines.
-private func firstJoin(_ found: FlowInterleavings<SeamWorld>.Case?) -> [String] {
-    (found?.passages ?? []).filter { $0.instance == f1 }.map { "\($0.entry) \($0.verdict)" }
+private func firstJoin(_ found: FlowInterleavings<SeamWorld>.Case) -> [String] {
+    found.passages.filter { $0.instance == f1 }.map { "\($0.entry) \($0.verdict)" }
 }
 
 @Suite("#954 step 3c: the seam witness, and interleavings generated at a flow's seams", .timeLimit(.minutes(2)))
@@ -191,6 +229,7 @@ struct FlowInterleavingTests {
     func witnessIsBounded() {
         var table = FlowTable<FlowProbeMachine>()
         let cap = FlowTable<FlowProbeMachine>.seamWitnessCap
+        #expect(cap == 256)
         for link in 0..<(cap + 3) {
             table.noteSeam(FlowSeamPassage(instance: f1, link: link, entry: .resume, verdict: .pass))
         }
@@ -214,21 +253,110 @@ struct FlowInterleavingTests {
         ])
     }
 
-    @Test("A begin that passes no seam, and a stage that passes none, are refused: the stages are the engine's seams")
-    func stagesAreChecked() async throws {
+    @Test("Each of the driver's refusals, by its message: the stages are the engine's seams, and every run is the same up to its injection")
+    func theDriversRefusals() async {
         let base = interleavings(.ignoresCancel)
-        let idle = FlowInterleavings<SeamWorld>(
-            make: base.make, begin: base.begin,
-            stages: base.stages + [.init("nothing") { _ in }],
-            finish: base.finish, witness: base.witness, violations: base.violations)
-        await #expect(throws: HarnessFailure.self) { _ = try await idle.run([]) }
+        let release = FlowSeamPassage(instance: f1, link: 1, entry: .resume, verdict: .pass)
 
-        let short = FlowInterleavings<SeamWorld>(
-            make: base.make, begin: base.begin,
-            stages: [base.stages[0]],
-            finish: base.finish, witness: base.witness, violations: base.violations)
+        // A begin that runs on through the first seam.
+        let eager = variant(of: base, begin: { world in
+            try await base.begin(world)
+            try await base.stages[0].run(world)
+        })
+        #expect(await refusal(eager).hasPrefix("the begin passed 1 seam(s) before the first stage: \([release])"))
+
+        // A stage that causes no step of the flow.
+        let idle = variant(of: base, stages: base.stages + [.init("nothing") { _ in }])
+        #expect(await refusal(idle).hasPrefix("stage nothing passed no seam"))
+
+        // One stage for both steps: an injection would land before the first seam only.
+        let wide = variant(of: base, stages: [.init("both") { world in
+            try await base.stages[0].run(world)
+            try await base.stages[1].run(world)
+        }])
+        #expect(await refusal(wide).hasPrefix("stage both passed 2 seams"))
+
         // The result's seam runs in the finish: no stage accounts for it.
-        await #expect(throws: HarnessFailure.self) { _ = try await short.run([]) }
+        let short = variant(of: base, stages: [base.stages[0]])
+        #expect(await refusal(short).hasPrefix("the flow passed 1 seam(s) no stage accounts for"))
+
+        // The run with no injection leaves something behind.
+        let leaky = variant(of: base, violations: { _ in ["1 hold(s) not released"] })
+        #expect(await refusal(leaky) == "the run with no injection left: [\"1 hold(s) not released\"]")
+
+        // A witness that overflowed.
+        let dropping = variant(of: base, witness: { world in
+            let taken = await base.witness(world)
+            return (taken.passages, 2)
+        })
+        #expect(await refusal(dropping) == "the begin: the seam witness dropped 2 passage(s); drain it more often")
+
+        // A later run that passed another seam before its injection than the first pass did.
+        // The first pass takes the witness four times (the begin, two stages, the finish); the
+        // fifth take is the first case's, before its injection, where nothing has passed yet.
+        let takes = Calls()
+        let drifting = variant(of: base, witness: { world in
+            let taken = await base.witness(world)
+            return takes.next() == 5 ? (taken.passages + [release], taken.dropped) : taken
+        })
+        let drifted = await refusal(drifting, [.init("nothing") { _ in }])
+        #expect(drifted.hasPrefix("the release / nothing: before the injection the run passed \([release]), and the run with no injection passed []"), "\(drifted)")
+    }
+
+    @Test("Each way a step comes to its seam is recorded: a timer, a result and the input turn that takes it, and a wait that came back expired")
+    func everyEntryIsWitnessed() async throws {
+        let exits = seamJoin()
+        func flow(_ links: [FlowLink<FlowProbeMachine>], commitLink: Int) -> FlowDefinition<FlowProbeMachine> {
+            FlowDefinition(name: "entries", links: links, commitLink: commitLink, kind: .flow,
+                           onDrain: exits.onDrain, onSuperseded: exits.onSuperseded, onCancelled: exits.onCancelled, onFailure: exits.onFailure)
+        }
+        let write: FlowLink<FlowProbeMachine> = .apply("write") { model, value in
+            model.committed.append(value as! Int)
+            return value
+        }
+        func ask(_ runsIn: FlowRunsIn) -> FlowLink<FlowProbeMachine> {
+            .prepare("ask", deadline: nil, runsIn: runsIn,
+                     prepare: { _, value in ProbeRequest(gate: "g", value: value as! Int) },
+                     decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        }
+        func answered(_ actor: FlowProbeActor, _ value: Int) -> Task<Int, any Error> {
+            Task { try await actor.sendAndWait(.begin(definition: 0, value: value), cancellation: .ignoresCancel) }
+        }
+
+        // An `.after` link's timer.
+        let timed = FlowProbeActor([flow([.after("pause", delay: .seconds(5)), write], commitLink: 1)], rules: .all, mutations: [])
+        let pause = answered(timed, 7)
+        try #require(await timed.fixture.reach("begun #1"))
+        #expect(await timed.takeSeamWitness().passages == [])
+        timed.clock.advance(to: 5)
+        #expect(await raceHangBound(pause).map(outcome) == "success 7")
+        #expect(await timed.takeSeamWitness().passages == [FlowSeamPassage(instance: f1, link: 0, entry: .timer, verdict: .pass)])
+        await timed.send(.end)
+
+        // A result that waits for the land's input turn: the result's seam, then the turn's.
+        let turned = FlowProbeActor([flow([ask(.inputTurn)], commitLink: 0)], rules: .all, mutations: [])
+        let asked = answered(turned, 7)
+        try #require(await turned.fixture.reach("at g"))
+        turned.fixture.open("g")
+        try #require(await settled(Task { await turned.waitForQuiescence(.requests) }))
+        await turned.send(.tick)
+        #expect(await raceHangBound(asked).map(outcome) == "success 7")
+        #expect(await turned.takeSeamWitness().passages == [
+            FlowSeamPassage(instance: f1, link: 0, entry: .result, verdict: .pass),
+            FlowSeamPassage(instance: f1, link: 0, entry: .inputTurn, verdict: .pass),
+        ])
+        await turned.send(.end)
+
+        // A wait whose budget is spent when it is filed: its resume finds it expired, and the
+        // seam is handed the timeout.
+        let gate: FlowLink<FlowProbeMachine> = .gate("gate", maxRuns: 2) { _, value, wake in
+            wake.isFirst ? .wait("leave", timeout: .zero) : .open(value)
+        }
+        let expired = FlowProbeActor([flow([gate, write], commitLink: 1)], rules: .all, mutations: [])
+        let waited = answered(expired, 7)
+        #expect(await raceHangBound(waited).map(outcome) == "\(FlowError.deadline(link: 0))")
+        #expect(await expired.takeSeamWitness().passages == [FlowSeamPassage(instance: f1, link: 0, entry: .waitExpired, verdict: .failure)])
+        await expired.send(.end)
     }
 
     // MARK: The interleavings
@@ -264,17 +392,16 @@ struct FlowInterleavingTests {
             // The end's walk ends the instance in its own step: no seam runs.
             ("the release", "core end", []),
             ("the result", "core end", []),
-            // The wait's expiry passes the checks and answers the timeout; the request's
-            // abandonment hands the checks its deadline.
-            ("the release", "deadline", ["waitExpired pass"]),
+            // Each hands the checks its timeout: the wait's expiry, and the request's abandonment.
+            ("the release", "deadline", ["waitExpired failure"]),
             ("the result", "deadline", ["abandonment failure"]),
         ]
         for (stage, injection, passages) in expected {
-            #expect(firstJoin(report.find(stage, injection)) == passages, "\(stage) / \(injection)")
+            #expect(firstJoin(try #require(report.find(stage, injection))) == passages, "\(stage) / \(injection)")
         }
     }
 
-    @Test("The seam order's precedence, at each seam: a drain before a cancel, superseded before a cancel, a drain before a deadline")
+    @Test("The seam order's precedence, at each seam: a drain before a cancel, before superseded and before a deadline; superseded before a cancel; a cancel before a deadline")
     func precedencePairsAtEachSeam() async throws {
         let report = try await interleavings(.ignoresCancel).run([
             .init("drain, cancel") { world in
@@ -289,7 +416,17 @@ struct FlowInterleavingTests {
                 await drain(world)
                 try await deadline(world)
             },
+            .init("superseded, drain") { world in
+                try await supersede(world)
+                await drain(world)
+            },
+            // The flag alone, with no wake: the deadline's step is the seam that reads it.
+            .init("cancel, deadline") { world in
+                try await flagOnly(world)
+                try await deadline(world)
+            },
         ])
+        #expect(report.cases.count == 10)
         for found in report.cases {
             #expect(found.violations == [], "\(found.label)")
         }
@@ -300,9 +437,13 @@ struct FlowInterleavingTests {
             ("the result", "superseded, cancel", ["result superseded"]),
             ("the release", "drain, deadline", ["waitExpired drain"]),
             ("the result", "drain, deadline", ["abandonment drain"]),
+            ("the release", "superseded, drain", ["resume drain"]),
+            ("the result", "superseded, drain", ["result drain"]),
+            ("the release", "cancel, deadline", ["waitExpired cancelled"]),
+            ("the result", "cancel, deadline", ["abandonment cancelled"]),
         ]
         for (stage, injection, passages) in expected {
-            #expect(firstJoin(report.find(stage, injection)) == passages, "\(stage) / \(injection)")
+            #expect(firstJoin(try #require(report.find(stage, injection))) == passages, "\(stage) / \(injection)")
         }
     }
 
@@ -318,8 +459,9 @@ struct FlowInterleavingTests {
             #expect(found.violations == [], "\(found.label)")
         }
         // Parked on its wait, the core withdraws it and the hook ends the instance: no seam.
-        #expect(firstJoin(report.find("the release", "cancel")) == [])
-        #expect(firstJoin(report.find("the result", "cancel")) == ["result cancelled"])
+        #expect(report.cases.count == 2)
+        #expect(firstJoin(try #require(report.find("the release", "cancel"))) == [])
+        #expect(firstJoin(try #require(report.find("the result", "cancel"))) == ["result cancelled"])
     }
 }
 #endif
