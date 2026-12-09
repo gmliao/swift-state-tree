@@ -61,7 +61,7 @@ func testReevaluationEngineRunMatchesRecordedHashes() async throws {
     let landID = "reeval-engine-test:local"
     let expectedSeed = DeterministicSeed.fromLandID(landID)
     let recordingFile = FileManager.default.temporaryDirectory
-        .appendingPathComponent("reevaluation-engine-\(landID.replacingOccurrences(of: ":", with: "-")).json")
+        .appendingPathComponent("reevaluation-engine-\(UUID().uuidString).json")
 
     defer {
         try? FileManager.default.removeItem(at: recordingFile)
