@@ -60,7 +60,20 @@ final class MembershipCoordinator: Sendable {
     
     // MARK: - Session Management
     
-    /// Register a new client session (before join).
+    /// A connect: the session's client, and the authentication that connect carried, which
+    /// replaces whatever was cached for the session ID, nil included (#1159). A connection that
+    /// reuses an ID doesn't inherit the identity an earlier one had under it. A connect on an
+    /// ID that is still joined is not supported, and the transport must not report one: the
+    /// session's membership is left as it is, so frames for the earlier connection's player
+    /// would keep going to that ID.
+    func connectClient(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo?) {
+        sessionToClient[sessionID] = clientID
+        sessionToAuthInfo[sessionID] = authInfo
+    }
+
+    /// Registers a session's client outside a connect (a registration, before or after a
+    /// join). Authentication is written only when given: a call without one isn't a connect,
+    /// and clears nothing.
     func registerClient(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo? = nil) {
         sessionToClient[sessionID] = clientID
         if let authInfo {
