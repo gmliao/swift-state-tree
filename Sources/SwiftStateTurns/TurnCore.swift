@@ -562,8 +562,8 @@ public final class TurnCore<M: TurnMachine> {
     /// timer still its key's current one.
     @inlinable func deadlineIsLive(_ entry: DeadlineEntry) -> Bool {
         switch entry.kind {
-        case .timer: return rt.timerKeys[entry.ticket] != nil
-        case .barrier: return rt.barrierTimers[entry.ticket] != nil
+        case .timer: return rt.keyTimers.owner(ofRaw: entry.ticket) != nil
+        case .barrier: return rt.barrierTimers.owner(ofRaw: entry.ticket) != nil
         case .request: break
         }
         let id = RequestID(raw: entry.ticket)

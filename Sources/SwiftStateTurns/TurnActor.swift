@@ -670,15 +670,15 @@ extension TurnActor {
         if TurnCore<M>.usesMailbox { entryBoundary() }
         switch entry.kind {
         case .timer:
-            // Live: `timerKeys` holds only current generations, so both lookups succeed.
-            if let key = core.rt.timerKeys.removeValue(forKey: entry.ticket),
+            // Live: `keyTimers` holds only current tickets, so both lookups succeed.
+            if let key = core.rt.keyTimers.cancel(TimerTicket(raw: entry.ticket)),
                let armed = core.rt.timers.removeValue(forKey: key) {
                 core.step(armed.input, caller: nil)
             }
         case .barrier:
             // Live: only the matching generation is consumed; a re-wait has a fresh one.
             // Its entry has left the heap already, so the removal counts nothing stale.
-            if let caller = core.rt.barrierTimers[entry.ticket], let waiting = core.rt.removeBarrier(caller, fired: true) {
+            if let caller = core.rt.barrierTimers.owner(ofRaw: entry.ticket), let waiting = core.rt.removeBarrier(caller, fired: true) {
                 core.rt.settling[caller] = Settling(answer: nil)
                 core.stepWaitEnded(caller, waiting, .timedOut)
             }
@@ -1116,22 +1116,19 @@ extension TurnActor {
                 }
                 progressed = true
             }
-            if !core.rt.timersToArm.isEmpty {
-                var timers: [PendingTimer<M>] = []
-                swap(&timers, &core.rt.timersToArm)
-                for timer in timers where core.rt.timers[timer.key]?.generation == timer.generation {
-                    armDeadline(timer.instant, ticket: timer.generation, kind: .timer)
+            if !core.rt.keyTimers.staged.isEmpty {
+                // One replaced or dropped in the step that armed it isn't armed.
+                for timer in core.rt.keyTimers.takeStaged() where core.rt.keyTimers.owner(ofRaw: timer.ticket.raw) != nil {
+                    armDeadline(timer.instant, ticket: timer.ticket.raw, kind: .timer)
                 }
                 progressed = true
             }
-            if TurnCore<M>.usesBarriers, !core.rt.barrierTimersToArm.isEmpty {
-                var timers: [(UInt64, TurnInstant)] = []
-                swap(&timers, &core.rt.barrierTimersToArm)
+            if TurnCore<M>.usesBarriers, !core.rt.barrierTimers.staged.isEmpty {
                 // One whose wait ended in the step that armed it isn't armed.
-                for (generation, instant) in timers {
-                    guard let caller = core.rt.barrierTimers[generation] else { continue }
+                for timer in core.rt.barrierTimers.takeStaged() {
+                    guard let caller = core.rt.barrierTimers.owner(ofRaw: timer.ticket.raw) else { continue }
                     core.rt.barrierWaiters[caller]?.armed = true
-                    armDeadline(instant, ticket: generation, kind: .barrier)
+                    armDeadline(timer.instant, ticket: timer.ticket.raw, kind: .barrier)
                 }
                 progressed = true
             }

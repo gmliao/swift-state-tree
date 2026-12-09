@@ -117,8 +117,7 @@ public struct Turn<M: TurnMachine>: ~Copyable {
         core.rt.closeFollowUps(of: nil)
         core.rt.live.removeAll()
         core.rt.timers.removeAll()
-        core.rt.timerKeys.removeAll()
-        core.rt.timersToArm.removeAll()
+        core.rt.keyTimers.removeAll()
         // Every barrier wait ends, each payload handed back through `handleWaitEnded` in a step of
         // its own after this one: no timeout can answer it once the deadlines stop. The driver
         // moves the entries after it has published this step's replies, so a caller whose reply
@@ -130,7 +129,6 @@ public struct Turn<M: TurnMachine>: ~Copyable {
         // the driver ends them, `release(where:)` and `waiterCount(on:)` in this step still see
         // the waits.
         core.rt.barrierTimers.removeAll()
-        core.rt.barrierTimersToArm.removeAll()
         // No entry can be live again: the core's timer stops here, in this step (plan §3.7).
         core.stopDeadlines()
         core.rt.ended = true
@@ -234,14 +232,10 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     @inlinable public mutating func timer(at instant: TurnInstant, for key: M.Key, _ input: M.Input) {
         guard core.rt.live[key] != nil else { return }
         if let old = core.rt.timers[key] {
-            core.rt.timerKeys.removeValue(forKey: old.generation)
+            core.rt.keyTimers.cancel(old.ticket)
             core.rt.staleDeadlines &+= 1
         }
-        core.rt.nextTimer &+= 1
-        let generation = core.rt.nextTimer
-        core.rt.timers[key] = ArmedTimer(generation: generation, input: input)
-        core.rt.timerKeys[generation] = key
-        core.rt.timersToArm.append(PendingTimer(key: key, generation: generation, instant: instant))
+        core.rt.timers[key] = ArmedTimer(ticket: core.rt.keyTimers.arm(key, at: instant), input: input)
         core.rt.dirty = true
     }
 

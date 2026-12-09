@@ -102,14 +102,14 @@ public enum WaitOutcome<M: TurnMachine>: Sendable {
 struct BarrierEntry<M: TurnMachine> {
     @usableFromInline var key: M.BarrierKey
     @usableFromInline var payload: M.BarrierPayload
-    /// The generation of its timeout, when it has one: a fresh one per registration.
-    @usableFromInline var timer: UInt64?
+    /// The ticket of its timeout, when it has one: a fresh one per registration.
+    @usableFromInline var timer: TimerTicket<InputID>?
     /// Its timeout's heap entry was pushed: only then does its removal leave a stale entry.
     @usableFromInline var armed = false
     /// This registration's serial (`BarrierRegistrationID`).
     @usableFromInline var serial: UInt64
 
-    @inlinable init(key: M.BarrierKey, payload: M.BarrierPayload, timer: UInt64?, serial: UInt64) {
+    @inlinable init(key: M.BarrierKey, payload: M.BarrierPayload, timer: TimerTicket<InputID>?, serial: UInt64) {
         self.key = key
         self.payload = payload
         self.timer = timer
@@ -204,7 +204,7 @@ extension Runtime {
         if !watchedBarriers.isEmpty, watchedBarriers.remove(entry.serial) != nil {
             barrierRemovals.append((BarrierRegistrationID(caller: caller, serial: entry.serial), entry.payload))
         }
-        if let timer = entry.timer, barrierTimers.removeValue(forKey: timer) != nil, entry.armed, !fired {
+        if let timer = entry.timer, barrierTimers.cancel(timer) != nil, entry.armed, !fired {
             // Its heap entry is stale now. A staged, unarmed one is filtered out at its arm.
             staleDeadlines &+= 1
         }
@@ -287,7 +287,7 @@ extension Turn {
             fatalError("TurnCore: a caller with a staged reply can't wait")
         }
         if core.isCancelled(caller) { return .refused(payload, .cancelled) }
-        var timer: UInt64?
+        var timer: TimerTicket<InputID>?
         if let limit {
             let instant: Int64
             switch limit {
@@ -299,11 +299,7 @@ extension Turn {
                 if deadline <= core.segmentNow() { return .expired(payload) }
                 instant = deadline.nanoseconds
             }
-            core.rt.nextBarrierTimer &+= 1
-            let generation = core.rt.nextBarrierTimer
-            timer = generation
-            core.rt.barrierTimers[generation] = caller
-            core.rt.barrierTimersToArm.append((generation, TurnInstant(nanoseconds: instant)))
+            timer = core.rt.barrierTimers.arm(caller, at: TurnInstant(nanoseconds: instant))
             core.rt.dirty = true
         }
         core.rt.nextBarrierSerial &+= 1
