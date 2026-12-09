@@ -44,7 +44,7 @@ private func register(_ host: NIOLandHost, _ landType: String) async throws {
     )
 }
 
-private func registerWithReplay(_ host: NIOLandHost, _ landType: String) async throws {
+private func registerWithReplay(_ host: NIOLandHost, _ landType: String, monitorLandType: String = "reevaluation-monitor") async throws {
     try await host.registerWithGenericReplay(
         landType: landType,
         liveLand: orderLand(landType),
@@ -53,6 +53,7 @@ private func registerWithReplay(_ host: NIOLandHost, _ landType: String) async t
         configuration: NIOLandServerConfiguration(transportEncoding: .json),
         reevaluation: ReevaluationFeatureConfiguration(
             enabled: true,
+            monitorLandType: monitorLandType,
             runnerServiceFactory: { ReevaluationRunnerService(factory: OrderTargetFactory()) }
         )
     )
@@ -83,6 +84,9 @@ private final class FirstRegistrationHold: Sendable {
     let gate = TestGate()
     private let arrivals = EventLog()
     let landType: String
+
+    /// How many registrations of `landType` started.
+    var count: Int { arrivals.events.count }
 
     init(_ landType: String) { self.landType = landType }
 
@@ -143,13 +147,45 @@ struct HostRegistrationOrderTests {
         let first = Task { try await registerWithReplay(host, "order-live-a") }
         #expect(await hold.gate.waitForArrivals(1), "the first call's monitor registration is held")
 
-        try await registerWithReplay(host, "order-live-b")
+        // The second call joins the first call's monitor flight and waits for it.
+        let joined = TestGate()
+        joined.open()
+        await host.onMonitorFlightJoinedForTesting { Task { await joined.arrive() } }
+        let second = Task { try await registerWithReplay(host, "order-live-b") }
+        #expect(await joined.waitForArrivals(1), "the second call awaits the first call's monitor flight")
         hold.gate.open()
         try await first.value
+        try await second.value
+        #expect(hold.count == 1, "the monitor was registered once")
 
         let realm = await host.realm
         #expect(await realm.isRegistered(landType: "order-live-a-replay"))
         #expect(await realm.isRegistered(landType: "order-live-b-replay"))
         #expect(await realm.isRegistered(landType: "reevaluation-monitor"))
+    }
+
+    @Test("a failed monitor registration is every joined caller's error, and a later call tries again")
+    func aFailedMonitorFlightFailsItsJoinersAndIsDropped() async throws {
+        let host = makeHost()
+        // An empty land type: the monitor's registration fails after its hold.
+        let hold = FirstRegistrationHold("")
+        await host.installRegisterHoldForTesting(hold.hook)
+        let first = Task { try await registerWithReplay(host, "order-fail-a", monitorLandType: "") }
+        #expect(await hold.gate.waitForArrivals(1), "the first call's monitor registration is held")
+
+        let joined = TestGate()
+        joined.open()
+        await host.onMonitorFlightJoinedForTesting { Task { await joined.arrive() } }
+        let second = Task { try await registerWithReplay(host, "order-fail-b", monitorLandType: "") }
+        #expect(await joined.waitForArrivals(1), "the second call awaits the first call's monitor flight")
+        hold.gate.open()
+
+        await #expect(throws: (any Error).self, "the leader's registration failed") { try await first.value }
+        await #expect(throws: (any Error).self, "the joiner gets the leader's error, not a success") { try await second.value }
+        #expect(hold.count == 1, "the joiner registered nothing of its own")
+
+        // The failed flight was dropped: a later call registers again (and fails again).
+        await #expect(throws: (any Error).self) { try await registerWithReplay(host, "order-fail-c", monitorLandType: "") }
+        #expect(hold.count == 2, "a later call started a new flight")
     }
 }

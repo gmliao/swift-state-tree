@@ -340,9 +340,15 @@ public actor NIOLandHost {
         registrationsWaitParked = hook
     }
 
-    /// The monitor land types a `registerWithGenericReplay` has claimed (#1215): claimed in the
-    /// segment that checks, so two overlapping calls register the monitor once.
-    var monitorLandTypesClaimed: Set<String> = []
+    /// The reevaluation monitor's registrations in flight, by land type (#1215): overlapping
+    /// `registerWithGenericReplay` calls share one, and its result.
+    var monitorRegistrations = SingleFlight<String, Void>()
+
+    /// Tests: called synchronously when a call joins a monitor registration in flight.
+    var monitorFlightJoined: (@Sendable () -> Void)?
+    func onMonitorFlightJoinedForTesting(_ hook: (@Sendable () -> Void)?) {
+        monitorFlightJoined = hook
+    }
 
     /// Tests: a hold at a registration's start, after its phase check, with its land type.
     private var registerHold: (@Sendable (String) async -> Void)?
