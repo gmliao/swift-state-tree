@@ -1347,13 +1347,6 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     ///   the attempt is `expiring`, so a refused admission's handler doesn't answer it.
     ///
     /// A retry is a new session.
-    #if DEBUG
-    func round2ExpireJoin(_ sessionID: SessionID) async {
-        guard case .joining(let current) = sessionHandshakePhase[sessionID] else { return }
-        await joinBudgetExpired(sessionID: sessionID, attempt: current.number)
-    }
-    #endif
-
     private func joinBudgetExpired(sessionID: SessionID, attempt: UInt64) async {
         await holds.at(.joinBudgetExpired)
         // Same segment as the check (tests: the check has run once this counts it).
@@ -1596,9 +1589,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         await holds.at(.flipFailureHandled)
     }
 
-    #if DEBUG
-    func round4RefusedFrames(_ sessionID: SessionID) -> Int { refusedHandshakeFrames[sessionID, default: 0] }
-    #endif
+    /// Tests: how many of the session's handshake frames were refused and counted. A join
+    /// error the server caused must not count against the connection, and the count has no
+    /// other reader short of the close it ends in.
+    func refusedHandshakeFramesForTesting(_ sessionID: SessionID) -> Int { refusedHandshakeFrames[sessionID, default: 0] }
 
     /// Whether the session's in-turn join is admitted and waiting for its flip (tests).
     func isJoinPending(_ sessionID: SessionID) -> Bool {

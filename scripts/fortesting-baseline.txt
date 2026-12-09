@@ -28,11 +28,11 @@
 3 Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerService.swift
 1 Sources/SwiftStateTreeTransport/Diagnostics/TransportProfilingActor.swift
 8 Sources/SwiftStateTreeTransport/LandManager.swift
-10 Sources/SwiftStateTreeTransport/LandRouter.swift
+11 Sources/SwiftStateTreeTransport/LandRouter.swift
 6 Sources/SwiftStateTreeTransport/OutboundWriter.swift
 1 Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift
 2 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift
-87 Sources/SwiftStateTreeTransport/TransportAdapter.swift
+88 Sources/SwiftStateTreeTransport/TransportAdapter.swift
 13 Sources/SwiftStateTreeTransport/WebSocketTransport.swift
 8 Sources/SwiftStateTurns/Barrier.swift
 1 Sources/SwiftStateTurns/TurnActor.swift

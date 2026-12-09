@@ -12,7 +12,6 @@ final class ProbeBoard: @unchecked Sendable {
     private let lock = NSLock()
     private var failure: String?
     private var cancelled: Set<InputID> = []
-    private var allCancelled = false
     private var onEvent: (@Sendable (String) -> Void)?
 
     /// A step's event for the test to reach ("late #n": a late result stepped).
@@ -25,8 +24,7 @@ final class ProbeBoard: @unchecked Sendable {
     /// the engine recorded (the release's fail-stop case).
     func recover() { lock.withLock { failure = nil } }
     func cancel(_ caller: InputID) { lock.withLock { _ = cancelled.insert(caller) } }
-    func cancelBeforeBeginForRound2() { lock.withLock { allCancelled = true } }
-    func isCancelled(_ caller: InputID) -> Bool { lock.withLock { allCancelled || cancelled.contains(caller) } }
+    func isCancelled(_ caller: InputID) -> Bool { lock.withLock { cancelled.contains(caller) } }
 }
 
 /// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
