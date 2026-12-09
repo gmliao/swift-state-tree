@@ -134,4 +134,22 @@ struct HostRegistrationOrderTests {
         #expect(await host.shutdownParticipantsForTesting.count == 2, "the shutdown will stop both")
         try await host.shutdown()
     }
+
+    @Test("two overlapping registerWithGenericReplay calls register the monitor once, and neither throws")
+    func overlappingReplayRegistrationsShareTheMonitor() async throws {
+        let host = makeHost()
+        let hold = FirstRegistrationHold("reevaluation-monitor")
+        await host.installRegisterHoldForTesting(hold.hook)
+        let first = Task { try await registerWithReplay(host, "order-live-a") }
+        #expect(await hold.gate.waitForArrivals(1), "the first call's monitor registration is held")
+
+        try await registerWithReplay(host, "order-live-b")
+        hold.gate.open()
+        try await first.value
+
+        let realm = await host.realm
+        #expect(await realm.isRegistered(landType: "order-live-a-replay"))
+        #expect(await realm.isRegistered(landType: "order-live-b-replay"))
+        #expect(await realm.isRegistered(landType: "reevaluation-monitor"))
+    }
 }

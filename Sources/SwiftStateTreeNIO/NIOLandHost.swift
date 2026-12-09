@@ -340,6 +340,10 @@ public actor NIOLandHost {
         registrationsWaitParked = hook
     }
 
+    /// The monitor land types a `registerWithGenericReplay` has claimed (#1215): claimed in the
+    /// segment that checks, so two overlapping calls register the monitor once.
+    var monitorLandTypesClaimed: Set<String> = []
+
     /// Tests: a hold at a registration's start, after its phase check, with its land type.
     private var registerHold: (@Sendable (String) async -> Void)?
     func installRegisterHoldForTesting(_ hold: (@Sendable (String) async -> Void)?) {

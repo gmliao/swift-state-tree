@@ -181,17 +181,27 @@ public extension NIOLandHost {
             configuration: replay.configuration
         )
 
-        if await realm.isRegistered(landType: reevaluation.monitorLandType) == false {
-            try await register(
-                landType: reevaluation.monitorLandType,
-                land: ReevaluationMonitor.makeLand(),
-                initialState: ReevaluationMonitorState(),
-                webSocketPath: reevaluation.monitorWebSocketPath,
-                configuration: try effectiveConfiguration.monitorLandConfiguration(
-                    monitorLandType: reevaluation.monitorLandType,
-                    recordsDir: NIOEnvConfig.fromEnvironment().reevaluationRecordsDir
+        // Claimed in the segment that checks, before the monitor's awaits (#1215): of two
+        // overlapping calls, one registers the monitor and the other skips it. A failed
+        // registration gives the claim back.
+        let monitorLandType = reevaluation.monitorLandType
+        if monitorLandTypesClaimed.insert(monitorLandType).inserted,
+           await realm.isRegistered(landType: monitorLandType) == false {
+            do {
+                try await register(
+                    landType: monitorLandType,
+                    land: ReevaluationMonitor.makeLand(),
+                    initialState: ReevaluationMonitorState(),
+                    webSocketPath: reevaluation.monitorWebSocketPath,
+                    configuration: try effectiveConfiguration.monitorLandConfiguration(
+                        monitorLandType: monitorLandType,
+                        recordsDir: NIOEnvConfig.fromEnvironment().reevaluationRecordsDir
+                    )
                 )
-            )
+            } catch {
+                monitorLandTypesClaimed.remove(monitorLandType)
+                throw error
+            }
         }
     }
 }
