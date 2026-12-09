@@ -4,9 +4,13 @@
 // inside a turn (an adapter, a transport, a router, a host). A turn machine's own state changes
 // only in turns; async work there returns as a turn input.
 //
-// One key type per lifetime: two tables keyed by the same type accept each other's tickets, so
-// each lifetime a key has (a session's admission, the same session's action responses) gets a
-// key type of its own.
+// One key type per table: two tables keyed by the same type accept each other's tickets and
+// reservations, so every `GenerationTable` gets a key type of its own, a thin `Hashable` wrapper
+// when the value is shared (`struct JoinKey: Hashable { let player: PlayerID }`, not
+// `GenerationTable<PlayerID>`). Each lifetime a value has (a session's admission, the same
+// session's action responses) is a table of its own. The compiler then refuses another table's
+// ticket or reservation; nothing checks it at run time, since a table is plain data that is
+// copied and rebuilt in replay (#1194, the maintainer's decision on Q1).
 
 /// A generation number, for "did the state change while I was awaiting?".
 ///
@@ -69,8 +73,9 @@ package struct Current<Key: Hashable & Sendable>: ~Copyable {
 /// Only `GenerationTable.reserve()` makes one. Each one ends exactly once: by `issue(_:reserved:)`
 /// once its key is known, or by `withdraw` when the attempt ends without a key (failed,
 /// cancelled). The table keeps marks for its keys while a reservation is outstanding, so one
-/// that is never ended keeps them. Like a ticket, a reservation of another table with the same
-/// key type isn't told apart: keep one key type per lifetime.
+/// that is never ended keeps them. A reservation of another table is a compile error, because
+/// each table has its own key type (the file's header rule); two tables over one key type would
+/// accept each other's reservations, as they do tickets.
 @PlainData
 package struct Reservation<Key: Hashable & Sendable>: Hashable, Sendable, CustomStringConvertible {
     package let epoch: Epoch
@@ -99,6 +104,10 @@ package enum ReservedIssue<Key: Hashable & Sendable>: Hashable, Sendable {
 /// after an `await` (optimistic concurrency: an attempt older than its key's latest issue is
 /// refused, and retries); `end` ends it. A ticket from an earlier generation is never current
 /// again, also after its key was ended and issued anew.
+///
+/// Its key type is its own: no other table uses it (a thin `Hashable` wrapper when the value is
+/// shared), so the compiler refuses another table's ticket or reservation. There is no run-time
+/// origin check.
 ///
 /// Owned by one actor (a stored `var`), like `SingleFlight`.
 @PlainData
@@ -150,7 +159,8 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
     ///
     /// The later-started of two attempts wins whatever order their keys arrive in, which `issue`
     /// after the `await` can't give: there the attempt whose `await` returned last would win.
-    /// End it with `issue(_:reserved:)` or `withdraw`.
+    /// End it with `issue(_:reserved:)` or `withdraw`, on this table: its key type is this
+    /// table's own, so another table's methods don't take it.
     package mutating func reserve() -> Reservation<Key> {
         let epoch = counter.next()
         outstanding.insert(epoch)
@@ -171,6 +181,8 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
     /// An attempt that started before its key's latest issue works from what it read before that
     /// issue's generation, which may have changed the key's data (a session that saved on leave):
     /// admitting it would lose that update. A reservation that had ended already is `.superseded`.
+    /// `reservation` comes from this table's `reserve()`: the key type is this table's own, so
+    /// one from another table doesn't compile.
     package mutating func issue(_ key: Key, reserved reservation: Reservation<Key>) -> ReservedIssue<Key> {
         let epoch = reservation.epoch
         // Read the mark before ending the reservation, which may drop it.
