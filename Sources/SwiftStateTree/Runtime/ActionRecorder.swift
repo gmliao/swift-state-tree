@@ -53,7 +53,8 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
 
     /// Record format version. The recorder writes `ReevaluationRecordVersion.current` whatever a
     /// caller passes (`ReevaluationRecorder.setMetadata`): the build decides how hashes are
-    /// defined, so the version must be the writer's. Only records built directly carry another.
+    /// defined, so the version must be the writer's. A conversion that keeps its source's
+    /// version (`setMetadata(_:keepingVersion: true)`) and records built directly carry another.
     public let version: String?
 
     /// Optional extensions for future land-specific data.
@@ -127,6 +128,12 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
     /// This metadata with `version` set to the version this build writes, and the recorder's
     /// schema fingerprint in place of the caller's when it has one.
     func stampedWithCurrentVersion(schemaFingerprint recorderFingerprint: String? = nil) -> ReevaluationRecordMetadata {
+        stamped(version: ReevaluationRecordVersion.current, schemaFingerprint: recorderFingerprint)
+    }
+
+    /// This metadata with `version` set to `version`, and the recorder's schema fingerprint in
+    /// place of the caller's when it has one.
+    func stamped(version: String?, schemaFingerprint recorderFingerprint: String? = nil) -> ReevaluationRecordMetadata {
         ReevaluationRecordMetadata(
             landID: landID,
             landType: landType,
@@ -138,7 +145,7 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
             rngSeed: rngSeed,
             ruleVariantId: ruleVariantId,
             ruleParams: ruleParams,
-            version: ReevaluationRecordVersion.current,
+            version: version,
             extensions: extensions,
             hardwareInfo: hardwareInfo,
             recordsSyncStream: recordsSyncStream,

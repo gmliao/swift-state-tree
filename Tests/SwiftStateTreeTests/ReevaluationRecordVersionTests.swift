@@ -304,3 +304,60 @@ func recorderStampsCurrentVersion() async throws {
     try await recorder.save(to: path)
     #expect(try await ReevaluationRecordFile.openSource(filePath: path).getMetadata().version == ReevaluationRecordVersion.current)
 }
+
+/// A conversion keeps the source record's version (#1097 §4.7.0 D1, MF4): its content was
+/// recorded under that version's rules. The record a conversion writes reads back with the
+/// version it was given, through the saved file too, and the default still stamps this build's.
+@Test("The recorder keeps the metadata's own version when asked, and stamps this build's otherwise")
+func recorderKeepsTheSourceVersion() async throws {
+    let source = "3.6"
+    try #require(source != ReevaluationRecordVersion.current)
+    let recorder = ReevaluationRecorder()
+    let metadata = ReevaluationRecordMetadata(
+        landID: "keep:local", landType: "keep", createdAt: Date(timeIntervalSince1970: 0),
+        metadata: [:], version: source
+    )
+    await recorder.setMetadata(metadata, keepingVersion: true)
+    #expect(await recorder.getMetadata()?.version == source)
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("keep-\(UUID().uuidString).json").path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    try await recorder.save(to: path)
+    #expect(try await ReevaluationRecordFile.openSource(filePath: path).getMetadata().version == source)
+
+    let stamping = ReevaluationRecorder()
+    await stamping.setMetadata(metadata)
+    #expect(await stamping.getMetadata()?.version == ReevaluationRecordVersion.current)
+}
+
+/// A 3.x record holding one header of `version`, built without the recorder (which stamps).
+private func headerOnlyRecord(_ version: String?, payloadEncoding: RecordPayloadEncoding? = nil) throws -> [UInt8] {
+    let metadata = ReevaluationRecordMetadata(
+        landID: "version:local", landType: "version", createdAt: Date(timeIntervalSince1970: 0),
+        metadata: [:], version: version, payloadEncoding: payloadEncoding
+    )
+    return ReevaluationRecordLog.preamble + (try ReevaluationRecordLog.framed(.header(metadata)))
+}
+
+private let nextMinorVersion = "3.\((ReevaluationRecordVersion.minor(of: ReevaluationRecordVersion.current) ?? 0) + 1)"
+
+@Test("Both JSON views refuse a 3.x record of a version this build doesn't read: the view would drop its newer fields")
+func jsonViewsRefuseAnUnreadableVersion() async throws {
+    let bytes = try headerOnlyRecord(nextMinorVersion)
+    let refusal = ReevaluationRecordVersionError.incompatible(recorded: nextMinorVersion, required: ReevaluationRecordVersion.current)
+    #expect(throws: refusal) { _ = try ReevaluationRecordFile.jsonView(ofRecordData: Data(bytes)) }
+    let source = try ReevaluationRecordLogSource(bytes: bytes)
+    await #expect(throws: refusal) { _ = try await ReevaluationRecordFile.jsonView(of: source) }
+    // A readable version still has its view.
+    _ = try ReevaluationRecordFile.jsonView(ofRecordData: Data(try headerOnlyRecord(ReevaluationRecordVersion.current)))
+}
+
+@Test("The version is read before the typed decode: a newer header with a field value this build can't decode is refused for its version")
+func versionRefusalPrecedesTheTypedDecode() throws {
+    var bytes = Data(try headerOnlyRecord(nextMinorVersion, payloadEncoding: .messagepack))
+    // A payload encoding this build doesn't know, of the same length.
+    let range = try #require(bytes.range(of: Data("messagepack".utf8)))
+    bytes.replaceSubrange(range, with: Data("future-code".utf8))
+    #expect(throws: ReevaluationRecordVersionError.incompatible(recorded: nextMinorVersion, required: ReevaluationRecordVersion.current)) {
+        _ = try ReevaluationRecordFile.jsonView(ofRecordData: bytes)
+    }
+}

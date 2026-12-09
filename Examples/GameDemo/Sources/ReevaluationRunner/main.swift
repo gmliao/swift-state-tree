@@ -593,19 +593,23 @@ struct ReevaluationRunnerMain {
     private static func convert(input: String, output: String, maxReplayTicks: Int64) async throws {
         let data = try Data(contentsOf: URL(fileURLWithPath: input))
         if ReevaluationRecordLog.hasMagic(data) {
-            // Opened through the checked source, so a 3.x record past the limit is refused like a
-            // JSON one, not only a record that is replayed.
-            let source = try ReevaluationRecordLogSource(bytes: Array(data), maxReplayTicks: maxReplayTicks)
-            try await ReevaluationRecordFile.jsonView(of: source).write(to: URL(fileURLWithPath: output))
+            // The view refuses a record of a version this build doesn't read, before decoding it
+            // (it would drop a newer version's fields without a word).
+            let view = try ReevaluationRecordFile.jsonView(ofRecordData: data)
+            // Opened through the checked source too, so a 3.x record past the limit is refused
+            // like a JSON one, not only a record that is replayed.
+            _ = try ReevaluationRecordLogSource(bytes: Array(data), maxReplayTicks: maxReplayTicks)
+            try view.write(to: URL(fileURLWithPath: output))
             print("✅ Wrote the JSON view of \(input) to \(output)")
             return
         }
         let source = try JSONReevaluationSource(data: data, maxReplayTicks: maxReplayTicks)
         let metadata = try await source.getMetadata()
-        // The binary record is written as the current version, so the JSON one must hold what a
-        // current record holds: a version this build reads (a newer one may hold fields this
-        // build would drop), and payloads as bytes, from 3.7 on (an older one holds trees). Only
-        // the version is checked: converting doesn't need a fingerprint, replaying does.
+        // The binary record keeps the JSON one's version (only the representation changes), and
+        // the JSON one must hold what this build writes: a version this build reads (a newer
+        // one may hold fields this build would drop), and payloads as bytes, from 3.7 on (an
+        // older one holds trees). Only the version is checked: converting doesn't need a
+        // fingerprint, replaying does.
         guard ReevaluationRecordVersion.isCompatible(recorded: metadata.version, required: ReevaluationRecordVersion.current) else {
             throw ReevaluationRecordVersionError.incompatible(recorded: metadata.version, required: ReevaluationRecordVersion.current)
         }
@@ -616,7 +620,7 @@ struct ReevaluationRunnerMain {
         }
         let directory = URL(fileURLWithPath: output).deletingLastPathComponent()
         let recorder = ReevaluationRecorder(spoolDirectory: directory)
-        await recorder.setMetadata(metadata)
+        await recorder.setMetadata(metadata, keepingVersion: true)
         for frame in await source.getAllFrames() {
             // Every field the frame holds, so the binary record reads back as the JSON one.
             await recorder.recordTick(ReevaluationTickRecord(
@@ -638,7 +642,7 @@ struct ReevaluationRunnerMain {
             ))
         }
         try await recorder.save(to: output)
-        print("✅ Wrote \(input) as a \(ReevaluationRecordVersion.current) record to \(output)")
+        print("✅ Wrote \(input) as a \(metadata.version ?? ReevaluationRecordVersion.current) record to \(output)")
     }
 
     private static func describe(_ events: [ReevaluationRecordedServerEvent]) -> String {
@@ -706,9 +710,9 @@ struct ReevaluationRunnerMain {
                                  unless --record or --convert)
           --convert <in> <out>   Write a JSON record as 3.x, or a 3.x record as its JSON view
                                  (the 2.6 shape, for reading; replay doesn't read it). Through
-                                 JSON a payload -0.0 can come back as the integer 0. A JSON
-                                 record before 3.7, or of a version this build doesn't read,
-                                 is refused (exit 10)
+                                 JSON a payload -0.0 can come back as the integer 0. A
+                                 record of a version this build doesn't read (either way),
+                                 or a JSON record before 3.7, is refused (exit 10)
           --time-open <path>     Time opening the record (openSource) --repeat times (default
                                  200, after 20 warm-ups); prints one JSON line (release only)
           --record               Headless batch recording mode (writes a new record)

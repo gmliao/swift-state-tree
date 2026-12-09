@@ -96,8 +96,10 @@ package enum LegacyRecordUpgrader {
         switch record.kind {
         case .header:
             guard let metadata = record.metadata else { return }
-            // Version 3.7; `payloadEncoding` stays absent, which is `json`.
-            record.metadata = metadata.stampedWithCurrentVersion()
+            // Version 3.7, the version whose payloads are bytes: the version this upgrade
+            // produces, whatever this build writes. `payloadEncoding` stays absent, which is
+            // `json`.
+            record.metadata = metadata.stamped(version: "3.\(ReevaluationRecordVersion.payloadBytesMinor)")
         case .turn:
             record.actions = try record.actions?.map { action in
                 guard let tree = action.legacyPayload else { return action }
