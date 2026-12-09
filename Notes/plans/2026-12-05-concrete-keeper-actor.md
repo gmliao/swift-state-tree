@@ -588,6 +588,8 @@ The order after step 6:
 
 Anchors in this section are at d883cccd (LK = LandKeeper.swift, KM = KeeperMachine.swift, TA = TransportAdapter.swift), from the re-anchoring posted on #1109 (issuecomment-7504663312) and Review's round 1 on #1129. They are re-anchored on main after PR C (#1128) merges. Every claim is marked **verified** (read at d883cccd, with its site) or **assumption** (each has a probe or a failing-first test in § Probes, rev 4). Where this section and §4.6 differ, this section holds.
 
+**Rev 4.8** records the join queue split as built (§4.7.13's "As built" list): round 4 on #1172 was not a go, and under the standing rule the part went code first, with the second reader's probe cases restaged onto the split as its tests.
+
 **Rev 4.7** answers round 3 on #1172 (three passes, triaged by Review: 3 must-fix), again in §4.7.13's text: a teardown between the admission and the registration is answered the waiter's failure, on the wire as main's; a close marks the record by the record's own connection generation; the tests table's rows are each stageable and name a mutant their case can see; a public `registerSession` for a session with a record is refused.
 
 **Rev 4.6** answers round 2 on #1172, all in §4.7.13's text: the end item owns the entry when a close outside the queue is found after the admission (four close sites), state 1 is promised as a lifecycle with its sync-stream difference listed, one `inserted` mark replaces the marks at each exit, and the tests table is rewritten row by row.
@@ -1010,6 +1012,16 @@ Not probed, because main has none of it yet: `isVerified`, `alreadyJoined`, the 
 #### 4.7.13 A waiting join and the adapter's membership queue (I1, rev 4.7)
 
 Anchors in this section and in §4.7.14 are at d0e297c8, main with #1165 merged (TA = TransportAdapter.swift, LR = LandRouter.swift, LK = LandKeeper.swift, KM = KeeperMachine.swift, KO = KeeperOwner.swift). Rev 4.5 answered round 1 on #1172 rev 4.6 answered round 2, and rev 4.7 answers round 3 (3 must-fix after the three passes' triage, all in this section's text; the design stands). Two things guide it: the pull request changes as little on the wire as it can, and where main's behaviour is kept, the section says so and names what it leaves alone.
+
+**As built (rev 4.8).** After round 4 this part went code first, and the section below is its design record. Where the code differs from the text that follows, the code is right and these lines say how:
+- **The slot.** A live record keeps the slot of the player it requested and of the one CanJoin resolved it to, and the join's end releases under both names (`releasePlayerSlotIfUnused`). The tests table's row that says no schedule was found for two of the three releasers is wrong: both have cases (a live attempt naming the player when its member disconnects; a second join of a session that fails before its insert, which on main undid the session's earlier admission, #1188). The end item's failure arm undoes an admission only for a record that is `admitted`.
+- **The `closed` arm** shares the disconnect's item's own code for the session's part and for the player's tail (`endSessionOwnState`, `clearPlayerStateIfLastSession`), so the sync cache, the per-player tables, the recorded clear and the initial-sync marker go with the slot; the four steps listed below name only part of that.
+- **A flip failure thrown by the admission** is answered by the router's `answerFlipFailure`, the whole of the flip waiter's failure switch (a supersede, a flip timeout and an overflow included), and that arm comes before the hand-off to the budget's expiry.
+- **A departed connection's join.** Its failure is the stale refusal only when the failure is the cancel that voided it; any other failure (the land failed or is shutting down) is thrown as before.
+- **An older connection's final frame** returns before it changes anything when a later connection's record has another generation, as it already did against `connectionGenerations`; it doesn't write the tombstone either.
+- **The `inserted` mark** is a flag on the router's `JoinAttemptEnd`, set through a closure the call carries; an adapter used directly has none and doesn't need one.
+- **Not staged by a case:** the lag close as a close site (it reaches such a session only for a same-session rejoin of a flipped session), and the budget's cancel with the handler first for a parked takeover (the two orders are covered for a join in CanJoin's resolver, and the timer-first order for a parked takeover).
+- **Left to #548:** the case showing that ending the tickets doesn't fence a parked join is on that issue, not in this change.
 
 **The defect, on main today.** The adapter runs every membership change of a land through one serial queue (`enqueueMembership`, TA:3403). A join's queue item is `performJoinQueued` (TA:2466), and it awaits the keeper's whole join inside the item (TA:2514). The item therefore lasts as long as the keeper's join does:
 - CanJoin's and OnJoin's resolvers, bounded by their own deadline;
@@ -1458,6 +1470,10 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 
 - `Notes/plans/probes/2026-12-09-join-queue/P1-queue-held-by-a-parked-takeover.md` with its `.out`, on main 8269369d: while a routed takeover waits for its leave's tick, another player's join doesn't reach the keeper and a joined player's disconnect doesn't end its membership (both `false` after 2 s, no tick stepped); after two ticks both joins are answered. This is §4.7.13's defect, measured for the one join that parks on main today.
 - Not probed at 88abb530: the three-part join itself. Its first acceptance case is P1's scenario with the two waits reached before any tick (§4.7.13, Tests).
+
+### Rev 4.8 (2026-12-09)
+
+Probes: none — the revision records what the implementation's own cases show, in the same pull request (`Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift`, 32 cases, most of them restaged from the second reader's probes for #1172's rounds 2 to 4; the engine's two gaps stay with #1181 and #1182, and #548's case with #548). No probe file is added: the cases are the record.
 
 ### Rev 4.7 (2026-12-09)
 
