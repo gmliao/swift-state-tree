@@ -825,6 +825,8 @@ def self_test():
          "let a: TransportAdapter = .init(keeper: k, transport: t, landID: \"x\")\n", "R1 a TransportAdapter built without"),
         ("the same with transportEnvConfig:",
          PINNED + "let a: TransportAdapter = .init(keeper: k, transport: t, landID: \"x\", transportEnvConfig: config())\n", None),
+        ("a parameterised handle built with .init and a type annotation",
+         "let h: TransportAdapterBenchmarkHandle<S> = .init(keeper: k, transport: t, landID: \"x\")\n", "R1 a TransportAdapter built without"),
         ("a config in a global",
          "let shared = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil)\n"
          "func f() { var c = shared; c.useSyncTables = true; c.typedLeafValues = true }\n", "R2 a TransportEnvConfig built outside a function body"),

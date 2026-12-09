@@ -3612,6 +3612,7 @@ package actor TransportAdapter: TransportDelegate {
         includeSync: Bool,
         recording: InTurnSyncRecording? = nil
     ) -> InTurnSyncOutput {
+        assert(S.self == stateType, "the keeper handed the adapter a state of another land type")
         assert(inTurnSyncStreamDrafts.isEmpty, "sync-stream drafts left from an earlier phase")
         syncPhasesEnteredForTesting += 1
         let result = runSyncPhaseInTurnResult(state: state, events: events, includeSync: includeSync, recording: recording)
@@ -6146,8 +6147,9 @@ package actor TransportAdapter: TransportDelegate {
         let commitsBeforeRead = syncPhaseCommits
         // One keeper job for the state and where it was read (`currentStateLocated`).
         let located = await keeper.currentStateLocatedErased()
-        // `LandKeeper` answers a refused read with its empty state, so a state is always there.
-        guard let state = located.state else { preconditionFailure("the keeper's located read answered no state") }
+        // An awaited read is never inside a step, so the keeper answers a state (`LandKeeper`
+        // answers even a refused read with its empty state).
+        guard let state = located.state else { preconditionFailure("the keeper answered no state to an awaited read, which is never inside a step") }
         let read = located.recordsSyncStream ? SyncOutputRead(turnKind: .legacyCycle, position: located.position) : nil
         await holds.at(.initialSyncAfterRead)
         // The session's ticket, and its membership as `playerID`, are checked after the state
@@ -7302,6 +7304,7 @@ extension TransportAdapter {
         settle: InTurnSettle,
         recording: InTurnSyncRecording?
     ) -> InTurnSyncOutput {
+        assert(S.self == stateType, "the keeper handed the adapter a state of another land type")
         // Checked in release builds too: a draft left here would be sent as the settle's.
         precondition(inTurnSyncStreamDrafts.isEmpty, "sync-stream drafts left from an earlier phase")
         let commit = runSettlePhase(state: state, settle: settle, recording: recording)
