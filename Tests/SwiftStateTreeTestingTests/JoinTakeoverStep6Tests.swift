@@ -801,6 +801,7 @@ extension JoinTakeoverStep6Tests {
         let rejoin = land.begin(join: "p1", client: "b", verified: true)
         // Settled with no tick stepped: the kick opened no leave window, so nothing waits.
         _ = await land.settle()
+        // Mechanism (the marker map and the barrier's waiters); 5b may restate these two.
         #expect(await land.keeper.leavesInFlightForTesting().isEmpty, "a leave with no handler opened a leave window")
         #expect(await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
         #expect(TakeoverLoads.clients(landID) == ["a", "b"], "the takeover's resolver waited for something")
@@ -821,6 +822,7 @@ extension JoinTakeoverStep6Tests {
         #expect(await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1, "control: the takeover waits for it")
         // The old session's own disconnect arrives while the kick's leave runs.
         try await land.leave("p1", client: "a")
+        // Mechanism (the marker map and the barrier's waiters); 5b may restate these two.
         #expect(await land.keeper.leavesInFlightForTesting() == marker, "the disconnect opened a second leave window")
         #expect(await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1, "the disconnect added or released a wait")
         #expect(!rejoin.isEnded, "the disconnect answered the takeover before the leave applied")
@@ -828,6 +830,7 @@ extension JoinTakeoverStep6Tests {
         try await land.advance(until: "p1's OnJoin as b", within: .ticks(2)) { $0.joined.count == 2 }
         let state = try await land.state
         #expect(state.left.count == 1, "OnLeave ran \(state.left.count) times: \(state.left)")
+        #expect(state.left.first?.hasPrefix("a@") == true, "the leave wasn't the old session's: \(state.left)")
         #expect(state.joined.count == 2, "\(state.joined)")
         #expect(TakeoverLoads.clients(landID) == ["a", "b"], "the takeover's resolver ran more than once")
         #expect(await land.keeper.playerCount() == 1, "the disconnect removed the new session")
