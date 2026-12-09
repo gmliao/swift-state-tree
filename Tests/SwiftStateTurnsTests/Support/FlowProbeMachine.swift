@@ -10,6 +10,9 @@ struct ProbeRequest: Sendable {
     var value: Int
     var fails: Bool = false
     var acts: Bool = false
+    /// With `acts`: the act waits behind a test's hold first ("act hold" opens, "act release"
+    /// lets it go). Debug builds only; a release build's act has no hold.
+    var holdsAct: Bool = false
 }
 
 struct ProbeFailure: Error, Equatable {
@@ -133,6 +136,12 @@ struct FlowProbeMachine: FlowHost {
         case .fire(let start, let value):
             flowBegin(start, value: value, &turn)
         case .resume(let id):
+            #if DEBUG
+            // A raw cancellation sets the flag synchronously; only its actor hop clears it.
+            if let caller = flows.records[id]?.caller, turn.callerCancelFlag(caller) {
+                turn.behavior.board.event("resume with cancel flag")
+            }
+            #endif
             flowResume(id, &turn)
             turn.behavior.board.event("resumed")
         case .timer(let id, let at):

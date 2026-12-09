@@ -185,6 +185,64 @@ package enum FlowHarness {
         return found
     }
 
+    /// What a flow host's model has handed off and not yet got back (D43): work that will step
+    /// the flow again without anyone outside sending a step, and the host work it has pending. A
+    /// test's settle reads these, and each is counted in the step that makes the hand-off, never
+    /// at its arrival: the commit that arms a timer writes the record's `timerAt`, the step that
+    /// parks a gate's timed wait writes its `waitDeadline`, the commit that files a request
+    /// writes `inFlight`, the commit that queues a resume sets the record's `resumeQueued`, and
+    /// the step that takes a result for the land's tick appends it to `inputTurns`. So a model
+    /// read between the hand-off's step and its arrival already counts it, and a settle that
+    /// waits for all five to be zero can't return in that gap.
+    ///
+    /// An input turn differs from the other four: it is pending host work, which steps only when
+    /// the host takes it (its tick), not by itself. An untimed parked wait isn't a hand-off:
+    /// nothing comes for it until somebody releases it. A request whose instance ended
+    /// (`retiring`) isn't one either: its late result changes no instance (`violations` reads it).
+    package struct HandOffs: Equatable, Sendable, CustomStringConvertible {
+        /// Timers armed: records with `timerAt` (`FlowTable.records`).
+        package let timers: Int
+        /// Timed waits parked: records with `waitDeadline` (`FlowTable.records`). Their barrier
+        /// deadline steps the flow when it is reached, as a timer does.
+        package let waitDeadlines: Int
+        /// Requests filed and not yet resulted or abandoned (`FlowTable.inFlight`).
+        package let requests: Int
+        /// Resumes queued and not yet stepped: records with `resumeQueued` (`FlowTable.records`).
+        package let resumes: Int
+        /// Results appended to the land's input turns and not yet taken (`FlowTable.inputTurns`):
+        /// pending host work.
+        package let inputTurns: Int
+
+        package init(timers: Int, waitDeadlines: Int, requests: Int, resumes: Int, inputTurns: Int) {
+            self.timers = timers
+            self.waitDeadlines = waitDeadlines
+            self.requests = requests
+            self.resumes = resumes
+            self.inputTurns = inputTurns
+        }
+
+        /// Nothing is out: no step will come for a flow unless something outside sends one.
+        package var isQuiet: Bool { timers == 0 && waitDeadlines == 0 && requests == 0 && resumes == 0 && inputTurns == 0 }
+
+        /// Each count with the table it was read from, for a settle's refusal.
+        package var description: String {
+            "\(timers) timer(s) armed (FlowTable.records, timerAt), \(waitDeadlines) timed wait(s) parked (FlowTable.records, waitDeadline), "
+                + "\(requests) request(s) in flight (FlowTable.inFlight), "
+                + "\(resumes) resume(s) queued (FlowTable.records, resumeQueued), \(inputTurns) input turn(s) pending (FlowTable.inputTurns)"
+        }
+    }
+
+    /// The hand-offs `model` has out, read from its flow table.
+    package static func handOffs<M: FlowHost>(of model: M) -> HandOffs {
+        let flows = model.flows
+        return HandOffs(
+            timers: flows.records.values.count { $0.timerAt != nil },
+            waitDeadlines: flows.records.values.count { $0.waitDeadline != nil },
+            requests: flows.inFlight.count,
+            resumes: flows.records.values.count { $0.resumeQueued },
+            inputTurns: flows.inputTurns.count)
+    }
+
     /// A count `violations(after:)` lets be nonzero, for the case that is about it.
     package enum Allowed: Hashable, Sendable {
         /// Requests whose worker hasn't returned yet (checked before the last late result).

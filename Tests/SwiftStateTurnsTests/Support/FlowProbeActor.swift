@@ -125,7 +125,16 @@ actor FlowProbeActor: TurnActor {
             if request.acts {
                 // The act's body opens "act body <instance>": a test sees that it ran.
                 let fixture = fixture
+                #if DEBUG
+                let current = request.holdsAct
+                    ? await flowAct(seam, before: {
+                        fixture.open("act hold")
+                        await fixture.wait("act release")
+                    }) { fixture.open("act body \(seam.instance)") }
+                    : await flowAct(seam) { fixture.open("act body \(seam.instance)") }
+                #else
                 let current = await flowAct(seam) { fixture.open("act body \(seam.instance)") }
+                #endif
                 await noteAct(current)
             }
             return .result(seam, request.fails ? .failure(ProbeFailure(value: request.value)) : .success(request.value))
@@ -193,4 +202,5 @@ actor FlowProbeActor: TurnActor {
     var reservations: Int { core.read { $0.reservations } }
     var committed: [Int] { core.read { $0.committed } }
     var barrierWaiters: Int { core.barrierWaitersForTesting }
+    var staleActsRefused: Int { core.staleActsRefused }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftStateTurns
+import SwiftStateTurnsTesting
 import Testing
 
 // #954 step 1a: the flow engine's precedence and settlement rules (plan §4.9), one or more cases
@@ -562,6 +563,19 @@ struct FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("D43: a gate's timed wait isn't quiet: its barrier deadline steps the flow with no release")
+    func aTimedWaitIsNotQuiet() async throws {
+        let actor = FlowProbeActor([joinFlow(gateTimeout: .seconds(5))])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let before = FlowHarness.handOffs(of: await actor.read { copy $0 })
+        #expect(!before.isQuiet, "a timed barrier can step without a release")
+        actor.clock.advance(to: 5)
+        #expect(await answer(task) == "\(FlowError.deadline(link: 1))")
+        #expect(FlowHarness.handOffs(of: await actor.read { copy $0 }).isQuiet)
+        await actor.send(.end)
+    }
+
     @Test("MF-2 (rev 0.3.4): a wait that comes back expired is the gate's timeout, not a cancel")
     func expiredWaitIsATimeout() async {
         let actor = FlowProbeActor([joinFlow(gateTimeout: .zero)])
@@ -882,6 +896,7 @@ struct FlowEngineRuleTests {
         actor.fixture.open("g2")
         guard await actor.fixture.reach("acted 2") else { return }
         #expect(await actor.acts == [false, true], "the superseded instance acted, or the current one didn't")
+        #expect(await actor.staleActsRefused == 1)
         #expect(actor.fixture.isOpen("act body f2"), "the current act answered true but ran no body")
         #expect(!actor.fixture.isOpen("act body f1"), "the superseded act's body ran")
         #expect(await answer(newer) == "success 2")
@@ -889,6 +904,94 @@ struct FlowEngineRuleTests {
     }
 
     #if DEBUG
+    // Debug only: the act's hold is a debug build's (`flowAct(_:before:_:)`).
+
+    /// A one-request flow under the scope "p1" whose worker acts behind the test's hold.
+    private func heldAct() -> FlowDefinition<FlowProbeMachine> {
+        definition([intake(scope: "p1"), .prepare(
+            "join", deadline: nil, runsIn: .completion,
+            prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value), acts: true, holdsAct: true) },
+            decision: FlowDecision(validate: { _, value in .accept(value) },
+                                   apply: { model, value, _ in model.committed.append(int(value)); return value }))])
+    }
+
+    @Test("D20: an act behind a hold reads its fence after the hold: nothing landed, it runs and none is counted refused")
+    func aHeldActRunsWhenNothingLanded() async {
+        let actor = FlowProbeActor([heldAct()])
+        let task = call(actor, 1)
+        guard await actor.fixture.reach("at g1") else { return }
+        actor.fixture.open("g1")
+        guard await actor.fixture.reach("act hold") else { return }
+        actor.fixture.open("act release")
+        guard await actor.fixture.reach("acted 1") else { return }
+        #expect(await actor.acts == [true])
+        #expect(actor.fixture.isOpen("act body f1"))
+        #expect(await actor.staleActsRefused == 0)
+        #expect(await answer(task) == "success 1")
+        await actor.send(.end)
+    }
+
+    @Test("D20: a superseding begin that lands during an act's hold: the act is refused and counted, its body doesn't run")
+    func aBeginDuringTheHoldRefusesTheAct() async {
+        // The joinFlow has no hold and doesn't act: its begin claims the scope, which is what the
+        // older act's fence reads after the hold.
+        let actor = FlowProbeActor([heldAct(), joinFlow(gate: false, scope: "p1")])
+        let older = call(actor, 1)
+        guard await actor.fixture.reach("at g1") else { return }
+        actor.fixture.open("g1")
+        guard await actor.fixture.reach("act hold") else { return }
+        // In the hold: the fence hasn't been read. The newer begin claims the scope.
+        let newer = call(actor, 2, definition: 1)
+        guard await actor.fixture.reach("at g2") else { return }
+        actor.fixture.open("act release")
+        guard await actor.fixture.reach("acted 1") else { return }
+        #expect(await actor.acts == [false], "the fence was read before the hold: the superseded act ran")
+        #expect(!actor.fixture.isOpen("act body f1"), "the superseded act's body ran")
+        #expect(await actor.staleActsRefused == 1)
+        #expect(await answer(older) == "superseded")
+        actor.fixture.open("g2")
+        #expect(await answer(newer) == "success 2")
+        await actor.send(.end)
+    }
+
+    @Test("D20: the land's end during an act's hold: the act is refused and counted")
+    func theEndDuringTheHoldRefusesTheAct() async {
+        let actor = FlowProbeActor([heldAct()])
+        let task = call(actor, 1)
+        guard await actor.fixture.reach("at g1") else { return }
+        actor.fixture.open("g1")
+        guard await actor.fixture.reach("act hold") else { return }
+        await actor.send(.end)
+        actor.fixture.open("act release")
+        guard await actor.fixture.reach("acted 1") else { return }
+        #expect(await actor.acts == [false])
+        #expect(!actor.fixture.isOpen("act body f1"))
+        #expect(await actor.staleActsRefused == 1)
+        #expect(await answer(task) == "\(ProbeRefusal.landShuttingDown)")
+    }
+
+    @Test("D20: a caller's cancel during an act's hold doesn't close the fence: the act runs, none is counted refused, and the result's seam answers the cancel")
+    func aCancelDuringTheHoldDoesNotRefuseTheAct() async throws {
+        let actor = FlowProbeActor([heldAct()])
+        let task = call(actor, 1, .cancelsCall)
+        try #require(await actor.fixture.reach("at g1"))
+        actor.fixture.open("g1")
+        try #require(await actor.fixture.reach("act hold"))
+        task.cancel()
+        #expect(await answer(task) == "cancelled")
+        #expect(await actor.pendingWork(.requests) == 1)
+        actor.fixture.open("act release")
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await actor.acts == [true])
+        #expect(actor.fixture.isOpen("act body f1"))
+        #expect(await actor.staleActsRefused == 0)
+        try #require(await actor.fixture.reach("result #1"))
+        let witness = await actor.takeSeamWitness()
+        #expect(witness.passages.map { "\($0.entry) \($0.verdict)" } == ["result cancelled"])
+        #expect(await actor.committed.isEmpty)
+        await actor.send(.end)
+    }
+
     // Debug only: the act runs from the core's debug-only deadline hook (see above).
     @Test("Should 2: an act between the deadline's close and its abandonment is refused: the core's record, not the table's")
     func actAfterTheCloseIsRefused() async throws {
@@ -900,6 +1003,7 @@ struct FlowEngineRuleTests {
         actor.clock.advance(to: 5)
         #expect(await answer(task) == "\(FlowError.deadline(link: 1))")
         #expect(await actor.acts == [false], "a closed request's act ran")
+        #expect(await actor.staleActsRefused == 1, "the refusal by the core's record wasn't counted")
         actor.fixture.open("g7")
         await actor.send(.end)
     }
