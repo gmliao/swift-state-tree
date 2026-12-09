@@ -23,8 +23,15 @@ package enum FlowHarness {
         case request(M.FlowRequest, deadline: Duration?)
         /// An `.after` link's delay, or a gate's deferred re-check.
         case after(Duration)
-        /// The value isn't the type the link declares for it (the carried value of a typed
-        /// `validate`, a request's result): what the engine answers with `FlowError.mismatch`.
+        /// The value isn't the type the link declares for it. Three places, and the engine
+        /// answers two of them:
+        /// - the first link's carried value against what the flow begins with (`link: 0`): the
+        ///   engine's answer at the begin, `FlowError.mismatch`, whatever kind the link is;
+        /// - a request's result against what a `.prepare` link or a gate resolves: the engine's
+        ///   answer in the result's step;
+        /// - a later typed `validate` link's carried value: the harness's own answer. The
+        ///   engine traps there (the builder checked the chain, so only a test can hand it
+        ///   one); a test gets this line instead of losing its process.
         case mismatch(FlowError)
     }
 
@@ -55,14 +62,30 @@ package enum FlowHarness {
     ///   `apply` on it; a gate's body gets it as its wake.
     /// - `.released`, `.timer`: a gate's wake. Other links ignore them.
     ///
-    /// A typed link traps on a `carried` of another type than its chain gives it, as it would
-    /// in the engine: the builder checked the chain's types, so only a test can hand it one.
+    /// A `carried` of another type than the link takes: `.mismatch` for the first link (the
+    /// engine's answer at the begin) and for a typed `validate` link (the harness's own, where
+    /// the engine traps); a typed `apply` or gate past the first link traps, as in the engine.
+    ///
+    /// A name no link has, or one that two links share, is fatal: a lowered definition's names
+    /// aren't checked to be distinct, and running the first of two would run the wrong link.
     package static func run<M: FlowHost>(
         _ flow: FlowDefinition<M>, link name: String, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
     ) -> LinkRun<M> {
-        guard let link = flow.links.first(where: { $0.name == name }) else {
+        let named = flow.links.indices.filter { flow.links[$0].name == name }
+        guard let index = named.first else {
             fatalError("FlowHarness: flow \(flow.name) has no link named \(name); its links are \(flow.links.map(\.name))")
         }
+        guard named.count == 1 else {
+            fatalError("FlowHarness: flow \(flow.name) has \(named.count) links named \(name) (at \(named)); name the link by its phase")
+        }
+        return run(flow, at: index, model: model, carried: carried, ctx: ctx)
+    }
+
+    /// The link at `index`, run once (`run(_:link:model:carried:ctx:)`).
+    private static func run<M: FlowHost>(
+        _ flow: FlowDefinition<M>, at index: Int, model: M, carried: any FlowValue, ctx: FlowGateWake
+    ) -> LinkRun<M> {
+        let link = flow.links[index]
         var model = model
         func done(_ outcome: LinkOutcome<M>, claims: FlowScope? = nil, takesHold: String? = nil) -> LinkRun<M> {
             LinkRun(outcome: outcome, model: model, claims: claims, takesHold: takesHold)
@@ -73,11 +96,13 @@ package enum FlowHarness {
             case .failure(let error): done(.refused(error), claims: claims)
             }
         }
-        let index = flow.links.firstIndex(where: { $0.name == name }) ?? 0
+        // The engine checks what a flow begins with against its declaration, before any link.
+        if index == 0, let wrong = flow.call?.mismatch(carried, link: 0) { return done(.mismatch(wrong)) }
         switch link {
         case .apply(_, let apply):
             return done(.next(apply(&model, carried)))
         case .validate(_, let supersedes, let takesHold, let decision):
+            // The harness's own answer past the first link: the engine traps on this value.
             if let wrong = decision.input?.mismatch(carried, link: index) { return done(.mismatch(wrong)) }
             // The engine claims the scope from the link's input before its validate.
             let claims = supersedes?(carried)
@@ -101,10 +126,20 @@ package enum FlowHarness {
 
     /// `run(_:link:model:carried:ctx:)` for a typed flow, the link named by its phase:
     /// `FlowHarness.run(join, .intake, model: model, carried: 7)`.
+    ///
+    /// The link is the phase's position: a typed flow has one link per case of its phase enum,
+    /// in the declared order, so two phases with one description are still two links. A phase
+    /// of another flow's enum is fatal (a typed flow doesn't carry its phase type, so the
+    /// compiler can't refuse it): its position names no link here, or a link of another name.
     package static func run<M: FlowHost, Origin, Call, Phase: FlowPhase>(
         _ flow: TypedFlow<M, Origin, Call>, _ link: Phase, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
     ) -> LinkRun<M> {
-        run(flow.definition, link: link.flowName, model: model, carried: carried, ctx: ctx)
+        let definition = flow.definition
+        let index = link.flowIndex
+        guard index < definition.links.count, definition.links[index].name == link.flowName else {
+            fatalError("FlowHarness: \(Phase.self).\(link.flowName) isn't a phase of flow \(definition.name); its links are \(definition.links.map(\.name))")
+        }
+        return run(definition, at: index, model: model, carried: carried, ctx: ctx)
     }
 
     /// What is wrong with a flow host's model after a run that ended every flow (a test's last
@@ -113,7 +148,9 @@ package enum FlowHarness {
     /// - Nothing of an instance is left: no request in flight, none retiring (so every late
     ///   result has come), no input turn pending, no scope still claimed.
     /// - Every hold was released: `held`, the host's own count of the holds its links took
-    ///   (the engine frees a hold through `flowReleaseHold`; the count is the host's).
+    ///   (the engine frees a hold through `flowReleaseHold`; the count is the host's). It has
+    ///   no default: a call that left it out would read as "every hold was released" and have
+    ///   checked nothing. A host that takes no hold writes `held: 0`.
     /// - No wait went wrong: none lost, none a stray, and none ended by the core's own end
     ///   in place of the engine's walk (the D28 backstop).
     /// - The commit read no clock (D27).
@@ -124,7 +161,7 @@ package enum FlowHarness {
     /// expects a count to be nonzero (a case about a lost wait) reads that count itself and
     /// names it in `allowing`.
     package static func violations<M: FlowHost>(
-        after model: M, held: Int = 0, allowing: Set<Allowed> = [], domain: (M) -> String? = { _ in nil }
+        after model: M, held: Int, allowing: Set<Allowed> = [], domain: (M) -> String? = { _ in nil }
     ) -> [String] {
         let flows = model.flows
         var found: [String] = []

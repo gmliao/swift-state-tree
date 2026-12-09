@@ -77,6 +77,9 @@ struct FlowProbeMachine: FlowHost {
         case check
         /// A `.block` request returned: its hold on the instance's key ends with this step.
         case unblocked
+        /// The host answers a caller itself, around the engine: a parked caller's wait then ends
+        /// `.answered`, which the engine counts (`waitEndedForAFlow`).
+        case answer(InputID, Int)
     }
 
     enum Effect: Sendable {
@@ -165,6 +168,8 @@ struct FlowProbeMachine: FlowHost {
             flowRelease(where: { _ in false }, &turn)
         case .unblocked:
             turn.behavior.board.event("unblocked")
+        case .answer(let caller, let value):
+            turn.reply(to: caller, .success(value))
         }
     }
 
