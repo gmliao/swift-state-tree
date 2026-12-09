@@ -206,6 +206,9 @@ public enum Abandonment: Sendable, Equatable {
     /// The request's worker returned no input (#1207). Stepped only on a core whose machine is a
     /// flow host, where a request's result is what moves its flow: without this step the flow
     /// would wait for a result that never comes. Other cores close such a request silently.
+    /// On a flow host it also comes for a request already abandoned (a deadline, its key's end)
+    /// whose worker then returned nil (#1213): the flow engine retires its request there, and a
+    /// host's own request can ignore it.
     case noResult
 }
 

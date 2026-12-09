@@ -61,11 +61,15 @@ final class ProbeBoard: @unchecked Sendable {
 /// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
 /// (returning early when cancelled), and acts on the actor first when its request says so.
 actor FlowProbeActor: TurnActor {
+    /// Where a test holds a worker before it returns (#1213): right after its act.
+    enum ReturnPoint: Hashable, Sendable { case afterAct }
+
     let core: TurnCore<FlowProbeMachine>
     nonisolated let mailbox: TurnMailbox<ProbeMail>?
     nonisolated let fixture: Fixture
     nonisolated let clock: TestClock
     nonisolated let board: ProbeBoard
+    nonisolated let returnHolds: HoldPoints<ReturnPoint>
     private(set) var acts: [Bool] = []
 
     /// `FLOW_PROBE_RULES_OFF` (comma-separated rule names) turns rules off for a failing-first
@@ -107,6 +111,7 @@ actor FlowProbeActor: TurnActor {
             "beginIgnoresDrain": .beginIgnoresDrain,
             "wakeRefilesCancelled": .wakeRefilesCancelled,
             "noResultIgnored": .noResultIgnored,
+            "lateNilIgnored": .lateNilIgnored,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
@@ -117,8 +122,12 @@ actor FlowProbeActor: TurnActor {
     }
 
     init(_ definitions: [FlowDefinition<FlowProbeMachine>], rules: FlowRules = rulesFromEnvironment,
-         mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture()) {
+         mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture(),
+         holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil) {
         let clock = TestClock(fixture: fixture)
+        var returnHolds = HoldPoints<ReturnPoint>()
+        returnHolds.install(holdReturn)
+        self.returnHolds = returnHolds
         let board = ProbeBoard()
         self.fixture = fixture
         self.clock = clock
@@ -151,6 +160,8 @@ actor FlowProbeActor: TurnActor {
                 let current = await flowAct(seam) { fixture.open("act body \(seam.instance)") }
                 #endif
                 await noteAct(current)
+                await returnHolds.at(.afterAct)
+                if request.returnsNil == .afterAct { return nil }
                 if !current, request.returnsNil == .afterARefusedAct { return nil }
             }
             return .result(seam, request.fails ? .failure(ProbeFailure(value: request.value)) : .success(request.value))
@@ -218,6 +229,7 @@ actor FlowProbeActor: TurnActor {
     var reservations: Int { core.read { $0.reservations } }
     var committed: [Int] { core.read { $0.committed } }
     var turnStats: TurnStats { core.stats }
+    var model: FlowProbeMachine { core.read { $0 } }
     var barrierWaiters: Int { core.barrierWaitersForTesting }
     var staleActsRefused: Int { core.staleActsRefused }
 }

@@ -1336,3 +1336,87 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 }
+
+// Review r1 on #1213, from Codex's probes (r1213r1).
+extension FlowEngineRuleTests {
+    @Test("#1213: a late nil retires the flow's closed request, after a deadline or the end", arguments: [true, false])
+    func aLateNilRetiresTheClosedRequest(deadline: Bool) async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "act", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, holdsAct: true,
+                                               returnsNil: .afterARefusedAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let fixture = Fixture()
+        let actor = FlowProbeActor([definition([intake(scope: "p"), link])], fixture: fixture, holdReturn: { _ in
+            fixture.open("before worker return")
+            await fixture.wait("worker may return")
+        })
+        defer {
+            fixture.open("work")
+            fixture.open("act release")
+            fixture.open("worker may return")
+        }
+        let task = call(actor, 7)
+        try #require(await fixture.reach("at work"))
+        fixture.open("work")
+        try #require(await fixture.reach("act hold"))
+        if deadline {
+            actor.clock.advance(to: 5)
+            try #require(await fixture.reach("abandoned deadline #1"))
+        } else {
+            await actor.send(.end)
+        }
+        #expect(outcome(await task.result) == (deadline
+                ? "\(FlowError.deadline(link: 1))" : "\(ProbeRefusal.landShuttingDown)"))
+        #expect(await actor.flows.retiring.count == 1, "control: the closed request awaits its worker")
+        fixture.open("act release")
+        try #require(await fixture.reach("before worker return"))
+        #expect(await actor.acts == [false])
+        fixture.open("worker may return")
+        try #require(await fixture.reach("abandoned noResult #1"))
+        let flows = await actor.flows
+        #expect(flows.retiring.isEmpty, "the worker returned nil but its flow's request still waits for a result")
+        #expect(FlowHarness.violations(after: await actor.model, held: 0) == [])
+        #expect(flows.records.isEmpty && flows.inFlight.isEmpty && flows.latest.isEmpty)
+        #expect(flows.endedTwice == 0)
+        #expect(await actor.reservations == 0)
+        #expect(await actor.turnStats.openRequests == 0)
+        #expect(await actor.barrierWaiters == 0)
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a nil after an accepted act takes the result seam's checks and leaves nothing behind", arguments: [false, true])
+    func aNilAfterAnAcceptedAct(draining: Bool) async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "act", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, returnsNil: .afterAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let fixture = Fixture()
+        let actor = FlowProbeActor([definition([intake(scope: "p"), link])], fixture: fixture, holdReturn: { _ in
+            fixture.open("before worker return")
+            await fixture.wait("worker may return")
+        })
+        defer {
+            fixture.open("work")
+            fixture.open("worker may return")
+        }
+        let task = call(actor, 7)
+        try #require(await fixture.reach("at work"))
+        fixture.open("work")
+        try #require(await fixture.reach("before worker return"))
+        #expect(await actor.acts == [true])
+        #expect(fixture.isOpen("act body f1"))
+        if draining { await actor.send(.drain) }
+        fixture.open("worker may return")
+        try #require(await fixture.reach("abandoned noResult #1"))
+        let expected = draining ? "\(ProbeRefusal.landShuttingDown)" : "\(FlowError.noResult(link: 1))"
+        let stats = await actor.turnStats
+        #expect(stats.pendingWaiters == 0)
+        if stats.pendingWaiters == 0 { #expect(outcome(await task.result) == expected) }
+        #expect(stats.openRequests == 0 && stats.liveKeys == 0 && stats.heldKeys == 0)
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.latest.isEmpty)
+        await actor.send(.end)
+    }
+}

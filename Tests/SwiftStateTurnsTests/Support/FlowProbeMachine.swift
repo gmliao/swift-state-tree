@@ -21,7 +21,8 @@ struct ProbeRequest: Sendable {
 /// When a probe worker returns no input instead of its result (#1207).
 @PlainData
 enum ProbeNilResult: Sendable {
-    case never, always, afterARefusedAct
+    /// `afterAct`: after its act, accepted or refused (#1213).
+    case never, always, afterARefusedAct, afterAct
 }
 
 struct ProbeFailure: Error, Equatable {
@@ -215,6 +216,7 @@ struct FlowProbeMachine: FlowHost {
 
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<FlowProbeMachine>) {
         flowAbandoned(request, why, &turn)
+        turn.behavior.board.event("abandoned \(why)")
     }
 
     mutating func handleLateResult(_ input: Input, _ turn: inout Turn<FlowProbeMachine>) {

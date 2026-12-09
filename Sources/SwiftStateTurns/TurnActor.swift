@@ -470,7 +470,8 @@ extension TurnActor {
                 // An untracked effect that returned nothing: no entry and no segment follow, so
                 // this is the one place the quiescence waiters are checked outside a segment's
                 // end (`TurnWork.effects`). A tracked request's late nil comes through here too,
-                // with an id: it is no untracked effect, and lowers nothing.
+                // with an id (not on a flow host, #1213): it is no untracked effect, and lowers
+                // nothing.
                 if id == nil { untrackedEffectReturned() }
                 core.onDiagnostic?(.idleCompletion)
                 if id == nil, !core.quiescenceWaiters.isEmpty { settleQuiescence() }
@@ -513,7 +514,13 @@ extension TurnActor {
             } else {
                 // The request closed before its worker returned: the worker has returned.
                 core.rt.retire(id)
-                if let input { core.stepStale(input) }
+                if let input {
+                    core.stepStale(input)
+                } else if TurnCore<M>.isFlowHost {
+                    // A late nil on a flow host (#1213): no late result will retire the flow's
+                    // request, so the engine takes it as an abandonment of a closed request.
+                    core.rt.abandoned.append((id, .noResult))
+                }
             }
         } else if let input {
             core.step(input, caller: nil)
@@ -826,7 +833,9 @@ extension TurnActor {
     @inlinable func completionIsLive(_ id: RequestID?, _ input: M.Input?) -> Bool {
         if input != nil { return true }
         guard let id else { return false }
-        return core.rt.open[id] != nil || core.rt.retiring[id] != nil
+        // A flow host steps a closed request's late nil too: its flow engine may still hold the
+        // request as retiring (#1213). A static, so a replay decides the same.
+        return TurnCore<M>.isFlowHost || core.rt.open[id] != nil || core.rt.retiring[id] != nil
     }
 
     /// Whether a gate's return changes state: it has a result to step, or its follow-up is still

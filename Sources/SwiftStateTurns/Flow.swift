@@ -379,6 +379,9 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// A request whose worker returned no input leaves its live instance as it was: the flow
     /// waits for a result that never comes (#1207).
     package static let noResultIgnored = FlowMutations(rawValue: 1 << 26)
+    /// A late nil (a closed request's worker that returned no input) leaves its request in
+    /// `retiring` (#1213, Review r1 S1).
+    package static let lateNilIgnored = FlowMutations(rawValue: 1 << 27)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -439,8 +442,10 @@ package struct FlowTable<M: FlowHost>: Sendable {
     package var nextInputTurn: UInt64 = 0
     package var records: [FlowInstanceID: FlowRecord<M>] = [:]
     package var inFlight: [RequestID: FlowSeam] = [:]
-    /// Requests whose instance ended while their worker still runs: each leaves at its late result.
-    package var retiring: Set<FlowSeam> = []
+    /// Requests whose instance ended while their worker still runs, by request: each leaves at
+    /// its worker's return, a late result (`flowLateResult`) or a late nil (`flowAbandoned`
+    /// with `.noResult`, #1213).
+    package var retiring: [RequestID: FlowSeam] = [:]
     package var latest: [FlowScope: FlowInstanceID] = [:]
     package var inputTurns: [UInt64: FlowInstanceID] = [:]
     /// Set by a failed final check: from then on no exit body runs.
@@ -1119,13 +1124,18 @@ extension FlowHost {
     /// `handleAbandoned`'s forward. True: the request was a flow's.
     @discardableResult
     package mutating func flowAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<Self>) -> Bool {
-        guard let seam = flows.inFlight[request] else { return false }
+        guard let seam = flows.inFlight[request] else {
+            // A late nil (#1213): the worker of a request already closed returned no input, so
+            // no late result will take its retiring entry; it leaves here, and no exit runs.
+            // False for a request that isn't a flow's: the host's own.
+            return why == .noResult && !mutant(.lateNilIgnored) && flows.retiring.removeValue(forKey: request) != nil
+        }
         let oneTerminal = rule(.oneTerminalPerRequest)
         guard var record = flows.records[seam.instance], record.inFlight == request, !waitsForEnd(record) else {
             // The instance already ended (the end's walk, an exit): cleanup only. A worker that
             // returned no input has returned: nothing late is to be retired.
             flows.inFlight.removeValue(forKey: request)
-            if why != .noResult { flows.retiring.insert(seam) }
+            if why != .noResult { flows.retiring[request] = seam }
             witness(.retiredBy, "\(request) abandonment")
             if !oneTerminal, why == .deadline { flows.endedTwice += 1 }
             return true
@@ -1137,7 +1147,7 @@ extension FlowHost {
             // to the engine: the instance would stay parked with no terminal event.
             assertionFailure("flow engine: \(why) abandoned a live instance's request; flow keys are the engine's")
             flows.inFlight.removeValue(forKey: request)
-            flows.retiring.insert(seam)
+            flows.retiring[request] = seam
             witness(.retiredBy, "\(request) abandonment")
             return true
         }
@@ -1145,7 +1155,7 @@ extension FlowHost {
         staging.consumedRequests.append((request, seam.instance))
         record.inFlight = nil
         flows.inFlight.removeValue(forKey: request)
-        if why != .noResult { flows.retiring.insert(seam) }
+        if why != .noResult { flows.retiring[request] = seam }
         witness(.retiredBy, "\(request) abandonment")
         // D48: the request is retired and its event consumed; a recorded failure then runs no
         // seam (the drain predicate, the caller's flag) and reads no definition.
@@ -1169,7 +1179,13 @@ extension FlowHost {
 
     /// `handleLateResult`'s forward: a worker of a closed request returned.
     package mutating func flowLateResult(_ seam: FlowSeam) {
-        if flows.retiring.remove(seam) == nil { flows.lateUnmatched += 1 }
+        // By its seam: the result carries no request id. A scan, since late results are rare
+        // and the table holds only the requests whose worker hasn't returned.
+        if let request = flows.retiring.first(where: { $0.value == seam })?.key {
+            flows.retiring.removeValue(forKey: request)
+        } else {
+            flows.lateUnmatched += 1
+        }
     }
 
     /// `handleWaitEnded`'s forward. A flow's wait ends by its timeout or a withdraw here; the
@@ -1779,7 +1795,7 @@ extension FlowHost {
             if let request = record.inFlight, walkRetires || !staging.isEndStep {
                 let keeps = staging.isEndStep && mutant(.walkKeepsInFlight)
                 if let seam = keeps ? flows.inFlight[request] : flows.inFlight.removeValue(forKey: request) {
-                    flows.retiring.insert(seam)
+                    flows.retiring[request] = seam
                     witness(.retiredBy, "\(request) \(staging.isEndStep ? "walk" : "exit")")
                 }
             }
@@ -1928,7 +1944,7 @@ extension FlowHost {
             }
             if let scope = record.scope, flows.latest[scope] == id { flows.latest.removeValue(forKey: scope) }
             if let request = record.inFlight, let seam = flows.inFlight.removeValue(forKey: request) {
-                flows.retiring.insert(seam)
+                flows.retiring[request] = seam
                 witness(.retiredBy, "\(request) walk")
             }
             if let sequence = record.inputTurn { flows.inputTurns.removeValue(forKey: sequence) }
