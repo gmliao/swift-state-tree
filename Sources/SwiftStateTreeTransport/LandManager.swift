@@ -51,7 +51,7 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
         public let landID: LandID
         public let keeper: LandKeeper<State>
         public let transport: WebSocketTransport
-        package let transportAdapter: TransportAdapter<State>
+        package let transportAdapter: TransportAdapter
         /// Identifies this instance among all instances stored under `landID` over time, so a
         /// callback of a destroyed instance never removes its replacement.
         public let epoch: Epoch
@@ -73,7 +73,7 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
             landID: LandID,
             keeper: LandKeeper<State>,
             transport: WebSocketTransport,
-            transportAdapter: TransportAdapter<State>,
+            transportAdapter: TransportAdapter,
             epoch: Epoch = Epoch(rawValue: 0),
             logger: Logger? = nil
         ) {
@@ -121,7 +121,7 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
     /// The keeper `buildLand` built last (tests: the instance before its publication).
     private(set) weak var lastBuiltKeeperForTesting: LandKeeper<State>?
     /// The adapter of the last instance built (tests).
-    private(set) weak var lastBuiltAdapterForTesting: TransportAdapter<State>?
+    private(set) weak var lastBuiltAdapterForTesting: TransportAdapter?
 
     /// The record metadata's wall-clock and machine fields, pinned by a test (#555).
     package struct RecordIdentity: Sendable {
@@ -631,7 +631,7 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
             logger.warning("⚠️  PathHashes is nil for land")
         }
         
-        let transportAdapter = TransportAdapter<State>(
+        let transportAdapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: landID.stringValue,
@@ -763,7 +763,7 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
         package let landID: LandID
         package let epoch: Epoch
         package let keeper: LandKeeper<State>
-        package let adapter: TransportAdapter<State>
+        package let adapter: TransportAdapter
     }
 
     /// Detaches the stored instance of `landID`, whatever it is. It leaves the stored map and
@@ -900,7 +900,7 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
     }
 
     /// The adapter of the instance with `epoch`, stored or detached, while it is live.
-    package func adapter(landID: LandID, epoch: Epoch) -> TransportAdapter<State>? {
+    package func adapter(landID: LandID, epoch: Epoch) -> TransportAdapter? {
         if let stored = lands[landID], stored.epoch == epoch { return stored.transportAdapter }
         guard let entry = detached[landID]?[epoch], entry.keeper != nil else { return nil }
         return entry.adapter
@@ -1124,11 +1124,11 @@ private struct DetachedKeeper<State: StateNodeProtocol>: @unchecked Sendable {
     weak var keeper: LandKeeper<State>?
     /// The instance's adapter, for its sessions' leaves and ticket ends (#390). Weak too:
     /// the entry never keeps a released instance alive.
-    weak var adapter: TransportAdapter<State>?
+    weak var adapter: TransportAdapter?
     /// Detached by a stop (#102): a creation for the ID waits for its drop, not its drain.
     let stopping: Bool
 
-    init(_ keeper: LandKeeper<State>, adapter: TransportAdapter<State>, stopping: Bool) {
+    init(_ keeper: LandKeeper<State>, adapter: TransportAdapter, stopping: Bool) {
         self.keeper = keeper
         self.adapter = adapter
         self.stopping = stopping

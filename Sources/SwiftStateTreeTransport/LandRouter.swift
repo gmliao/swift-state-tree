@@ -81,12 +81,12 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     private struct BoundLand {
         let landID: LandID
         let epoch: Epoch
-        weak var adapter: TransportAdapter<State>?
+        weak var adapter: TransportAdapter?
     }
 
     /// The bound instance's adapter, or `nil` once that instance has ended. One manager hop, as
     /// the lookup by ID it replaces; none when the adapter is already gone.
-    private func liveAdapter(of bound: BoundLand) async -> TransportAdapter<State>? {
+    private func liveAdapter(of bound: BoundLand) async -> TransportAdapter? {
         guard let adapter = bound.adapter else { return nil }
         guard await landManager.isLive(landID: bound.landID, epoch: bound.epoch) else { return nil }
         return adapter
@@ -166,7 +166,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         var deadline: ContinuousClock.Instant?
         /// The land's adapter, once the attempt is bound to it: the budget then runs out
         /// `waiting for admission`, and the timeout's error goes through that adapter.
-        var boundAdapter: TransportAdapter<State>?
+        var boundAdapter: TransportAdapter?
         /// The budget's timer, cancelled when the attempt leaves the phase.
         var timer: Task<Void, Never>?
         /// The budget ran out and the router is asking the adapter whether the admission
@@ -191,7 +191,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     private struct AdmittedJoin {
         let landID: LandID
         let requestID: String
-        let adapter: TransportAdapter<State>
+        let adapter: TransportAdapter
     }
 
     /// The last join attempt number issued (`JoinAttempt.number`).
@@ -532,9 +532,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // transport's own callback for the close below then finds no session here and does
         // nothing, and a disconnect that arrives meanwhile finds nothing to forward twice.
         let sessions = sessionToClient.map { (sessionID: $0.key, clientID: $0.value, bound: removeSession($0.key)) }
-        var leaves: [(sessionID: SessionID, clientID: ClientID, adapter: TransportAdapter<State>?)] = []
+        var leaves: [(sessionID: SessionID, clientID: ClientID, adapter: TransportAdapter?)] = []
         for session in sessions {
-            var adapter: TransportAdapter<State>?
+            var adapter: TransportAdapter?
             if let bound = session.bound {
                 // The instance it joined, a detached one included (#390).
                 adapter = await liveAdapter(of: bound)
@@ -568,7 +568,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     private static func leaveAndClose(
         sessionID: SessionID,
         clientID: ClientID,
-        adapter: TransportAdapter<State>?,
+        adapter: TransportAdapter?,
         close: @Sendable () -> SessionClose,
         transport: WebSocketTransport,
         beforeLeave: @Sendable () async -> Void = {},
@@ -617,9 +617,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         }
         disconnectForwardsInFlight += sessions.count
         await holds.at(.stopSnapshot)
-        var leaves: [(sessionID: SessionID, clientID: ClientID?, adapter: TransportAdapter<State>?)] = []
+        var leaves: [(sessionID: SessionID, clientID: ClientID?, adapter: TransportAdapter?)] = []
         for session in sessions {
-            var adapter: TransportAdapter<State>?
+            var adapter: TransportAdapter?
             if let bound = session.bound, session.clientID != nil {
                 adapter = await liveAdapter(of: bound)
             }
@@ -942,7 +942,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // An authenticated session joins as its token's player; on a land that authenticates
         // players, a session without a token can't name one (#209). Checked before any land is
         // looked up or created.
-        if let rejection = TransportAdapter<State>.joinIdentityRejection(
+        if let rejection = TransportAdapter.joinIdentityRejection(
             requestedPlayerID: requestedPlayerID,
             authInfo: sessionToAuthInfo[sessionID],
             authenticatesPlayers: authenticatesPlayers
@@ -1131,7 +1131,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // The attempt's end, handed to the adapter: the `inserted` mark is read from this
         // object after the await, not from a lookup by session ID.
         let admissionEnd = attemptEnd(sessionID)
-        let admission: Result<TransportAdapter<State>.JoinResult?, any Error>
+        let admission: Result<TransportAdapter.JoinResult?, any Error>
         do {
             admission = .success(try await adapter.admitJoin(
                 playerSession: playerSession,
@@ -1466,7 +1466,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// the close decision recorded in the segment that read the connection. Called in a
     /// segment that checked the attempt is current, by the handler or by the timer, whichever
     /// has the answer.
-    private func answerJoinBudgetTimeout(_ sessionID: SessionID, requestID: String, landID: LandID?, via adapter: TransportAdapter<State>) async {
+    private func answerJoinBudgetTimeout(_ sessionID: SessionID, requestID: String, landID: LandID?, via adapter: TransportAdapter) async {
         let connectionGeneration = sessionToConnectionGeneration[sessionID]
         endAttempt(sessionID)
         refusedSessions.insert(sessionID)
@@ -1511,7 +1511,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         requestID: String,
         code: ErrorCode,
         message: String,
-        via adapter: TransportAdapter<State>
+        via adapter: TransportAdapter
     ) async {
         let connectionGeneration = sessionToConnectionGeneration[sessionID]
         endAttempt(sessionID)
@@ -1564,7 +1564,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// failure: an admission that ended between the keeper's admitting step and the join's end
     /// (#1097, I1) is answered with what ended it, as the flip's waiter would have answered.
     private func answerFlipFailure(
-        _ failure: JoinFlipError, requestID: String, adapter: TransportAdapter<State>, sessionID: SessionID, clientID: ClientID
+        _ failure: JoinFlipError, requestID: String, adapter: TransportAdapter, sessionID: SessionID, clientID: ClientID
     ) async {
         // The connection this failure is about, read in the segment of the check: the final
         // frame's close below must not reach a later connection under the same ID. A supersede
@@ -1783,7 +1783,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         encoding: String? = nil,
         reason: String? = nil,
         stateUpdateFeatures: [String]? = nil,
-        via adapter: TransportAdapter<State>? = nil
+        via adapter: TransportAdapter? = nil
     ) async {
         do {
             let response = TransportMessage.joinResponse(

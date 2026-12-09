@@ -1195,6 +1195,19 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         return model.state as! State
     }
 
+    /// `LandKeeperProtocol.stateSnapshot()`: the broadcast fields of `currentState()`'s state. A
+    /// read refused during a step throws, where `currentState()` answers the empty state.
+    public func stateSnapshot() throws -> StateSnapshot {
+        let state: State
+        if let liveTurns {
+            guard let read = forwardSync(to: liveTurns, { $0.currentState() }) else { throw LandStateReadRefusal.duringStep }
+            state = read as! State
+        } else {
+            state = model.state as! State
+        }
+        return try SyncEngine(for: State.self).extractBroadcastSnapshot(from: state, mode: .all)
+    }
+
     /// `currentState()`, with where it was read and whether the sync stream is recorded, from
     /// the same job.
     package func currentStateLocated() -> (state: State, position: SyncReadPosition, recordsSyncStream: Bool) {
@@ -1378,6 +1391,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// requested from such a callback is refused (#700 K1b-5a).
     package func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> LandSettleTurnOutcome<State> {
         LandSettleTurnOutcome(coreSettleTurn(via: port, fence: fence))
+    }
+
+    /// `settleTurn(via:fence:)` with the state erased, for `AdapterKeeperPort`.
+    package func settleTurnErased(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
+        coreSettleTurn(via: port, fence: fence)
     }
 
     private func coreSettleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {

@@ -4,6 +4,7 @@
 9 Sources/SwiftStateTree/Resolver/ResolverDeadline.swift
 1 Sources/SwiftStateTree/Resolver/ResolverExecutor.swift
 1 Sources/SwiftStateTree/Runtime/ActionSource.swift
+2 Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift
 1 Sources/SwiftStateTree/Runtime/KeeperActionTables.swift
 5 Sources/SwiftStateTree/Runtime/KeeperMachine.swift
 5 Sources/SwiftStateTree/Runtime/KeeperModel.swift
@@ -20,7 +21,7 @@
 4 Sources/SwiftStateTree/Support/CanonicalMessagePack.swift
 1 Sources/SwiftStateTree/Support/PayloadNesting.swift
 5 Sources/SwiftStateTree/Sync/SyncEngine.swift
-11 Sources/SwiftStateTree/Sync/SyncTables.swift
+12 Sources/SwiftStateTree/Sync/SyncTables.swift
 10 Sources/SwiftStateTreeNIO/NIOLandHost.swift
 8 Sources/SwiftStateTreeNIO/NIOLandServer.swift
 8 Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift

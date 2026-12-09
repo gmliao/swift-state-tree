@@ -107,9 +107,9 @@ package enum SessionPerPlayerPolicy: Sendable, Equatable {
 }
 
 /// Adapts Transport events to LandKeeper calls.
-package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
+package actor TransportAdapter: TransportDelegate {
 
-    private let keeper: LandKeeper<State>
+    private let keeper: any AdapterKeeperPort
 
     /// The adapter's turn core (#546 B1, `TransportAdapter+TurnActor.swift`). Its machine is empty
     /// until B2, so nothing steps it yet. It runs on the keeper's executor (`unownedExecutor`), and
@@ -422,15 +422,17 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// The timer's period; tests shorten it.
     package var syncLagTimerInterval: Duration = .milliseconds(250)
     private let pathHashes: [String: UInt32]?
-    private var syncEngine = SyncEngine(for: State.self)
+    private var syncEngine: SyncEngine
+    /// The land's state type, for a fresh `SyncEngine` (`debugProjection`).
+    private let stateType: any StateNodeProtocol.Type
     /// The broadcast diff on the typed tables (`TransportEnvConfig.useSyncTables`, delta strategy
     /// only), or nil: today's snapshot diff. With it, the sync path never reads the engine's
     /// broadcast cache (`SyncEngine.broadcastCacheRetired`); per-player fields stay on the engine.
-    private let broadcastTables: SyncTableBroadcastDiff<State>?
+    private let broadcastTables: (any SyncTableBroadcastDiffing)?
     /// The per-player diff on typed per-player tables (#514): in effect where the broadcast
     /// tables are, unless `PER_PLAYER_SYNC_TABLES` is off. With it, the sync path never reads the
     /// engine's per-player cache (`SyncEngine.perPlayerCacheRetired`).
-    private let perPlayerTables: SyncTablePerPlayerDiff<State>?
+    private let perPlayerTables: (any SyncTablePerPlayerDiffing)?
     private let logger: Logger
     private let enableLegacyJoin: Bool
     
@@ -937,7 +939,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     private var pendingEventManager = PendingEventManager()
 
     /// Debug freeze bookkeeping (see `TransportAdapter+DebugFreeze.swift`).
-    var debugFreezeState = DebugFreezeState<State>()
+    var debugFreezeState = DebugFreezeState()
     /// One generation per freeze: issued when a freeze starts from zero references, ended when
     /// it is released. A settle captures its ticket before its first await and acts only while
     /// it is current, so a settle of a released freeze never publishes over, or clears, a newer
@@ -1023,7 +1025,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// **Logging**: `logger` (optional). When provided, uses the same logger as the app (e.g. LandManager) for unified logging; when nil, creates a default colored logger. Benchmarks often pass a high log-level logger (e.g. .error) to reduce noise.
     ///
     /// Many options can be overridden at runtime via environment variables (e.g. `ENABLE_DIRTY_TRACKING`, `USE_SNAPSHOT_FOR_SYNC`).
-    public init(
+    public init<State: StateNodeProtocol>(
         keeper: LandKeeper<State>,
         transport: any Transport,
         transportSendQueue: (any TransportSendQueue)? = nil,
@@ -1062,7 +1064,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// (`joinsThroughRouter`): the land manager knows, from whether it was given a shared
     /// transport. Without a router the adapter is the transport's delegate and runs its own joins,
     /// which send a standalone firstSync, so `rowAddressing` is not in effect.
-    package init(
+    package init<State: StateNodeProtocol>(
         keeper: LandKeeper<State>,
         transport: any Transport,
         transportSendQueue: (any TransportSendQueue)? = nil,
@@ -1090,6 +1092,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // A replay runs in a headless reevaluation keeper; no adapter serves one (#612).
         precondition(keeper.isLive, "TransportAdapter binds only a live LandKeeper")
         self.keeper = keeper
+        self.syncEngine = SyncEngine(for: State.self)
+        self.stateType = State.self
         // The keeper core's limits (`LandTurnCoreLimits`). B1's core reads no clock; B2's lag does
         // (plan §3, S5), so a test passes its clock here.
         self.core = TurnCore(
@@ -3667,9 +3671,6 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             joined: membershipCoordinator.joinedCount()
         )
         guard !membershipCoordinator.isEmpty else { return .skipped }
-        guard let state = state as? State else {
-            preconditionFailure("runSyncPhaseInTurn called with a state of another land type")
-        }
         // Read once: `setDirtyTrackingEnabled` may change `enableDirtyTracking` while the phase runs.
         let clearDirtyFlags = enableDirtyTracking
         let joiners = readyInTurnJoins(limit: joinFlipBudgetForTesting ?? JoinFlipConfig.budget).map { entry in
@@ -3966,7 +3967,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// - Consider incremental sync for large state trees
     func _syncNowImpl() async {
         // One sync-only turn on the keeper, now (#546 L2a).
-        _ = await keeper.syncTurnNow(via: self, reason: .syncNow)
+        _ = await keeper.syncTurnNow(via: self, reason: .syncNow, ticket: nil)
     }
 
     /// Starts `body` as a background sync Task and keeps its handle until it finishes.
@@ -4019,7 +4020,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// One requested sync-only turn on the keeper, through this adapter (in-turn only).
     func requestSyncTurn(reason: SyncTurnReason) async -> InTurnSyncResult {
-        await keeper.syncTurnNow(via: self, reason: reason)
+        await keeper.syncTurnNow(via: self, reason: reason, ticket: nil)
     }
 
     /// Tests: the keeper's requested sync work (`LandKeeper.waitForRequestedSyncTurnsForTesting`).
@@ -4658,7 +4659,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// One full sync cycle on `state`: plan, then commit. If the plan throws, the dirty fields
     /// cleared when this phase's copy was taken are carried into the next plan.
-    private func runFullSyncPhase(state: State, read: SyncOutputRead? = nil, joiners: [SyncPhaseJoiner] = []) throws {
+    private func runFullSyncPhase(state: any StateNodeProtocol, read: SyncOutputRead? = nil, joiners: [SyncPhaseJoiner] = []) throws {
         do {
             try runSyncPhase(read: read) {
                 try planSyncPhase(
@@ -4712,7 +4713,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         var drafts: [SyncStreamDraft] = []
         defer {
             if read.turnKind == .legacyCycle {
-                keeper.assumeIsolated { $0.submitSyncStream(drafts) }
+                keeper.assumeIsolated { $0.submitSyncStream(drafts, outsideTurn: false) }
             } else {
                 inTurnSyncStreamDrafts.append(contentsOf: drafts)
             }
@@ -4861,12 +4862,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// The dirty fields a plan diffs: the state's, plus those carried from failed plans.
-    private func planDirtyFields(of state: State) -> Set<String> {
+    private func planDirtyFields(of state: any StateNodeProtocol) -> Set<String> {
         carriedDirtyFields.isEmpty ? state.getDirtyFields() : state.getDirtyFields().union(carriedDirtyFields)
     }
 
     /// Whether a plan has dirty fields to diff (`planDirtyFields(of:)` is not empty).
-    private func planIsDirty(_ state: State) -> Bool {
+    private func planIsDirty(_ state: any StateNodeProtocol) -> Bool {
         state.isDirty() || !carriedDirtyFields.isEmpty
     }
 
@@ -5222,7 +5223,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     ///   encodings; each was sent when emitted, so it precedes every state frame sent after it.
     /// Events queued after this plan read the queue are delivered by the next cycle.
     private func planSyncPhase(
-        state: State,
+        state: any StateNodeProtocol,
         recipients: [SyncPhaseRecipient],
         joiners: [SyncPhaseJoiner] = [],
         events: PendingEventManager,
@@ -5268,7 +5269,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                 for: state, extractAll: extractAll, broadcastMode: requestedBroadcastMode, perPlayerMode: requestedPerPlayerMode
             ).broadcast.fields
             // The same fields today's extraction would take, so the seed and the diff match it.
-            tablesBroadcastDiff = broadcastTables.planDiff(state, fields: fields, drops: &drops, into: &plan.stagedTables)
+            tablesBroadcastDiff = broadcastTables.planDiff(erased: state, fields: fields, drops: &drops, into: &plan.stagedTables)
         }
         let (broadcastSnapshot, perPlayerByPlayer, broadcastMode, perPlayerMode) = extractSyncSnapshots(
             from: state,
@@ -5471,7 +5472,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// tables are seeded from `state` (every field), as the empty broadcast cache is today.
     private func lateJoinSnapshot(
         for playerID: PlayerID,
-        from state: State,
+        from state: any StateNodeProtocol,
         staged: inout SyncEngine.StagedCaches,
         stagedTables: inout SyncTableStaged,
         stagedPerPlayerTables: inout SyncTablePerPlayerStaged,
@@ -5490,10 +5491,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             perPlayerLastSent: perPlayerTables.map { tables in { tables.lastSentSnapshot(of: $0, for: playerID) } }
         )
         if !broadcastTables.isSeeded {
-            broadcastTables.stageSeed(state, fields: nil, drops: &drops, into: &stagedTables)
+            broadcastTables.stageSeed(erased: state, fields: nil, drops: &drops, into: &stagedTables)
         }
         // As today's seed of a player with neither a staged nor a committed per-player cache.
-        perPlayerTables?.stageSeedIfAbsent(state, for: playerID, drops: &drops, into: &stagedPerPlayerTables)
+        perPlayerTables?.stageSeedIfAbsent(erased: state, for: playerID, drops: &drops, into: &stagedPerPlayerTables)
         return snapshot
     }
 
@@ -5506,7 +5507,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// (`rowsFromStagedTables`) or the committed ones. Also returns the view's patches without
     /// that (the live view, as with the feature off), which the sync stream digests.
     private func planFullViewUpdate(
-        state: State,
+        state: any StateNodeProtocol,
         recipient: SyncPhaseRecipient,
         staged: inout SyncEngine.StagedCaches,
         stagedTables: inout SyncTableStaged,
@@ -5520,7 +5521,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         )
         if let perPlayerTables {
             // Today's re-stage from an `.all` extraction, on the player's boxes.
-            perPlayerTables.stageReseed(state, for: recipient.playerID, drops: &drops, into: &stagedPerPlayerTables)
+            perPlayerTables.stageReseed(erased: state, for: recipient.playerID, drops: &drops, into: &stagedPerPlayerTables)
         } else {
             staged.perPlayer[recipient.playerID] = syncEngine.extractPerPlayerSnapshot(
                 for: recipient.playerID,
@@ -5723,20 +5724,20 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// The plan's dirty fields when dirty tracking applies (`extractAll` off, tracking on, the
     /// state dirty), else nil: the argument `SyncPlanning`'s mode functions take.
-    private func dirtyFieldsToDiff(_ state: State, extractAll: Bool) -> Set<String>? {
+    private func dirtyFieldsToDiff(_ state: any StateNodeProtocol, extractAll: Bool) -> Set<String>? {
         guard !extractAll, enableDirtyTracking, planIsDirty(state) else { return nil }
         return planDirtyFields(of: state)
     }
 
     private func computeSyncModes(
-        for state: State,
+        for state: any StateNodeProtocol,
         extractAll: Bool
     ) -> (broadcastMode: SnapshotMode, perPlayerMode: SnapshotMode) {
         SyncPlanning.computeSyncModes(for: state, dirtyFields: dirtyFieldsToDiff(state, extractAll: extractAll))
     }
 
     private func modesBesideTables(
-        for state: State,
+        for state: any StateNodeProtocol,
         extractAll: Bool,
         broadcastMode: SnapshotMode,
         perPlayerMode: SnapshotMode
@@ -5747,7 +5748,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     private func extractSyncSnapshots(
-        from state: State,
+        from state: any StateNodeProtocol,
         recipients: [SyncPhaseRecipient],
         broadcastMode: SnapshotMode,
         perPlayerMode: SnapshotMode,
@@ -5919,8 +5920,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// - the fields diffed are those `perPlayerMode` compares, and a player without boxes is
     ///   seeded (every field with the one-pass branch, as its extraction).
     private func collectPerPlayerTablePendingUpdates(
-        _ perPlayerTables: SyncTablePerPlayerDiff<State>,
-        state: State,
+        _ perPlayerTables: any SyncTablePerPlayerDiffing,
+        state: any StateNodeProtocol,
         recipients: [SyncPhaseRecipient],
         broadcastDiff: [StatePatch]?,
         perPlayerMode: SnapshotMode,
@@ -5945,7 +5946,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             var perPlayerDiff: [StatePatch] = []
             if hasEntries, diffed.insert(recipient.playerID).inserted {
                 perPlayerDiff = perPlayerTables.planDiff(
-                    state, for: recipient.playerID, fields: perPlayerMode.fields, seedsAll: onePass,
+                    erased: state, for: recipient.playerID, fields: perPlayerMode.fields, seedsAll: onePass,
                     drops: &drops, into: &plan.stagedPerPlayerTables
                 )
             }
@@ -6144,8 +6145,9 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         await holds.at(.initialSync)
         let commitsBeforeRead = syncPhaseCommits
         // One keeper job for the state and where it was read (`currentStateLocated`).
-        let located = await keeper.currentStateLocated()
-        let state = located.state
+        let located = await keeper.currentStateLocatedErased()
+        // `LandKeeper` answers a refused read with its empty state, so a state is always there.
+        guard let state = located.state else { preconditionFailure("the keeper's located read answered no state") }
         let read = located.recordsSyncStream ? SyncOutputRead(turnKind: .legacyCycle, position: located.position) : nil
         await holds.at(.initialSyncAfterRead)
         // The session's ticket, and its membership as `playerID`, are checked after the state
@@ -6213,7 +6215,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// Plan of a joining player's firstSync: its complete view as a diff from empty.
-    private func planFirstSync(state: State, playerID: PlayerID, sessionID: SessionID) throws -> SyncPhasePlan {
+    private func planFirstSync(state: any StateNodeProtocol, playerID: PlayerID, sessionID: SessionID) throws -> SyncPhasePlan {
         try firstSyncPlanFaultForTesting?()
         // See `_syncStateForNewPlayer`: no path reaches here with row addressing in effect.
         guard !rowAddressing else {
@@ -7107,7 +7109,7 @@ extension TransportAdapter {
         guard let settleTask = debugFreezeState.settleTask else {
             throw DebugFreezeError.released
         }
-        let settled: DebugFreezeState<State>.Settled
+        let settled: DebugFreezeState.Settled
         do {
             // The settle published its result itself, while its ticket was current.
             settled = try await settleTask.value
@@ -7140,7 +7142,7 @@ extension TransportAdapter {
         guard debugFreezeState.count > 0, let settled = debugFreezeState.settled else {
             throw DebugFreezeError.notFrozen
         }
-        let engine = SyncEngine(for: State.self)
+        let engine = SyncEngine(for: stateType)
         let snapshot: StateSnapshot
         if let playerID {
             snapshot = try engine.snapshot(for: playerID, from: settled.state, mode: .all)
@@ -7207,7 +7209,7 @@ extension TransportAdapter {
     private func debugSettle(
         generation: UInt64,
         ticket: Ticket<DebugFreezeKey>
-    ) async throws -> DebugFreezeState<State>.Settled {
+    ) async throws -> DebugFreezeState.Settled {
         let deadline = ContinuousClock.now + debugFreezeState.settleDeadline
         let drain = await keeper.debugDrain(generation: generation, timeout: debugFreezeState.settleDeadline)
         guard debugFreezeTickets.isCurrent(ticket) else { throw DebugFreezeError.released }
@@ -7219,7 +7221,7 @@ extension TransportAdapter {
         case .closed(let failure): throw failure ?? LandInputRejection.landClosed
         }
         let fence = KeeperSettleFence(generation: generation, deadline: deadline)
-        var found: DebugFreezeState<State>.Settled?
+        var found: DebugFreezeState.Settled?
         while found == nil {
             // Wait until earlier phases' frames left the writer, so the settle frames are not
             // queued behind them. Not skipped for back-pressure, and bounded by the deadline.
@@ -7229,10 +7231,10 @@ extension TransportAdapter {
                 guard writerDrained else { throw DebugFreezeError.settleTimedOut }
             }
             await holds.at(.settleBeforeCommit)
-            let outcome = await keeper.settleTurn(via: self, fence: fence)
+            let outcome = await keeper.settleTurnErased(via: self, fence: fence)
             switch outcome {
             case let .settled(state, tickId, membershipEpoch, _):
-                found = DebugFreezeState<State>.Settled(state: state, tickId: tickId, membershipEpoch: membershipEpoch)
+                found = DebugFreezeState.Settled(state: state, tickId: tickId, membershipEpoch: membershipEpoch)
             case let .failed(failure):
                 // The land ended in the settle's turn.
                 throw failure
@@ -7254,7 +7256,7 @@ extension TransportAdapter {
         await holds.at(.settleBeforePublish)
         // Checked after the last await, in the publish's segment, so a release meanwhile is
         // never published and an older settle never writes over a newer freeze's state.
-        let published = debugFreezeTickets.ifCurrent(ticket) { _ -> Result<DebugFreezeState<State>.Settled, any Error> in
+        let published = debugFreezeTickets.ifCurrent(ticket) { _ -> Result<DebugFreezeState.Settled, any Error> in
             // A land that failed or closed since the settle's turn has ended: name the cause
             // instead of publishing a success for it (#730). All three reads are nonisolated.
             if let failure = keeper.failure ?? outputGate.failure { return .failure(failure) }
@@ -7324,9 +7326,6 @@ extension TransportAdapter {
         guard !hasPendingStateElement else { return .refused(.writerBusy) }
         let membershipEpoch = membershipCoordinator.membershipEpoch
         guard !membershipCoordinator.isEmpty else { return .empty(membershipEpoch: membershipEpoch) }
-        guard let state = state as? State else {
-            preconditionFailure("runSettlePhaseInTurn called with a state of another land type")
-        }
         // Read once, as the ordinary phase does.
         let clearDirtyFlags = enableDirtyTracking
         do {
@@ -7388,7 +7387,7 @@ extension TransportAdapter {
     private func debugResumeInTurn(runDeferredSync: Bool) async {
         var deferredSync: InTurnSyncResult?
         if runDeferredSync {
-            deferredSync = await keeper.syncTurnNow(via: self, reason: .resume)
+            deferredSync = await keeper.syncTurnNow(via: self, reason: .resume, ticket: nil)
         }
         await holds.at(.resumeAfterSync)
         // Frozen again across step 1: that freeze's resume requests the joins' turn. (A step 1

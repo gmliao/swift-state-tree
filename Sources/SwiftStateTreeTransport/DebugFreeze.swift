@@ -125,9 +125,9 @@ enum DebugFreezeKey: Hashable, Sendable {
 }
 
 /// Per-adapter freeze state. Owned by `TransportAdapter`.
-struct DebugFreezeState<State: StateNodeProtocol>: Sendable {
+struct DebugFreezeState: Sendable {
     struct Settled: Sendable {
-        let state: State
+        let state: any StateNodeProtocol
         let tickId: Int64
         let membershipEpoch: UInt64
     }

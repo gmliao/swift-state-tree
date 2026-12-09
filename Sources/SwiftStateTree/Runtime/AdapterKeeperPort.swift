@@ -1,0 +1,92 @@
+import Foundation
+
+/// The keeper as the realtime adapter sees it (#1097 step 8): `LandKeeperProtocol`, plus the
+/// local-only members the adapter calls, with no land type. The adapter holds one
+/// `any AdapterKeeperPort`, so it isn't generic over the land's `State`.
+///
+/// Local only: the adapter shares the keeper's executor (`unownedExecutor`) and calls
+/// `recordsSyncStream` and `submitSyncStream` inside `assumeIsolated`, so an implementation
+/// must be an actor in the same process. `LandKeeper` is the only conformer.
+///
+/// The two members whose `LandKeeper` methods return `State` have names of their own
+/// (`settleTurnErased`, `currentStateLocatedErased`): the typed methods keep their names for
+/// their callers, and a requirement under the same name would either not be witnessed by the
+/// typed method or make untyped calls ambiguous.
+package protocol AdapterKeeperPort: LandKeeperProtocol {
+    // MARK: The executor
+
+    nonisolated var unownedExecutor: UnownedSerialExecutor { get }
+    /// Whether the keeper records its sync stream. Called inside `assumeIsolated`.
+    var recordsSyncStream: Bool { get }
+    /// Submits sync-stream drafts. Called inside `assumeIsolated`.
+    func submitSyncStream(_ drafts: [SyncStreamDraft], outsideTurn: Bool)
+
+    // MARK: The turn
+
+    /// `LandKeeper.settleTurn(via:fence:)`, with the state erased.
+    func settleTurnErased(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome
+    /// `LandKeeper.currentStateLocated()`, with the state erased. `LandKeeper` answers a read
+    /// refused during a step with its empty state, as the typed method does, so the state is
+    /// never nil from it.
+    func currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool)
+    func syncTurnNow(via port: any LandKeeperTransport, reason: SyncTurnReason, ticket: SyncTurnTicket?) -> InTurnSyncResult
+    func syncTurnTicket(via port: any LandKeeperTransport) -> SyncTurnTicket?
+    func requestJoinSyncTurn() async
+
+    // MARK: Membership
+
+    nonisolated func makeJoin(
+        session: PlayerSession,
+        clientID: ClientID,
+        sessionID: SessionID,
+        services: LandServices,
+        admitThroughTransport: Bool,
+        attemptEnded: (@Sendable () -> Bool)?,
+        inserted: (@Sendable () -> Void)?
+    ) -> KeeperJoinHandle
+    func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?) async throws
+    func leaveEntry(playerID: PlayerID, generation: Epoch) async throws
+    func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?
+
+    // MARK: Inputs and the freeze
+
+    func handleClientEvent(
+        _ event: AnyClientEvent,
+        playerID: PlayerID,
+        clientID: ClientID,
+        sessionID: SessionID,
+        ticket: SenderTicket
+    ) async throws
+    func submitAction(
+        _ envelope: ActionEnvelope,
+        playerID: PlayerID,
+        clientID: ClientID,
+        sessionID: SessionID,
+        ticket: SenderTicket
+    ) async throws -> ActionSubmission
+    func awaitActionResult(sequence: Int64) async throws -> InputOutcome
+    func debugDrain(generation: UInt64, timeout: Duration) async -> DebugDrainOutcome
+    func debugResume(generation: UInt64)
+
+    // MARK: Failure and mode
+
+    func submitLandFailure(_ failure: LandFailure)
+    nonisolated func notePendingFailure(_ failure: LandFailure)
+    nonisolated var failure: LandFailure? { get }
+    nonisolated var isDraining: Bool { get }
+    nonisolated var isLive: Bool { get }
+    nonisolated var hasPeriodicSync: Bool { get }
+
+    // MARK: Tests
+
+    var hasRequestedSyncWorkForTesting: Bool { get }
+    func waitForRequestedSyncTurnsForTesting() async
+}
+
+extension LandKeeper: AdapterKeeperPort {
+    /// `currentStateLocated()` with the state erased.
+    package func currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool) {
+        let located = currentStateLocated()
+        return (located.state, located.position, located.recordsSyncStream)
+    }
+}

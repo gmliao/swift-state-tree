@@ -137,7 +137,7 @@ struct TransportAdapterConcurrentStabilityBenchmarkRunner: BenchmarkRunner {
             transport: nil,
             logger: benchmarkLogger
         )
-        let adapter = TransportAdapter<BenchmarkStateForSync>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: mockTransport,
             landID: "benchmark-land",
