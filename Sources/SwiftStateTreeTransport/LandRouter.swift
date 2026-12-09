@@ -176,7 +176,12 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         /// returned (no join, or a throw) while `expiring`: refused because the budget ran
         /// out, denied, or failed. The budget's timeout answers it, either way, and as the
         /// handler would: `superseded` with the 4017 close behind the frame (#860).
-        var unanswered: (code: ErrorCode, message: String, superseded: Bool)?
+        var unanswered: (code: ErrorCode, message: String, superseded: Bool, voided: Bool)?
+        /// The budget's timeout cancelled this attempt's join in the keeper and returned
+        /// (#1097, I1). Read only for a join the cancel voided before its insert: the handler
+        /// then answers the timeout. A mark of its own: `expiring` is cleared as before, so a
+        /// denial that raced the cancel isn't left to an expiry that has already returned.
+        var budgetCancelled = false
         /// Marked by the adapter when the budget's timeout ends the admission before it
         /// started, so the admission is refused when it runs (#242).
         var end = JoinAttemptEnd()
@@ -1105,6 +1110,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // reach the adapter, which defers them until after OnJoin. That the next frame can't
         // arrive before the admission relies on serial per-session delivery: the NIO server
         // awaits each frame's `onMessage` before the next.
+        // The attempt's end, handed to the adapter: the `inserted` mark is read from this
+        // object after the await, not from a lookup by session ID.
+        let admissionEnd = attemptEnd(sessionID)
         let admission: Result<TransportAdapter<State>.JoinResult?, any Error>
         do {
             admission = .success(try await adapter.admitJoin(
@@ -1116,7 +1124,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
                 joinResponse: joinResponse,
                 joinAttempt: attempt,
                 joinDeadline: joinDeadline(sessionID),
-                attemptEnd: attemptEnd(sessionID)
+                attemptEnd: admissionEnd
             ))
         } catch {
             admission = .failure(error)
@@ -1217,8 +1225,15 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // As for no join: the budget's timeout, waiting for the adapter, answers it.
             let superseded: Bool
             if case .superseded? = error as? JoinError { superseded = true } else { superseded = false }
-            if leaveAnswerToExpiry(sessionID, code: errorCode, message: errorMessage, superseded: superseded) {
+            let voided = Self.cancelVoidedBeforeInsert(error, inserted: admissionEnd?.isInserted)
+            if leaveAnswerToExpiry(sessionID, code: errorCode, message: errorMessage, superseded: superseded, voided: voided) {
                 logger.error("Join failed: session=\(sessionID.rawValue), error=\(error)")
+                return
+            }
+            // The budget's timeout cancelled this join in the keeper and has returned: a join
+            // the cancel voided is the timeout's to answer, here.
+            if voided, case .joining(let current) = sessionHandshakePhase[sessionID], current.budgetCancelled {
+                await answerJoinBudgetTimeout(sessionID, requestID: requestID, landID: landID, via: adapter)
                 return
             }
             if superseded {
@@ -1369,12 +1384,13 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         let landID = sessionToBound[sessionID]?.landID
         current.expiring = true
         sessionHandshakePhase[sessionID] = .joining(current)
-        let ended = await adapter.endJoinBeforeAdmission(
+        let answer = await adapter.answerJoinBudget(
             sessionID,
             finalFrame: errorData(.admission).map { EncodedFrame(data: $0, kind: .text) },
             attemptEnd: current.end,
             connectionGeneration: sessionToConnectionGeneration[sessionID]
         )
+        let ended = answer == .ended
         await holds.at(.joinBudgetAdmissionAnswered)
         guard case .joining(var after) = sessionHandshakePhase[sessionID], after.number == attempt else {
             // Ended meanwhile (a disconnect): its own cleanup reached the adapter.
@@ -1386,12 +1402,24 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // it already returned with is answered here, as the handler would have.
             guard let unanswered = after.unanswered else {
                 after.expiring = false
+                // The join was cancelled in the keeper and its handler hasn't returned: the
+                // handler answers the timeout if the cancel voided the join. Not for a join the
+                // handler moved to admitted while this timer was suspended.
+                if answer == .cancelled, after.admitted == nil { after.budgetCancelled = true }
                 sessionHandshakePhase[sessionID] = .joining(after)
                 await holds.at(.joinBudgetLeftToHandler)
                 return
             }
             if unanswered.superseded {
                 await answerSupersededJoin(sessionID, requestID: after.requestID, code: unanswered.code, message: unanswered.message, via: adapter)
+                return
+            }
+            // The handler came first with a join voided before its insert, and this call is
+            // what cancelled it: the budget's timeout. After any other answer of the adapter
+            // the handler's own error is answered below, as before (a resolver's own failure
+            // can be a cancellation too).
+            if answer == .cancelled, unanswered.voided {
+                await answerJoinBudgetTimeout(sessionID, requestID: after.requestID, landID: landID, via: adapter)
                 return
             }
             endAttempt(sessionID)
@@ -1404,12 +1432,39 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         noteJoinTimedOut(.admission, sessionID: sessionID, landID: landID)
     }
 
+    /// The answer to a join the budget's timeout cancelled in the keeper before its insert
+    /// (#1097, I1): the timeout's error as the session's last frame, with the close behind it,
+    /// and the timeout counted. As the router's other final answers: the attempt is ended and
+    /// the close decision recorded in the segment that read the connection. Called in a
+    /// segment that checked the attempt is current, by the handler or by the timer, whichever
+    /// has the answer.
+    private func answerJoinBudgetTimeout(_ sessionID: SessionID, requestID: String, landID: LandID?, via adapter: TransportAdapter<State>) async {
+        let connectionGeneration = sessionToConnectionGeneration[sessionID]
+        endAttempt(sessionID)
+        refusedSessions.insert(sessionID)
+        noteJoinTimedOut(.admission, sessionID: sessionID, landID: landID)
+        if let errorData = joinErrorData(requestID: requestID, code: .joinDenied, message: JoinTimeoutPhase.admission.message) {
+            await adapter.sendFinalFrameAndClose(errorData, kind: .text, to: sessionID, generation: connectionGeneration)
+        } else {
+            await transport.closeSession(sessionID, with: .normal, generation: connectionGeneration)
+        }
+    }
+
+    /// Whether a join's failure is a cancel that voided it before its insert: a cancellation
+    /// (bare, or the one a resolver's failure wraps) and no `inserted` mark on the attempt.
+    /// Neither alone says so: a resolver can fail with a cancellation after the insert. With no
+    /// attempt end to read the mark from, never.
+    static func cancelVoidedBeforeInsert(_ error: any Error, inserted: Bool?) -> Bool {
+        guard inserted == false else { return false }
+        return error is CancellationError || ResolverExecutionError.isCancellation(error)
+    }
+
     /// When the session's attempt is `expiring`, records the error its handler would answer
     /// with and returns true: the budget's timeout answers it (`joinBudgetExpired`), so the
     /// client gets one answer. Called only in a segment that checked `isCurrent`.
-    private func leaveAnswerToExpiry(_ sessionID: SessionID, code: ErrorCode, message: String, superseded: Bool = false) -> Bool {
+    private func leaveAnswerToExpiry(_ sessionID: SessionID, code: ErrorCode, message: String, superseded: Bool = false, voided: Bool = false) -> Bool {
         guard case .joining(var current) = sessionHandshakePhase[sessionID], current.expiring else { return false }
-        current.unanswered = (code, message, superseded)
+        current.unanswered = (code, message, superseded, voided)
         sessionHandshakePhase[sessionID] = .joining(current)
         return true
     }

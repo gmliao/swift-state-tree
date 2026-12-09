@@ -2079,18 +2079,40 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         attemptEnd: JoinAttemptEnd,
         connectionGeneration: UInt64? = nil
     ) -> Bool {
+        answerJoinBudget(sessionID, finalFrame: finalFrame, attemptEnd: attemptEnd, connectionGeneration: connectionGeneration) == .ended
+    }
+
+    /// What the adapter did with a join whose budget ran out (`answerJoinBudget`).
+    enum JoinBudgetAnswer {
+        /// The admission hadn't started: it is ended here, and the final frame went out.
+        case ended
+        /// In the keeper's join and not admitted: the join was cancelled, and its handler
+        /// answers when the keeper does (#1097, I1). Before its insert the keeper voids it.
+        case cancelled
+        /// Admitted, or done: left to the join's handler.
+        case leftToHandler
+    }
+
+    /// `endJoinBeforeAdmission`, with its third answer.
+    func answerJoinBudget(
+        _ sessionID: SessionID,
+        finalFrame: EncodedFrame?,
+        attemptEnd: JoinAttemptEnd,
+        connectionGeneration: UInt64? = nil
+    ) -> JoinBudgetAnswer {
         // In the keeper's join and not admitted: the join may be waiting for a tick, which no
         // deadline bounds, so it is cancelled (before its insert the keeper voids it). Its
         // handler still answers with the outcome. Only the attempt this expiry was given: a
         // later attempt under a reused session ID isn't its to cancel.
         if let record = joinAttempts[sessionID], record.state == .started, record.isLive, record.attemptEnd === attemptEnd {
             record.handle?.cancel()
+            return .cancelled
         }
         guard !attemptEnd.isKeeperJoinStarted,
               joinAttempts[sessionID] == nil,
               joiningSessions[sessionID] == nil,
               membershipCoordinator.playerID(for: sessionID) == nil
-        else { return false }
+        else { return .leftToHandler }
         // Not `endedSessions` alone: it evicts its oldest entries, and an admission can stay
         // queued while thousands of the land's sessions end.
         attemptEnd.markEnded()
@@ -2101,7 +2123,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             endedSessions.insert(sessionID)
             closeSessionDetached(sessionID, generation: connectionGeneration)
         }
-        return true
+        return .ended
     }
 
     private func timeOutJoin(sessionID: SessionID, ticket: SessionTicket) {
@@ -2714,14 +2736,22 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // the insert), so a join whose connection already dropped is voided where it stands;
         // nothing is installed on the mark, and nothing calls back.
         let attemptEnded: (@Sendable () -> Bool)?
-        if let attemptEnd { attemptEnded = { attemptEnd.isEnded } } else { attemptEnded = nil }
+        let inserted: (@Sendable () -> Void)?
+        if let attemptEnd {
+            attemptEnded = { attemptEnd.isEnded }
+            inserted = { attemptEnd.markInserted() }
+        } else {
+            attemptEnded = nil
+            inserted = nil
+        }
         let handle = keeper.makeJoin(
             session: playerSession,
             clientID: clientID,
             sessionID: sessionID,
             services: LandServices(),
             admitThroughTransport: true,
-            attemptEnded: attemptEnded
+            attemptEnded: attemptEnded,
+            inserted: inserted
         )
         joinAttempts[sessionID] = JoinAttemptRecord(
             handle: handle, authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline,

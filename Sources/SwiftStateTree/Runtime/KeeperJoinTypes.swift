@@ -27,6 +27,9 @@ struct KeeperJoinCall: Sendable {
     /// ran out. Read like the caller's cancel, by every step before the insert; a lock-guarded
     /// read that calls nothing back.
     var attemptEnded: (@Sendable () -> Bool)? = nil
+    /// Called once, in the segment of the insert: the caller's mark that the join passed its
+    /// commit point. A reference beside the call, as the intake signal is.
+    var inserted: (@Sendable () -> Void)? = nil
 
     /// The caller cancelled, or the attempt ended elsewhere (the core's join only).
     var callerCancelled: Bool { callerCancellation?.isSet == true || attemptEnded?() == true }

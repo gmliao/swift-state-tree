@@ -1485,12 +1485,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices,
         admitThroughTransport: Bool,
-        attemptEnded: (@Sendable () -> Bool)? = nil
+        attemptEnded: (@Sendable () -> Bool)? = nil,
+        inserted: (@Sendable () -> Void)? = nil
     ) -> KeeperJoinHandle {
         let intake = KeeperJoinIntake()
         let task = Task {
             defer { intake.fire() }
-            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded)
+            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
         }
         return KeeperJoinHandle(task: task, intake: intake)
     }
@@ -1502,7 +1503,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         services: LandServices,
         admitThroughTransport: Bool
     ) async throws -> KeeperJoinOutcome {
-        try await joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: nil, attemptEnded: nil)
+        try await joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: nil, attemptEnded: nil, inserted: nil)
     }
 
     func joinReportingAdmission(
@@ -1512,12 +1513,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         services: LandServices,
         admitThroughTransport: Bool,
         intake: KeeperJoinIntake?,
-        attemptEnded: (@Sendable () -> Bool)?
+        attemptEnded: (@Sendable () -> Bool)?,
+        inserted: (@Sendable () -> Void)?
     ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted) }
         try await ensureInitializedForJoin()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded)
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
         var request = try withTurn { m, side, outputs in try m.joinBegin(behavior, &side, &outputs, call) }
         // The attempt's rejoin reservation, ended on every exit (the insert ends it too), and its
         // arrival token, removed on every exit if no later attempt replaced it.
@@ -5386,6 +5388,9 @@ extension KeeperModel {
         playerSession.generation = entryGeneration
         players[playerID] = playerSession
         side.playerServices[playerID] = (generation: entryGeneration, services: decided.call.services)
+        // The join's commit point, marked once, in the segment of the insert (#1097, I1): a
+        // cancel that is answered without this mark voided the join before it changed anything.
+        decided.call.inserted?()
         if let reservation = decided.reservation { endRejoinReservation(reservation, of: playerID) }
 
         side.cancelDestroy()
