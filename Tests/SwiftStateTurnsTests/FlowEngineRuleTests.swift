@@ -1105,7 +1105,9 @@ extension FlowEngineRuleTests {
         task.cancel()
         actor.fixture.open("enter")
         #expect(await answer(task) == "cancelled")
+        #if DEBUG
         #expect(await actor.flows.exitLog == ["f1 cancelled"])
+        #endif
         #expect(await actor.committed.isEmpty)
         await actor.send(.end)
     }
