@@ -3,6 +3,7 @@ import SwiftStateTurns
 
 // The control for mail-arms-after-batch: a mail's handler arms an `afterWork` follow-up,
 // runs an effect and emits, through its MailTurn.
+@TurnKey
 enum Slot: Hashable, Sendable { case next }
 
 @PlainData

@@ -23,6 +23,7 @@ struct SteppingMachine {
     enum Key: Hashable, Sendable { case room }
     enum Query: Sendable { case ask }
     enum Mail: Sendable { case ping }
+    @TurnKey
     enum FollowUpSlot: Hashable, Sendable { case next }
     typealias Output = String
     typealias Reply = Int

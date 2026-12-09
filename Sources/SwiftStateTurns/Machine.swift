@@ -23,8 +23,8 @@ public protocol TurnMachine: Sendable {
     associatedtype Query = Never
     associatedtype Answer = Never
     /// Names a key's coalesced follow-ups apart (`Turn.followUp`): one pending per key and slot.
-    /// Default: none.
-    associatedtype FollowUpSlot: Hashable & Sendable = Never
+    /// Default: none. A `TurnKey` (#1169): the core hashes it with the key in its follow-up table.
+    associatedtype FollowUpSlot: TurnKey = Never
     /// What another thread tells the machine through the core's mailbox (`TurnActor.post`), taken
     /// before the next step. Default: none, and the mailbox's paths fold away.
     associatedtype Mail: Sendable = Never

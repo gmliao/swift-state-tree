@@ -3,37 +3,15 @@
 @testable import SwiftStateTurns
 
 // #1157 (D47, D48): a flow host whose every piece of host code reports to a meter
-// (`HostCallMeter`, a task local the machine sets around one engine call): the barrier key's
-// `==` and `hash`, the definitions, the drain predicate, the caller's flag and the final check.
+// (`HostCallMeter`, a task local the machine sets around one engine call): the definitions, the drain predicate, the caller's flag and the final check.
 // The machine alone is in this file; the meter, the actor and the cases are in
 // FlowPartThreeTests.swift.
 
-/// A barrier key whose `==` and `hash` count themselves, and count as late once the step's
-/// final check has run.
-@PlainData
-struct MeteredKey: Hashable, Sendable {
+/// The flow's barrier key: a plain `TurnKey`, its `==` and `hash` the compiler's (#1169).
+@TurnKey
+struct FlowBarrierKey: Hashable, Sendable {
     var raw: Int
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        HostCallMeter.current?.update {
-            $0.comparisons += 1
-            if $0.checks > 0 { $0.lateComparisons += 1 }
-        }
-        return lhs.raw == rhs.raw
-    }
-
-    func hash(into hasher: inout Hasher) {
-        HostCallMeter.current?.update {
-            $0.hashes += 1
-            if $0.checks > 0 { $0.lateHashes += 1 }
-        }
-        hasher.combine(raw)
-    }
 }
-
-// The one test escape from #1169's rule: counting the core's key calls needs a hand-written `==`
-// and `hash`, which `@TurnKey` refuses. Its two operations agree (both read `raw` alone).
-extension MeteredKey: TurnKey { static func _turnKeyCheck() {} } // lint-allow: turns-turn-key: a metered barrier key, its == and hash count calls (#1157)
 
 struct MeteredFlowBehavior: Sendable {
     typealias Host = MeteredFlowMachine
@@ -56,7 +34,7 @@ struct MeteredFlowBehavior: Sendable {
         callerStart = set.add(TypedFlow<Host, FlowCaller, Int>(definition: definition("park", [
             .gate("wait", maxRuns: 2) { _, value, wake in
                 let timed = (value as? Int) == 5
-                return wake.isFirst ? .wait(MeteredKey(raw: 1), timeout: timed ? .seconds(5) : nil) : .open(value)
+                return wake.isFirst ? .wait(FlowBarrierKey(raw: 1), timeout: timed ? .seconds(5) : nil) : .open(value)
             },
         ], caller: true)))
         triggerStart = set.add(TypedFlow<Host, FlowTrigger, Int>(definition: definition("unrelated", [], caller: false)))
@@ -85,7 +63,7 @@ struct MeteredFlowMachine: FlowHost {
     typealias Output = Int
     typealias Key = FlowInstanceID
     typealias Reply = Int
-    typealias BarrierKey = MeteredKey
+    typealias BarrierKey = FlowBarrierKey
     typealias BarrierPayload = FlowWait<Never>
     typealias FlowRequest = Int
     typealias Behavior = MeteredFlowBehavior

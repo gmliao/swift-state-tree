@@ -208,6 +208,7 @@ struct Scoreboard {
     }
 
     // docs:scoreboard-slot
+    @TurnKey
     enum FollowUpSlot: Hashable, Sendable {
         case publish
     }
@@ -284,7 +285,7 @@ fileprivate enum PlainDataDocExample {
     enum After {
         @PlainData
         struct Room {
-            var players: Set<PlayerID>                // PlayerID is @PlainData
+            var players: Set<PlayerID>                // PlayerID is @TurnKey, so plain data
             var lastChat: TurnInstant
         }
     }
@@ -299,7 +300,7 @@ fileprivate enum PlainDataDocExample {
     enum AfterZH {
         @PlainData
         struct Room {
-            var players: Set<PlayerID>                // PlayerID 是 @PlainData
+            var players: Set<PlayerID>                // PlayerID 是 @TurnKey，所以是純資料
             var lastChat: TurnInstant
         }
     }

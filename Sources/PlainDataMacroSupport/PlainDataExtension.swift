@@ -20,6 +20,20 @@ public enum PlainDataExtension {
     ///     value is a `TurnKey`. `_plainDataCheck` keeps `PlainData`'s checks.
     ///   - writesPlainDataWitness: false for `@TurnKey` beside `@PlainData`, which writes
     ///     `_plainDataCheck` itself: the extension then holds `_turnKeyCheck` only.
+    static func hasRawValue(_ declaration: some DeclGroupSyntax) -> Bool {
+        let names = declaration.inheritanceClause?.inheritedTypes.map { $0.type.trimmedDescription } ?? []
+        if names.contains(where: { $0 == "RawRepresentable" || $0.hasSuffix(".RawRepresentable") }) { return true }
+        func scan(_ members: MemberBlockItemListSyntax) -> Bool {
+            members.contains { member in
+                if let ifConfig = member.decl.as(IfConfigDeclSyntax.self) {
+                    return ifConfig.clauses.contains { if case .decls(let d) = $0.elements { return scan(d) }; return false }
+                }
+                return member.decl.as(EnumCaseDeclSyntax.self)?.elements.contains { $0.rawValue != nil } ?? false
+            }
+        }
+        return scan(declaration.memberBlock.members)
+    }
+
     public static func build(
         of node: AttributeSyntax,
         attachedTo declaration: some DeclGroupSyntax,
@@ -99,6 +113,11 @@ public enum PlainDataExtension {
             \(checks)
             }
             """
+        // A raw-value key's raw value is a key too (Review r0 on #1180): read where the syntax
+        // shows one, a case with a raw value or a clause that names `RawRepresentable`.
+        if turnKey, hasRawValue(declaration) {
+            keyChecks += (keyChecks.isEmpty ? "" : "\n") + "SwiftStateTurns::TurnKeyCheck.field(value.rawValue)"
+        }
         let keyBody = keyChecks.isEmpty ? "" : """
             @available(*, deprecated, message: "the @TurnKey checks; never called")
             func check(_ value: inout Self) {

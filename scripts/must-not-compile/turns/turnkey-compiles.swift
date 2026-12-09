@@ -13,7 +13,12 @@ enum RoomKey: Hashable, Sendable {
     case room(RoomName)
     case seat(RoomName, Int?)
     case all([UInt64])
+    case pair(PlainPair<String, Int>)
 }
+
+// A raw-value key whose raw value is a key.
+@TurnKey
+enum Channel: String, Hashable, Sendable { case lobby, game }
 
 // A generic type that is plain data for more parameters than it is a key for.
 @PlainData

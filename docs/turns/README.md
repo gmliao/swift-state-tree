@@ -29,6 +29,7 @@ An effect's result, a deadline or a timer comes back as a new input. Each entry 
 - **Non-generic machines and actors.** A machine and its actor are non-generic, and an app's own types are erased at the machine's edge: a table of operations, or `any P` with `P: PlainData` for values. The core's step path is `@inlinable` and is specialized only where the actor's type is concrete. A generic actor declared in a library and used from an app runs the step path's generic copy, several times slower per step, and nothing fails. A generic machine's `handle` compiled in a library runs generic too, even under a concrete actor. `TurnDiagnostics` reports a generic actor in a build made for it (`swift build -c release -Xswiftc -assert-config -Xswiftc Debug`); it can't see a generic machine behind a concrete actor.
 - **Declared with `@TurnMachine`.** The macro writes a machine's `TurnMachine` conformance and refuses, at compile time, a generic machine, one nested in a generic type or function or declared in an extension, and a class or an actor. A conformance without it doesn't compile, unless it also writes the macro's check (`_turnMachineCheck`) by hand; nothing in the compiler refuses that, so `TurnDiagnostics` stays the runtime backstop. `@TurnMachine(instantiatedInModule: true)` accepts a generic machine used only in the module that declares it, where its step path is specialized.
 - **Only plain data.** `@PlainData` checks at compile time that a machine stores only plain values. Only a `PlainData` machine can be run. See [Plain data and tools](#plain-data-and-tools).
+- **A key's equality is structural.** A machine's `Key`, `BarrierKey` and `FollowUpSlot` are `TurnKey`s: plain data whose `==` and `hash` `@TurnKey` generates, structural at every depth (#1169). Normalize a value where it is made (lower-case a name) instead of customizing its equality.
 
 ## Plain data and tools
 
@@ -42,7 +43,7 @@ An effect's result, a deadline or a timer comes back as a new input. Each entry 
 
 | Stored type | Plain data? |
 |---|---|
-| `[PlayerID: Seat]`, where both are `@PlainData` | yes |
+| `[PlayerID: Seat]`, where `Seat` is `@PlainData` and `PlayerID` is `@TurnKey` (a key, so plain data) | yes |
 | `Set<Int>`, `String?`, `Result<Int, TurnError>` | yes |
 | `any Payload`, `[any Payload]`, `(any Payload)?`, where `protocol Payload: PlainData` | yes, as a field of a `@PlainData` type |
 | `[String: Any]`, `Result<Int, any Error>` | no: an existential |
@@ -66,9 +67,10 @@ Mark a struct or an enum with `@PlainData` where it is defined. The macro writes
 - An `any P` field is checked on its own, or as the element of `Optional`, `Array`, `ContiguousArray` or a `Dictionary`'s value. Inside any other generic type (`Set<any P>`, `Result<Int, any P>`) the macro can't see what the type does with it, so it is refused.
 - A protocol may refine `PlainData`. A type that conforms to it still needs `@PlainData`: `PlainData` requires the checks the macro writes, so a class or a struct without the macro doesn't compile, unless it writes `_plainDataCheck` by hand, which the lint refuses.
 - A hand-written `: PlainData` or `_plainDataCheck` outside `SwiftStateTurns`, `@retroactive` included, is refused by the plain-data lint (`Tests/SwiftStateTurnsMacrosTests/PlainDataLintTests.swift`, run with `swift test`): it would conform without checking anything. So is any use of `PlainDataCheck` in code (an alias or extension of it could add an overload), and a declaration named `Optional`, `Array`, `ContiguousArray` or `Dictionary`, which could change what the macro's checks resolve to. A declaration named `SwiftStateTurns` or `Swift` is fine: the expansion names the core with a module selector (`SwiftStateTurns::PlainDataCheck`), which reaches the module past it (#776).
-- A `@PlainData` type takes no other attached macro, on the type or on a member that could add declarations (a method, an initializer, a subscript, a computed or `static` property, an enum case, a typealias or a nested type), because such a macro could add a stored member the checks don't see. Built-in attributes that add no members, such as `@available` and `@inlinable`, are fine (spelled bare), and a nested type may carry `@PlainData`. So is `@TurnMachine`, which adds an extension with one static method and no stored member.
+- A turn key is declared with `@TurnKey` (`Sources/SwiftStateTurns/TurnKey.swift`). It generates `static func ==` and `func hash(into:)` field by field, as the compiler's synthesis does (an enum by case; `#if` mirrored; the same code at `-O`), so the two always agree. It also writes `@PlainData`'s checks and checks that every stored value, and a raw value, is a `TurnKey` too. Because the macro declares the two members, a second `==` or `hash(into:)` for the key, in an extension or through a typealias, is a redeclaration the compiler refuses, and a file-scope `==`, a protocol extension's default `==` or `RawRepresentable`'s never becomes the witness. One written in the declaration is refused by the macro with its own message. The turn-key lint (`Tests/SwiftStateTurnsMacrosTests/TurnKeyLintTests.swift`) refuses a hand-written `TurnKey` conformance outside `SwiftStateTurns`; it has no escape, in tests either. **Limit:** a `hashValue` written in an extension compiles. The core's sets and dictionaries don't read it (they hash through `hash(into:)`); only code that reads `.hashValue` directly sees it. The standard integer types, `String`, `Bool`, `Character`, `PlainPair`, and optionals, arrays and sets of keys are keys already; `Double` and `Float` aren't (NaN doesn't equal itself).
+- A `@PlainData` type takes no other attached macro, on the type or on a member that could add declarations (a method, an initializer, a subscript, a computed or `static` property, an enum case, a typealias or a nested type), because such a macro could add a stored member the checks don't see. Built-in attributes that add no members, such as `@available` and `@inlinable`, are fine (spelled bare), and a nested type may carry `@PlainData`. So is `@TurnMachine`, which adds an extension with one static method and no stored member, and `@TurnKey` (on the type, or beside `@PlainData` on a generic type that is a key for fewer parameters than it is plain data for), which adds a conformance, one static method, and the `==` and `hash(into:)` it generates (no stored member).
 - A type from the standard library or Foundation can't take the macro. Store the turn core's value type in its place, for example `TurnInstant` instead of `ContinuousClock.Instant`.
-- A type from another module of this repository takes `@PlainData` at its definition, in its own module, never through an extension elsewhere. The IDs and values a land's state and its transport keep are marked this way: `SessionID`, `PlayerID`, `ClientID`, `EventTarget`, `StateSnapshot`, `SnapshotValue` and `MessagePackValue`. A machine can store them as they are.
+- A type from another module of this repository takes `@PlainData` (or `@TurnKey`, for a key) at its definition, in its own module, never through an extension elsewhere. The IDs and values a land's state and its transport keep are marked this way: `SessionID`, `PlayerID` (a `@TurnKey`), `ClientID`, `EventTarget`, `StateSnapshot`, `SnapshotValue` and `MessagePackValue`. A machine can store them as they are.
 - **Limit.** The macro and the lint catch mistakes; they aren't a security boundary. Swift has no sealed protocols, so code written on purpose to get around them (a hand-written witness, an alias or extension trick, a symlinked source directory the lint reads as core) can make a type conform that isn't plain data, at the cost of replay fidelity. Such a bypass is a known limitation, not a hole the checks promise to close. So is a macro of your own spelled bare like one of this project's (`@SnapshotConvertible`): attributes are told apart by spelling, so it passes, and a stored property it adds isn't checked (#774). A qualified spelling, `@Other.SnapshotConvertible` or `@Other::SnapshotConvertible`, is refused. Two honest shapes are refused rather than checked: a field whose type uses a generic parameter that only an enclosing extension declares (`extension Outer { @PlainData struct Inner { var value: T } }`, where the macro can't read `Outer`'s parameters; declare `Inner` inside `struct Outer<T>`, or constrain `T: PlainData` there), and enum cases that share a base name (`case item(count: Int)` beside `case item(label: String)`; give each its own name, except in mutually exclusive `#if` clauses). A field of an enclosing type's own parameter makes the conformance conditional on that parameter being `PlainData` (#782); the field must spell the parameter itself, so a field typed with the parent's alias for it is still refused. A parameter that only a method or a computed property names adds no condition.
 - Spell `any P` inside `Optional`, `Array`, `ContiguousArray` or a `Dictionary`'s value where the field is declared, not through an alias: the macro finds an existential by the `any` it reads, so `typealias PayloadValue = any Payload` works for a field of type `PayloadValue` but not for `PayloadValue?` or `[PayloadValue]`, which fail to compile.
 
@@ -88,7 +90,7 @@ After, it holds plain values; the connections stay on the actor, keyed by `Playe
 ```swift
 @PlainData
 struct Room {
-    var players: Set<PlayerID>                // PlayerID is @PlainData
+    var players: Set<PlayerID>                // PlayerID is @TurnKey, so plain data
     var lastChat: TurnInstant
 }
 ```
@@ -239,6 +241,8 @@ case .leave(let player):
     turn.end(.player(player))
     seats[player] = nil
 ```
+
+A key type is a `TurnKey` (`@TurnKey`): its `==` and `hash` are generated, structural, so the core's tables always agree with themselves.
 
 API: `start`, `end`, `isLive`.
 
@@ -502,9 +506,7 @@ The actor runs one call at a time. Within one call, the core keeps its own rule,
 
 So reads nest, and a `send` that would step now, or a `query`, from a `read`'s body stops the process, even when another `read` ran and returned inside it. A `send` that doesn't step now (one made during a batch, one whose hold is active, one refused on admission) doesn't stop.
 
-**What the adopter must keep.** The core also runs some of the adopter's code while it is changing its own state, and there it can't stop an overlap:
-- the key type's `==` and `hash(into:)`, which run inside the core's table updates;
-- the deinit of an input or a key the core drops (a withdrawn input, a queue emptied, a key ended).
+**What the adopter must keep.** The core also runs some of the adopter's code while it is changing its own state, and there it can't stop an overlap: the deinit of an input or a key the core drops (a withdrawn input, a queue emptied, a key ended). A key's and a follow-up slot's `==` and `hash(into:)` run there too, inside the core's table updates; `@TurnKey` generates them (structural), so they call nothing.
 
 That code must not call back into the actor: no `send`, `sendAndWait`, `query`, `read` or `stats` from it. In a release build without the check, such a call would change the core's state in the middle of another change, with no error. Test it with the checked build below.
 

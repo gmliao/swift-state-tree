@@ -4,7 +4,8 @@ import SwiftStateTurns
 // The error names the machine's conformance, which fails only on the key's TurnKey requirement:
 // the control, turnkey-compiles.swift, is a machine of the same shape with TurnKey keys.
 
-// A machine's Key must be a TurnKey: a Hashable type without @TurnKey isn't (#1169).
+// A machine's Key must be a TurnKey: a PlainData, Hashable type without @TurnKey isn't (#1169).
+@PlainData
 struct PlainKey: Hashable, Sendable { let raw: Int }
 
 @PlainData

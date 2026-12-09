@@ -29,7 +29,7 @@ struct MailStepFlowMachine: FlowHost {
     typealias Mail = Step
     typealias Key = FlowInstanceID
     typealias Reply = Int
-    typealias BarrierKey = MeteredKey
+    typealias BarrierKey = FlowBarrierKey
     typealias BarrierPayload = FlowWait<Never>
     typealias FlowRequest = Never
     typealias Behavior = MailStepBehavior
@@ -57,7 +57,7 @@ struct MailStepFlowMachine: FlowHost {
             definition("wait", [
                 .gate("park", maxRuns: 2) { _, value, wake in
                     guard let key = value as? Int, wake.isFirst else { return .open(value) }
-                    return .wait(MeteredKey(raw: key), timeout: nil)
+                    return .wait(FlowBarrierKey(raw: key), timeout: nil)
                 },
             ], caller: true),
             definition("unrelated", [], caller: false),
