@@ -200,6 +200,8 @@ How each request settles:
 - `kind`: `'close'` (the WebSocket closed), `'disconnect'` (the client called `disconnect()`) or `'viewRemoved'`;
 - `closeCode`, `closeReason`, `wasClean`: the WebSocket close details, when `kind` is `'close'`.
 
+Two `sendAction()` calls settle in the order the server finishes them, not the order they were sent: each response carries its request's ID, which matches it to its call. If the order matters, await one call before sending the next.
+
 Every pending request settles exactly once: a response that arrives after the close is ignored. On close, the runtime destroys its views, so a view from before a reconnect is no longer joined and its `sendAction()` rejects; create and join a new view on the new connection. There is no per-request timeout yet; wrap a call in your own deadline if you need one.
 
 ```typescript

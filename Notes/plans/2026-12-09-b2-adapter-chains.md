@@ -44,7 +44,7 @@ Class: **W** = who wins (ticket/generation/epoch/SingleFlight dedupe; stale work
 | A16 | conn | drain step vs session end / rejoin | TA:3138–3158 | ticket (#1033) | W | |
 | A17 | conn ↔ keeper | frame's admitted-under stamp vs leave+join during routing | TA:3197–3215 | `InboundSender` ticket | W, X | |
 | A18 | request | pending action answer vs disconnect/reconnect | TA:6302–6440 | `actionResponseTickets` | W | |
-| A19 | request×request | answer order of two pending actions of one session | TA:6376–6405 | one Task per sequence | **GAP?** (M only if FIFO answers are promised) | decision, not B2 |
+| A19 | request×request | answer order of two pending actions of one session | TA:6376–6405 | one Task per sequence | none: **decided, no FIFO** (the maintainer, 2026-12-10) | answers come in completion order, matched by request ID; documented in `docs/sdk/README.md` (#1097 step 8's PR) |
 | A20 | conn | legacy join: JoinResponse before firstSync | TA:6927–6942, 1936–1972 | continuation + `initialSyncingPlayers` | M | sequential code |
 | A21 | player | initial-sync read vs disconnect/supersede/rebind | TA:6147–6165 | ticket + membership re-check | W | |
 | A22 | land | initial-sync read vs a phase commit | TA:6148, 6182–6193 | `syncPhaseCommits` | W | → B2's `.initialSyncCommit` answer |
@@ -144,7 +144,7 @@ Keeper GAP? items:
 
 | | W | M | of which X | GAP?/fragile |
 |---|---|---|---|---|
-| adapter (32) | 21 | 11 (+A19 undecided) | 9 | 3 |
+| adapter (32) | 21 | 11 (A19 decided: neither) | 9 | 2 |
 | router/host (34) | 20 | 14 | 7 | 9 at 08a2b019; 4 after #1216 |
 | keeper (25) | 13 | 12 (K18 both) | 1 (the membership queue) | 4 |
 
@@ -268,7 +268,7 @@ One PR per area; small same-area items batched, one commit each; the next opens 
    Mutants (cloud): #546 §4.5's three (retire in `handleAbandoned`; nil `perform` when cancelled; count a nil filing), the fence removed, the tripwire's moved log call.
 3. **Router/host gaps: shipped.** R8, R12, R24, R26 and R27 shipped in #1216 (#1215), outside B2.
 4. **Keeper small items: #1219.** Delete or use the unused `KeeperKey` cases. Not a B2 dependency.
-5. **B3's precondition, recorded for B3's plan** (no PR here): leave-before-insert (K-GAP 1) becomes a wait; the land-wide membership queue (A1) becomes per-session/per-player `Hold`s on the core, which removes the head-of-line of A3/A4; A9's one-segment invariant is pinned; A13 and A19 are decided.
+5. **B3's precondition, recorded for B3's plan** (no PR here): leave-before-insert (K-GAP 1) becomes a wait; the land-wide membership queue (A1) becomes per-session/per-player `Hold`s on the core, which removes the head-of-line of A3/A4; A9's one-segment invariant is pinned; A13 is decided (A19 is: no FIFO).
 
 ## Design inputs for B3
 
@@ -277,6 +277,8 @@ One PR per area; small same-area items batched, one commit each; the next opens 
 | Per-session lane on the core's `Hold` (P3) | P3 (§ Probes), a throwaway machine: Key `.session(Int)`, a request holding `.untilWorkerReturns(.session(1))`, `.work(s,n)` = `.normal(waitsFor: .session(s))`, queueLimit 2 | **Per-key FIFO**: work(1,1), work(1,2) parked and stepped in send order right after the worker's result released the hold. **Other keys pass**: work(2,1) stepped while session 1 was held. **`.control` bypasses**: ctl(1,9) stepped and answered while held. **queueFull**: the third parked input was refused with `TurnError.queueFull`. | **queueLimit is land-wide**: the refusal reads `rt.parkedCount >= queueLimit` (`TurnActor.swift`:430–431), and `parkedCount` is one total across all keys (`Runtime.swift`:158 at f8fc9f3a, :174 at 08a2b019). P3 shows a key's own third input refused; the cross-key refusal is this code reading, not shown by the probe. One session's backlog can refuse another session's held input. An input whose key isn't held is never checked. | **Core gap (SwiftStateTurns), not the keeper's:** B3 decides between a per-key cap in the core and a land-wide limit sized for the worst case. It also picks the hold deadline that bounds a held CanJoin (the request's deadline ends the hold). |
 
 ## Probes
+
+Probes: none — the erasure PR's touch records the maintainer's answer to question 2 (A19); it changes no design point.
 
 Probes: none — Review's round on rev 0.2: the renaming rests on Review's own `-typecheck` probe (quoted in §4.2), and `stateSnapshot()`'s contract is a decision, read from the snapshot builders and the facade's code.
 
@@ -294,4 +296,4 @@ Probes: none — rev 0.1 folds the review: the engine names and #1213's items ar
 ## Questions
 
 1. **Answered (the maintainer, 2026-12-10):** the erasure ships first, in its own PR, with no generic alias (§4).
-2. A19: are action answers of one session promised in request order? (If yes, an M row with no mechanism today.) Still with the maintainer.
+2. **Answered (the maintainer, 2026-12-10):** A19, no FIFO promise. One session's action answers come back in completion order, matched by request ID, and the SDK docs say so. A19 leaves the GAP list: no M row and no mechanism to add.
