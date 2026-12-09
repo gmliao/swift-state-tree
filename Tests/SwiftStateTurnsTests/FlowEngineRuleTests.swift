@@ -1337,6 +1337,24 @@ extension FlowEngineRuleTests {
     }
 }
 
+/// Runs a test's body once, from inside an exit's body (#1213's wake cases).
+private final class OneShotHook: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+
+    func install(_ body: @escaping @Sendable () -> Void) {
+        lock.withLock { self.body = body }
+    }
+
+    func runOnce() {
+        let callback = lock.withLock {
+            defer { body = nil }
+            return body
+        }
+        callback?()
+    }
+}
+
 // Review r1 on #1213, from Codex's probes (r1213r1).
 extension FlowEngineRuleTests {
     @Test("#1213: a late nil retires the flow's closed request, after a deadline or the end", arguments: [true, false])
@@ -1417,6 +1435,53 @@ extension FlowEngineRuleTests {
         #expect(await actor.reservations == 0)
         #expect(await actor.flows.isEmpty)
         #expect(await actor.flows.latest.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a cancel made during the woken caller's exit: a core flag's refused re-filing answers the drain; a host flag is the next wake's", arguments: [true, false])
+    func aCancelDuringTheWokenExit(coreFlag: Bool) async throws {
+        let hook = OneShotHook()
+        let board = ProbeBoard()
+        let e = ProbeExits()
+        let woken = FlowDefinition<FlowProbeMachine>(
+            name: "woken", links: [intake(), takeover(timeout: .seconds(5))],
+            onDrain: { _, _ in
+                hook.runOnce()
+                return .done(101)
+            },
+            onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([woken, joinFlow(gateTimeout: .seconds(10))], board: board)
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let peer = call(actor, 2, definition: 1, coreFlag ? .cancelsCall : .ignoresCancel)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        let b = try #require(await caller(of: 2, actor))
+        // The peer's cancel is made from the woken caller's exit body, after the wake picked
+        // its flagged peers (the cutoff, D57).
+        hook.install {
+            if coreFlag { peer.cancel() } else { board.cancel(b) }
+        }
+        await actor.send(.drain)
+        board.cancel(a)
+        await actor.send(.wake(a))
+        #expect(outcome(await first.result) == "success 101")
+        if coreFlag {
+            // The core refuses the re-filing; the resume's seam checks answer the drain.
+            #expect(await actor.barrierWaiters == 0)
+            #if DEBUG
+            #expect(await actor.flows.exitLog == ["f1 drain", "f2 drain"])
+            #endif
+        } else {
+            // The host's flag came after the pick: the peer waits again, for its own wake.
+            #expect(await actor.barrierWaiters == 1)
+            #if DEBUG
+            #expect(await actor.flows.exitLog == ["f1 drain"])
+            #endif
+            await actor.send(.wake(b))
+        }
+        #expect(await answer(peer) == "\(ProbeRefusal.landShuttingDown)")
+        #expect(await actor.flows.endedTwice == 0)
         await actor.send(.end)
     }
 }

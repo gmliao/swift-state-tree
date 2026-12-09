@@ -111,7 +111,7 @@ actor FlowProbeActor: TurnActor {
             "beginIgnoresDrain": .beginIgnoresDrain,
             "wakeRefilesCancelled": .wakeRefilesCancelled,
             "noResultIgnored": .noResultIgnored,
-            "lateNilIgnored": .lateNilIgnored,
+            "lateNilIgnored": .lateNilIgnored, "refusalSkipsSeam": .refusalSkipsSeam,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
@@ -123,12 +123,11 @@ actor FlowProbeActor: TurnActor {
 
     init(_ definitions: [FlowDefinition<FlowProbeMachine>], rules: FlowRules = rulesFromEnvironment,
          mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture(),
-         holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil) {
+         board: ProbeBoard = ProbeBoard(), holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil) {
         let clock = TestClock(fixture: fixture)
         var returnHolds = HoldPoints<ReturnPoint>()
         returnHolds.install(holdReturn)
         self.returnHolds = returnHolds
-        let board = ProbeBoard()
         self.fixture = fixture
         self.clock = clock
         self.board = board

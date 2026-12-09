@@ -382,6 +382,9 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// A late nil (a closed request's worker that returned no input) leaves its request in
     /// `retiring` (#1213, Review r1 S1).
     package static let lateNilIgnored = FlowMutations(rawValue: 1 << 27)
+    /// A refused wait answers the cancel without the drain and superseded checks (#1213,
+    /// Review r1 S2).
+    package static let refusalSkipsSeam = FlowMutations(rawValue: 1 << 28)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -971,6 +974,10 @@ extension FlowHost {
         // woken one and every other one on the key (§4.5: "ends each one whose caller's flag is
         // set", #1200), each through its own seam checks; the others wait again
         // (`wakeCancelledCallers`), each with its own deadline (MF-2).
+        // The cutoff (#1213): the flags are read here, before the woken instance's exit runs. A
+        // host flag set by that exit's own code is the next wake's (the peer waits again, with
+        // its deadline); a `.cancelsCall` cancel the core sees at the re-filing refuses it, and
+        // the resume answers it through the seam checks (`waitFailureExit`).
         // Picked here, where the key's `==` may run: the instances whose own wait is on the key.
         // The key counts earlier commits left for later are applied here too, as at a gate and
         // at a release, so the list holds one step's changes at most.
@@ -1359,13 +1366,17 @@ extension FlowHost {
 
     /// A gate's wait that ended without its release (MF-2's reply order, §4.5): an expiry is the
     /// gate's timeout, a seam like a request's deadline (drain, superseded, cancel, then the
-    /// timeout); a refusal is the caller's cancel. Rule off (rev 0.3.3): both are a cancel.
+    /// timeout); a refusal is the caller's cancel, after the drain and superseded checks (#1213:
+    /// a wake's re-filing refused for a `.cancelsCall` cancel on a draining land answers the
+    /// drain). Rule off (rev 0.3.3): both are a cancel.
     mutating func waitFailureExit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ failed: FlowWaitFailure,
                          _ turn: inout Turn<Self>) -> FlowExitKind {
         let timeout = FlowError.deadline(link: record.link)
         switch failed {
         case .refused:
-            return .cancelled
+            guard rule(.waitKeepsItsOutcome), rule(.oneTerminalPerRequest), !mutant(.refusalSkipsSeam) else { return .cancelled }
+            // The cancel is known (the core refused for it), so it isn't read again.
+            return seamExit(record, id, .resume, failure: nil, readsCancel: false, &turn) ?? .cancelled
         case .expired:
             guard rule(.waitKeepsItsOutcome) else { return .cancelled }
             return rule(.oneTerminalPerRequest) ? (seamExit(record, id, .waitExpired, failure: timeout, &turn) ?? .failure(timeout)) : .failure(timeout)
