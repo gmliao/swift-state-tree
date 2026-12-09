@@ -426,6 +426,13 @@ extension TurnCore {
     /// barrier paths fold away for a machine without them.
     @inlinable static var usesBarriers: Bool { M.BarrierKey.self != Never.self }
 
+    /// The core keeps a synchronous flag per cancelled `.cancelsCall` caller
+    /// (`CancelledCallers`): with barriers, and on every flow host, whose begin and acts read a
+    /// cancel before its hop has landed (#1205: a flow host needs no barrier key). Read at the
+    /// core's init and in a cancel's hop only, so it isn't inlined (`FlowHost` is a package
+    /// protocol, which inlinable code can't name).
+    @usableFromInline static var tracksCancelFlags: Bool { usesBarriers || M.self is any FlowHost.Type }
+
     /// A registered wait that ended without a release, in a step of its own. The caller is
     /// `settling` from the end until this step: a fixed answer is then released, published in
     /// the drain's replies phase after the hook's outputs; with none, the caller is an ordinary
@@ -459,7 +466,7 @@ extension TurnCore {
         (TurnInstant(nanoseconds: now) + budget).nanoseconds
     }
 
-    /// Whether `caller`'s `.cancelsCall` task has been cancelled (barrier cores only).
+    /// Whether `caller`'s `.cancelsCall` task has been cancelled (cores with `tracksCancelFlags`).
     @inlinable func isCancelled(_ caller: InputID) -> Bool {
         cancelledCallers?.contains(caller) == true
     }

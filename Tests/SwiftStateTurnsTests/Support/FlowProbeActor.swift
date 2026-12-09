@@ -12,6 +12,7 @@ final class ProbeBoard: @unchecked Sendable {
     private let lock = NSLock()
     private var failure: String?
     private var cancelled: Set<InputID> = []
+    private var flagReads = 0
     private var onEvent: (@Sendable (String) -> Void)?
 
     /// A step's event for the test to reach ("late #n": a late result stepped).
@@ -45,7 +46,16 @@ final class ProbeBoard: @unchecked Sendable {
         }
     }
     #endif
-    func isCancelled(_ caller: InputID) -> Bool { lock.withLock { cancelled.contains(caller) } }
+    /// How many times the host's caller flag was read (`flowCallerFlag`): a failed land's act
+    /// reads none (D48).
+    var callerFlagReads: Int { lock.withLock { flagReads } }
+
+    func isCancelled(_ caller: InputID) -> Bool {
+        lock.withLock {
+            flagReads += 1
+            return cancelled.contains(caller)
+        }
+    }
 }
 
 /// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
@@ -92,7 +102,8 @@ actor FlowProbeActor: TurnActor {
             "failStopResumesOnly": .failStopResumesOnly, "requestDeadlineInCommit": .requestDeadlineInCommit,
             "releaseTrustsCheck": .releaseTrustsCheck, "actIgnoresFailure": .actIgnoresFailure,
             "finishTrustsCheck": .finishTrustsCheck, "wakeIgnoresFailure": .wakeIgnoresFailure,
-            "beginRunsAfterEnd": .beginRunsAfterEnd,
+            "beginRunsAfterEnd": .beginRunsAfterEnd, "beginIgnoresCancel": .beginIgnoresCancel,
+            "actIgnoresCancel": .actIgnoresCancel, "claimBeforeDecision": .claimBeforeDecision,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {

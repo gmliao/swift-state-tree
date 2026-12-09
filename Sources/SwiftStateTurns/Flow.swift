@@ -130,9 +130,9 @@ package enum FlowExit<Value: Sendable>: Sendable {
 /// A link: named by its first stage (plan §3.2). `validate` reads, `apply` writes and can't fail.
 package enum FlowLink<M: FlowHost>: Sendable {
     case apply(String, apply: @Sendable (inout M, any FlowValue) -> any FlowValue)
-    /// `supersedes`: the scope this link claims when it runs (a `.validate` link runs once),
-    /// read from the link's input, before
-    /// its validate. `takesHold`: a hold its apply takes, provisional until the step commits.
+    /// `supersedes`: the scope this link claims (a `.validate` link runs once), read from the
+    /// link's input before its validate, and claimed only when the link accepts: a refused
+    /// link supersedes nobody (#1182). `takesHold`: a hold its apply takes, provisional until the step commits.
     /// `decision`: the link's validate and apply, run only together (D32).
     case validate(
         String,
@@ -1975,21 +1975,30 @@ extension TurnActor where M: FlowHost {
     /// A worker's act on this actor for `seam` (D20): the body runs only while the seam is current,
     /// read from the engine's table and from the core's live record (the request still open, the
     /// key still at the seam's generation), since the core closes a request before the step
-    /// that updates the table, and a caller between steps can see that gap.
+    /// that updates the table, and a caller between steps can see that gap; and, before the
+    /// commit link, only while the caller hasn't cancelled (§4.2 check 4, #1181).
+    ///
+    /// The worker's contract on `false`: it doesn't act and doesn't retry, and it returns the
+    /// request's result input as usual, whose step's seam ends the flow. A nil completion steps
+    /// nothing, so the instance would wait until the land ends (#1207 ends it in the engine).
     package func flowAct(_ seam: FlowSeam, _ body: () -> Void) -> Bool {
         let core = core
+        // The cancel is read only for a current seam: after a recorded failure (fail-stop, D48)
+        // or once the seam moved on, nothing of the host's (`flowCallerFlag`) runs for the act.
         let (current, cancelled, mirrorOnly, skipsBody) = core.read { machine in
-            (machine.flowCurrentRequest(seam),
-             machine.flows.records[seam.instance].map { machine.callerCancelled($0, core: core) } ?? false,
-             machine.mutant(.actReadsMirrorOnly), machine.mutant(.actSkipsBody))
+            let request = machine.flowCurrentRequest(seam)
+            let cancelled = request != nil
+                && (machine.flows.records[seam.instance].map { machine.callerCancelled($0, core: core) } ?? false)
+            return (request, cancelled, machine.mutant(.actReadsMirrorOnly), machine.mutant(.actSkipsBody))
         }
         guard let request = current else {
             core.staleActsRefused += 1
             return false
         }
         // The act makes the request's effect, so it reads the caller's cancel too (§4.2 check
-        // 4, #1181): a cancelled caller's request stays open, and its result's seam answers the
-        // cancel, but nothing acts for it. Past the commit link the cancel isn't read.
+        // 4, #1181): nothing acts for a cancelled caller. Its request stays open, and the
+        // result's seam ends the flow; that seam isn't what answers the caller (a `.cancelsCall`
+        // caller's hop may have answered it already). Past the commit link the cancel isn't read.
         if cancelled, !core.read({ $0.mutant(.actIgnoresCancel) }) {
             core.staleActsRefused += 1
             return false

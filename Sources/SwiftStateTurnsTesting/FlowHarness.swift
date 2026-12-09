@@ -42,7 +42,8 @@ package enum FlowHarness {
         /// The model after the link: `model` with the link's writes, or `model` unchanged when
         /// the link only read.
         package let model: M
-        /// The scope a `.validate` link claims from its input (`supersedes:`), if it has one.
+        /// The scope a `.validate` link claims from its input (`supersedes:`), if it has one and
+        /// the link accepted: a refused link claims nothing (#1182).
         /// The harness reports it; only the engine applies it (the fence is the table's).
         package let claims: FlowScope?
         /// The hold a `.validate` link's apply takes (`takesHold:`), when the link was accepted.
@@ -93,7 +94,7 @@ package enum FlowHarness {
         func decided(_ result: Result<any FlowValue, any Error>, claims: FlowScope? = nil, hold: String? = nil) -> LinkRun<M> {
             switch result {
             case .success(let value): done(.next(value), claims: claims, takesHold: hold)
-            case .failure(let error): done(.refused(error), claims: claims)
+            case .failure(let error): done(.refused(error))
             }
         }
         // The engine checks what a flow begins with against its declaration, before any link.
@@ -104,7 +105,8 @@ package enum FlowHarness {
         case .validate(_, let supersedes, let takesHold, let decision):
             // The harness's own answer past the first link: the engine traps on this value.
             if let wrong = decision.input?.mismatch(carried, link: index) { return done(.mismatch(wrong)) }
-            // The engine claims the scope from the link's input before its validate.
+            // The scope comes from the link's input; the engine claims it only when the link
+            // accepts (#1182), so a refusal claims nothing.
             let claims = supersedes?(carried)
             return decided(decision.run(&model, carried), claims: claims, hold: takesHold)
         case .prepare(_, let deadline, _, let prepare, let decision):
