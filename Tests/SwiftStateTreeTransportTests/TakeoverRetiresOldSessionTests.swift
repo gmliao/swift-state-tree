@@ -313,11 +313,10 @@ extension TakeoverRetiresOldSessionTests {
         await container.keeper.forceShutdown()
     }
 
-    /// The bound of a parked takeover on the routed path: it holds the land's membership queue
-    /// until the kick's leave applies, at the next tick. Nothing ends it sooner: the joining
-    /// connection's disconnect is taken by the router at once, and the keeper's join still waits
-    /// for the tick. At that tick the join ends with no player, no session and no slot.
-    @Test("A routed takeover whose connection drops while it waits for the leave's tick: the join ends at that tick, and the player has no session, entry or slot")
+    /// A parked takeover on the routed path ends when its connection drops, without the tick
+    /// (#1097, I1): the router's disconnect ends the attempt, which cancels the keeper's join
+    /// where it waits. The kick's leave still applies at the next tick; the join is gone by then.
+    @Test("A routed takeover whose connection drops while it waits for the leave's tick: the join ends before that tick, and the player has no session, entry or slot")
     func routedTakeoverDroppedWhileParked() async throws {
         let log = EventLog()
         let new = SessionID("s-new")
@@ -325,11 +324,11 @@ extension TakeoverRetiresOldSessionTests {
         let adapter = container.transportAdapter
         await transport.handleDisconnection(sessionID: new)
         #expect(await !router.isJoining(new), "the router still counts the dropped connection as joining")
-        // The stated bound: the keeper's join is still parked until the tick.
-        #expect(await container.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1)
-        await container.keeper.stepTickOnce()
-        await join.value
+        // No tick was stepped: the join's handler returns, and nothing waits for the leave.
+        #expect(await withinHangBound { await join.value }, "the dropped connection's join waited for the tick")
         #expect(await container.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
+        await router.waitForDisconnectForwardsForTesting()
+        await container.keeper.stepTickOnce()
         #expect(!log.events.contains("new join ok"), "\(log.events)")
         #expect(await container.keeper.playerCount() == 0, "the dropped connection's join left a player with no session")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
