@@ -113,6 +113,8 @@ struct FlowParts<M: FlowHost, Phase: FlowPhase>: Sendable {
     var call: FlowTypeCheck?
     /// Whether the flow has a caller: the engine checks the begin against it.
     var hasCaller: Bool?
+    /// Whether a begin on a draining land is refused (#1208); nil: the engine's default.
+    var refusesDuringDrain: Bool?
     var phases: [Phase] = []
     var links: [FlowLink<M>] = []
     var commitLink: Int?
@@ -421,6 +423,17 @@ package struct FlowEnding<M: FlowHost, Phase: FlowPhase, Origin, Call: FlowValue
         next.parts.holds += holds
         return next
     }
+
+    /// Declares that the flow runs during a drain: a begin on a draining land runs its links
+    /// instead of exiting with `onDrain` before link 0 (#1208). For the framework's flows that
+    /// the drain needs (the leave, the drain, the stop). Without it, a flow begun with no caller
+    /// (a trigger) is refused on a draining land, and a caller's flow is left to the host's
+    /// intake check.
+    package func runsDuringDrain() -> Self {
+        var next = self
+        next.parts.refusesDuringDrain = false
+        return next
+    }
 }
 
 extension FlowEnding where Drain == NoDrainExit {
@@ -517,7 +530,8 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
             fatalError("flow \(parts.name): an exit is missing")
         }
         return TypedFlow(definition: FlowDefinition(
-            name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller, commitLink: parts.commitLink, holds: parts.holds,
+            name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller,
+            refusesDuringDrain: parts.refusesDuringDrain, commitLink: parts.commitLink, holds: parts.holds,
             onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure))
     }
 }

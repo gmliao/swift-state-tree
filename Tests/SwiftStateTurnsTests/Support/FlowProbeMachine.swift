@@ -57,6 +57,9 @@ struct FlowProbeMachine: FlowHost {
         case beginCancelled(Int)
         /// A flow with no caller (a trigger): nobody is answered.
         case trigger(definition: Int, value: Int)
+        /// Arms a timer on the land key whose input is a trigger of definition 0 with 7, due at
+        /// 1 s: a trigger begun from a timer's step, which no host intake check sees (#1208).
+        case armTrigger
         /// A typed flow's begin through its start (`FlowSet.add`): a caller's, and a trigger's.
         case call(FlowStart<FlowProbeMachine, FlowCaller, Int>, value: Int)
         case fire(FlowStart<FlowProbeMachine, FlowTrigger, Int>, value: Int)
@@ -136,6 +139,10 @@ struct FlowProbeMachine: FlowHost {
             flowBegin(0, caller: caller, value: value, &turn)
         case .trigger(let definition, let value):
             flowBegin(definition, caller: nil, value: value, &turn)
+            turn.behavior.board.event("triggered")
+        case .armTrigger:
+            turn.start(.land)
+            turn.timer(at: TurnInstant(nanoseconds: 1_000_000_000), for: .land, .trigger(definition: 0, value: 7))
         case .call(let start, let value):
             if let caller = turn.input { flowBegin(start, caller: caller, value: value, &turn) }
             turn.behavior.board.event("begun")

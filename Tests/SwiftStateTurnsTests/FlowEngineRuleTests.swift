@@ -1037,6 +1037,65 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("#1208: a trigger begun from a timer's step on a draining land reaches no link; it exits with onDrain")
+    func aTriggerOnADrainingLandReachesNoLink() async throws {
+        let actor = FlowProbeActor([definition([insert])])
+        await actor.send(.armTrigger)
+        await actor.send(.drain)
+        actor.clock.advance(to: 1)
+        try #require(await actor.fixture.reach("triggered #1"))
+        #expect(await actor.committed.isEmpty, "link 0 ran on a draining land")
+        #if DEBUG
+        #expect(await actor.flows.exitLog == ["f1 drain"])
+        #endif
+        await actor.send(.end)
+    }
+
+    @Test("#1208: a caller's flow on a draining land is left to the host's intake check: by default the engine runs its link 0")
+    func aCallersFlowOnADrainingLandIsTheHostsToRefuse() async throws {
+        let actor = FlowProbeActor([definition([insert])])
+        await actor.send(.drain)
+        let task = call(actor, 7)
+        #expect(await answer(task) == "success 7")
+        #expect(await actor.committed == [7])
+        await actor.send(.end)
+    }
+
+    @Test("#1208: a flow declared to run during a drain runs its links when begun on a draining land, as a trigger too")
+    func aFlowThatRunsDuringADrainRunsItsLinks() async throws {
+        let e = ProbeExits()
+        let runs = FlowDefinition<FlowProbeMachine>(
+            name: "leave", links: [insert], refusesDuringDrain: false, commitLink: 0,
+            onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([runs])
+        await actor.send(.drain)
+        await actor.send(.trigger(definition: 0, value: 7))
+        #expect(await actor.committed == [7])
+        #if DEBUG
+        let exits = await actor.flows.exitLog
+        #expect(!exits.contains("f1 drain"), "\(exits)")
+        #endif
+        await actor.send(.end)
+    }
+
+    @Test("#1208: a caller's flow that declares it refuses during a drain exits with onDrain before link 0, ahead of the caller's cancel")
+    func aCallersFlowThatRefusesDuringADrainExitsBeforeLinkZero() async throws {
+        let e = ProbeExits()
+        let refuses = FlowDefinition<FlowProbeMachine>(
+            name: "join", links: [insert], refusesDuringDrain: true, commitLink: 0,
+            onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([refuses])
+        await actor.send(.drain)
+        // Cancelled and draining: the drain is read first (§4.2's order).
+        let task = Task { try await actor.sendAndWait(.beginCancelled(7), cancellation: .ignoresCancel) }
+        _ = await answer(task)
+        #expect(await actor.committed.isEmpty)
+        #if DEBUG
+        #expect(await actor.flows.exitLog == ["f1 drain"])
+        #endif
+        await actor.send(.end)
+    }
+
     @Test("#1182: a refused validate link doesn't take the scope from the instance that holds it")
     func audit20RefusedClaim() async throws {
         let refuse: FlowLink<FlowProbeMachine> = .validate("intake", supersedes: { _ in FlowScope("p") },

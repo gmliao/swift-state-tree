@@ -201,6 +201,12 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     /// Whether the flow has a caller, checked by `flowBegin` (nil: a hand-built definition,
     /// which may be begun either way).
     package let hasCaller: Bool?
+    /// Whether a begin on a draining land is refused before link 0, with `onDrain` (#1208, read
+    /// at `flowBegin` with `flowIsDraining()`). nil: the default, which refuses a flow begun with
+    /// no caller (a trigger, begun from a host's step that passes no intake check) and lets a
+    /// caller's flow through to the host's intake check. The framework's flows that must run
+    /// during a drain (the leave, the drain, the stop) declare false (`runsDuringDrain()`).
+    package let refusesDuringDrain: Bool?
     /// The link that carries `commits: .cancelContract`: past it the caller's cancel isn't read.
     package let commitLink: Int?
     /// The holds the flow's links take (`takesHold:`), as declared. The engine releases what an
@@ -219,6 +225,7 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
         links: [FlowLink<M>],
         call: FlowTypeCheck? = nil,
         hasCaller: Bool? = nil,
+        refusesDuringDrain: Bool? = nil,
         commitLink: Int? = nil,
         holds: [String] = [],
         kind: FlowKind = .flow,
@@ -231,6 +238,7 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
         self.links = links
         self.call = call
         self.hasCaller = hasCaller
+        self.refusesDuringDrain = refusesDuringDrain
         self.commitLink = commitLink
         self.holds = holds
         self.kind = kind
@@ -351,6 +359,8 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// A `.validate` link stages its scope's claim before its decision, so a refusal still
     /// commits it (#1182).
     package static let claimBeforeDecision = FlowMutations(rawValue: 1 << 23)
+    /// A begin on a draining land runs link 0 for a flow that refuses during a drain (#1208).
+    package static let beginIgnoresDrain = FlowMutations(rawValue: 1 << 24)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -812,10 +822,16 @@ extension FlowHost {
             finishStep(&staging, &turn)
             return
         }
-        // Link 0 makes the flow's first effect, so it is a seam that reads the caller's cancel
-        // (§4.2 check 4, #1181): a caller cancelled before its flow begins reaches no link. A
-        // halted or ended land answers first (above). The drain isn't read here: a begin on a
-        // draining land is the host's to refuse, as today.
+        // Link 0 makes the flow's first effect, so it is a seam: the drain, then the caller's
+        // cancel, in §4.2's order, after a halted or ended land (above). The drain is read for a
+        // flow that refuses during one (#1208): by default a trigger, which no host intake
+        // check saw; a caller's flow is the host's intake check's to refuse, as before.
+        if declared.refusesDuringDrain ?? (caller == nil), flowIsDraining(), !mutant(.beginIgnoresDrain) {
+            exit(record, id, .drain, &staging, &turn)
+            finishStep(&staging, &turn)
+            return
+        }
+        // A caller cancelled before its flow begins reaches no link (§4.2 check 4, #1181).
         if callerCancelled(record, &turn), !mutant(.beginIgnoresCancel) {
             exit(record, id, .cancelled, &staging, &turn)
             finishStep(&staging, &turn)
