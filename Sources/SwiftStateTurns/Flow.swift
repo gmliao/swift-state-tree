@@ -455,6 +455,34 @@ package struct FlowTable<M: FlowHost>: Sendable {
     package var retiredBy: [String] = []
     /// Each wait's limit as filed with the core ("f1 until 5s", "f1 budget 5s", "f1 none").
     package var waitLimits: [String] = []
+    /// The seam witness (plan §6): one entry per run of the seam checks, written by `seamExit`
+    /// and nowhere else, for the interleaving driver to learn a flow's seams from. A test
+    /// drains it (`takeSeamWitness`); undrained it stops at `seamWitnessCap` entries and counts
+    /// the rest in `seamWitnessDropped`. Framework values only (`FlowSeamPassage`), read by no
+    /// step, and in no record, reply or output.
+    package var seamWitness: [FlowSeamPassage] = []
+    /// Passages not recorded because the witness was full.
+    package var seamWitnessDropped = 0
+    package static var seamWitnessCap: Int { 256 }
+
+    /// Records one run of the seam checks: `seamExit`'s, and nobody else's. Full, the witness
+    /// counts the passage instead of keeping it.
+    package mutating func noteSeam(_ passage: FlowSeamPassage) {
+        if seamWitness.count < Self.seamWitnessCap {
+            seamWitness.append(passage)
+        } else {
+            seamWitnessDropped += 1
+        }
+    }
+
+    /// Takes the seam witness and clears it, with its dropped count.
+    package mutating func takeSeamWitness() -> (passages: [FlowSeamPassage], dropped: Int) {
+        defer {
+            seamWitness = []
+            seamWitnessDropped = 0
+        }
+        return (seamWitness, seamWitnessDropped)
+    }
     #endif
 
     /// `rules` and `mutations` are a debug build's: a release build takes only the defaults, and
@@ -626,6 +654,39 @@ package struct FlowStaging<M: FlowHost> {
 /// The engine's string witnesses (`FlowTable`, debug builds only).
 enum FlowWitness {
     case exitLog, holdsReleased, retiredBy, waitLimits
+}
+
+/// One run of the seam checks, as the debug seam witness records it (plan §6): which instance,
+/// at which link, how its step came, and what the checks answered. Framework values only: no
+/// key, payload or value of the host's.
+package struct FlowSeamPassage: Sendable, Hashable {
+    /// How the step that ran the seam came.
+    package enum Entry: Sendable, Hashable {
+        /// A queued resume (a gate's release).
+        case resume
+        /// The instance's timer.
+        case timer
+        /// A request's result.
+        case result
+        /// A land input turn taking an appended result.
+        case inputTurn
+        /// An `.ignoresCancel` caller's wake.
+        case wake
+        /// A request's abandonment (its deadline).
+        case abandonment
+        /// A gate's wait that timed out, in its hook's step or at the resume that found it.
+        case waitExpired
+    }
+
+    /// What the seam checks answered. A failure carries no error: the witness holds no value.
+    package enum Verdict: Sendable, Hashable {
+        case pass, drain, superseded, cancelled, failure
+    }
+
+    package let instance: FlowInstanceID
+    package let link: Int
+    package let entry: Entry
+    package let verdict: Verdict
 }
 
 enum FlowExitKind {
@@ -827,7 +888,7 @@ extension FlowHost {
         } else if let failed = record.waitFailed {
             record.waitFailed = nil
             exit(record, id, waitFailureExit(record, id, failed, &turn), &staging, &turn)
-        } else if let kind = seamExit(record, id, failure: nil, &turn) {
+        } else if let kind = seamExit(record, id, byTimer ? .timer : .resume, failure: nil, &turn) {
             exit(record, id, kind, &staging, &turn)
         } else if byTimer, case .after = Self.flowDefinitions(turn.behavior)[record.definition].links[record.link] {
             // An `.after` link's timer hands its value on. The wake was that link's: the next
@@ -872,7 +933,7 @@ extension FlowHost {
         if rule(.wakeThroughSeam), mutant(.wakeSkipsSuperseded) {
             kind = flowIsDraining() ? .drain : .cancelled
         } else if rule(.wakeThroughSeam) {
-            kind = seamExit(record, id, failure: nil, &turn) ?? .cancelled
+            kind = seamExit(record, id, .wake, failure: nil, &turn) ?? .cancelled
         } else {
             kind = .cancelled
         }
@@ -899,7 +960,7 @@ extension FlowHost {
         }
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
         let failure: (any Error)? = if case .failure(let error) = result { error } else { nil }
-        if let kind = seamExit(record, seam.instance, failure: failure, order: order(of: definition), &turn) {
+        if let kind = seamExit(record, seam.instance, .result, failure: failure, order: order(of: definition), &turn) {
             exit(record, seam.instance, kind, &staging, &turn)
         } else if case .success(let value) = result,
                   let error = resolves(definition.links[record.link])?.mismatch(value, link: record.link) {
@@ -959,7 +1020,7 @@ extension FlowHost {
         // flow (the join) still reads it here, before its commit link (§4.2 item 4).
         let delivered = rule(.deliveryEndsCancel)
             && (definition.kind == .handler || mutant(.deliveryEndsCancelForFlows))
-        if let kind = seamExit(record, id, failure: nil, readsCancel: !delivered, &turn) {
+        if let kind = seamExit(record, id, .inputTurn, failure: nil, readsCancel: !delivered, &turn) {
             exit(record, id, kind, &staging, &turn)
         } else if case .prepare(_, _, _, _, let decision) = definition.links[record.link] {
             if let refusal = decide(&record, id, record.value, decision, supersedes: nil, takesHold: nil, &staging) {
@@ -1028,7 +1089,7 @@ extension FlowHost {
         // §4.4's table: a request's deadline takes the kind's order (a handler routes it first).
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
         let kind: FlowExitKind = oneTerminal
-            ? (seamExit(record, seam.instance, failure: deadline, order: order(of: definition), &turn) ?? .failure(deadline))
+            ? (seamExit(record, seam.instance, .abandonment, failure: deadline, order: order(of: definition), &turn) ?? .failure(deadline))
             : .failure(deadline)
         exit(record, seam.instance, kind, &staging, &turn)
         finishStep(&staging, &turn)
@@ -1086,7 +1147,7 @@ extension FlowHost {
             } else {
                 let timeout: FlowExitKind = .failure(FlowError.deadline(link: record.link))
                 let kind: FlowExitKind = why == .withdrawn ? .cancelled
-                    : (rule(.oneTerminalPerRequest) ? (seamExit(parked, instance, failure: nil, &turn) ?? timeout) : timeout)
+                    : (rule(.oneTerminalPerRequest) ? (seamExit(parked, instance, .waitExpired, failure: nil, &turn) ?? timeout) : timeout)
                 exit(parked, instance, kind, &staging, &turn)
             }
             finishStep(&staging, &turn)
@@ -1164,8 +1225,25 @@ extension FlowHost {
     /// The seam checks in one order (§4.2): drain, superseded, then the cancel and a failed
     /// result in the definition's order. Nil: the seam passes. `readsCancel` false: past the
     /// handler's delivery (rev 0.3.4 MF-1).
-    func seamExit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, failure: (any Error)?,
-                  order: FlowResultOrder = .cancelFirst, readsCancel: Bool = true, _ turn: inout Turn<Self>) -> FlowExitKind? {
+    /// `entry` is how the step came, for a debug build's seam witness.
+    mutating func seamExit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ entry: FlowSeamPassage.Entry, failure: (any Error)?,
+                           order: FlowResultOrder = .cancelFirst, readsCancel: Bool = true, _ turn: inout Turn<Self>) -> FlowExitKind? {
+        let kind = seamChecks(record, id, failure: failure, order: order, readsCancel: readsCancel, &turn)
+        #if DEBUG
+        let verdict: FlowSeamPassage.Verdict = switch kind {
+        case nil: .pass
+        case .drain: .drain
+        case .superseded: .superseded
+        case .cancelled: .cancelled
+        case .failure, .done, .framework: .failure
+        }
+        flows.noteSeam(FlowSeamPassage(instance: id, link: record.link, entry: entry, verdict: verdict))
+        #endif
+        return kind
+    }
+
+    func seamChecks(_ record: FlowRecord<Self>, _ id: FlowInstanceID, failure: (any Error)?,
+                    order: FlowResultOrder, readsCancel: Bool, _ turn: inout Turn<Self>) -> FlowExitKind? {
         if flowIsDraining() { return .drain }
         if let scope = record.scope, flows.latest[scope] != id { return .superseded }
         switch order {
@@ -1186,7 +1264,7 @@ extension FlowHost {
     /// A gate's wait that ended without its release (MF-2's reply order, §4.5): an expiry is the
     /// gate's timeout, a seam like a request's deadline (drain, superseded, cancel, then the
     /// timeout); a refusal is the caller's cancel. Rule off (rev 0.3.3): both are a cancel.
-    func waitFailureExit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ failed: FlowWaitFailure,
+    mutating func waitFailureExit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ failed: FlowWaitFailure,
                          _ turn: inout Turn<Self>) -> FlowExitKind {
         let timeout = FlowError.deadline(link: record.link)
         switch failed {
@@ -1194,7 +1272,7 @@ extension FlowHost {
             return .cancelled
         case .expired:
             guard rule(.waitKeepsItsOutcome) else { return .cancelled }
-            return rule(.oneTerminalPerRequest) ? (seamExit(record, id, failure: timeout, &turn) ?? .failure(timeout)) : .failure(timeout)
+            return rule(.oneTerminalPerRequest) ? (seamExit(record, id, .waitExpired, failure: timeout, &turn) ?? .failure(timeout)) : .failure(timeout)
         }
     }
 

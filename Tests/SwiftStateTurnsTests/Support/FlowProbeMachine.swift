@@ -80,6 +80,9 @@ struct FlowProbeMachine: FlowHost {
         /// The host answers a caller itself, around the engine: a parked caller's wait then ends
         /// `.answered`, which the engine counts (`waitEndedForAFlow`).
         case answer(InputID, Int)
+        /// Moves the engine's seam witness out of the model to the board, in a step of its own
+        /// (a debug build's witness; a release build's step does nothing).
+        case takeSeams
     }
 
     enum Effect: Sendable {
@@ -170,6 +173,11 @@ struct FlowProbeMachine: FlowHost {
             turn.behavior.board.event("unblocked")
         case .answer(let caller, let value):
             turn.reply(to: caller, .success(value))
+        case .takeSeams:
+            #if DEBUG
+            let taken = flows.takeSeamWitness()
+            turn.behavior.board.addSeams(taken.passages, dropped: taken.dropped)
+            #endif
         }
     }
 
