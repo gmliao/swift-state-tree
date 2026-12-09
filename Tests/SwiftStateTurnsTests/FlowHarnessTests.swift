@@ -450,10 +450,10 @@ struct FlowHarnessTests {
         broken.flows.records = [:]
 
         let seam = FlowSeam(instance: FlowInstanceID(raw: 3), generation: Generation(raw: 1), link: 0, filing: 1)
-        broken.flows.retiring = [seam]
+        broken.flows.retiring = [RequestID(raw: 1): seam]
         #expect(FlowHarness.violations(after: broken, held: 0) == ["1 request(s) still retiring: a late result hasn't come"])
         #expect(FlowHarness.violations(after: broken, held: 0, allowing: [.retiring]) == [])
-        broken.flows.retiring = []
+        broken.flows.retiring = [:]
 
         #expect(FlowHarness.violations(after: broken, held: 2) == ["2 hold(s) not released"])
 

@@ -470,7 +470,8 @@ extension TurnActor {
                 // An untracked effect that returned nothing: no entry and no segment follow, so
                 // this is the one place the quiescence waiters are checked outside a segment's
                 // end (`TurnWork.effects`). A tracked request's late nil comes through here too,
-                // with an id: it is no untracked effect, and lowers nothing.
+                // with an id (unless a flow engine retires it, #1213): it is no untracked effect,
+                // and lowers nothing.
                 if id == nil { untrackedEffectReturned() }
                 core.onDiagnostic?(.idleCompletion)
                 if id == nil, !core.quiescenceWaiters.isEmpty { settleQuiescence() }
@@ -497,7 +498,15 @@ extension TurnActor {
                 // on the same hold in that step) never leaves the key free in between.
                 if let hold = record.hold { core.rt.held[hold, default: 0] += 1 }
                 core.rt.closeRequest(id, nil)
-                if let input { core.step(input, caller: nil) }
+                if let input {
+                    core.step(input, caller: nil)
+                } else if TurnCore<M>.isFlowHost {
+                    // A flow's worker that returned no input (#1207): its flow steps the
+                    // abandonment, in this segment, so it isn't left waiting for a result. Queued
+                    // here, not through `closeRequest`'s reason, since the worker has returned:
+                    // nothing late is to be retired.
+                    core.rt.abandoned.append((id, .noResult))
+                }
                 if let hold = record.hold { core.rt.releaseHold(hold) }
                 // Taken after the step: while it runs, `wait` sees these replies as staged.
                 if let waiting = core.rt.repliesAfter.removeValue(forKey: id) { core.rt.replies.append(contentsOf: waiting) }
@@ -505,7 +514,15 @@ extension TurnActor {
             } else {
                 // The request closed before its worker returned: the worker has returned.
                 core.rt.retire(id)
-                if let input { core.stepStale(input) }
+                // The worker returned, so a flow's retiring request leaves the core's set here.
+                let flowRetires = TurnCore<M>.isFlowHost && core.rt.flowRetiring.remove(id) != nil
+                if let input {
+                    core.stepStale(input)
+                } else if flowRetires {
+                    // A late nil of a request the flow engine retires (#1213): no late result
+                    // will take it, so the engine takes it as an abandonment of a closed request.
+                    core.rt.abandoned.append((id, .noResult))
+                }
             }
         } else if let input {
             core.step(input, caller: nil)
@@ -818,7 +835,10 @@ extension TurnActor {
     @inlinable func completionIsLive(_ id: RequestID?, _ input: M.Input?) -> Bool {
         if input != nil { return true }
         guard let id else { return false }
+        // A flow host steps a closed request's late nil when its flow engine retires that
+        // request (#1213); a host's own request's late nil changes nothing, as on any core.
         return core.rt.open[id] != nil || core.rt.retiring[id] != nil
+            || (TurnCore<M>.isFlowHost && core.rt.flowRetiring.contains(id))
     }
 
     /// Whether a gate's return changes state: it has a result to step, or its follow-up is still

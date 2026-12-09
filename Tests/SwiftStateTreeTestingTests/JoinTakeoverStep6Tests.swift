@@ -768,3 +768,72 @@ struct JoinTakeoverStep6Tests {
         #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
     }
 }
+
+/// The takeover land with no leave handler: a leave opens no leave window.
+func takeoverLandWithoutALeaveHandler(tick: Bool) -> LandDefinition<TakeoverState> {
+    Land("takeover-step6-no-leave", using: TakeoverState.self) {
+        Rules {
+            OnJoin(resolvers: TakeoverLoadResolver.self) { state, _, ctx in
+                state.joined.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+        }
+        if tick {
+            Lifetime {
+                Tick(every: .seconds(3600)) { _, _ in }
+            }
+        }
+    }
+}
+
+// MARK: The leave's end during a takeover (#1097 §4.7.1, MF8)
+//
+// #954 step 5's regression cases (the chain plan's D61): the join as a flow must keep these.
+// The third, a takeover whose leave handler has no resolvers waiting for the leave's apply on a
+// tick land, is `takeoverWaitsForTheLeavesApply` above.
+extension JoinTakeoverStep6Tests {
+    @Test("a takeover on a land with no leave handler waits for nothing: its resolver starts at once, with no tick", arguments: [false, true])
+    func takeoverWithoutALeaveHandlerProceedsAtOnce(tick: Bool) async throws {
+        let landID = "takeover-step6-no-leave:\(tick ? "tick" : "tickless"):\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(
+            takeoverLandWithoutALeaveHandler(tick: tick), initialState: TakeoverState(), landID: landID)
+        try await land.join("p1", client: "a", verified: true)
+        try await land.advance(until: "p1's OnJoin as a", within: .ticks(2)) { $0.joined.count == 1 }
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
+        // Settled with no tick stepped: the kick opened no leave window, so nothing waits.
+        _ = await land.settle()
+        // Mechanism (the marker map and the barrier's waiters); 5b may restate these two.
+        #expect(await land.keeper.leavesInFlightForTesting().isEmpty, "a leave with no handler opened a leave window")
+        #expect(await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
+        #expect(TakeoverLoads.clients(landID) == ["a", "b"], "the takeover's resolver waited for something")
+        _ = try await land.reply(of: rejoin, within: .ticks(2))
+        try await land.advance(until: "p1's OnJoin as b", within: .ticks(2)) { $0.joined.count == 2 }
+        #expect(await land.keeper.playerCount() == 1)
+        try await land.finish()
+    }
+
+    @Test("the old session's own disconnect during a takeover's wait opens no second leave: one OnLeave, and the join proceeds once")
+    func duplicateDisconnectDuringATakeover() async throws {
+        let (land, landID) = try await land(tick: true)
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
+        // Settled: the kick's leave is queued for a tick, and the takeover waits for it.
+        _ = await land.settle()
+        let marker = await land.keeper.leavesInFlightForTesting()
+        try #require(marker.count == 1 && marker[PlayerID("p1")] != nil, "control: the kick's leave is in flight: \(marker)")
+        #expect(await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1, "control: the takeover waits for it")
+        // The old session's own disconnect arrives while the kick's leave runs.
+        try await land.leave("p1", client: "a")
+        // Mechanism (the marker map and the barrier's waiters); 5b may restate these two.
+        #expect(await land.keeper.leavesInFlightForTesting() == marker, "the disconnect opened a second leave window")
+        #expect(await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1, "the disconnect added or released a wait")
+        #expect(!rejoin.isEnded, "the disconnect answered the takeover before the leave applied")
+        _ = try await land.reply(of: rejoin, within: .ticks(4))
+        try await land.advance(until: "p1's OnJoin as b", within: .ticks(2)) { $0.joined.count == 2 }
+        let state = try await land.state
+        #expect(state.left.count == 1, "OnLeave ran \(state.left.count) times: \(state.left)")
+        #expect(state.left.first?.hasPrefix("a@") == true, "the leave wasn't the old session's: \(state.left)")
+        #expect(state.joined.count == 2, "\(state.joined)")
+        #expect(TakeoverLoads.clients(landID) == ["a", "b"], "the takeover's resolver ran more than once")
+        #expect(await land.keeper.playerCount() == 1, "the disconnect removed the new session")
+        try await land.finish()
+    }
+}

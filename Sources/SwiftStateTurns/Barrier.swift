@@ -426,7 +426,10 @@ extension TurnCore {
     /// cancel before its hop has landed (#1205: a flow host needs no barrier key). Read at the
     /// core's init and in a cancel's hop only, so it isn't inlined (`FlowHost` is a package
     /// protocol, which inlinable code can't name).
-    @usableFromInline static var tracksCancelFlags: Bool { usesBarriers || M.self is any FlowHost.Type }
+    @usableFromInline static var tracksCancelFlags: Bool { usesBarriers || isFlowHost }
+    /// Whether the machine is a flow host: its flows need the core's cancel flags and a step for
+    /// a request whose worker returned no input (`Abandonment.noResult`, #1207).
+    @usableFromInline static var isFlowHost: Bool { M.self is any FlowHost.Type }
 
     /// A registered wait that ended without a release, in a step of its own. The caller is
     /// `settling` from the end until this step: a fixed answer is then released, published in

@@ -353,6 +353,26 @@ struct FlowPartThreeTests {
         #expect(await actor.recordCount == 0)
     }
 
+    @Test("#1208: a default caller's begin doesn't read the drain predicate; a default trigger's reads it once")
+    func aDefaultCallersBeginDoesntReadTheDrain() async throws {
+        let actor = MeteredFlowActor()
+        let call = Task {
+            try await actor.sendAndWait(.measured { host, turn in
+                host.flowBegin(0, caller: turn.input, value: 7, &turn)
+            }, cancellation: .ignoresCancel)
+        }
+        defer { call.cancel() }
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let afterCaller = actor.behavior.meter.snapshot
+        #expect(afterCaller.drains == 0)
+        await actor.send(.measured { host, turn in
+            host.flowBegin(turn.behavior.triggerStart, value: 7, &turn)
+        })
+        #expect(actor.behavior.meter.snapshot.drains - afterCaller.drains == 1)
+        await actor.end()
+        _ = await call.result
+    }
+
     @Test("After a recorded failure a later begin leaves the parked caller to the end, which answers the failure")
     func recordedFailureLeavesAParkedCallerInALaterBegin() async throws {
         let actor = MeteredFlowActor()
@@ -363,7 +383,12 @@ struct FlowPartThreeTests {
         await actor.send(.measured { host, turn in host.flowBegin(1, caller: nil, value: 0, &turn) })
         // The begin answered nobody: the parked caller still waits, for the end.
         #expect(await actor.unanswered == 1)
-        #expect(actor.behavior.meter.snapshot.definitions == 0)
+        // D48: no definition, drain predicate, cancel flag or final check is read.
+        let counts = actor.behavior.meter.snapshot
+        #expect(counts.definitions == 0)
+        #expect(counts.drains == 0)
+        #expect(counts.flags == 0)
+        #expect(counts.checks == 0)
         await actor.end()
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")

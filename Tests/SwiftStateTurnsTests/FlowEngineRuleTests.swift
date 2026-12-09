@@ -1,5 +1,6 @@
 import Foundation
-import SwiftStateTurns
+// `@testable`: #1213's cases read the core's mirror of the engine's retiring requests.
+@testable import SwiftStateTurns
 import SwiftStateTurnsTesting
 import Testing
 
@@ -1037,6 +1038,147 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("#1208: a trigger begun from a timer's step on a draining land reaches no link; it exits with onDrain")
+    func aTriggerOnADrainingLandReachesNoLink() async throws {
+        // The exit's body is the user's code for a refused trigger: it runs once, at link 0
+        // (Review S4 on #1213).
+        let drainAtLinkZero = Count()
+        let e = ProbeExits()
+        let trigger = FlowDefinition<FlowProbeMachine>(
+            name: "trigger", links: [intake(scope: "trigger"), insert], holds: ["reservation"],
+            onDrain: { _, link in
+                if link == 0 { drainAtLinkZero.bump() }
+                return .done(42)
+            },
+            onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([trigger])
+        await actor.send(.armTrigger)
+        await actor.send(.drain)
+        actor.clock.advance(to: 1)
+        try #require(await actor.fixture.reach("triggered #1"))
+        #expect(await actor.committed.isEmpty, "a link ran on a draining land")
+        #expect(drainAtLinkZero.count == 1)
+        // Nothing is left behind: no reservation, instance, scope, extra key or waiter.
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.latest.isEmpty)
+        #expect(await actor.flows.records.isEmpty)
+        #expect(await actor.turnStats.liveKeys == 1, "only the host timer's land key should be live")
+        #expect(await actor.turnStats.pendingWaiters == 0)
+        #if DEBUG
+        #expect(await actor.flows.exitLog == ["f1 drain"])
+        #endif
+        await actor.send(.end)
+    }
+
+    @Test("#1208: a caller's flow on a draining land is left to the host's intake check: by default the engine runs its link 0")
+    func aCallersFlowOnADrainingLandIsTheHostsToRefuse() async throws {
+        let actor = FlowProbeActor([definition([insert])])
+        await actor.send(.drain)
+        let task = call(actor, 7)
+        #expect(await answer(task) == "success 7")
+        #expect(await actor.committed == [7])
+        await actor.send(.end)
+    }
+
+    @Test("#1208: a flow declared to run during a drain runs its links when begun on a draining land, as a trigger too")
+    func aFlowThatRunsDuringADrainRunsItsLinks() async throws {
+        let e = ProbeExits()
+        let runs = FlowDefinition<FlowProbeMachine>(
+            name: "leave", links: [insert], refusesDuringDrain: false, commitLink: 0,
+            onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([runs])
+        await actor.send(.drain)
+        await actor.send(.trigger(definition: 0, value: 7))
+        #expect(await actor.committed == [7])
+        #if DEBUG
+        let exits = await actor.flows.exitLog
+        #expect(!exits.contains("f1 drain"), "\(exits)")
+        #endif
+        await actor.send(.end)
+    }
+
+    @Test("#1208: a caller's flow that declares it refuses during a drain exits with onDrain before link 0, ahead of the caller's cancel")
+    func aCallersFlowThatRefusesDuringADrainExitsBeforeLinkZero() async throws {
+        let e = ProbeExits()
+        let refuses = FlowDefinition<FlowProbeMachine>(
+            name: "join", links: [insert], refusesDuringDrain: true, commitLink: 0,
+            onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([refuses])
+        await actor.send(.drain)
+        // Cancelled and draining: the drain is read first (§4.2's order).
+        let task = Task { try await actor.sendAndWait(.beginCancelled(7), cancellation: .ignoresCancel) }
+        // The drain's answer, not the cancel's: pins the order in every build.
+        #expect(await answer(task) == "\(ProbeRefusal.landShuttingDown)")
+        #expect(await actor.committed.isEmpty)
+        #if DEBUG
+        #expect(await actor.flows.exitLog == ["f1 drain"])
+        #endif
+        await actor.send(.end)
+    }
+
+    @Test("#1207: a worker that returns no input after its refused act doesn't orphan the flow: the result seam's cancel answers, and nothing is left to retire")
+    func aNilAfterARefusedActEndsTheFlow() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "act", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, returnsNil: .afterARefusedAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([link])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at work"))
+        try #require(await cancelIgnoringCaller(of: 7, actor))
+        actor.fixture.open("work")
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await actor.acts == [false])
+        #expect(await answer(task) == "cancelled")
+        #expect(await quiesces(actor), "the request stayed open after its worker returned nil")
+        #expect(await actor.flows.records.isEmpty, "a request closed with no result orphaned its flow")
+        #expect(await actor.flows.retiring.isEmpty, "the engine expects a late result from a worker that returned nil")
+        await actor.send(.end)
+    }
+
+    @Test("#1207: a worker that returns no input for a live instance with no seam exit breaks its contract: the flow fails with noResult")
+    func aNilWithNoSeamExitFailsTheFlow() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, returnsNil: .always) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([link])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at work"))
+        actor.fixture.open("work")
+        #expect(await answer(task) == "\(FlowError.noResult(link: 0))")
+        #expect(await actor.flows.records.isEmpty)
+        #expect(await actor.flows.retiring.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1208: an ended land answers landClosed before an opted-in caller's begin reads the drain")
+    func anEndedLandAnswersBeforeTheDrain() async {
+        let e = ProbeExits()
+        let refuses = FlowDefinition<FlowProbeMachine>(
+            name: "caller", links: [insert], refusesDuringDrain: true,
+            onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([refuses])
+        await actor.send(.drain)
+        await actor.send(.end)
+        let late = Task { try await actor.sendAndWait(.beginControl(definition: 0, value: 9), cancellation: .ignoresCancel) }
+        #expect(await answer(late) == "\(FlowError.landClosed)")
+    }
+
+    @Test("#1208: a begin's value or origin mismatch answers before an opted-in drain refusal", arguments: [true, false])
+    func aMismatchAnswersBeforeTheDrain(wrongValue: Bool) async {
+        let e = ProbeExits()
+        let refuses = FlowDefinition<FlowProbeMachine>(
+            name: "mismatch", links: [insert], call: wrongValue ? FlowTypeCheck(String.self) : FlowTypeCheck(Int.self),
+            hasCaller: wrongValue, refusesDuringDrain: true,
+            onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([refuses])
+        await actor.send(.drain)
+        let expected: FlowError = wrongValue ? .mismatch(link: 0, expected: "String", got: "Int") : .callerOfATrigger
+        #expect(await answer(call(actor, 7)) == "\(expected)")
+        await actor.send(.end)
+    }
+
     @Test("#1182: a refused validate link doesn't take the scope from the instance that holds it")
     func audit20RefusedClaim() async throws {
         let refuse: FlowLink<FlowProbeMachine> = .validate("intake", supersedes: { _ in FlowScope("p") },
@@ -1151,5 +1293,791 @@ extension FlowEngineRuleTests {
         #expect(await answer(task) == "cancelled")
         actor.fixture.open("no-barrier result")
         await actor.send(.end)
+    }
+}
+
+// #1200 (the audit of 2026-12-09, job 20, finding 4): a caller's wake ends every instance on
+// its key whose caller cancelled, not only its own.
+extension FlowEngineRuleTests {
+    @Test("#1200: a caller's wake ends every flagged instance on its key and re-files none of them")
+    func aWakeEndsEveryFlaggedInstanceOnItsKey() async throws {
+        let actor = FlowProbeActor([joinFlow()])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let second = call(actor, 2)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        let b = try #require(await caller(of: 2, actor))
+        actor.board.cancel(a)
+        actor.board.cancel(b)
+        await actor.send(.wake(a))
+        #expect(await actor.barrierWaiters == 0)
+        #expect(await answer(first) == "cancelled")
+        #expect(await answer(second) == "cancelled")
+        #expect(await actor.flows.records.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1200: an unflagged instance on the woken key waits again and completes on its release")
+    func anUnflaggedInstanceOnTheKeyWaitsAgain() async throws {
+        let actor = FlowProbeActor([joinFlow()])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let second = call(actor, 2)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        actor.board.cancel(a)
+        await actor.send(.wake(a))
+        #expect(await answer(first) == "cancelled")
+        #expect(await actor.barrierWaiters == 1)
+        await actor.send(.release("leave"))
+        try #require(await actor.fixture.reach("at g2"))
+        actor.fixture.open("g2")
+        #expect(await answer(second) == "success 2")
+        await actor.send(.end)
+    }
+}
+
+/// Runs a test's body once, from inside an exit's body (#1213's wake cases).
+private final class OneShotHook: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+
+    func install(_ body: @escaping @Sendable () -> Void) {
+        lock.withLock { self.body = body }
+    }
+
+    func runOnce() {
+        let callback = lock.withLock {
+            defer { body = nil }
+            return body
+        }
+        callback?()
+    }
+}
+
+// Review r1 on #1213, from Codex's probes (r1213r1).
+extension FlowEngineRuleTests {
+    // Debug builds only: it waits at the act's hold ("act hold"), which a release build has no hook for.
+    #if DEBUG
+    @Test("#1213: a late nil retires the flow's closed request, after a deadline or the end", arguments: [true, false])
+    func aLateNilRetiresTheClosedRequest(deadline: Bool) async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "act", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, holdsAct: true,
+                                               returnsNil: .afterARefusedAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let fixture = Fixture()
+        let actor = FlowProbeActor([definition([intake(scope: "p"), link])], fixture: fixture, holdReturn: { _ in
+            fixture.open("before worker return")
+            await fixture.wait("worker may return")
+        })
+        defer {
+            fixture.open("work")
+            fixture.open("act release")
+            fixture.open("worker may return")
+        }
+        let task = call(actor, 7)
+        try #require(await fixture.reach("at work"))
+        fixture.open("work")
+        try #require(await fixture.reach("act hold"))
+        if deadline {
+            actor.clock.advance(to: 5)
+            try #require(await fixture.reach("abandoned deadline #1"))
+        } else {
+            await actor.send(.end)
+        }
+        #expect(outcome(await task.result) == (deadline
+                ? "\(FlowError.deadline(link: 1))" : "\(ProbeRefusal.landShuttingDown)"))
+        #expect(await actor.flows.retiring.count == 1, "control: the closed request awaits its worker")
+        fixture.open("act release")
+        try #require(await fixture.reach("before worker return"))
+        #expect(await actor.acts == [false])
+        fixture.open("worker may return")
+        try #require(await fixture.reach("abandoned noResult #1"))
+        let flows = await actor.flows
+        #expect(flows.retiring.isEmpty, "the worker returned nil but its flow's request still waits for a result")
+        #expect(FlowHarness.violations(after: await actor.model, held: 0) == [])
+        #expect(flows.records.isEmpty && flows.inFlight.isEmpty && flows.latest.isEmpty)
+        #expect(flows.endedTwice == 0)
+        #expect(await actor.reservations == 0)
+        #expect(await actor.turnStats.openRequests == 0)
+        #expect(await actor.barrierWaiters == 0)
+        await actor.send(.end)
+    }
+    #endif
+
+    @Test("#1213: a nil after an accepted act takes the result seam's checks and leaves nothing behind", arguments: [false, true])
+    func aNilAfterAnAcceptedAct(draining: Bool) async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "act", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, returnsNil: .afterAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let fixture = Fixture()
+        let actor = FlowProbeActor([definition([intake(scope: "p"), link])], fixture: fixture, holdReturn: { _ in
+            fixture.open("before worker return")
+            await fixture.wait("worker may return")
+        })
+        defer {
+            fixture.open("work")
+            fixture.open("worker may return")
+        }
+        let task = call(actor, 7)
+        try #require(await fixture.reach("at work"))
+        fixture.open("work")
+        try #require(await fixture.reach("before worker return"))
+        #expect(await actor.acts == [true])
+        #expect(fixture.isOpen("act body f1"))
+        if draining { await actor.send(.drain) }
+        fixture.open("worker may return")
+        try #require(await fixture.reach("abandoned noResult #1"))
+        let expected = draining ? "\(ProbeRefusal.landShuttingDown)" : "\(FlowError.noResult(link: 1))"
+        let stats = await actor.turnStats
+        #expect(stats.pendingWaiters == 0)
+        if stats.pendingWaiters == 0 { #expect(outcome(await task.result) == expected) }
+        #expect(stats.openRequests == 0 && stats.liveKeys == 0 && stats.heldKeys == 0)
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.latest.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a cancel made during the woken caller's exit: a core flag's refused re-filing answers the drain; a host flag is the next wake's", arguments: [true, false])
+    func aCancelDuringTheWokenExit(coreFlag: Bool) async throws {
+        let hook = OneShotHook()
+        let board = ProbeBoard()
+        let e = ProbeExits()
+        let woken = FlowDefinition<FlowProbeMachine>(
+            name: "woken", links: [intake(), takeover(timeout: .seconds(5))],
+            onDrain: { _, _ in
+                hook.runOnce()
+                return .done(101)
+            },
+            onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([woken, joinFlow(gateTimeout: .seconds(10))], board: board)
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let peer = call(actor, 2, definition: 1, coreFlag ? .cancelsCall : .ignoresCancel)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        let b = try #require(await caller(of: 2, actor))
+        // The peer's cancel is made from the woken caller's exit body, after the wake picked
+        // its flagged peers (the cutoff, D57).
+        hook.install {
+            if coreFlag { peer.cancel() } else { board.cancel(b) }
+        }
+        await actor.send(.drain)
+        board.cancel(a)
+        await actor.send(.wake(a))
+        #expect(outcome(await first.result) == "success 101")
+        if coreFlag {
+            // The core refuses the re-filing; the resume's seam checks answer the drain.
+            #expect(await actor.barrierWaiters == 0)
+            #if DEBUG
+            #expect(await actor.flows.exitLog == ["f1 drain", "f2 drain"])
+            #endif
+        } else {
+            // The host's flag came after the pick: the peer waits again, for its own wake.
+            #expect(await actor.barrierWaiters == 1)
+            #if DEBUG
+            #expect(await actor.flows.exitLog == ["f1 drain"])
+            #endif
+            await actor.send(.wake(b))
+        }
+        #expect(await answer(peer) == "\(ProbeRefusal.landShuttingDown)")
+        #expect(await actor.flows.endedTwice == 0)
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a wake ends each flagged peer through its own seam (a superseded one answers superseded); the unflagged keep their deadlines")
+    func aWakeOnAMixedSharedKey() async throws {
+        let actor = FlowProbeActor([joinFlow(gateTimeout: .seconds(5), scope: "p"),
+                                    joinFlow(gateTimeout: .seconds(5))])
+        let stale = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        actor.clock.advance(to: 1)
+        let early = call(actor, 2)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        actor.clock.advance(to: 2)
+        let current = call(actor, 3)
+        try #require(await actor.fixture.reach("barrier wait #3"))
+        actor.clock.advance(to: 3)
+        let late = call(actor, 4, definition: 1)
+        try #require(await actor.fixture.reach("barrier wait #4"))
+        let a = try #require(await caller(of: 1, actor))
+        let c = try #require(await caller(of: 3, actor))
+        actor.board.cancel(a)
+        actor.board.cancel(c)
+        actor.clock.advance(to: 4)
+        await actor.send(.wake(c))
+        #expect(await actor.barrierWaiters == 2)
+        #if DEBUG
+        #expect(await actor.flows.exitLog == ["f3 cancelled", "f1 superseded"])
+        #expect(Array(await actor.flows.waitLimits.suffix(2)) == ["f2 until 6s", "f4 until 8s"])
+        #endif
+        #expect(await answer(current) == "cancelled")
+        #expect(await answer(stale) == "\(ProbeRefusal.superseded)")
+        await actor.send(.wake(a))
+        #expect(await actor.flows.endedTwice == 0)
+        actor.clock.advance(to: 6)
+        #expect(await answer(early) == "\(ProbeRefusal.superseded)")
+        actor.clock.advance(to: 8)
+        #expect(await answer(late) == "\(FlowError.deadline(link: 1))")
+        await actor.send(.end)
+    }
+
+    // Debug builds only: it waits at the act's hold ("act hold"), which a release build has no hook for.
+    #if DEBUG
+    @Test("#1213: a nil after a refused act takes its order: a handler's noResult first, a superseded scope, a recorded failure", arguments: ["handler", "superseded", "failed"])
+    func aNilAfterTheOtherRefusals(reason: String) async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "act", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, holdsAct: true,
+                                               returnsNil: .afterARefusedAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let flow = definition([intake(scope: "p"), link], kind: reason == "handler" ? .handler : .flow)
+        let actor = FlowProbeActor([flow, definition([intake(scope: "p"), insert])])
+        defer {
+            actor.fixture.open("work")
+            actor.fixture.open("act release")
+        }
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at work"))
+        actor.fixture.open("work")
+        try #require(await actor.fixture.reach("act hold"))
+        switch reason {
+        case "handler":
+            try #require(await cancelIgnoringCaller(of: 7, actor))
+        case "superseded":
+            let newer = call(actor, 8, definition: 1)
+            #expect(await answer(newer) == "success 8")
+        default:
+            actor.board.fail("failed before act")
+            await actor.send(.check)
+        }
+        #expect(await actor.turnStats.openRequests == 1, "control: the competing event didn't close the request")
+        actor.fixture.open("act release")
+        try #require(await actor.fixture.reach("abandoned noResult #1"))
+        #expect(await actor.acts == [false])
+        #expect(await actor.turnStats.openRequests == 0)
+        #expect(await actor.flows.inFlight.isEmpty)
+        #expect(await actor.flows.retiring.isEmpty)
+        if reason == "failed" {
+            let records = await actor.flows.records
+            #expect(records.values.first?.awaitingEnd == true)
+            #expect(records.count == 1)
+            #expect(await actor.turnStats.pendingWaiters == 1)
+            #expect(await actor.reservations == 1)
+            await actor.send(.end)
+            #expect(outcome(await task.result) == "\(FlowError.landFailed("failed before act"))")
+        } else {
+            let expected = reason == "handler" ? "\(FlowError.noResult(link: 1))" : "\(ProbeRefusal.superseded)"
+            #expect(await answer(task) == expected)
+        }
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.latest.isEmpty)
+        #expect(await actor.reservations == 0)
+        #expect(await actor.turnStats.liveKeys == 0)
+        await actor.send(.end)
+    }
+    #endif
+}
+
+// Review r2 on #1213, from Codex's probes (r1213r2).
+extension FlowEngineRuleTests {
+    @Test("#1213: a host's own closed request's late nil is no entry and no second abandonment, and a replay reads the same takes")
+    func aHostsOwnLateNilIsInvisible() async throws {
+        // The live and replay halves run the same steps with the nil and X swapped. Only the
+        // live half posts mail; X must take it in both.
+        let live = FlowProbeActor([])
+        await live.recordMail()
+        try await runHostLateNil(live, replaying: false)
+        let tape = await live.recordedMail
+        try #require(tape.count == 1)
+        let replay = FlowProbeActor([])
+        await replay.replay(tape)
+        try await runHostLateNil(replay, replaying: true)
+        await replay.finishReplay()
+        #expect(await replay.replayDivergences.isEmpty)
+    }
+
+    private func runHostLateNil(_ actor: FlowProbeActor, replaying: Bool) async throws {
+        let fixture = actor.fixture
+        defer {
+            fixture.open("host work")
+            fixture.open("untracked work")
+        }
+        await actor.send(.hostStep { _, turn in
+            turn.start(.land)
+            turn.request(.hostNil("host work"), for: .land)
+            turn.run(.hostNil("untracked work"))
+        })
+        try #require(await fixture.reach("at host work"))
+        try #require(await fixture.reach("at untracked work"))
+        await actor.send(.hostStep { _, turn in turn.end(.land) })
+        try #require(await fixture.reach("abandoned keyEnded #1"))
+        let before = await actor.model.abandonments
+        #expect(before == ["RequestID(raw: 1): keyEnded host"])
+        #expect(await actor.waitForQuiescence(.requests))
+        #expect(await actor.pendingWork(.effects) == 1)
+        if !replaying {
+            fixture.open("host work")
+            try #require(await fixture.reach("nil returned"))
+        }
+        await actor.send(.hostStep { model, turn in
+            if !replaying { _ = actor.post(.drain) }
+            model.log.append("X took \(turn.takeMail().count)")
+        })
+        if replaying {
+            fixture.open("host work")
+            try #require(await fixture.reach("nil returned"))
+        }
+        #expect(await actor.model.abandonments == before, "a closed host request was abandoned twice")
+        #expect(await actor.log == ["X took 1"])
+        #expect(await actor.pendingWork(.requests) == 0)
+        #expect(await actor.pendingWork(.effects) == 1)
+        fixture.open("untracked work")
+        #expect(await actor.waitForQuiescence(.effects))
+        await actor.send(.end)
+    }
+
+    // Debug builds only: it waits at the act's hold ("act hold"), which a release build has no hook for.
+    #if DEBUG
+    @Test("#1213: a host's own open request's nil comes to the host once, and leaves the flow's retiring request alone")
+    func aHostsOwnOpenNilLeavesTheFlowsRetiring() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "flow work", value: 7, acts: true, holdsAct: true) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let host = FlowProbeActor([definition([intake(), link])])
+        let f = host.fixture
+        defer {
+            f.open("flow work")
+            f.open("act release")
+            f.open("host open")
+        }
+        await host.send(.trigger(definition: 0, value: 7))
+        f.open("flow work")
+        try #require(await f.reach("act hold"))
+        host.clock.advance(to: 5)
+        try #require(await f.reach("abandoned deadline #1"))
+        let retiring = await host.flows.retiring
+        #expect(retiring.count == 1)
+        await host.send(.hostStep { _, turn in
+            turn.start(.land)
+            turn.request(.hostNil("host open"), for: .land)
+        })
+        try #require(await f.reach("at host open"))
+        f.open("host open")
+        try #require(await f.reach("abandoned noResult #1"))
+        #expect(await host.model.abandonments == ["RequestID(raw: 1): deadline flow", "RequestID(raw: 2): noResult host"])
+        #expect(await host.flows.inFlight.isEmpty)
+        #expect(await host.flows.retiring == retiring)
+        f.open("act release")
+        try #require(await f.reach("late #1"))
+        #expect(await host.flows.isEmpty)
+        await host.send(.end)
+    }
+    #endif
+
+    // Debug builds only: it waits for the "resume with cancel flag" event, which only a debug build opens.
+    #if DEBUG
+    @Test("#1213: a cancel before its hop at a fresh gate keeps the cancel's answer, draining or not", arguments: [false, true])
+    func aFreshGatesRefusalKeepsTheCancel(draining: Bool) async throws {
+        let cancel = OneShotHook()
+        let gate: FlowLink<FlowProbeMachine> = .gate("first wait", maxRuns: 1) { _, _, _ in
+            cancel.runOnce()
+            return .wait("leave", timeout: nil)
+        }
+        let actor = FlowProbeActor([definition([intake(), gate])])
+        let fixture = actor.fixture
+        if draining { await actor.send(.drain) }
+        let caller = Task {
+            await fixture.wait("send call")
+            return try await actor.sendAndWait(.begin(definition: 0, value: 7), cancellation: .cancelsCall)
+        }
+        cancel.install { caller.cancel() }
+        fixture.open("send call")
+        try #require(await fixture.reach("resume with cancel flag #1"))
+        #expect(await answer(caller) == "cancelled")
+        #expect(await actor.barrierWaiters == 0)
+        #expect(await actor.flows.isEmpty)
+        try #require(await fixture.reach("stale cancellation #1"))
+        #expect(await actor.cancellationFlags == 0)
+        await actor.send(.end)
+    }
+    #endif
+
+    @Test("#1213: a refused registration's resume after a recorded failure reads no host predicate (D48)")
+    func aRefusedResumeAfterARecordedFailure() async throws {
+        let cancel = OneShotHook()
+        let gate: FlowLink<FlowProbeMachine> = .gate("first wait", maxRuns: 1) { _, _, _ in
+            cancel.runOnce()
+            return .wait("leave", timeout: nil)
+        }
+        let actor = FlowProbeActor([definition([intake(), gate])])
+        let fixture = actor.fixture
+        defer { fixture.open("resume hold") }
+        let caller = Task {
+            await fixture.wait("send call")
+            return try await actor.sendAndWait(.hostStep { model, turn in
+                model.flowBegin(0, caller: turn.input, value: 7, &turn)
+                turn.start(.land)
+                turn.request(.block("resume hold"), for: .land,
+                             holding: .untilRequestCloses(.flow(FlowInstanceID(raw: 1)), deadline: .seconds(10)))
+            }, cancellation: .cancelsCall)
+        }
+        cancel.install { caller.cancel() }
+        fixture.open("send call")
+        try #require(await fixture.reach("at resume hold"))
+        try #require(await actor.flows.records.values.first?.waitFailed != nil)
+        #expect(await actor.barrierWaiters == 0)
+        #expect(await answer(caller) == "cancelled", "the caller's hop withdraws it while the resume is held")
+        actor.board.fail("review failure")
+        await actor.send(.check)
+        #expect(await actor.flows.landFailure == "review failure")
+        fixture.open("resume hold")
+        try #require(await fixture.reach("resumed #1"))
+        let counts = actor.board.meter.snapshot
+        #expect(counts.drains == 0)
+        #expect(counts.flags == 0)
+        #expect(counts.definitions == 0)
+        #expect(await actor.flows.records.values.first?.awaitingEnd == true)
+        #expect(await actor.reservations == 1)
+        await actor.send(.end)
+        #expect(await actor.reservations == 0)
+    }
+
+    @Test("#1213: a fresh no-waiter refusal after a post-commit cancel still runs onCancelled's cleanup")
+    func aFreshNoWaiterRefusalKeepsTheCancelCleanup() async throws {
+        let drains = Count()
+        let cancels = Count()
+        let flow = FlowDefinition<FlowProbeMachine>(
+            name: "post-commit wait", links: [
+                intake(), .after("pause", delay: .seconds(5)),
+                .apply("enter drain") { model, value in model.draining = true; return value },
+                takeover()
+            ], commitLink: 0,
+            onDrain: { _, _ in drains.bump(); return .done(0) },
+            onSuperseded: ProbeExits().onSuperseded,
+            onCancelled: { _, _ in cancels.bump(); return .failed(CancellationError()) },
+            onFailure: ProbeExits().onFailure)
+        let actor = FlowProbeActor([flow])
+        let caller = call(actor, 7, .cancelsCall)
+        try #require(await actor.fixture.reach("sleeping deadline 5 #1"))
+        caller.cancel()
+        #expect(await answer(caller) == "cancelled")
+        actor.clock.advance(to: 5)
+        try #require(await actor.fixture.reach("resumed #1"))
+        #expect(cancels.count == 1)
+        #expect(drains.count == 0)
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a nil and a close in one race: a held deadline loses to the nil; a queued deadline or the end's mail wins",
+          arguments: ["nil first", "deadline first", "end mail first"])
+    func aNilAndACloseRace(winner: String) async throws {
+        let f = Fixture()
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, returnsNil: .afterAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([intake(), link])], fixture: f, holdReturn: { _ in
+            f.open("worker held")
+            await f.wait("return nil")
+        })
+        defer {
+            f.open("work")
+            f.open("return nil")
+            f.open("return deadline 5")
+            f.open("mail wake")
+        }
+        if winner == "nil first" { actor.clock.holdEveryReturn() }
+        let caller = call(actor, 7)
+        try #require(await f.reach("at work"))
+        f.open("work")
+        try #require(await f.reach("worker held"))
+        let expected: String
+        switch winner {
+        case "nil first":
+            actor.clock.advance(to: 5)
+            try #require(await f.reach("woke deadline 5"))
+            f.open("return nil")
+            try #require(await f.reach("abandoned noResult #1"))
+            f.open("return deadline 5")
+            try #require(await f.reach("stale deadline #1"))
+            expected = "\(FlowError.noResult(link: 1))"
+        case "deadline first":
+            // The nil returns with `.deadline` queued but not yet stepped.
+            #if DEBUG
+            await actor.onDeadlineClosed { _ in f.open("return nil") }
+            actor.clock.advance(to: 5)
+            #else
+            actor.clock.advance(to: 5)
+            try #require(await f.reach("abandoned deadline #1"))
+            f.open("return nil")
+            #endif
+            try #require(await f.reach("abandoned noResult #1"))
+            expected = "\(FlowError.deadline(link: 1))"
+        default:
+            let post = Task {
+                await actor.postForTesting(.end, afterAppend: {
+                    f.open("end mail appended")
+                    await f.wait("mail wake")
+                })
+            }
+            try #require(await f.reach("end mail appended"))
+            f.open("return nil")
+            try #require(await f.reach("abandoned noResult #1"))
+            f.open("mail wake")
+            #expect(await post.value)
+            expected = "\(ProbeRefusal.landShuttingDown)"
+        }
+        #expect(await answer(caller) == expected)
+        let events = await actor.model.abandonments
+        let nilEvent = "RequestID(raw: 1): noResult flow"
+        switch winner {
+        case "nil first": #expect(events == [nilEvent])
+        case "deadline first": #expect(events == ["RequestID(raw: 1): deadline flow", nilEvent])
+        default:
+            // The end's walk retired the request before `.keyEnded` reached the host.
+            #expect(events == ["RequestID(raw: 1): keyEnded host", nilEvent])
+        }
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.endedTwice == 0)
+        #expect(await actor.pendingWork(.requests) == 0)
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a nil after a recorded failure consumes its open request and reads no host predicate (D48)")
+    func aNilAfterARecordedFailureReadsNoHost() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, returnsNil: .always) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([intake(), link])])
+        defer { actor.fixture.open("work") }
+        let caller = call(actor, 7)
+        try #require(await actor.fixture.reach("at work"))
+        actor.board.fail("review failure")
+        await actor.send(.check)
+        #expect(await actor.flows.landFailure == "review failure")
+        actor.fixture.open("work")
+        try #require(await actor.fixture.reach("abandoned noResult #1"))
+        let counts = actor.board.meter.snapshot
+        #expect(counts.drains == 0)
+        #expect(counts.flags == 0)
+        #expect(counts.definitions == 0)
+        #expect(await actor.flows.records.values.first?.awaitingEnd == true)
+        await actor.send(.end)
+        #expect(await answer(caller) == "\(FlowError.landFailed("review failure"))")
+    }
+
+    // Debug builds only: it waits for the "resume with cancel flag" event, which only a debug build opens.
+    #if DEBUG
+    @Test("#1213: a cancel before its hop during a wake's re-filing keeps the peer's superseded answer")
+    func aRefilingRefusalChecksSuperseded() async throws {
+        let cancel = OneShotHook()
+        let exits = ProbeExits()
+        let woken = FlowDefinition<FlowProbeMachine>(
+            name: "woken", links: [intake(), takeover(timeout: .seconds(5))],
+            onDrain: exits.onDrain, onSuperseded: exits.onSuperseded,
+            onCancelled: { _, _ in cancel.runOnce(); return .done(101) },
+            onFailure: exits.onFailure)
+        let actor = FlowProbeActor([woken, joinFlow(gateTimeout: .seconds(10), scope: "p"),
+                                    definition([intake(scope: "p"), insert])])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let peer = call(actor, 2, definition: 1, .cancelsCall)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        let newer = call(actor, 3, definition: 2)
+        #expect(await answer(newer) == "success 3")
+        cancel.install { peer.cancel() }
+        actor.board.cancel(a)
+        await actor.send(.wake(a))
+        try #require(await actor.fixture.reach("resume with cancel flag #1"))
+        #expect(await answer(first) == "success 101")
+        #expect(await answer(peer) == "\(ProbeRefusal.superseded)")
+        #expect(actor.board.meter.snapshot.flags == 0, "a refusal doesn't read the host flag again")
+        #expect(await actor.barrierWaiters == 0)
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+    #endif
+}
+
+// Review r3 on #1213, from Codex's probes (r1213r3).
+extension FlowEngineRuleTests {
+    @Test("#1213: the end retires a request staged in the same step, before its worker launches; either return empties the core's mirror",
+          arguments: [false, true], [false, true])
+    func theEndRetiresAStagedRequest(failingEnd: Bool, returnsNil: Bool) async throws {
+        let f = Fixture()
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "staged work", value: 7, acts: true,
+                                            returnsNil: returnsNil ? .afterAct : .never) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([intake(), link])], fixture: f, holdReturn: { _ in
+            f.open("staged worker can return")
+            await f.wait("release staged worker")
+        })
+        defer { f.open("staged work"); f.open("release staged worker") }
+        let id = RequestID(raw: 1)
+        await actor.send(.hostStep { model, turn in
+            model.flowBegin(0, caller: nil, value: 7, &turn)
+            #expect(turn.core.rt.effects.map(\.request) == [id])
+            #expect(turn.core.workers.isEmpty)
+            if failingEnd { turn.behavior.board.fail("end failed") }
+            model.flowEndAll(&turn)
+            #expect(turn.core.rt.flowRetiring == [id])
+            #expect(turn.core.workers.isEmpty)
+        })
+        try #require(await f.reach("staged worker can return"))
+        #expect(await actor.acts == [false])
+        #expect(await actor.flowRetiring == [id])
+        #expect(await actor.flows.landFailure == (failingEnd ? "end failed" : nil))
+        f.open("release staged worker")
+        try #require(await f.reach(returnsNil ? "nil returned" : "late #1"))
+        #expect(await actor.flowRetiring.isEmpty)
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.model.abandonments == (returnsNil
+            ? ["RequestID(raw: 1): keyEnded host", "RequestID(raw: 1): noResult flow"]
+            : ["RequestID(raw: 1): keyEnded host"]))
+    }
+
+    @Test("#1213: a replay rebuilds the core's mirror when the end's mail wins over a flow's nil")
+    func aReplayRebuildsTheMirror() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "replay work", value: 7, returnsNil: .always) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let definitions = [definition([intake(), link])]
+        let live = FlowProbeActor(definitions)
+        await live.recordMail()
+        try await runMirrorReplay(live, replaying: false)
+        let tape = await live.recordedMail
+        try #require(tape.count == 1)
+        let replay = FlowProbeActor(definitions)
+        await replay.replay(tape)
+        try await runMirrorReplay(replay, replaying: true)
+        await replay.finishReplay()
+        #expect(await replay.replayDivergences.isEmpty)
+    }
+
+    private func runMirrorReplay(_ actor: FlowProbeActor, replaying: Bool) async throws {
+        let f = actor.fixture
+        defer { f.open("replay work"); f.open("release mail wake") }
+        await actor.send(.trigger(definition: 0, value: 7))
+        try #require(await f.reach("at replay work"))
+        // On replay the nil is again the entry that takes the staged end.
+        let post = replaying ? nil : Task {
+            await actor.postForTesting(.end, afterAppend: {
+                f.open("replay end appended")
+                await f.wait("release mail wake")
+            })
+        }
+        if post != nil { try #require(await f.reach("replay end appended")) }
+        f.open("replay work")
+        try #require(await f.reach("nil returned"))
+        #expect(await actor.model.abandonments == ["RequestID(raw: 1): keyEnded host", "RequestID(raw: 1): noResult flow"])
+        #expect(await actor.flowRetiring.isEmpty)
+        #expect(await actor.flows.isEmpty)
+        f.open("release mail wake")
+        if let post { #expect(await post.value) }
+    }
+
+    @Test("#1213: an open nil whose completion's entry boundary takes the end's mail leaves no entry in the core's mirror",
+          arguments: [false, true])
+    func anOpenNilThenTheEndsMail(failingEnd: Bool) async throws {
+        let f = Fixture()
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "boundary work", value: 7, acts: true, returnsNil: .afterAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([intake(), link])], fixture: f, holdReturn: { _ in
+            f.open("at nil completion")
+            await f.wait("release nil completion")
+        })
+        defer { f.open("boundary work"); f.open("release nil completion") }
+        await actor.send(.trigger(definition: 0, value: 7))
+        f.open("boundary work")
+        try #require(await f.reach("at nil completion"))
+        #expect(await actor.acts == [true])
+        #expect(await actor.turnStats.openRequests == 1)
+        await actor.postEndAtNextBoundary(failing: failingEnd)
+        f.open("release nil completion")
+        try #require(await f.reach("abandoned noResult #1"))
+        #expect(await actor.model.abandonments == ["RequestID(raw: 1): noResult flow"])
+        #expect(await actor.flows.landFailure == (failingEnd ? "end failed" : nil))
+        #expect(await actor.flows.retiring.isEmpty)
+        #expect(await actor.flowRetiring.isEmpty, "the end's walk retired the request after its nil, and the core kept it")
+    }
+
+    @Test("#1213: a wake's refused re-filing reads the drain and the definitions, not the caller's flag; after a recorded failure none (D48)",
+          arguments: [false, true])
+    func aRefusedRefilingsReads(failed: Bool) async throws {
+        let cancel = OneShotHook()
+        let exits = ProbeExits()
+        let woken = FlowDefinition<FlowProbeMachine>(
+            name: "woken", links: [intake(), takeover(timeout: .seconds(5))],
+            onDrain: exits.onDrain, onSuperseded: exits.onSuperseded,
+            onCancelled: { _, _ in cancel.runOnce(); return .done(101) },
+            onFailure: exits.onFailure)
+        let actor = FlowProbeActor([woken, joinFlow(gateTimeout: .seconds(10))])
+        let f = actor.fixture
+        defer { f.open("hold refile resume") }
+        let first = call(actor, 1)
+        try #require(await f.reach("barrier wait #1"))
+        let peer = call(actor, 2, definition: 1, .cancelsCall)
+        try #require(await f.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        let peerID = try #require(await instance(of: 2, actor)?.0)
+        cancel.install { peer.cancel() }
+        actor.board.cancel(a)
+        await actor.send(.hostStep { model, turn in
+            if failed {
+                turn.start(.land)
+                turn.request(.block("hold refile resume"), for: .land,
+                             holding: .untilRequestCloses(.flow(peerID), deadline: .seconds(100)))
+            }
+            model.flowCallerWake(a, &turn)
+        })
+        #expect(await answer(first) == "success 101")
+        if failed {
+            try #require(await f.reach("at hold refile resume"))
+            #expect(await actor.flows.records[peerID]?.waitFailed == .refusedAtRefiling)
+            #expect(await answer(peer) == "cancelled")
+            actor.board.fail("before refile resume")
+            await actor.send(.check)
+            f.open("hold refile resume")
+        }
+        try #require(await f.reach("resumed #1"))
+        #expect(await answer(peer) == "cancelled")
+        let counts = actor.board.meter.snapshot
+        #expect(counts.drains == (failed ? 0 : 1))
+        #expect(counts.flags == 0)
+        #expect(counts.definitions == (failed ? 0 : 1))
+        if failed { #expect(await actor.flows.records[peerID]?.awaitingEnd == true) }
+        await actor.send(.end)
+        #expect(await actor.flows.isEmpty)
+    }
+}
+
+private extension FlowProbeActor {
+    /// The core's mirror of the engine's retiring requests (#1213).
+    var flowRetiring: Set<RequestID> { core.rt.flowRetiring }
+
+    /// Posts the end's mail at the next entry boundary, once (#1213).
+    func postEndAtNextBoundary(failing: Bool) {
+        // No `[unowned self]`: Windows' SIL verifier crashed on one in an actor's hook. The one-shot
+        // holds the actor strongly and drops it when the hook runs.
+        let once = OneShot()
+        once.set { [self] in
+            if failing { board.fail("end failed") }
+            #expect(post(.end))
+        }
+        core.hooks.onEntryBoundaryForTesting = { once.take()?() }
     }
 }

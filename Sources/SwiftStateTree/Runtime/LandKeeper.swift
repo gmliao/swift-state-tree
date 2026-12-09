@@ -1842,7 +1842,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Test hook: the joins waiting for `player`'s leave in flight.
     package func leaveEndWaiterCountForTesting(_ player: PlayerID) async -> Int {
         // The core path: the joins parked in the core's barrier (Review r2 on #1074).
-        guard let liveTurns else { return Self.reevaluationKeeperParksNoJoin(player) }
+        // A re-evaluation keeper (`liveTurns == nil`) parks no join on a leave: only a live
+        // keeper's `leaveBegin` sets the leave marker (it returns before the marker in
+        // reevaluation mode), and a live keeper joins on its core.
+        guard let liveTurns else { return 0 }
         return await liveTurns.leaveEndWaiterCountForTesting(player)
     }
 
@@ -1851,18 +1854,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     package func waitForLeaveEndWaitersForTesting(_ player: PlayerID, count: Int) async {
         // The core path: the joins parked on the player's leave in the core's barrier.
         guard let liveTurns else {
-            // Off the core no join parks (`reevaluationKeeperParksNoJoin`): a positive count
+            // Off the core no join parks (`leaveEndWaiterCountForTesting`): a positive count
             // would never be reached, so it is refused instead of hanging.
             precondition(count <= 0, "waitForLeaveEndWaitersForTesting: a re-evaluation keeper parks no join on a leave")
             return
         }
         await liveTurns.waitForWaitCountForTesting(.leaveEnd(player), atLeast: count)
     }
-
-    /// A re-evaluation keeper (`liveTurns == nil`) parks no join on a leave: only a live
-    /// keeper's `leaveBegin` sets the leave marker (it returns before the marker in reevaluation
-    /// mode), and a live keeper joins on its core. So the count off the core is 0.
-    private static func reevaluationKeeperParksNoJoin(_ player: PlayerID) -> Int { 0 }
 
     /// Test hook: whether the slot of `sequence` holds its outcome, unread.
     package func actionSlotIsFilledForTesting(_ sequence: Int64) -> Bool {
@@ -4656,9 +4654,10 @@ extension KeeperModel {
 
     /// The drain's start ends every leave in flight (#943), once the drain flag is set: the
     /// waiters resume and find the land draining (J2c). Called in the segment that sets the
-    /// flag, after it: `failLand`, the live shutdown turn (`completeShutdownTurn`) and
-    /// `shutdownIfIdle` (the turnless paths); the core releases the parked joins. A teardown that clears `players` before the flag
-    /// leaves them to it. Idempotent.
+    /// flag, after it: `failLand`, the live shutdown turn (`completeShutdownTurn`) and the idle
+    /// drain's start (`startDrainIfIdle`); the core releases the parked joins. A re-evaluation
+    /// keeper's `shutdownIfIdle` calls it too, where no join parks. A teardown that clears
+    /// `players` before the flag leaves them to it. Idempotent.
     mutating func endAllLeavesInFlight(_ side: inout KeeperTurnSide) {
         leavesInFlight.removeAll()
         // Tests: the drain's end of the leaves, in its step, before a waiting join is released.
