@@ -1,6 +1,6 @@
 # B2: the adapter's repair and lag chains on the chain API, with #1097's step 8 (#546, #954 step 4)
 
-**Status:** rev 0.1, plan only. Rev 0 at 6f8c3025 got Review's GO (review 6261654139); rev 0.1 folds its two shoulds (§3 in the built engine's names; an A/B tier per commit) and its nits. Questions 1 and 2 are with the maintainer; § Pull requests keeps its cut until they are answered. Inventory read at origin/main 08a2b019 (grep/sed reads by three read-only subagents, one per area; the rows marked ✓ were re-read by Code-2). Line references are at 08a2b019. Since then #1216 (f8fc9f3a) fixed the five router/host gaps R8, R12, R24, R26 and R27 (#1215, closed); their rows keep the 08a2b019 reading and are marked fixed. Design input: #546 plan rev 16.4 (`Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md` §4.1, §4.3–§4.7) and #954 plan rev 0.4.3 (#1213 brings rev 0.4.4 and its later fix rounds; §3 names what B2 takes from them) (§2.3, §5.3, §7.3).
+**Status:** rev 0.2, plan only. Rev 0 (6f8c3025) and rev 0.1 (e359a4f9) got Review's GO and merged in #1217 (a53aca89). Rev 0.2 records the maintainer's answer to question 1: the adapter actor's erasure (#1097 step 8) ships first, in its own pull request, ahead of B2's flow move, with no generic alias (§4). Question 2 (A19) is still with the maintainer. No code before Review's GO on this revision.
 
 **Order:** 5a (#1213: #1208, #1207, #1200) → **this** → 5b. B2 doesn't open before #1097's PR C merged (#546 rev 16.4).
 
@@ -171,25 +171,104 @@ Read at #1213's head 54d1fe0f (step 5a, in CI); B2 opens after it merges, and it
 | A worker that returns no input (D60) | `FlowError.noResult(link:)`; a closed request's late nil leaves `retiring` (#1207, #1213) | a broken worker ends its instance through `onFailure` instead of waiting until the land ends | as built: the backstop; B2's tests pin that its workers never return nil |
 | `completesCancelling(by:)` | B2's own (#546 §4.6) | the bounded `.backgroundIdle` / `.lagSyncRetired` waits | **new in B2** |
 
+## 4. The adapter actor's erasure, first (#1097 step 8)
+
+The maintainer's answer to question 1 (2026-12-10): the erasure is its own pull request and merges before B2's flow move, so its A/B is attributable. `TransportAdapter` loses `<State>` completely: **no generic typealias**. A type parameter the compiler doesn't check would mislead (P-E1: through an alias, `TransportAdapter<S1>` and `TransportAdapter<S2>` are one type, and an adapter annotated `<S1>` takes a `LandKeeper<S2>`). `LandManager`, `LandRouter` and `LandTypeRegistry` keep `<State>`: they take the user's `LandDefinition<State>`.
+
+### 4.1 What `State` reaches in the adapter (read at f8fc9f3a)
+
+The concrete-keeper plan's §5 audit (`2026-12-05-concrete-keeper-actor.md`, at 51ed25b4) names four sites; all four are still there. It doesn't list a fifth, the keeper reference.
+
+| # | Site | Lines at f8fc9f3a (TA) | Erased to |
+|---|---|---|---|
+| 1 | the sync-table classes `SyncTableBroadcastDiff<State>`, `SyncTablePerPlayerDiff<State>` | :429, :433; built at :1189, :1207; passed at :5922 | an erased box from a LandOps factory (concrete-keeper plan §5) |
+| 2 | the layout and order tables: `SyncEngine(for: State.self)`, `AtomicLayoutTable.forState(State.self)`, the fallback log's `State.self` | :425, :1143, :1194–1198, :7143 | built once by LandOps |
+| 3 | two downcasts `state as? State`; the port witnesses `runSyncPhaseInTurn<S>`, `runSettlePhaseInTurn<S>` | :3670, :7327; `TransportAdapter+LandKeeperTransport.swift`:88, :101 | gone: the existential goes on, opened at the `SyncEngine` calls (SE-0352) |
+| 4 | the freeze's settled state `DebugFreezeState<State>.Settled` | :940, :7110, :7210–7257 | `any StateNodeProtocol` |
+| 5 | **the keeper reference** `private let keeper: LandKeeper<State>` | :112; the inits at :1027, :1066 | `any AdapterKeeperPort` (§4.2) |
+
+Twelve private functions take `state: State` (TA:4661, 4864, 4869, 5225, 5474, 5509, 5726, 5732, 5739, 5750, 5923, 6216); they take `any StateNodeProtocol`.
+
+### 4.2 The keeper seam
+
+The adapter calls 25 keeper members at about 48 sites (and the standard library's `assumeIsolated`), plus `recordsSyncStream` and `submitSyncStream` inside its three `assumeIsolated` closures (TA:4687, :4715, :4853). It runs on the keeper's executor (`unownedExecutor`, TA:137). Two of the members depend on `State`:
+- `currentStateLocated()` returns `State` (LandKeeper.swift:1200);
+- `settleTurn(via:fence:)` returns `LandSettleTurnOutcome<State>` (:1379).
+
+The live owner already has erased twins of both: `(state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool)` (KeeperOwner.swift:664) and `KeeperSettleTurnOutcome` (:93). They are unwired until #700's cutover.
+
+**Choice: (ii), `LandKeeperProtocol` reshaped, refined by a package protocol.** The maintainer leans to it so the public protocol gets a real use, and approved changing it: it is unreleased, and only `LandKeeper` conforms.
+- **`public protocol LandKeeperProtocol: Actor`**, with no `associatedtype`: the land's endpoint surface. Every member is async and takes and returns `Sendable` values, so an implementation other than `LandKeeper` can conform. Its members:
+  - `join(session:clientID:sessionID:services:) async throws -> JoinDecision`;
+  - `leave(playerID:clientID:) async throws`;
+  - `handleActionEnvelope(_:playerID:clientID:sessionID:) async throws -> AnyCodable`;
+  - `handleClientEvent(_:playerID:clientID:sessionID:) async throws`;
+  - `stateSnapshot() async throws -> StateSnapshot`, the erased state read, which replaces the `currentState() -> State` requirement. It needs a new name: `LandKeeper`'s typed `currentState() -> State` can't witness an erased return, and it keeps its 566 call sites as a plain method. `StateSnapshot` is public, `Codable` and `Sendable`.
+  - Limit: `join` takes `LandServices`, which isn't `Codable`. That is true today too; an implementation that isn't local would need a services token. Not fixed here.
+- **`package protocol AdapterKeeperPort: LandKeeperProtocol`**: the adapter's local-only members, which can't cross a process. The adapter holds one `any AdapterKeeperPort`. Its members, from the 25 the adapter calls:
+  - the executor: `unownedExecutor`, and `recordsSyncStream` and `submitSyncStream`, which the adapter calls inside `assumeIsolated`;
+  - the turn: `settleTurnErased(via:fence:) -> KeeperSettleTurnOutcome` and `currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool)`, the live owner's types, under names of their own (below); `syncTurnNow`, `syncTurnTicket`, `requestJoinSyncTurn`;
+  - membership: `joinReportingAdmission`, `makeJoin`, `leaveEntry`, `entrySession`;
+  - actions and the freeze: `submitAction`, `awaitActionResult`, `debugDrain`, `debugResume`;
+  - failure and mode: `submitLandFailure`, `notePendingFailure`, `failure`, `isDraining`, `isLive`, `hasPeriodicSync`;
+  - tests: `hasRequestedSyncWorkForTesting`, `waitForRequestedSyncTurnsForTesting`.
+  Of the adapter's calls, three are in the public protocol (`join`, `leave`, `handleClientEvent`); the other 22 and the two in-closure members are in the package one.
+- **The two erased port members get names of their own.** `LandKeeper` keeps its typed `settleTurn(via:fence:) -> LandSettleTurnOutcome<State>` and `currentStateLocated() -> (state: State, …)`, which tests call. A requirement under the same name with the erased type doesn't work either way (Review's probe, swiftc 6.4.2 `-typecheck`):
+  - with the typed method alone, `LandKeeper` "does not conform";
+  - with an erased overload added beside it, the untyped call sites become "ambiguous use". There are such sites in KeeperCorePathTests, SyncStreamProducerTests, SettleFenceBindingTests, KeeperTurnSkeletonTests and TickLandFailureBeforeFirstTickTests.
+
+  So the requirements are `settleTurnErased(via:fence:)` and `currentStateLocatedErased()`, as `stateSnapshot()` is for `currentState()`. Their witnesses on `LandKeeper` erase the typed result, and the adapter calls only these.
+- **`stateSnapshot()`'s contract.**
+  - **Broadcast fields only:** the state as any client sees it, from `extractBroadcastSnapshot`. It holds no per-player fields and no `serverOnly` fields. A full read would hand `serverOnly` fields to anything holding the public protocol. The adapter needs none: it reads the state itself through `currentStateLocatedErased()`, on the package port.
+  - **It throws** what the broadcast builder throws (`SyncError` when a value can't be converted), as all three snapshot builders do.
+  - **During a step it throws, and never returns an empty snapshot.** The typed `currentState()` answers a read refused during a core step with the facade's empty state (LandKeeper.swift:1192–1194). An empty snapshot from the public protocol would look like a real, empty land. So `stateSnapshot()` throws a refusal there; the error's type and name are fixed in the erasure PR. Only a caller on the keeper's executor, inside a step (a port's callback), can make that call; no production caller does.
+- **What breaks.** Nothing in Sources, Tests, Examples or Benchmarks names `LandKeeperProtocol` or its `State`; `LandKeeper` is its only conformer. The public changes are: the `associatedtype State` is dropped, and the `currentState()` requirement becomes `stateSnapshot()`. `LandKeeper.currentState()` stays. The PR quotes `diagnose-api-breaking-changes`. Two design notes describe the old shape; they are marked stale in this revision: `Notes/design/DESIGN_SYSTEM_ARCHITECTURE.md` §2, and `Notes/design/DESIGN_DISTRIBUTED_ACTORS.md`'s `DistributedLandKeeper<State>` sketch. The protocol's doc comment, which today names future distributed-actor support, is reworded neutrally in the erasure PR: "The land's endpoint surface. Its members stay async and Sendable, so an implementation other than `LandKeeper` can conform."
+
+Options rejected:
+- **(i) A new package protocol alone.** It works (P-E2), but it leaves the public `LandKeeperProtocol` unused, with an `associatedtype` nothing reads.
+- **(iii) Folding the seam into `LandKeeperTransport` / `LandKeeperSettlePort`** (LandKeeperTransport.swift:44, :347). Those run the other way: the keeper holds the adapter as `any LandKeeperTransport`, and the adapter implements them. A conformer implements every requirement, so one protocol can't carry both directions.
+
+**The split costs no hop** (P-E3, -O, the same layout as P-E2, 2,000,000 calls per arm). The adapter holds one existential. A call to an inherited requirement goes through the refined protocol's witness table to the base's: a pointer load, not an actor hop. Across rounds 2 and 3, the split and a single protocol are equal within noise for a base requirement's await, a refined one's await, and `assumeIsolated`. Round 1's base-await gap (52 against 37 ns) is the first loop's warm-up.
+
+Evidence that the seam works at all (P-E2):
+- the existential keeps the shared executor;
+- `assumeIsolated` opens through it, in both directions;
+- an awaited call stays one actor call, at about +12 ns against a specialized generic call (+50 ns per `assumeIsolated`);
+- the seam outlives #700: after the cutover the facade's witnesses forward to `LiveLandTurns`, which can also conform directly, and the adapter's side doesn't change.
+
+### 4.3 The pull request's commits
+
+1. **Golden pins at main.** A scripted land (a join, three ticks with broadcast and per-player changes and a sync-table field, a leave), run through the adapter in each of the three encodings. Its sync-stream digests and its first-sync bytes are committed as a golden. It is green at main by construction; it is there so the erasure can't change output. A cloud mutant that swaps the per-player table box's diff for the broadcast one must turn it red.
+2. **The erasure plus the keeper seam.** §4.1's five sites; §4.2's reshaped `LandKeeperProtocol` and its package refinement `AdapterKeeperPort`, with `LandKeeper<State>` conforming to both. The `TransportAdapter+TurnActor.swift` entry in `scripts/check-turns-generic-machines.py`'s `ALLOWED` is removed. That is the static red/green: the lint fails on a stale entry, so without the entry it is red at main and green after. The golden matches byte for byte, and the existing hold-point, in-turn-sync, sync-stream and freeze suites pass without edits.
+3. **The mechanical rename.** The ~120 `TransportAdapter<…>` sites in 111 files become `TransportAdapter`, the type inferred from the keeper (`TransportAdapter(keeper: k, …)`). The R1 rule of `scripts/check-variant-test-selection.sh` (`TransportAdapter(?:BenchmarkHandle)?\s*<`, `: TransportAdapter<…> = .init(`) is updated in the same commit, with its self-test cases. `TransportAdapterBenchmarkHandle<State>` keeps its parameter: it is built from a `LandManager<State>.Container`.
+
+The unspecialized-step detector can't be this PR's red. It reports on a core's first batch (TurnActor.swift:959), and the adapter's core doesn't step before B2, whose machine gives it inputs. B2's PR adds that check (an optimized build with the Debug assert configuration, on the cloud).
+
+Public API: the adapter is `package`, so `swift package diagnose-api-breaking-changes` against main should report nothing; the PR quotes it.
+
 ## Pull requests
 
 One PR per area; small same-area items batched, one commit each; the next opens after its base merged.
 
-1. **B2 (Transport, #546 + #1097 step 8).** One PR, because rev 16.4 forbids the generic actor with adapter work on the core. Commits:
-   1. `AdapterMachine` state and queries (§4.1, §4.3's bridges; `@PlainData` on `SyncLagPolicy`, `SyncStreamRecordingDetail`).
+1. **The adapter actor's erasure (Transport, #1097 step 8), first.** Its own pull request, because the maintainer chose to measure it alone (question 1). Commits as §4.3: the golden pins, the erasure with the keeper seam, the rename.
+   A/B, after the merge, on the merged SHA against its parent; it never gates the GO or the merge, and a regression becomes an issue:
+   - the host EncodingBenchmark, all three encodings;
+   - ServerLoadTest's sync-heavy scenario, for the seam's per-call cost.
+
+   The erasure leaves the turn step path alone (the adapter's core doesn't step yet). It moves the sync path, from unspecialized generic code to opened existentials, so `KeeperStepBench`'s gate, which measures the keeper's action path, doesn't apply.
+   Mutants (cloud): the golden's per-player/broadcast swap (§4.3).
+2. **B2 (Transport, #546), after the erasure merged.** Commits:
+   1. `AdapterMachine` state and queries (§4.1 of #546, §4.3's bridges; `@PlainData` on `SyncLagPolicy`, `SyncStreamRecordingDetail`).
    2. The repair flow (`.followUp(n)`), its fence and retirement tests.
    3. The lag flow (`.lagTimer`), the manual pass, its fence and retirement tests.
-   4. `.backgroundIdle` / `.lagSyncRetired` waits and `completesCancelling(by:)`; `waitForBackgroundSyncsForTesting` unchanged for its callers.
-   5. The actor erased on `LandOps`; the allow-list entry removed.
-   6. Plan and docs.
-   A/B (after the merge, on the merged SHA; never gates the GO or the merge; a regression is an issue):
-   - commits 2–4 (the repair flow, the lag flow, the barrier waits) touch the sync commit, the lag timer's passes and the background sync's waits: the small host A/B on the sync path;
-   - commit 5 (the erasure on `LandOps`) moves the adapter's calls behind an existential, the cost #1097 exists for: its own isolated A/B, so its number is attributable. If question 1 splits it into its own PR, that A/B goes with it;
-   - commits 1 and 6 (state and queries; plan and docs): none.
+   4. `.backgroundIdle` / `.lagSyncRetired` waits and `completesCancelling(by:)`; `waitForBackgroundSyncsForTesting` unchanged for its callers. The unspecialized-step check on the adapter's core (§4.3).
+   5. Plan and docs.
+
+   A/B (after the merge, never gating): commits 2–4 touch the sync commit, the lag timer's passes and the background sync's waits, so they get the small host A/B on the sync path. Commits 1 and 5 get none.
    Mutants (cloud): #546 §4.5's three (retire in `handleAbandoned`; nil `perform` when cancelled; count a nil filing), the fence removed, the tripwire's moved log call.
-2. **Router/host gaps: shipped.** R8, R12, R24, R26 and R27 shipped in #1216 (#1215), outside B2.
-3. **Keeper small items: #1219.** Delete or use the unused `KeeperKey` cases. Not a B2 dependency.
-4. **B3's precondition, recorded for B3's plan** (no PR here): leave-before-insert (K-GAP 1) becomes a wait; the land-wide membership queue (A1) becomes per-session/per-player `Hold`s on the core, which removes the head-of-line of A3/A4; A9's one-segment invariant is pinned; A13 and A19 are decided.
+3. **Router/host gaps: shipped.** R8, R12, R24, R26 and R27 shipped in #1216 (#1215), outside B2.
+4. **Keeper small items: #1219.** Delete or use the unused `KeeperKey` cases. Not a B2 dependency.
+5. **B3's precondition, recorded for B3's plan** (no PR here): leave-before-insert (K-GAP 1) becomes a wait; the land-wide membership queue (A1) becomes per-session/per-player `Hold`s on the core, which removes the head-of-line of A3/A4; A9's one-segment invariant is pinned; A13 and A19 are decided.
 
 ## Design inputs for B3
 
@@ -199,6 +278,13 @@ One PR per area; small same-area items batched, one commit each; the next opens 
 
 ## Probes
 
+Probes: none — Review's round on rev 0.2: the renaming rests on Review's own `-typecheck` probe (quoted in §4.2), and `stateSnapshot()`'s contract is a decision, read from the snapshot builders and the facade's code.
+
+Probes: none — rev 0.2's wording fix of the protocol's doc line (§4.2) changes no design point.
+
+- `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E1-generic-alias-facade.swift`: a generic typealias over a non-generic actor compiles for every spelling the callers use, but leaves `State` unchecked (its variant `P-E1b-alias-state-unchecked.swift` builds a `TransportAdapter<S1>` from a `LandKeeper<S2>`). That is why there is no alias (§4).
+- `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E2-keeper-seam.swift`: an `any` Actor-protocol keeper seam keeps the shared executor, opens `assumeIsolated` both ways, and stays one actor call (about +12 ns per await and +50 ns per `assumeIsolated`, against a specialized generic call) (§4.2).
+- `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E3-split-seam.swift`: the seam split into a base protocol and a refining one, held as one `any`, costs the same as a single protocol, for a base requirement, a refined one and `assumeIsolated` (§4.2).
 Probes: none — rev 0.1 folds the review: the engine names and #1213's items are read from the code (§3.1), and the A/B tier is a measurement plan, not a design point a probe settles.
 
 - `Notes/plans/probes/2026-12-09-b2-adapter-chains/P3-per-key-lane-on-the-core.md`: yes, the core's `Hold` is a per-session lane today. Parked inputs of one key step in send order once the hold ends, other keys pass, `.control` passes the hold, and a parked input past `queueLimit` is refused with `queueFull`. The gap is that the limit is land-wide (§ Design inputs for B3).
@@ -207,5 +293,5 @@ Probes: none — rev 0.1 folds the review: the engine names and #1213's items ar
 
 ## Questions
 
-1. Erase the actor in its own PR ahead of the work move (stricter than rev 16.4: no adapter work on the core while it's generic either way), or keep both in B2 as rev 16.4 says? Draft keeps rev 16.4.
-2. A19: are action answers of one session promised in request order? (If yes, an M row with no mechanism today.)
+1. **Answered (the maintainer, 2026-12-10):** the erasure ships first, in its own PR, with no generic alias (§4).
+2. A19: are action answers of one session promised in request order? (If yes, an M row with no mechanism today.) Still with the maintainer.

@@ -62,6 +62,8 @@
 
 ### 2. LandKeeperProtocol
 
+> **已過時（2026-12-10）**：B2 計畫 rev 0.2（`Notes/plans/2026-12-09-b2-adapter-chains.md` §4.2）把 `LandKeeperProtocol` 改為不含 `associatedtype` 的 land 端點介面，並以 package 協定 `AdapterKeeperPort` 細化它，供 adapter 使用。以下描述的是改造前的形狀。
+
 **位置**: `Sources/SwiftStateTree/Runtime/LandKeeperProtocol.swift`
 
 **職責**:
