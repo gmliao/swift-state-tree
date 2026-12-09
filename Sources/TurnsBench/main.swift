@@ -70,45 +70,67 @@ actor BenchActor: TurnActor {
 
     func setUp() { send(.setup) }
 
-    /// The synchronous benches: `n` operations inside one actor job.
+    /// The synchronous benches: `n` operations inside one actor job. Each runs in a function of
+    /// its own, kept out of line, so a change to one bench's inlined code (a step's body) can't
+    /// change how the optimizer compiles another's loop.
     func run(_ bench: String, _ n: Int) -> Int {
         switch bench {
-        case "idle": for _ in 0 ..< n { send(.noop) }
-        case "emit": for _ in 0 ..< n { send(.emit) }
-        case "issue-end": for _ in 0 ..< n { send(.issueEnd) }
-        case "now": for _ in 0 ..< n { send(.now) }
-        case "held-lookup":
-            send(.takeHold)
-            for _ in 0 ..< n { send(.lookup) }
-            send(.releaseHold)
-        case "park":
-            for _ in 0 ..< n {
-                send(.takeHold)
-                send(.held)
-                send(.releaseHold)
-            }
-        case "park-64":
-            // Per hold: 64 outstanding at once, then released in one step.
-            for _ in 0 ..< n / 64 {
-                for _ in 0 ..< 64 { send(.takeKept) }
-                send(.releaseKept)
-            }
-        case "read1":
-            var sum = 0
-            for i in 0 ..< n { sum &+= core.read { $0.table[i & 63] ?? 0 } }
-            return sum
-        case "read4":
-            var sum = 0
-            for i in 0 ..< n {
-                sum &+= core.read { machine in
-                    (machine.table[i & 63] ?? 0) &+ (machine.table[(i + 1) & 63] ?? 0)
-                        &+ (machine.table[(i + 2) & 63] ?? 0) &+ (machine.table[(i + 3) & 63] ?? 0)
-                }
-            }
-            return sum
+        case "idle": idle(n)
+        case "emit": emit(n)
+        case "issue-end": issueEnd(n)
+        case "now": now(n)
+        case "held-lookup": heldLookup(n)
+        case "park": park(n)
+        case "park-64": park64(n)
+        case "read1": return read1(n)
+        case "read4": return read4(n)
         default: fatalError("unknown bench \(bench)")
         }
         return core.read { $0.counter } &+ flushed
+    }
+
+    @inline(never) func idle(_ n: Int) { for _ in 0 ..< n { send(.noop) } }
+    @inline(never) func emit(_ n: Int) { for _ in 0 ..< n { send(.emit) } }
+    @inline(never) func issueEnd(_ n: Int) { for _ in 0 ..< n { send(.issueEnd) } }
+    @inline(never) func now(_ n: Int) { for _ in 0 ..< n { send(.now) } }
+
+    @inline(never) func heldLookup(_ n: Int) {
+        send(.takeHold)
+        for _ in 0 ..< n { send(.lookup) }
+        send(.releaseHold)
+    }
+
+    @inline(never) func park(_ n: Int) {
+        for _ in 0 ..< n {
+            send(.takeHold)
+            send(.held)
+            send(.releaseHold)
+        }
+    }
+
+    @inline(never) func park64(_ n: Int) {
+        // Per hold: 64 outstanding at once, then released in one step.
+        for _ in 0 ..< n / 64 {
+            for _ in 0 ..< 64 { send(.takeKept) }
+            send(.releaseKept)
+        }
+    }
+
+    @inline(never) func read1(_ n: Int) -> Int {
+        var sum = 0
+        for i in 0 ..< n { sum &+= core.read { $0.table[i & 63] ?? 0 } }
+        return sum
+    }
+
+    @inline(never) func read4(_ n: Int) -> Int {
+        var sum = 0
+        for i in 0 ..< n {
+            sum &+= core.read { machine in
+                (machine.table[i & 63] ?? 0) &+ (machine.table[(i + 1) & 63] ?? 0)
+                    &+ (machine.table[(i + 2) & 63] ?? 0) &+ (machine.table[(i + 3) & 63] ?? 0)
+            }
+        }
+        return sum
     }
 }
 
