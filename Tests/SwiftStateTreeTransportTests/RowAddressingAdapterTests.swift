@@ -163,7 +163,7 @@ private final class RowAddressingClient {
 
 private struct RowAddressingRun {
     let keeper: LandKeeper<RowAddressingState>
-    let adapter: TransportAdapter<RowAddressingState>
+    let adapter: TransportAdapter
     let frames: RowAddressingFrames
     let script: RowAddressingScript
     let encoding: RowAddressingEncoding
@@ -188,7 +188,7 @@ private struct RowAddressingRun {
         let keeper = LandKeeper(
             definition: rowAddressingLand(script), initialState: initial, enableLiveStateHashRecording: recording, autoStartLoops: false
         )
-        let adapter = TransportAdapter<RowAddressingState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: frames,
             landID: "row-addressing",
@@ -837,7 +837,7 @@ private func configuredAdapter(
         definition: rowAddressingLand(RowAddressingScript()), initialState: RowAddressingState(),
         enableLiveStateHashRecording: false, autoStartLoops: false
     )
-    let adapter = TransportAdapter<RowAddressingState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: RowAddressingFrames(),
         landID: "row-addressing",

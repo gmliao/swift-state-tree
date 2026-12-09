@@ -102,7 +102,7 @@ struct ReevaluationMonitorStateTextTests {
         config.syncTablesEnabled = true
         config.typedLeafValuesEnabled = true
         let transport = StateTextTransport()
-        let adapter = TransportAdapter<ReevaluationMonitorState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "reevaluation-monitor:state-text",

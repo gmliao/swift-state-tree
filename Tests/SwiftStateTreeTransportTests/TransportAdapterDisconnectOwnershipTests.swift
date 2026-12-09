@@ -15,7 +15,7 @@ struct DisconnectOwnershipTestState: StateNodeProtocol {
     var ticks: Int = 0
 }
 
-private func makeAdapter() async -> (TransportAdapter<DisconnectOwnershipTestState>, LandKeeper<DisconnectOwnershipTestState>) {
+private func makeAdapter() async -> (TransportAdapter, LandKeeper<DisconnectOwnershipTestState>) {
     let definition = Land("disconnect-ownership", using: DisconnectOwnershipTestState.self) {
         AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
         Rules {
@@ -26,7 +26,7 @@ private func makeAdapter() async -> (TransportAdapter<DisconnectOwnershipTestSta
     }
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: DisconnectOwnershipTestState())
-    let adapter = TransportAdapter<DisconnectOwnershipTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "disconnect-ownership"
@@ -37,11 +37,11 @@ private func makeAdapter() async -> (TransportAdapter<DisconnectOwnershipTestSta
 }
 
 private func join(
-    _ adapter: TransportAdapter<DisconnectOwnershipTestState>,
+    _ adapter: TransportAdapter,
     session: SessionID,
     client: ClientID,
     player: PlayerID
-) async throws -> TransportAdapter<DisconnectOwnershipTestState>.JoinResult {
+) async throws -> TransportAdapter.JoinResult {
     await adapter.onConnect(sessionID: session, clientID: client)
     let result = try await adapter.performJoin(
         playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev-\(client.rawValue)", metadata: [:]),

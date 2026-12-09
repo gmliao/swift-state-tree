@@ -34,7 +34,7 @@ private actor CrossLandConnection: WebSocketConnection {
 }
 
 private struct CrossLandRoom {
-    let adapter: TransportAdapter<CrossLandTestState>
+    let adapter: TransportAdapter
     let session: SessionID
     let connection: CrossLandConnection
 }
@@ -50,7 +50,7 @@ private func makeRoom(
         Rules {}
     }
     let keeper = LandKeeper<CrossLandTestState>(definition: definition, initialState: CrossLandTestState())
-    let adapter = TransportAdapter<CrossLandTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "cross-land:\(name)",

@@ -103,7 +103,7 @@ private func recordKeyNormalizationRun(
     case .opcodeJsonArray: .opcode
     case .messagepack: .messagepack
     }
-    let adapter = TransportAdapter<KeyNormalizationState>(
+    let adapter = TransportAdapter(
         keeper: keeper, transport: transport, landID: keyNormalizationLandID, encodingConfig: config
     )
     await transport.setDelegate(adapter)

@@ -146,7 +146,7 @@ private actor DebugFreezeRecordingTransport: Transport {
 private struct Fixture {
     let transport = DebugFreezeRecordingTransport()
     let keeper: LandKeeper<DebugFreezeAdapterState>
-    let adapter: TransportAdapter<DebugFreezeAdapterState>
+    let adapter: TransportAdapter
     let alice = (session: SessionID("s-alice"), client: ClientID("c-alice"), player: PlayerID("alice"))
     let bob = (session: SessionID("s-bob"), client: ClientID("c-bob"), player: PlayerID("bob"))
 
@@ -157,7 +157,7 @@ private struct Fixture {
             definition: makeDefinition(),
             initialState: DebugFreezeAdapterState()
         )
-        adapter = TransportAdapter<DebugFreezeAdapterState>(
+        adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "debug-freeze-adapter",
@@ -837,14 +837,14 @@ struct TransportAdapterDebugFreezeTests {
         try await f.update(headline: "second-freeze", score: 9)
         let second = try await f.adapter.debugFreeze()
         let published = try #require(await f.adapter.debugFreezeState.settled)
-        #expect(published.state.headline == "second-freeze")
+        #expect((published.state as? DebugFreezeAdapterState)?.headline == "second-freeze")
 
         firstSettle.open()
         await #expect(throws: DebugFreezeError.released) {
             try await first.value
         }
         let after = try #require(await f.adapter.debugFreezeState.settled, "the old settle cleared the new result")
-        #expect(after.state.headline == "second-freeze", "the old settle wrote over the new result")
+        #expect((after.state as? DebugFreezeAdapterState)?.headline == "second-freeze", "the old settle wrote over the new result")
         #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
         await f.adapter.installHolds(nil)
         _ = await f.adapter.debugResume(freezeToken: second.freezeToken)
@@ -879,7 +879,7 @@ struct TransportAdapterDebugFreezeTests {
         try await f.update(headline: "second-freeze", score: 9)
         let second = try await f.adapter.debugFreeze()
         let published = try #require(await f.adapter.debugFreezeState.settled)
-        #expect(published.state.headline == "second-freeze")
+        #expect((published.state as? DebugFreezeAdapterState)?.headline == "second-freeze")
 
         // Only the publish's ticket check keeps the first settle's copy out.
         firstPublish.open()
@@ -887,7 +887,7 @@ struct TransportAdapterDebugFreezeTests {
             try await first.value
         }
         let after = try #require(await f.adapter.debugFreezeState.settled, "the old settle cleared the new result")
-        #expect(after.state.headline == "second-freeze", "the old settle wrote over the new result")
+        #expect((after.state as? DebugFreezeAdapterState)?.headline == "second-freeze", "the old settle wrote over the new result")
         #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
         await f.adapter.installHolds(nil)
         _ = await f.adapter.debugResume(freezeToken: second.freezeToken)
@@ -949,7 +949,7 @@ struct TransportAdapterDebugFreezeTests {
 
         let freeze = try await f.adapter.debugFreeze()
         #expect(await !f.isStillDirty(), "the settle committed")
-        #expect(try #require(await f.adapter.debugFreezeState.settled).state.headline == "unsettled")
+        #expect((try #require(await f.adapter.debugFreezeState.settled).state as? DebugFreezeAdapterState)?.headline == "unsettled")
         _ = await f.adapter.debugResume(freezeToken: freeze.freezeToken)
     }
 

@@ -61,7 +61,7 @@ private func landCellConfig(tables: Bool, perPlayerTables: Bool, dirtyTracking: 
 /// A land and its adapter, driven one step at a time.
 private struct LandCellRun<State: StateNodeProtocol> {
     let keeper: LandKeeper<State>
-    let adapter: TransportAdapter<State>
+    let adapter: TransportAdapter
     let transport: LandCellTransport
 
     init(
@@ -76,7 +76,7 @@ private struct LandCellRun<State: StateNodeProtocol> {
         transport = LandCellTransport()
         // No sync loop: syncs happen only where the script asks, so runs are comparable.
         keeper = LandKeeper<State>(definition: definition, initialState: State(), autoStartLoops: false)
-        adapter = TransportAdapter<State>(
+        adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: landID,

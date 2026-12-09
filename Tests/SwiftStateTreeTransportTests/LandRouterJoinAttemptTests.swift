@@ -149,7 +149,7 @@ private struct AttemptHarness {
     let router: LandRouter<JoinAttemptState>
     let container: LandContainer<JoinAttemptState>
 
-    var adapter: TransportAdapter<JoinAttemptState> { container.transportAdapter }
+    var adapter: TransportAdapter { container.transportAdapter }
     var keeper: LandKeeper<JoinAttemptState> { container.keeper }
 
     static func make() async throws -> AttemptHarness {

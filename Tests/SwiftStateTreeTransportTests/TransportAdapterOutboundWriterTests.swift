@@ -165,7 +165,7 @@ struct TransportAdapterOutboundWriterTests {
     func oldGenerationFramesAreDropped() async throws {
         let transport = WebSocketTransport()
         let keeper = LandKeeper<WriterTestState>(definition: writerLand("writer-gen"), initialState: WriterTestState())
-        let adapter = TransportAdapter<WriterTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "writer-gen",
@@ -208,7 +208,7 @@ struct TransportAdapterOutboundWriterTests {
         // No generations: BlockingTransport is not a WebSocketTransport.
         let transport = BlockingTransport()
         let keeper = LandKeeper<WriterTestState>(definition: writerLand("writer-ended"), initialState: WriterTestState())
-        let adapter = TransportAdapter<WriterTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "writer-ended",
@@ -241,7 +241,7 @@ struct TransportAdapterOutboundWriterTests {
     func ceilingDropDisconnectsAddressedSessions() async throws {
         let transport = BlockingTransport()
         let keeper = LandKeeper<WriterTestState>(definition: writerLand("writer-ceiling"), initialState: WriterTestState())
-        let adapter = TransportAdapter<WriterTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "writer-ceiling",
@@ -309,7 +309,7 @@ struct TransportAdapterOutboundWriterTests {
     func teardownDrainsQueuedFrames() async throws {
         let transport = BlockingTransport()
         let keeper = LandKeeper<WriterTestState>(definition: writerLand("writer-teardown"), initialState: WriterTestState())
-        let adapter = TransportAdapter<WriterTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "writer-teardown",
@@ -357,7 +357,7 @@ struct TransportAdapterOutboundWriterTests {
         let transport = BlockingTransport()
         let keeper = LandKeeper<WriterTestState>(definition: writerLand("writer-stuck"), initialState: WriterTestState())
         let destroyed = OrderedSendFlag()
-        let adapter = TransportAdapter<WriterTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "writer-stuck",
@@ -396,10 +396,10 @@ struct TransportAdapterOutboundWriterTests {
     @Test("the writer's consumer does not keep the adapter alive")
     func consumerDoesNotRetainAdapter() async throws {
         let transport = WebSocketTransport()
-        weak var weakAdapter: TransportAdapter<WriterTestState>?
+        weak var weakAdapter: TransportAdapter?
         do {
             let keeper = LandKeeper<WriterTestState>(definition: writerLand("writer-lifetime"), initialState: WriterTestState())
-            let adapter = TransportAdapter<WriterTestState>(
+            let adapter = TransportAdapter(
                 keeper: keeper,
                 transport: transport,
                 landID: "writer-lifetime",

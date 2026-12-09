@@ -72,7 +72,7 @@ struct RecordHeaderPayloadEncodingTests {
             let keeper = LandKeeper<HeaderEncodingState>(
                 definition: headerEncodingLand(), initialState: HeaderEncodingState(), autoStartLoops: false, landID: "header-encoding:2"
             )
-            let adapter = TransportAdapter<HeaderEncodingState>(
+            let adapter = TransportAdapter(
                 keeper: keeper, transport: VerifierTransport(), landID: "header-encoding:2", encodingConfig: config
             )
             #expect(adapter.payloadEncodingForRecord == expected, "\(config.message)")

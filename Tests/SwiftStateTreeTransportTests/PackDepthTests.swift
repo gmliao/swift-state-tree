@@ -128,14 +128,14 @@ private func makeDeepStateLand(levels: Int) -> LandDefinition<PackDepthState> {
 /// One `PackDepthState` land with one joined session, on MessagePack.
 private struct DeepStateLand {
     let keeper: LandKeeper<PackDepthState>
-    let adapter: TransportAdapter<PackDepthState>
+    let adapter: TransportAdapter
     let transport: UntypedPayloadTransport
 
     static func make(levels: Int) async throws -> DeepStateLand {
         let definition = makeDeepStateLand(levels: levels)
         let transport = UntypedPayloadTransport()
         let keeper = LandKeeper<PackDepthState>(definition: definition, initialState: PackDepthState())
-        let adapter = TransportAdapter<PackDepthState>(
+        let adapter = TransportAdapter(
             keeper: keeper, transport: transport, landID: definition.id, encodingConfig: .messagepack)
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)

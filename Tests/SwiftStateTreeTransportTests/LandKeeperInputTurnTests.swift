@@ -204,7 +204,7 @@ private final class InputTurnSwitch: @unchecked Sendable {
 
 private struct InputTurnFixture {
     let keeper: LandKeeper<InputTurnTestState>
-    let adapter: TransportAdapter<InputTurnTestState>
+    let adapter: TransportAdapter
     let transport: InputTurnTransport
     let log = InputTurnLog()
     let session = SessionID("input-turn-session")
@@ -219,7 +219,7 @@ private struct InputTurnFixture {
             enableLiveStateHashRecording: recording,
             autoStartLoops: false
         )
-        let adapter = TransportAdapter<InputTurnTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "input-turn-test",

@@ -75,7 +75,7 @@ private actor InitRecordTransport: Transport {
 
 private struct InitRecordFixture {
     let keeper: LandKeeper<InitRecordTestState>
-    let adapter: TransportAdapter<InitRecordTestState>
+    let adapter: TransportAdapter
 
     /// A recording keeper whose OnInitialize resolver waits at a gate. With
     /// `transportBeforeInitialize`, the adapter is attached while the resolver waits, so
@@ -98,7 +98,7 @@ private struct InitRecordFixture {
         } else {
             #expect(await gate.waitForArrivals(1), "the resolver is waiting")
         }
-        let adapter = TransportAdapter<InitRecordTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: InitRecordTransport(),
             landID: landID

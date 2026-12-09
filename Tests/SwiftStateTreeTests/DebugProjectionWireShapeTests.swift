@@ -54,7 +54,7 @@ func debugProjectionUsesWireShapeForFixedPoint(tables: Bool) async throws {
         initialState: DebugProjectionWireShapeState()
     )
     let transport = WireShapeRecordingTransport()
-    let adapter = TransportAdapter<DebugProjectionWireShapeState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "debug-projection-wire-shape",

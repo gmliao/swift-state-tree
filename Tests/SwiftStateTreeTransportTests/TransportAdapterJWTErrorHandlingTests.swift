@@ -33,7 +33,7 @@ func testJoinFailsWithoutAuthInfoWhenRequired() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<JWTErrorTestState>(definition: definition, initialState: JWTErrorTestState())
-    let adapter = TransportAdapter<JWTErrorTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "jwt-error-test",
@@ -88,7 +88,7 @@ func testJWTPayloadClearedOnDisconnectWithReconnect() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<JWTErrorTestState>(definition: definition, initialState: JWTErrorTestState())
-    let adapter = TransportAdapter<JWTErrorTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "jwt-error-test",
@@ -153,7 +153,7 @@ func testJoinRequestMismatchedLandIDInJWTErrorSuite() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<JWTErrorTestState>(definition: definition, initialState: JWTErrorTestState())
-    let adapter = TransportAdapter<JWTErrorTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "jwt-error-test",
@@ -207,7 +207,7 @@ func testDuplicateJoinRequests() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<JWTErrorTestState>(definition: definition, initialState: JWTErrorTestState())
-    let adapter = TransportAdapter<JWTErrorTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "jwt-error-test",

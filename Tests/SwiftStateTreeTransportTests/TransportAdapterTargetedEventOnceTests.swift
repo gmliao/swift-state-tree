@@ -77,7 +77,7 @@ private actor TargetedOnceRecordingTransport: Transport {
 
 private struct TargetedOnceFixture {
     let keeper: LandKeeper<TargetedOnceTestState>
-    let adapter: TransportAdapter<TargetedOnceTestState>
+    let adapter: TransportAdapter
     let transport: TargetedOnceRecordingTransport
     let session = SessionID("to-session")
     let client = ClientID("to-client")
@@ -100,7 +100,7 @@ private struct TargetedOnceFixture {
         }
         let transport = TargetedOnceRecordingTransport()
         let keeper = LandKeeper<TargetedOnceTestState>(definition: definition, initialState: TargetedOnceTestState())
-        let adapter = TransportAdapter<TargetedOnceTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "targeted-once-test",

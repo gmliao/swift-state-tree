@@ -27,7 +27,7 @@ private actor FrameRecordingTransport: Transport {
 /// A land and its adapter, ticked and synced by the script.
 private struct FrameIdentityRun<State: StateNodeProtocol> {
     let keeper: LandKeeper<State>
-    let adapter: TransportAdapter<State>
+    let adapter: TransportAdapter
     let transport: FrameRecordingTransport
 
     init(
@@ -50,7 +50,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         )
         config.syncTablesEnabled = tables
         config.perPlayerSyncTablesEnabled = perPlayerTables
-        adapter = TransportAdapter<State>(
+        adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: landID,

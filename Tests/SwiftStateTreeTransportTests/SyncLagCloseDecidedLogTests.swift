@@ -50,7 +50,7 @@ final class LifecycleLines: @unchecked Sendable {
 @Suite("Sync lag: the syncLagCloseDecided line (#490)", .timeLimit(.minutes(1)))
 struct SyncLagCloseDecidedLogTests {
     fileprivate struct Fixture {
-        let adapter: TransportAdapter<SyncLagTestState>
+        let adapter: TransportAdapter
         let keeper: LandKeeper<SyncLagTestState>
         let transport: WebSocketTransport
         let connection: RecordingCloseConnection
@@ -99,7 +99,7 @@ struct SyncLagCloseDecidedLogTests {
     fileprivate func makeFixture(gate: TestGate, closed: TestGate) async throws -> Fixture {
         let transport = WebSocketTransport()
         let keeper = LandKeeper<SyncLagTestState>(definition: syncLagTestLand(), initialState: SyncLagTestState())
-        let adapter = TransportAdapter<SyncLagTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "sync-lag-test",

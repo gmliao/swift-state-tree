@@ -112,7 +112,7 @@ struct HybridEventFrameGoldenTests {
         env.perPlayerSyncTables = false
         env.typedLeafValues = true
         let transport = HybridGoldenTransport()
-        let adapter = TransportAdapter<HybridGoldenState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "hybrid-event-frames",

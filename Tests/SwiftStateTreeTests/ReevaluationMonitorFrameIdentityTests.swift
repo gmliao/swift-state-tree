@@ -123,7 +123,7 @@ struct ReevaluationMonitorFrameIdentityTests {
             // typed leaf values off are covered by SyncTablesByteIdentityTests.
             config.typedLeafValuesEnabled = true
             let transport = MonitorFrameTransport()
-            let adapter = TransportAdapter<ReevaluationMonitorState>(
+            let adapter = TransportAdapter(
                 keeper: keeper,
                 transport: transport,
                 landID: "reevaluation-monitor:frame-identity",

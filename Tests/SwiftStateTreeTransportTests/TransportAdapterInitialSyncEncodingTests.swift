@@ -194,7 +194,7 @@ func testTransportAdapterInitialSyncJsonObjectIncludesBroadcastAndPerPlayer() as
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: InitialSyncEncodingTestState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .jsonObject)
-    let adapter = TransportAdapter<InitialSyncEncodingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "encoding-test",
@@ -246,7 +246,7 @@ func testTransportAdapterInitialSyncOpcodeIncludesBroadcastAndPerPlayer() async 
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: InitialSyncEncodingTestState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray)
-    let adapter = TransportAdapter<InitialSyncEncodingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "encoding-test",
@@ -296,7 +296,7 @@ func testTransportAdapterUsesPlayerSlotInOpcodeEncoding() async throws {
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: InitialSyncEncodingTestState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray)
-    let adapter = TransportAdapter<InitialSyncEncodingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "playerSlot-test",
@@ -399,7 +399,7 @@ func testTransportAdapterFirstSyncIncludesNestedPositionV() async throws {
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: NestedInitialSyncState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .jsonObject)
-    let adapter = TransportAdapter<NestedInitialSyncState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "nested-first-sync-test",
@@ -465,7 +465,7 @@ func testTransportAdapterDiffAfterFirstSyncKeepsNestedPositionV() async throws {
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: NestedInitialSyncState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .jsonObject)
-    let adapter = TransportAdapter<NestedInitialSyncState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "nested-diff-shape-test",
@@ -572,7 +572,7 @@ func testTransportAdapterSendsDiffAfterIncrementActionJsonObject() async throws 
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: ActionSyncCounterState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .jsonObject)
-    let adapter = TransportAdapter<ActionSyncCounterState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "action-sync-counter",
@@ -641,7 +641,7 @@ func testTransportAdapterSendsDiffAfterIncrementActionOpcodeJsonArray() async th
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: ActionSyncCounterState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray)
-    let adapter = TransportAdapter<ActionSyncCounterState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "action-sync-counter-opcode",

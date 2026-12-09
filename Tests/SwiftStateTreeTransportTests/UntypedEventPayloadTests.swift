@@ -92,7 +92,7 @@ actor UntypedPayloadTransport: Transport {
 /// One land on its own keeper and adapter, with one joined session.
 struct UntypedPayloadLand {
     let keeper: LandKeeper<UntypedPayloadState>
-    let adapter: TransportAdapter<UntypedPayloadState>
+    let adapter: TransportAdapter
     let transport: UntypedPayloadTransport
     let encoding: UntypedPayloadEncoding
     static let session = SessionID("s1")
@@ -107,7 +107,7 @@ struct UntypedPayloadLand {
         let transport = UntypedPayloadTransport()
         let keeper = LandKeeper<UntypedPayloadState>(
             definition: definition, initialState: UntypedPayloadState(), services: services)
-        let adapter = TransportAdapter<UntypedPayloadState>(
+        let adapter = TransportAdapter(
             keeper: keeper, transport: transport, landID: definition.id, encodingConfig: encoding.config)
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)

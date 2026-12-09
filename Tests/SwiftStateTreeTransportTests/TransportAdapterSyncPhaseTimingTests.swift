@@ -49,10 +49,10 @@ private func envConfig(profiling: TransportProfilingConfig?) -> TransportEnvConf
 }
 
 /// Joins one player, changes the state, and runs one sync cycle; returns the adapter.
-private func runOneCycle(_ id: String, profiling: TransportProfilingConfig?) async throws -> TransportAdapter<PhaseTimingState> {
+private func runOneCycle(_ id: String, profiling: TransportProfilingConfig?) async throws -> TransportAdapter {
     let transport = BlockingTransport()
     let keeper = LandKeeper<PhaseTimingState>(definition: phaseTimingLand(id), initialState: PhaseTimingState())
-    let adapter = TransportAdapter<PhaseTimingState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: id,

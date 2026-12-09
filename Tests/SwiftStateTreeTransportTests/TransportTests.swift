@@ -66,7 +66,7 @@ func testTransportAdapterForwardsEvents() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<TestState>(definition: definition, initialState: TestState())
-    let adapter = TransportAdapter<TestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "test-land",
@@ -135,7 +135,7 @@ func testTransportAdapterConnectionLifecycle() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<TestState>(definition: definition, initialState: TestState())
-    let adapter = TransportAdapter<TestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "test-land",
@@ -192,7 +192,7 @@ func testTransportAdapterSendEvent() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<TestState>(definition: definition, initialState: TestState())
-    let adapter = TransportAdapter<TestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "test-land",
@@ -254,7 +254,7 @@ func testTransportAdapterSyncNow() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<TestState>(definition: definition, initialState: TestState())
-    let adapter = TransportAdapter<TestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "test-land",

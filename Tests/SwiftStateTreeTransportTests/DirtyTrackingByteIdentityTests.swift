@@ -115,7 +115,7 @@ actor DirtyIdentityRecordingTransport: Transport {
 /// A land and its adapter, driven one step at a time.
 struct DirtyIdentityRun {
     let keeper: LandKeeper<DirtyIdentityState>
-    let adapter: TransportAdapter<DirtyIdentityState>
+    let adapter: TransportAdapter
     let transport: DirtyIdentityRecordingTransport
 
     init(envConfig: TransportEnvConfig, encoding: TransportEncodingConfig, pathHashes: [String: UInt32]? = nil) async {
@@ -128,7 +128,7 @@ struct DirtyIdentityRun {
             // No sync loop: syncs happen only where the script asks, so runs are comparable.
             autoStartLoops: false
         )
-        adapter = TransportAdapter<DirtyIdentityState>(
+        adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: landID,

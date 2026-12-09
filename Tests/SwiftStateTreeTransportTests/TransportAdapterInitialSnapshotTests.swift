@@ -36,7 +36,7 @@ struct TransportAdapterInitialSnapshotTests {
         
         let transport = WebSocketTransport()
         let keeper = LandKeeper<InitialSnapshotTestState>(definition: definition, initialState: InitialSnapshotTestState())
-        let adapter = TransportAdapter<InitialSnapshotTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "snapshot-test"
@@ -87,7 +87,7 @@ struct TransportAdapterInitialSnapshotTests {
         
         let transport = WebSocketTransport()
         let keeper = LandKeeper<InitialSnapshotTestState>(definition: definition, initialState: InitialSnapshotTestState())
-        let adapter = TransportAdapter<InitialSnapshotTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "snapshot-test"

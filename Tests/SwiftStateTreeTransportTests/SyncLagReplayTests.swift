@@ -66,7 +66,7 @@ private func recordSyncLagCase(_ lagCase: SyncLagReplayCase, path: String) async
     )
     let recorder = try #require(await keeper.getReevaluationRecorder())
     let transport = VerifierTransport()
-    let adapter = TransportAdapter<TurnBoundaryState>(
+    let adapter = TransportAdapter(
         keeper: keeper, transport: transport, landID: syncLagReplayLandID,
         encodingConfig: TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray, syncSequence: true)
     )

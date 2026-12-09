@@ -68,7 +68,7 @@ func testMultipleSessionsJoinInRapidSuccession() async throws {
         definition: definition,
         initialState: ConcurrencyTestState()
     )
-    let adapter = TransportAdapter<ConcurrencyTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "concurrency-test",
@@ -152,7 +152,7 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
         definition: definition,
         initialState: ConcurrencyTestState()
     )
-    let adapter = TransportAdapter<ConcurrencyTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "concurrency-test",
@@ -259,7 +259,7 @@ func testRapidConnectDisconnect() async throws {
         definition: definition,
         initialState: ConcurrencyTestState()
     )
-    let adapter = TransportAdapter<ConcurrencyTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "concurrency-test",
@@ -345,7 +345,7 @@ func testJoinDuringLeave() async throws {
         definition: definition,
         initialState: ConcurrencyTestState()
     )
-    let adapter = TransportAdapter<ConcurrencyTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "concurrency-test",
@@ -445,7 +445,7 @@ func testRapidLeaveAndJoin() async throws {
         definition: definition,
         initialState: ConcurrencyTestState()
     )
-    let adapter = TransportAdapter<ConcurrencyTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "concurrency-test",

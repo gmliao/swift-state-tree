@@ -185,7 +185,7 @@ private func runBroadcastCycle(_ testCase: MergedBroadcastCase) async throws -> 
         definition: makeMergedBroadcastDefinition(),
         initialState: MergedBroadcastTestState()
     )
-    let adapter = TransportAdapter<MergedBroadcastTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "merged-broadcast-test",

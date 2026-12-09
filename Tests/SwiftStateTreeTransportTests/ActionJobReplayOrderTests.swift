@@ -173,7 +173,7 @@ struct ActionJobReplayOrderTests {
             landID: landID
         )
         let transport = ReplayOrderTransport()
-        let adapter = TransportAdapter<ReplayOrderJobState>(
+        let adapter = TransportAdapter(
             keeper: keeper, transport: transport, landID: landID
         )
         await transport.setDelegate(adapter)

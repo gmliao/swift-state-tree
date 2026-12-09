@@ -50,7 +50,7 @@ private actor SyncStreamTransport: Transport {
 
 private struct SyncStreamFixture<S: StateNodeProtocol> {
     let keeper: LandKeeper<S>
-    let adapter: TransportAdapter<S>
+    let adapter: TransportAdapter
     let session = SessionID("sst-session")
     let client = ClientID("sst-client")
     let player = PlayerID("sst-player")
@@ -85,16 +85,16 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
             autoStartLoops: false
         )
         let transport = SyncStreamTransport()
-        let adapter: TransportAdapter<S>
+        let adapter: TransportAdapter
         if let encoder {
-            adapter = TransportAdapter<S>(
+            adapter = TransportAdapter(
                 keeper: keeper,
                 transport: transport,
                 landID: "sync-stream-test",
                 stateUpdateEncoder: encoder
             )
         } else {
-            adapter = TransportAdapter<S>(
+            adapter = TransportAdapter(
                 keeper: keeper,
                 transport: transport,
                 landID: "sync-stream-test",

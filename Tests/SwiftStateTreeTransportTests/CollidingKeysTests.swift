@@ -93,7 +93,7 @@ struct CollidingKeysTests {
         }
         let transport = CollidingKeysTransport()
         let keeper = LandKeeper<CollidingKeysState>(definition: definition, initialState: CollidingKeysState())
-        let adapter = TransportAdapter<CollidingKeysState>(keeper: keeper, transport: transport, landID: "colliding-keys-test")
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "colliding-keys-test")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         let session = SessionID("s1"), client = ClientID("c1")

@@ -50,7 +50,7 @@ struct JoinPlayerIdentityTests {
 
     @Test("joinIdentityRejection: a token for another player, or no token on a land that authenticates players")
     func rejectionRule() {
-        typealias A = TransportAdapter<RouterTestState>
+        typealias A = TransportAdapter
         for authenticates in [true, false] {
             #expect(A.joinIdentityRejection(requestedPlayerID: "p2", authInfo: token, authenticatesPlayers: authenticates) == .tokenMismatch(tokenPlayerID: "p1"))
             #expect(A.joinIdentityRejection(requestedPlayerID: "p1", authInfo: token, authenticatesPlayers: authenticates) == nil)
@@ -148,7 +148,7 @@ struct JoinPlayerIdentityTests {
 
     // MARK: Legacy adapter path
 
-    private func legacyAdapter(authenticatesPlayers: Bool = false) async -> (TransportAdapter<RouterTestState>, LandKeeper<RouterTestState>, WebSocketTransport) {
+    private func legacyAdapter(authenticatesPlayers: Bool = false) async -> (TransportAdapter, LandKeeper<RouterTestState>, WebSocketTransport) {
         let definition = Land("identity-legacy", using: RouterTestState.self) {
             Rules {
                 OnJoin { state, ctx in
@@ -158,7 +158,7 @@ struct JoinPlayerIdentityTests {
         }
         let transport = WebSocketTransport()
         let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
-        let adapter = TransportAdapter<RouterTestState>(keeper: keeper, transport: transport, landID: "identity-legacy", authenticatesPlayers: authenticatesPlayers, enableLegacyJoin: true)
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "identity-legacy", authenticatesPlayers: authenticatesPlayers, enableLegacyJoin: true)
         await keeper.setTransport(adapter)
         await transport.setDelegate(adapter)
         return (adapter, keeper, transport)
@@ -284,7 +284,7 @@ struct JoinByNameOnTheWireTests {
         let definition = Land("identity-guest", using: RouterTestState.self) { Rules {} }
         let transport = WebSocketTransport()
         let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
-        let adapter = TransportAdapter<RouterTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper, transport: transport, landID: "identity-guest",
             createGuestSession: { sessionID, _ in PlayerSession(playerID: "guest-\(sessionID.rawValue)", isVerified: true) }
         )
@@ -359,7 +359,7 @@ struct JoinByNameOnTheWireTests {
         let container = try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: RouterTestState(), metadata: [:])
         let adapter = container.transportAdapter
         let other = AuthenticatedInfo(playerID: "b")
-        func join(_ n: Int, verified: Bool) async throws -> TransportAdapter<RouterTestState>.JoinResult? {
+        func join(_ n: Int, verified: Bool) async throws -> TransportAdapter.JoinResult? {
             await adapter.onConnect(sessionID: SessionID("s\(n)"), clientID: ClientID("c\(n)"))
             return try await adapter.performJoin(
                 playerSession: PlayerSession(playerID: "a", isVerified: verified),
@@ -408,7 +408,7 @@ struct JoinByNameOnTheWireTests {
         }
         let transport = WebSocketTransport()
         let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
-        let adapter = TransportAdapter<RouterTestState>(keeper: keeper, transport: transport, landID: "identity-legacy", enableLegacyJoin: true)
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "identity-legacy", enableLegacyJoin: true)
         await keeper.setTransport(adapter)
         await transport.setDelegate(adapter)
         func legacyJoin() -> Data {
@@ -449,10 +449,10 @@ struct JoinByNameOnTheWireTests {
 /// a verified one.
 @Suite("A connect replaces the authentication cached for its session ID (#1159)", .timeLimit(.minutes(1)))
 struct ConnectReplacesCachedAuthenticationTests {
-    private func makeAdapter() async -> (LandKeeper<RouterTestState>, TransportAdapter<RouterTestState>) {
+    private func makeAdapter() async -> (LandKeeper<RouterTestState>, TransportAdapter) {
         let definition = Land("identity-cache", using: RouterTestState.self) { Rules {} }
         let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
-        let adapter = TransportAdapter<RouterTestState>(keeper: keeper, transport: WebSocketTransport(), landID: "identity-cache")
+        let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "identity-cache")
         return (keeper, adapter)
     }
 

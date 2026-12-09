@@ -42,7 +42,7 @@ private func requestedSyncTurnLand() -> LandDefinition<RequestedSyncTurnState> {
 
 private struct RequestedSyncTurnFixture {
     let keeper: LandKeeper<RequestedSyncTurnState>
-    let adapter: TransportAdapter<RequestedSyncTurnState>
+    let adapter: TransportAdapter
     let transport: BlockingTransport
     let session = SessionID("rst-session")
     let client = ClientID("rst-client")
@@ -66,8 +66,8 @@ private struct RequestedSyncTurnFixture {
     static func makeAdapter(
         keeper: LandKeeper<RequestedSyncTurnState>,
         transport: BlockingTransport
-    ) -> TransportAdapter<RequestedSyncTurnState> {
-        TransportAdapter<RequestedSyncTurnState>(
+    ) -> TransportAdapter {
+        TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "requested-sync-turn",

@@ -103,7 +103,7 @@ func syncLagTestLand() -> LandDefinition<SyncLagTestState> {
 @Suite("Sync lag: the adapter")
 struct TransportAdapterSyncLagTests {
     struct Fixture {
-        let adapter: TransportAdapter<SyncLagTestState>
+        let adapter: TransportAdapter
         let keeper: LandKeeper<SyncLagTestState>
         let transport: Opcode107RecordingTransport
         let clock: SyncLagManualClock
@@ -203,7 +203,7 @@ struct TransportAdapterSyncLagTests {
         var initial = SyncLagTestState()
         initial.fragile.token = fragileToken
         let keeper = LandKeeper<SyncLagTestState>(definition: definition, initialState: initial)
-        let adapter = TransportAdapter<SyncLagTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "sync-lag-test",
@@ -333,7 +333,7 @@ struct TransportAdapterSyncLagTests {
 
     @Test("The standalone firstSync's commit is the attempt's initialSyncCommitted, with no flip (#555)")
     func standaloneFirstSyncCommitIsInitialSyncCommitted() async throws {
-        typealias Key = TransportAdapter<SyncLagTestState>.JoinAttemptKey
+        typealias Key = TransportAdapter.JoinAttemptKey
         // Opt-in: without it the commit records nothing.
         let plain = try await makeFixture()
         #expect(try await plain.stateFrames().map(\.op) == [1])

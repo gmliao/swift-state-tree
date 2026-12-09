@@ -195,7 +195,7 @@ func makeGatedVerifierLand() -> LandDefinition<VerifierState> {
 
 struct VerifierFixture {
     let keeper: LandKeeper<VerifierState>
-    let adapter: TransportAdapter<VerifierState>
+    let adapter: TransportAdapter
     /// The land the fixture records, and its replay rebuilds.
     var definition = makeVerifierLand()
     /// Joins go through the adapter's in-turn router path (`performJoin`), as a hosted land's do.
@@ -223,16 +223,16 @@ struct VerifierFixture {
             autoStartLoops: false
         )
         let transport = VerifierTransport()
-        let adapter: TransportAdapter<VerifierState>
+        let adapter: TransportAdapter
         if let encoder {
-            adapter = TransportAdapter<VerifierState>(
+            adapter = TransportAdapter(
                 keeper: keeper,
                 transport: transport,
                 landID: "sync-output-verifier-test",
                 stateUpdateEncoder: encoder
             )
         } else {
-            adapter = TransportAdapter<VerifierState>(
+            adapter = TransportAdapter(
                 keeper: keeper,
                 transport: transport,
                 landID: "sync-output-verifier-test",
@@ -267,7 +267,7 @@ struct VerifierFixture {
         env.useSyncTables = true
         if let perPlayerTables { env.perPlayerSyncTables = perPlayerTables }
         let transport = VerifierTransport()
-        let adapter = TransportAdapter<VerifierState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "sync-output-verifier-test",

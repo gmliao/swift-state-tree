@@ -125,7 +125,7 @@ private struct OrderedSendMember {
 
 private struct OrderedSendFixture {
     let keeper: LandKeeper<OrderedSendTestState>
-    let adapter: TransportAdapter<OrderedSendTestState>
+    let adapter: TransportAdapter
     let transport: WebSocketTransport
     let members: [OrderedSendMember]
 
@@ -155,7 +155,7 @@ private struct OrderedSendFixture {
             initialState: OrderedSendTestState()
         )
         let transport = WebSocketTransport()
-        let adapter = TransportAdapter<OrderedSendTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "ordered-send-test",
@@ -446,7 +446,7 @@ struct TransportAdapterOrderedSendTests {
             }
         }
         let keeper = LandKeeper<OrderedSendTestState>(definition: definition, initialState: OrderedSendTestState())
-        let adapter = TransportAdapter<OrderedSendTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "ordered-send-mixed-blocked",
@@ -538,7 +538,7 @@ struct TransportAdapterOrderedSendTests {
             }
         }
         let keeper = LandKeeper<OrderedSendTestState>(definition: definition, initialState: OrderedSendTestState())
-        let adapter = TransportAdapter<OrderedSendTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "ordered-send-blocking",

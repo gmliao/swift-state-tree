@@ -157,7 +157,7 @@ enum DecodeOnceCodec: Sendable, CustomTestStringConvertible {
 
 private struct DecodeOnceFixture {
     let keeper: LandKeeper<DecodeOnceState>
-    let adapter: TransportAdapter<DecodeOnceState>
+    let adapter: TransportAdapter
     let sent: DecodeOnceFrames
     let choice: DecodeOnceCodec
     let session = SessionID("s-decode-once")
@@ -269,7 +269,7 @@ private func makeFixture(_ choice: DecodeOnceCodec, legacyJoin: Bool = false, ti
         enableLiveStateHashRecording: recording,
         autoStartLoops: !tick
     )
-    let adapter: TransportAdapter<DecodeOnceState>
+    let adapter: TransportAdapter
     if let config = choice.config {
         adapter = TransportAdapter(keeper: keeper, transport: sent, landID: "decode-once", enableLegacyJoin: legacyJoin, encodingConfig: config)
     } else {

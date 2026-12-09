@@ -70,7 +70,7 @@ private struct TimeoutHarness {
     let container: LandContainer<JoinTimeoutState>
     let metrics = JoinTimeoutMetrics()
 
-    var adapter: TransportAdapter<JoinTimeoutState> { container.transportAdapter }
+    var adapter: TransportAdapter { container.transportAdapter }
 
     static func make(budget: Duration) async throws -> TimeoutHarness {
         let definition = Land("join-timeout", using: JoinTimeoutState.self) {

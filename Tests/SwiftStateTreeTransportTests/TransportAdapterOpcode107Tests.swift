@@ -75,7 +75,7 @@ func testTransportAdapterOnlyMergesBroadcastEventsIntoOpcode107() async throws {
     let transport = Opcode107RecordingTransport()
     let keeper = LandKeeper<Opcode107TestState>(definition: definition, initialState: Opcode107TestState())
     let encodingConfig = TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack)
-    let adapter = TransportAdapter<Opcode107TestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "opcode107-test",
@@ -173,7 +173,7 @@ func testSendEventFallbackWhenBodyEncodingFails() async throws {
     let transport = Opcode107RecordingTransport()
     let keeper = LandKeeper<Opcode107TestState>(definition: definition, initialState: Opcode107TestState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .opcodeMessagePack)
-    let adapter = TransportAdapter<Opcode107TestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "opcode107-fallback-test",

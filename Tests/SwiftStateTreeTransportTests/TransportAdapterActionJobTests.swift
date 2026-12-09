@@ -149,7 +149,7 @@ private actor AdapterJobTransport: Transport {
 
 private struct Fixture {
     let keeper: LandKeeper<AdapterJobTestState>
-    let adapter: TransportAdapter<AdapterJobTestState>
+    let adapter: TransportAdapter
     let transport: AdapterJobTransport
 
     func join(_ session: SessionID, _ client: ClientID, as player: String) async throws {
@@ -195,7 +195,7 @@ private func makeFixture() async -> Fixture {
     }
     let transport = AdapterJobTransport()
     let keeper = LandKeeper(definition: definition, initialState: AdapterJobTestState(), autoStartLoops: false)
-    let adapter = TransportAdapter<AdapterJobTestState>(keeper: keeper, transport: transport, landID: "adapter-job")
+    let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "adapter-job")
     await transport.setDelegate(adapter)
     await keeper.setTransport(adapter)
     return Fixture(keeper: keeper, adapter: adapter, transport: transport)

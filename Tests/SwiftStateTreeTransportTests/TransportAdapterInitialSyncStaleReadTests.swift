@@ -59,7 +59,7 @@ private actor StaleReadTransport: Transport {
 }
 
 private struct StaleReadFixture {
-    let adapter: TransportAdapter<StaleReadTestState>
+    let adapter: TransportAdapter
     let transport: StaleReadTransport
 
     func join(_ session: SessionID, _ client: ClientID, as player: PlayerID, initialSync: Bool = true) async throws {
@@ -95,7 +95,7 @@ private func makeFixture() async -> StaleReadFixture {
     }
     let transport = StaleReadTransport()
     let keeper = LandKeeper(definition: definition, initialState: StaleReadTestState(), autoStartLoops: false)
-    let adapter = TransportAdapter<StaleReadTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper, transport: transport, landID: "stale-read"
     )
     await transport.setDelegate(adapter)

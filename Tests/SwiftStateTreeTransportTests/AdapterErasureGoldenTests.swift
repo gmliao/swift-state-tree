@@ -86,7 +86,7 @@ private func erasureGoldenSummary(_ encoding: InTurnEncoding) async throws -> St
         autoStartLoops: false
     )
     let transport = ErasureGoldenTransport()
-    let adapter = TransportAdapter<ErasureGoldenState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "erasure-golden",

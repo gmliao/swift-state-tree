@@ -63,7 +63,7 @@ func testSnapshotForSyncDoesNotReplayUnchangedBroadcastFieldsAfterPerPlayerOnlyD
     let keeper = LandKeeper<SnapshotCacheTestState>(definition: definition, initialState: SnapshotCacheTestState())
     // Default init: no `transportEnvConfig:` override, so USE_SNAPSHOT_FOR_SYNC's default
     // (the snapshotForSync path) is exercised, exactly as in production without env overrides.
-    let adapter = TransportAdapter<SnapshotCacheTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "snapshot-cache-test"

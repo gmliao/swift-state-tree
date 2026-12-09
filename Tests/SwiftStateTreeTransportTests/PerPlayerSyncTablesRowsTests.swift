@@ -80,7 +80,7 @@ private let ppRowsJoinResponse: @Sendable (PlayerID, Int32) -> Data? = { playerI
 
 private struct PPRowsRun {
     let keeper: LandKeeper<PPRowsState>
-    let adapter: TransportAdapter<PPRowsState>
+    let adapter: TransportAdapter
     let frames = PPRowsFrames()
     let script = PPRowsScript()
     let hasher: PathHasher
@@ -96,7 +96,7 @@ private struct PPRowsRun {
         // Off: row addressing turns the broadcast tables on regardless.
         config.useSyncTables = false
         config.perPlayerSyncTables = perPlayerTables
-        adapter = TransportAdapter<PPRowsState>(
+        adapter = TransportAdapter(
             keeper: keeper,
             transport: frames,
             landID: "pp-rows",

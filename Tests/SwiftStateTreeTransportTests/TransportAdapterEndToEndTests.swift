@@ -53,7 +53,7 @@ func testCompleteJWTFlow() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<EndToEndTestState>(definition: definition, initialState: EndToEndTestState())
-    let adapter = TransportAdapter<EndToEndTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "e2e-test",
@@ -134,7 +134,7 @@ func testCompleteGuestFlow() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<EndToEndTestState>(definition: definition, initialState: EndToEndTestState())
-    let adapter = TransportAdapter<EndToEndTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "e2e-test",
@@ -204,7 +204,7 @@ func testMixedJWTAndGuestUsers() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<EndToEndTestState>(definition: definition, initialState: EndToEndTestState())
-    let adapter = TransportAdapter<EndToEndTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "e2e-test",

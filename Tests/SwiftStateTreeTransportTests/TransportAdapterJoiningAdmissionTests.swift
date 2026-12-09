@@ -68,7 +68,7 @@ private actor SentFrames: Transport {
 
 private struct Fixture {
     let keeper: LandKeeper<JoiningAdmissionTestState>
-    let adapter: TransportAdapter<JoiningAdmissionTestState>
+    let adapter: TransportAdapter
     let sent: SentFrames
 }
 
@@ -104,7 +104,7 @@ private func makeFixture(
         initialState: JoiningAdmissionTestState(),
         autoStartLoops: false
     )
-    let adapter = TransportAdapter<JoiningAdmissionTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "joining-admission",
@@ -123,7 +123,7 @@ private func join(
     session: SessionID,
     client: ClientID,
     player: PlayerID
-) async throws -> TransportAdapter<JoiningAdmissionTestState>.JoinResult {
+) async throws -> TransportAdapter.JoinResult {
     await fixture.adapter.onConnect(sessionID: session, clientID: client)
     let result = try await fixture.adapter.performJoin(
         playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev-\(client.rawValue)", metadata: [:]),

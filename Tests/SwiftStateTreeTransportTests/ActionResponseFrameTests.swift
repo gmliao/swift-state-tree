@@ -205,7 +205,7 @@ struct ActionResponseFrameTests {
         }
         let transport = ActionResponseFrameTransport()
         let keeper = LandKeeper(definition: definition, initialState: ActionResponseFrameState())
-        let adapter = TransportAdapter<ActionResponseFrameState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "action-response-frame",

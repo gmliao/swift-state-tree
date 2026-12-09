@@ -157,7 +157,7 @@ private func runRecordedPayloadLand(
     case .opcodeJsonArray: .opcode
     case .messagepack: .messagepack
     }
-    let adapter = TransportAdapter<RecordedPayloadState>(
+    let adapter = TransportAdapter(
         keeper: keeper, transport: transport, landID: recordedPayloadLandID, encodingConfig: config
     )
     await transport.setDelegate(adapter)
@@ -293,7 +293,7 @@ struct RecordedPayloadReplayTests {
             )
             let transport = VerifierTransport()
             let config: TransportEncodingConfig = encoding == .messagepack ? .messagepack : (encoding == .json ? .json : .opcode)
-            let adapter = TransportAdapter<RecordedPayloadState>(
+            let adapter = TransportAdapter(
                 keeper: keeper, transport: transport, landID: recordedPayloadLandID, encodingConfig: config
             )
             await transport.setDelegate(adapter)

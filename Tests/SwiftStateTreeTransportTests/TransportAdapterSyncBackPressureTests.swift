@@ -70,7 +70,7 @@ private func has(_ frames: [Data], _ text: String) -> Int {
 
 private struct BPFixture {
     let keeper: LandKeeper<BackPressureState>
-    let adapter: TransportAdapter<BackPressureState>
+    let adapter: TransportAdapter
     let transport: BlockingTransport
     let session: SessionID
     let client: ClientID
@@ -80,7 +80,7 @@ private struct BPFixture {
     static func make(_ id: String, encoding: TransportEncodingConfig, keeperDrivesSync: Bool = false) async throws -> BPFixture {
         let transport = BlockingTransport()
         let keeper = LandKeeper<BackPressureState>(definition: bpLand(id), initialState: BackPressureState())
-        let adapter = TransportAdapter<BackPressureState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: id,

@@ -64,7 +64,7 @@ private struct HooksHarness {
     let router: LandRouter<HarnessHooksState>
     let container: LandContainer<HarnessHooksState>
 
-    var adapter: TransportAdapter<HarnessHooksState> { container.transportAdapter }
+    var adapter: TransportAdapter { container.transportAdapter }
     var keeper: LandKeeper<HarnessHooksState> { container.keeper }
 
     static func make(autoStartLoops: Bool = true) async throws -> HooksHarness {
@@ -351,7 +351,7 @@ struct DifferentialHarnessHooksTests {
 
     @Test("An explicit .zero flip timeout override means none; any other override, or none, gives a timeout")
     func zeroFlipTimeoutMeansNone() {
-        typealias Adapter = TransportAdapter<HarnessHooksState>
+        typealias Adapter = TransportAdapter
         let now = ContinuousClock.now
         #expect(Adapter.joinFlipTimeout(override: .zero, deadline: now + .seconds(5)) == nil)
         #expect(Adapter.joinFlipTimeout(override: .zero, deadline: nil) == nil)
@@ -388,7 +388,7 @@ struct DifferentialHarnessHooksTests {
         #expect(await h.transport.playerSessionsForTesting(PlayerID("p1")) == [session])
         #expect(await !h.adapter.admittedNotRegisteredForTesting(session))
         #if DEBUG
-        typealias Key = TransportAdapter<HarnessHooksState>.JoinAttemptKey
+        typealias Key = TransportAdapter.JoinAttemptKey
         // The router's first attempt is number 1.
         #expect(await h.adapter.joinFlippedForTesting(Key(sessionID: session, attempt: 1)))
         #expect(await h.adapter.initialSyncCommittedForTesting(Key(sessionID: session, attempt: 1)))

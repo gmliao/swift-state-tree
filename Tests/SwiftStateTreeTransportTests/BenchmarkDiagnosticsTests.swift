@@ -277,7 +277,7 @@ struct LandManagerSyncLagTests {
     static func join(
         _ transport: WebSocketTransport, _ router: LandRouter<PathIndexState>, _ manager: LandManager<PathIndexState>,
         session: SessionID
-    ) async throws -> (TransportAdapter<PathIndexState>, LandKeeper<PathIndexState>, [String]?) {
+    ) async throws -> (TransportAdapter, LandKeeper<PathIndexState>, [String]?) {
         await transport.setDelegate(router)
         let connection = PathIndexReplyConnection()
         await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)

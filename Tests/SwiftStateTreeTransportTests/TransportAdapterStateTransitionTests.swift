@@ -36,7 +36,7 @@ func testConnectedToJoinedTransition() async throws {
         definition: definition,
         initialState: StateTransitionTestState()
     )
-    let adapter = TransportAdapter<StateTransitionTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "state-transition-test",
@@ -105,7 +105,7 @@ func testJoinedToDisconnectedTransition() async throws {
         definition: definition,
         initialState: StateTransitionTestState()
     )
-    let adapter = TransportAdapter<StateTransitionTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "state-transition-test",
@@ -170,7 +170,7 @@ func testConnectedToDisconnectedWithoutJoin() async throws {
         definition: definition,
         initialState: StateTransitionTestState()
     )
-    let adapter = TransportAdapter<StateTransitionTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "state-transition-test",
@@ -228,7 +228,7 @@ func testMultipleStateTransitions() async throws {
         definition: definition,
         initialState: StateTransitionTestState()
     )
-    let adapter = TransportAdapter<StateTransitionTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "state-transition-test",

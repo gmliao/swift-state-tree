@@ -207,7 +207,7 @@ final class DiffRun: @unchecked Sendable {
 
     var transport: WebSocketTransport { server.transport }
     var router: LandRouter<DiffState> { server.landRouter }
-    var adapter: TransportAdapter<DiffState> { container.transportAdapter }
+    var adapter: TransportAdapter { container.transportAdapter }
     var keeper: LandKeeper<DiffState> { container.keeper }
 
     private init(scenario: DiffScenario, cell: DiffCell, server: NIOLandServer<DiffState>, container: LandContainer<DiffState>, recorder: ReevaluationRecorder) {

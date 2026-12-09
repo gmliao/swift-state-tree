@@ -172,7 +172,7 @@ private struct PendingHarness {
     let session = SessionID("s-pending")
     let connection = PendingConnection()
 
-    var adapter: TransportAdapter<PendingInboundState> { container.transportAdapter }
+    var adapter: TransportAdapter { container.transportAdapter }
 
     let encoding: TransportEncodingConfig
 

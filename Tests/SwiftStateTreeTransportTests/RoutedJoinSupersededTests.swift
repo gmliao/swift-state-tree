@@ -479,12 +479,12 @@ struct RoutedJoinSupersededTests {
 private struct StandaloneSupersedeHarness {
     let transport: WebSocketTransport
     let keeper: LandKeeper<RoutedSupersedeState>
-    let adapter: TransportAdapter<RoutedSupersedeState>
+    let adapter: TransportAdapter
 
     static func make() async -> StandaloneSupersedeHarness {
         let transport = WebSocketTransport()
         let keeper = LandKeeper<RoutedSupersedeState>(definition: RoutedSupersedeHarness.definition(), initialState: RoutedSupersedeState())
-        let adapter = TransportAdapter<RoutedSupersedeState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "routed-supersede",

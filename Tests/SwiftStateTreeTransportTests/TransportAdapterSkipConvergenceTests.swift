@@ -76,7 +76,7 @@ private func runSkipConvergence(holdWriter: Bool, useSnapshotForSync: Bool) asyn
     let id = "skip-convergence-\(holdWriter ? "held" : "free")-\(useSnapshotForSync ? "snapshot" : "separate")"
     let transport = BlockingTransport()
     let keeper = LandKeeper<SkipConvergenceState>(definition: skipConvergenceLand(id), initialState: SkipConvergenceState())
-    let adapter = TransportAdapter<SkipConvergenceState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: id,
