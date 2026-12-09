@@ -136,6 +136,12 @@ struct FlowProbeMachine: FlowHost {
         case .fire(let start, let value):
             flowBegin(start, value: value, &turn)
         case .resume(let id):
+            #if DEBUG
+            // A raw cancellation sets the flag synchronously; only its actor hop clears it.
+            if let caller = flows.records[id]?.caller, turn.callerCancelFlag(caller) {
+                turn.behavior.board.event("resume with cancel flag")
+            }
+            #endif
             flowResume(id, &turn)
             turn.behavior.board.event("resumed")
         case .timer(let id, let at):

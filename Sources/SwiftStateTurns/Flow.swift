@@ -1967,8 +1967,10 @@ extension TurnActor where M: FlowHost {
     #if DEBUG
     /// `flowAct` behind a test's hold (plan §4.4): the hold is awaited first, and the fence is
     /// read after it, in the same segment as the body. A wait goes before the check it would
-    /// otherwise outlive: what lands during the hold (a cancel, a superseding begin, the land's
-    /// end) is read by the fence. Debug builds only: production acts have no hold.
+    /// otherwise outlive: what lands during the hold (a superseding begin, the land's end) is
+    /// read by the fence. A caller's cancel alone isn't: its request stays open until the
+    /// result's seam, which answers the cancel, so the act runs. Debug builds only: production
+    /// acts have no hold.
     package func flowAct(_ seam: FlowSeam, before hold: @Sendable () async -> Void, _ body: @Sendable () -> Void) async -> Bool {
         await hold()
         return flowAct(seam, body)

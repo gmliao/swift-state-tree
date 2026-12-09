@@ -468,12 +468,17 @@ struct FlowInterleavingTests {
                 try await cancelAndAnswer(world)
                 world.actor.fixture.open("hold")
                 try await reach(world, "resumed #1")
+                // The hop answered the caller before the resume: its flag was cleared.
+                #expect(!world.actor.fixture.isOpen("resume with cancel flag #1"), "the hop must have cleared the flag before the resume")
             },
             // The flush between the release's step and the resume's cancels the caller: the
             // resume steps before the cancel's hop.
             .init("hop after the resume") { world in
                 guard await parked(world) else { return try await cancelAndAnswer(world) }
                 await world.actor.cancel(onNextFlush: world.first)
+                try await releaseLeave(world)
+                // The resume stepped before the hop: it saw the caller's flag.
+                #expect(world.actor.fixture.isOpen("resume with cancel flag #1"), "the resume must still see the flag before the hop")
             },
         ])
         #expect(report.cases.count == 4)

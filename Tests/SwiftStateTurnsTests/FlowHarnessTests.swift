@@ -369,7 +369,7 @@ struct FlowHarnessTests {
     }
     #endif
 
-    @Test("D43: each hand-off is counted in the step that makes it, before it arrives: a resume queued, a request filed, a timer armed")
+    @Test("D43: each hand-off is counted in the step that makes it, before it arrives: a resume queued, a request filed, a timer armed, a timed wait parked, an input turn pending")
     func handOffsAreCountedWhereTheyAreMade() async throws {
         let actor = FlowProbeActor([harnessJoin().definition, harnessPause().definition])
         let join = call(actor, 7)
@@ -381,14 +381,15 @@ struct FlowHarnessTests {
         await actor.send(.releaseHeld("leave", gate: "hold"))
         try #require(await actor.fixture.reach("at hold"))
         let queued = FlowHarness.handOffs(of: await actor.read { copy $0 })
-        #expect(queued == FlowHarness.HandOffs(timers: 0, requests: 0, resumes: 1, inputTurns: 0), "\(queued)")
+        #expect(queued == FlowHarness.HandOffs(timers: 0, waitDeadlines: 0, requests: 0, resumes: 1, inputTurns: 0), "\(queued)")
         #expect(!queued.isQuiet)
 
         // The resume's step files the request; its worker waits at its gate.
         actor.fixture.open("hold")
         try #require(await actor.fixture.reach("at g7"))
         let filed = FlowHarness.handOffs(of: await actor.read { copy $0 })
-        #expect(filed == FlowHarness.HandOffs(timers: 0, requests: 1, resumes: 0, inputTurns: 0), "\(filed)")
+        #expect(filed == FlowHarness.HandOffs(timers: 0, waitDeadlines: 0, requests: 1, resumes: 0, inputTurns: 0), "\(filed)")
+        #expect(!filed.isQuiet)
         actor.fixture.open("g7")
         #expect(await raceHangBound(join).map(outcome) == "success 7")
         #expect(FlowHarness.handOffs(of: await actor.read { copy $0 }).isQuiet)
@@ -397,12 +398,43 @@ struct FlowHarnessTests {
         let pause = call(actor, 1, definition: 1)
         try #require(await actor.fixture.reach("begun #2"))
         let armed = FlowHarness.handOffs(of: await actor.read { copy $0 })
-        #expect(armed == FlowHarness.HandOffs(timers: 1, requests: 0, resumes: 0, inputTurns: 0), "\(armed)")
+        #expect(armed == FlowHarness.HandOffs(timers: 1, waitDeadlines: 0, requests: 0, resumes: 0, inputTurns: 0), "\(armed)")
+        #expect(!armed.isQuiet)
         #expect(armed.description.contains("1 timer(s) armed (FlowTable.records, timerAt)"))
         actor.clock.advance(to: 5)
         #expect(await raceHangBound(pause).map(outcome) == "success 2")
         #expect(FlowHarness.handOffs(of: await actor.read { copy $0 }).isQuiet)
         await actor.send(.end)
+
+        // A gate's timed wait: its barrier deadline steps the flow when it is reached, with no
+        // release. Counted from the step that parks it.
+        let timed = FlowProbeActor([harnessJoin(timeout: .seconds(5)).definition])
+        let timedJoin = call(timed, 7)
+        try #require(await timed.fixture.reach("barrier wait #1"))
+        let parked = FlowHarness.handOffs(of: await timed.read { copy $0 })
+        #expect(parked == FlowHarness.HandOffs(timers: 0, waitDeadlines: 1, requests: 0, resumes: 0, inputTurns: 0), "\(parked)")
+        #expect(!parked.isQuiet)
+        #expect(parked.description.contains("1 timed wait(s) parked (FlowTable.records, waitDeadline)"))
+        // Reached, the deadline ends the wait as the gate's timeout, and the flow fails with it.
+        timed.clock.advance(to: 5)
+        #expect(await raceHangBound(timedJoin).map(outcome) == "\(FlowError.deadline(link: 1))")
+        #expect(FlowHarness.handOffs(of: await timed.read { copy $0 }).isQuiet)
+        await timed.send(.end)
+
+        // A result for the land's tick: pending host work, counted from the result's append until
+        // the tick takes it.
+        let host = FlowProbeActor([harnessTurn().definition])
+        let turn = call(host, 3)
+        try #require(await host.fixture.reach("at t3"))
+        host.fixture.open("t3")
+        try #require(await settled(Task { await host.waitForQuiescence(.requests) }))
+        let pending = FlowHarness.handOffs(of: await host.read { copy $0 })
+        #expect(pending == FlowHarness.HandOffs(timers: 0, waitDeadlines: 0, requests: 0, resumes: 0, inputTurns: 1), "\(pending)")
+        #expect(!pending.isQuiet)
+        await host.send(.tick)
+        #expect(await raceHangBound(turn).map(outcome) == "success 3")
+        #expect(FlowHarness.handOffs(of: await host.read { copy $0 }).isQuiet)
+        await host.send(.end)
     }
 
     @Test("Each broken invariant is named: an instance left, one ended twice, a request retiring, a hold kept, a lost wait, the domain's own")
