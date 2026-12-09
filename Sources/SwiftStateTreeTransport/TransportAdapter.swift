@@ -922,7 +922,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// Membership queue prevents stale join/leave work from delivering after rejoin.
     /// See Notes/plans/2026-02-01-membership-queue-reconnect.md.
-    private var membershipQueueTail: Task<Void, Never>?
+    ///
+    /// One item runs at a time. The items not yet given their turn, in the order they get it;
+    /// an item's place is decided in the segment that enqueues it (`enqueueMembership`).
+    private var membershipWaiting: [(id: UInt64, kind: MembershipItemKind)] = []
+    /// Whether an item has its turn and hasn't ended.
+    private var membershipItemRunning = false
+    /// Items that asked for their turn before it came, by ID.
+    private var membershipTurnWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
+    private var nextMembershipItemID: UInt64 = 0
 
     /// Manager for pending server events (targeted and broadcast).
     /// Encoded once when queued to avoid per-session re-encoding. Cleared after each sync.
@@ -2658,7 +2666,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // disconnect and registration would wait behind it.
         // 1. Start, in the queue: the checks, the attempt's record, and the keeper's join up to
         //    its intake. It also starts the attempt's completion.
-        let completion = try await enqueueMembership({
+        let completion = try await enqueueMembership(.joinStart, {
             await self.startJoinQueued(
                 playerSession: playerSession,
                 clientID: clientID,
@@ -2764,7 +2772,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             // On the adapter, in the segment that resumes with the keeper's answer.
             self.joinAttempts[sessionID]?.keeperReturned = true
             await self.holds.at(.keeperJoinOutcome)
-            return try await self.enqueueMembership({
+            return try await self.enqueueMembership(.joinEnd, {
                 try await self.finishJoinQueued(ended, clientID: clientID, sessionID: sessionID)
             })
         }
@@ -3809,17 +3817,75 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         }
     }
 
+    /// What a membership-queue item is, for the queue's order.
+    enum MembershipItemKind {
+        /// A join's start (`startJoinQueued`).
+        case joinStart
+        /// A join's end (`finishJoinQueued`), queued when the keeper's join has returned.
+        case joinEnd
+        /// Anything else: a disconnect, a registration, a flip timeout.
+        case other
+    }
+
+    /// Runs `operation` as an item of the membership queue, after the items ahead of it.
+    ///
+    /// The order (#1190's follow-up, the maintainer's decision on #1190): items are first in
+    /// first out, except that a join's end goes ahead of the join starts queued after the last
+    /// item that isn't a start. A join's end is work in flight, and a burst of new joins
+    /// (each holding the queue while its CanJoin resolvers run) would otherwise hold every
+    /// answer to the burst's end. An end never moves past a disconnect, a registration or any
+    /// other item that isn't a start, so what a connection's disconnect finds is unchanged;
+    /// ends keep their order among themselves. No item waits forever: an end comes from a
+    /// start that has already run, so the starts it passes wait at most for the ends of the
+    /// joins already started.
+    ///
+    /// The place is taken in this segment; the item runs in a task of its own, which the
+    /// caller's cancel doesn't reach.
     private func enqueueMembership<T: Sendable>(
+        _ kind: MembershipItemKind = .other,
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        let previous = membershipQueueTail
+        nextMembershipItemID += 1
+        let id = nextMembershipItemID
+        let place = kind == .joinEnd
+            ? (membershipWaiting.lastIndex { $0.kind != .joinStart }.map { $0 + 1 } ?? 0)
+            : membershipWaiting.count
+        membershipWaiting.insert((id: id, kind: kind), at: place)
         let task: Task<T, Error> = Task {
             await self.holds.at(.membershipQueued)
-            if let previous { _ = await previous.result }
-            return try await operation()
+            await self.membershipTurn(id)
+            do {
+                let value = try await operation()
+                self.endMembershipItem()
+                return value
+            } catch {
+                self.endMembershipItem()
+                throw error
+            }
         }
-        membershipQueueTail = Task { _ = await task.result }
         return try await task.value
+    }
+
+    /// Returns when item `id` has its turn: it is first among the waiting items and no item is
+    /// running. Checked and recorded in one segment.
+    private func membershipTurn(_ id: UInt64) async {
+        if !membershipItemRunning, membershipWaiting.first?.id == id {
+            membershipWaiting.removeFirst()
+            membershipItemRunning = true
+            return
+        }
+        await withCheckedContinuation { membershipTurnWaiters[id] = $0 }
+    }
+
+    /// The running item has ended: the first waiting item gets its turn, if it has asked for
+    /// it; otherwise it takes it when it asks.
+    private func endMembershipItem() {
+        membershipItemRunning = false
+        guard let first = membershipWaiting.first,
+              let waiter = membershipTurnWaiters.removeValue(forKey: first.id) else { return }
+        membershipWaiting.removeFirst()
+        membershipItemRunning = true
+        waiter.resume()
     }
 
     /// Encoded targeted event bodies in `events` for a given client (sessionID + playerID).

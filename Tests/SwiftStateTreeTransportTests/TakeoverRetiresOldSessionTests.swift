@@ -1830,3 +1830,114 @@ extension TakeoverRetiresOldSessionTests {
         #expect(live.players.keys.map(\.rawValue) == ["p3"], "the live land ended with \(live.players)")
     }
 }
+
+// MARK: - The membership queue's order: a join's end before queued join starts
+
+extension TakeoverRetiresOldSessionTests {
+    /// A land whose CanJoin waits on `RetireLoadResolver` (held for an ID starting with "held").
+    private func canJoinLand(_ manager: LandManager<RouterTestState>) async throws -> LandContainer<RouterTestState> {
+        let land = try await manager.getOrCreateLand(
+            landID: LandID(landType: "retire", instanceId: "one"),
+            definition: Land("retire", using: RouterTestState.self) {
+                Rules {
+                    CanJoin(resolvers: RetireLoadResolver.self) { _, session, _, _ in
+                        .allow(playerID: PlayerID(session.playerID))
+                    }
+                    OnJoin { state, ctx in state.players[ctx.playerID] = ctx.sessionID.rawValue }
+                }
+            }, initialState: RouterTestState(), metadata: [:]
+        )
+        land.keeper.testPort.attach(KeeperHarnessSeams(resolverDeadlinesOff: true))
+        return land
+    }
+
+    /// A burst of three routed joins whose CanJoin resolvers wait. Each join's start holds the
+    /// queue until its resolvers return, so the starts run one at a time. Join 1's end is
+    /// queued while join 2's start runs, behind it and ahead of join 3's start: join 1 is
+    /// answered while join 3 is still in its resolver, not at the burst's end.
+    @Test("A burst of routed joins with waiting CanJoin resolvers: join 1 is answered while join 3 is still in its resolver")
+    func joinEndGoesAheadOfQueuedStarts() async throws {
+        let (transport, router, manager) = try await retireRouter(disableBudget: true)
+        let log = EventLog()
+        let land = try await canJoinLand(manager)
+        let ids = (1...3).map { SessionID("held-burst-\($0)-\(UUID())") }
+        let gates = ids.map { RetireHeldLoads.gate(for: $0) }
+        let queued = TestGate()
+        queued.open()
+        defer { gates.forEach { $0.open() } }
+        await land.transportAdapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+        func start(_ number: Int) async -> Task<Void, Never> {
+            let id = ids[number - 1], player = "p\(number)"
+            await transport.handleConnection(sessionID: id, connection: RetireConnection("\(number)", log), authInfo: AuthenticatedInfo(playerID: player))
+            return Task {
+                await transport.handleIncomingMessage(sessionID: id, data: queueJoin("join-\(number)", playerID: player))
+            }
+        }
+        let one = await start(1)
+        try #require(await gates[0].waitForArrivals(1))
+        let two = await start(2)
+        try #require(await queued.waitForArrivals(2))
+        let three = await start(3)
+        try #require(await queued.waitForArrivals(3))
+        // The starts run one at a time: 2 and 3 wait behind 1's resolver.
+        #expect(gates.map(\.arrivalCount) == [1, 0, 0])
+        gates[0].open()
+        try #require(await gates[1].waitForArrivals(1))
+        try #require(await queued.waitForArrivals(4), "join 1's end did not reach the queue")
+        #expect(!log.events.contains("1 join ok"), "join 1 was answered before join 2's start ended: \(log.events)")
+        gates[1].open()
+        try #require(await gates[2].waitForArrivals(1))
+        // Join 3's start is in its resolver; join 1's end ran before it.
+        #expect(await log.waitFor("1 join ok"), "join 1 waited for the burst's last start: \(log.events)")
+        gates[2].open()
+        await one.value
+        await two.value
+        await three.value
+        await router.waitForNoPendingFlipForTesting()
+        let answered = await log.waitFor { events in events.filter { $0.hasSuffix(" join ok") }.count >= 3 }
+        #expect(answered, "\(log.events)")
+        #expect(log.events.filter { $0.hasSuffix(" join ok") }.sorted() == ["1 join ok", "2 join ok", "3 join ok"])
+        await land.keeper.forceShutdown()
+    }
+
+    /// A join's end never moves past a disconnect queued before it, its own session's
+    /// included. Join A's keeper join has returned and its end isn't queued yet; join B's
+    /// start holds the queue in its resolver; A disconnects, and its disconnect is queued
+    /// behind B's start; then A's end is queued. A's end runs after A's disconnect and finds
+    /// the admission gone: the join is undone, answered as the stale refusal, as in #1190.
+    @Test("A join's end doesn't overtake its own session's disconnect queued before it: the join is undone")
+    func joinEndDoesntPassADisconnect() async throws {
+        let (transport, _, manager) = try await retireRouter(disableBudget: true)
+        let log = EventLog()
+        let land = try await canJoinLand(manager)
+        let adapter = land.transportAdapter
+        let a = SessionID("order-a-\(UUID())"), b = SessionID("held-order-b-\(UUID())")
+        let gate = RetireHeldLoads.gate(for: b), queued = TestGate(), outcome = TestGate()
+        queued.open()
+        defer { gate.open(); outcome.open() }
+        await adapter.installHolds(HoldRegistry()
+            .on(.membershipQueued) { await queued.arrive() }
+            .on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }
+            .hook)
+        await transport.handleConnection(sessionID: a, connection: RetireConnection("a", log), authInfo: AuthenticatedInfo(playerID: "pa"))
+        let joinA = Task { await transport.handleIncomingMessage(sessionID: a, data: queueJoin("join-a", playerID: "pa")) }
+        // A's start has run and its keeper join returned; its end waits to be queued.
+        try #require(await outcome.waitForArrivals(1))
+        await transport.handleConnection(sessionID: b, connection: RetireConnection("b", log), authInfo: AuthenticatedInfo(playerID: "pb"))
+        let joinB = Task { await transport.handleIncomingMessage(sessionID: b, data: queueJoin("join-b", playerID: "pb")) }
+        try #require(await gate.waitForArrivals(1))
+        // A's disconnect is queued behind B's running start.
+        await transport.handleDisconnection(sessionID: a)
+        try #require(await queued.waitForArrivals(3), "A's disconnect did not reach the queue")
+        outcome.open()
+        try #require(await queued.waitForArrivals(4), "A's end did not reach the queue")
+        gate.open()
+        await joinA.value
+        await joinB.value
+        #expect(await adapter.staleJoinAttemptsRefused == 1, "A's end ran before A's disconnect")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("pa")).isEmpty)
+        #expect(await land.keeper.entrySession(for: PlayerID("pa")) == nil)
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("pb")) == [b])
+        await land.keeper.forceShutdown()
+    }
+}
