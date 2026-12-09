@@ -1266,15 +1266,24 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         if let instanceId = landInstanceId {
             // Case A: Join existing land, or create if allowed and doesn't exist
             let landID = LandID(landType: landType, instanceId: instanceId)
-            if let existing = await landManager.getLand(landID: landID) {
+            if let existing = await landManager.liveLand(landID: landID) {
                 logger.info("Join existing land: \(landID.rawValue)")
                 return (landID, existing)
             }
+            // No live instance: a draining one or a creation in flight is the manager's
+            // single-flight's to answer, not a bare map read (#1215).
             guard allowAutoCreateOnJoin else {
-                // Land doesn't exist and auto-create is not allowed (secure default)
+                // Auto-create is not allowed (secure default): a creation in flight is waited
+                // for; a draining instance's keeper refuses the join.
+                if let pending = try await landManager.landForJoinWithoutCreation(landID: landID) {
+                    logger.info("Join existing land: \(landID.rawValue)")
+                    return (landID, pending)
+                }
                 logger.warning("Land not found: \(landID.rawValue)")
                 return nil
             }
+            // A draining instance counts as absent: the join gets the fresh instance, created
+            // once that destruction has finished (`getOrCreateLand`).
             // Land doesn't exist, but auto-create is allowed (for demo/testing)
             let container = try await landManager.getOrCreateLand(
                 landID: landID,
