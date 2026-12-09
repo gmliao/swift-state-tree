@@ -70,7 +70,8 @@ struct Incarnation: Equatable, Sendable {
 ///
 /// The pattern is a reference made per request (Erlang's `make_ref`, which a `gen_server` call
 /// puts on its request so a reply to an earlier call isn't taken for this one's; a monitor's
-/// reference). Compared, never looked up, so it is a value and not a table.
+/// reference). Compared and hashed (`watchedBarriers`), never a counter's table, so it is a
+/// value.
 @usableFromInline
 package struct BarrierSerial: Hashable, Sendable {
     @usableFromInline let raw: UInt64

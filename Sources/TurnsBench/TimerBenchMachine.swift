@@ -18,7 +18,9 @@ struct TimerBenchMachine {
         case rearmEarlier
         /// Arms key 0's timer for now: it is due at once.
         case armDue
-        /// The caller waits on the barrier with a timeout that is due at once.
+        /// The caller waits on the barrier with a timeout 1 ns away: past by the time the driver
+        /// arms it, so the sleeper returns at once (`DueClock` returns for an instant at or
+        /// before now).
         case waitDue
         /// Releases and answers whoever waits, then the caller waits on the barrier with a
         /// timeout an hour away: each call ends the previous one's wait, whose timer goes stale.

@@ -59,7 +59,8 @@ actor TimerBenchActor: TurnActor {
     /// wait registered with its timer, and one released with its timer's heap entry left stale.
     /// The calls run as a task group: their order doesn't matter, each step does the same work.
     nonisolated func swapWaits(_ n: Int) async -> Int {
-        await withTaskGroup(of: Int.self) { group in
+        guard n > 0 else { return 0 }
+        return await withTaskGroup(of: Int.self) { group in
             for _ in 0 ..< n {
                 group.addTask { (try? await self.sendAndWait(.swap, cancellation: .ignoresCancel)) ?? 1 }
             }

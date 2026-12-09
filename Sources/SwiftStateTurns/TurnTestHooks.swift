@@ -1,7 +1,9 @@
 // Sources/SwiftStateTurns/TurnTestHooks.swift
 
 /// The hooks a test installs on a core (`TurnCore.hooks`): every place the core calls out to
-/// a test is a field here, and nowhere else. Each is nil unless a test sets it, and the core
+/// a test is a field here, and nowhere else. `TurnCore.onDiagnostic` isn't one: it is an
+/// observer that the package's adopters set (the runtime detector's `TurnDiagnostics`), and it
+/// stays on the core. Each is nil unless a test sets it, and the core
 /// checks it where it is called: one nil check, no other cost. An observing hook runs on the
 /// actor, inside the core's own code, and must not send, query or step; a holding one returns
 /// a closure that the core's job awaits before it goes on.

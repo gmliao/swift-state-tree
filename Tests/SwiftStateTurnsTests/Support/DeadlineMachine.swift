@@ -43,6 +43,8 @@ struct DeadlineMachine {
         case armTwice(Int, first: Int64, second: Int64)
         /// Arms `label`'s timer, then ends `label`, in one step.
         case armThenEnd(Int, seconds: Int64)
+        /// Arms `label`'s timer, then `endAll`, in one step.
+        case armThenTeardown(Int, seconds: Int64)
         /// `arm` with an input that carries `probe`.
         case armProbe(Int, seconds: Int64, Probe)
         /// A timer's input: logs.
@@ -117,6 +119,10 @@ struct DeadlineMachine {
             if !turn.isLive(label) { turn.start(label) }
             turn.timer(at: .seconds(seconds), for: label, .tick(label))
             turn.end(label)
+        case .armThenTeardown(let label, let seconds):
+            if !turn.isLive(label) { turn.start(label) }
+            turn.timer(at: .seconds(seconds), for: label, .tick(label))
+            turn.endAll()
         case .armProbe(let label, let seconds, let probe):
             if !turn.isLive(label) { turn.start(label) }
             turn.timer(at: .seconds(seconds), for: label, .tickProbe(label, probe))

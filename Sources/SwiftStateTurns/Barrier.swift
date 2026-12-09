@@ -28,7 +28,7 @@ public struct ReleasedWait<M: TurnMachine>: Sendable {
 /// One registered barrier wait (#1157): its caller, and a serial that is fresh for every
 /// registration. A caller waits once at a time, so the caller finds the entry and the serial
 /// tells this registration from a later one of the same caller (a wait filed again): a handle
-/// per registration, as a timer's generation is. Both are the framework's own numbers, so a
+/// per registration, as a timer's ticket is. Both are the framework's own numbers, so a
 /// step can pick registrations where the host's code may run (its key's `==`, a predicate) and
 /// take them later by these alone (`Turn.registrations(matching:)`, `Turn.take(_:)`).
 @usableFromInline package struct BarrierRegistrationID: Hashable, Sendable {

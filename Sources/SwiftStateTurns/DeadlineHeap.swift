@@ -22,13 +22,13 @@ package struct DeadlineEntry: Equatable, Sendable {
     @usableFromInline package var instant: Int64
     /// The core's arm counter when the entry was pushed: entries at one instant fire in arm order.
     @usableFromInline package var order: UInt64
-    /// A `RequestID`'s raw value, a timer generation or a barrier timeout's generation, by
-    /// `kind`. Never reused within a core and kind.
+    /// A `RequestID`'s raw value, a machine timer's ticket or a barrier timeout's ticket, by
+    /// `kind`. Not reused within a core and kind until its counter wraps.
     @usableFromInline package var ticket: UInt64
     /// What `ticket` names: liveness, the fire and compaction all read it.
     @usableFromInline package var kind: DeadlineKind
 
-    /// Whether `ticket` is a timer generation.
+    /// Whether `ticket` is a machine timer's ticket.
     @inlinable package var isTimer: Bool { kind == .timer }
 
     @inlinable

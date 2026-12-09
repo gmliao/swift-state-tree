@@ -676,7 +676,7 @@ extension TurnActor {
                 core.step(armed.input, caller: nil)
             }
         case .barrier:
-            // Live: only the matching generation is consumed; a re-wait has a fresh one.
+            // Live: only the matching ticket is consumed; a re-wait has a fresh one.
             // Its entry has left the heap already, so the removal counts nothing stale.
             if let caller = core.rt.barrierTimers.owner(ofRaw: entry.ticket), let waiting = core.rt.removeBarrier(caller, fired: true) {
                 core.rt.settling[caller] = Settling(answer: nil)
@@ -699,9 +699,11 @@ extension TurnActor {
         runSegment()
     }
 
-    /// Arms a deadline entry on the core's one timer, after the step that made it was flushed.
-    /// A sleeper is started when there is none, or re-armed when the entry is due before the
-    /// instant it sleeps until and no wake is being serviced (that wake returns the next target).
+    // The three arms below push a deadline entry on the core's one timer, after the step that
+    // made it was flushed. A sleeper is started when there is none, or re-armed when the entry
+    // is due before the instant it sleeps until and no wake is being serviced (that wake
+    // returns the next target).
+
     /// A request's deadline, or a follow-up gate's.
     @inlinable func armDeadline(_ instant: TurnInstant, request id: RequestID) {
         pushDeadline(instant, ticket: id.raw, kind: .request)
