@@ -1999,6 +1999,55 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.retiring.isEmpty)
         #expect(await actor.flowRetiring.isEmpty, "the end's walk retired the request after its nil, and the core kept it")
     }
+
+    @Test("#1213: a wake's refused re-filing reads the drain and the definitions, not the caller's flag; after a recorded failure none (D48)",
+          arguments: [false, true])
+    func aRefusedRefilingsReads(failed: Bool) async throws {
+        let cancel = OneShotHook()
+        let exits = ProbeExits()
+        let woken = FlowDefinition<FlowProbeMachine>(
+            name: "woken", links: [intake(), takeover(timeout: .seconds(5))],
+            onDrain: exits.onDrain, onSuperseded: exits.onSuperseded,
+            onCancelled: { _, _ in cancel.runOnce(); return .done(101) },
+            onFailure: exits.onFailure)
+        let actor = FlowProbeActor([woken, joinFlow(gateTimeout: .seconds(10))])
+        let f = actor.fixture
+        defer { f.open("hold refile resume") }
+        let first = call(actor, 1)
+        try #require(await f.reach("barrier wait #1"))
+        let peer = call(actor, 2, definition: 1, .cancelsCall)
+        try #require(await f.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        let peerID = try #require(await instance(of: 2, actor)?.0)
+        cancel.install { peer.cancel() }
+        actor.board.cancel(a)
+        await actor.send(.hostStep { model, turn in
+            if failed {
+                turn.start(.land)
+                turn.request(.block("hold refile resume"), for: .land,
+                             holding: .untilRequestCloses(.flow(peerID), deadline: .seconds(100)))
+            }
+            model.flowCallerWake(a, &turn)
+        })
+        #expect(await answer(first) == "success 101")
+        if failed {
+            try #require(await f.reach("at hold refile resume"))
+            #expect(await actor.flows.records[peerID]?.waitFailed == .refusedAtRefiling)
+            #expect(await answer(peer) == "cancelled")
+            actor.board.fail("before refile resume")
+            await actor.send(.check)
+            f.open("hold refile resume")
+        }
+        try #require(await f.reach("resumed #1"))
+        #expect(await answer(peer) == "cancelled")
+        let counts = actor.board.meter.snapshot
+        #expect(counts.drains == (failed ? 0 : 1))
+        #expect(counts.flags == 0)
+        #expect(counts.definitions == (failed ? 0 : 1))
+        if failed { #expect(await actor.flows.records[peerID]?.awaitingEnd == true) }
+        await actor.send(.end)
+        #expect(await actor.flows.isEmpty)
+    }
 }
 
 private extension FlowProbeActor {
