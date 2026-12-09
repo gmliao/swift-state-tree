@@ -328,6 +328,21 @@ struct FlowBuilderTests {
         #expect(flow.kind == .flow)
     }
 
+    @Test("runsDuringDrain() declares the flow runs during a drain; without it the engine's default stands (#1208)")
+    func runsDuringDrainLowersToTheDefinition() {
+        #expect(triggeredFlow().refusesDuringDrain == nil)
+        let runs = Flow(TriggerLink.self, on: FlowProbeMachine.self, trigger: Int.self)
+            .after(.wait, delay: .seconds(1))
+            .apply(.write, yields: Int.self) { _, value in value }
+            .onDrain { _, _ in .done(0) }
+            .unsuperseded()
+            .uncancellable()
+            .onFailure { _, _, error in .failed(error) }
+            .runsDuringDrain()
+            .end()
+        #expect(runs.definition.refusesDuringDrain == false)
+    }
+
     @Test("A link's phase check: every case names one link, in order")
     func phaseCheck() {
         #expect(flowPhaseError([JoinLink.intake, .takeover, .join], flow: "join") == nil)

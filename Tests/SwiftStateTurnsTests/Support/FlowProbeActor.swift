@@ -14,6 +14,8 @@ final class ProbeBoard: @unchecked Sendable {
     private var cancelled: Set<InputID> = []
     private var flagReads = 0
     private var onEvent: (@Sendable (String) -> Void)?
+    /// Counts the host predicates a probe step reads (#1213's D48 cases).
+    let meter = HostCallMeter()
 
     /// A step's event for the test to reach ("late #n": a late result stepped).
     func event(_ name: String) { lock.withLock { onEvent }?(name) }
@@ -61,12 +63,22 @@ final class ProbeBoard: @unchecked Sendable {
 /// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
 /// (returning early when cancelled), and acts on the actor first when its request says so.
 actor FlowProbeActor: TurnActor {
+    /// Where a test holds a worker before it returns (#1213): right after its act.
+    enum ReturnPoint: Hashable, Sendable { case afterAct }
+
     let core: TurnCore<FlowProbeMachine>
     nonisolated let mailbox: TurnMailbox<ProbeMail>?
     nonisolated let fixture: Fixture
     nonisolated let clock: TestClock
     nonisolated let board: ProbeBoard
+    nonisolated let returnHolds: HoldPoints<ReturnPoint>
     private(set) var acts: [Bool] = []
+    /// The mail each step took and a replay's divergences. A lock-guarded box, not actor state:
+    /// the Windows 6.4.3 compiler's SIL verifier crashed on an `[unowned self]` hook appending
+    /// to actor state (#1213).
+    nonisolated let mailRecords = MailRecords<ProbeMail>()
+    var recordedMail: [MailRecordEntry<ProbeMail>] { mailRecords.entries }
+    var replayDivergences: [TurnReplayDivergence] { mailRecords.diverged }
 
     /// `FLOW_PROBE_RULES_OFF` (comma-separated rule names) turns rules off for a failing-first
     /// run: with a rule off the engine is plan rev 0.3.3's, and that rule's cases fail.
@@ -104,6 +116,10 @@ actor FlowProbeActor: TurnActor {
             "finishTrustsCheck": .finishTrustsCheck, "wakeIgnoresFailure": .wakeIgnoresFailure,
             "beginRunsAfterEnd": .beginRunsAfterEnd, "beginIgnoresCancel": .beginIgnoresCancel,
             "actIgnoresCancel": .actIgnoresCancel, "claimBeforeDecision": .claimBeforeDecision,
+            "beginIgnoresDrain": .beginIgnoresDrain,
+            "wakeRefilesCancelled": .wakeRefilesCancelled,
+            "noResultIgnored": .noResultIgnored,
+            "lateNilIgnored": .lateNilIgnored, "refusalSkipsSeam": .refusalSkipsSeam,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
@@ -114,16 +130,25 @@ actor FlowProbeActor: TurnActor {
     }
 
     init(_ definitions: [FlowDefinition<FlowProbeMachine>], rules: FlowRules = rulesFromEnvironment,
-         mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture()) {
+         mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture(),
+         board: ProbeBoard = ProbeBoard(), holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil) {
         let clock = TestClock(fixture: fixture)
-        let board = ProbeBoard()
+        var returnHolds = HoldPoints<ReturnPoint>()
+        returnHolds.install(holdReturn)
+        self.returnHolds = returnHolds
         self.fixture = fixture
         self.clock = clock
         self.board = board
         let core = TurnCore(machine: FlowProbeMachine(rules: rules, mutations: mutations), behavior: ProbeBehavior(definitions: definitions, board: board),
                             queueLimit: 64, maxReleasesPerBatch: 16, clock: clock)
-        core.onDiagnostic = { event in fixture.observe(event) }
-        board.onEvent { name in fixture.openCounted(name) }
+        core.onDiagnostic = { event in
+            fixture.observe(event)
+            if case .idleCompletion = event { fixture.open("nil returned") }
+        }
+        board.onEvent { name in
+            fixture.openCounted(name)
+            if name == "abandoned noResult" { fixture.open("nil returned") }
+        }
         self.core = core
         self.mailbox = core.mailbox
     }
@@ -133,6 +158,7 @@ actor FlowProbeActor: TurnActor {
         case .flow(let seam, let request):
             fixture.open("at " + request.gate)
             _ = await fixture.waitUnlessCancelled(request.gate)
+            if request.returnsNil == .always { return nil }
             if request.acts {
                 // The act's body opens "act body <instance>": a test sees that it ran.
                 let fixture = fixture
@@ -147,12 +173,19 @@ actor FlowProbeActor: TurnActor {
                 let current = await flowAct(seam) { fixture.open("act body \(seam.instance)") }
                 #endif
                 await noteAct(current)
+                await returnHolds.at(.afterAct)
+                if request.returnsNil == .afterAct { return nil }
+                if !current, request.returnsNil == .afterARefusedAct { return nil }
             }
             return .result(seam, request.fails ? .failure(ProbeFailure(value: request.value)) : .success(request.value))
         case .block(let gate):
             fixture.open("at " + gate)
             _ = await fixture.waitUnlessCancelled(gate)
             return .unblocked
+        case .hostNil(let gate):
+            fixture.open("at " + gate)
+            await fixture.wait(gate)
+            return nil
         }
     }
 
@@ -212,6 +245,21 @@ actor FlowProbeActor: TurnActor {
     var log: [String] { core.read { $0.log } }
     var reservations: Int { core.read { $0.reservations } }
     var committed: [Int] { core.read { $0.committed } }
+    var turnStats: TurnStats { core.stats }
+    var model: FlowProbeMachine { core.read { $0 } }
     var barrierWaiters: Int { core.barrierWaitersForTesting }
+    var cancellationFlags: Int { core.cancelledCallersForTesting }
     var staleActsRefused: Int { core.staleActsRefused }
+
+    /// Records the mail each step takes, for a replay (#1213's host nil case).
+    func recordMail() {
+        let records = mailRecords
+        core.onMailTaken = { key, mail, now in records.append(MailRecordEntry(key: key, mail: mail, now: now)) }
+    }
+
+    func replay(_ entries: [MailRecordEntry<ProbeMail>]) {
+        let records = mailRecords
+        core.onReplayDivergence = { records.diverged($0) }
+        core.replayMail(entries)
+    }
 }

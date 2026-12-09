@@ -14,7 +14,7 @@ actor MailboxActor: TurnActor {
     /// Where each continuation job started, as a count of the machine's log lines.
     nonisolated let jobs = JobLog()
     /// Live: every mailbox hand-out the core recorded, in order. Replay: the divergences.
-    nonisolated let records = MailRecords()
+    nonisolated let records = MailRecords<MailNote>()
     /// How deep flushes nest now, and the deepest seen.
     private var flushDepth = 0
     private(set) var deepestFlush = 0
@@ -168,12 +168,12 @@ actor MailboxActor: TurnActor {
 }
 
 /// A live mailbox actor's record, or a replay's divergences.
-final class MailRecords: @unchecked Sendable {
+final class MailRecords<Mail: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var recorded: [MailRecordEntry<MailNote>] = []
+    private var recorded: [MailRecordEntry<Mail>] = []
     private var divergences: [TurnReplayDivergence] = []
 
-    func append(_ entry: MailRecordEntry<MailNote>) {
+    func append(_ entry: MailRecordEntry<Mail>) {
         lock.withLock { recorded.append(entry) }
     }
 
@@ -181,7 +181,7 @@ final class MailRecords: @unchecked Sendable {
         lock.withLock { divergences.append(divergence) }
     }
 
-    var entries: [MailRecordEntry<MailNote>] { lock.withLock { recorded } }
+    var entries: [MailRecordEntry<Mail>] { lock.withLock { recorded } }
     var diverged: [TurnReplayDivergence] { lock.withLock { divergences } }
 }
 
