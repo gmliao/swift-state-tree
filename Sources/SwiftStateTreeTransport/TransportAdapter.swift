@@ -1687,6 +1687,23 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             ])
             return
         }
+        // The session has a join between its start and its end (#1097, I1). The queue isn't
+        // held across that join any more, so this registration could run between the keeper's
+        // admission and the join's end and rebind the session to another player; the join,
+        // whose entry is in the keeper and whose OnJoin ran, would then be answered as stale.
+        // Refused: dropped and counted. The session isn't closed and gets no tombstone: the
+        // join in flight answers for it. Here, after the holder's `defer` and the ticket's
+        // resolve, so the holders balance and a registration a teardown ended isn't counted.
+        // One queued before the join's start item ran before it, as it always did.
+        if joinAttempts[sessionID] != nil {
+            staleRegistrationRefusals += 1
+            logger.warning("Registration refused: the session has a join in flight", metadata: [
+                "playerID": .string(playerID.rawValue),
+                "sessionID": .string(sessionID.rawValue),
+                "refusedTotal": .stringConvertible(staleRegistrationRefusals),
+            ])
+            return
+        }
         if let entry {
             // The keeper's sender check, `rejectSenderIfSuperseded`: a recorded client or
             // session that differs is another join's.
