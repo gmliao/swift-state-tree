@@ -10,8 +10,11 @@ public protocol LandKeeperProtocol: Actor {
     /// `serverOnly` field.
     ///
     /// - Throws: `SyncError` when a value can't be converted, and
-    ///   `LandStateReadRefusal.duringStep` for a read made inside a turn's step (only a caller
-    ///   on the keeper's executor can make one). It never answers an empty snapshot instead.
+    ///   `LandStateReadRefusal.duringStep` for a read made inside a turn's step. Only a caller on
+    ///   the keeper's executor can make one, such as a transport's witness. That read is a
+    ///   re-entry: it also fails the land (`LandFailure.Kind.keeperReentry`). It never answers
+    ///   an empty snapshot instead. A live keeper refuses it; a re-evaluation keeper, which has
+    ///   no turn core, doesn't check.
     func stateSnapshot() async throws -> StateSnapshot
 
     /// Handles a player joining the Land with session-based validation.
