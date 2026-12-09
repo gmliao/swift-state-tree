@@ -588,6 +588,8 @@ The order after step 6:
 
 Anchors in this section are at d883cccd (LK = LandKeeper.swift, KM = KeeperMachine.swift, TA = TransportAdapter.swift), from the re-anchoring posted on #1109 (issuecomment-7504663312) and Review's round 1 on #1129. They are re-anchored on main after PR C (#1128) merges. Every claim is marked **verified** (read at d883cccd, with its site) or **assumption** (each has a probe or a failing-first test in § Probes, rev 4). Where this section and §4.6 differ, this section holds.
 
+**Rev 4.4** adds §4.7.14 (the maintainer, 2026-12-09): the keeper's join and leave interface that §4.7.13 introduces, stated as the shape #954's step 5 also exposes, with what step 5 replaces behind it.
+
 **Rev 4.3** rewrites §4.7.13 after round 0 on #1172: one attempt record from a join's start to its end, the keeper's intake signal written down, the end item owned by the adapter, one owner per undo, the teardown's closing mark and drain, and the wire-visible change stated as a rule (a join whose connection ended before its insert is voided).
 
 **Rev 4.2** adds §4.7.13, the answer to design input I1 on #1097 (issuecomment-7531447791): a join that waits (for a leave's apply today, for its own apply under option A) must not hold the adapter's membership queue. It lands as its own pull request before option A's reply.
@@ -1127,6 +1129,40 @@ Holds, no timing; through the router and a real adapter unless said. Each mutant
 | A teardown with a join parked: no session ticket, `.joining` record or waiter afterwards; the records drained; started equals ended (probes 6 and 10) | the closing mark; the drain |
 | An end item for a session a close outside the queue ended: not registered | the `endedSessions` check |
 
+#### 4.7.14 The keeper's join and leave interface, once (rev 4.4)
+
+The maintainer's direction (2026-12-09): the keeper's interface isn't built twice. §4.7.13 adds keeper entry points to today's hand-written join drive, and #954's step 5 then rewrites the join as a chain flow (`Notes/plans/2026-12-05-chain-api.md` §3.1, §7 step 5). This section states the interface as the shape step 5 also exposes, what step 5 replaces behind it, and what of §4.7.13's keeper part step 5 would throw away. The chain plan was read at 8269369d.
+
+**Result: the shapes line up.** The interface is the call's envelope (how a caller starts a join, learns it has its place, gets its one answer, and withdraws), and the chain flow is what runs inside the envelope. No thinner §4.7.13 is needed.
+
+**The interface, and what each part is in the chain's join.** `Flow(JoinLink.self, call: KeeperJoinCall.self)` with the links `.intake`, `.takeover`, `.join` (chain §3.1):
+
+| The interface (§4.7.13) | Today's drive | The chain's join (step 5) |
+|---|---|---|
+| `makeJoin(…) -> KeeperJoinHandle`: the join starts; a task owns the call | `joinReportingAdmission`, one core call (`.join`) | the same call: a flow with a caller (`Flow(_:call:)`); the task and the handle are outside the flow and don't change |
+| `waitForIntake()`: the join has its place in the keeper's order, or ended | the segment that publishes the arrival token (`joinDecide`, LK:7712), after CanJoin's resolvers | **the `.intake` link's commit**: its `validate` and `apply` run in the turn that takes the join, and its first run claims the scope (`supersedes:`, chain §4.3), which is what `latestJoinArrivals` is today. No resolver runs before it: the join's resolvers are the `.join` link's, after the gate |
+| `outcome()`: the join's one answer | `finishJoin` (KM:3175), the single exit | the flow's reply to its caller, from the commit link's turn or from an exit (`onDrain`, `onSuperseded`, `onCancelled`, `onFailure`); the engine ends an instance once (chain §4.6) |
+| `cancel()`, and the attempt's end read by the steps: a join before its commit point is voided | `callerCancelled`, read by every step before the insert | **seam check 4** (chain §4.2): before the commit link, the caller's cancel is read live as the call's set-once flag, and the chain plan names `KeeperJoinCall.callerCancelled` for it. The attempt's end is part of that property, so the engine reads it with no change. The commit point is the link marked `commits: .cancelContract`. `cancel()`'s wake is the gate's wake seam |
+| the in-step admission, asked of the adapter's record | `admitJoiningBody`'s `callOut` (KM:2015) | the `.join` link's `apply` (`insertAndApply`: the insert, the land's apply, the admission), a `callsOut:` link |
+| `leaveEntry(playerID:generation:)`: leave this entry and no other | `leaveBegin`'s `entryGeneration:` parameter (LK:5023, 5033), which exists for the kick and has no entry point (LK:2087) | the leave flow's call, addressed by the entry's identity: the chain's rule is that a link reads "an entry's generation, never only its key" (§4.2 check 5), and the takeover already names the old session's leave by its generation (§7, step 1b's acceptance). Chain step 6 moves the leave; the entry point stays |
+
+**What step 5 replaces: internals only.** `joinDrive`, `KeeperJoinStage`, `.joinAfterKick`, `.joinAfterLeave`, `latestJoinArrivals` and the hand-written seam checks go, as the chain plan's step 5 lists. Of §4.7.13's keeper part, one line moves: the signal's firing site, from `joinDecide` to the `.intake` link's step. It stays the keeper's only firing site.
+
+**What step 5 must not change** (each has a case in §4.7.13's table, and they join step 5's acceptance set):
+- the handle's three operations and their contracts: `waitForIntake()` returns on the place taken or on any end; `outcome()` answers once; `cancel()` voids before the commit point and changes nothing after it;
+- the signal fires on every exit: that is the task around the call, outside the flow, so no exit a flow adds can miss it;
+- intake stays the first thing that orders two joins of one player, and stays synchronous with the call's first step, so the adapter's start item never contains a resolver again once it stops containing one (below);
+- the admission asks the adapter's attempt record in the segment that inserts, and takes `.notAdmitted` for an answer;
+- `leaveEntry` checks the generation and removes in one step.
+
+**What gets better without a change here.** The start item's length is "until intake". Today that includes CanJoin's resolvers. When #1097's `HandleJoin` merges CanJoin into the join's prepare (§4.6), and again under the chain, intake is the call's first step, so the start item is a few segments and the stale check by the accepted player (#234) runs at the commit, outside the start item. The adapter's side already allows for that: both stale checks read the attempt records, and the check by the accepted player is a synchronous port call from whatever segment the keeper makes it in.
+
+**One thing step 5's own round decides.** Where in the `.intake` link's step the signal fires. Under the chain's three-part step (chain §4.8) it belongs in part 3, with the barrier waits the step releases: it is framework bookkeeping, it resumes a framework waiter, and it must not fire for a step whose final check failed (the land is failing; the join's end then fires it through the task). Today's drive has no such parts; the prototype fires it directly in the token's segment and both lints pass. The implementation here stages it with the step's outputs instead (`outputs.stage`, as the destroy timer's install is staged, LK:5002), which is already the part-3 form, so step 5 moves a staged effect and not a call inside a body.
+
+**What step 5 would throw away: nothing but that line's place.** The keeper part of §4.7.13 as prototyped is +102 lines in three files (the signal and the handle, 64 lines in `KeeperJoinTypes.swift`; `makeJoin` and two parameters, 38 in `LandKeeper.swift`; 6 in `KeeperOwner.swift`). One of those lines is inside the hand-written drive. `leaveEntry` adds an entry point over an existing parameter. Nothing in it knows about stages, continuations or the drive's maps.
+
+**Order.** Unchanged: §4.7.13's pull request first, then option A's reply, then (after step 6) the chain's step 5 behind this interface.
+
 ## 5. `TransportAdapter<State>` (#546): non-generic in the same shape
 
 **The audit** (at 51ed25b4; TA = TransportAdapter.swift). `State` has a real use in four places. Everything after extraction is the non-generic `StateSnapshot`, `StatePatch` and `StateUpdate`; the encoders and the send path never see `State`.
@@ -1356,6 +1392,10 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 
 - `Notes/plans/probes/2026-12-09-join-queue/P1-queue-held-by-a-parked-takeover.md` with its `.out`, on main 8269369d: while a routed takeover waits for its leave's tick, another player's join doesn't reach the keeper and a joined player's disconnect doesn't end its membership (both `false` after 2 s, no tick stepped); after two ticks both joins are answered. This is §4.7.13's defect, measured for the one join that parks on main today.
 - Not probed at 88abb530: the three-part join itself. Its first acceptance case is P1's scenario with the two waits reached before any tick (§4.7.13, Tests).
+
+### Rev 4.4 (2026-12-09)
+
+Probes: none — §4.7.14 compares two plans' shapes and runs nothing. The chain plan was read at 8269369d (§3.1, §4.2, §4.3, §4.6, §4.8, §7), and the line counts are `git diff --stat` of the local prototype's keeper files against main 8269369d. The leave's generation parameter and its check were read at LK:5023 and LK:5033.
 
 ### Rev 4.3a (2026-12-09)
 
