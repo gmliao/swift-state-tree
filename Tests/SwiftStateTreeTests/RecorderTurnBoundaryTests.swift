@@ -142,6 +142,7 @@ func turnEndRearmsTheTimer() async throws {
     await recorder.timerFlushForTesting()
     #expect(await recorder.bufferedStateForTesting().bufferBytes == 0)
     #expect(!(await recorder.flushScheduledForTesting()), "nothing left to hand over")
+    await recorder.discardSpoolForTesting()
 }
 
 @Test("A turn end before the header is kept for the records replayed after it")
