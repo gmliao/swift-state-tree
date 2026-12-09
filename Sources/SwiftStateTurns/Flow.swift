@@ -119,9 +119,10 @@ package enum FlowGateWake: Sendable {
 package enum FlowGateStep<M: FlowHost> {
     case open(any FlowValue)
     case wait(M.BarrierKey, timeout: Duration?)
-    /// Files a request; the gate runs again with its result as the wake (`.result`). A failed
-    /// request, or one past its deadline, takes `onFailure`, and the body doesn't see it.
-    case request(M.FlowRequest, deadline: Duration?)
+    /// Files a request with this ask, which the gate's `run` takes in the worker; the gate runs
+    /// again with its result as the wake (`.result`). A failed request (`run` threw), or one past
+    /// its deadline, takes `onFailure`, and the body doesn't see it.
+    case request(any FlowValue, deadline: Duration?)
     /// Arms the instance's timer; the gate runs again when it fires (a deferred re-check, D7).
     case after(Duration)
 }
@@ -131,6 +132,44 @@ package enum FlowExit<Value: Sendable>: Sendable {
     case done(Value)
     case refused(any Error)
     case failed(any Error)
+}
+
+/// A link's worker side (5d-pre item 4): it takes the ask its link's `prepare` (or its gate's
+/// body) returned in the turn, and the worker's handle, and resolves off the turn. A throw is a
+/// failed request: the result seam routes it to `onFailure` with the error.
+package typealias FlowRun<M: FlowHost> = @Sendable (any FlowValue, FlowWorker<M>) async throws -> any FlowValue
+
+/// A filed request, as data (5d-pre item 4): which definition's link filed it, and its ask. It is
+/// matched by its `FlowSeam` alone, like any result; the worker finds the link's `run` in the
+/// host's definitions (`TurnActor.flowRun`), which are fixed for the host's life.
+package struct FlowCall: Sendable {
+    package let definition: Int
+    package let link: Int
+    package let ask: any FlowValue
+}
+
+/// What a request's `run` gets besides its ask (5d-pre item 4): the host's behavior (its
+/// resolvers and services), the seam, and the fenced act (`TurnActor.flowAct`, D20). No actor:
+/// a `run` can't send to the actor or keep it; it acts only through `act`, whose fence refuses
+/// a seam that moved on, so a worker kept past its request acts on nothing.
+package struct FlowWorker<M: FlowHost>: Sendable {
+    package let behavior: M.Behavior
+    package let seam: FlowSeam
+    let fence: @Sendable (@escaping @Sendable () -> Void) async -> Bool
+    #if DEBUG
+    let heldFence: @Sendable (@escaping @Sendable () async -> Void, @escaping @Sendable () -> Void) async -> Bool
+    #endif
+
+    /// The fenced act (D20): `body` runs only while the seam is current. On `false` the worker
+    /// doesn't act and doesn't retry; it returns its result as usual, whose seam ends the flow.
+    package func act(_ body: @escaping @Sendable () -> Void) async -> Bool { await fence(body) }
+
+    #if DEBUG
+    /// `act` behind a test's hold (plan §4.4): the hold is awaited, then the fence is read.
+    package func act(before hold: @escaping @Sendable () async -> Void, _ body: @escaping @Sendable () -> Void) async -> Bool {
+        await heldFence(hold, body)
+    }
+    #endif
 }
 
 /// A link: named by its first stage (plan §3.2). `validate` reads, `apply` writes and can't fail.
@@ -151,19 +190,31 @@ package enum FlowLink<M: FlowHost>: Sendable {
         String,
         deadline: Duration?,
         runsIn: FlowRunsIn,
-        prepare: @Sendable (M, any FlowValue) -> M.FlowRequest,
+        prepare: @Sendable (M, any FlowValue) -> any FlowValue,
+        run: FlowRun<M>,
         decision: FlowDecision<M>
     )
     /// `resolves`: what the gate's requests resolve to, checked before a result reaches `body`
     /// (nil: a hand-built gate, which takes any result).
-    case gate(String, maxRuns: Int, resolves: FlowTypeCheck? = nil,
+    /// `run`: the worker side of the gate's requests (nil: a gate that files none).
+    case gate(String, maxRuns: Int, resolves: FlowTypeCheck? = nil, run: FlowRun<M>? = nil,
               body: @Sendable (M, any FlowValue, FlowGateWake) -> FlowGateStep<M>)
     /// A delay: the next link gets the same value in the timer's step, after the seam checks.
     case after(String, delay: Duration)
 
+    /// The worker side of the link's requests: a `.prepare` link's `run`, a gate's (nil when
+    /// the gate files none); nil for the other links.
+    package var run: FlowRun<M>? {
+        switch self {
+        case .prepare(_, _, _, _, let run, _): run
+        case .gate(_, _, _, let run, _): run
+        case .apply, .validate, .after: nil
+        }
+    }
+
     package var name: String {
         switch self {
-        case .apply(let name, _), .validate(let name, _, _, _), .prepare(let name, _, _, _, _), .gate(let name, _, _, _), .after(let name, _): name
+        case .apply(let name, _), .validate(let name, _, _, _), .prepare(let name, _, _, _, _, _), .gate(let name, _, _, _, _), .after(let name, _): name
         }
     }
 }
@@ -188,6 +239,11 @@ package enum FlowResultOrder: Sendable {
     /// A handler's (an action's) order: today's `completeActionBody` answers a failed resolution
     /// with its error whatever the cancel, and checks the cancel on success only (LK:6905–6910).
     case failureFirst
+}
+
+extension FlowDefinition {
+    /// The `run` of the link at `index`, if it files requests.
+    func run(at index: Int) -> FlowRun<M>? { links.indices.contains(index) ? links[index].run : nil }
 }
 
 package struct FlowDefinition<M: FlowHost>: Sendable {
@@ -611,7 +667,6 @@ extension FlowWait: Hashable where HostWait: Hashable {}
 /// build finds it at the next engine step and ends the instance with `FlowError.waitLost`
 /// (counted in `flows.lostWaits`), so the mistake shows as a failed call, not a hung one.
 package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait> {
-    associatedtype FlowRequest: Sendable
     /// What the host's own barrier waits hold; `Never` when every wait is a flow's.
     associatedtype HostWait: Sendable = Never
     var flows: FlowTable<Self> { get set }
@@ -627,7 +682,9 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     /// The input carries the instant, so the engine tells its timer by identity, with no clock
     /// read, and refuses a stale one.
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input
-    static func flowEffect(_ seam: FlowSeam, _ request: FlowRequest) -> Effect
+    /// The effect that runs a filed request (`FlowCall`): its worker calls the actor's
+    /// `flowRun(_:_:behavior:)` and returns the result as the host's input for `flowResult`.
+    static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect
     static func flowReply(_ value: any FlowValue) -> Reply
     /// The drain predicate (seam check 2).
     func flowIsDraining() -> Bool
@@ -670,7 +727,7 @@ package struct FlowStaging<M: FlowHost> {
     func hasRemoved(_ id: FlowInstanceID) -> Bool {
         removed.count > 1 ? removedIDs.contains(id) : removed.first?.0 == id
     }
-    var requests: [(FlowInstanceID, Int, M.FlowRequest, Duration?)] = []
+    var requests: [(FlowInstanceID, Int, FlowCall, Duration?)] = []
     /// A gate's wait: its budget, and the limit part 1 computed (nil: computed at the commit).
     var waits: [(FlowInstanceID, InputID, M.BarrierKey, Duration?, WaitLimit?)] = []
     var rewaits: [FlowInstanceID] = []
@@ -1057,7 +1114,7 @@ extension FlowHost {
             // A gate's request: the seam checks ran above; the gate runs again with the result.
             advance(&record, seam.instance, wake: .result(value), &staging, &turn)
         } else if case .success(let value) = result {
-            guard case .prepare(_, _, let runsIn, _, let decision) = definition.links[record.link] else {
+            guard case .prepare(_, _, let runsIn, _, _, let decision) = definition.links[record.link] else {
                 preconditionFailure("#954 flow engine: a result for a link that files none")
             }
             switch runsIn {
@@ -1082,8 +1139,8 @@ extension FlowHost {
     /// What `link`'s request resolves to, if the link declares it.
     func resolves(_ link: FlowLink<Self>) -> FlowTypeCheck? {
         switch link {
-        case .gate(_, _, let resolves, _): resolves
-        case .prepare(_, _, _, _, let decision): decision.input
+        case .gate(_, _, let resolves, _, _): resolves
+        case .prepare(_, _, _, _, _, let decision): decision.input
         case .apply, .validate, .after: nil
         }
     }
@@ -1106,7 +1163,7 @@ extension FlowHost {
             && (definition.kind == .handler || mutant(.deliveryEndsCancelForFlows))
         if let kind = seamExit(record, id, .inputTurn, failure: nil, readsCancel: !delivered, &turn) {
             exit(record, id, kind, &staging, &turn)
-        } else if case .prepare(_, _, _, _, let decision) = definition.links[record.link] {
+        } else if case .prepare(_, _, _, _, _, let decision) = definition.links[record.link] {
             if let refusal = decide(&record, id, record.value, decision, supersedes: nil, acquires: nil, &staging) {
                 exit(record, id, .failure(refusal), &staging, &turn)
             } else {
@@ -1456,7 +1513,7 @@ extension FlowHost {
                 }
                 record.link += 1
                 wake = .first
-            case .gate(_, let maxRuns, _, let body):
+            case .gate(_, let maxRuns, _, _, let body):
                 record.runs += 1
                 if record.runs > maxRuns {
                     exit(record, id, .failure(FlowError.gateBound(link: record.link)), &staging, &turn)
@@ -1492,8 +1549,8 @@ extension FlowHost {
                     }
                     staging.writes[id] = record
                     return
-                case .request(let request, let deadline):
-                    stageRequest(&record, id, request, deadline, &staging, &turn)
+                case .request(let ask, let deadline):
+                    stageRequest(&record, id, ask, deadline, &staging, &turn)
                     return
                 case .after(let delay):
                     stageTimer(&record, id, delay, &staging, &turn)
@@ -1502,7 +1559,7 @@ extension FlowHost {
             case .after(_, let delay):
                 stageTimer(&record, id, delay, &staging, &turn)
                 return
-            case .prepare(_, let deadline, _, let prepare, _):
+            case .prepare(_, let deadline, _, let prepare, _, _):
                 stageRequest(&record, id, prepare(self, record.value), deadline, &staging, &turn)
                 return
             }
@@ -1511,8 +1568,11 @@ extension FlowHost {
     }
 
     /// A link's or a gate's request: filed at the commit (MF-3), its deadline from part 1's sample.
-    mutating func stageRequest(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ request: FlowRequest,
+    mutating func stageRequest(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ ask: any FlowValue,
                                _ deadline: Duration?, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        // The filed request is data (5d-pre item 4): which link of which definition, and its
+        // ask. The worker finds the link's `run` in the host's definitions.
+        let request = FlowCall(definition: record.definition, link: record.link, ask: ask)
         if rule(.stageUntilCommit) {
             // D27: the deadline's base is the batch's clock sample, taken here, before
             // the check; the commit's `request` reads it cached.
@@ -1703,7 +1763,7 @@ extension FlowHost {
     /// Files `request` for the instance's key. False: the core refused it, because the key
     /// never started or is gone (a begin that stepped after `endAll`).
     mutating func fileRequest(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ link: Int,
-                              _ request: FlowRequest, _ deadline: Duration?, _ turn: inout Turn<Self>) -> Bool {
+                              _ request: FlowCall, _ deadline: Duration?, _ turn: inout Turn<Self>) -> Bool {
         guard let generation = record.generation else { return false }
         flows.nextFiling += 1
         let seam = FlowSeam(instance: id, generation: generation, link: link, filing: flows.nextFiling)
@@ -2074,6 +2134,27 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
 }
 
 extension TurnActor where M: FlowHost {
+    /// Runs a filed request (5d-pre item 4): the `run` of the link `call` names, with its ask and
+    /// a `FlowWorker` for `seam`. The host's `perform` calls it for its `flowEffect` and returns
+    /// the result as its input for `flowResult`. A throw is a failed result. `behavior` is the
+    /// host's, the one its core was made with.
+    package nonisolated func flowRun(_ seam: FlowSeam, _ call: FlowCall, behavior: M.Behavior) async -> Result<any FlowValue, any Error> {
+        let definitions = M.flowDefinitions(behavior)
+        guard definitions.indices.contains(call.definition), let run = definitions[call.definition].run(at: call.link) else {
+            fatalError("flowRun: no request link at \(call.definition).\(call.link): a call is run with the host that filed it")
+        }
+        #if DEBUG
+        let worker = FlowWorker<M>(
+            behavior: behavior, seam: seam,
+            fence: { [weak self] body in await self?.flowAct(seam, body) ?? false },
+            heldFence: { [weak self] hold, body in await self?.flowAct(seam, before: hold, body) ?? false })
+        #else
+        let worker = FlowWorker<M>(behavior: behavior, seam: seam,
+                                   fence: { [weak self] body in await self?.flowAct(seam, body) ?? false })
+        #endif
+        do { return .success(try await run(call.ask, worker)) } catch { return .failure(error) }
+    }
+
     /// A worker's act on this actor for `seam` (D20): the body runs only while the seam is current,
     /// read from the engine's table and from the core's live record (the request still open, the
     /// key still at the seam's generation), since the core closes a request before the step

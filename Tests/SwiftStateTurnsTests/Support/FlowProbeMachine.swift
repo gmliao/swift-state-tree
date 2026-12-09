@@ -2,10 +2,11 @@ import Foundation
 import SwiftStateTree
 import SwiftStateTurns
 
-/// A flow's request in the probe: its worker waits at `gate`, then returns `value`, or fails
-/// with `ProbeFailure` when `fails`. `acts`: before returning it acts on the actor (D20).
+/// A flow's request in the probe, as its ask (5d-pre item 4): `probeRun` waits at `gate`, then
+/// returns `value`, or fails with `ProbeFailure` when `fails`. `acts`: before returning it acts
+/// through its `FlowWorker` (D20).
 @PlainData
-struct ProbeRequest: Sendable {
+struct ProbeRequest: FlowValue {
     var gate: String
     var value: Int
     var fails: Bool = false
@@ -16,7 +17,12 @@ struct ProbeRequest: Sendable {
     /// The worker returns no input (#1207): `.always` at once after its gate, `.afterARefusedAct`
     /// when its act was refused (with `acts`), breaking the worker's contract either way.
     var returnsNil: ProbeNilResult = .never
+    /// The host answers with `value`, an `Int`, in place of the link's `run`: a result of
+    /// another type than the link resolves, which only a host's input can carry (the engine's
+    /// `FlowError.mismatch` guard).
+    var hostAnswers: Bool = false
 }
+
 
 /// When a probe worker returns no input instead of its result (#1207).
 @PlainData
@@ -45,6 +51,10 @@ enum ProbeKey: Hashable, Sendable {
 struct ProbeBehavior: Sendable {
     let definitions: [FlowDefinition<FlowProbeMachine>]
     let board: ProbeBoard
+    /// What `probeRun` uses (5d-pre item 4): its worker reaches these through the behavior.
+    var fixture = Fixture()
+    var returnHolds = HoldPoints<ProbeReturnPoint>()
+    var acts = ProbeActLog()
 }
 
 enum ProbeMail: Sendable {
@@ -76,7 +86,7 @@ struct FlowProbeMachine: FlowHost {
         case resume(FlowInstanceID)
         /// The instance's timer armed for the instant.
         case timer(FlowInstanceID, at: TurnInstant)
-        case result(FlowSeam, Result<Int, any Error>)
+        case result(FlowSeam, Result<any FlowValue, any Error>)
         /// Releases the barrier key: the event a gate waits for (a leave's end).
         case release(String)
         /// Releases the key with each waiting instance's key held by a request parked at `gate`,
@@ -107,7 +117,7 @@ struct FlowProbeMachine: FlowHost {
     }
 
     enum Effect: Sendable {
-        case flow(FlowSeam, ProbeRequest)
+        case flow(FlowSeam, FlowCall)
         case block(String)
         /// A host's own request, not a flow's: its worker waits at the gate, then returns nil.
         case hostNil(String)
@@ -120,7 +130,6 @@ struct FlowProbeMachine: FlowHost {
     typealias BarrierPayload = FlowWait<Never>
     typealias Behavior = ProbeBehavior
     typealias Mail = ProbeMail
-    typealias FlowRequest = ProbeRequest
 
     var flows: FlowTable<FlowProbeMachine>
     var draining: Bool = false
@@ -180,7 +189,7 @@ struct FlowProbeMachine: FlowHost {
             flowTimer(id, at: at, &turn)
             turn.behavior.board.event("timer")
         case .result(let seam, let result):
-            flowResult(seam, result.map { $0 }, &turn)
+            flowResult(seam, result, &turn)
             turn.behavior.board.event("result")
         case .release(let key):
             flowRelease(where: { $0 == key }, &turn)
@@ -258,7 +267,7 @@ struct FlowProbeMachine: FlowHost {
     static func flowKey(_ instance: FlowInstanceID) -> ProbeKey { .flow(instance) }
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at: at) }
-    static func flowEffect(_ seam: FlowSeam, _ request: ProbeRequest) -> Effect { .flow(seam, request) }
+    static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining() -> Bool {
         HostCallMeter.current?.update { $0.drains += 1 }

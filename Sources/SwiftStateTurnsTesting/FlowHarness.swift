@@ -18,9 +18,9 @@ package enum FlowHarness {
         case refused(any Error)
         /// A gate parked its caller on this key.
         case wait(M.BarrierKey, timeout: Duration?)
-        /// A `.prepare` link, or a gate, filed this request. Run the link again with
+        /// A `.prepare` link, or a gate, filed a request with this ask. Run the link again with
         /// `ctx: .result(value)` for the step its result comes in.
-        case request(M.FlowRequest, deadline: Duration?)
+        case request(any FlowValue, deadline: Duration?)
         /// An `.after` link's delay, or a gate's deferred re-check.
         case after(Duration)
         /// The value isn't the type the link declares for it. Three places, and the engine
@@ -109,11 +109,11 @@ package enum FlowHarness {
             // accepts (#1182), so a refusal claims nothing.
             let claims = supersedes?(carried)
             return decided(decision.run(&model, carried), claims: claims, hold: acquires)
-        case .prepare(_, let deadline, _, let prepare, let decision):
+        case .prepare(_, let deadline, _, let prepare, _, let decision):
             guard case .result(let resolved) = ctx else { return done(.request(prepare(model, carried), deadline: deadline)) }
             if let wrong = decision.input?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
             return decided(decision.run(&model, resolved))
-        case .gate(_, _, let resolves, let body):
+        case .gate(_, _, let resolves, _, let body):
             if case .result(let resolved) = ctx, let wrong = resolves?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
             switch body(model, carried, ctx) {
             case .open(let value): return done(.next(value))

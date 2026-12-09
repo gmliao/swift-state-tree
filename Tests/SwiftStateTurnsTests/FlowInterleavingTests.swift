@@ -26,7 +26,7 @@ private func seamJoin() -> FlowDefinition<FlowProbeMachine> {
     let join: FlowLink<FlowProbeMachine> = .prepare(
         "join", deadline: .seconds(5), runsIn: .completion,
         prepare: { _, value in ProbeRequest(gate: "g", value: value as! Int) },
-        decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { model, value, _ in
+        run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { model, value, _ in
             model.committed.append(value as! Int)
             return value
         }))
@@ -317,7 +317,7 @@ struct FlowInterleavingTests {
         func ask(_ runsIn: FlowRunsIn) -> FlowLink<FlowProbeMachine> {
             .prepare("ask", deadline: nil, runsIn: runsIn,
                      prepare: { _, value in ProbeRequest(gate: "g", value: value as! Int) },
-                     decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+                     run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         }
         func answered(_ actor: FlowProbeActor, _ value: Int) -> Task<Int, any Error> {
             Task { try await actor.sendAndWait(.begin(definition: 0, value: value), cancellation: .ignoresCancel) }

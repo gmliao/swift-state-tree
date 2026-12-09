@@ -35,12 +35,12 @@ package enum FlowWake<Resolved: Sendable>: Sendable {
 }
 
 /// What a typed gate's body returns: `.open`, `.wait`, `.after`, and `.request` in a gate that
-/// declares what its requests resolve to.
-package struct FlowGate<M: FlowHost, Resolved: Sendable, Next: FlowValue, Waits: FlowWaitPolicy> {
+/// declares its requests (`run:`, what they ask and resolve to).
+package struct FlowGate<M: FlowHost, Ask: Sendable, Resolved: Sendable, Next: FlowValue, Waits: FlowWaitPolicy> {
     enum Step {
         case open(Next)
         case wait(Waits.Key, Duration?)
-        case request(M.FlowRequest, Duration?)
+        case request(Ask, Duration?)
         case after(Duration)
     }
     let step: Step
@@ -52,21 +52,10 @@ package struct FlowGate<M: FlowHost, Resolved: Sendable, Next: FlowValue, Waits:
     package static func after(_ delay: Duration) -> Self { .init(step: .after(delay)) }
 }
 
-extension FlowGate where Resolved: FlowValue {
-    /// Files a request; the gate runs again with its result as the wake (`.result`).
-    package static func request(_ ask: FlowAsk<M, Resolved>, deadline: Duration? = nil) -> Self { .init(step: .request(ask.request, deadline)) }
-}
-
-/// A host's request with the type its result resolves to. A typed link files only an ask of
-/// the type it resolves, so the host states the pairing once, where it declares the request
-/// (`extension FlowAsk where M == Host, Resolved == Outputs { static func resolve(…) -> Self }`),
-/// not at each link. The tie is as strong as those constructors: the worker's result still
-/// reaches the engine erased, so the engine's check of it against the link's type, before the
-/// link reads it (`FlowError.mismatch`), is the guard, and the ask only keeps a link from
-/// filing a request declared for another type.
-package struct FlowAsk<M: FlowHost, Resolved: FlowValue>: Sendable {
-    let request: M.FlowRequest
-    package init(_ request: M.FlowRequest, resolving: Resolved.Type) { self.request = request }
+extension FlowGate where Ask: FlowValue, Resolved: FlowValue {
+    /// Files a request with `ask`, which the gate's `run` takes in the worker; the gate runs
+    /// again with its result as the wake (`.result`).
+    package static func request(_ ask: Ask, deadline: Duration? = nil) -> Self { .init(step: .request(ask, deadline)) }
 }
 
 /// A flow's origin: a caller's call (it is answered, and can cancel and wait), or a trigger with
@@ -195,8 +184,8 @@ func flowCast<T>(_ value: any FlowValue, _ mismatch: (any FlowValue) -> String) 
 /// flow("join", call: Call.self)   // in `extension Machine`
 ///     .validate("intake", yields: Admitted.self) { m, call in … } apply: { m, call, plan in … }
 ///     .gate("takeover", yields: Admitted.self, maxRuns: 2) { m, admitted, wake in … }
-///     .prepare("join", resolving: Outputs.self, yields: Reply.self, commits: .cancelContract) { m, gated in … }
-///         validate: { m, outputs in … } apply: { m, outputs, plan in … }
+///     .prepare("join", resolving: Outputs.self, yields: Reply.self, commits: .cancelContract) { m, gated in ask }
+///         run: { ask, worker in try await … } validate: { m, outputs in … } apply: { m, outputs, plan in … }
 ///     .onDrain { m, label in … } .onSuperseded { … } .onCancelled { … } .onFailure { … }
 ///     .end()
 /// ```
@@ -258,14 +247,15 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
     }
 
     /// The commit link, as a `.prepare`.
-    package func prepare<Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
         _ label: String, resolving: Resolved.Type, yields: Next.Type, commits: FlowCommit,
         deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
-        _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<M, Resolved>,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
-        .init(parts: parts.adding(label, prepareLink(label, deadline, runsIn, prepare, validate, apply), commits: true))
+        .init(parts: parts.adding(label, prepareLink(label, deadline, runsIn, prepare, run, validate, apply), commits: true))
     }
 }
 
@@ -294,17 +284,19 @@ extension Flow {
         .init(parts: parts.adding(label, validateLink(label, supersedes, acquires, validate, apply), commits: false).claiming(supersedes != nil, acquiring: acquires))
     }
 
-    /// A link with a request: `prepare` returns it, and its result (`Resolved`) reaches
+    /// A link with a request: `prepare` reads the model in the turn and returns the request's
+    /// ask, `run` resolves it in the worker (5d-pre item 4), and its result (`Resolved`) reaches
     /// `validate` and `apply` in one segment, in the completion's step or, with
     /// `runsIn: .inputTurn`, in the land's input turn the result is appended as.
-    package func prepare<Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
         _ label: String, resolving: Resolved.Type, yields: Next.Type,
         deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
-        _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<M, Resolved>,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
     ) -> Then<Next> {
-        .init(parts: parts.adding(label, prepareLink(label, deadline, runsIn, prepare, validate, apply), commits: false))
+        .init(parts: parts.adding(label, prepareLink(label, deadline, runsIn, prepare, run, validate, apply), commits: false))
     }
 
     /// A gate: its body reads and returns `.open`, `.wait` or `.after`; it runs again after each
@@ -312,32 +304,43 @@ extension Flow {
     /// opened value and whether the gate waited.
     package func gate<Next: FlowValue>(
         _ label: String, yields: Next.Type, maxRuns: Int = 8,
-        _ body: @escaping @Sendable (M, Carried, FlowWake<Never>) -> FlowGate<M, Never, Next, Waits>
+        _ body: @escaping @Sendable (M, Carried, FlowWake<Never>) -> FlowGate<M, Never, Never, Next, Waits>
     ) -> Then<Gated<Next>> {
         // `FlowTypeCheck(Never.self)` accepts no value, so the engine ends an instance whose
         // gate gets a result before this closure could run.
-        .init(parts: parts.adding(label, gateLink(label, maxRuns, FlowTypeCheck(Never.self), body) { _ in
+        .init(parts: parts.adding(label, gateLink(label, maxRuns, FlowTypeCheck(Never.self), nil, body) { _ in
             preconditionFailure("a gate that declares no `resolving:` files no request")
         }, commits: false))
     }
 
-    /// A gate that files requests: `resolving:` names what they resolve to, and a result reaches
-    /// the body as its wake, `.result`. The carried value stays the previous link's.
-    package func gate<Resolved: FlowValue, Next: FlowValue>(
+    /// A gate that files requests: its body returns `.request(ask)`, `run` resolves the ask in
+    /// the worker (5d-pre item 4), and the result (`resolving:`) reaches the body as its wake,
+    /// `.result`. The carried value stays the previous link's.
+    package func gate<Ask: FlowValue, Resolved: FlowValue, Next: FlowValue>(
         _ label: String, resolving: Resolved.Type, yields: Next.Type, maxRuns: Int = 8,
-        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Resolved, Next, Waits>
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
+        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>
     ) -> Then<Gated<Next>> {
         let mismatch = parts.mismatch(label, Resolved.self)
-        return .init(parts: parts.adding(label, gateLink(label, maxRuns, FlowTypeCheck(Resolved.self), body) { flowCast($0, mismatch) }, commits: false))
+        return .init(parts: parts.adding(label, gateLink(label, maxRuns, FlowTypeCheck(Resolved.self), eraseRun(label, run), body) { flowCast($0, mismatch) }, commits: false))
     }
 
-    func gateLink<Resolved: Sendable, Next: FlowValue>(
-        _ label: String, _ maxRuns: Int, _ resolves: FlowTypeCheck,
-        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Resolved, Next, Waits>,
+    /// A typed `run`, erased for the engine: the ask is the link's own (`prepare`'s or the
+    /// gate body's return), so the cast is the engine's invariant, like `flowCast`'s.
+    func eraseRun<Ask: FlowValue, Resolved: FlowValue>(
+        _ label: String, _ run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved
+    ) -> FlowRun<M> {
+        let mismatch = parts.mismatch(label, Ask.self)
+        return { ask, worker in try await run(flowCast(ask, mismatch), worker) }
+    }
+
+    func gateLink<Ask: Sendable, Resolved: Sendable, Next: FlowValue>(
+        _ label: String, _ maxRuns: Int, _ resolves: FlowTypeCheck, _ run: FlowRun<M>?,
+        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>,
         _ resolved: @escaping @Sendable (any FlowValue) -> Resolved
     ) -> FlowLink<M> {
         let mismatch = parts.mismatch(label, Carried.self)
-        return .gate(label, maxRuns: maxRuns, resolves: resolves) { host, erased, wake in
+        return .gate(label, maxRuns: maxRuns, resolves: resolves, run: run) { host, erased, wake in
             let typed: FlowWake<Resolved> = switch wake {
             case .first: .first
             case .released: .released
@@ -351,8 +354,10 @@ extension Flow {
                 // `Waits.Key` is the host's barrier key wherever a `.wait` can be built.
                 guard let key = key as? M.BarrierKey else { preconditionFailure("a gate's wait key is the host's barrier key") }
                 return .wait(key, timeout: timeout)
-            case .request(let request, let deadline):
-                return .request(request, deadline: deadline)
+            case .request(let ask, let deadline):
+                // `Ask` is a `FlowValue` wherever a `.request` can be built.
+                guard let ask = ask as? any FlowValue else { preconditionFailure("a gate's ask is a FlowValue") }
+                return .request(ask, deadline: deadline)
             case .after(let delay):
                 return .after(delay)
             }
@@ -381,15 +386,17 @@ extension Flow {
                          decision: FlowDecision(input: Carried.self, mismatch: mismatch, validate: validate, apply: apply))
     }
 
-    func prepareLink<Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+    func prepareLink<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
         _ label: String, _ deadline: Duration?, _ runsIn: FlowRunsIn,
-        _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<M, Resolved>,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        _ run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         _ validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
         _ apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
     ) -> FlowLink<M> {
         let mismatch = parts.mismatch(label, Carried.self)
         return .prepare(label, deadline: deadline, runsIn: runsIn,
-                        prepare: { host, erased in prepare(host, flowCast(erased, mismatch)).request },
+                        prepare: { host, erased in prepare(host, flowCast(erased, mismatch)) },
+                        run: eraseRun(label, run),
                         decision: FlowDecision(input: Resolved.self, mismatch: parts.mismatch(label, Resolved.self), validate: validate, apply: apply))
     }
 

@@ -14,9 +14,9 @@ private final class Seen: @unchecked Sendable {
     var all: [String] { lock.withLock { values } }
 }
 
-/// The probe's request as a typed ask: its worker returns `value`, an `Int`.
-private func ask(_ gate: String, _ value: Int, fails: Bool = false) -> FlowAsk<FlowProbeMachine, Int> {
-    FlowAsk(ProbeRequest(gate: gate, value: value, fails: fails), resolving: Int.self)
+/// The probe's ask: its worker (`probeWork`) returns `value`, an `Int`.
+private func ask(_ gate: String, _ value: Int, fails: Bool = false) -> ProbeRequest {
+    ProbeRequest(gate: gate, value: value, fails: fails)
 }
 
 private func typedJoin(_ seen: Seen = Seen(), scope: String? = nil) -> FlowDefinition<FlowProbeMachine> {
@@ -42,7 +42,7 @@ private func typedJoinFlow(_ seen: Seen = Seen(), scope: String? = nil) -> Typed
         .prepare("join", resolving: Int.self, yields: Int.self, commits: .cancelContract) { _, gated in
             seen.note("gate waited \(gated.waited)")
             return ask("g\(gated.value)", gated.value)
-        } validate: { _, resolved -> FlowVerdict<Void> in
+        } run: { try await probeWork($0, $1) } validate: { _, resolved -> FlowVerdict<Void> in
             .accept(())
         } apply: { model, resolved, _ in
             model.committed.append(resolved)
@@ -183,7 +183,7 @@ private func recheckingFlow(_ seen: Seen = Seen()) -> FlowDefinition<FlowProbeMa
 private func requestingFlow(_ seen: Seen = Seen(), fails: Bool = false, always: Bool = false,
                             deadline: Duration? = nil, delayFirst: Bool = false) -> FlowDefinition<FlowProbeMachine> {
     FlowProbeMachine.flow("GateLink", call: Int.self)
-        .gate("check", resolving: Int.self, yields: Int.self, maxRuns: delayFirst ? 3 : 2) { _, value, wake in
+        .gate("check", resolving: Int.self, yields: Int.self, maxRuns: delayFirst ? 3 : 2, run: { try await probeWork($0, $1) }) { _, value, wake in
             seen.note("gate \(value) \(wake)")
             if delayFirst, wake.isFirst { return .after(.seconds(2)) }
             if case .result(let resolved) = wake {
@@ -245,8 +245,8 @@ private func stringCallFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
 private func stringResultFlow(_ seen: Seen, runsIn: FlowRunsIn = .completion) -> FlowDefinition<FlowProbeMachine> {
     FlowProbeMachine.flow("OneLink", call: Int.self)
         .prepare("only", resolving: String.self, yields: Int.self, runsIn: runsIn) { _, value in
-            FlowAsk(ProbeRequest(gate: "s\(value)", value: value), resolving: String.self)
-        } validate: { _, text -> FlowVerdict<Void> in
+            ProbeRequest(gate: "s\(value)", value: value, hostAnswers: true)
+        } run: { _, _ in "unused: the host answers" } validate: { _, text -> FlowVerdict<Void> in
             seen.note("link ran")
             return .accept(())
         } apply: { _, text, _ in text.count }
@@ -263,12 +263,12 @@ private func stringResultFlow(_ seen: Seen, runsIn: FlowRunsIn = .completion) ->
 /// A gate that resolves a `String`: the probe's worker returns an `Int`.
 private func stringGateFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
     FlowProbeMachine.flow("GateLink", call: Int.self)
-        .gate("check", resolving: String.self, yields: Int.self, maxRuns: 2) { _, value, wake in
+        .gate("check", resolving: String.self, yields: Int.self, maxRuns: 2, run: { (_: ProbeRequest, _) in "unused: the host answers" }) { _, value, wake in
             if case .result(let text) = wake {
                 seen.note("link ran")
                 return .open(text.count)
             }
-            return .request(FlowAsk(ProbeRequest(gate: "s\(value)", value: value), resolving: String.self))
+            return .request(ProbeRequest(gate: "s\(value)", value: value, hostAnswers: true))
         }
         .apply("done", yields: Int.self) { _, gated in gated.value }
         .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
@@ -310,13 +310,13 @@ struct FlowBuilderTests {
         } else {
             Issue.record("link 0 isn't a validate link")
         }
-        if case .gate(let name, let maxRuns, _, _) = flow.links[1] {
+        if case .gate(let name, let maxRuns, _, _, _) = flow.links[1] {
             #expect(name == "takeover")
             #expect(maxRuns == 2)
         } else {
             Issue.record("link 1 isn't a gate")
         }
-        if case .prepare(let name, let deadline, let runsIn, _, _) = flow.links[2] {
+        if case .prepare(let name, let deadline, let runsIn, _, _, _) = flow.links[2] {
             #expect(name == "join")
             #expect(deadline == nil)
             #expect(runsIn == .completion)

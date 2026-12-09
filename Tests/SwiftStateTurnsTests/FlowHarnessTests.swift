@@ -23,8 +23,8 @@ private func harnessJoin(timeout: Duration? = nil) -> TypedFlow<FlowProbeMachine
             wake.isFirst ? .wait("leave", timeout: timeout) : .open(admitted)
         }
         .prepare("join", resolving: Int.self, yields: Int.self, commits: .cancelContract) { _, gated in
-            FlowAsk(ProbeRequest(gate: "g\(gated.value)", value: gated.value), resolving: Int.self)
-        } validate: { _, resolved -> FlowVerdict<Void> in
+            ProbeRequest(gate: "g\(gated.value)", value: gated.value)
+        } run: { try await probeWork($0, $1) } validate: { _, resolved -> FlowVerdict<Void> in
             resolved == 0 ? .refuse(ProbeRefusal.refused(0)) : .accept(())
         } apply: { model, resolved, _ in
             model.committed.append(resolved)
@@ -58,9 +58,9 @@ private func harnessPause() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
 private func harnessAsk() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
     FlowProbeMachine.flow("HarnessAsk", call: Int.self)
         .apply("start", yields: Int.self) { _, call in call }
-        .gate("ask", resolving: Int.self, yields: Int.self, maxRuns: 3) { _, value, wake in
+        .gate("ask", resolving: Int.self, yields: Int.self, maxRuns: 3, run: { try await probeWork($0, $1) }) { _, value, wake in
             switch wake {
-            case .first: .request(FlowAsk(ProbeRequest(gate: "ask\(value)", value: value), resolving: Int.self), deadline: .seconds(3))
+            case .first: .request(ProbeRequest(gate: "ask\(value)", value: value), deadline: .seconds(3))
             case .result(let resolved): resolved > 0 ? .open(resolved) : .after(.seconds(2))
             case .released, .timer: .open(value)
             }
@@ -99,8 +99,8 @@ private func harnessTwins() -> FlowDefinition<FlowProbeMachine> {
 private func harnessTurn() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
     FlowProbeMachine.flow("HarnessTurn", call: Int.self)
         .prepare("ask", resolving: Int.self, yields: Int.self, commits: .cancelContract, runsIn: .inputTurn) { _, call in
-            FlowAsk(ProbeRequest(gate: "t\(call)", value: call), resolving: Int.self)
-        } validate: { _, _ -> FlowVerdict<Void> in
+            ProbeRequest(gate: "t\(call)", value: call)
+        } run: { try await probeWork($0, $1) } validate: { _, _ -> FlowVerdict<Void> in
             .accept(())
         } apply: { model, resolved, _ in
             model.committed.append(resolved)
@@ -139,7 +139,7 @@ private func text(_ outcome: FlowHarness.LinkOutcome<FlowProbeMachine>) -> Strin
     case .next(let value): "next \(value)"
     case .refused(let error): "refused \(error)"
     case .wait(let key, let timeout): "wait \(key) \(timeout.map { "\($0)" } ?? "untimed")"
-    case .request(let request, let deadline): "request \(request.gate) \(request.value) \(deadline.map { "\($0)" } ?? "no deadline")"
+    case .request(let ask, let deadline): "request \((ask as! ProbeRequest).gate) \((ask as! ProbeRequest).value) \(deadline.map { "\($0)" } ?? "no deadline")"
     case .after(let delay): "after \(delay)"
     case .mismatch(let error): "mismatch \(error)"
     }

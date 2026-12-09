@@ -55,7 +55,7 @@ private func join(runsIn: FlowRunsIn = .completion, deadline: Duration? = nil, f
                   validates: Count = Count()) -> FlowLink<FlowProbeMachine> {
     .prepare("join", deadline: deadline, runsIn: runsIn,
              prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value), fails: fails, acts: acts) },
-             decision: FlowDecision(validate: { _, value in
+             run: probeRun, decision: FlowDecision(validate: { _, value in
                  validates.bump()
                  return .accept(value)
              }, apply: { model, value, _ in model.committed.append(int(value)); return value }))
@@ -637,7 +637,7 @@ struct FlowEngineRuleTests {
     func failedCheckFilesNoNextRequest() async {
         let notify: FlowLink<FlowProbeMachine> = .prepare("notify", deadline: nil, runsIn: .completion,
                                                            prepare: { _, value in ProbeRequest(gate: "n\(value)", value: int(value)) },
-                                                           decision: FlowDecision(validate: { _, value in .accept(value) },
+                                                           run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) },
                                                                                   apply: { _, value, _ in value }))
         let actor = FlowProbeActor([definition([intake(), join(), notify], commitLink: 1)])
         let task = call(actor, 7)
@@ -912,7 +912,7 @@ struct FlowEngineRuleTests {
         definition([intake(scope: "p1"), .prepare(
             "join", deadline: nil, runsIn: .completion,
             prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value), acts: true, holdsAct: true) },
-            decision: FlowDecision(validate: { _, value in .accept(value) },
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) },
                                    apply: { model, value, _ in model.committed.append(int(value)); return value }))])
     }
 
@@ -1121,7 +1121,7 @@ extension FlowEngineRuleTests {
         let link: FlowLink<FlowProbeMachine> = .prepare(
             "act", deadline: nil, runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, returnsNil: .afterARefusedAct) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let actor = FlowProbeActor([definition([link])])
         let task = call(actor, 7)
         try #require(await actor.fixture.reach("at work"))
@@ -1141,7 +1141,7 @@ extension FlowEngineRuleTests {
         let link: FlowLink<FlowProbeMachine> = .prepare(
             "work", deadline: nil, runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "work", value: 7, returnsNil: .always) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let actor = FlowProbeActor([definition([link])])
         let task = call(actor, 7)
         try #require(await actor.fixture.reach("at work"))
@@ -1366,7 +1366,7 @@ extension FlowEngineRuleTests {
             "act", deadline: .seconds(5), runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, holdsAct: true,
                                                returnsNil: .afterARefusedAct) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let fixture = Fixture()
         let actor = FlowProbeActor([definition([intake(scope: "p"), link])], fixture: fixture, holdReturn: { _ in
             fixture.open("before worker return")
@@ -1412,7 +1412,7 @@ extension FlowEngineRuleTests {
         let link: FlowLink<FlowProbeMachine> = .prepare(
             "act", deadline: .seconds(5), runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, returnsNil: .afterAct) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let fixture = Fixture()
         let actor = FlowProbeActor([definition([intake(scope: "p"), link])], fixture: fixture, holdReturn: { _ in
             fixture.open("before worker return")
@@ -1534,7 +1534,7 @@ extension FlowEngineRuleTests {
             "act", deadline: .seconds(5), runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, holdsAct: true,
                                                returnsNil: .afterARefusedAct) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let flow = definition([intake(scope: "p"), link], kind: reason == "handler" ? .handler : .flow)
         let actor = FlowProbeActor([flow, definition([intake(scope: "p"), insert])])
         defer {
@@ -1648,7 +1648,7 @@ extension FlowEngineRuleTests {
         let link: FlowLink<FlowProbeMachine> = .prepare(
             "work", deadline: .seconds(5), runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "flow work", value: 7, acts: true, holdsAct: true) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let host = FlowProbeActor([definition([intake(), link])])
         let f = host.fixture
         defer {
@@ -1782,7 +1782,7 @@ extension FlowEngineRuleTests {
         let link: FlowLink<FlowProbeMachine> = .prepare(
             "work", deadline: .seconds(5), runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, returnsNil: .afterAct) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let actor = FlowProbeActor([definition([intake(), link])], fixture: f, holdReturn: { _ in
             f.open("worker held")
             await f.wait("return nil")
@@ -1855,7 +1855,7 @@ extension FlowEngineRuleTests {
         let link: FlowLink<FlowProbeMachine> = .prepare(
             "work", deadline: nil, runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "work", value: 7, returnsNil: .always) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let actor = FlowProbeActor([definition([intake(), link])])
         defer { actor.fixture.open("work") }
         let caller = call(actor, 7)
@@ -1918,7 +1918,7 @@ extension FlowEngineRuleTests {
             "work", deadline: nil, runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "staged work", value: 7, acts: true,
                                             returnsNil: returnsNil ? .afterAct : .never) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let actor = FlowProbeActor([definition([intake(), link])], fixture: f, holdReturn: { _ in
             f.open("staged worker can return")
             await f.wait("release staged worker")
@@ -1952,7 +1952,7 @@ extension FlowEngineRuleTests {
         let link: FlowLink<FlowProbeMachine> = .prepare(
             "work", deadline: nil, runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "replay work", value: 7, returnsNil: .always) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let definitions = [definition([intake(), link])]
         let live = FlowProbeActor(definitions)
         await live.recordMail()
@@ -1995,7 +1995,7 @@ extension FlowEngineRuleTests {
         let link: FlowLink<FlowProbeMachine> = .prepare(
             "work", deadline: nil, runsIn: .completion,
             prepare: { _, _ in ProbeRequest(gate: "boundary work", value: 7, acts: true, returnsNil: .afterAct) },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let actor = FlowProbeActor([definition([intake(), link])], fixture: f, holdReturn: { _ in
             f.open("at nil completion")
             await f.wait("release nil completion")
@@ -2062,6 +2062,101 @@ extension FlowEngineRuleTests {
         if failed { #expect(await actor.flows.records[peerID]?.awaitingEnd == true) }
         await actor.send(.end)
         #expect(await actor.flows.isEmpty)
+    }
+}
+
+// MARK: 5d-pre item 4: requests as closures, run through a FlowWorker
+
+extension FlowEngineRuleTests {
+    /// A join link whose `run` keeps its worker, then works as the probe's.
+    private func keepingJoin(_ kept: ProbeKeptWorker) -> FlowLink<FlowProbeMachine> {
+        .prepare("join", deadline: nil, runsIn: .completion,
+                 prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value)) },
+                 run: { ask, worker in
+                     kept.keep(worker)
+                     return try await probeRun(ask, worker)
+                 },
+                 decision: FlowDecision(validate: { _, value in .accept(value) },
+                                        apply: { model, value, _ in model.committed.append(int(value)); return value }))
+    }
+
+    @Test("5d-pre item 4: a worker kept past its closed request is refused its act, and the body doesn't run")
+    func aKeptWorkerActsAfterTheClose() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([keepingJoin(kept)])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        actor.fixture.open("g7")
+        #expect(await answer(task) == "success 7")
+        let worker = try #require(kept.worker)
+        let fixture = actor.fixture
+        #expect(await worker.act { fixture.open("kept body") } == false)
+        #expect(!fixture.isOpen("kept body"), "a closed request's kept worker acted")
+        #expect(await actor.staleActsRefused == 1)
+        await actor.send(.end)
+    }
+
+    @Test("5d-pre item 4: a worker kept by a superseded instance is refused its act while its request is still in flight")
+    func aKeptWorkerActsAfterASupersede() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([intake(scope: "p1"), keepingJoin(kept)])])
+        let older = call(actor, 1)
+        try #require(await actor.fixture.reach("at g1"))
+        let newer = call(actor, 2)
+        try #require(await actor.fixture.reach("at g2"))
+        let worker = try #require(kept.worker)
+        let fixture = actor.fixture
+        #expect(await worker.act { fixture.open("kept body") } == false)
+        #expect(!fixture.isOpen("kept body"), "a superseded instance's kept worker acted")
+        #expect(await actor.staleActsRefused == 1)
+        actor.fixture.open("g1")
+        #expect(await answer(older) == "superseded")
+        actor.fixture.open("g2")
+        #expect(await answer(newer) == "success 2")
+        await actor.send(.end)
+    }
+
+    /// What a re-drive must reproduce: the committed state and the engine's counters.
+    private func redriveState(_ actor: FlowProbeActor) async -> String {
+        let flows = await actor.flows
+        var text = "committed \(await actor.committed) instances \(flows.nextInstance) filings \(flows.nextFiling)"
+        text += " commits \(flows.commits) settlements \(flows.settlements) late \(flows.lateUnmatched)"
+        text += " endedTwice \(flows.endedTwice) waitEnded \(flows.waitEndedForAFlow)"
+        text += " records \(flows.records.count) inFlight \(flows.inFlight.count) retiring \(flows.retiring.count)"
+        #if DEBUG
+        text += " exits \(flows.exitLog)"
+        #endif
+        return text
+    }
+
+    @Test("5d-pre item 4 (P1): recorded inputs re-driven on a fresh core whose run returns another value reach the same state")
+    func aRedriveMatchesTheSeamAlone() async throws {
+        let live = FlowProbeActor([definition([join()])])
+        await live.send(.trigger(definition: 0, value: 7))
+        try #require(await live.fixture.reach("at g7"))
+        let seam = try #require(await live.flows.inFlight.values.first)
+        live.fixture.open("g7")
+        try #require(await live.fixture.reach("result #1"))
+        let liveState = await redriveState(live)
+        #expect(await live.committed == [7])
+
+        // The fresh core's `run` would resolve 999, and parks: only the recorded result is fed.
+        let other: FlowLink<FlowProbeMachine> = .prepare(
+            "join", deadline: nil, runsIn: .completion,
+            prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value)) },
+            run: { _, worker in
+                _ = await worker.behavior.fixture.waitUnlessCancelled("never")
+                return 999
+            },
+            decision: FlowDecision(validate: { _, value in .accept(value) },
+                                   apply: { model, value, _ in model.committed.append(int(value)); return value }))
+        let redriven = FlowProbeActor([definition([other])])
+        await redriven.send(.trigger(definition: 0, value: 7))
+        #expect(await redriven.flows.inFlight.values.first == seam, "the fresh core filed under another seam")
+        await redriven.send(.result(seam, .success(7)))
+        #expect(await redriveState(redriven) == liveState)
+        await live.send(.end)
+        await redriven.send(.end)
     }
 }
 
