@@ -770,11 +770,7 @@ private func createRecordingFile(
     actions: [Int]
 ) async throws -> URL {
     let expectedSeed = DeterministicSeed.fromLandID(landID)
-    let recordingFile = stableFixtureFileURL(
-        prefix: "reeval-replay-compat",
-        identifier: landID,
-        ext: "json"
-    )
+    let recordingFile = uniqueFixtureFileURL(prefix: "reeval-replay-compat", ext: "json")
 
     let keeper = LandKeeper<ReevaluationEngineTestState>(
         definition: definition,
@@ -937,8 +933,8 @@ private func monitorStateSnapshotValue(from state: ReevaluationMonitorState, key
 
 private let stableFixtureDate = Date(timeIntervalSince1970: 1_700_000_000)
 
-private func stableFixtureFileURL(prefix: String, identifier: String, ext: String) -> URL {
-    let safeIdentifier = identifier.replacingOccurrences(of: ":", with: "-")
-    return FileManager.default.temporaryDirectory
-        .appendingPathComponent("\(prefix)-\(safeIdentifier).\(ext)")
+/// A fresh temp file per call (#1174): tests that share a land ID, or runs of the suite in
+/// parallel processes, never write the same file.
+private func uniqueFixtureFileURL(prefix: String, ext: String) -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString).\(ext)")
 }
