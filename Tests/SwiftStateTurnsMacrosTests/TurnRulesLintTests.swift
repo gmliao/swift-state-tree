@@ -32,6 +32,17 @@
 //   unchecked-state  every stored var of TurnCore carries `@exclusivity(unchecked)` under
 //                    exactly `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED` (#621), unless it is
 //                    the first member of an `#if DEBUG` clause (debug builds keep the checks).
+//   table-key        one key type per `GenerationTable` (#1198): under Sources/ and Examples/,
+//                    no key type `X` keys two tables, so a ticket or a reservation of one table
+//                    is a compile error at another's. A table is a binding (a stored property
+//                    or a local; each binding of `var a = …, b = …` is one) that builds one:
+//                    storage of type `GenerationTable<X>`, annotated with no initial value or
+//                    one that constructs it, or initialized by `GenerationTable<X>(…)`. A copy,
+//                    a getter, a parameter, a return, an alias, or a type that only contains a
+//                    table (an optional, a collection, a closure) is no table. A key that is a
+//                    generic parameter of an enclosing declaration is skipped. Keys are compared
+//                    as spelled, with no type resolution (`K` and `Module.K` are two). No allow
+//                    marker covers it.
 //
 // Together with plain-data (PlainDataLintTests) these tests are the authoritative check.
 // scripts/lint-turns.sh keeps the same rules on a line-oriented reader as a fast pre-filter for
@@ -157,6 +168,12 @@ enum TurnRulesLint {
         var turnCores: [(findings: [Located], stored: Int)] = []
         /// The first line of unexpected nodes, or line 1 when only `hasError` knows of the recovery, or nil.
         var parseErrorLine: Int?
+        /// The `GenerationTable`s the file's bindings build: each one's key type and its
+        /// declaration's line, one entry per binding.
+        var tableKeys: [(key: String, line: Int, extended: String?)] = []
+        /// Each type's generic parameters and a protocol's associated types, by bare name: an
+        /// extension's table keyed by one of them (in any file) isn't a concrete key.
+        var typeParameters: [String: Set<String>] = [:]
 
         func allows(_ line: Int, _ rule: String) -> Bool {
             if case .valid(let r)? = markers[line] { return r == rule }
@@ -207,6 +224,9 @@ enum TurnRulesLint {
 
     // MARK: - The report
 
+    static func tableKeyMessage(_ key: String, _ count: Int) -> String {
+        "[table-key] the key type \(key) keys \(count) GenerationTable declarations: give each table its own key type, so one table's ticket can't be checked against another (#1198)"
+    }
     static let parseMessage = "[parse] the file doesn't parse cleanly: the rules read a recovered tree, and a member the parser lost has no facts"
     static let markerMessage = "[allow] a lint-allow marker names a rule (plain-data|let-core|machine-file|isolated) and a reason of at least ten characters"
 
@@ -293,6 +313,24 @@ enum TurnRulesLint {
         }
         for (path, listed) in listedBoundaries where isolatedCounts[path, default: 0] < listed {
             out.append("\(path): [isolated] \(isolatedCounts[path, default: 0]) assumeIsolated call(s), listed \(listed): lower the list in TurnRulesLintTests.swift")
+        }
+
+        // table-key, over Sources/ and Examples/.
+        var typeParameters: [String: Set<String>] = [:]
+        for facts in files.values {
+            typeParameters.merge(facts.typeParameters) { $0.union($1) }
+        }
+        var tables: [String: [(path: String, line: Int)]] = [:]
+        for (path, facts) in files where path.hasPrefix("Sources/") || path.hasPrefix("Examples/") {
+            for table in facts.tableKeys {
+                if let extended = table.extended, typeParameters[extended]?.contains(table.key) == true { continue }
+                tables[table.key, default: []].append((path, table.line))
+            }
+        }
+        for (key, declarations) in tables where declarations.count > 1 {
+            for declaration in declarations {
+                out.append("\(declaration.path):\(declaration.line): \(tableKeyMessage(key, declarations.count))")
+            }
         }
 
         // unchecked-state, over TurnCore.swift.
@@ -434,6 +472,122 @@ private final class FactsVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    // MARK: table-key: the key of each GenerationTable a variable declaration builds
+
+    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+        for binding in node.bindings {
+            guard let key = builtTableKey(binding), !isGenericParameter(key, around: node) else { continue }
+            facts.tableKeys.append((key, line(node.bindingSpecifier), extendedType(around: node)))
+        }
+        return .visitChildren
+    }
+
+    /// The key `K` when `binding` builds a table: storage (no getter) of type
+    /// `GenerationTable<K>`, annotated with no initial value (built in an init) or with one that
+    /// constructs it (`GenerationTable<K>(…)`, `.init(…)`, `GenerationTable<K>.init(…)`), or not
+    /// annotated and initialized by a construction. A copy (`= table`), a getter, a type that only
+    /// contains a table (an optional, a collection, a closure) builds none.
+    private func builtTableKey(_ binding: PatternBindingSyntax) -> String? {
+        if let accessors = binding.accessorBlock {
+            // Observers keep the storage; a getter or a body has none.
+            guard case .accessors(let list) = accessors.accessors,
+                  list.allSatisfy({ ["willSet", "didSet"].contains($0.accessorSpecifier.text) })
+            else { return nil }
+        }
+        let constructed = binding.initializer.map { constructedKey($0.value) }
+        if let type = binding.typeAnnotation?.type {
+            guard let key = tableKey(ofType: type) else { return nil }
+            switch constructed {
+            case nil: return key
+            case .some(.some(let built)): return built == key || built.isEmpty ? key : nil
+            case .some(.none): return nil
+            }
+        }
+        if case .some(.some(let built)) = constructed, !built.isEmpty { return built }
+        return nil
+    }
+
+    /// `K` when `type` is `GenerationTable<K>` (qualified or not).
+    private func tableKey(ofType type: TypeSyntax) -> String? {
+        let name: String
+        let arguments: GenericArgumentClauseSyntax?
+        if let identifier = type.as(IdentifierTypeSyntax.self) {
+            (name, arguments) = (identifier.name.text, identifier.genericArgumentClause)
+        } else if let member = type.as(MemberTypeSyntax.self) {
+            (name, arguments) = (member.name.text, member.genericArgumentClause)
+        } else {
+            return nil
+        }
+        guard name == "GenerationTable", let arguments, arguments.arguments.count == 1,
+              let argument = arguments.arguments.first else { return nil }
+        return argument.argument.trimmedDescription
+    }
+
+    /// A construction's key: `K` for `GenerationTable<K>(…)` or `GenerationTable<K>.init(…)`,
+    /// "" for `.init(…)` (the annotation names the key), nil for any other value.
+    private func constructedKey(_ value: ExprSyntax) -> String? {
+        guard let call = value.as(FunctionCallExprSyntax.self) else { return nil }
+        var called = call.calledExpression
+        if let member = called.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init" {
+            guard let base = member.base else { return "" }
+            called = base
+        }
+        guard let specialized = called.as(GenericSpecializationExprSyntax.self),
+              specialized.expression.as(DeclReferenceExprSyntax.self)?.baseName.text == "GenerationTable",
+              specialized.genericArgumentClause.arguments.count == 1,
+              let argument = specialized.genericArgumentClause.arguments.first
+        else { return nil }
+        return argument.argument.trimmedDescription
+    }
+
+    /// The bare name of the type an extension around `node` extends, or nil.
+    private func extendedType(around node: some SyntaxProtocol) -> String? {
+        var parent = node.parent
+        while let current = parent {
+            if let extensionDecl = current.as(ExtensionDeclSyntax.self) {
+                return TurnRulesLint.lastComponent(typeName(extensionDecl.extendedType.trimmedDescription))
+            }
+            parent = current.parent
+        }
+        return nil
+    }
+
+    /// Records a type's generic parameters, or a protocol's associated types, for the
+    /// extensions of `table-key`.
+    private func noteTypeParameters(_ name: String, _ node: some SyntaxProtocol) {
+        guard let parameters = genericParameters(of: Syntax(node)), !parameters.isEmpty else { return }
+        facts.typeParameters[name, default: []].formUnion(parameters)
+    }
+
+    /// Whether `key` names a generic parameter of a declaration around `node`.
+    private func isGenericParameter(_ key: String, around node: some SyntaxProtocol) -> Bool {
+        var parent = node.parent
+        while let current = parent {
+            if let generic = genericParameters(of: current), generic.contains(key) { return true }
+            parent = current.parent
+        }
+        return false
+    }
+
+    /// The names of a declaration's generic parameters, or nil for a node that has none.
+    private func genericParameters(of node: Syntax) -> Set<String>? {
+        let clause: GenericParameterClauseSyntax?
+        if let decl = node.as(StructDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(ClassDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(EnumDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(ActorDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(FunctionDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(InitializerDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(SubscriptDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(TypeAliasDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(ProtocolDeclSyntax.self) {
+            return Set(decl.memberBlock.members.compactMap { $0.decl.as(AssociatedTypeDeclSyntax.self)?.name.text })
+        }
+        else { return nil }
+        guard let clause else { return nil }
+        return Set(clause.parameters.map(\.name.text))
+    }
+
     // MARK: Types: conformances, and the actors and extensions the core and mailbox rules read
 
     private func names(_ clause: InheritanceClauseSyntax?, _ name: String) -> Bool {
@@ -451,27 +605,32 @@ private final class FactsVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+        noteTypeParameters(node.name.text, node)
         record(node.name.text, .other, node.inheritanceClause)
         return .visitChildren
     }
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        noteTypeParameters(node.name.text, node)
         record(node.name.text, .other, node.inheritanceClause)
         if node.name.text == "TurnCore" { checkTurnCore(node) }
         return .visitChildren
     }
 
     override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+        noteTypeParameters(node.name.text, node)
         record(node.name.text, .other, node.inheritanceClause)
         return .visitChildren
     }
 
     override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+        noteTypeParameters(node.name.text, node)
         record(node.name.text, .protocolType, node.inheritanceClause)
         return .visitChildren
     }
 
     override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        noteTypeParameters(node.name.text, node)
         record(node.name.text, .actor, node.inheritanceClause)
         candidate(name: node.name.text, isExtension: false, keyword: node.actorKeyword, members: node.memberBlock)
         return .visitChildren

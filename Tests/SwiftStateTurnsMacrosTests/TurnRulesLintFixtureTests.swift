@@ -1,7 +1,7 @@
 // Tests/SwiftStateTurnsMacrosTests/TurnRulesLintFixtureTests.swift
 //
 // The fixtures of scripts/lint-turns.sh's `--self-test` for let-core, let-mailbox, machine-file,
-// isolated and unchecked-state, on the SwiftSyntax reader of TurnRulesLintTests.swift; and the
+// isolated, unchecked-state and table-key, on the SwiftSyntax reader of TurnRulesLintTests.swift; and the
 // cases a line reader gets wrong (#777): an unclosed block comment holding triple quotes, nested
 // block comments, code after a closing triple quote on its line, a raw string `#"\"#`, and code
 // inside an interpolation. The facade fixtures stay with the script's `facade` rule.
@@ -677,5 +677,148 @@ struct TurnRulesBypassTests {
         #expect(TurnRulesLint.marker(in: "\(marker)isolated: a long enough reason \(marker)plain-data: and another one") == .two)
         #expect(TurnRulesLint.marker(in: "\(marker)isolated: short") == .malformed)
         #expect(TurnRulesLint.marker(in: "\(marker)Isolated: a long enough reason") == nil)
+    }
+}
+
+@Suite("Turn rules: one key type per GenerationTable (#1198)")
+struct TableKeyLintTests {
+    private func run(_ files: [String: String]) -> [String] {
+        var all = ["Sources/SwiftStateTurns/TurnCore.swift": goodTurnCore]
+        all.merge(files) { $1 }
+        return TurnRulesLint.check(all, allowMarkers: [], isolatedBoundaries: [])
+    }
+
+    @Test("Each table its own key; a type spelled twice in one declaration, a generic key, a parameter's type and Tests/ are no second table")
+    func passing() {
+        let tables = """
+            struct Owner {
+                private var spelled: GenerationTable<SpelledKey> = GenerationTable<SpelledKey>()
+                private var other = GenerationTable<OtherKey>()
+                func read(_ table: GenerationTable<OtherKey>) -> GenerationTable<OtherKey> { table }
+            }
+            struct First<Key: Hashable & Sendable> { var table = GenerationTable<Key>() }
+            struct Second<Key: Hashable & Sendable> { var table = GenerationTable<Key>() }
+            func make<Key: Hashable & Sendable>(_: Key.Type) { let table = GenerationTable<Key>(); _ = table }
+            typealias Tables = GenerationTable<OtherKey>
+            // var commented = GenerationTable<OtherKey>()
+            let text = "var inString = GenerationTable<OtherKey>()"
+            """
+        let shared = "var a = GenerationTable<Int>()\nvar b = GenerationTable<Int>()"
+        let report = run(["Sources/App/Tables.swift": tables, "Tests/App/Shared.swift": shared])
+        #expect(report.isEmpty, "\(report.joined(separator: "\n"))")
+    }
+
+    @Test("A key type shared by declarations under Sources/ and Examples/ is reported at each one")
+    func shared() {
+        let twice = "struct Twice {\n    var one = GenerationTable<SharedKey>()\n    var two: GenerationTable<SharedKey> = .init()\n}"
+        let report = run([
+            "Sources/App/SharedKey.swift": twice,
+            "Examples/Demo/Third.swift": "let three = GenerationTable<SharedKey>()",
+        ])
+        let message = TurnRulesLint.tableKeyMessage("SharedKey", 3)
+        #expect(report == ["Examples/Demo/Third.swift:1: \(message)", "Sources/App/SharedKey.swift:2: \(message)", "Sources/App/SharedKey.swift:3: \(message)"], "\(report.joined(separator: "\n"))")
+    }
+
+    @Test("A generic parameter is skipped only inside its own declaration: a concrete type of that name elsewhere counts")
+    func genericScope() {
+        let source = "struct Box<Key: Hashable & Sendable> { var table = GenerationTable<Key>() }\nvar one = GenerationTable<Key>()\nvar two = GenerationTable<Key>()"
+        let message = TurnRulesLint.tableKeyMessage("Key", 2)
+        #expect(run(["Sources/App/X.swift": source]) == ["Sources/App/X.swift:2: \(message)", "Sources/App/X.swift:3: \(message)"])
+    }
+}
+
+extension TableKeyLintTests {
+    /// One table keyed by `K` and `use` beside it: `use` must build no second table.
+    @Test("A getter, a copy, a closure type, a collection, an optional or a protocol requirement builds no table", arguments: [
+        "var view: GenerationTable<K> { table }",
+        "var view: GenerationTable<K> { get { table } }",
+        "func replay() { let copy: GenerationTable<K> = table; _ = copy }",
+        "let snapshot: GenerationTable<K> = Owner.saved",
+        "var read: () -> GenerationTable<K> { { table } }",
+        "let read: (GenerationTable<K>) -> Void = { _ in }",
+        "let archive: [Int: GenerationTable<K>] = [:]",
+        "var maybe: GenerationTable<K>? = nil",
+        "var inferred = make()",
+    ])
+    func nonTables(_ use: String) {
+        let report = run(["Sources/App/Probe.swift": """
+            enum K: Hashable, Sendable { case key }
+            protocol Requires { var table: GenerationTable<K> { get } }
+            func make() -> GenerationTable<K> { .init() }
+            struct Owner {
+                static let saved = GenerationTable<K>()
+                \(use)
+            }
+            """])
+        #expect(report.isEmpty, "\(report.joined(separator: "\n"))")
+    }
+
+    @Test("Each binding that builds a table counts: two on one line, after a semicolon, with observers, built by .init or in an init", arguments: [
+        "var a = GenerationTable<K>(), b = GenerationTable<K>()",
+        "var a = GenerationTable<K>(); var b = GenerationTable<K>()",
+        "var a: GenerationTable<K> = .init(), b: GenerationTable<K> { didSet {} }",
+        "var a = GenerationTable<K>.init()\nlet b: GenerationTable<K>",
+        "var a: SwiftStateTurns.GenerationTable<K> = GenerationTable<K>()\nvar b = GenerationTable<K>()",
+    ])
+    func bindings(_ declarations: String) {
+        let report = run(["Sources/App/Probe.swift": declarations])
+        #expect(report.filter { $0.contains("[table-key]") }.count == 2, "\(report.joined(separator: "\n"))")
+    }
+
+    @Test("A key that is a generic parameter, a protocol's associated type, or one of the extended type's (in any file) is skipped", arguments: [
+        """
+        protocol Owner<K> {
+            associatedtype K: Hashable & Sendable
+            var table: GenerationTable<K> { get }
+        }
+        protocol Other<K> {
+            associatedtype K: Hashable & Sendable
+            var table: GenerationTable<K> { get }
+        }
+        """,
+        """
+        struct Box<K: Hashable & Sendable> { let table: GenerationTable<K> }
+        extension Box {
+            var view: GenerationTable<K> { table }
+            func rebuilt() { let copy = GenerationTable<K>(); _ = copy }
+        }
+        """,
+        """
+        protocol Owner { associatedtype K: Hashable & Sendable }
+        protocol Other { associatedtype K: Hashable & Sendable }
+        extension Owner { func replay() { let table = GenerationTable<K>(); _ = table } }
+        extension Other { func replay() { let table = GenerationTable<K>(); _ = table } }
+        """,
+    ])
+    func genericKeys(_ source: String) {
+        let report = run(["Sources/App/Probe.swift": source])
+        #expect(report.isEmpty, "\(report.joined(separator: "\n"))")
+    }
+
+    @Test("An extension in another file than its type's declaration still skips the type's parameter")
+    func extensionInAnotherFile() {
+        let report = run([
+            "Sources/App/Box.swift": "struct Box<K: Hashable & Sendable> { let table: GenerationTable<K> }",
+            "Sources/App/Box+Rebuild.swift": "extension Box {\n    func rebuilt() { let copy = GenerationTable<K>(); _ = copy }\n}",
+        ])
+        #expect(report.isEmpty, "\(report.joined(separator: "\n"))")
+    }
+
+    @Test("A declaration split over lines is reported at its first line, once")
+    func splitDeclaration() {
+        let report = run(["Sources/App/SplitTable.swift": """
+            var first =
+                GenerationTable<SplitKey>()
+            var second: GenerationTable<SplitKey>
+                = GenerationTable<SplitKey>()
+            """])
+        let message = TurnRulesLint.tableKeyMessage("SplitKey", 2)
+        #expect(report == ["Sources/App/SplitTable.swift:1: \(message)", "Sources/App/SplitTable.swift:3: \(message)"], "\(report.joined(separator: "\n"))")
+    }
+
+    @Test("Keys are compared as spelled: K and K? are two keys, and so (a stated limit) are K and Module.K")
+    func keysAsSpelled() {
+        #expect(run(["Sources/App/Probe.swift": "var a = GenerationTable<K>()\nvar b = GenerationTable<K?>()"]).isEmpty)
+        #expect(run(["Sources/App/Probe.swift": "var a = GenerationTable<K>()\nvar b = GenerationTable<App.K>()"]).isEmpty)
     }
 }

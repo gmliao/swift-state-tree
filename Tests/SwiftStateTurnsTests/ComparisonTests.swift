@@ -32,11 +32,16 @@ actor NaiveLobby {
 // docs:end
 
 // docs:ticketed
+/// The join table's own key type: a ticket of another table can't be checked against it.
+struct JoinKey: Hashable, Sendable {
+    let player: Int
+}
+
 /// The same actor, fixed by hand: a ticket captured before the await, checked after it.
 actor TicketedLobby {
     let profiles: any ProfileStore
     private(set) var seats: [Int: String] = [:]
-    private var joins = GenerationTable<Int>()
+    private var joins = GenerationTable<JoinKey>()
 
     init(profiles: any ProfileStore) {
         self.profiles = profiles
@@ -44,7 +49,7 @@ actor TicketedLobby {
 
     func join(_ player: Int) async throws -> Int {
         guard seats[player] == nil else { return seats.count }
-        let ticket = joins.issue(player)
+        let ticket = joins.issue(JoinKey(player: player))
         let name = await profiles.load(player)
         // Still this join's generation? `ifCurrent`'s closure can't await, so the check and the
         // write are one synchronous segment.
@@ -55,7 +60,7 @@ actor TicketedLobby {
     }
 
     func leave(_ player: Int) {
-        joins.end(player)
+        joins.end(JoinKey(player: player))
         seats[player] = nil
     }
 }
