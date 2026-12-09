@@ -440,6 +440,9 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await adapter.round2JoinFacts(id).expected)
         await keeper.forceShutdown()
         await join.value
+        // The error goes out through the session's writer: the handler's return doesn't mean
+        // the connection has it yet.
+        #expect(await log.waitFor("new error JOIN_DENIED"), "\(log.events)")
         #expect(log.events.filter { $0.hasPrefix("new error") } == ["new error JOIN_DENIED"], "\(log.events)")
         #expect(await keeper.leaveEndWaiterCountForTesting(player) == 0)
         #expect(await keeper.playerCount() == 0)

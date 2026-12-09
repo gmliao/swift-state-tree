@@ -2777,8 +2777,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             } else if joiningSessions[sessionID] == nil, membershipCoordinator.playerID(for: sessionID) == nil {
                 memberJoinAttempts.removeValue(forKey: sessionID)
             }
-            // The connection is gone: nobody reads the join's error.
-            if !record.isLive {
+            // The connection is gone and the join was voided by the cancel that followed it:
+            // the stale refusal. Any other failure is the join's own (the land failed or is
+            // shutting down, a resolver threw) and is thrown as before.
+            if !record.isLive, error is CancellationError {
                 staleJoinAttemptsRefused += 1
                 return nil
             }
