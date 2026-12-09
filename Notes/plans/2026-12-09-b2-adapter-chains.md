@@ -197,20 +197,40 @@ The adapter calls 25 keeper members at about 48 sites (and the standard library'
 
 The live owner already has erased twins of both: `(any StateNodeProtocol)?` (KeeperOwner.swift:664) and `KeeperSettleTurnOutcome` (:93). They are unwired until #700's cutover.
 
-**Choice: (i), a new package protocol `AdapterKeeperPort: Actor`**, which `LandKeeper<State>` conforms to. It lists every keeper member the adapter calls; the two State-dependent ones get erased twins with the live owner's types. The other two options were rejected:
-- **(ii) Reshape `LandKeeperProtocol`** (`public protocol LandKeeperProtocol: Actor`, LandKeeperProtocol.swift:8). It is public, and a public protocol's requirements are public. 17 of the 25 members are `package` (8 are public: `debugResume`, `failure`, `handleClientEvent`, `hasPeriodicSync`, `isDraining`, `join`, `leave`, `unownedExecutor`), and so are `recordsSyncStream`, `submitSyncStream` and the two erased twins' types, so the seam can't be stated in it without making keeper internals public. Dropping its `associatedtype State` would also be a breaking public change. It stays as it is. Only `LandKeeper` conforms to it and nothing holds it as a type, so whether to keep it is a separate question, out of scope here.
-- **(iii) Fold the seam into the port pair** `LandKeeperTransport` / `LandKeeperSettlePort` (LandKeeperTransport.swift:44, :347). Those run the other way: the keeper holds the adapter as `any LandKeeperTransport`, and the adapter implements them. A conformer implements every requirement of its protocol, so one protocol can't carry both directions.
+**Choice: (ii), `LandKeeperProtocol` reshaped, refined by a package protocol.** The maintainer leans to it so the public protocol gets a real use, and approved changing it: it is unreleased, and only `LandKeeper` conforms.
+- **`public protocol LandKeeperProtocol: Actor`**, with no `associatedtype`: the land's endpoint surface. Every member is async and takes and returns `Sendable` values, as its doc's purpose (a keeper that isn't local) asks. Its members:
+  - `join(session:clientID:sessionID:services:) async throws -> JoinDecision`;
+  - `leave(playerID:clientID:) async throws`;
+  - `handleActionEnvelope(_:playerID:clientID:sessionID:) async throws -> AnyCodable`;
+  - `handleClientEvent(_:playerID:clientID:sessionID:) async throws`;
+  - `stateSnapshot() async -> StateSnapshot`, the erased state read, which replaces the `currentState() -> State` requirement. It needs a new name: `LandKeeper`'s typed `currentState() -> State` can't witness an erased return, and it keeps its 566 call sites as a plain method. `StateSnapshot` is public, `Codable` and `Sendable`.
+  - Limit: `join` takes `LandServices`, which isn't `Codable`. That is true today too; a keeper that isn't local would need a services token. Not fixed here.
+- **`package protocol AdapterKeeperPort: LandKeeperProtocol`**: the adapter's local-only members, which can't cross a process. The adapter holds one `any AdapterKeeperPort`. Its members, from the 25 the adapter calls:
+  - the executor: `unownedExecutor`, and `recordsSyncStream` and `submitSyncStream`, which the adapter calls inside `assumeIsolated`;
+  - the turn: `settleTurn(via:fence:)` (erased, returning the live owner's `KeeperSettleTurnOutcome`), `syncTurnNow`, `syncTurnTicket`, `requestJoinSyncTurn`, `currentStateLocated()` (erased, returning `(any StateNodeProtocol)?` as the live owner does);
+  - membership: `joinReportingAdmission`, `makeJoin`, `leaveEntry`, `entrySession`;
+  - actions and the freeze: `submitAction`, `awaitActionResult`, `debugDrain`, `debugResume`;
+  - failure and mode: `submitLandFailure`, `notePendingFailure`, `failure`, `isDraining`, `isLive`, `hasPeriodicSync`;
+  - tests: `hasRequestedSyncWorkForTesting`, `waitForRequestedSyncTurnsForTesting`.
+  Of the adapter's calls, three are in the public protocol (`join`, `leave`, `handleClientEvent`); the other 22 and the two in-closure members are in the package one.
+- **What breaks.** Nothing in Sources, Tests, Examples or Benchmarks names `LandKeeperProtocol` or its `State`; `LandKeeper` is its only conformer. The public changes are: the `associatedtype State` is dropped, and the `currentState()` requirement becomes `stateSnapshot()`. `LandKeeper.currentState()` stays. The PR quotes `diagnose-api-breaking-changes`. Two design notes describe the old shape; they are marked stale in this revision: `Notes/design/DESIGN_SYSTEM_ARCHITECTURE.md` §2, and `Notes/design/DESIGN_DISTRIBUTED_ACTORS.md`'s `DistributedLandKeeper<State>` sketch. That note is marked abandoned already: the project doesn't plan distributed actors. So the protocol's real use is the local endpoint and the adapter's seam, and its distributed-actor doc line is reworded to say so.
 
-Evidence for (i) (P-E2):
+Options rejected:
+- **(i) A new package protocol alone.** It works (P-E2), but it leaves the public `LandKeeperProtocol` unused, with an `associatedtype` nothing reads.
+- **(iii) Folding the seam into `LandKeeperTransport` / `LandKeeperSettlePort`** (LandKeeperTransport.swift:44, :347). Those run the other way: the keeper holds the adapter as `any LandKeeperTransport`, and the adapter implements them. A conformer implements every requirement, so one protocol can't carry both directions.
+
+**The split costs no hop** (P-E3, -O, the same layout as P-E2, 2,000,000 calls per arm). The adapter holds one existential. A call to an inherited requirement goes through the refined protocol's witness table to the base's: a pointer load, not an actor hop. Across rounds 2 and 3, the split and a single protocol are equal within noise for a base requirement's await, a refined one's await, and `assumeIsolated`. Round 1's base-await gap (52 against 37 ns) is the first loop's warm-up.
+
+Evidence that the seam works at all (P-E2):
 - the existential keeps the shared executor;
 - `assumeIsolated` opens through it, in both directions;
-- an awaited call stays one actor call, costing about +12 ns against a specialized generic call (about +50 ns per `assumeIsolated`);
+- an awaited call stays one actor call, at about +12 ns against a specialized generic call (+50 ns per `assumeIsolated`);
 - the seam outlives #700: after the cutover the facade's witnesses forward to `LiveLandTurns`, which can also conform directly, and the adapter's side doesn't change.
 
 ### 4.3 The pull request's commits
 
 1. **Golden pins at main.** A scripted land (a join, three ticks with broadcast and per-player changes and a sync-table field, a leave), run through the adapter in each of the three encodings. Its sync-stream digests and its first-sync bytes are committed as a golden. It is green at main by construction; it is there so the erasure can't change output. A cloud mutant that swaps the per-player table box's diff for the broadcast one must turn it red.
-2. **The erasure plus the keeper seam.** §4.1's five sites and §4.2's protocol. The `TransportAdapter+TurnActor.swift` entry in `scripts/check-turns-generic-machines.py`'s `ALLOWED` is removed. That is the static red/green: the lint fails on a stale entry, so without the entry it is red at main and green after. The golden matches byte for byte, and the existing hold-point, in-turn-sync, sync-stream and freeze suites pass without edits.
+2. **The erasure plus the keeper seam.** §4.1's five sites; §4.2's reshaped `LandKeeperProtocol` and its package refinement `AdapterKeeperPort`, with `LandKeeper<State>` conforming to both. The `TransportAdapter+TurnActor.swift` entry in `scripts/check-turns-generic-machines.py`'s `ALLOWED` is removed. That is the static red/green: the lint fails on a stale entry, so without the entry it is red at main and green after. The golden matches byte for byte, and the existing hold-point, in-turn-sync, sync-stream and freeze suites pass without edits.
 3. **The mechanical rename.** The ~120 `TransportAdapter<…>` sites in 111 files become `TransportAdapter`, the type inferred from the keeper (`TransportAdapter(keeper: k, …)`). The R1 rule of `scripts/check-variant-test-selection.sh` (`TransportAdapter(?:BenchmarkHandle)?\s*<`, `: TransportAdapter<…> = .init(`) is updated in the same commit, with its self-test cases. `TransportAdapterBenchmarkHandle<State>` keeps its parameter: it is built from a `LandManager<State>.Container`.
 
 The unspecialized-step detector can't be this PR's red. It reports on a core's first batch (TurnActor.swift:959), and the adapter's core doesn't step before B2, whose machine gives it inputs. B2's PR adds that check (an optimized build with the Debug assert configuration, on the cloud).
@@ -251,6 +271,7 @@ One PR per area; small same-area items batched, one commit each; the next opens 
 
 - `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E1-generic-alias-facade.swift`: a generic typealias over a non-generic actor compiles for every spelling the callers use, but leaves `State` unchecked (its variant `P-E1b-alias-state-unchecked.swift` builds a `TransportAdapter<S1>` from a `LandKeeper<S2>`). That is why there is no alias (§4).
 - `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E2-keeper-seam.swift`: an `any` Actor-protocol keeper seam keeps the shared executor, opens `assumeIsolated` both ways, and stays one actor call (about +12 ns per await and +50 ns per `assumeIsolated`, against a specialized generic call) (§4.2).
+- `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E3-split-seam.swift`: the seam split into a base protocol and a refining one, held as one `any`, costs the same as a single protocol, for a base requirement, a refined one and `assumeIsolated` (§4.2).
 Probes: none — rev 0.1 folds the review: the engine names and #1213's items are read from the code (§3.1), and the A/B tier is a measurement plan, not a design point a probe settles.
 
 - `Notes/plans/probes/2026-12-09-b2-adapter-chains/P3-per-key-lane-on-the-core.md`: yes, the core's `Hold` is a per-session lane today. Parked inputs of one key step in send order once the hold ends, other keys pass, `.control` passes the hold, and a parked input past `queueLimit` is refused with `queueFull`. The gap is that the limit is land-wide (§ Design inputs for B3).

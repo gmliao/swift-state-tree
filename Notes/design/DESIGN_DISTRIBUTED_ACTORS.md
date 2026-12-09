@@ -97,6 +97,8 @@
 
 ## 遷移路徑
 
+> **已過時（2026-12-10）**：下方 `DistributedLandKeeper<State>: LandKeeperProtocol` 的草圖假設協定帶 `associatedtype State`。B2 計畫 rev 0.2（`Notes/plans/2026-12-09-b2-adapter-chains.md` §4.2）已移除它：`LandKeeperProtocol` 不再有 `State`，狀態以 `stateSnapshot()` 讀取。
+
 ### 步驟 1: 實作 Distributed Actor 版本
 
 ```swift
