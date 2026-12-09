@@ -192,7 +192,7 @@ func flowCast<T>(_ value: any FlowValue, _ mismatch: (any FlowValue) -> String) 
 /// whether a gate may still park the caller (before the commit link).
 ///
 /// ```swift
-/// Flow("join", on: Machine.self, call: Call.self)
+/// flow("join", call: Call.self)   // in `extension Machine`
 ///     .validate("intake", yields: Admitted.self) { m, call in … } apply: { m, call, plan in … }
 ///     .gate("takeover", yields: Admitted.self, maxRuns: 2) { m, admitted, wake in … }
 ///     .prepare("join", resolving: Outputs.self, yields: Reply.self, commits: .cancelContract) { m, gated in … }
@@ -207,10 +207,21 @@ package struct Flow<M: FlowHost, Origin, Call: FlowValue, Carried: FlowValue, Wa
     package var claimingLinks: Int { parts.claims }
 }
 
-extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, Call == Carried {
-    /// A flow started by a caller's `call`. `name` is the stable name a record and a log use.
-    package init(_ name: String, on machine: M.Type, call: Call.Type) {
-        parts = FlowParts(name: name, call: FlowTypeCheck(Call.self), hasCaller: true)
+extension FlowHost {
+    /// A flow started by a caller's `call` (5d-pre, §7.4 item 3): the one way to begin a chain.
+    /// Inside the machine's extension the machine is inferred: `flow("join", call: Join.self)`.
+    /// `name` is the stable name a record and a log use. A generic machine can't hold a
+    /// `static let`, so its flow set is a `static func` or a computed property.
+    package static func flow<Call: FlowValue>(_ name: String, call: Call.Type)
+        -> Flow<Self, FlowCaller, Call, Call, FlowCallerWaits<Self>> {
+        Flow(parts: FlowParts(name: name, call: FlowTypeCheck(Call.self), hasCaller: true))
+    }
+
+    /// A flow started by a trigger, with no caller: nobody is answered, no gate parks a caller
+    /// and there is no commit link. It declares `.uncancellable()` in place of `onCancelled`.
+    package static func flow<Call: FlowValue>(_ name: String, trigger: Call.Type)
+        -> Flow<Self, FlowTrigger, Call, Call, FlowNoWaits> {
+        Flow(parts: FlowParts(name: name, call: FlowTypeCheck(Call.self), hasCaller: false))
     }
 }
 
@@ -246,13 +257,6 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
     }
 }
 
-extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, Call == Carried {
-    /// A flow started by a trigger, with no caller: nobody is answered, no gate parks a caller
-    /// and there is no commit link. It declares `.uncancellable()` in place of `onCancelled`.
-    package init(_ name: String, on machine: M.Type, trigger: Call.Type) {
-        parts = FlowParts(name: name, call: FlowTypeCheck(Call.self), hasCaller: false)
-    }
-}
 
 extension Flow {
     package typealias Then<Next: FlowValue> = Flow<M, Origin, Call, Next, Waits>

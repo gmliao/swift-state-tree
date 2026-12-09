@@ -11,7 +11,7 @@ import Testing
 /// The join's shape: intake validates and takes a reservation under the player's scope, the
 /// takeover gate waits for the leave, the commit link files a request and writes its result.
 private func harnessJoin(timeout: Duration? = nil) -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
-    Flow("HarnessLink", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("HarnessLink", call: Int.self)
         .validate("intake", yields: Int.self, supersedes: { FlowScope("player \($0)") }, acquires: "reservation") { model, call -> FlowVerdict<Int> in
             call < 0 || model.draining ? .refuse(ProbeRefusal.refused(call)) : .accept(call * 10)
         } apply: { model, call, plan in
@@ -39,7 +39,7 @@ private func harnessJoin(timeout: Duration? = nil) -> TypedFlow<FlowProbeMachine
 }
 
 private func harnessPause() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
-    Flow("HarnessPause", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("HarnessPause", call: Int.self)
         .apply("bump", yields: Int.self) { model, call in
             model.committed.append(call)
             return call + 1
@@ -56,7 +56,7 @@ private func harnessPause() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
 /// A gate that files a request: it asks on its first run (three seconds), opens on a result
 /// above zero and looks again in two seconds on any other; then a typed validate past link 0.
 private func harnessAsk() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
-    Flow("HarnessAsk", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("HarnessAsk", call: Int.self)
         .apply("start", yields: Int.self) { _, call in call }
         .gate("ask", resolving: Int.self, yields: Int.self, maxRuns: 3) { _, value, wake in
             switch wake {
@@ -97,7 +97,7 @@ private func harnessTwins() -> FlowDefinition<FlowProbeMachine> {
 
 /// One link whose result waits for the land's input turn.
 private func harnessTurn() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
-    Flow("HarnessTurn", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("HarnessTurn", call: Int.self)
         .prepare("ask", resolving: Int.self, yields: Int.self, commits: .cancelContract, runsIn: .inputTurn) { _, call in
             FlowAsk(ProbeRequest(gate: "t\(call)", value: call), resolving: Int.self)
         } validate: { _, _ -> FlowVerdict<Void> in
@@ -114,6 +114,24 @@ private func harnessTurn() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
 }
 
 private func model() -> FlowProbeMachine { FlowProbeMachine(rules: .all, mutations: []) }
+
+extension FlowProbeMachine {
+    /// Written inside the machine's extension: `flow(_:call:)` infers the machine (5d-pre item 3,
+    /// P3). A computed property: the pattern a generic machine needs, which can't hold a
+    /// `static let`.
+    fileprivate static var inferredFlow: TypedFlow<FlowProbeMachine, FlowCaller, Int> {
+        flow("inferred", call: Int.self)
+            .apply("only", yields: Int.self, commits: .cancelContract) { model, call in
+                model.committed.append(call)
+                return call
+            }
+            .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+            .unsuperseded()
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            .onFailure { _, _, error in .failed(error) }
+            .end()
+    }
+}
 
 /// A link's outcome as text, for the cases' expectations.
 private func text(_ outcome: FlowHarness.LinkOutcome<FlowProbeMachine>) -> String {
@@ -144,6 +162,15 @@ struct FlowHarnessTests {
         #expect(before.reservations == 0)
         // No instance, no record: the harness ran the link, not the engine.
         #expect(run.model.flows.isEmpty && run.model.flows.commits == 0)
+    }
+
+    @Test("A flow written in the machine's extension infers the machine through the host's factory")
+    func aFactoryFlowInfersTheMachine() {
+        let flow = FlowProbeMachine.inferredFlow
+        #expect(flow.definition.name == "inferred")
+        #expect(flow.definition.links.map(\.name) == ["only"])
+        #expect(flow.definition.commitLink == 0)
+        #expect(FlowHarness.run(flow, "only", model: model(), carried: 4).model.committed == [4])
     }
 
     @Test("A validate link that refuses: the refusal, nothing written, no hold")

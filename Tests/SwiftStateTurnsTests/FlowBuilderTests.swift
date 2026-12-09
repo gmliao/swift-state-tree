@@ -28,7 +28,7 @@ private func typedJoin(_ seen: Seen = Seen(), scope: String? = nil) -> FlowDefin
 private func typedJoinFlow(_ seen: Seen = Seen(), scope: String? = nil) -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
     var supersedes: (@Sendable (Int) -> FlowScope)?
     if let scope { supersedes = { _ in FlowScope(scope) } }
-    return Flow("JoinLink", on: FlowProbeMachine.self, call: Int.self)
+    return FlowProbeMachine.flow("JoinLink", call: Int.self)
         .validate("intake", yields: Int.self, supersedes: supersedes, acquires: "reservation") { _, call -> FlowVerdict<Int> in
             .accept(call * 10)
         } apply: { model, call, plan in
@@ -65,7 +65,7 @@ private func typedJoinFlow(_ seen: Seen = Seen(), scope: String? = nil) -> Typed
 
 /// A flow with a delay between two links: intake, five seconds, then the write.
 private func pausedFlow() -> FlowDefinition<FlowProbeMachine> {
-    Flow("PauseLink", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("PauseLink", call: Int.self)
         .apply("intake", yields: Int.self) { _, call in call + 1 }
         .after("pause", delay: .seconds(5))
         .apply("done", yields: Int.self) { model, value in
@@ -97,7 +97,7 @@ private func gateAfterADelay(_ seen: Seen, waits: Bool, _ placement: GatePlaceme
 /// A gate right after an `.after` link. `waits`: the gate waits on "leave" on its first run;
 /// otherwise it opens at once.
 private func gateAfterADelay(_ seen: Seen, waits: Bool) -> FlowDefinition<FlowProbeMachine> {
-    Flow("AfterGateLink", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("AfterGateLink", call: Int.self)
         .after("pause", delay: .seconds(5))
         .gate("check", yields: Int.self, maxRuns: 2) { _, value, wake in
             seen.note("gate \(wake)")
@@ -117,7 +117,7 @@ private func gateAfterADelay(_ seen: Seen, waits: Bool) -> FlowDefinition<FlowPr
 /// The same with a synchronous link between the `.after` link and the gate: an `.apply`, or a
 /// `.validate`.
 private func gateAfterADelayAndALink(_ seen: Seen, waits: Bool, validates: Bool) -> FlowDefinition<FlowProbeMachine> {
-    let paused = Flow("AfterApplyGateLink", on: FlowProbeMachine.self, call: Int.self)
+    let paused = FlowProbeMachine.flow("AfterApplyGateLink", call: Int.self)
         .after("pause", delay: .seconds(5))
     let bumped = validates
         ? paused.validate("bump", yields: Int.self) { _, _ -> FlowVerdict<Int> in .accept(1) } apply: { _, value, plan in value + plan }
@@ -141,7 +141,7 @@ private func gateAfterADelayAndALink(_ seen: Seen, waits: Bool, validates: Bool)
 
 /// A gate that checks again after two seconds, then opens.
 private func recheckingFlow(_ seen: Seen = Seen()) -> FlowDefinition<FlowProbeMachine> {
-    Flow("GateLink", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("GateLink", call: Int.self)
         .gate("check", yields: Int.self, maxRuns: 2) { _, value, wake in
             seen.note("gate \(value) \(wake)")
             return wake.isFirst ? .after(.seconds(2)) : .open(value)
@@ -164,7 +164,7 @@ private func recheckingFlow(_ seen: Seen = Seen()) -> FlowDefinition<FlowProbeMa
 /// `delayFirst`: its first run arms a two-second timer, and the timer's run files the request.
 private func requestingFlow(_ seen: Seen = Seen(), fails: Bool = false, always: Bool = false,
                             deadline: Duration? = nil, delayFirst: Bool = false) -> FlowDefinition<FlowProbeMachine> {
-    Flow("GateLink", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("GateLink", call: Int.self)
         .gate("check", resolving: Int.self, yields: Int.self, maxRuns: delayFirst ? 3 : 2) { _, value, wake in
             seen.note("gate \(value) \(wake)")
             if delayFirst, wake.isFirst { return .after(.seconds(2)) }
@@ -192,7 +192,7 @@ private func triggeredFlow() -> FlowDefinition<FlowProbeMachine> { triggeredType
 
 /// A flow with no caller: a delay, then a write.
 private func triggeredTypedFlow() -> TypedFlow<FlowProbeMachine, FlowTrigger, Int> {
-    Flow("TriggerLink", on: FlowProbeMachine.self, trigger: Int.self)
+    FlowProbeMachine.flow("TriggerLink", trigger: Int.self)
         .after("wait", delay: .seconds(1))
         .apply("write", yields: Int.self) { model, value in
             model.committed.append(value)
@@ -208,7 +208,7 @@ private func triggeredTypedFlow() -> TypedFlow<FlowProbeMachine, FlowTrigger, In
 
 /// A flow that begins with a `String`: the probe's begin hands it an `Int`.
 private func stringCallFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
-    Flow("OneLink", on: FlowProbeMachine.self, call: String.self)
+    FlowProbeMachine.flow("OneLink", call: String.self)
         .apply("only", yields: Int.self) { _, text in
             seen.note("link ran")
             return text.count
@@ -225,7 +225,7 @@ private func stringCallFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
 
 /// A `.prepare` link that resolves a `String`: the probe's worker returns an `Int`.
 private func stringResultFlow(_ seen: Seen, runsIn: FlowRunsIn = .completion) -> FlowDefinition<FlowProbeMachine> {
-    Flow("OneLink", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("OneLink", call: Int.self)
         .prepare("only", resolving: String.self, yields: Int.self, runsIn: runsIn) { _, value in
             FlowAsk(ProbeRequest(gate: "s\(value)", value: value), resolving: String.self)
         } validate: { _, text -> FlowVerdict<Void> in
@@ -244,7 +244,7 @@ private func stringResultFlow(_ seen: Seen, runsIn: FlowRunsIn = .completion) ->
 
 /// A gate that resolves a `String`: the probe's worker returns an `Int`.
 private func stringGateFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
-    Flow("GateLink", on: FlowProbeMachine.self, call: Int.self)
+    FlowProbeMachine.flow("GateLink", call: Int.self)
         .gate("check", resolving: String.self, yields: Int.self, maxRuns: 2) { _, value, wake in
             if case .result(let text) = wake {
                 seen.note("link ran")
@@ -314,7 +314,7 @@ struct FlowBuilderTests {
     @Test("runsDuringDrain() declares the flow runs during a drain; without it the engine's default stands (#1208)")
     func runsDuringDrainLowersToTheDefinition() {
         #expect(triggeredFlow().refusesDuringDrain == nil)
-        let runs = Flow("TriggerLink", on: FlowProbeMachine.self, trigger: Int.self)
+        let runs = FlowProbeMachine.flow("TriggerLink", trigger: Int.self)
             .after("wait", delay: .seconds(1))
             .apply("write", yields: Int.self) { _, value in value }
             .onDrain { _, _ in .done(0) }
@@ -336,7 +336,7 @@ struct FlowBuilderTests {
     @Test("A duplicate label stops the process at end(), naming the flow")
     func aDuplicateLabelStops() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            _ = Flow("twice", on: FlowProbeMachine.self, call: Int.self)
+            _ = FlowProbeMachine.flow("twice", call: Int.self)
                 .apply("same", yields: Int.self) { _, call in call }
                 .apply("same", yields: Int.self) { _, call in call }
                 .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
@@ -866,9 +866,9 @@ struct FlowBuilderTests {
 
     @Test("The builder counts each link that claims a scope, which is what end() checks")
     func claimsCount() {
-        let none = Flow("TwoLink", on: FlowProbeMachine.self, call: Int.self)
+        let none = FlowProbeMachine.flow("TwoLink", call: Int.self)
             .validate("first", yields: Int.self) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
-        let one = Flow("TwoLink", on: FlowProbeMachine.self, call: Int.self)
+        let one = FlowProbeMachine.flow("TwoLink", call: Int.self)
             .validate("first", yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
         // D46's shape: one scope per item, then one for the group.
         let two = one
@@ -907,7 +907,7 @@ struct FlowBuilderTests {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             // D46's shape: one scope per item, then one for the group. The second link is the
             // commit link's spelling, so both `validate` forms are counted.
-            _ = Flow("TwoLink", on: FlowProbeMachine.self, call: Int.self)
+            _ = FlowProbeMachine.flow("TwoLink", call: Int.self)
                 .validate("first", yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
                 .validate("second", yields: Int.self, commits: .cancelContract, supersedes: { _ in FlowScope("group") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
                 .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
