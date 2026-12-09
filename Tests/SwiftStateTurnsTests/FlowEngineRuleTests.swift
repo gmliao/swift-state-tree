@@ -1358,6 +1358,8 @@ private final class OneShotHook: @unchecked Sendable {
 
 // Review r1 on #1213, from Codex's probes (r1213r1).
 extension FlowEngineRuleTests {
+    // Debug builds only: it waits at the act's hold ("act hold"), which a release build has no hook for.
+    #if DEBUG
     @Test("#1213: a late nil retires the flow's closed request, after a deadline or the end", arguments: [true, false])
     func aLateNilRetiresTheClosedRequest(deadline: Bool) async throws {
         let link: FlowLink<FlowProbeMachine> = .prepare(
@@ -1403,6 +1405,7 @@ extension FlowEngineRuleTests {
         #expect(await actor.barrierWaiters == 0)
         await actor.send(.end)
     }
+    #endif
 
     @Test("#1213: a nil after an accepted act takes the result seam's checks and leaves nothing behind", arguments: [false, true])
     func aNilAfterAnAcceptedAct(draining: Bool) async throws {
@@ -1523,6 +1526,8 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    // Debug builds only: it waits at the act's hold ("act hold"), which a release build has no hook for.
+    #if DEBUG
     @Test("#1213: a nil after a refused act takes its order: a handler's noResult first, a superseded scope, a recorded failure", arguments: ["handler", "superseded", "failed"])
     func aNilAfterTheOtherRefusals(reason: String) async throws {
         let link: FlowLink<FlowProbeMachine> = .prepare(
@@ -1575,6 +1580,7 @@ extension FlowEngineRuleTests {
         #expect(await actor.turnStats.liveKeys == 0)
         await actor.send(.end)
     }
+    #endif
 }
 
 // Review r2 on #1213, from Codex's probes (r1213r2).
@@ -1635,6 +1641,8 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    // Debug builds only: it waits at the act's hold ("act hold"), which a release build has no hook for.
+    #if DEBUG
     @Test("#1213: a host's own open request's nil comes to the host once, and leaves the flow's retiring request alone")
     func aHostsOwnOpenNilLeavesTheFlowsRetiring() async throws {
         let link: FlowLink<FlowProbeMachine> = .prepare(
@@ -1670,7 +1678,10 @@ extension FlowEngineRuleTests {
         #expect(await host.flows.isEmpty)
         await host.send(.end)
     }
+    #endif
 
+    // Debug builds only: it waits for the "resume with cancel flag" event, which only a debug build opens.
+    #if DEBUG
     @Test("#1213: a cancel before its hop at a fresh gate keeps the cancel's answer, draining or not", arguments: [false, true])
     func aFreshGatesRefusalKeepsTheCancel(draining: Bool) async throws {
         let cancel = OneShotHook()
@@ -1695,6 +1706,7 @@ extension FlowEngineRuleTests {
         #expect(await actor.cancellationFlags == 0)
         await actor.send(.end)
     }
+    #endif
 
     @Test("#1213: a refused registration's resume after a recorded failure reads no host predicate (D48)")
     func aRefusedResumeAfterARecordedFailure() async throws {
@@ -1862,6 +1874,8 @@ extension FlowEngineRuleTests {
         #expect(await answer(caller) == "\(FlowError.landFailed("review failure"))")
     }
 
+    // Debug builds only: it waits for the "resume with cancel flag" event, which only a debug build opens.
+    #if DEBUG
     @Test("#1213: a cancel before its hop during a wake's re-filing keeps the peer's superseded answer")
     func aRefilingRefusalChecksSuperseded() async throws {
         let cancel = OneShotHook()
@@ -1891,6 +1905,7 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.isEmpty)
         await actor.send(.end)
     }
+    #endif
 }
 
 // Review r3 on #1213, from Codex's probes (r1213r3).
@@ -2056,10 +2071,13 @@ private extension FlowProbeActor {
 
     /// Posts the end's mail at the next entry boundary, once (#1213).
     func postEndAtNextBoundary(failing: Bool) {
-        core.hooks.onEntryBoundaryForTesting = { [unowned self] in
-            core.hooks.onEntryBoundaryForTesting = nil
+        // No `[unowned self]`: Windows' SIL verifier crashed on one in an actor's hook. The one-shot
+        // holds the actor strongly and drops it when the hook runs.
+        let once = OneShot()
+        once.set { [self] in
             if failing { board.fail("end failed") }
             #expect(post(.end))
         }
+        core.hooks.onEntryBoundaryForTesting = { once.take()?() }
     }
 }

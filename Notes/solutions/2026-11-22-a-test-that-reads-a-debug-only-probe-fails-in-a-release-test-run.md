@@ -10,6 +10,7 @@ symptoms:
   - "a `...ForTesting` probe returns false, nil or at once in a release build"
   - "`swift build -c release` fails: module 'SwiftStateTreeTransport' was not compiled for testing"
   - "release test build fails: value of type 'FlowTable<…>' has no member 'exitLog'"
+  - "a release test run hangs at a fixture's `reach(...)` until the 60 s limit, for a hold or event only a debug build opens (#1213)"
 root_cause: test_asserts_on_a_probe_compiled_out_of_release
 resolution_type: design_rule
 severity: low
@@ -23,6 +24,7 @@ related:
   - "#748"
   - "#750"
   - "#1205"
+  - "#1213"
 ---
 
 # A test that reads a DEBUG-only probe fails in a release test run

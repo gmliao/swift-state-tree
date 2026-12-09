@@ -73,8 +73,12 @@ actor FlowProbeActor: TurnActor {
     nonisolated let board: ProbeBoard
     nonisolated let returnHolds: HoldPoints<ReturnPoint>
     private(set) var acts: [Bool] = []
-    private(set) var recordedMail: [MailRecordEntry<ProbeMail>] = []
-    private(set) var replayDivergences: [TurnReplayDivergence] = []
+    /// The mail each step took and a replay's divergences. A lock-guarded box, not actor state:
+    /// the Windows 6.4.3 compiler's SIL verifier crashed on an `[unowned self]` hook appending
+    /// to actor state (#1213).
+    nonisolated let mailRecords = MailRecords<ProbeMail>()
+    var recordedMail: [MailRecordEntry<ProbeMail>] { mailRecords.entries }
+    var replayDivergences: [TurnReplayDivergence] { mailRecords.diverged }
 
     /// `FLOW_PROBE_RULES_OFF` (comma-separated rule names) turns rules off for a failing-first
     /// run: with a rule off the engine is plan rev 0.3.3's, and that rule's cases fail.
@@ -249,13 +253,13 @@ actor FlowProbeActor: TurnActor {
 
     /// Records the mail each step takes, for a replay (#1213's host nil case).
     func recordMail() {
-        core.onMailTaken = { [unowned self] key, mail, now in
-            recordedMail.append(MailRecordEntry(key: key, mail: mail, now: now))
-        }
+        let records = mailRecords
+        core.onMailTaken = { key, mail, now in records.append(MailRecordEntry(key: key, mail: mail, now: now)) }
     }
 
     func replay(_ entries: [MailRecordEntry<ProbeMail>]) {
-        core.onReplayDivergence = { [unowned self] divergence in replayDivergences.append(divergence) }
+        let records = mailRecords
+        core.onReplayDivergence = { records.diverged($0) }
         core.replayMail(entries)
     }
 }
