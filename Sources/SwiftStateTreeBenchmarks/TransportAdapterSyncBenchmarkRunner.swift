@@ -241,7 +241,7 @@ struct TransportAdapterSyncBenchmarkRunner: BenchmarkRunner {
             logger: benchmarkLogger
         )
         // Create adapter
-        let adapter = TransportAdapter<BenchmarkStateForSync>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: mockTransport,
             landID: "benchmark-land",

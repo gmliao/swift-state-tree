@@ -81,7 +81,7 @@ struct TransportProfilerSyncCountersTests {
             definition: Land("profiler-off-test", using: SkipConvergenceState.self) { Rules {} },
             initialState: SkipConvergenceState()
         )
-        let adapter = TransportAdapter<SkipConvergenceState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: BlockingTransport(),
             landID: "profiler-off-test"

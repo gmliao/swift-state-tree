@@ -163,7 +163,7 @@ struct TransportSessionCloseTests {
             Rules {}
         }
         let keeper = LandKeeper<SessionCloseTestState>(definition: land, initialState: SessionCloseTestState())
-        let adapter = TransportAdapter<SessionCloseTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "close-noop",

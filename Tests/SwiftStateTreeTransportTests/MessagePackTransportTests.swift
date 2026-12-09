@@ -152,7 +152,7 @@ func testMessagePackTransportAdapterJoin() async throws {
         message: .messagepack,
         stateUpdate: .jsonObject
     )
-    let adapter = TransportAdapter<MessagePackTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "mp-test",

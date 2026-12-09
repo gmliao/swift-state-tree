@@ -93,7 +93,7 @@ struct InitialSyncBehindCommitTests {
         let definition = makeBehindCommitLand(periodic: periodic)
         let transport = BehindCommitTransport()
         let keeper = LandKeeper(definition: definition, initialState: BehindCommitState(), autoStartLoops: periodic)
-        let adapter = TransportAdapter<BehindCommitState>(
+        let adapter = TransportAdapter(
             keeper: keeper, transport: transport, landID: "behind-commit"
         )
         await transport.setDelegate(adapter)
@@ -101,7 +101,7 @@ struct InitialSyncBehindCommitTests {
         // The join-commit observations record only in DEBUG builds (#748); the rest runs in release too.
         #if DEBUG
         await adapter.captureJoinCommitsForTesting()
-        typealias Key = TransportAdapter<BehindCommitState>.JoinAttemptKey
+        typealias Key = TransportAdapter.JoinAttemptKey
         #endif
         #expect(keeper.hasPeriodicSync == periodic)
 

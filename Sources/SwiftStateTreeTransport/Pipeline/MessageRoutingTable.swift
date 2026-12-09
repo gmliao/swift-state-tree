@@ -23,11 +23,11 @@ struct MessageRoutingTable: Sendable {
     ///   - sessionID: Session ID of the sender
     ///   - admitted: The sender (its membership stamp and client) when the adapter took the frame
     ///   - adapter: TransportAdapter instance to handle the message
-    func route<State: StateNodeProtocol>(
+    func route(
         _ message: TransportMessage,
         from sessionID: SessionID,
         admittedAs admitted: InboundSender?,
-        to adapter: TransportAdapter<State>
+        to adapter: TransportAdapter
     ) async {
         switch message.kind {
         case .join:

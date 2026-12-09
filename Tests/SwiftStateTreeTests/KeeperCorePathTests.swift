@@ -172,6 +172,36 @@ private final class ReenteringWitnessTransport: LandKeeperTransport, @unchecked 
     func waitForWriterDrainForInTurnSync() async {}
 }
 
+/// `ReenteringWitnessTransport`'s twin for the public state read: its armed witness calls
+/// `stateSnapshot()` on its keeper during the step, and records what the read threw.
+private final class SnapshotReenteringTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
+    private let lock = NSLock()
+    private var errors: [(any Error)?] = []
+    private var armed = false
+    func arm() { lock.withLock { armed = true } }
+    /// One entry per armed witness call: what `stateSnapshot()` threw (nil: it answered).
+    var readErrors: [(any Error)?] { lock.withLock { errors } }
+
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func onLandDestroyed() async {}
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool {
+        if lock.withLock({ armed }), let keeper = keeper as? LandKeeper<RoutingPinState> {
+            let error = keeper.assumeIsolated { keeper -> (any Error)? in // lint-allow: turns-isolated: the case is a witness that reads its keeper's state during a step
+                do { _ = try keeper.stateSnapshot(); return nil } catch { return error }
+            }
+            lock.withLock { errors.append(error) }
+        }
+        return true
+    }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
 extension LiveLandTurns {
     /// Whether the core's side holds an empty keeper reference (tests): the core reaches its
     /// keeper only through the owner box, never through the side's actor-path stagings.
@@ -371,6 +401,27 @@ struct KeeperCorePathTests {
             try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         }
         #expect(transport.reentryGotTicket == [false], "the re-entry during the step's witness got no ticket")
+        await keeper.waitUntilDrained()
+    }
+
+    @Test("Under .core, stateSnapshot() read by a witness during a step throws duringStep, never an empty snapshot, and the land fails as a re-entry")
+    func stateSnapshotDuringStepIsRefused() async throws {
+        let transport = SnapshotReenteringTransport()
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper<RoutingPinState>(
+                definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false,
+                transport: transport
+            )
+        }
+        transport.arm()
+        await #expect(throws: JoinError.self) {
+            try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        }
+        let errors = transport.readErrors
+        #expect(errors.count == 1)
+        let thrown = errors.first ?? nil
+        #expect((thrown as? LandStateReadRefusal) == .duringStep, "the read threw \(String(describing: thrown))")
+        #expect(keeper.failure?.kind == .keeperReentry)
         await keeper.waitUntilDrained()
     }
 

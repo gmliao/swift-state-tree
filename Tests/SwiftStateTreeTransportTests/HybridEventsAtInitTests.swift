@@ -51,7 +51,7 @@ func makeUntypedEmitLand() -> LandDefinition<HybridGoldenState> {
 struct HybridEventsAtInitTests {
     struct Fixture {
         let keeper: LandKeeper<HybridGoldenState>
-        let adapter: TransportAdapter<HybridGoldenState>
+        let adapter: TransportAdapter
         let transport: HybridCountingTestTransport
         let counts: EventEncodeCountsForTesting
         /// The counts after the join, before the test's events.
@@ -77,7 +77,7 @@ struct HybridEventsAtInitTests {
         )
         let transport = HybridCountingTestTransport()
         let counts = EventEncodeCountsForTesting()
-        let adapter = TransportAdapter<HybridGoldenState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "hybrid-event-frames",

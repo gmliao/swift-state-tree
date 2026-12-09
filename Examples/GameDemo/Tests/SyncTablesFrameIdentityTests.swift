@@ -48,7 +48,7 @@ private func frameIdentityConfig(tables: Bool, perPlayerTables: Bool, dirtyTrack
 /// A land and its adapter, ticked and synced by the script.
 private struct FrameIdentityRun<State: StateNodeProtocol> {
     let keeper: LandKeeper<State>
-    let adapter: TransportAdapter<State>
+    let adapter: TransportAdapter
     let transport: FrameRecordingTransport
 
     init(
@@ -65,7 +65,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         // No loops: the script ticks and syncs, so two runs are comparable.
         // The same land ID in both runs: it seeds the land's random numbers and is in the frames.
         keeper = LandKeeper<State>(definition: definition, initialState: State(), services: services, autoStartLoops: false, landID: landID)
-        adapter = TransportAdapter<State>(
+        adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: landID,

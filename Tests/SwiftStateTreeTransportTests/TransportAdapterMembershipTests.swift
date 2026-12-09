@@ -79,7 +79,7 @@ func testQueuedTargetedEventDroppedAfterRejoin() async throws {
     let transport = MembershipRecordingTransport()
     let keeper = LandKeeper<MembershipTestState>(definition: definition, initialState: MembershipTestState())
     let encodingConfig = TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack)
-    let adapter = TransportAdapter<MembershipTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "membership-test",
@@ -143,7 +143,7 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
     let transport = MembershipRecordingTransport()
     let keeper = LandKeeper<MembershipTestState>(definition: definition, initialState: MembershipTestState())
     let encodingConfig = TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack)
-    let adapter = TransportAdapter<MembershipTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "membership-test",

@@ -153,7 +153,7 @@ private let ppScenarioConfigs: [(tables: Bool, perPlayerTables: Bool)] = [(true,
 
 private struct PPScenarioRun<State: StateNodeProtocol> {
     let keeper: LandKeeper<State>
-    let adapter: TransportAdapter<State>
+    let adapter: TransportAdapter
     let transport: DirtyIdentityRecordingTransport
     let faults = PPScenarioFaults()
     /// The sync-lag clock, moved by hand (with the sync sequence on).
@@ -176,7 +176,7 @@ private struct PPScenarioRun<State: StateNodeProtocol> {
         config.perPlayerSyncTables = perPlayerTables
         transport = DirtyIdentityRecordingTransport()
         keeper = LandKeeper<State>(definition: definition, initialState: State(), autoStartLoops: false)
-        adapter = TransportAdapter<State>(
+        adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: definition.id,

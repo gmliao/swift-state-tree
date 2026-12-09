@@ -137,7 +137,7 @@ private actor NewestWinsTransport: Transport {
 
 private struct NewestWinsFixture {
     let keeper: LandKeeper<NewestWinsTestState>
-    let adapter: TransportAdapter<NewestWinsTestState>
+    let adapter: TransportAdapter
     let transport: NewestWinsTransport
 
     func connect(_ session: SessionID, _ client: ClientID) async {
@@ -146,7 +146,7 @@ private struct NewestWinsFixture {
 
     /// The router's join: admission, then the initial sync.
     @discardableResult
-    func join(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws -> TransportAdapter<NewestWinsTestState>.JoinResult {
+    func join(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws -> TransportAdapter.JoinResult {
         let result = try await adapter.performJoin(
             playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
             clientID: client,
@@ -196,7 +196,7 @@ private func makeFixture(legacyJoin: Bool = false) async -> NewestWinsFixture {
         initialState: NewestWinsTestState(),
         autoStartLoops: false
     )
-    let adapter = TransportAdapter<NewestWinsTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "newest-wins",

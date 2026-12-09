@@ -34,7 +34,7 @@ func nfdPlayerIDJoinsAsNFC() async throws {
     }
     let transport = NFCJoinTransport()
     let keeper = LandKeeper<NFCJoinState>(definition: definition, initialState: NFCJoinState())
-    let adapter = TransportAdapter<NFCJoinState>(keeper: keeper, transport: transport, landID: "nfc-join-test")
+    let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "nfc-join-test")
     await transport.setDelegate(adapter)
 
     // The session carries the spelling the client sent; the keeper makes the ID from it.
@@ -72,6 +72,6 @@ func nfdPlayerIDJoinsAsNFC() async throws {
 
     // A fresh adapter given the NFC spelling allocates the same slot: no slot moves for an ID
     // that was NFC already, and the two spellings agree.
-    let other = TransportAdapter<NFCJoinState>(keeper: keeper, transport: transport, landID: "nfc-join-test-2")
+    let other = TransportAdapter(keeper: keeper, transport: transport, landID: "nfc-join-test-2")
     #expect(await other.allocatePlayerSlot(accountKey: PlayerID(nfc).rawValue, for: PlayerID(nfc)) == slot)
 }

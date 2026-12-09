@@ -111,7 +111,7 @@ func testTransportAdapterHandlesClientSDKJoin() async throws {
         stateUpdate: .opcodeJsonArray
     )
     
-    let adapter = TransportAdapter<MPJoinTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "test-land",

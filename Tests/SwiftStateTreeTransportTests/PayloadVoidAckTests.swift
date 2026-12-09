@@ -89,7 +89,7 @@ struct PayloadVoidAckTests {
         }
         let transport = VoidAckTestTransport()
         let keeper = LandKeeper(definition: definition, initialState: VoidAckTestState(), autoStartLoops: false)
-        let adapter = TransportAdapter<VoidAckTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "void-ack",

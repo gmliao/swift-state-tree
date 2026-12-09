@@ -115,7 +115,7 @@ enum HeldEncoding: String, CaseIterable, CustomStringConvertible {
 
 private struct Fixture {
     let keeper: LandKeeper<HeldEventsTestState>
-    let adapter: TransportAdapter<HeldEventsTestState>
+    let adapter: TransportAdapter
     let sent: HeldFrames
 }
 
@@ -160,7 +160,7 @@ private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true, logger: Lo
     case .messagepack: .messagepack
     case .json: .json
     }
-    let adapter = TransportAdapter<HeldEventsTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: sent,
         landID: "held-events",

@@ -92,7 +92,7 @@ private func recordTurnBoundaryRun(tick: Bool, forceTimer: Bool, path: String) a
     let recorder = try #require(await keeper.getReevaluationRecorder())
     if forceTimer { await recorder.forceTimerFlushAfterEverySubmitForTesting() }
     let transport = VerifierTransport()
-    let adapter = TransportAdapter<TurnBoundaryState>(
+    let adapter = TransportAdapter(
         keeper: keeper, transport: transport, landID: turnBoundaryLandID
     )
     await transport.setDelegate(adapter)

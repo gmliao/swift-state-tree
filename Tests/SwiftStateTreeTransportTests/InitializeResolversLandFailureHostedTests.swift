@@ -51,7 +51,7 @@ struct InitializeResolversLandFailureHostedTests {
         #expect(ResolverDeadline.currentInit == nil, "the init deadline is on: the 30 s default would answer the join by the timeout")
         let transport = RecordingTransport()
         let keeper = LandKeeper(definition: definition, initialState: HostedInitFailureState())
-        let adapter = TransportAdapter<HostedInitFailureState>(keeper: keeper, transport: transport, landID: "hosted-init-failure")
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "hosted-init-failure")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         // The keeper's init starts the initialization; its resolver is held.

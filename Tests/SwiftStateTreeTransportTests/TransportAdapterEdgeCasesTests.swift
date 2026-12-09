@@ -39,7 +39,7 @@ func testJoinWithCustomPlayerID() async throws {
         definition: definition,
         initialState: EdgeCasesTestState()
     )
-    let adapter = TransportAdapter<EdgeCasesTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "edge-cases-test",
@@ -98,7 +98,7 @@ func testJoinWithDeviceID() async throws {
         definition: definition,
         initialState: EdgeCasesTestState()
     )
-    let adapter = TransportAdapter<EdgeCasesTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "edge-cases-test",
@@ -154,7 +154,7 @@ func testJoinWithMetadata() async throws {
         definition: definition,
         initialState: EdgeCasesTestState()
     )
-    let adapter = TransportAdapter<EdgeCasesTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "edge-cases-test",
@@ -214,7 +214,7 @@ func testJoinRequestWithoutConnection() async throws {
         definition: definition,
         initialState: EdgeCasesTestState()
     )
-    let adapter = TransportAdapter<EdgeCasesTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "edge-cases-test",
@@ -267,7 +267,7 @@ func testJoinWithEmptyMetadata() async throws {
         definition: definition,
         initialState: EdgeCasesTestState()
     )
-    let adapter = TransportAdapter<EdgeCasesTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "edge-cases-test",

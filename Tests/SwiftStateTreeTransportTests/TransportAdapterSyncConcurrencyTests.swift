@@ -44,7 +44,7 @@ struct TransportAdapterSyncConcurrencyTests {
             definition: definition,
             initialState: SyncConcurrencyTestState()
         )
-        let adapter = TransportAdapter<SyncConcurrencyTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "sync-concurrency-test"
@@ -109,7 +109,7 @@ struct TransportAdapterSyncConcurrencyTests {
             definition: definition,
             initialState: SyncConcurrencyTestState()
         )
-        let adapter = TransportAdapter<SyncConcurrencyTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "sync-concurrency-test"
@@ -184,7 +184,7 @@ struct TransportAdapterSyncConcurrencyTests {
             definition: definition,
             initialState: SyncConcurrencyTestState()
         )
-        let adapter = TransportAdapter<SyncConcurrencyTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "sync-concurrency-test"
@@ -260,7 +260,7 @@ struct TransportAdapterSyncConcurrencyTests {
             definition: definition,
             initialState: SyncConcurrencyTestState()
         )
-        let adapter = TransportAdapter<SyncConcurrencyTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "sync-concurrency-test"

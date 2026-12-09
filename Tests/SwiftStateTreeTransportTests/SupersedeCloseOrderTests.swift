@@ -66,7 +66,7 @@ private actor HeldSendConnection: WebSocketConnection {
 /// transport has no delegate: the test registers each session with the adapter itself.
 private struct SupersedeFixture {
     let keeper: LandKeeper<RegisterSessionTestState>
-    let adapter: TransportAdapter<RegisterSessionTestState>
+    let adapter: TransportAdapter
     let transport: WebSocketTransport
     let player = PlayerID("p1")
 
@@ -78,7 +78,7 @@ private struct SupersedeFixture {
         }
         transport = WebSocketTransport()
         keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
-        adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await keeper.setTransport(adapter)
     }
 
@@ -249,7 +249,7 @@ struct SupersedeCloseOrderTests {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
         let transport = OrderedCloseRecordingTransport()
         let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
-        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         for (session, client, generation) in [(a, ca, UInt64(5)), (a2, ca2, UInt64(6))] {
@@ -300,7 +300,7 @@ struct SupersedeCloseOrderTests {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
         let transport = GatedWriterTransport()
         let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
-        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         func join(_ session: SessionID, _ client: ClientID, generation: UInt64) async throws {
@@ -371,7 +371,7 @@ struct SupersedeCloseOrderTests {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
         let transport = OrderedCloseRecordingTransport()
         let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
-        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         var joined: [Bool] = []
@@ -405,7 +405,7 @@ struct SupersedeCloseOrderTests {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
         let transport = OrderedCloseRecordingTransport()
         let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
-        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         let session = PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true)
@@ -458,7 +458,7 @@ struct SupersedeCloseOrderTests {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
         let transport = OrderedCloseRecordingTransport()
         let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
-        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         for (index, (session, client, generation)) in [(a, ca, UInt64(5)), (a2, ca2, UInt64(6))].enumerated() {

@@ -41,7 +41,7 @@ func testConnectDoesNotAutoJoin() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<JoinTestState>(definition: definition, initialState: JoinTestState())
-    let adapter = TransportAdapter<JoinTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "join-test"
@@ -82,7 +82,7 @@ func testManualJoinSimulatingRouter() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<JoinTestState>(definition: definition, initialState: JoinTestState())
-    let adapter = TransportAdapter<JoinTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "join-test"
@@ -122,7 +122,7 @@ func testMessagesFromNonJoinedSessionRejected() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<JoinTestState>(definition: definition, initialState: JoinTestState())
-    let adapter = TransportAdapter<JoinTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "join-test"
@@ -172,7 +172,7 @@ func testMessagesBeforeAndAfterJoin() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<JoinTestState>(definition: definition, initialState: JoinTestState())
-    let adapter = TransportAdapter<JoinTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "join-test"

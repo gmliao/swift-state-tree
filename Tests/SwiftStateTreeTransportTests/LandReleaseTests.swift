@@ -133,7 +133,7 @@ private func ticklessJobLand(_ landID: LandID) -> LandDefinition<LandReleaseTest
 /// Weak references to one land instance's parts.
 private struct WeakLand {
     weak var keeper: LandKeeper<LandReleaseTestState>?
-    weak var adapter: TransportAdapter<LandReleaseTestState>?
+    weak var adapter: TransportAdapter?
     weak var transport: WebSocketTransport?
 
     var released: Bool { keeper == nil && adapter == nil && transport == nil }
@@ -177,15 +177,15 @@ private func emptyAndDestroy(_ keeper: LandKeeper<LandReleaseTestState>, player:
 private final class BuiltLandBox: @unchecked Sendable {
     private let lock = NSLock()
     private weak var storedKeeper: LandKeeper<LandReleaseTestState>?
-    private weak var storedAdapter: TransportAdapter<LandReleaseTestState>?
+    private weak var storedAdapter: TransportAdapter?
     private var set = false
 
-    func set(keeper: LandKeeper<LandReleaseTestState>, adapter: TransportAdapter<LandReleaseTestState>?) {
+    func set(keeper: LandKeeper<LandReleaseTestState>, adapter: TransportAdapter?) {
         lock.withLock { storedKeeper = keeper; storedAdapter = adapter; set = adapter != nil }
     }
 
     var keeper: LandKeeper<LandReleaseTestState>? { lock.withLock { storedKeeper } }
-    var adapter: TransportAdapter<LandReleaseTestState>? { lock.withLock { storedAdapter } }
+    var adapter: TransportAdapter? { lock.withLock { storedAdapter } }
     var wasSet: Bool { lock.withLock { set } }
 }
 

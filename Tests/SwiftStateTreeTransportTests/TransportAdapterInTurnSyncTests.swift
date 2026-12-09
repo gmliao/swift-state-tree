@@ -346,7 +346,7 @@ private func decodeItems(_ frame: Data, encoding: InTurnEncoding, ids: InTurnPat
 private struct InTurnSyncFixture {
     let encoding: InTurnEncoding
     let keeper: LandKeeper<InTurnSyncTestState>
-    let adapter: TransportAdapter<InTurnSyncTestState>
+    let adapter: TransportAdapter
     let transport: InTurnSyncTransport
     let ids: InTurnPathIds
     let session = SessionID("its-session")
@@ -366,7 +366,7 @@ private struct InTurnSyncFixture {
             enableLiveStateHashRecording: recording,
             autoStartLoops: false
         )
-        let adapter = TransportAdapter<InTurnSyncTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "in-turn-sync-test",
@@ -450,7 +450,7 @@ struct TransportAdapterInTurnSyncTests {
             let keeper = LandKeeper<InTurnSyncTestState>(
                 definition: makeInTurnSyncLand(), initialState: InTurnSyncTestState(), autoStartLoops: false
             )
-            let adapter = TransportAdapter<InTurnSyncTestState>(
+            let adapter = TransportAdapter(
                 keeper: keeper, transport: InTurnSyncTransport(), landID: "in-turn-sync-test"
             )
             await keeper.setTransport(adapter)
@@ -671,7 +671,7 @@ struct TransportAdapterInTurnSyncTests {
         tick: Duration,
         sync: Duration,
         firstTickSleep: FirstTickSleepSignal? = nil
-    ) async throws -> (keeper: LandKeeper<InTurnSyncTestState>, adapter: TransportAdapter<InTurnSyncTestState>, transport: InTurnSyncTransport, session: SessionID) {
+    ) async throws -> (keeper: LandKeeper<InTurnSyncTestState>, adapter: TransportAdapter, transport: InTurnSyncTransport, session: SessionID) {
         let definition = Land("in-turn-timed-test", using: InTurnSyncTestState.self) {
             Lifetime {
                 Tick(every: tick) { state, _ in
@@ -688,7 +688,7 @@ struct TransportAdapterInTurnSyncTests {
                 enableLoopPhaseOffset: false
             )
         }
-        let adapter = TransportAdapter<InTurnSyncTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "in-turn-timed-test"

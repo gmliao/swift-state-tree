@@ -66,7 +66,7 @@ private actor PinFrames: Transport {
 
 private struct PinFixture {
     let keeper: LandKeeper<EventFramePinState>
-    let adapter: TransportAdapter<EventFramePinState>
+    let adapter: TransportAdapter
     let sent: PinFrames
 }
 
@@ -86,7 +86,7 @@ private func makePinFixture() async -> PinFixture {
     }
     let sent = PinFrames()
     let keeper = LandKeeper(definition: definition, initialState: EventFramePinState(), autoStartLoops: true)
-    let adapter = TransportAdapter<EventFramePinState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: sent,
         landID: "event-frame-pin",

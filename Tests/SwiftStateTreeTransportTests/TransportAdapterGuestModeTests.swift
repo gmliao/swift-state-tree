@@ -51,7 +51,7 @@ func testGuestSessionCreation() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
-    let adapter = TransportAdapter<GuestModeTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "guest-test",
@@ -120,7 +120,7 @@ func testCustomGuestSession() async throws {
     let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
 
     let customGuestSessionCalled = ManagedAtomic(false)
-    let adapter = TransportAdapter<GuestModeTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "guest-test",
@@ -195,7 +195,7 @@ func testJWTPayloadOverridesGuestSession() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
-    let adapter = TransportAdapter<GuestModeTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "guest-test",
@@ -266,7 +266,7 @@ func testJoinMessageOverridesAll() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
-    let adapter = TransportAdapter<GuestModeTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "guest-test",
@@ -331,7 +331,7 @@ func testMultipleGuestSessions() async throws {
 
     let transport = WebSocketTransport()
     let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
-    let adapter = TransportAdapter<GuestModeTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "guest-test",

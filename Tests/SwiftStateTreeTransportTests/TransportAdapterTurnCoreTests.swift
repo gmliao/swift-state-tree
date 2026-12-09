@@ -29,7 +29,7 @@ struct TransportAdapterTurnCoreTests {
         }
         let transport = WebSocketTransport()
         let keeper = LandKeeper<AdapterTurnCoreTestState>(definition: definition, initialState: AdapterTurnCoreTestState())
-        let adapter = TransportAdapter<AdapterTurnCoreTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper, transport: transport, landID: "adapter-turn-core", joinsThroughRouter: false,
             clock: SystemTurnClock()
         )

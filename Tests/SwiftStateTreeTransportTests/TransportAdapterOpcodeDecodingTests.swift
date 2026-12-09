@@ -55,7 +55,7 @@ struct TransportAdapterOpcodeDecodingTests {
             definition: definition,
             initialState: OpcodeDecodingTestState()
         )
-        let adapter = TransportAdapter<OpcodeDecodingTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "opcode-test"
@@ -117,7 +117,7 @@ struct TransportAdapterOpcodeDecodingTests {
             definition: definition,
             initialState: OpcodeDecodingTestState()
         )
-        let adapter = TransportAdapter<OpcodeDecodingTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "opcode-event-test"
@@ -174,7 +174,7 @@ struct TransportAdapterOpcodeDecodingTests {
             definition: definition,
             initialState: OpcodeDecodingTestState()
         )
-        let adapter = TransportAdapter<OpcodeDecodingTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "mixed-format-test"

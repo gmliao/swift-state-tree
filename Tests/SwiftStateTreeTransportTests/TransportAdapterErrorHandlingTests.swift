@@ -48,7 +48,7 @@ func testJoinFailureRollback() async throws {
         definition: definition,
         initialState: ErrorHandlingTestState()
     )
-    let adapter = TransportAdapter<ErrorHandlingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "error-handling-test",
@@ -140,7 +140,7 @@ func testDuplicateJoinRequest() async throws {
         definition: definition,
         initialState: ErrorHandlingTestState()
     )
-    let adapter = TransportAdapter<ErrorHandlingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "error-handling-test",
@@ -211,7 +211,7 @@ func testJoinAfterDisconnect() async throws {
         definition: definition,
         initialState: ErrorHandlingTestState()
     )
-    let adapter = TransportAdapter<ErrorHandlingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "error-handling-test",
@@ -292,7 +292,7 @@ func testJoinRequestWithMismatchedLandID() async throws {
         definition: definition,
         initialState: ErrorHandlingTestState()
     )
-    let adapter = TransportAdapter<ErrorHandlingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "error-handling-test",

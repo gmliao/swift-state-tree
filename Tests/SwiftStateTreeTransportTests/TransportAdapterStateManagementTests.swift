@@ -39,7 +39,7 @@ func testConnectedSessionsComputedProperty() async throws {
         definition: definition,
         initialState: StateManagementTestState()
     )
-    let adapter = TransportAdapter<StateManagementTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "state-management-test",
@@ -88,7 +88,7 @@ func testJoinedSessionsComputedProperty() async throws {
         definition: definition,
         initialState: StateManagementTestState()
     )
-    let adapter = TransportAdapter<StateManagementTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "state-management-test",
@@ -158,7 +158,7 @@ func testSessionToPlayerSyncWithKeeperPlayers() async throws {
         definition: definition,
         initialState: StateManagementTestState()
     )
-    let adapter = TransportAdapter<StateManagementTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "state-management-test",
@@ -214,7 +214,7 @@ func testStateQueryMethods() async throws {
         definition: definition,
         initialState: StateManagementTestState()
     )
-    let adapter = TransportAdapter<StateManagementTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "state-management-test",
@@ -285,7 +285,7 @@ func testStateQueryMethodsAcrossReconnectLifecycle() async throws {
         definition: definition,
         initialState: StateManagementTestState()
     )
-    let adapter = TransportAdapter<StateManagementTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "state-management-test",

@@ -200,7 +200,7 @@ extension LiveLandTurns {
 private struct IntakeFenceFixture {
     let landID: String
     let keeper: LandKeeper<IntakeFenceState>
-    let adapter: TransportAdapter<IntakeFenceState>
+    let adapter: TransportAdapter
     private let transport: IntakeFenceTransport
     /// Every probe label the keeper emits, in order.
     let probes = EventLog()
@@ -215,7 +215,7 @@ private struct IntakeFenceFixture {
         transport = IntakeFenceTransport()
         let definition = makeIntakeFenceLand(land, id: landID)
         keeper = LandKeeper(definition: definition, initialState: IntakeFenceState(), enableLiveStateHashRecording: recording, autoStartLoops: false, landID: landID)
-        adapter = TransportAdapter<IntakeFenceState>(keeper: keeper, transport: transport, landID: landID)
+        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: landID)
         FixtureKeepers.register(keeper)
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)

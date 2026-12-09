@@ -140,7 +140,7 @@ struct AtomicPatternIndexAdapterTests {
         let schema = try SchemaGenCLI.generateSchema(landDefinitions: [AnyLandDefinition(definition)])
         let pathHashes = try #require(schema.lands["pattern-index-adapter"]?.pathHashes)
         let keeper = LandKeeper(definition: definition, initialState: PatternIndexAdapterState(), autoStartLoops: false)
-        let adapter = TransportAdapter<PatternIndexAdapterState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: frames,
             landID: "pattern-index-adapter",
@@ -257,7 +257,7 @@ struct AtomicPatternIndexAdapterTests {
 /// True once the adapter's writer handed every queued frame to the transport (woken by the
 /// writer's consumer), false when the bound passed first. This target doesn't depend on the test
 /// support module, so `withinHangBound` is spelled out here.
-private func idleWithinBound<State: StateNodeProtocol>(_ adapter: TransportAdapter<State>) async -> Bool {
+private func idleWithinBound(_ adapter: TransportAdapter) async -> Bool {
     await withTaskGroup(of: Bool.self) { group in
         group.addTask {
             await adapter.waitForOutboundIdleForTesting()

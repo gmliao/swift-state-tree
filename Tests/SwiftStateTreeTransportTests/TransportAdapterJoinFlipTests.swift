@@ -109,7 +109,7 @@ private final class BackPressureSwitch: @unchecked Sendable {
 
 private struct Fixture {
     let keeper: LandKeeper<JoinFlipTestState>
-    let adapter: TransportAdapter<JoinFlipTestState>
+    let adapter: TransportAdapter
     let sent: FlipFrames
 }
 
@@ -201,7 +201,7 @@ private func makeFixture(tick: Bool, onJoin: Bool = true, tickReentry: TickReent
         pinned.useSyncTables = true
         envConfig = pinned
     }
-    let adapter = TransportAdapter<JoinFlipTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: sent,
         landID: "join-flip",
@@ -231,7 +231,7 @@ private let joinResponseBuilder: @Sendable (PlayerID, Int32) -> Data? = { player
 }
 
 /// A join through the in-turn path (with a JoinResponse builder): returns once it flipped.
-private func joinInTurn(_ fixture: Fixture, session: SessionID, player: PlayerID) async throws -> TransportAdapter<JoinFlipTestState>.JoinResult {
+private func joinInTurn(_ fixture: Fixture, session: SessionID, player: PlayerID) async throws -> TransportAdapter.JoinResult {
     let client = ClientID("c-\(session.rawValue)")
     await fixture.adapter.onConnect(sessionID: session, clientID: client)
     let result = try await fixture.adapter.performJoin(
@@ -370,7 +370,7 @@ struct TransportAdapterJoinFlipTests {
         let fixture = try await makeFixture(tick: true)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: nil, budget: 2)
         let sessions = (1...5).map { SessionID("s\($0)") }
-        var joins: [Task<TransportAdapter<JoinFlipTestState>.JoinResult, any Error>] = []
+        var joins: [Task<TransportAdapter.JoinResult, any Error>] = []
         for (index, session) in sessions.enumerated() {
             joins.append(Task { try await joinInTurn(fixture, session: session, player: PlayerID("p\(index)")) })
             await eventually("\(session) registered") { await fixture.adapter.isInTurnJoinRegisteredForTesting(session) }
@@ -568,7 +568,7 @@ struct TransportAdapterJoinFlipTests {
         // The named observations (#555), keyed by the attempt (no router attempt number here).
         #expect(await !fixture.adapter.admittedNotRegisteredForTesting(s1), "registered")
         #if DEBUG
-        let attempt = TransportAdapter<JoinFlipTestState>.JoinAttemptKey(sessionID: s1, attempt: nil)
+        let attempt = TransportAdapter.JoinAttemptKey(sessionID: s1, attempt: nil)
         #expect(await !fixture.adapter.joinFlippedForTesting(attempt))
         #expect(await !fixture.adapter.initialSyncCommittedForTesting(attempt))
         #endif
@@ -789,7 +789,7 @@ struct TransportAdapterJoinFlipTests {
 private struct ReadyJoin {
     let session: SessionID
     let gate: TestGate
-    let task: Task<TransportAdapter<JoinFlipTestState>.JoinResult, any Error>
+    let task: Task<TransportAdapter.JoinResult, any Error>
 
     func finish(_ f: Fixture) async throws -> Bool {
         gate.open()
@@ -1042,7 +1042,7 @@ struct JoinFlipAfterNotedFailureTests {
         let failing = Task { await f.adapter.failOutsideTurn(notedFailure) }
         try #require(await submit.waitForArrivals(1), "the failure holds before its submit")
         let second = FlipFrames()
-        let adapter2 = TransportAdapter<JoinFlipTestState>(keeper: f.keeper, transport: second, landID: "join-flip")
+        let adapter2 = TransportAdapter(keeper: f.keeper, transport: second, landID: "join-flip")
         await second.setDelegate(adapter2)
         await f.keeper.setTransport(adapter2)
         await f.keeper.stepTickOnce()
@@ -1065,7 +1065,7 @@ private func stepTick(_ f: Fixture, sourceLocation: SourceLocation = #_sourceLoc
 
 /// A joined member, which would get the phase's diff, and a second join held ready to flip in
 /// the next phase (its join timeout off).
-private func readyJoinBesideAMember(_ f: Fixture) async throws -> (SessionID, Task<TransportAdapter<JoinFlipTestState>.JoinResult, any Error>, TestGate) {
+private func readyJoinBesideAMember(_ f: Fixture) async throws -> (SessionID, Task<TransportAdapter.JoinResult, any Error>, TestGate) {
     let s0 = SessionID("s0"), s1 = SessionID("s1")
     try await joinOnTickLand(f, session: s0, player: PlayerID("p0"))
     await f.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
@@ -1098,7 +1098,7 @@ private func readyJoinBesideAMember(_ f: Fixture) async throws -> (SessionID, Ta
 private func expectPhaseCommitsNothing(
     _ f: Fixture,
     _ s1: SessionID,
-    join: Task<TransportAdapter<JoinFlipTestState>.JoinResult, any Error>,
+    join: Task<TransportAdapter.JoinResult, any Error>,
     joinGate: TestGate
 ) async throws {
     defer { joinGate.open() }

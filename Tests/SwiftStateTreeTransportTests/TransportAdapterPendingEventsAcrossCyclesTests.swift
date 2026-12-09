@@ -233,7 +233,7 @@ private struct KeptEventsMember {
 
 private struct KeptEventsFixture {
     let keeper: LandKeeper<KeptEventsTestState>
-    let adapter: TransportAdapter<KeptEventsTestState>
+    let adapter: TransportAdapter
     let transport: KeptEventsTransport
     let members: [KeptEventsMember]
     /// Holds an in-turn settle in flight; see `SyncHold`. The settle tests install it at
@@ -294,7 +294,7 @@ private struct KeptEventsFixture {
             definition: definition,
             initialState: KeptEventsTestState()
         )
-        let adapter = TransportAdapter<KeptEventsTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "kept-events-test",

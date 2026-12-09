@@ -439,7 +439,7 @@ extension TakeoverRetiresOldSessionTests {
     }
 }
 extension TakeoverRetiresOldSessionTests {
-    private func direct(recording: Bool = false, tick: Bool = false) async -> (LandKeeper<RouterTestState>, TransportAdapter<RouterTestState>, WebSocketTransport) {
+    private func direct(recording: Bool = false, tick: Bool = false) async -> (LandKeeper<RouterTestState>, TransportAdapter, WebSocketTransport) {
         let definition = Land("direct", using: RouterTestState.self) {
             if tick { Lifetime { Tick(every: .seconds(3600)) { _, _ in } } }
             Rules {
@@ -1407,7 +1407,7 @@ private actor JoinErrorConnection: WebSocketConnection {
 extension TakeoverRetiresOldSessionTests {
     /// A land whose CanJoin maps a verified "p" to "q", with a tick, so a takeover of "q" waits
     /// for the kicked entry's leave.
-    private func mappingTickLand() async -> (LandKeeper<RouterTestState>, TransportAdapter<RouterTestState>) {
+    private func mappingTickLand() async -> (LandKeeper<RouterTestState>, TransportAdapter) {
         let keeper = LandKeeper(
             definition: Land("slot", using: RouterTestState.self) {
                 Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
@@ -1955,8 +1955,8 @@ extension TakeoverRetiresOldSessionTests {
     }
 
     private func startDirect(
-        _ adapter: TransportAdapter<RouterTestState>, _ session: SessionID, player: String, client: ClientID
-    ) -> Task<TransportAdapter<RouterTestState>.JoinResult?, any Error> {
+        _ adapter: TransportAdapter, _ session: SessionID, player: String, client: ClientID
+    ) -> Task<TransportAdapter.JoinResult?, any Error> {
         Task {
             try await adapter.admitJoin(
                 playerSession: PlayerSession(playerID: player, isVerified: true),

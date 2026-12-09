@@ -2090,3 +2090,73 @@ package final class SyncTablePerPlayerDiff<State: StateNodeProtocol> {
         }
     }
 }
+
+// MARK: - The tables with State erased (#1097 step 8)
+
+/// `SyncTableBroadcastDiff`, with `State` erased: the realtime adapter, which isn't generic over
+/// the land's state, holds one. The members that take the state take it as an existential and
+/// cast it back to the table's `State` (the table was built for the land's state type).
+package protocol SyncTableBroadcastDiffing: AnyObject {
+    var kinds: [String: SyncTableFieldKind] { get }
+    var typedLeafValues: Bool { get }
+    var isSeeded: Bool { get }
+    var lastSentSnapshot: StateSnapshot? { get }
+    func lastSentSnapshot(of name: String) -> SnapshotValue?
+    func rowSlotsForTesting(_ name: String) -> [String: SyncRowSlotForTesting]?
+    func viewPatches(staged: SyncTableStaged, useStaged: Bool) -> [String: [StatePatch]]
+    func liveDigestForm(of patches: [StatePatch], staged: SyncTableStaged) -> [StatePatch]
+    func apply(_ staged: SyncTableStaged)
+    func stageSeed(erased state: any StateNodeProtocol, fields: Set<String>?, drops: inout ExtractionDrops, into staged: inout SyncTableStaged)
+    func planDiff(erased state: any StateNodeProtocol, fields: Set<String>?, drops: inout ExtractionDrops, into staged: inout SyncTableStaged) -> [StatePatch]
+}
+
+extension SyncTableBroadcastDiff: SyncTableBroadcastDiffing {
+    package func stageSeed(erased state: any StateNodeProtocol, fields: Set<String>?, drops: inout ExtractionDrops, into staged: inout SyncTableStaged) {
+        stageSeed(state as! State, fields: fields, drops: &drops, into: &staged)
+    }
+
+    package func planDiff(erased state: any StateNodeProtocol, fields: Set<String>?, drops: inout ExtractionDrops, into staged: inout SyncTableStaged) -> [StatePatch] {
+        planDiff(state as! State, fields: fields, drops: &drops, into: &staged)
+    }
+}
+
+/// `SyncTablePerPlayerDiff`, with `State` erased, as `SyncTableBroadcastDiffing` is.
+package protocol SyncTablePerPlayerDiffing: AnyObject {
+    var kinds: [String: SyncTableFieldKind] { get }
+    var fieldNames: [String] { get }
+    func lastSentSnapshot(of name: String, for playerID: PlayerID) -> SnapshotValue?
+    func lastSentSnapshot(for playerID: PlayerID) -> StateSnapshot?
+    func clear(_ playerID: PlayerID)
+    func apply(_ staged: SyncTablePerPlayerStaged)
+    func planDiff(
+        erased state: any StateNodeProtocol,
+        for playerID: PlayerID,
+        fields: Set<String>?,
+        seedsAll: Bool,
+        drops: inout ExtractionDrops,
+        into staged: inout SyncTablePerPlayerStaged
+    ) -> [StatePatch]
+    func stageReseed(erased state: any StateNodeProtocol, for playerID: PlayerID, drops: inout ExtractionDrops, into staged: inout SyncTablePerPlayerStaged)
+    func stageSeedIfAbsent(erased state: any StateNodeProtocol, for playerID: PlayerID, drops: inout ExtractionDrops, into staged: inout SyncTablePerPlayerStaged)
+}
+
+extension SyncTablePerPlayerDiff: SyncTablePerPlayerDiffing {
+    package func planDiff(
+        erased state: any StateNodeProtocol,
+        for playerID: PlayerID,
+        fields: Set<String>?,
+        seedsAll: Bool,
+        drops: inout ExtractionDrops,
+        into staged: inout SyncTablePerPlayerStaged
+    ) -> [StatePatch] {
+        planDiff(state as! State, for: playerID, fields: fields, seedsAll: seedsAll, drops: &drops, into: &staged)
+    }
+
+    package func stageReseed(erased state: any StateNodeProtocol, for playerID: PlayerID, drops: inout ExtractionDrops, into staged: inout SyncTablePerPlayerStaged) {
+        stageReseed(state as! State, for: playerID, drops: &drops, into: &staged)
+    }
+
+    package func stageSeedIfAbsent(erased state: any StateNodeProtocol, for playerID: PlayerID, drops: inout ExtractionDrops, into staged: inout SyncTablePerPlayerStaged) {
+        stageSeedIfAbsent(state as! State, for: playerID, drops: &drops, into: &staged)
+    }
+}

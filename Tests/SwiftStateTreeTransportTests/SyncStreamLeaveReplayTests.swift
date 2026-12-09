@@ -104,7 +104,7 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
     )
     let recorder = try #require(await keeper.getReevaluationRecorder())
     let transport = VerifierTransport()
-    let adapter = TransportAdapter<TurnBoundaryState>(
+    let adapter = TransportAdapter(
         keeper: keeper, transport: transport, landID: leaveReplayLandID
     )
     await transport.setDelegate(adapter)
@@ -216,7 +216,7 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
 }
 
 /// The adapter's in-step admission, called on its executor as a turn core's join step calls it.
-private func admitInStep(_ adapter: isolated TransportAdapter<TurnBoundaryState>, player: String, session: String, records: Bool) -> InStepJoinAdmission {
+private func admitInStep(_ adapter: isolated TransportAdapter, player: String, session: String, records: Bool) -> InStepJoinAdmission {
     adapter.admitJoiningSessionInStep(playerID: PlayerID(player), clientID: ClientID("c-\(session)"), sessionID: SessionID(session), joinSequence: nil, entryGeneration: Epoch(rawValue: 1), recordsSyncStream: records)
 }
 
@@ -236,7 +236,7 @@ struct SyncStreamLeaveReplayTests {
         )
         let recorder = try #require(await keeper.getReevaluationRecorder())
         let transport = VerifierTransport()
-        let adapter = TransportAdapter<TurnBoundaryState>(keeper: keeper, transport: transport, landID: leaveReplayLandID)
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: leaveReplayLandID)
         await transport.setDelegate(adapter)
         await keeper.awaitInitialization()
         await keeper.setTransport(adapter)

@@ -74,8 +74,6 @@ MACHINE = {"TurnMachine"}
 ALLOWED = {
     ("Benchmarks/TurnsAdopterProbe/Sources/ProbeLib/ProbeMachine.swift", "GenericLand"):
         "the adopter probe's subject: a generic actor instantiated from another module, to measure the unspecialized step",
-    ("Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift", "TransportAdapter"):
-        "#1097 step 8 in #546 B2 erases it",
     ("Sources/SwiftStateTurns/TurnsUnspecializedCanary.swift", "TurnsUnspecializedCanary"):
         "the unspecialized-step detector's canary: generic on purpose, never instantiated by library code",
     ("Tests/SwiftStateTurnsTests/GeneratedOrderTests.swift", "OrderActor"):

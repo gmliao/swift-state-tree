@@ -55,7 +55,7 @@ private actor RegisterSessionTransport: Transport {
 
 private struct RegisterSessionFixture {
     let keeper: LandKeeper<RegisterSessionTestState>
-    let adapter: TransportAdapter<RegisterSessionTestState>
+    let adapter: TransportAdapter
     let transport: RegisterSessionTransport
 
     init() async {
@@ -77,7 +77,7 @@ private struct RegisterSessionFixture {
         }
         transport = RegisterSessionTransport()
         keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
-        adapter = TransportAdapter<RegisterSessionTestState>(
+        adapter = TransportAdapter(
             keeper: keeper, transport: transport, landID: "register-session"
         )
         await transport.setDelegate(adapter)
@@ -488,18 +488,18 @@ struct TransportAdapterGenerationCloseTests {
     let s2 = SessionID("s2"), c2 = ClientID("c2")
     let s3 = SessionID("s3"), c3 = ClientID("c3")
 
-    private func makeAdapter() async -> (TransportAdapter<RegisterSessionTestState>, LandKeeper<RegisterSessionTestState>, GenerationRecordingTransport) {
+    private func makeAdapter() async -> (TransportAdapter, LandKeeper<RegisterSessionTestState>, GenerationRecordingTransport) {
         let definition = Land("generation-close", using: RegisterSessionTestState.self) { Rules {} }
         let transport = GenerationRecordingTransport()
         let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
-        let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "generation-close")
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "generation-close")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         return (adapter, keeper, transport)
     }
 
     private func keeperJoinAndRegister(
-        _ adapter: TransportAdapter<RegisterSessionTestState>, _ keeper: LandKeeper<RegisterSessionTestState>,
+        _ adapter: TransportAdapter, _ keeper: LandKeeper<RegisterSessionTestState>,
         _ session: SessionID, _ client: ClientID, as player: PlayerID, generation: UInt64?, keeperJoin: Bool = true
     ) async throws {
         if keeperJoin {

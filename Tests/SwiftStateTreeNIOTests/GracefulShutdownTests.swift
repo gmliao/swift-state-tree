@@ -658,7 +658,7 @@ struct GracefulShutdownTests {
         let events = Events()
         let f = try await Fixture.make(land: makeLand(events: events))
         let (p1, _) = try await f.join("p1")
-        weak var oldAdapter: TransportAdapter<ShutdownState>?
+        weak var oldAdapter: TransportAdapter?
         do {
             // Scoped: the test holds the old instance only weakly once it is destroyed.
             let container = try #require(await f.server.landManager.getLand(landID: f.landID))

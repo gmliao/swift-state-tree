@@ -52,7 +52,7 @@ func testJoinResponseBeforeFirstSyncWhenSyncNowRuns() async throws {
     
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: InitialSyncOrderingTestState())
-    let adapter = TransportAdapter<InitialSyncOrderingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "ordering-test",
@@ -104,7 +104,7 @@ func testUiLeaveHomeRejoinSendsFirstSync() async throws {
     
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: InitialSyncOrderingTestState())
-    let adapter = TransportAdapter<InitialSyncOrderingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "rejoin-test",
@@ -169,7 +169,7 @@ func testSyncNowSkipsInitialSyncingPlayers() async throws {
     
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: InitialSyncOrderingTestState())
-    let adapter = TransportAdapter<InitialSyncOrderingTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "skip-test",

@@ -45,7 +45,7 @@ func routerRow(_ name: String, hold: LandRouterHoldPoint, cells: DiffCellRule, j
     )
 }
 
-typealias DiffJoinKey = TransportAdapter<DiffState>.JoinAttemptKey
+typealias DiffJoinKey = TransportAdapter.JoinAttemptKey
 
 /// A's first join after the witness's: the router numbers join attempts across its sessions,
 /// from 1, so the witness B's is 1 and A's is 2.

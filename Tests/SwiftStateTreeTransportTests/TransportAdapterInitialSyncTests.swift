@@ -198,7 +198,7 @@ func testTwoPlayersJoinAndSync_DoesNotCrash() async throws {
     }
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: InitialSyncTestState())
-    let adapter = TransportAdapter<InitialSyncTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "two-player-sync",

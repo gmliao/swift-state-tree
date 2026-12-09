@@ -21,7 +21,7 @@ import SwiftStateTreeTestSupport
 ///
 /// In tests, we simulate this without the actual JoinResponse message.
 func simulateRouterJoin<State: StateNodeProtocol>(
-    adapter: TransportAdapter<State>,
+    adapter: TransportAdapter,
     keeper: LandKeeper<State>,
     sessionID: SessionID,
     clientID: ClientID,
@@ -87,8 +87,8 @@ final class SyncHold: @unchecked Sendable {
     private var held: CheckedContinuation<Void, Never>?
 
     /// Installs the hold on `adapter` at `point`; it only acts once armed.
-    func install<State: StateNodeProtocol>(
-        on adapter: TransportAdapter<State>,
+    func install(
+        on adapter: TransportAdapter,
         at point: TransportAdapterHoldPoint
     ) async {
         await adapter.installHolds(HoldRegistry.at(point) { [self] in await self.holdIfArmed() })

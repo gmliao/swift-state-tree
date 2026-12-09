@@ -66,7 +66,7 @@ func makeOrdinalLand() -> LandDefinition<OrdinalState> {
 
 struct OrdinalFixture {
     let keeper: LandKeeper<OrdinalState>
-    let adapter: TransportAdapter<OrdinalState>
+    let adapter: TransportAdapter
 
     static func make(encoding: InTurnEncoding = .json) async -> OrdinalFixture {
         let keeper = LandKeeper<OrdinalState>(
@@ -76,7 +76,7 @@ struct OrdinalFixture {
             autoStartLoops: false
         )
         let transport = VerifierTransport()
-        let adapter = TransportAdapter<OrdinalState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "tickless-pass-ordinal-test",

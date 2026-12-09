@@ -164,7 +164,7 @@ private struct DirtyWindowClientView: Equatable, CustomStringConvertible {
 
 private struct DirtyWindowFixture {
     let keeper: LandKeeper<DirtyWindowTestState>
-    let adapter: TransportAdapter<DirtyWindowTestState>
+    let adapter: TransportAdapter
     let transport: DirtyWindowTransport
     let session = SessionID("dw-session")
     let client = ClientID("dw-client")
@@ -176,7 +176,7 @@ private struct DirtyWindowFixture {
             definition: makeDirtyWindowLand(),
             initialState: DirtyWindowTestState()
         )
-        let adapter = TransportAdapter<DirtyWindowTestState>(
+        let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "dirty-window-test",

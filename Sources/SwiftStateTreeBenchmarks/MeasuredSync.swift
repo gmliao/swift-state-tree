@@ -10,7 +10,7 @@ import SwiftStateTree
 enum MeasuredSync {
     /// Waits until every frame the adapter produced was handed to the transport; exits if the
     /// writer does not drain, since the counts would be wrong.
-    static func drain<State: StateNodeProtocol>(_ adapter: TransportAdapter<State>) async {
+    static func drain(_ adapter: TransportAdapter) async {
         guard await adapter.waitForOutboundDrain(timeout: .seconds(30)) else {
             print("❌ Outbound writer did not drain within 30 s: byte counts would be incomplete.")
             exit(1)
@@ -18,7 +18,7 @@ enum MeasuredSync {
     }
 
     /// Sync cycles skipped so far: deferred by back-pressure.
-    static func skipCount<State: StateNodeProtocol>(_ adapter: TransportAdapter<State>) async -> Int {
+    static func skipCount(_ adapter: TransportAdapter) async -> Int {
         let counts = await adapter.syncSkipCounts()
         return counts.outboundBacklog
     }

@@ -95,8 +95,8 @@ FILTERED_RUN = '${FILTER:+--filter "$FILTER"}'
 FILTER_LINE = re.compile(r"""^\s*FILTER:\s*\$\{\{\s*!inputs\.full_matrix\s*&&\s*'([^']*)'\s*\|\|\s*''\s*\}\}\s*$""")
 
 ADAPTER = re.compile(r"\bTransportAdapter(?:BenchmarkHandle)?\s*(?:<)?")
-# `let a: TransportAdapter<S> = .init(…)`: the `.init(` is the construction.
-ADAPTER_INIT = re.compile(r":\s*TransportAdapter(?:BenchmarkHandle)?\s*<[^=]*>\s*=\s*\.init\s*(?=\()")
+# `let a: TransportAdapter = .init(…)` (or a handle's `<S>`): the `.init(` is the construction.
+ADAPTER_INIT = re.compile(r":\s*TransportAdapter(?:BenchmarkHandle)?\s*(?:<[^=]*>)?\s*=\s*\.init\s*(?=\()")
 CONFIG = re.compile(r"\bTransportEnvConfig\s*(?:\.init\s*)?\(|:\s*TransportEnvConfig\s*=\s*\.init\s*\(")
 # Another name for either type would hide its constructions from R1 and R2.
 ALIAS = re.compile(r"\btypealias\s+\w+\s*(?:<[^=]*>)?\s*=\s*(TransportAdapter(?:BenchmarkHandle)?|TransportEnvConfig)\b")
@@ -762,7 +762,7 @@ PINNED = """func config() -> TransportEnvConfig {
     return config
 }
 """
-ADAPTER_OK = """let adapter = TransportAdapter<S>(
+ADAPTER_OK = """let adapter = TransportAdapter(
     keeper: keeper,
     transport: transport,
     landID: "x",
@@ -794,7 +794,7 @@ def self_test():
     both = job(r"SwiftStateTreeTransportTests\.|SwiftStateTreeNIOTests\.")
     filtered, filter_errors = filtered_targets(both)
     sources = [
-        ("an adapter without transportEnvConfig:", "let a = TransportAdapter<S>(keeper: k, transport: t, landID: \"x\")\n", "R1"),
+        ("an adapter without transportEnvConfig:", "let a = TransportAdapter(keeper: k, transport: t, landID: \"x\")\n", "R1"),
         ("a benchmark handle without transportEnvConfig:",
          "let a = TransportAdapterBenchmarkHandle<S>(keeper: k, transport: t, landID: \"x\")\n", "R1"),
         ("an adapter with it, spread over lines, the argument last", PINNED + ADAPTER_OK, None),
@@ -807,9 +807,9 @@ def self_test():
          "func f() { let c: TransportEnvConfig = .init(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil) }\n",
          "R2 a TransportEnvConfig"),
         ("TransportAdapter( only in a comment and a string",
-         "// TransportAdapter<S>(keeper: k)\nlet s = \"TransportAdapter(x) TransportEnvConfig(\"\n/* LandManager<S>( */\n", None),
+         "// TransportAdapter(keeper: k)\nlet s = \"TransportAdapter(x) TransportEnvConfig(\"\n/* LandManager<S>( */\n", None),
         ("a type annotation and a metatype are not constructions",
-         "var a: TransportAdapter<S>? = nil\nlet t = TransportAdapter<S>.self\n", None),
+         "var a: TransportAdapter? = nil\nlet t = TransportAdapter.self\n", None),
         ("a LandManager in a scanned target", "let m = LandManager<S>(landFactory: f)\n", "R3 LandManager"),
         ("a comparison is not a pin",
          PINNED.replace("    config.typedLeafValues = true\n", "    if config.typedLeafValues == true {}\n"), "R2 a TransportEnvConfig whose block doesn't set typedLeafValues"),
@@ -819,12 +819,14 @@ def self_test():
          "func run(env: TransportEnvConfig? = nil) {\n" + ADAPTER_OK.replace("config()", "env") + "}\n", "R1 transportEnvConfig: env may be nil"),
         ("a forwarded non-optional parameter",
          "func run(env: TransportEnvConfig) {\n" + ADAPTER_OK.replace("config()", "env") + "}\n", None),
-        ("a typealias for the adapter", "typealias A = TransportAdapter<S>\nlet a = A(keeper: k, transport: t, landID: \"x\")\n", "typealias for TransportAdapter"),
+        ("a typealias for the adapter", "typealias A = TransportAdapter\nlet a = A(keeper: k, transport: t, landID: \"x\")\n", "typealias for TransportAdapter"),
         ("a typealias for the config", "typealias E = TransportEnvConfig\n", "typealias for TransportEnvConfig"),
         ("an adapter built with .init and a type annotation",
-         "let a: TransportAdapter<S> = .init(keeper: k, transport: t, landID: \"x\")\n", "R1 a TransportAdapter built without"),
+         "let a: TransportAdapter = .init(keeper: k, transport: t, landID: \"x\")\n", "R1 a TransportAdapter built without"),
         ("the same with transportEnvConfig:",
-         PINNED + "let a: TransportAdapter<S> = .init(keeper: k, transport: t, landID: \"x\", transportEnvConfig: config())\n", None),
+         PINNED + "let a: TransportAdapter = .init(keeper: k, transport: t, landID: \"x\", transportEnvConfig: config())\n", None),
+        ("a parameterised handle built with .init and a type annotation",
+         "let h: TransportAdapterBenchmarkHandle<S> = .init(keeper: k, transport: t, landID: \"x\")\n", "R1 a TransportAdapter built without"),
         ("a config in a global",
          "let shared = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil)\n"
          "func f() { var c = shared; c.useSyncTables = true; c.typedLeafValues = true }\n", "R2 a TransportEnvConfig built outside a function body"),
@@ -835,7 +837,7 @@ def self_test():
          "final class T {\n    var c = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil)\n}\n",
          "R2 a TransportEnvConfig built outside a function body"),
         ("a transportEnvConfig: label in a nested call is not the adapter's",
-         PINNED + "let a = TransportAdapter<S>(keeper: k, transport: make(transportEnvConfig: config()), landID: \"x\")\n",
+         PINNED + "let a = TransportAdapter(keeper: k, transport: make(transportEnvConfig: config()), landID: \"x\")\n",
          "R1 a TransportAdapter built without"),
         ("a config in a computed property that pins both",
          "struct T {\n    var c: TransportEnvConfig {\n        var c = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil)\n"
@@ -878,7 +880,7 @@ def self_test():
         ok = (not errors) if want is None else any(want in e for e in errors)
         print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": {errors}"))
         failed += not ok
-    bad = "let a = TransportAdapter<S>(keeper: k, transport: t, landID: \"x\")\n"
+    bad = "let a = TransportAdapter(keeper: k, transport: t, landID: \"x\")\n"
     graphs = [
         ("the core tests are scanned", package(), "SwiftStateTreeTests", "R1"),
         ("the filtered Transport tests are not", package(), "SwiftStateTreeTransportTests", None),

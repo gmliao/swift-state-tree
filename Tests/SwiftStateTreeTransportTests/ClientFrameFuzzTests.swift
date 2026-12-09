@@ -293,7 +293,7 @@ struct FuzzState: StateNodeProtocol {
 }
 
 typealias FuzzRouter = LandRouter<FuzzState>
-typealias FuzzAdapter = TransportAdapter<FuzzState>
+typealias FuzzAdapter = TransportAdapter
 
 enum ClientFrameTargets {
     static let logger = Logger(label: "client-frame-fuzz", factory: { _ in DiscardingLogHandler() })

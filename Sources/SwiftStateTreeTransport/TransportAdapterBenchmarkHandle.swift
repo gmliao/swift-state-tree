@@ -13,7 +13,7 @@ import SwiftStateTree
 /// The diagnostics forwards keep the adapter's `@_spi(Diagnostics)` level. Applications host
 /// lands through `NIOLandHost` or `LandRouter`.
 public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendable {
-    let adapter: TransportAdapter<State>
+    let adapter: TransportAdapter
 
     /// An adapter on `keeper`, with no router.
     ///
@@ -31,7 +31,7 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         suppressMissingPathHashesWarning: Bool = false,
         logger: Logger? = nil
     ) {
-        adapter = TransportAdapter<State>(
+        adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: landID,

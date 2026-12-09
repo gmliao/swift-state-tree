@@ -505,7 +505,7 @@ private func makeSyncPhaseEnvConfig(useSnapshotForSync: Bool, fullSnapshot: Bool
 private struct SyncPhaseFixture {
     let encoding: SyncPhaseEncoding
     let keeper: LandKeeper<SyncPhaseTestState>
-    let adapter: TransportAdapter<SyncPhaseTestState>
+    let adapter: TransportAdapter
     let transport: SyncPhaseTransport
     /// While set, every per-player update of that player fails to encode (deterministic).
     let failingPlayer: SyncPhaseFailingPlayer
@@ -546,9 +546,9 @@ private struct SyncPhaseFixture {
         let failingPlayer = SyncPhaseFailingPlayer()
         let hasher = PathHasher(pathHashes: syncPhasePathHashes)
         let envConfig = makeSyncPhaseEnvConfig(useSnapshotForSync: useSnapshotForSync, fullSnapshot: fullSnapshot, syncTables: syncTables)
-        let adapter: TransportAdapter<SyncPhaseTestState>
+        let adapter: TransportAdapter
         if encoding == .messagepack && realMessagePack {
-            adapter = TransportAdapter<SyncPhaseTestState>(
+            adapter = TransportAdapter(
                 keeper: keeper,
                 transport: transport,
                 landID: "sync-phase-test",
@@ -565,7 +565,7 @@ private struct SyncPhaseFixture {
             case .opcodeJsonArray: inner = OpcodeJSONStateUpdateEncoder(pathHasher: hasher)
             case .messagepack: inner = OpcodeMessagePackStateUpdateEncoder(pathHasher: hasher)
             }
-            adapter = TransportAdapter<SyncPhaseTestState>(
+            adapter = TransportAdapter(
                 keeper: keeper,
                 transport: transport,
                 landID: "sync-phase-test",

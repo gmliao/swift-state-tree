@@ -59,7 +59,7 @@ func testFullSnapshotSendsEverySync(useSnapshotForSync: Bool) async throws {
     }
     let transport = SessionRecordingTransport()
     let keeper = LandKeeper<StrategyTestState>(definition: definition, initialState: StrategyTestState())
-    let adapter = TransportAdapter<StrategyTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "strategy-test",
@@ -109,7 +109,7 @@ func testDeltaSendsNothingWhenUnchanged(useSnapshotForSync: Bool) async throws {
     }
     let transport = SessionRecordingTransport()
     let keeper = LandKeeper<StrategyTestState>(definition: definition, initialState: StrategyTestState())
-    let adapter = TransportAdapter<StrategyTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "strategy-test-delta",

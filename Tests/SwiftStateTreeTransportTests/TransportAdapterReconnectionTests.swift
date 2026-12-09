@@ -299,7 +299,7 @@ func testSinglePlayerReconnectNoPreviousLeaveRecords() async throws {
         initialState: SinglePlayerReconnectTestState()
     )
     
-    let adapter = TransportAdapter<SinglePlayerReconnectTestState>(
+    let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "single-player-reconnect-test"

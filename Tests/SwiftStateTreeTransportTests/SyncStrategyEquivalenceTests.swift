@@ -34,7 +34,7 @@ private struct EquivStepEvent: ClientEventPayload {
 
 private struct Harness {
     let keeper: LandKeeper<EquivState>
-    let adapter: TransportAdapter<EquivState>
+    let adapter: TransportAdapter
     let transport: SessionRecordingTransport
     var views: [SessionID: SnapshotClientView] = [:]
     var cumulativeBytes = 0
@@ -61,7 +61,7 @@ private struct Harness {
         }
         transport = SessionRecordingTransport()
         keeper = LandKeeper<EquivState>(definition: definition, initialState: EquivState())
-        adapter = TransportAdapter<EquivState>(
+        adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: landID,

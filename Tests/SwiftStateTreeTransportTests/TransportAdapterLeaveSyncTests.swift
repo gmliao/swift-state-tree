@@ -58,7 +58,7 @@ func testPlayerLeaveTriggersSync() async throws {
         initialState: LeaveSyncTestState()
     )
     
-    let transportAdapter = TransportAdapter<LeaveSyncTestState>(
+    let transportAdapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "leave-sync-test"
@@ -142,7 +142,7 @@ func testMultiplePlayersLeave() async throws {
         initialState: LeaveSyncTestState()
     )
     
-    let transportAdapter = TransportAdapter<LeaveSyncTestState>(
+    let transportAdapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
         landID: "leave-sync-test"

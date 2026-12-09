@@ -1,18 +1,23 @@
 import Foundation
 
-/// Protocol abstraction for LandKeeper operations.
+/// The land's endpoint surface. Its members stay async and Sendable, so an implementation other
+/// than `LandKeeper` can conform.
 ///
-/// This protocol allows LandKeeper to be abstracted for future distributed actor support.
-/// All method parameters and return values must be Sendable and Codable to support
-/// serialization across process boundaries.
+/// It has no associated type: a holder needs no land type to use it (#1097 step 8). The state
+/// is read as a `StateSnapshot` (`stateSnapshot()`).
 public protocol LandKeeperProtocol: Actor {
-    associatedtype State: StateNodeProtocol
-    
-    /// Returns the current state snapshot.
+    /// The state as any client sees it: its broadcast fields, with no per-player and no
+    /// `serverOnly` field.
     ///
-    /// This is a read-only view of the state. Mutations should be done through action/event handlers.
-    func currentState() -> State
-    
+    /// - Throws: `SyncError` when a value can't be converted, and
+    ///   `LandStateReadRefusal.duringStep` for a read made inside a turn's step. Only a caller on
+    ///   the keeper's executor can make one, such as a transport's witness. That read is a
+    ///   re-entry: it also fails the land (`LandFailure.Kind.keeperReentry`). It never answers
+    ///   an empty snapshot instead. This holds for a live keeper only: a re-evaluation keeper
+    ///   (a replay, which has no turn core) doesn't check, and a read during its step answers
+    ///   the state as `currentState()` does.
+    func stateSnapshot() async throws -> StateSnapshot
+
     /// Handles a player joining the Land with session-based validation.
     ///
     /// - Parameters:
@@ -69,3 +74,9 @@ public protocol LandKeeperProtocol: Actor {
     ) async throws
 }
 
+
+/// Why `LandKeeperProtocol.stateSnapshot()` refused a read.
+public enum LandStateReadRefusal: Error, Sendable, Equatable {
+    /// The read was made inside a turn's step, where the state isn't settled.
+    case duringStep
+}
