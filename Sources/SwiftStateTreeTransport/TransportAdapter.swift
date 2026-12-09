@@ -2305,12 +2305,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// What ended an admission before its join's end registered it, as the join's answer: the
     /// failure its flip waiter holds (a supersede, the land's closing, a flip timeout or an
     /// overflow). `nil` for a disconnect (no one to answer) and for an admission with no
-    /// waiter or one that holds no failure. The waiter is removed: nobody awaits it, and
-    /// nothing else would. One reader for every place that finds such an admission, so the
-    /// answer depends on what ended it and not on the line that found it.
+    /// waiter or one that holds no failure. A resolved waiter is removed: nobody awaits it,
+    /// and nothing else would. One that holds no result yet stays, so whoever ends the session
+    /// resolves it (counted, logged, and the caller of `awaitJoined` resumed) and removes it:
+    /// the closed admission's undo does. One reader for every place that finds such an
+    /// admission, so the answer depends on what ended it and not on the line that found it.
     private func takeEndedAdmissionFailure(_ sessionID: SessionID) -> JoinFlipError? {
-        guard let waiter = joinWaiters.removeValue(forKey: sessionID),
-              case .failure(let failure)? = waiter.result, failure != .disconnected else { return nil }
+        guard let waiter = joinWaiters[sessionID], let result = waiter.result else { return nil }
+        joinWaiters.removeValue(forKey: sessionID)
+        guard case .failure(let failure) = result, failure != .disconnected else { return nil }
         return failure
     }
 
@@ -2917,7 +2920,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             case .registered:
                 break
             case .closed:
-                // Read before the undo, which ends the session's own state.
+                // Read before the undo, which ends the session's own state. A waiter with no
+                // result yet (a close with no failure) is left to the undo, which resolves it.
                 let failure = takeEndedAdmissionFailure(sessionID)
                 await undoClosedAdmission(sessionID: sessionID, playerID: playerID, entryGeneration: entryGeneration)
                 if let failure { throw failure }

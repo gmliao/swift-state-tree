@@ -1198,8 +1198,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
 
         case .success(nil) where admissionEnd?.isAnsweredByClose == true:
             // The server closed this connection before the join's registration, and the close
-            // was the answer (#1097, I1): no second error, and the frame isn't counted.
+            // was the answer (#1097, I1): no second error, and the frame isn't counted. Still a
+            // refused session until its disconnect, as every final answer leaves it (#912).
             endAttempt(sessionID)
+            refusedSessions.insert(sessionID)
             logger.info("Join ended by the session's close: session=\(sessionID.rawValue)")
 
         case .success(nil):

@@ -685,11 +685,19 @@ extension TakeoverRetiresOldSessionTests {
                                         joinResponse: { _, _ in Data() }, joinAttempt: 1, joinDeadline: nil, attemptEnd: attemptEnd)
         }
         try #require(await returned.waitForArrivals(1))
+        // A host's own caller of `awaitJoined`, started before the close.
+        let flip = Task { try await adapter.awaitJoined(sessionID: id) }
         await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: id)
         try #require(await adapter.joinEndStateForTesting(id).ended)
         returned.open()
         let outcome = try await join.value
         #expect(outcome == nil)
+        // The close held no failure: the undo resolves the flip's waiter as the disconnect
+        // would (counted), and whoever awaits it returns. The end item's read of the waiter
+        // doesn't drop it unresolved.
+        #expect(await adapter.inTurnJoinFailures[.disconnected] == 1, "the closed admission's flip waiter wasn't resolved")
+        #expect(await withinHangBound { _ = await flip.result }, "a caller of awaitJoined never returned")
+        #expect(await !adapter.joinEndStateForTesting(id).waiter)
         // The close was the join's answer: the router reads this mark and sends nothing more.
         #expect(attemptEnd.isAnsweredByClose, "a join ended by its session's close wasn't marked as answered by it")
         #expect(await adapter.joinEndStateForTesting(id).ended)
@@ -1503,12 +1511,13 @@ extension TakeoverRetiresOldSessionTests {
         let adapter = land.transportAdapter, outcome = TestGate()
         defer { outcome.open() }
         await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
-        // The first session's disconnect (its 4017 close causes it) is held at the router until
-        // the first join's handler has returned: otherwise it ends the router's attempt first,
-        // and the router shows nothing of how the join was answered.
+        // The first session's disconnect (its 4017 close causes it) is held at the router's
+        // entry, before it removes the session, until the first join's handler has returned:
+        // the handler then answers with its attempt still current, and the count it leaves is
+        // readable.
         let forwarding = TestGate()
         defer { forwarding.open() }
-        await router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.disconnectForwarding, arrival: 1) { await forwarding.arrive() }.hook)
+        await router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.disconnectEntry, arrival: 1) { await forwarding.arrive() }.hook)
         await transport.handleConnection(sessionID: first, connection: RetireConnection("first", log), authInfo: retireToken)
         let firstJoin = Task { await transport.handleIncomingMessage(sessionID: first, data: retireJoin("join-first")) }
         try #require(await outcome.waitForArrivals(1))
@@ -1520,7 +1529,8 @@ extension TakeoverRetiresOldSessionTests {
         outcome.open()
         await firstJoin.value
         // Read while the session's disconnect is still held: the router drops the session's
-        // count with the session.
+        // count with the session. The handler took the supersede's answer; a stale refusal
+        // would have counted the frame.
         #expect(await router.refusedHandshakeFramesForTesting(first) == 0, "the supersede was counted against the first connection")
         forwarding.open()
         // The close is delivered by the first connection's own send queue: wait for it.
@@ -1555,6 +1565,9 @@ extension TakeoverRetiresOldSessionTests {
     ///   item still waits), and the replacement is connected on the adapter. The close is the
     ///   replacement's: it goes by ID and reaches it (#535: every session the adapter holds is
     ///   closed).
+    ///
+    /// Stages a reused ID, which the transport is to refuse (#652); until it does, this pins
+    /// what the adapter does with one.
     @Test("A land failure's close before the registration: by the attempt's generation while the attempt is live, by ID once its connection has gone", arguments: [true, false])
     func failureCloseGenerationFallback(live: Bool) async throws {
         let (keeper, adapter, transport) = await direct()
@@ -1593,6 +1606,9 @@ extension TakeoverRetiresOldSessionTests {
 
     /// An older connection's late disconnect, after a later connection's join record stopped
     /// being live and a third connection took the ID: it changes nothing of the third.
+    ///
+    /// Stages a reused ID, which the transport is to refuse (#652); until it does, this pins
+    /// what the adapter does with one.
     @Test("An older connection's late disconnect doesn't end a later connection once the join record between them isn't live")
     func olderDisconnectAfterTheRecordLeft() async throws {
         let (keeper, adapter, _) = await direct()
@@ -1623,10 +1639,11 @@ extension TakeoverRetiresOldSessionTests {
 
     /// The server closes a session with a last frame between the keeper's admission and the
     /// join's end. That close was the join's answer: the router sends no second error and
-    /// doesn't count the join's frame against the connection. In this fixture the transport
-    /// reports the close's disconnect to the router at once, which ends the router's attempt
-    /// before the handler returns, so these expectations hold with or without the adapter's
-    /// mark; the mark itself is pinned on the adapter (`finalFrameClose`).
+    /// doesn't count the join's frame against the connection. The close's disconnect is held
+    /// at the router's entry, so the handler answers with its attempt still current: without
+    /// the router's arm for the mark, the frame is counted. The transport has already taken
+    /// the connection's send queue then, so a second answer wouldn't show on the client: the
+    /// count is what tells.
     @Test("A final-frame close between the admission and the join's end, through the router: no second answer, and the frame isn't counted")
     func closedAdmissionIsAnsweredByItsClose() async throws {
         let log = EventLog()
@@ -1640,8 +1657,9 @@ extension TakeoverRetiresOldSessionTests {
         let adapter = land.transportAdapter, outcome = TestGate(), forwarding = TestGate()
         defer { outcome.open(); forwarding.open() }
         await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
-        // The close's disconnect is held at the router until the join's handler has returned.
-        await router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.disconnectForwarding, arrival: 1) { await forwarding.arrive() }.hook)
+        // The close's disconnect is held at the router's entry, before it removes the session,
+        // until the join's handler has returned.
+        await router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.disconnectEntry, arrival: 1) { await forwarding.arrive() }.hook)
         await transport.handleConnection(sessionID: id, connection: RetireConnection("closed", log), authInfo: retireToken)
         let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("join-closed")) }
         try #require(await outcome.waitForArrivals(1))
