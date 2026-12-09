@@ -5,6 +5,11 @@
 //
 // `park-64` runs `iterations / 64` rounds of 64 holds; give it a multiple of 64.
 //
+// The timer benches (`timer-rearm`, `sleeper-rearm`, `timer-fire`, `wait-timeout`,
+// `wait-released`) measure the core's deadline paths and have a turn side only: there
+// is no hand-written counterpart to compare with, and they exist to compare one revision of
+// the core with another. A completion's incarnation check is on `request`'s path.
+//
 // One bench and one side per run is what a normal counter (`perf stat`) wraps. On Darwin the
 // run also prints the process's retired instructions, for development only.
 
@@ -184,8 +189,11 @@ actor DirectActor {
     func callNoop() -> Int { counter }
 }
 
-let syncBenches = ["idle", "emit", "issue-end", "held-lookup", "read1", "read4", "park", "park-64", "now", "follow-up-join"]
-let asyncBenches = ["request", "call", "follow-up"]
+let syncBenches = ["idle", "emit", "issue-end", "held-lookup", "read1", "read4", "park", "park-64", "now", "follow-up-join",
+                   "timer-rearm", "sleeper-rearm"]
+let asyncBenches = ["request", "call", "follow-up", "timer-fire", "wait-timeout", "wait-released"]
+/// The benches with no direct side.
+let turnOnlyBenches: Set<String> = ["timer-rearm", "sleeper-rearm", "timer-fire", "wait-timeout", "wait-released"]
 
 func instructions() -> UInt64? {
     #if canImport(Darwin)
@@ -204,8 +212,10 @@ func measure(_ bench: String, _ side: String, _ n: Int) async -> (nanoseconds: D
     let direct = DirectActor()
     let followUps = FollowUpBenchActor()
     let directFollowUps = DirectFollowUpActor()
+    let timers = TimerBenchActor()
     await turn.setUp()
     await followUps.setUp()
+    await timers.setUp()
     let startInstructions = instructions()
     let start = ContinuousClock.now
     var sink = 0
@@ -216,6 +226,11 @@ func measure(_ bench: String, _ side: String, _ n: Int) async -> (nanoseconds: D
     case ("direct", "call"): for _ in 0 ..< n { sink &+= await direct.callNoop() }
     case ("turn", "follow-up"): for _ in 0 ..< n { sink &+= await followUps.armAndRun() }
     case ("direct", "follow-up"): for _ in 0 ..< n { sink &+= await directFollowUps.armAndRun() }
+    case ("turn", "timer-rearm"): sink = await timers.rearm(n)
+    case ("turn", "sleeper-rearm"): sink = await timers.rearmEarlier(n)
+    case ("turn", "timer-fire"): for _ in 0 ..< n { sink &+= await timers.armAndFire() }
+    case ("turn", "wait-timeout"): for _ in 0 ..< n { sink &+= await timers.waitAndTimeOut() }
+    case ("turn", "wait-released"): sink = await timers.swapWaits(n)
     case ("turn", "follow-up-join"): sink = await followUps.armMany(n)
     case ("direct", "follow-up-join"): sink = await directFollowUps.armMany(n)
     case ("turn", _): sink = await turn.run(bench, n)
@@ -242,7 +257,7 @@ print("bench          side    ns/op     instr/op")
 var total = 0
 for bench in benches {
     let n = iterations ?? (asyncBenches.contains(bench) ? 100_000 : 1_000_000)
-    for side in sides {
+    for side in sides where side == "turn" || !turnOnlyBenches.contains(bench) {
         let result = await measure(bench, side, n)
         total &+= result.sink
         let instr = result.instructions.map { String(format: "%9.1f", $0) } ?? "        -"
