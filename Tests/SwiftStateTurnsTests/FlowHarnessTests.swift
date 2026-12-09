@@ -365,7 +365,7 @@ struct FlowHarnessTests {
         try #require(await actor.fixture.reach("barrier wait #1"))
         #expect(await violations(actor).contains("1 commit(s) read the clock"))
         await actor.send(.end)
-        _ = await raceHangBound(join)
+        #expect(await raceHangBound(join) != nil, "the end never answered the join")
     }
     #endif
 

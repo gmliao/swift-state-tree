@@ -24,6 +24,27 @@ final class ProbeBoard: @unchecked Sendable {
     /// the engine recorded (the release's fail-stop case).
     func recover() { lock.withLock { failure = nil } }
     func cancel(_ caller: InputID) { lock.withLock { _ = cancelled.insert(caller) } }
+
+    #if DEBUG
+    private var seams: [FlowSeamPassage] = []
+    private var seamsDropped = 0
+    /// The seam witness a `.takeSeams` step took out of the model.
+    func addSeams(_ passages: [FlowSeamPassage], dropped: Int) {
+        lock.withLock {
+            seams += passages
+            seamsDropped += dropped
+        }
+    }
+    func takeSeams() -> (passages: [FlowSeamPassage], dropped: Int) {
+        lock.withLock {
+            defer {
+                seams = []
+                seamsDropped = 0
+            }
+            return (seams, seamsDropped)
+        }
+    }
+    #endif
     func isCancelled(_ caller: InputID) -> Bool { lock.withLock { cancelled.contains(caller) } }
 }
 
@@ -148,6 +169,15 @@ actor FlowProbeActor: TurnActor {
     /// The hook must not capture this actor strongly (the core holds it).
     func onDeadlineClosed(_ hook: @escaping @Sendable (RequestID) -> Void) {
         core.onDeadlineClosedForTesting = hook
+    }
+    #endif
+
+    #if DEBUG
+    /// Takes the engine's seam witness: a step moves it to the board, and this reads it there.
+    /// Between steps the core is idle, so the step runs inside `send`.
+    func takeSeamWitness() -> (passages: [FlowSeamPassage], dropped: Int) {
+        send(.takeSeams)
+        return board.takeSeams()
     }
     #endif
 
