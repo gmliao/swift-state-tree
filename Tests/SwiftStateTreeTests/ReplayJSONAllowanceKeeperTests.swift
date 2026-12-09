@@ -256,50 +256,64 @@ private func convertedTo3x(_ source: JSONReevaluationSource) async throws -> any
     return try ReevaluationRecordFile.openSource(filePath: path)
 }
 
-@Test("A JSON record converted to 3.x replays a resolver output as its JSON source does: the integer the JSON holds reads as the live Double (#1203)")
-func convertedRecordKeepsTheJSONAllowance() async throws {
-    let (source, live) = try await recordResolverOutput()
-    let json = try #require(source as? JSONReevaluationSource)
-    let converted = try await convertedTo3x(json)
-    #expect(converted is ReevaluationRecordLogSource, "control: the converted record is a 3.x one")
-    #expect(try await converted.getMetadata().numbersFromJSON == true)
-    // Both allowance sites read the property: the keeper's resolver outputs and the runner's
-    // recorded events (`ReevaluationReplayFrame.integralFloats(for:)`).
-    #expect(converted.readsJSONRecord)
-    #expect(ReevaluationReplayFrame.integralFloats(for: converted))
-    let keeper = LandKeeper<ResolverReplayState>(
-        reevaluating: makeResolverReplayLand(),
-        initialState: ResolverReplayState(),
-        source: converted)
-    await keeper.stepTickOnce()
-    #expect(await keeper.currentState().seen == live.seen)
-}
+extension ReplayJSONAllowanceKeeperTests {
+    @Test("A JSON record converted to 3.x replays a resolver output as its JSON source does: the integer the JSON holds reads as the live Double (#1203)")
+    func convertedRecordKeepsTheJSONAllowance() async throws {
+        let (source, live) = try await recordResolverOutput()
+        let json = try #require(source as? JSONReevaluationSource)
+        let converted = try await convertedTo3x(json)
+        #expect(converted is ReevaluationRecordLogSource, "control: the converted record is a 3.x one")
+        #expect(try await converted.getMetadata().numbersFromJSON == true)
+        // Both allowance sites read the property: the keeper's resolver outputs and the runner's
+        // recorded events (`ReevaluationReplayFrame.integralFloats(for:)`).
+        #expect(converted.readsJSONRecord)
+        #expect(ReevaluationReplayFrame.integralFloats(for: converted))
+        let keeper = LandKeeper<ResolverReplayState>(
+            reevaluating: makeResolverReplayLand(),
+            initialState: ResolverReplayState(),
+            source: converted)
+        await keeper.stepTickOnce()
+        #expect(await keeper.currentState().seen == live.seen)
+    }
 
-@Test("A native 3.x record stays strict: no numbersFromJSON, no allowance, and its Double replays as recorded (#824, #1203)")
-func nativeRecordStaysStrict() async throws {
-    let (saved, live) = try await recordResolverOutputSaved()
-    defer { try? FileManager.default.removeItem(atPath: saved) }
-    let native = try ReevaluationRecordFile.openSource(filePath: saved)
-    #expect(try await native.getMetadata().numbersFromJSON == nil)
-    #expect(!native.readsJSONRecord)
-    #expect(!ReevaluationReplayFrame.integralFloats(for: native))
-    let keeper = LandKeeper<ResolverReplayState>(
-        reevaluating: makeResolverReplayLand(),
-        initialState: ResolverReplayState(),
-        source: native)
-    await keeper.stepTickOnce()
-    #expect(await keeper.currentState().seen == live.seen)
-}
+    @Test("A native 3.x record stays strict: no numbersFromJSON, no allowance, and its Double replays as recorded (#824, #1203)")
+    func nativeRecordStaysStrict() async throws {
+        let (saved, live) = try await recordResolverOutputSaved()
+        defer { try? FileManager.default.removeItem(atPath: saved) }
+        let native = try ReevaluationRecordFile.openSource(filePath: saved)
+        #expect(try await native.getMetadata().numbersFromJSON == nil)
+        #expect(!native.readsJSONRecord)
+        #expect(!ReevaluationReplayFrame.integralFloats(for: native))
+        let keeper = LandKeeper<ResolverReplayState>(
+            reevaluating: makeResolverReplayLand(),
+            initialState: ResolverReplayState(),
+            source: native)
+        await keeper.stepTickOnce()
+        #expect(await keeper.currentState().seen == live.seen)
+    }
 
-@Test("A recording stamped with this build's version drops numbersFromJSON: its numbers are its own (#1203)")
-func freshRecordingDropsTheMark() async throws {
-    let (source, _) = try await recordResolverOutput()
-    let metadata = try await source.getMetadata()
-    #expect(metadata.numbersFromJSON == true, "control: a record read from JSON is marked")
-    let fresh = ReevaluationRecorder()
-    await fresh.setMetadata(metadata)
-    #expect(await fresh.getMetadata()?.numbersFromJSON == nil)
-    let converting = ReevaluationRecorder()
-    await converting.setMetadata(metadata, keepingVersion: true)
-    #expect(await converting.getMetadata()?.numbersFromJSON == true)
+    @Test("A recording stamped with this build's version drops numbersFromJSON: its numbers are its own (#1203)")
+    func freshRecordingDropsTheMark() async throws {
+        let (source, _) = try await recordResolverOutput()
+        let metadata = try await source.getMetadata()
+        #expect(metadata.numbersFromJSON == true, "control: a record read from JSON is marked")
+        let fresh = ReevaluationRecorder()
+        await fresh.setMetadata(metadata)
+        #expect(await fresh.getMetadata()?.numbersFromJSON == nil)
+        let converting = ReevaluationRecorder()
+        await converting.setMetadata(metadata, keepingVersion: true)
+        #expect(await converting.getMetadata()?.numbersFromJSON == true)
+    }
+
+    @Test("In-memory frames whose metadata carries numbersFromJSON read with the allowance, as their copy to a 3.x log does (#1203)")
+    func inMemoryFramesFollowTheMark() async throws {
+        let (source, _) = try await recordResolverOutput()
+        let json = try #require(source as? JSONReevaluationSource)
+        let marked = JSONReevaluationSource(metadata: try await json.getMetadata(), frames: await json.getAllFrames())
+        #expect(marked.readsJSONRecord, "the mark decides, as for a log")
+        let copied = try await convertedTo3x(marked)
+        #expect(copied.readsJSONRecord == marked.readsJSONRecord)
+        let unmarked = JSONReevaluationSource(metadata: try await json.getMetadata().stampedWithCurrentVersion(schemaFingerprint: nil), frames: await json.getAllFrames())
+        #expect(!unmarked.readsJSONRecord, "control: canonical frames with unmarked metadata stay strict")
+    }
 }

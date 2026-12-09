@@ -72,12 +72,12 @@ public protocol ReevaluationSource: Sendable {
     /// per-entry encoding can't hide behind the header's.
     func getPayloadEncodings() async throws -> Set<RecordPayloadEncoding>
 
-    /// True when this source parsed its frames from JSON bytes — the two JSON-reading
-    /// initializers (`init(data:)` and `init(filePath:)`). JSON's number representation loses the
-    /// float/integer distinction, so a runner reading such a source decodes with the integral-float
-    /// allowance. Sources that hold canonical frames built in memory (`init(metadata:frames:)`) or
-    /// that read a 3.x binary record decode strictly, except a 3.x record converted from JSON
-    /// (`ReevaluationRecordMetadata.numbersFromJSON`, #1203), whose numbers JSON read.
+    /// True when the record's numbers were read from JSON, which loses the float/integer
+    /// distinction, so a runner reading this source decodes with the integral-float allowance
+    /// (#1203). Two ways: a source that parses JSON bytes (`JSONReevaluationSource(data:)`,
+    /// `init(filePath:)`), and a source whose metadata carries `numbersFromJSON` (a 3.x record
+    /// converted from JSON, and `JSONReevaluationSource(metadata:frames:)` given such metadata).
+    /// Every other source decodes strictly.
     /// A source that wraps another source and forwards its reads must also forward this property.
     nonisolated var readsJSONRecord: Bool { get }
 }
@@ -397,7 +397,9 @@ public actor JSONReevaluationSource: ReevaluationSource {
         }
         self.maxTickId = frames.map { $0.tickId }.max() ?? -1
         self.holdsNonNFCText = false
-        self._readsJSONRecord = false
+        // The metadata's mark decides (#1203), as it does for a 3.x log: a copy of this source
+        // to a log keeps the mark and the allowance with it, so the two replay alike.
+        self._readsJSONRecord = metadata.numbersFromJSON == true
     }
 
     public func getMetadata() async throws -> ReevaluationRecordMetadata {
@@ -641,7 +643,8 @@ public enum ReevaluationRecordFile {
     }
 
     /// The 2.6 JSON shape (`recordMetadata`, `tickFrames`, pretty-printed, sorted keys) of a
-    /// record, for reading by hand. Not a recording format: replay doesn't read it back. A
+    /// record, for reading by hand. Not the recording format: a recorder writes a 3.x log. It
+    /// can still be replayed or converted back, with JSON's number allowance (#1203). A
     /// record of a version this build doesn't read is refused, as `jsonView(ofRecordData:)`
     /// refuses it; that one also refuses before the typed decode, which a source has done.
     public static func jsonView(of source: any ReevaluationSource) async throws -> Data {

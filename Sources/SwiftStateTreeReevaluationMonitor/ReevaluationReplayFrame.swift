@@ -170,10 +170,10 @@ public struct ReevaluationReplayFrame: Sendable {
         return nil
     }
 
-    /// Whether a runner reading `source` decodes with the JSON record view's allowance: only when
-    /// the source parsed its frames from JSON bytes, where numbers lost the float/integer split.
-    /// A source that holds canonical frames built in memory (`init(metadata:frames:)`) is strict,
-    /// even if its type is `JSONReevaluationSource`. Any custom source is also strict by default.
+    /// Whether a runner reading `source` decodes with the JSON allowance: when the record's
+    /// numbers were read from JSON (`ReevaluationSource.readsJSONRecord`: JSON bytes, or a
+    /// record whose metadata carries `numbersFromJSON`, #1203). Any custom source is strict by
+    /// default.
     package static func integralFloats(for source: any ReevaluationSource) -> Bool {
         source.readsJSONRecord
     }

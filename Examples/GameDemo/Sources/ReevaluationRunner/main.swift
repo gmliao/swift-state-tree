@@ -586,8 +586,9 @@ struct ReevaluationRunnerMain {
     }
 
     /// `--convert <in> <out>`: a JSON record is written as a 3.x record (its tickless passes
-    /// kept); a 3.x record as its JSON view (the 2.6 shape, for reading by hand; replay doesn't
-    /// read it back). Through JSON a payload `-0.0` reads as `-0`, which `AnyCodable` may decode
+    /// kept, and its numbers marked as read from JSON, #1203); a 3.x record as its JSON view
+    /// (the 2.6 shape, for reading by hand; it can be replayed or converted back, with JSON's
+    /// number allowance). Through JSON a payload `-0.0` reads as `-0`, which `AnyCodable` may decode
     /// as the integer 0: a converted JSON record can lose that sign. A record written as 3.x
     /// keeps it.
     private static func convert(input: String, output: String, maxReplayTicks: Int64) async throws {

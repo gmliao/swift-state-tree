@@ -97,8 +97,9 @@ package struct AnyCodablePayloadSource: PayloadDecodingSource {
 /// is, without a round trip.
 package struct RecordPayloadSource: PayloadDecodingSource {
     package let payload: AnyCodable
-    /// The JSON view's one allowance: JSON doesn't keep the float/integer split, so an integer
-    /// decodes into `Double` or `Float` when it converts exactly. False (strict) for a saved record.
+    /// The JSON allowance: JSON doesn't keep the float/integer split, so an integer decodes into
+    /// `Double` or `Float` when it converts exactly. True when the record's numbers were read
+    /// from JSON (`ReevaluationSource.readsJSONRecord`, #1203); false (strict) otherwise.
     package let integralFloats: Bool
 
     package init(_ payload: AnyCodable, integralFloats: Bool = false) {

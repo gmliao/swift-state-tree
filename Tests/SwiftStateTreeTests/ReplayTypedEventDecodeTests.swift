@@ -273,6 +273,42 @@ struct ReplayTypedEventDecodeTests {
         #expect(throws: CanonicalMessagePackError.self) { try RecordPayloadSource(inexact, integralFloats: true).decode(Whole.self) }
     }
 
+    @Test("The runner's frame resolution decodes a JSON record converted to 3.x with the JSON allowance: an integral number in a Double field reads (#1203)")
+    func convertedRecordResolvesAtTheRunner() async throws {
+        let live = replayDomainEvent()
+        let definition = makeReplayDecodeLand(emitting: live)
+        let native = tempPath("sstr")
+        let converted = tempPath("sstr")
+        defer {
+            try? FileManager.default.removeItem(atPath: native)
+            try? FileManager.default.removeItem(atPath: converted)
+        }
+        try await recordOneTick(definition, path: native)
+        let json = try JSONReevaluationSource(data: ReevaluationRecordFile.jsonView(
+            ofRecordData: Data(contentsOf: URL(fileURLWithPath: native))
+        ))
+        // The conversion as the GameDemo runner's `--convert` writes it: the version kept.
+        let recorder = ReevaluationRecorder()
+        await recorder.setMetadata(try await json.getMetadata(), keepingVersion: true)
+        for f in await json.getAllFrames() {
+            await recorder.recordTick(ReevaluationTickRecord(
+                tickId: f.tickId, actions: f.actions, clientEvents: f.clientEvents,
+                lifecycleEvents: f.lifecycleEvents, serverEvents: f.serverEvents,
+                stateHash: f.stateHash, sequenceBeforeInputs: f.sequenceBeforeInputs,
+                sequenceBeforeTickHandler: f.sequenceBeforeTickHandler, syncOutputs: f.syncOutputs,
+                syncMarkers: f.syncMarkers, initialize: f.initialize, passes: f.passes,
+                serverInputs: f.serverInputs, landFailure: f.landFailure, rejected: f.rejected
+            ))
+        }
+        try await recorder.save(to: converted)
+        let result = try? await firstFrame(path: converted, definition: definition)
+        #expect(result != nil, "the runner's frame resolution refused the converted record's event")
+        let event = result?.recordedEvents.first?.event as? ReplayDomainEvent
+        #expect(event?.whole == live.whole)
+        #expect(event?.small == live.small)
+        #expect(event?.negativeZero.sign == .plus)
+    }
+
     @Test("A payload whose base is already the type is taken as is, without the record codec")
     func typedPayloadSkipsTheCodec() throws {
         // Nested past the record codec's depth, so a round trip would throw.
