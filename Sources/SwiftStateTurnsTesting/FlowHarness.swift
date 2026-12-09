@@ -126,20 +126,17 @@ package enum FlowHarness {
         }
     }
 
-    /// `run(_:link:model:carried:ctx:)` for a typed flow, the link named by its phase:
-    /// `FlowHarness.run(join, .intake, model: model, carried: 7)`.
+    /// `run(_:link:model:carried:ctx:)` for a typed flow, the link named by its label:
+    /// `FlowHarness.run(join, "intake", model: model, carried: 7)`.
     ///
-    /// The link is the phase's position: a typed flow has one link per case of its phase enum,
-    /// in the declared order, so two phases with one description are still two links. A phase
-    /// of another flow's enum is fatal (a typed flow doesn't carry its phase type, so the
-    /// compiler can't refuse it): its position names no link here, or a link of another name.
-    package static func run<M: FlowHost, Origin, Call, Phase: FlowPhase>(
-        _ flow: TypedFlow<M, Origin, Call>, _ link: Phase, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
+    /// The link is the one its label names: a typed flow's labels are unique (`end()` checks).
+    /// A label the flow doesn't have is fatal, naming the flow's links.
+    package static func run<M: FlowHost, Origin, Call>(
+        _ flow: TypedFlow<M, Origin, Call>, _ link: String, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
     ) -> LinkRun<M> {
         let definition = flow.definition
-        let index = link.flowIndex
-        guard index < definition.links.count, definition.links[index].name == link.flowName else {
-            fatalError("FlowHarness: \(Phase.self).\(link.flowName) isn't a phase of flow \(definition.name); its links are \(definition.links.map(\.name))")
+        guard let index = definition.links.firstIndex(where: { $0.name == link }) else {
+            fatalError("FlowHarness: \(link) isn't a link of flow \(definition.name); its links are \(definition.links.map(\.name))")
         }
         return run(definition, at: index, model: model, carried: carried, ctx: ctx)
     }

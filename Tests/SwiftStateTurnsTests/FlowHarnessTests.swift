@@ -7,24 +7,22 @@ import Testing
 // #954 step 3c (plan §6): `FlowHarness`. One link of a flow run by name against a model, with no
 // actor, core or hold; and the invariants a flow host's model satisfies after a run.
 
-private enum HarnessLink: FlowPhase { case intake, takeover, join }
-private enum HarnessPause: FlowPhase { case bump, pause }
 
 /// The join's shape: intake validates and takes a reservation under the player's scope, the
 /// takeover gate waits for the leave, the commit link files a request and writes its result.
 private func harnessJoin(timeout: Duration? = nil) -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
-    Flow(HarnessLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .validate(.intake, yields: Int.self, supersedes: { FlowScope("player \($0)") }, acquires: "reservation") { model, call -> FlowVerdict<Int> in
+    Flow("HarnessLink", on: FlowProbeMachine.self, call: Int.self)
+        .validate("intake", yields: Int.self, supersedes: { FlowScope("player \($0)") }, acquires: "reservation") { model, call -> FlowVerdict<Int> in
             call < 0 || model.draining ? .refuse(ProbeRefusal.refused(call)) : .accept(call * 10)
         } apply: { model, call, plan in
             model.reservations += 1
             model.log.append("intake plan \(plan)")
             return call
         }
-        .gate(.takeover, yields: Int.self, maxRuns: 2) { _, admitted, wake in
+        .gate("takeover", yields: Int.self, maxRuns: 2) { _, admitted, wake in
             wake.isFirst ? .wait("leave", timeout: timeout) : .open(admitted)
         }
-        .prepare(.join, resolving: Int.self, yields: Int.self, commits: .cancelContract) { _, gated in
+        .prepare("join", resolving: Int.self, yields: Int.self, commits: .cancelContract) { _, gated in
             FlowAsk(ProbeRequest(gate: "g\(gated.value)", value: gated.value), resolving: Int.self)
         } validate: { _, resolved -> FlowVerdict<Void> in
             resolved == 0 ? .refuse(ProbeRefusal.refused(0)) : .accept(())
@@ -41,12 +39,12 @@ private func harnessJoin(timeout: Duration? = nil) -> TypedFlow<FlowProbeMachine
 }
 
 private func harnessPause() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
-    Flow(HarnessPause.self, on: FlowProbeMachine.self, call: Int.self)
-        .apply(.bump, yields: Int.self) { model, call in
+    Flow("HarnessPause", on: FlowProbeMachine.self, call: Int.self)
+        .apply("bump", yields: Int.self) { model, call in
             model.committed.append(call)
             return call + 1
         }
-        .after(.pause, delay: .seconds(5))
+        .after("pause", delay: .seconds(5))
         .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
         .unsuperseded()
         .onCancelled { _, _ in .failed(CancellationError()) }
@@ -54,21 +52,20 @@ private func harnessPause() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
         .end()
 }
 
-private enum HarnessAsk: FlowPhase { case start, ask, check }
 
 /// A gate that files a request: it asks on its first run (three seconds), opens on a result
 /// above zero and looks again in two seconds on any other; then a typed validate past link 0.
 private func harnessAsk() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
-    Flow(HarnessAsk.self, on: FlowProbeMachine.self, call: Int.self)
-        .apply(.start, yields: Int.self) { _, call in call }
-        .gate(.ask, resolving: Int.self, yields: Int.self, maxRuns: 3) { _, value, wake in
+    Flow("HarnessAsk", on: FlowProbeMachine.self, call: Int.self)
+        .apply("start", yields: Int.self) { _, call in call }
+        .gate("ask", resolving: Int.self, yields: Int.self, maxRuns: 3) { _, value, wake in
             switch wake {
             case .first: .request(FlowAsk(ProbeRequest(gate: "ask\(value)", value: value), resolving: Int.self), deadline: .seconds(3))
             case .result(let resolved): resolved > 0 ? .open(resolved) : .after(.seconds(2))
             case .released, .timer: .open(value)
             }
         }
-        .validate(.check, yields: Int.self) { _, _ -> FlowVerdict<Void> in
+        .validate("check", yields: Int.self) { _, _ -> FlowVerdict<Void> in
             .accept(())
         } apply: { model, gated, _ in
             model.committed.append(gated.value)
@@ -81,35 +78,27 @@ private func harnessAsk() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
         .end()
 }
 
-/// Two phases with one description: two links for the builder and the engine.
-private enum HarnessTwin: FlowPhase, CustomStringConvertible {
-    case one, two
-    var description: String { "twin" }
+/// Two links under one name: a hand-built definition (a typed flow's labels are unique).
+private func harnessTwins() -> FlowDefinition<FlowProbeMachine> {
+    let twin: (Int) -> FlowLink<FlowProbeMachine> = { mark in
+        .apply("twin") { model, value in
+            model.committed.append(mark)
+            return value
+        }
+    }
+    return FlowDefinition(
+        name: "HarnessTwin", links: [twin(1), twin(2)],
+        onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+        onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+        onCancelled: { _, _ in .failed(CancellationError()) },
+        onFailure: { _, _, error in .failed(error) })
 }
 
-private func harnessTwins() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
-    Flow(HarnessTwin.self, on: FlowProbeMachine.self, call: Int.self)
-        .apply(.one, yields: Int.self) { model, call in
-            model.committed.append(1)
-            return call
-        }
-        .apply(.two, yields: Int.self) { model, call in
-            model.committed.append(2)
-            return call
-        }
-        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
-        .unsuperseded()
-        .onCancelled { _, _ in .failed(CancellationError()) }
-        .onFailure { _, _, error in .failed(error) }
-        .end()
-}
-
-private enum HarnessTurn: FlowPhase { case ask }
 
 /// One link whose result waits for the land's input turn.
 private func harnessTurn() -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
-    Flow(HarnessTurn.self, on: FlowProbeMachine.self, call: Int.self)
-        .prepare(.ask, resolving: Int.self, yields: Int.self, commits: .cancelContract, runsIn: .inputTurn) { _, call in
+    Flow("HarnessTurn", on: FlowProbeMachine.self, call: Int.self)
+        .prepare("ask", resolving: Int.self, yields: Int.self, commits: .cancelContract, runsIn: .inputTurn) { _, call in
             FlowAsk(ProbeRequest(gate: "t\(call)", value: call), resolving: Int.self)
         } validate: { _, _ -> FlowVerdict<Void> in
             .accept(())
@@ -145,7 +134,7 @@ struct FlowHarnessTests {
     @Test("A validate link that accepts: its apply's writes are in the returned model, with the scope it claims and the hold it takes")
     func validateAccepted() {
         let before = model()
-        let run = FlowHarness.run(harnessJoin(), HarnessLink.intake, model: before, carried: 7)
+        let run = FlowHarness.run(harnessJoin(), "intake", model: before, carried: 7)
         #expect(text(run.outcome) == "next 7")
         #expect(run.model.reservations == 1)
         #expect(run.model.log == ["intake plan 70"])
@@ -159,7 +148,7 @@ struct FlowHarnessTests {
 
     @Test("A validate link that refuses: the refusal, nothing written, no hold")
     func validateRefused() {
-        let run = FlowHarness.run(harnessJoin(), HarnessLink.intake, model: model(), carried: -1)
+        let run = FlowHarness.run(harnessJoin(), "intake", model: model(), carried: -1)
         #expect(text(run.outcome) == "refused \(ProbeRefusal.refused(-1))")
         #expect(run.model.reservations == 0 && run.model.log.isEmpty)
         #expect(run.acquires == nil)
@@ -169,23 +158,23 @@ struct FlowHarnessTests {
     func validateReadsTheModel() {
         var draining = model()
         draining.draining = true
-        #expect(text(FlowHarness.run(harnessJoin(), HarnessLink.intake, model: draining, carried: 7).outcome) == "refused \(ProbeRefusal.refused(7))")
+        #expect(text(FlowHarness.run(harnessJoin(), "intake", model: draining, carried: 7).outcome) == "refused \(ProbeRefusal.refused(7))")
     }
 
     @Test("The first link's value of another type than the flow begins with is a mismatch at link 0, as the engine answers the begin: a validate link, and an apply link")
     func firstLinkMismatch() {
-        let run = FlowHarness.run(harnessJoin(), HarnessLink.intake, model: model(), carried: "seven")
+        let run = FlowHarness.run(harnessJoin(), "intake", model: model(), carried: "seven")
         #expect(text(run.outcome) == "mismatch \(FlowError.mismatch(link: 0, expected: "Int", got: "String"))")
         #expect(run.model.reservations == 0)
         // An `.apply` link has no type check of its own: the flow's declaration is what is read.
-        let applied = FlowHarness.run(harnessPause(), HarnessPause.bump, model: model(), carried: "seven")
+        let applied = FlowHarness.run(harnessPause(), "bump", model: model(), carried: "seven")
         #expect(text(applied.outcome) == "mismatch \(FlowError.mismatch(link: 0, expected: "Int", got: "String"))")
         #expect(applied.model.committed.isEmpty)
     }
 
     @Test("A later typed validate link's value of another type is the harness's own mismatch, at that link: the engine traps there")
     func laterValidateMismatch() {
-        let run = FlowHarness.run(harnessAsk(), HarnessAsk.check, model: model(), carried: "seven")
+        let run = FlowHarness.run(harnessAsk(), "check", model: model(), carried: "seven")
         guard case .mismatch(let error) = run.outcome, case .mismatch(link: 2, expected: _, got: "String") = error else {
             Issue.record("not a mismatch at link 2: \(text(run.outcome))")
             return
@@ -193,60 +182,47 @@ struct FlowHarnessTests {
         #expect(run.model.committed.isEmpty)
     }
 
-    @Test("Two phases with one description are two links: each phase runs its own")
-    func phasesAreSelectedByPosition() {
-        #expect(FlowHarness.run(harnessTwins(), HarnessTwin.one, model: model(), carried: 7).model.committed == [1])
-        #expect(FlowHarness.run(harnessTwins(), HarnessTwin.two, model: model(), carried: 7).model.committed == [2])
-    }
-
     // The two fatal paths of the selection, as exit tests.
 
     @Test("A name two links share stops the process in the erased run, naming the count and both positions")
     func anAmbiguousNameStops() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            _ = FlowHarness.run(harnessTwins().definition, link: "twin", model: model(), carried: 7)
+            _ = FlowHarness.run(harnessTwins(), link: "twin", model: model(), carried: 7)
         }
         let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
         #expect(text.contains("flow HarnessTwin has 2 links named twin (at [0, 1])"), "\(text)")
     }
 
-    @Test("A phase of another flow's enum stops the process in the typed run: one past the flow's links, and one whose position holds a link of another name")
-    func aForeignPhaseStops() async {
-        // `HarnessLink.join` is the third case; the pause flow has two links.
-        let past = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            _ = FlowHarness.run(harnessPause(), HarnessLink.join, model: model(), carried: 7)
+    @Test("A label the flow doesn't have stops the process in the typed run, naming the flow's links")
+    func anUnknownLabelStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = FlowHarness.run(harnessPause(), "join", model: model(), carried: 7)
         }
-        let pastText = String(decoding: past?.standardErrorContent ?? [], as: UTF8.self)
-        #expect(pastText.contains("HarnessLink.join isn't a phase of flow HarnessPause") && pastText.contains("[\"bump\", \"pause\"]"), "\(pastText)")
-        // `HarnessLink.intake` is the first case, where the pause flow has `bump`.
-        let other = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
-            _ = FlowHarness.run(harnessPause(), HarnessLink.intake, model: model(), carried: 7)
-        }
-        let otherText = String(decoding: other?.standardErrorContent ?? [], as: UTF8.self)
-        #expect(otherText.contains("HarnessLink.intake isn't a phase of flow HarnessPause"), "\(otherText)")
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("join isn't a link of flow HarnessPause") && text.contains("[\"bump\", \"pause\"]"), "\(text)")
     }
 
     @Test("A gate that asks: its request and deadline on the first run, open on a result, its delay on another, and a result of another type is a mismatch")
     func gateAsks() {
-        let asked = FlowHarness.run(harnessAsk(), HarnessAsk.ask, model: model(), carried: 7)
+        let asked = FlowHarness.run(harnessAsk(), "ask", model: model(), carried: 7)
         #expect(text(asked.outcome) == "request ask7 7 \(Duration.seconds(3))")
-        let opened = FlowHarness.run(harnessAsk(), HarnessAsk.ask, model: model(), carried: 7, ctx: .result(9))
+        let opened = FlowHarness.run(harnessAsk(), "ask", model: model(), carried: 7, ctx: .result(9))
         guard case .next(let value) = opened.outcome, let gated = value as? Gated<Int> else {
             Issue.record("the gate didn't open on its result: \(text(opened.outcome))")
             return
         }
         #expect(gated.value == 9)
-        let again = FlowHarness.run(harnessAsk(), HarnessAsk.ask, model: model(), carried: 7, ctx: .result(0))
+        let again = FlowHarness.run(harnessAsk(), "ask", model: model(), carried: 7, ctx: .result(0))
         #expect(text(again.outcome) == "after \(Duration.seconds(2))")
-        let wrong = FlowHarness.run(harnessAsk(), HarnessAsk.ask, model: model(), carried: 7, ctx: .result("nine"))
+        let wrong = FlowHarness.run(harnessAsk(), "ask", model: model(), carried: 7, ctx: .result("nine"))
         #expect(text(wrong.outcome) == "mismatch \(FlowError.mismatch(link: 1, expected: "Int", got: "String"))")
     }
 
     @Test("A gate by its wake: it waits on its first run, and opens when released, handing on that it waited")
     func gate() {
-        let first = FlowHarness.run(harnessJoin(), HarnessLink.takeover, model: model(), carried: 7)
+        let first = FlowHarness.run(harnessJoin(), "takeover", model: model(), carried: 7)
         #expect(text(first.outcome) == "wait leave untimed")
-        let released = FlowHarness.run(harnessJoin(), HarnessLink.takeover, model: model(), carried: 7, ctx: .released)
+        let released = FlowHarness.run(harnessJoin(), "takeover", model: model(), carried: 7, ctx: .released)
         guard case .next(let value) = released.outcome, let gated = value as? Gated<Int> else {
             Issue.record("the released gate didn't open: \(text(released.outcome))")
             return
@@ -257,30 +233,30 @@ struct FlowHarnessTests {
     @Test("A prepare link: its first run returns the request, and a run with the result validates and applies it")
     func prepare() {
         let carried = Gated(value: 7, waited: true)
-        let asked = FlowHarness.run(harnessJoin(), HarnessLink.join, model: model(), carried: carried)
+        let asked = FlowHarness.run(harnessJoin(), "join", model: model(), carried: carried)
         #expect(text(asked.outcome) == "request g7 7 no deadline")
         #expect(asked.model.committed.isEmpty)
-        let resolved = FlowHarness.run(harnessJoin(), HarnessLink.join, model: model(), carried: carried, ctx: .result(9))
+        let resolved = FlowHarness.run(harnessJoin(), "join", model: model(), carried: carried, ctx: .result(9))
         #expect(text(resolved.outcome) == "next 9")
         #expect(resolved.model.committed == [9])
-        let refused = FlowHarness.run(harnessJoin(), HarnessLink.join, model: model(), carried: carried, ctx: .result(0))
+        let refused = FlowHarness.run(harnessJoin(), "join", model: model(), carried: carried, ctx: .result(0))
         #expect(text(refused.outcome) == "refused \(ProbeRefusal.refused(0))")
         #expect(refused.model.committed.isEmpty)
     }
 
     @Test("A result of another type than a prepare link resolves is a mismatch, and its decision doesn't run")
     func prepareMismatch() {
-        let run = FlowHarness.run(harnessJoin(), HarnessLink.join, model: model(), carried: Gated(value: 7, waited: true), ctx: .result("nine"))
+        let run = FlowHarness.run(harnessJoin(), "join", model: model(), carried: Gated(value: 7, waited: true), ctx: .result("nine"))
         #expect(text(run.outcome) == "mismatch \(FlowError.mismatch(link: 2, expected: "Int", got: "String"))")
         #expect(run.model.committed.isEmpty)
     }
 
     @Test("An apply link and an .after link, and a link named by its string in the lowered definition")
     func applyAndAfter() {
-        let bumped = FlowHarness.run(harnessPause(), HarnessPause.bump, model: model(), carried: 7)
+        let bumped = FlowHarness.run(harnessPause(), "bump", model: model(), carried: 7)
         #expect(text(bumped.outcome) == "next 8")
         #expect(bumped.model.committed == [7])
-        #expect(text(FlowHarness.run(harnessPause(), HarnessPause.pause, model: model(), carried: 8).outcome) == "after \(Duration.seconds(5))")
+        #expect(text(FlowHarness.run(harnessPause(), "pause", model: model(), carried: 8).outcome) == "after \(Duration.seconds(5))")
         #expect(text(FlowHarness.run(harnessPause().definition, link: "bump", model: model(), carried: 1).outcome) == "next 2")
     }
 
