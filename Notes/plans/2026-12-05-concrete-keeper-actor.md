@@ -1044,6 +1044,13 @@ A join is three parts:
 | this session's disconnect | above: member → leave now; not a member → the end undoes |
 | a second join frame of this session | the router refuses it while the first is bound (unchanged); on the adapter used directly, the start refuses a session that has a join in flight (`expectedAdmissions[sessionID] != nil`), answered as the stale refusal |
 | the land's teardown or failure | the keeper ends the attempt (`landShuttingDown`); the end item runs with that error |
+| the stale check by the player CanJoin resolved (`refusesResolvedJoinIsolated`, #234) | it runs in the step that publishes the arrival token, so still inside the start item. Its comment says the queue is held "for the whole keeper join"; after this change it holds up to intake, and from there the keeper's arrival order decides between two sessions of one player. The comment is rewritten with the change |
+
+**Wire-visible change (found by the prototype, rev 4.2a).** A session that disconnects while its join is in flight in the keeper no longer joins first and leaves afterwards as two visible steps.
+- Today the disconnect waits in the queue behind the join. The join completes (its OnJoin applies, a sync goes out), then the leave runs: a bystander receives the player's arrival and its departure as two diffs.
+- After the change the disconnect cancels the join. Before the insert the join is voided: no OnJoin, no OnLeave, nothing on the wire. After the insert the join's end item undoes it with a leave; on a tickless land both inputs can apply before a sync plans, so the bystander receives neither diff. The record still has the leave's pass and the player's clear marker; the player's seed marker is gone, since the session never flipped.
+- The differential goldens show it in `disconnect-during-keeper-join`, the three tickless in-turn cells (json, opcode, messagepack): the bystander's frames go from 4 to 2, and the record loses the joiner's seed. The tick cells and every other scenario are unchanged (84 cells run on the prototype). The pull request re-records those three cells and states the change; a golden where the bystander gains a frame, or any other cell that moves, is a bug.
+- This is §4.7.2's S3 (a disconnected session must not reach apply), arriving with the queue's release instead of with option A.
 
 **What stays in the queue, on purpose.** A disconnect's item still awaits the keeper's leave (TA:1406). On a tick land the leave returns at its append; on a tickless one after its input turn (LK:5189); in both it contains the leave's resolvers, bounded by their deadline, as today. It is not bounded by a tick, so it is not I1's case and is not changed here.
 
@@ -1286,7 +1293,11 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 ### Rev 4.2 (2026-12-09)
 
 - `Notes/plans/probes/2026-12-09-join-queue/P1-queue-held-by-a-parked-takeover.md` with its `.out`, on main 8269369d: while a routed takeover waits for its leave's tick, another player's join doesn't reach the keeper and a joined player's disconnect doesn't end its membership (both `false` after 2 s, no tick stepped); after two ticks both joins are answered. This is §4.7.13's defect, measured for the one join that parks on main today.
-- Not probed: the three-part join itself. Its first acceptance case is P1's scenario with the two waits reached before any tick (§4.7.13, Tests).
+- Not probed at 88abb530: the three-part join itself. Its first acceptance case is P1's scenario with the two waits reached before any tick (§4.7.13, Tests).
+
+### Rev 4.2a (2026-12-09)
+
+Probes: none — this revision records what a local prototype of §4.7.13 showed, and the prototype is the start of the implementation's branch, not a probe file. On main 8269369d plus the prototype (development Mac, debug, Swift 6.4.2): P1's scenario written as a case with holds passes (the other player's join is admitted and the third player's disconnect runs its leave before any tick); `routedTakeoverDroppedWhileParked` flips as §4.7.13 says (the dropped connection's join ends before the tick); the transport module's 1123 tests, the harness module's 79 and `TurnRulesLint|ModelHoldsLint`'s 44 pass; the NIO module's 395 pass except three golden cells, named in §4.7.13's wire-visible paragraph.
 
 ### Rev 4.1, as built in slice 2 (2026-12-09)
 
