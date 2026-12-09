@@ -411,8 +411,8 @@ Thread 0 Crashed:
 0   libsystem_kernel.dylib        0x... __pthread_kill
 1   libsystem_pthread.dylib       0x... pthread_kill
 2   libsystem_c.dylib             0x... abort
-3   libswiftCore.dylib            0x... swift_task_dealloc
-4   YourApp                        0x... Task.sleep(for:)  <-- Root cause
+3   libsystem_c.dylib             0x... strlen
+4   YourApp                        0x... String(format:) with %s  <-- Root cause
 ```
 
 **Linux Core Dumps:**
