@@ -168,7 +168,7 @@ seats[player] = name
 **手動修正**，也就是本專案目前的做法：在 `await` 之前取得 `GenerationTable` 的 ticket，`await` 之後用 `ifCurrent` 檢查：
 
 ```swift
-let ticket = joins.issue(player)
+let ticket = joins.issue(JoinKey(player: player))
 let name = await profiles.load(player)
 // Still this join's generation? `ifCurrent`'s closure can't await, so the check and the
 // write are one synchronous segment.

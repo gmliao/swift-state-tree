@@ -168,7 +168,7 @@ The `await` lets `leave` run in the middle of `join`, so `join` seats a player w
 **Fixed by hand**, as the repository does today: a `GenerationTable` ticket, captured before the `await` and checked with `ifCurrent` after it.
 
 ```swift
-let ticket = joins.issue(player)
+let ticket = joins.issue(JoinKey(player: player))
 let name = await profiles.load(player)
 // Still this join's generation? `ifCurrent`'s closure can't await, so the check and the
 // write are one synchronous segment.
