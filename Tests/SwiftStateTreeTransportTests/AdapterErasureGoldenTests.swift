@@ -1,8 +1,9 @@
 // Tests/SwiftStateTreeTransportTests/AdapterErasureGoldenTests.swift
 //
 // Golden pins for the adapter actor's erasure (#1097 step 8, B2 plan §4.3 commit 1). One scripted
-// land runs through the adapter in each encoding: a join, a tick, a second join, two ticks with broadcast,
-// per-player and event changes, a leave and a tick after it. The test pins every frame each
+// land runs through the adapter in each encoding: a join, a tick, a second join, a tick, a third
+// join whose player already has a per-player value (its first sync carries it), a tick, a leave
+// and a tick after it. Every tick makes broadcast, per-player and event changes. The test pins every frame each
 // session gets (the first sync's bytes in full, the rest by hash) and the recorded sync stream's
 // digests. Recorded at main before the erasure; the erasure must not change a byte.
 //
@@ -46,6 +47,8 @@ private func makeErasureGoldenLand() -> LandDefinition<ErasureGoldenState> {
                 state.hidden += 7
                 state.board["t\(state.ticks)"] = state.ticks * 10
                 if state.ticks > 1 { state.board.removeValue(forKey: "t\(state.ticks - 1)") }
+                // A seat for p3 before it joins: its first sync then carries a per-player value.
+                if state.ticks == 1 { state.scores[PlayerID("p3")] = 100 }
                 // Each player's score moves by a different amount, so a per-player diff that
                 // read another player's (or the broadcast) box would show.
                 for (index, player) in state.scores.keys.sorted(by: { $0.rawValue < $1.rawValue }).enumerated() {
@@ -116,6 +119,8 @@ private func erasureGoldenSummary(_ encoding: InTurnEncoding) async throws -> St
     await tick()
     try await join(2)
     await tick()
+    // p3's seat was published by the first tick: its first sync carries `/scores`.
+    try await join(3)
     await tick()
     await adapter.onDisconnect(sessionID: SessionID("s2"), clientID: ClientID("c2"))
     await keeper.waitForInFlightWorkForTesting()
@@ -143,7 +148,8 @@ private func erasureGoldenSummary(_ encoding: InTurnEncoding) async throws -> St
     return lines.joined(separator: "\n")
 }
 
-/// The summaries recorded at main (f889bea4), before the erasure. A frame hash is FNV-1a 64 of
+/// The summaries recorded at main (f889bea4), before the erasure (the third join added in
+/// Review's round on #1221, recorded at main as well). A frame hash is FNV-1a 64 of
 /// its bytes; a stream hash is the recorded canonical hash.
 private let erasureGoldens: [InTurnEncoding: String] = [
     .json: """
@@ -151,39 +157,48 @@ private let erasureGoldens: [InTurnEncoding: String] = [
     session(s1) frames fb0232cb00c175e a4be83c1758e48ae 7e3863cd470a614e 85da07dc30f2bd09 a2134b848c017b43 3e10c38094efa1c8 e5b837e21c755097 6d60fb4ecf97104b fc1ac2a842b6c7c7
     session(s2) first eyJwYXRjaGVzIjpbeyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC9ib2FyZCIsInZhbHVlIjp7InQxIjoxMH19LHsib3AiOiJyZXBsYWNlIiwicGF0aCI6IlwvdGlja3MiLCJ2YWx1ZSI6MX1dLCJ0eXBlIjoiZmlyc3RTeW5jIn0=
     session(s2) frames b850fad775d7d3ff 85da07dc30f2bd09 467d166a2d43cc4c 3e10c38094efa1c8 a84ff1c676a7f2b8
+    session(s3) first eyJwYXRjaGVzIjpbeyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC9ib2FyZCIsInZhbHVlIjp7InQyIjoyMH19LHsib3AiOiJyZXBsYWNlIiwicGF0aCI6Ilwvc2NvcmVzIiwidmFsdWUiOnsicDMiOjEwOH19LHsib3AiOiJyZXBsYWNlIiwicGF0aCI6IlwvdGlja3MiLCJ2YWx1ZSI6Mn1dLCJ0eXBlIjoiZmlyc3RTeW5jIn0=
+    session(s3) frames 164e495c9d022e7 3e10c38094efa1c8 69b6730c30b45118 6d60fb4ecf97104b a46512ae7802248b
     marker 0 seed p1 rejoin=false view=11745387599983309741
     output 1 tick tick=0 b=6067600221051977385 pp=10178290116380971827 [] ev=-
     marker 2 seed p2 rejoin=false view=7040779061175708990
     output 3 tick tick=1 b=6714640560502661672 pp=13718974757809302471 [] ev=-
-    output 4 tick tick=2 b=15278617989882485065 pp=4423711273523814857 [] ev=-
-    marker 5 clear p2 rejoin=false view=-
-    output 6 tick tick=3 b=12920855434423160498 pp=16407946720864427194 [] ev=-
+    marker 4 seed p3 rejoin=false view=4720440625853238327
+    output 5 tick tick=2 b=15278617989882485065 pp=5224409839948429317 [] ev=-
+    marker 6 clear p2 rejoin=false view=-
+    output 7 tick tick=3 b=12920855434423160498 pp=801365513948124308 [] ev=-
     """,
     .opcodeJsonArray: """
     session(s1) first WzEsWyJcL2JvYXJkIiwxLHt9XSxbIlwvdGlja3MiLDEsMF1d
     session(s1) frames 297e79cd9063e52 a4be83c1758e48ae a36e228133028c19 85da07dc30f2bd09 b04849cdd0ffc3d2 3e10c38094efa1c8 8cbd7dcabdf28b1c 6d60fb4ecf97104b 285cb1b0192f954c
     session(s2) first WzEsWyJcL2JvYXJkIiwxLHsidDEiOjEwfV0sWyJcL3RpY2tzIiwxLDFdXQ==
     session(s2) frames 7ef5a19f86bea617 85da07dc30f2bd09 12de130692662411 3e10c38094efa1c8 586eedf74e6bd331
+    session(s3) first WzEsWyJcL2JvYXJkIiwxLHsidDIiOjIwfV0sWyJcL3Njb3JlcyIsMSx7InAzIjoxMDh9XSxbIlwvdGlja3MiLDEsMl1d
+    session(s3) frames 15a0c0278a2bdda7 3e10c38094efa1c8 ffecd3acb539205d 6d60fb4ecf97104b b8faa29b5931e7dc
     marker 0 seed p1 rejoin=false view=11745387599983309741
     output 1 tick tick=0 b=6067600221051977385 pp=10178290116380971827 [] ev=-
     marker 2 seed p2 rejoin=false view=7040779061175708990
     output 3 tick tick=1 b=6714640560502661672 pp=13718974757809302471 [] ev=-
-    output 4 tick tick=2 b=15278617989882485065 pp=4423711273523814857 [] ev=-
-    marker 5 clear p2 rejoin=false view=-
-    output 6 tick tick=3 b=12920855434423160498 pp=16407946720864427194 [] ev=-
+    marker 4 seed p3 rejoin=false view=4720440625853238327
+    output 5 tick tick=2 b=15278617989882485065 pp=5224409839948429317 [] ev=-
+    marker 6 clear p2 rejoin=false view=-
+    output 7 tick tick=3 b=12920855434423160498 pp=801365513948124308 [] ev=-
     """,
     .messagepack: """
     session(s1) first kwGTpi9ib2FyZAGAk6YvdGlja3MBAA==
     session(s1) frames f3ca66da8b473e3b dac159f1c28989d8 4e606249fa814e24 d7523d4facfc256e 477c58fc74ec056d 9fa5c35b90197598 477c55fc74ec0054 c7e91e3246b1e332 477c51fc74ebf988
     session(s2) first kwGTpi9ib2FyZAGBonQxCpOmL3RpY2tzAQE=
     session(s2) frames 8bf1e8814fac73a d7523d4facfc256e 4e5d0149fa7e737a 9fa5c35b90197598 6171ecfc839e1e39
+    session(s3) first lAGTpi9ib2FyZAGBonQyFJOnL3Njb3JlcwGBonAzbJOmL3RpY2tzAQI=
+    session(s3) frames bd141995e12da492 9fa5c35b90197598 58cf44fc7ebbf1c5 c7e91e3246b1e332 58cf5cfc7ebc1a8d
     marker 0 seed p1 rejoin=false view=11745387599983309741
     output 1 tick tick=0 b=6067600221051977385 pp=11258208009451592157 [] ev=3812113697992478541
     marker 2 seed p2 rejoin=false view=7040779061175708990
     output 3 tick tick=1 b=6714640560502661672 pp=13269042966120755690 [] ev=8395083349718530928
-    output 4 tick tick=2 b=15278617989882485065 pp=12566471852273401064 [] ev=9237333404715345576
-    marker 5 clear p2 rejoin=false view=-
-    output 6 tick tick=3 b=12920855434423160498 pp=832889630415687050 [] ev=1506448217981820661
+    marker 4 seed p3 rejoin=false view=4720440625853238327
+    output 5 tick tick=2 b=15278617989882485065 pp=1940437057035092832 [] ev=180819243611982435
+    marker 6 clear p2 rejoin=false view=-
+    output 7 tick tick=3 b=12920855434423160498 pp=8196213078657227087 [] ev=10048879229861660146
     """,
 ]
 
