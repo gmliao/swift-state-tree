@@ -70,13 +70,18 @@
 #                runtime exclusivity check. Debug builds, and release builds with
 #                `-Xswiftc -DTURNS_EXCLUSIVITY_CHECKED`, keep the checks.
 #   table-key    one key type per `GenerationTable` (#1198): under Sources/ and Examples/, no key
-#                type `X` of a `GenerationTable<X>` is the key of two `var` or `let` lines (the
-#                tables), so a ticket of one table is a compile error at another's. A line counts
-#                once, whether its annotation, its initializer or both spell the type. A key named
-#                as a generic parameter (`<Key: …>` after `struct`, `class`, `enum`, `actor`,
-#                `func`, `init`, `subscript` or `typealias`) anywhere in the file is skipped: this
-#                reader doesn't scope generic parameters, where TurnRulesLint does. No lint-allow
-#                marker covers it.
+#                type `X` keys two tables, so a ticket of one table is a compile error at another's.
+#                A table is a `var`/`let` binding (each of `var a = …, b = …` and of `;`-separated
+#                declarations) that builds one: annotated `GenerationTable<X>` with no initial
+#                value, with observers, or with `.init(…)` or `GenerationTable<X>(…)`; or
+#                initialized by `GenerationTable<X>(…)` (`.init(…)` too). A copy, a getter, an
+#                optional, a collection or a closure type builds none. A line ending in `=` or `:`
+#                is read with the next. Keys are compared as spelled. The differences from
+#                TurnRulesLint: a key named as a generic parameter (`<Key: …>` after `struct`,
+#                `class`, `enum`, `actor`, `func`, `init`, `subscript` or `typealias`) or an
+#                `associatedtype` anywhere under Sources/ and Examples/ is skipped (this reader
+#                doesn't scope them); a declaration split elsewhere than after `=` or `:` isn't
+#                joined. No lint-allow marker covers it.
 #   facade       in the file that declares `enum KeeperOwner` (the keeper's facade, #700 K2 plan
 #                §3; Sources/SwiftStateTree/Runtime/KeeperOwner.swift since K2-2), on
 #                `LandKeeper`'s declaration and its extensions there:
@@ -433,12 +438,41 @@ lint() {  # root
   fi
 }
 
-# table-key, over the corpus of Sources/ and Examples/: pass 1 collects each file's generic
-# parameter names, pass 2 the key of each `var` or `let` line that spells `GenerationTable<…>`.
+# table-key, over the corpus of Sources/ and Examples/: pass 1 collects the generic parameter
+# and associated type names of every file, pass 2 the key of each binding that builds a table. A
+# line that ends in `=` or `:` is read together with the next.
 table_key() {  # corpus
   # shellcheck disable=SC2016 # awk program, not shell
   run_awk table-key awk -F'\t' '
     function rest(n,   t, i) { t = $0; for (i = 1; i < n; i++) sub(/^[^\t]*\t/, "", t); return t }
+    function trim(t) { sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t); return t }
+    # The key of a table spelled at the start of `t` (`GenerationTable<K>`, qualified or not),
+    # with `after` set to what follows it; "" when `t` does not start with one.
+    function tableAt(t,   k) {
+      if (!match(t, /^([A-Za-z_][A-Za-z0-9_]*[ \t]*\.[ \t]*)?GenerationTable[ \t]*<[ \t]*[A-Za-z_][A-Za-z0-9_.?]*[ \t]*>/)) return ""
+      k = substr(t, 1, RLENGTH); after = substr(t, RLENGTH + 1)
+      sub(/^[^<]*<[ \t]*/, "", k); sub(/[ \t]*>$/, "", k)
+      return k
+    }
+    # The key a binding text (after its name) builds a table of, or "".
+    function built(b,   k, v, k2) {
+      b = trim(b)
+      if (b ~ /^:/) {
+        k = tableAt(trim(substr(b, 2)))
+        if (k == "") return ""
+        v = trim(after)
+        if (v == "" || v ~ /^,/) return k
+        if (v ~ /^\{/) return (v ~ /^\{[ \t]*(didSet|willSet)/) ? k : ""
+        if (v !~ /^=/) return ""
+        v = trim(substr(v, 2))
+        if (v ~ /^\.init[ \t]*\(/) return k
+        k2 = tableAt(v)
+        return (k2 == k && after ~ /^[ \t]*(\.init)?[ \t]*\(/) ? k : ""
+      }
+      if (b !~ /^=/) return ""
+      k = tableAt(trim(substr(b, 2)))
+      return (k != "" && after ~ /^[ \t]*(\.init)?[ \t]*\(/) ? k : ""
+    }
     FNR == 1 { pass++ }
     $1 !~ /^(Sources|Examples)\// { next }
     pass == 1 {
@@ -449,18 +483,35 @@ table_key() {  # corpus
         k = split(clause, params, ",")
         for (i = 1; i <= k; i++) {
           name = params[i]; sub(/^[ \t]+/, "", name); sub(/[^A-Za-z0-9_].*/, "", name)
-          if (name != "") generic[$1, name] = 1
+          if (name != "") generic[name] = 1
         }
+      }
+      code = rest(4)
+      while (match(code, /associatedtype[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        name = substr(code, RSTART, RLENGTH); code = substr(code, RSTART + RLENGTH)
+        sub(/^associatedtype[ \t]+/, "", name); generic[name] = 1
       }
       next
     }
     {
       code = rest(4)
-      if (code !~ /(^|[^A-Za-z0-9_])(var|let)[ \t]/) next
-      if (!match(code, /(^|[^A-Za-z0-9_.])GenerationTable[ \t]*<[ \t]*[A-Za-z_][A-Za-z0-9_.]*[ \t]*>/)) next
-      key = substr(code, RSTART, RLENGTH); sub(/^[^<]*<[ \t]*/, "", key); sub(/[ \t]*>$/, "", key)
-      if (($1, key) in generic) next
-      count[key]++; at[key, count[key]] = $1 ":" $2
+      if ($1 != heldPath) held = ""
+      if (held != "") { code = held " " code; line = heldLine; held = "" } else line = $2
+      if (code ~ /(^|[^A-Za-z0-9_])(var|let)[ \t]/ && trim(code) ~ /[=:]$/) { held = code; heldPath = $1; heldLine = line; next }
+      n = split(code, segments, ";")
+      for (s = 1; s <= n; s++) {
+        seg = segments[s]
+        if (!match(seg, /(^|[^A-Za-z0-9_])(var|let)[ \t]+/)) continue
+        seg = substr(seg, RSTART + RLENGTH)
+        # Each binding: a name, then its text up to the next `, name:` or `, name =`.
+        while (match(seg, /^[A-Za-z_][A-Za-z0-9_]*/)) {
+          seg = substr(seg, RLENGTH + 1)
+          if (match(seg, /,[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*[:=]/)) { b = substr(seg, 1, RSTART - 1); seg = trim(substr(seg, RSTART + 1)) }
+          else { b = seg; seg = "" }
+          key = built(b)
+          if (key != "" && !(key in generic)) { count[key]++; at[key, count[key]] = $1 ":" line }
+        }
+      }
     }
     END {
       for (key in count) if (count[key] > 1)
@@ -915,6 +966,15 @@ struct Owner {
 }
 struct First<Key: Hashable & Sendable> { var table = GenerationTable<Key>() }
 struct Second<Key: Hashable & Sendable> { var table = GenerationTable<Key>() }
+struct Mentions {
+    var view: GenerationTable<OtherKey> { table }
+    let copy: GenerationTable<OtherKey> = Owner.saved
+    let read: (GenerationTable<OtherKey>) -> Void = { _ in }
+    let archive: [Int: GenerationTable<OtherKey>] = [:]
+    var maybe: GenerationTable<OtherKey>? = nil
+}
+protocol Requires { associatedtype Assoc: Hashable; var table: GenerationTable<Assoc> { get } }
+extension Requires { func rebuilt() { let table = GenerationTable<Assoc>(); _ = table } }
 EOF
   cat > "$dir/Tests/SharedInTests.swift" <<'EOF'
 var a = GenerationTable<Int>()
@@ -943,6 +1003,15 @@ struct Twice {
 EOF
   mkdir -p "$dir/Examples/Demo"
   echo 'let three = GenerationTable<SharedKey>()' > "$dir/Examples/Demo/Third.swift"
+  cat > "$dir/Sources/App/SameLine.swift" <<'EOF'
+var a = GenerationTable<LineKey>(), b: GenerationTable<LineKey> = .init(); var c: GenerationTable<LineKey> { didSet {} }
+EOF
+  cat > "$dir/Sources/App/SplitTable.swift" <<'EOF'
+var first =
+    GenerationTable<SplitKey>()
+var second: GenerationTable<SplitKey>
+    = GenerationTable<SplitKey>()
+EOF
   cat > "$dir/Sources/App/Bad.swift" <<'EOF'
 // (plain-data: PlainDataLintTests)
 // (plain-data: PlainDataLintTests)
@@ -1233,7 +1302,12 @@ TurnCore.swift:56: [unchecked-state] a stored var
 TurnCore.swift:61: [unchecked-state] a stored var
 SharedKey.swift:2: [table-key] the key type SharedKey keys 3 GenerationTable declarations
 SharedKey.swift:3: [table-key] the key type SharedKey keys 3 GenerationTable declarations
-Third.swift:1: [table-key] the key type SharedKey keys 3 GenerationTable declarations'
+Third.swift:1: [table-key] the key type SharedKey keys 3 GenerationTable declarations
+SameLine.swift:1: [table-key] the key type LineKey keys 3 GenerationTable declarations
+SameLine.swift:1: [table-key] the key type LineKey keys 3 GenerationTable declarations
+SameLine.swift:1: [table-key] the key type LineKey keys 3 GenerationTable declarations
+SplitTable.swift:1: [table-key] the key type SplitKey keys 2 GenerationTable declarations
+SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable declarations'
   while IFS= read -r want; do
     if ! grep -q -F -- "$want" <<<"$out"; then
       echo "self-test: missing '$want' in:"; echo "$out"; return 1
