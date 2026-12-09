@@ -71,7 +71,7 @@ struct SyncPhaseRecipient: Sendable {
 /// turn's end state with the others' diffs, and its frames follow theirs.
 struct SyncPhaseJoiner: Sendable {
     let recipient: SyncPhaseRecipient
-    let ticket: Ticket<SessionID>
+    let ticket: SessionTicket
     let joinResponse: Data
 }
 
@@ -165,7 +165,7 @@ struct SyncPhasePlan {
     var encodesBroadcastPatches = false
     /// In-turn joins this plan flips (#69): the commit ends their joining and resumes their
     /// waiters. Their frames (JoinResponse, then firstSync) are in `frames`.
-    var flips: [(sessionID: SessionID, ticket: Ticket<SessionID>)] = []
+    var flips: [(sessionID: SessionID, ticket: SessionTicket)] = []
     /// Opcode 107: the event frames this plan's consumed targeted events hold for each joining
     /// session (#69), read by a full plan to decide the held-event bound before it picks its
     /// flips; the commit appends them. `heldEventsEnd` is the targeted count they were read to;
