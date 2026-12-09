@@ -223,7 +223,12 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
         _ label: String, key: @escaping @Sendable (M, Carried) -> M.BarrierKey, timeout: Duration? = nil
     ) -> Then<Gated<Carried>> {
         gate(label, yields: Carried.self, maxRuns: 2) { model, carried, wake in
-            wake.isFirst ? .wait(key(model, carried), timeout: timeout) : .open(carried)
+            switch wake {
+            case .first: return .wait(key(model, carried), timeout: timeout)
+            case .released: return .open(carried)
+            // A timed-out wait doesn't wake the gate (§4.5), and it files no request or timer.
+            case .timer, .result: fatalError("flow \(label): a .wait gate woke by \(wake), not its release")
+            }
         }
     }
 
@@ -523,6 +528,7 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
     /// checked once, when it is built.
     package func end() -> TypedFlow<M, Origin, Call> {
         // `fatalError`, so the message names the flow in a release build too.
+        if parts.links.isEmpty { fatalError("flow \(parts.name): it has no link: a flow begins with its first link") }
         if let error = flowLabelError(parts.labels, flow: parts.name) { fatalError(error) }
         if let error = flowScopeError(unsuperseded: parts.unsuperseded, claimsScope: parts.claims > 0, flow: parts.name) {
             fatalError(error)

@@ -157,6 +157,21 @@ private func gateAfterADelayAndALink(_ seen: Seen, waits: Bool, validates: Bool)
 }
 
 
+/// One request link that commits: its worker (`probeWork`) waits at "a<value>", then returns it.
+private func askingFlow(_ name: String) -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
+    FlowProbeMachine.flow(name, call: Int.self)
+        .prepare("ask", resolving: Int.self, yields: Int.self, commits: .cancelContract) { _, value in
+            ProbeRequest(gate: "a\(value)", value: value)
+        } run: { try await probeWork($0, $1) } validate: { _, _ -> FlowVerdict<Void> in
+            .accept(())
+        } apply: { _, resolved, _ in resolved }
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .unsuperseded()
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, _, error in .failed(error) }
+        .end()
+}
+
 /// A gate that checks again after two seconds, then opens.
 private func recheckingFlow(_ seen: Seen = Seen()) -> FlowDefinition<FlowProbeMachine> {
     FlowProbeMachine.flow("GateLink", call: Int.self)
@@ -929,6 +944,39 @@ struct FlowBuilderTests {
         #expect(flowClaimsError(claims: 1, flow: "join") == nil)
         let message = flowClaimsError(claims: 2, flow: "join") ?? ""
         #expect(message.contains("join") && message.contains("2 links"), "\(message)")
+    }
+
+    @Test("A request's call run on another host's flows stops the process, naming both flows (Review S1 on #1223)")
+    func aCallOfAnotherSetStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            var mine = FlowSet<FlowProbeMachine>()
+            let start = mine.add(askingFlow("Asks"))
+            var other = FlowSet<FlowProbeMachine>()
+            _ = other.add(askingFlow("Others"))
+            let filing = FlowProbeActor(mine.definitions)
+            let foreign = FlowProbeActor(other.definitions)
+            let task = Task { try await filing.sendAndWait(.call(start, value: 7), cancellation: .ignoresCancel) }
+            guard await filing.fixture.reach("at a7"), let (seam, call) = filing.calls.all.first else { return }
+            // The call goes to a host whose flow at the same index and link is another add's.
+            _ = await foreign.flowRun(seam, call, behavior: foreign.behavior)
+            task.cancel()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow Asks's request") && text.contains("flow Others at index 0"), "\(text)")
+    }
+
+    @Test("end() stops on a flow with no link, naming it (Review S4 on #1223)")
+    func anEmptyChainStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = FlowProbeMachine.flow("empty", trigger: Int.self)
+                .onDrain { _, _ in .done(0) }
+                .unsuperseded()
+                .uncancellable()
+                .onFailure { _, _, error in .failed(error) }
+                .end()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow empty") && text.contains("no link"), "\(text)")
     }
 
     @Test("A start made by another set stops the process, naming its flow and the flow at its index")

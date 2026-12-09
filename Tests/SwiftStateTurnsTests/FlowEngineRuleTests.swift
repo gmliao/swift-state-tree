@@ -2140,11 +2140,13 @@ extension FlowEngineRuleTests {
         let liveState = await redriveState(live)
         #expect(await live.committed == [7])
 
-        // The fresh core's `run` would resolve 999, and parks: only the recorded result is fed.
+        // The fresh core files another ask (another gate and value), and its `run` would resolve
+        // 999 and parks: only the recorded result is fed, matched by its seam, never by content.
         let other: FlowLink<FlowProbeMachine> = .prepare(
             "join", deadline: nil, runsIn: .completion,
-            prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value)) },
+            prepare: { _, value in ProbeRequest(gate: "other \(value)", value: int(value) + 1000) },
             run: { _, worker in
+                worker.behavior.fixture.open("at other")
                 _ = await worker.behavior.fixture.waitUnlessCancelled("never")
                 return 999
             },
@@ -2153,6 +2155,9 @@ extension FlowEngineRuleTests {
         let redriven = FlowProbeActor([definition([other])])
         await redriven.send(.trigger(definition: 0, value: 7))
         #expect(await redriven.flows.inFlight.values.first == seam, "the fresh core filed under another seam")
+        try #require(await redriven.fixture.reach("at other"))
+        let ask = try #require(redriven.calls.all.first?.1.ask as? ProbeRequest)
+        #expect(ask.gate == "other 7" && ask.value == 1007, "the re-driven core filed the live ask")
         await redriven.send(.result(seam, .success(7)))
         #expect(await redriveState(redriven) == liveState)
         await live.send(.end)

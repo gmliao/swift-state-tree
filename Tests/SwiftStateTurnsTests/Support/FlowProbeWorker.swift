@@ -63,3 +63,11 @@ final class ProbeKeptWorker: @unchecked Sendable {
     func keep(_ worker: FlowWorker<FlowProbeMachine>) { lock.withLock { if kept == nil { kept = worker } } }
     var worker: FlowWorker<FlowProbeMachine>? { lock.withLock { kept } }
 }
+
+/// The calls the probe's `perform` was handed, in order (a forwarded call's case, Review S1 on #1223).
+final class ProbeCallLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [(FlowSeam, FlowCall)] = []
+    func append(_ seam: FlowSeam, _ call: FlowCall) { lock.withLock { values.append((seam, call)) } }
+    var all: [(FlowSeam, FlowCall)] { lock.withLock { values } }
+}

@@ -141,11 +141,15 @@ package typealias FlowRun<M: FlowHost> = @Sendable (any FlowValue, FlowWorker<M>
 
 /// A filed request, as data (5d-pre item 4): which definition's link filed it, and its ask. It is
 /// matched by its `FlowSeam` alone, like any result; the worker finds the link's `run` in the
-/// host's definitions (`TurnActor.flowRun`), which are fixed for the host's life.
+/// host's definitions (`TurnActor.flowRun`), which are fixed for the host's life. `owner` and
+/// `name` are the definition's, so a call run against another host's definitions stops, as a
+/// start of another set does (`checkStart`).
 package struct FlowCall: Sendable {
     package let definition: Int
     package let link: Int
     package let ask: any FlowValue
+    let owner: FlowSetToken?
+    let name: String
 }
 
 /// What a request's `run` gets besides its ask (5d-pre item 4): the host's behavior (its
@@ -1572,7 +1576,8 @@ extension FlowHost {
                                _ deadline: Duration?, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         // The filed request is data (5d-pre item 4): which link of which definition, and its
         // ask. The worker finds the link's `run` in the host's definitions.
-        let request = FlowCall(definition: record.definition, link: record.link, ask: ask)
+        let declared = Self.flowDefinitions(turn.behavior)[record.definition]
+        let request = FlowCall(definition: record.definition, link: record.link, ask: ask, owner: declared.owner, name: declared.name)
         if rule(.stageUntilCommit) {
             // D27: the deadline's base is the batch's clock sample, taken here, before
             // the check; the commit's `request` reads it cached.
@@ -2140,8 +2145,14 @@ extension TurnActor where M: FlowHost {
     /// host's, the one its core was made with.
     package nonisolated func flowRun(_ seam: FlowSeam, _ call: FlowCall, behavior: M.Behavior) async -> Result<any FlowValue, any Error> {
         let definitions = M.flowDefinitions(behavior)
-        guard definitions.indices.contains(call.definition), let run = definitions[call.definition].run(at: call.link) else {
-            fatalError("flowRun: no request link at \(call.definition).\(call.link): a call is run with the host that filed it")
+        // `fatalError`, so the message names the flow in a release build too.
+        guard definitions.indices.contains(call.definition), definitions[call.definition].owner === call.owner,
+              definitions[call.definition].name == call.name else {
+            let found = definitions.indices.contains(call.definition) ? "flow \(definitions[call.definition].name)" : "no flow"
+            fatalError("flowRun: flow \(call.name)'s request was filed by another host's flows (another add); this host has \(found) at index \(call.definition): a call runs only on the host that filed it")
+        }
+        guard let run = definitions[call.definition].run(at: call.link) else {
+            fatalError("flowRun: flow \(call.name) has no request at link \(call.link)")
         }
         #if DEBUG
         let worker = FlowWorker<M>(

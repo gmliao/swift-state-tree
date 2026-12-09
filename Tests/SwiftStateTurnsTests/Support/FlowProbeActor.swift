@@ -71,6 +71,7 @@ actor FlowProbeActor: TurnActor {
     nonisolated let clock: TestClock
     nonisolated let board: ProbeBoard
     nonisolated let behavior: ProbeBehavior
+    nonisolated let calls = ProbeCallLog()
     /// The acts its workers made (`probeRun`, through their `FlowWorker`).
     var acts: [Bool] { behavior.acts.all }
     /// The mail each step took and a replay's divergences. A lock-guarded box, not actor state:
@@ -157,6 +158,7 @@ actor FlowProbeActor: TurnActor {
     @concurrent nonisolated func perform(_ effect: FlowProbeMachine.Effect) async -> FlowProbeMachine.Input? {
         switch effect {
         case .flow(let seam, let call):
+            calls.append(seam, call)
             // The host answers in place of the link's `run` (`hostAnswers`): another type than
             // the link resolves.
             if let request = call.ask as? ProbeRequest, request.hostAnswers {
