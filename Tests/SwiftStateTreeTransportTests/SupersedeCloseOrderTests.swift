@@ -359,24 +359,32 @@ struct SupersedeCloseOrderTests {
     }
 
     /// A transport must not reuse a session ID across connections (the stock one refuses it at
-    /// connect). For one that does: the kicked entry's session ID is the one joining now, so the
-    /// keeper retires nothing, and the joining connection is never closed by a retirement
-    /// (#1097 step 6, §4.7.4).
-    @Test("A takeover by a connection that reuses the old session's ID: the retirement doesn't close the joining connection")
-    func reusedSessionIDKeepsTheJoiningConnection() async throws {
+    /// connect). For one that does, while the first connection is still the member:
+    /// - with connection generations, the adapter knows the ID by the first connection and
+    ///   doesn't admit the second join (#1159): it never reaches the keeper;
+    /// - without them nothing tells the two apart, the join reaches the keeper, and the kicked
+    ///   entry's session ID is the one joining, so the keeper retires nothing (#1097 step 6,
+    ///   §4.7.4).
+    /// Either way no connection is closed and the ID stays the player's member.
+    @Test("A second join by a connection that reuses a member's session ID closes nothing: refused with connection generations, a same-session rejoin without them", arguments: [true, false])
+    func reusedSessionIDKeepsTheJoiningConnection(generations: Bool) async throws {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
         let transport = OrderedCloseRecordingTransport()
         let keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
         let adapter = TransportAdapter<RegisterSessionTestState>(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
+        var joined: [Bool] = []
         for (client, generation) in [(ca, UInt64(5)), (ca2, UInt64(6))] {
             await adapter.onConnect(sessionID: a, clientID: client)
-            _ = try await adapter.performJoin(
+            let result = try await adapter.performJoin(
                 playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
-                clientID: client, sessionID: a, authInfo: nil, connectionGeneration: generation
+                clientID: client, sessionID: a, authInfo: nil, connectionGeneration: generations ? generation : nil
             )
+            joined.append(result != nil)
         }
+        #expect(joined == [true, !generations], "the two joins ended as \(joined)")
+        #expect(await adapter.staleJoinAttemptsRefused == (generations ? 1 : 0))
         await adapter.waitForDetachedClosesForTesting()
         await adapter.waitForOutboundIdleForTesting()
         let closes = await transport.closes + transport.orderedCloses

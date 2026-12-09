@@ -328,11 +328,15 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             return
         }
         sessionToClient[sessionID] = clientID
+        // A connect replaces the authentication cached for the session ID, nil included (#1159):
+        // a connection that reuses an ID doesn't inherit an earlier one's identity. In the
+        // segment of the client and the phase, before the await below, so a join that runs
+        // during that await reads this connection's value.
+        sessionToAuthInfo[sessionID] = authInfo
         setPhase(.awaitingJoin, for: sessionID)  // Initialize handshake state
         sessionToConnectionGeneration[sessionID] = await transport.connectionGeneration(for: sessionID)
-        
+
         if let authInfo = authInfo {
-            sessionToAuthInfo[sessionID] = authInfo
             logger.info("Client connected (authenticated): session=\(sessionID.rawValue), clientID=\(clientID.rawValue), playerID=\(authInfo.playerID)")
         } else {
             logger.info("Client connected: session=\(sessionID.rawValue), clientID=\(clientID.rawValue)")
@@ -347,13 +351,22 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     public func onDisconnect(sessionID: SessionID, clientID: ClientID) async {
         await holds.at(.disconnectEntry)
         refusedSessions.remove(sessionID)
+        // The connection this disconnect is for, read before the removal: the adapter acts on
+        // the forward only while it still knows the ID by this connection (#1159). The value is
+        // the last connect's under the ID, so this relies on the transport reporting a
+        // connection's disconnect before the next connect on its ID.
+        let generation = sessionToConnectionGeneration[sessionID]
         let bound = removeSession(sessionID)
-        await forwardDisconnect(bound, sessionID: sessionID, clientID: clientID)
+        await forwardDisconnect(bound, sessionID: sessionID, clientID: clientID, generation: generation)
     }
 
     /// Tells the adapter of the instance `bound` names that the session is gone; a detached
     /// one included (#390). Call in the segment that removed the session.
-    private func forwardDisconnect(_ bound: BoundLand?, sessionID: SessionID, clientID: ClientID) async {
+    ///
+    /// `generation` is the connection the session was removed for. The forward runs in a Task,
+    /// so a transport that reuses the ID can connect and join again before it reaches the
+    /// adapter; the adapter then leaves the newer connection's registration alone (#1159).
+    private func forwardDisconnect(_ bound: BoundLand?, sessionID: SessionID, clientID: ClientID, generation: UInt64?) async {
         if let bound {
             let landID = bound.landID
             // Counted in the removal's segment, so a shutdown that snapshots the sessions after
@@ -363,7 +376,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
                 let log = logger
                 let holds = self.holds
                 Task {
-                    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+                    await holds.at(.disconnectForwarding)
+                    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: generation)
                     await holds.at(.disconnectForwarded)
                     await self.disconnectForwardEnded()
                     log.info("Client disconnected: session=\(sessionID.rawValue), landID=\(landID.rawValue)")
@@ -1045,13 +1059,17 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // Prepare PlayerSession using shared helper from TransportAdapter
         let jwtAuthInfo = sessionToAuthInfo[sessionID]
         let connectionGeneration = sessionToConnectionGeneration[sessionID]
+        // The router heard this connection's connect, so its value is the session's
+        // authentication, nil included: no fallback to what the adapter cached for the ID,
+        // which can still be an earlier connection's until its forwarded disconnect runs (#1159).
         let playerSession = await adapter.preparePlayerSession(
             sessionID: sessionID,
             clientID: clientID,
             requestedPlayerID: requestedPlayerID,
             deviceID: deviceID,
             metadata: metadata,
-            authInfo: jwtAuthInfo
+            authInfo: jwtAuthInfo,
+            fallsBackToCachedAuthInfo: false
         )
 
         // The JoinResponse, built by the adapter from the final playerID and slot. On the
@@ -1562,7 +1580,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         let clientID = sessionToClient[sessionID] ?? ClientID("")
         let bound = removeSession(sessionID)
         // Counted in flight in this segment, as `onDisconnect` does (`closeSessionsForShutdown`).
-        await forwardDisconnect(bound, sessionID: sessionID, clientID: clientID)
+        await forwardDisconnect(bound, sessionID: sessionID, clientID: clientID, generation: generation)
         if let errorData {
             await transport.sendSessionFrames([SessionFrame(data: errorData, sessionID: sessionID, connectionGeneration: generation, kind: kind)])
         }
@@ -1891,6 +1909,8 @@ enum LandRouterHoldPoint: Hashable, Sendable {
     case joinResponseSent
     /// An off-path join right before it starts the session's initial sync (#97).
     case sendingInitialSync
+    /// A disconnect's forward, in its Task, before it reaches the adapter (#1159).
+    case disconnectForwarding
     /// A disconnect after the adapter handled the router's forward of it (#97).
     case disconnectForwarded
     /// A shutdown's sessions step found forwarded disconnects in flight, before it waits for
