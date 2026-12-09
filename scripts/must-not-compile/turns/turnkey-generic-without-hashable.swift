@@ -1,4 +1,4 @@
-// expect-error: @TurnKey: a generic turn key states Hashable on its declaration
+// expect-error: @TurnKey: a turn key states Hashable on its declaration
 import SwiftStateTurns
 
 // With Hashable in a constrained extension, that extension's == and hash(into:) would be the

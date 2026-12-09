@@ -47,6 +47,17 @@ public struct PublicKey: Hashable, Sendable { public let raw: Int }
 @TurnKey
 package enum PackageKey: Hashable, Sendable { case a, b(Int) }
 
+// A key nested in a generic type, stating Hashable on its declaration: the generated members
+// are its witnesses.
+struct Holder<T: Hashable & Sendable> {
+    @TurnKey
+    struct Nested: Hashable, Sendable { let t: T }
+}
+
+// Hashable in a composition.
+@TurnKey
+struct Composed: Hashable & Sendable { let raw: Int }
+
 public enum Outer {}
 public extension Outer {
     @TurnKey

@@ -2,7 +2,9 @@
 //
 // The turn-key rule (#1169, D47), on SwiftSyntax's tokens: a turn machine's `Key`,
 // `BarrierKey` and `FollowUpSlot` are `TurnKey`s, whose `==` and `hash` `@TurnKey` generates.
-// Because the macro declares those members, the compiler refuses a second one for the type,
+// Because the macro declares those members, the compiler refuses a second one for the type in
+// an unconstrained extension (every key states `Hashable` on its declaration, so a constrained
+// one is never the witness),
 // and a file-scope or protocol-default `==` never becomes the witness (#1180's probe). The
 // macro refuses one in the declaration, and its field checks refuse a stored value that isn't
 // a `TurnKey`. What is left for this lint is a conformance that skips the macro: a hand-written
@@ -19,7 +21,7 @@ import Testing
 enum TurnKeyLint {
     static let conformance = "a hand-written TurnKey conformance; use @TurnKey"
     static let witness = "a hand-written _turnKeyCheck; only @TurnKey writes it"
-    static let helper = "TurnKeyCheck is for @TurnKey's expansion only: an alias or extension of it can add an overload that lets any type pass the checks"
+    static let helper = "TurnKeyCheck is for @TurnKey's expansion only: an alias or extension of it can add an overload that lets any type pass the checks, or a more specific equal or hash the generated members would call"
     static let alias = "a typealias for TurnKey lets a type conform without @TurnKey"
 
     static func isCore(_ path: String) -> Bool {

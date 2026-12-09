@@ -7,11 +7,22 @@ import Testing
 // hand-written overload in scope for a field's type isn't called by a key that holds it. Each
 // case pins a probe row that compiles; a counter shows the hand-written code never ran.
 
-/// How often hand-written code below ran. Tests read and reset it under the lock.
-private let handWrittenCalls = NSLock()
-nonisolated(unsafe) private var handWrittenCount = 0
-private func countHandWritten() { handWrittenCalls.withLock { handWrittenCount += 1 } }
-private func takeHandWrittenCount() -> Int { handWrittenCalls.withLock { defer { handWrittenCount = 0 }; return handWrittenCount } }
+/// How often one route's hand-written code ran. One counter per route, each read by one test
+/// only, so tests that run in parallel can't reset each other's counts (Review r2 on #1180).
+final class RouteCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func hit() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
+let protocolDefaultCalls = RouteCounter()
+let constrainedExtensionCalls = RouteCounter()
+let optionalOperatorCalls = RouteCounter()
+let arrayOperatorCalls = RouteCounter()
+let combineOverloadCalls = RouteCounter()
+/// Hit by the same-signature file-scope `==` on `Leaf` in TurnKeyFileScopeOperator.swift.
+let fileScopeOperatorCalls = RouteCounter()
 
 /// A hand-written `rawValue` that drops the payload: RawRepresentable's == would make
 /// `room(1) == room(2)`; the generated members don't.
@@ -24,7 +35,7 @@ enum RawRoom: RawRepresentable, Hashable, Sendable {
 
 protocol LooseEquality {}
 extension LooseEquality {
-    static func == (lhs: Self, rhs: Self) -> Bool { countHandWritten(); return true }
+    static func == (lhs: Self, rhs: Self) -> Bool { protocolDefaultCalls.hit(); return true }
 }
 
 /// Adopts a protocol whose extension writes a default `==`.
@@ -54,19 +65,19 @@ struct Boxed<T: Hashable & Sendable>: Hashable, Sendable { let value: T }
 
 /// Compiles: a constrained extension's == is never the witness and never called by a parent.
 extension Boxed where T == Int {
-    static func == (lhs: Self, rhs: Self) -> Bool { countHandWritten(); return true }
+    static func == (lhs: Self, rhs: Self) -> Bool { constrainedExtensionCalls.hit(); return true }
 }
 
 @TurnKey
 struct Leaf: Hashable, Sendable { let value: Int }
 
 /// A file-scope == on an optional and an array of the field's key type.
-private func == (lhs: Leaf?, rhs: Leaf?) -> Bool { countHandWritten(); return true }
-private func == (lhs: [Leaf], rhs: [Leaf]) -> Bool { countHandWritten(); return true }
+private func == (lhs: Leaf?, rhs: Leaf?) -> Bool { optionalOperatorCalls.hit(); return true }
+private func == (lhs: [Leaf], rhs: [Leaf]) -> Bool { arrayOperatorCalls.hit(); return true }
 
 extension Hasher {
     /// A combine overload for the field's key type.
-    fileprivate mutating func combine(_ value: Leaf) { countHandWritten() }
+    fileprivate mutating func combine(_ value: Leaf) { combineOverloadCalls.hit() }
 }
 
 @TurnKey
@@ -92,10 +103,9 @@ struct TurnKeyGeneratedTests {
 
     @Test("A protocol extension's default == doesn't become the witness")
     func protocolDefaultDoesNotWin() {
-        _ = takeHandWrittenCount()
         let result = structural(DefaultedName(raw: "a"), DefaultedName(raw: "A"))
         #expect(!result.equal && result.setCount == 2)
-        #expect(takeHandWrittenCount() == 0)
+        #expect(protocolDefaultCalls.value == 0)
     }
 
     @Test("An indirect enum compares every payload and the case")
@@ -128,7 +138,6 @@ struct TurnKeyGeneratedTests {
 
     @Test("A parent key calls none of the overloads in scope for its fields' types: == and hash agree")
     func parentReachesOnlyWitnesses() {
-        _ = takeHandWrittenCount()
         let one = Parent(boxed: Boxed(value: 1), leaf: Leaf(value: 1), maybe: Leaf(value: 1), many: [Leaf(value: 1)])
         for other in [
             Parent(boxed: Boxed(value: 2), leaf: Leaf(value: 1), maybe: Leaf(value: 1), many: [Leaf(value: 1)]),
@@ -140,6 +149,12 @@ struct TurnKeyGeneratedTests {
             #expect(!result.equal && result.setCount == 2 && result.dictionaryCount == 2)
         }
         #expect(one == Parent(boxed: Boxed(value: 1), leaf: Leaf(value: 1), maybe: Leaf(value: 1), many: [Leaf(value: 1)]))
-        #expect(takeHandWrittenCount() == 0)
+        #expect(constrainedExtensionCalls.value == 0)
+        #expect(optionalOperatorCalls.value == 0)
+        #expect(arrayOperatorCalls.value == 0)
+        #expect(combineOverloadCalls.value == 0)
+        // Round 1's red route: an internal `==` of the generated member's own signature, in
+        // another file. The parent's field comparison doesn't call it.
+        #expect(fileScopeOperatorCalls.value == 0)
     }
 }

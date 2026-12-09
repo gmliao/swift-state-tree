@@ -19,8 +19,9 @@ import Foundation
 /// `PlainData` checks, and checks that every stored value is a `TurnKey` itself. Because the
 /// macro declares the two members, a second `==` or `hash(into:)` for the type in an
 /// unconstrained extension, or through a typealias, is a redeclaration the compiler refuses;
-/// one in a constrained extension compiles but is never the witness (a generic key states
-/// `Hashable` on its declaration) and is never called by a key that holds this one. A
+/// one in a constrained extension compiles but is never the witness (every key states
+/// `Hashable` on its declaration, so neither a generic key nor one nested in a generic type
+/// takes its conformance from an extension) and is never called by a key that holds this one. A
 /// file-scope or protocol-default `==`, or `RawRepresentable`'s, never becomes the witness. One
 /// written in the declaration is refused by the macro with its own message. Outside this module
 /// the lint refuses a hand-written conformance.
@@ -28,7 +29,11 @@ import Foundation
 /// Limits, each a member written on purpose: a `hashValue` in an extension, seen only by code
 /// that reads `.hashValue` directly; and `_rawHashValue(seed:)` in an extension or a method marked
 /// `@_implements(Hashable, hash(into:))`, both underscored, which the core's sets and dictionaries
-/// do call.
+/// do call; and an extension of `TurnKeyCheck` (documented not for direct use) with a more
+/// specific `equal` or `hash`, which the generated calls would pick (the lint refuses it in this
+/// repository, a dependent package has no lint). Two shapes compile with warnings from the
+/// generated members, so not at all for a client that builds with warnings as errors: a
+/// deprecated stored property, and an enum whose every case is inside an inactive `#if`.
 ///
 /// Floating-point values aren't keys: `Double.nan != Double.nan`, so a key holding one wouldn't
 /// equal itself.
@@ -40,8 +45,8 @@ public protocol TurnKey: PlainData, Hashable, Sendable {
 /// Generates `==` and `hash(into:)` and writes the `TurnKey` conformance (with `PlainData`'s
 /// checks) and one check per stored property and associated value, which fails to
 /// compile unless that value's type is a `TurnKey`. Refuses a hand-written `==`,
-/// `hash(into:)`, `hashValue` or `_rawHashValue` among the members, and a `lazy` property. A
-/// generic type states `Hashable` on its declaration and gets `where T: TurnKey` for each
+/// `hash(into:)`, `hashValue` or `_rawHashValue` among the members, a `lazy` property, and a
+/// declaration that doesn't state `Hashable` itself. A generic type gets `where T: TurnKey` for each
 /// parameter a stored value names; its generated members compare fields under the declaration's
 /// own constraints, as a synthesized conformance would.
 @attached(member, names: named(==), named(hash(into:)))
