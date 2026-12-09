@@ -224,7 +224,7 @@ public final class TurnCore<M: TurnMachine> {
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
-    @usableFromInline var sleeperGeneration: UInt64 = 0
+    @usableFromInline var sleeperGeneration = SleeperGeneration()
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)
     #endif
@@ -479,7 +479,7 @@ public final class TurnCore<M: TurnMachine> {
     #endif
     @usableFromInline package var onDiagnostic: ((TurnDiagnostic) -> Void)?
     /// Tells this core's completions from another core's (a replaced core).
-    @usableFromInline let incarnation: UInt64
+    @usableFromInline let incarnation: Incarnation
     @usableFromInline let queueLimit: Int
     @usableFromInline let maxReleasesPerBatch: Int
     @usableFromInline let clock: any TurnClock
@@ -520,7 +520,7 @@ public final class TurnCore<M: TurnMachine> {
         self.queueLimit = queueLimit
         self.maxReleasesPerBatch = maxReleasesPerBatch
         self.clock = clock
-        self.incarnation = UInt64.random(in: UInt64.min ... UInt64.max)
+        self.incarnation = Incarnation(raw: UInt64.random(in: UInt64.min ... UInt64.max))
         self.mailbox = Self.usesMailbox ? TurnMailbox(capacity: mailboxCapacity) : nil
         self.cancelledCallers = Self.usesBarriers ? CancelledCallers() : nil
     }
@@ -592,7 +592,7 @@ public final class TurnCore<M: TurnMachine> {
         sleeper?.cancel()
         sleeper = nil
         sleeperTarget = nil
-        sleeperGeneration &+= 1
+        sleeperGeneration.advance()
     }
 
     /// Reads the machine. Between steps only: from inside a step it stops the process. Reads
