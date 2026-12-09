@@ -327,6 +327,25 @@ public actor NIOLandHost {
     /// Each registered land type's part in a shutdown.
     private var shutdownParticipants: [any HostShutdownParticipant] = []
 
+    /// Registrations past their phase check and not yet published or failed (#1215). A start
+    /// waits for them before it reads the registered paths, so a registration that began on an
+    /// idle host is served. A shutdown needs no wait: on an idle host it has nothing to stop,
+    /// and on a started one it runs after the start, which waited.
+    private var registrationsInFlight = 0
+    private var registrationsSettledWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Tests: called synchronously when a start parks on the registrations in flight.
+    private var registrationsWaitParked: (@Sendable () -> Void)?
+    func onRegistrationsWaitParkedForTesting(_ hook: (@Sendable () -> Void)?) {
+        registrationsWaitParked = hook
+    }
+
+    /// Tests: a hold at a registration's start, after its phase check, with its land type.
+    private var registerHold: (@Sendable (String) async -> Void)?
+    func installRegisterHoldForTesting(_ hold: (@Sendable (String) async -> Void)?) {
+        registerHold = hold
+    }
+
     /// What the last shutdown did (tests; it is also logged).
     private(set) var lastShutdownSummary: HostShutdownSummary?
 
@@ -394,6 +413,10 @@ public actor NIOLandHost {
 
     /// Registers a Land type with this host.
     ///
+    /// Register every land before the host starts: on a host that has started or shut down,
+    /// `register` throws `NIOLandHostError.registeredAfterStart`. A start that begins while a
+    /// registration is in flight waits for it, and serves it (#1215).
+    ///
     /// A land that declares services is refused here (`LandRegistrationError.missingServices`):
     /// register it with `register(landType:land:services:…)`.
     ///
@@ -419,6 +442,17 @@ public actor NIOLandHost {
         // encoding (EV1, #521) and its event names against the schema and the host's table (EV2,
         // EV3), in one throw.
         try land.validateForRegistration(context: configuration.registrationContext)
+
+        // A host registers lands before it starts (#1215): a start reads the registered paths
+        // once, and a shutdown its participants once, so a registration published after either
+        // read would be accepted and never served, or never shut down. Counted in this segment,
+        // so a start that begins after the check waits for this registration.
+        guard lifecycle.phase == .idle else {
+            throw NIOLandHostError.registeredAfterStart(landType: landType)
+        }
+        registrationsInFlight += 1
+        defer { registrationEnded() }
+        await registerHold?(landType)
 
         let initialStateFunc = initialState
 
@@ -576,6 +610,24 @@ public actor NIOLandHost {
         }
     }
 
+    private func registrationEnded() {
+        registrationsInFlight -= 1
+        guard registrationsInFlight == 0 else { return }
+        let waiters = registrationsSettledWaiters
+        registrationsSettledWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Returns once no registration is in flight. A registration's phase check refuses any that
+    /// would begin after the start or the stop that waits here, so the wait ends.
+    private func registrationsSettled() async {
+        if registrationsInFlight == 0 { return }
+        await withCheckedContinuation {
+            registrationsSettledWaiters.append($0)
+            registrationsWaitParked?()
+        }
+    }
+
     private func resumeStopWaiters() {
         let waiters = stopWaiters
         stopWaiters.removeAll()
@@ -583,6 +635,8 @@ public actor NIOLandHost {
     }
 
     private func performStart() async throws {
+        // The registrations that began before this start are published first (#1215).
+        await registrationsSettled()
         guard !pathToLandType.isEmpty else {
             throw NIOLandHostError.noLandsRegistered
         }
@@ -922,6 +976,9 @@ private final class EndedCount: @unchecked Sendable {
 public enum NIOLandHostError: Error, Sendable {
     /// No lands have been registered.
     case noLandsRegistered
+    /// `register` was called on a host that has started or shut down: lands are registered
+    /// before the host starts (#1215).
+    case registeredAfterStart(landType: String)
 }
 
 extension NIOLandServerConfiguration {
