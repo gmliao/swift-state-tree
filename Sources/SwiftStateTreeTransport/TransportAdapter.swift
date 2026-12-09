@@ -746,7 +746,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         }
     }
 
-    /// Joins in `performJoinQueued` waiting for the keeper's in-turn admission callback, with
+    /// Joins between their start and their end waiting for the keeper's in-turn admission callback, with
     /// what the admission needs that the keeper doesn't pass.
     private var expectedAdmissions: [SessionID: ExpectedAdmission] = [:]
 
@@ -1717,7 +1717,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// Registers a session in the membership queue, without the keeper check: the public
-    /// `registerSession` after its check, and `performJoinQueued` after its keeper join and
+    /// `registerSession` after its check, and the join's end (`finishJoinQueued`) after its keeper join and
     /// admission. The player's other sessions are superseded (`sessionPerPlayerPolicy`).
     ///
     /// - Parameter ticket: The session's ticket, taken before the caller's first `await`: the
@@ -2179,7 +2179,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // never sees it released and allocated again (which could move it). One that fails
         // leaves the player with no session, and then nothing else would release the slot (the
         // old session's disconnect finds no membership). The join whose admission is in flight
-        // (`performJoinQueued`) of the session the keeper names as taking over: its exit
+        // (`joinsInFlight`) of the session the keeper names as taking over: its end item
         // releases the slot if it ended with no session for the player. A takeover made on the
         // keeper directly has no such exit here; its slot stays until the player's next
         // session ends.
@@ -2196,8 +2196,9 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// (`LandKeeperTransport.refusesResolvedJoin`, #234), on the keeper's executor.
     ///
     /// It holds until the keeper acts on the player: every writer of `memberJoinAttempts` and of
-    /// the player's member sessions runs in the membership queue, which `performJoinQueued`
-    /// holds for the whole keeper join, or synchronously inside a keeper step: this join's
+    /// the player's member sessions runs in the membership queue, which the join's start
+    /// (`startJoinQueued`) holds until the keeper's join published its arrival token, the step
+    /// this check runs in (#1097, I1), or synchronously inside a keeper step: this join's
     /// admission, and a kick's retirement of the old session (`retireSessionIsolated`, which
     /// can be another join's kick when that join was made on the keeper directly). No other
     /// adapter reaches this keeper.
@@ -2207,7 +2208,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSessionInStep`), on the
-    /// keeper's executor. Admits only a join `performJoinQueued` is waiting for.
+    /// keeper's executor. Admits only a join between its start and its end (`expectedAdmissions`).
     /// The session's input is bound to `entryGeneration`, the inserted entry's, in this segment
     /// (#1055): frames it sends while the join still runs carry it.
     func admitJoiningSessionIsolated(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, clears: SyncStreamClearSink) -> JoinAdmission {
@@ -3876,7 +3877,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         return !registered && joiningSessions[sessionID]?.inTurn?.transportRegistered == false
     }
 
-    /// Tests: an expected admission for `sessionID`, as a join's `performJoinQueued` leaves it
+    /// Tests: an expected admission for `sessionID`, as a join's start leaves it
     /// before the keeper's join (no join response, so not completed in a turn): a case calls the
     /// in-step admission (`admitJoiningSessionInStep`) without a turn core around it.
     package func expectAdmissionForTesting(_ sessionID: SessionID) {
