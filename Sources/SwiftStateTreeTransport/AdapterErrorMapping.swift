@@ -17,17 +17,40 @@ enum AdapterErrorMapping {
         }
     }
 
+    /// A join failure's code and message on either join path: a `JoinError` by its case, as
+    /// `joinErrorResponse` answers it; any other error by its description.
     static func mapJoinFailure(_ error: Error) -> (ErrorCode, String) {
-        // The router's message for it (`LandRouter.joinErrorResponse`), not the case's name.
-        if case .superseded? = error as? JoinError {
-            return (.joinDenied, "Join superseded by a newer join of the player")
-        }
-        if case .alreadyJoined? = error as? JoinError {
-            return (.joinAlreadyJoined, "The player is already joined from another session")
-        }
+        if let joinError = error as? JoinError { return joinErrorResponse(joinError) }
         if error.localizedDescription.localizedCaseInsensitiveContains("full") {
             return (.joinRoomFull, "Room is full")
         }
         return (.joinDenied, "\(error)")
+    }
+
+    /// The code and message a `JoinError` is answered with, the one list both the router and the
+    /// adapter's own join handler use. `JoinError` isn't `LocalizedError`, so its cases are
+    /// matched here and never by their text.
+    static func joinErrorResponse(_ joinError: JoinError) -> (ErrorCode, String) {
+        switch joinError {
+        case .roomIsFull:
+            return (.joinRoomFull, "Land is full")
+        case .levelTooLow(let required):
+            return (.joinDenied, "Level too low (required: \(required))")
+        case .banned:
+            return (.joinDenied, "You are banned from this land")
+        case .custom(let message):
+            return (.joinDenied, message)
+        case .alreadyJoined:
+            return (.joinAlreadyJoined, "The player is already joined from another session")
+        case .landShuttingDown:
+            // The land started its destruction during this join, or its previous instance has
+            // not finished destruction yet: a later join gets a fresh instance for the same ID.
+            return (.joinDenied, "Land is shutting down, retry the join")
+        case .superseded:
+            // A newer join of the same player replaced this one, or a leave removed it, before
+            // its OnJoin applied; or a later join arrived while this one kicked the old session
+            // (the fence). The newer session is the player's.
+            return (.joinDenied, "Join superseded by a newer join of the player")
+        }
     }
 }

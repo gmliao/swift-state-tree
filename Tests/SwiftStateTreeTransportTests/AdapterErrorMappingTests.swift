@@ -45,4 +45,24 @@ struct AdapterErrorMappingTests {
         #expect(alreadyJoined.0 == .joinAlreadyJoined)
         #expect(alreadyJoined.1 == "The player is already joined from another session")
     }
+
+    /// Every `JoinError` is answered on the adapter's own join path with the code and text the
+    /// router sends for it: a custom refusal with its own message, a full room as a full room.
+    /// `JoinError` isn't `LocalizedError`, so the text check for "full" never matches one of its
+    /// cases; before this, `.custom("msg")` went out as `custom("msg")` and `.roomIsFull` as a
+    /// plain deny.
+    @Test("A JoinError is answered with the router's code and text for its case", arguments: [
+        (JoinError.custom("Not on the guest list"), ErrorCode.joinDenied, "Not on the guest list"),
+        (.roomIsFull, .joinRoomFull, "Land is full"),
+        (.levelTooLow(required: 7), .joinDenied, "Level too low (required: 7)"),
+        (.banned, .joinDenied, "You are banned from this land"),
+        (.landShuttingDown, .joinDenied, "Land is shutting down, retry the join"),
+        (.superseded, .joinDenied, "Join superseded by a newer join of the player"),
+        (.alreadyJoined, .joinAlreadyJoined, "The player is already joined from another session"),
+    ])
+    func joinErrorCases(error: JoinError, code: ErrorCode, message: String) {
+        let mapped = AdapterErrorMapping.mapJoinFailure(error)
+        #expect(mapped.0 == code)
+        #expect(mapped.1 == message)
+    }
 }
