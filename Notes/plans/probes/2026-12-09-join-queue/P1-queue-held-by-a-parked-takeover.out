@@ -1,0 +1,8 @@
+# commit 8269369dc1408e3622b921b7bda26145bc850c19 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac, debug. Build complete! (74.18 s); swift test --skip-build --filter probeI1QueueHeldByAParkedTakeover
+probe-i1: parked: keeper players 1 (p3 only expected: 1)
+probe-i1: p2's join reached the keeper within 2 s, before any tick: false
+probe-i1: p3's disconnect ended its membership within 2 s, before any tick: false
+probe-i1: before the tick: keeper players 1, leave-end waiters of p1 1
+probe-i1: after 2 tick(s): keeper players 2, p3 member false, log ["third join ok", "old join ok", "other join ok", "new join ok"]
+✔ Test run with 1 test in 1 suite passed after 7.396 seconds.
