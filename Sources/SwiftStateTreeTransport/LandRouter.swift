@@ -200,6 +200,11 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// Forced-interleaving hold points (tests only; a no-op unless installed).
     private var holds = HoldPoints<LandRouterHoldPoint>()
 
+    /// Each connect's ticket, issued before its await and ended by the session's removal: the
+    /// connect's write after the await lands only if no removal (a disconnect, a shutdown's
+    /// close) or later connect came between (#1215).
+    private var connectTickets = GenerationTable<RouterConnectKey>()
+
     /// Installs (or, with `nil`, removes) the hold hook (tests).
     func installHolds(_ hook: (@Sendable (LandRouterHoldPoint) async -> Void)?) {
         holds.install(hook)
@@ -339,7 +344,16 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // during that await reads this connection's value.
         sessionToAuthInfo[sessionID] = authInfo
         setPhase(.awaitingJoin, for: sessionID)  // Initialize handshake state
-        sessionToConnectionGeneration[sessionID] = await transport.connectionGeneration(for: sessionID)
+        // The await above is in the shutting-down branch, which returns: on this path the
+        // ticket is issued in the connect's first segment, with its writes.
+        let ticket = connectTickets.issue(RouterConnectKey(sessionID)) // lint-allow: ticket-after-await
+        await holds.at(.connectGenerationRead)
+        let connectionGeneration = await transport.connectionGeneration(for: sessionID)
+        // A removal during the await ended the ticket: the session is gone, and writing its
+        // generation back would leave an entry nothing removes.
+        _ = connectTickets.ifCurrent(ticket) { _ in
+            sessionToConnectionGeneration[sessionID] = connectionGeneration
+        }
 
         if let authInfo = authInfo {
             logger.info("Client connected (authenticated): session=\(sessionID.rawValue), clientID=\(clientID.rawValue), playerID=\(authInfo.playerID)")
@@ -402,6 +416,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         let bound = sessionToBound[sessionID]
         sessionToClient.removeValue(forKey: sessionID)
         sessionToConnectionGeneration.removeValue(forKey: sessionID)
+        connectTickets.end(RouterConnectKey(sessionID))
         sessionToAuthInfo.removeValue(forKey: sessionID)
         sessionToBound.removeValue(forKey: sessionID)
         refusedHandshakeFrames.removeValue(forKey: sessionID)
@@ -427,6 +442,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
 
     /// Tests: the flip waits in progress.
     package func pendingFlipWaitCountForTesting() -> Int { pendingFlipWaits }
+
+    /// The connection generation the router holds for `sessionID` (tests, #1215).
+    func connectionGenerationForTesting(_ sessionID: SessionID) -> UInt64? { sessionToConnectionGeneration[sessionID] }
 
     /// Tests: returns once no in-turn join's flip wait (`awaitFlip`) is in progress, so a test
     /// knows every admitted join has flipped or failed, or when the waiting task is cancelled.
@@ -1947,6 +1965,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
 
 /// Points where a test can hold the router (`LandRouter.installHolds`).
 enum LandRouterHoldPoint: Hashable, Sendable {
+    /// A connect after its state is written, before it reads the connection's generation from
+    /// the transport (#1215).
+    case connectGenerationRead
     /// A flip wait after its join flipped (the JoinResponse is sent), before the phase becomes
     /// `.joined` (#69).
     case flipWaitResumed
