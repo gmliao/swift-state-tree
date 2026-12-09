@@ -74,6 +74,7 @@ struct DemoMachine {
     }
 
     @PlainData
+    @TurnKey
     enum Key: Hashable, Sendable {
         case io
         case other

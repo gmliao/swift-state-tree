@@ -29,6 +29,7 @@ effect 的結果、deadline 或 timer，都會以新的 input 回來。每一次
 - **狀態機與 actor 不帶泛型。** 狀態機和它的 actor 都不是泛型型別，app 自己的型別在狀態機的邊界上抹除：用一張操作表，值則用 `any P`（`P: PlainData`）。core 的 step 路徑是 `@inlinable`，只在 actor 的型別是具體型別的地方才會被特化（specialize）。在函式庫裡宣告、由 app 使用的泛型 actor，會跑 step 路徑的泛型版本，每個 step 慢上好幾倍，而且不會有任何錯誤。在函式庫裡編譯的泛型狀態機 `handle` 也一樣跑泛型版本，即使外面的 actor 是具體型別。`TurnDiagnostics` 能在專為它建置的版本（`swift build -c release -Xswiftc -assert-config -Xswiftc Debug`）回報泛型 actor；它看不到具體 actor 後面的泛型狀態機。
 - **以 `@TurnMachine` 宣告。** 這個 macro 會寫出狀態機的 `TurnMachine` conformance，並在編譯時拒絕：泛型狀態機、巢狀在泛型型別或泛型函式裡或宣告在 extension 裡的狀態機，以及 class 或 actor。沒有這個 macro 的 conformance 無法編譯，除非同時手寫 macro 會寫出的檢查（`_turnMachineCheck`）；編譯器不會拒絕這種寫法，所以 `TurnDiagnostics` 仍是執行期的最後防線。`@TurnMachine(instantiatedInModule: true)` 可以接受只在宣告它的模組裡使用的泛型狀態機，在那裡它的 step 路徑會被特化。
 - **只存純資料。** `@PlainData` 在編譯時檢查狀態機只存純值。只有 `PlainData` 的狀態機能被執行。見[純資料與工具](#純資料與工具)。
+- **key 的相等是結構性的。** 狀態機的 `Key`、`BarrierKey` 和 `FollowUpSlot` 都是 `TurnKey`：純資料，而且每一層的 `==` 和 `hash` 都由 `@TurnKey` 產生，是結構性的（#1169）。要正規化值，請在產生它的地方做（例如把名稱轉小寫），不要自訂它的相等。
 
 ## 純資料與工具
 
@@ -42,7 +43,7 @@ effect 的結果、deadline 或 timer，都會以新的 input 回來。每一次
 
 | 儲存的型別 | 是純資料嗎？ |
 |---|---|
-| `[PlayerID: Seat]`，兩者都是 `@PlainData` | 是 |
+| `[PlayerID: Seat]`，`Seat` 是 `@PlainData`，`PlayerID` 是 `@TurnKey`（key，所以也是純資料） | 是 |
 | `Set<Int>`、`String?`、`Result<Int, TurnError>` | 是 |
 | `any Payload`、`[any Payload]`、`(any Payload)?`，其中 `protocol Payload: PlainData` | 是（作為 `@PlainData` 型別的欄位） |
 | `[String: Any]`、`Result<Int, any Error>` | 否：existential |
@@ -66,9 +67,10 @@ effect 的結果、deadline 或 timer，都會以新的 input 回來。每一次
 - `any P` 欄位單獨出現時會被檢查，作為 `Optional`、`Array`、`ContiguousArray` 的元素或 `Dictionary` 的 value 時也會。放在其他泛型型別裡（`Set<any P>`、`Result<Int, any P>`）時，macro 看不出該型別怎麼使用它，所以會拒絕。
 - protocol 可以 refine `PlainData`。遵循它的型別仍需加上 `@PlainData`：`PlainData` 要求 macro 寫出的檢查，所以沒有 macro 的 class 或 struct 無法編譯，除非手寫 `_plainDataCheck`，而 lint 會拒絕這種寫法。
 - 在 `SwiftStateTurns` 之外手寫 `: PlainData` 或 `_plainDataCheck`（包括 `@retroactive`）會被 plain-data lint（`Tests/SwiftStateTurnsMacrosTests/PlainDataLintTests.swift`，隨 `swift test` 執行）拒絕：那樣會不經任何檢查就符合。程式碼中任何對 `PlainDataCheck` 的使用（它的 alias 或 extension 可以加入 overload），以及名為 `Optional`、`Array`、`ContiguousArray` 或 `Dictionary` 的宣告也會被拒絕，因為它們可能改變 macro 的檢查解析到的對象。名為 `SwiftStateTurns` 或 `Swift` 的宣告沒有問題：展開用 module selector 指名核心（`SwiftStateTurns::PlainDataCheck`），會越過這些宣告直接找到該 module（#776）。
-- `@PlainData` 型別不能掛其他 attached macro，型別本身或可能加入宣告的成員（method、initializer、subscript、computed 或 `static` property、enum case、typealias 或巢狀型別）都不行，因為這種 macro 可能加入檢查看不到的 stored member。不加入成員的內建 attribute（例如 `@available` 與 `@inlinable`，不加 module 名稱）沒有問題，巢狀型別也可以掛 `@PlainData`。`@TurnMachine` 也可以，它只加入一個帶一個 static method 的 extension，不加 stored member。
+- turn key 用 `@TurnKey` 宣告（`Sources/SwiftStateTurns/TurnKey.swift`）。它逐欄產生 `static func ==` 與 `func hash(into:)`，和編譯器合成的方式相同（enum 依 case；鏡射 `#if`；`-O` 下產生相同的程式碼），所以兩者永遠一致。每個欄位都經過 `TurnKeyCheck.equal` 與 `.hash`，這兩個泛型函式只會用到欄位型別的 witness，所以範圍內更特定的 `==` 或 `Hasher.combine`（constrained extension 裡的、檔案層級針對 `Key?` 的）不會被持有該欄位的 key 呼叫。它也寫出 `@PlainData` 的檢查，並檢查每個儲存的值也是 `TurnKey`；key 的 raw value 不屬於它的相等。因為 macro 宣告了這兩個成員，在沒有條件的 extension 裡（或透過 typealias）替 key 再寫一個 `==` 或 `hash(into:)`，是編譯器拒絕的重複宣告；寫在 constrained extension 裡的能編譯，但永遠不會成為 witness，因為每個 key 都必須在宣告上寫出 `Hashable`（否則泛型 key，或巢狀在泛型型別裡的 key，會從那個 extension 取得 conformance）。檔案層級的 `==`、protocol extension 的預設 `==` 或 `RawRepresentable` 的實作，都不會成為 witness。寫在宣告裡的（或 `_rawHashValue`、`lazy` property）會被 macro 以它自己的訊息拒絕，宣告上沒寫 `Hashable`（單獨一項或在組合型別裡）的 key 也是。turn-key lint（`Tests/SwiftStateTurnsMacrosTests/TurnKeyLintTests.swift`）拒絕在 `SwiftStateTurns` 之外手寫的 `TurnKey` conformance；沒有例外，測試也一樣。**限制**（每一項都需要刻意寫出成員，其中兩項是底線開頭的）：寫在 extension 裡的 `hashValue` 能編譯，只有直接讀 `.hashValue` 的程式碼會看到它；寫在 extension 裡的 `_rawHashValue(seed:)`，或標了 `@_implements(Hashable, hash(into:))` 的方法，能編譯，而且 core 的 set 和 dictionary 會呼叫它；`TurnKeyCheck` 的 extension 若加入更特定的 `equal` 或 `hash`，產生的呼叫會選到它（lint 只在本 repository 裡拒絕它）。有 deprecated 儲存屬性的 key，或所有 case 都在不生效的 `#if` 裡的 key，能編譯，但產生的成員會有警告，所以在把警告當錯誤的建置裡無法編譯。標準整數型別、`String`、`Bool`、`Character`、`PlainPair`，以及由 key 組成的 optional、array、contiguous array 和 set 本來就是 key；`Double` 和 `Float` 不是（NaN 不等於自己）。
+- `@PlainData` 型別不能掛其他 attached macro，型別本身或可能加入宣告的成員（method、initializer、subscript、computed 或 `static` property、enum case、typealias 或巢狀型別）都不行，因為這種 macro 可能加入檢查看不到的 stored member。不加入成員的內建 attribute（例如 `@available` 與 `@inlinable`，不加 module 名稱）沒有問題，巢狀型別也可以掛 `@PlainData`。`@TurnMachine` 也可以，它只加入一個帶一個 static method 的 extension，不加 stored member；`@TurnKey` 也可以（掛在型別上，或在泛型型別上和 `@PlainData` 並列，它能作為 key 的型別參數比能作為純資料的少），它加入一個 conformance、一個 static method，以及它產生的 `==` 和 `hash(into:)`（不加 stored member）。
 - 標準函式庫或 Foundation 的型別無法加上 macro。請改存 turn core 的值型別，例如用 `TurnInstant` 取代 `ContinuousClock.Instant`。
-- 本 repository 其他模組的型別，在它自己的模組、它的定義處加上 `@PlainData`，絕不在別處用 extension 加。land 的狀態與 transport 保存的 ID 和值都已這樣標註：`SessionID`、`PlayerID`、`ClientID`、`EventTarget`、`StateSnapshot`、`SnapshotValue` 和 `MessagePackValue`。machine 可以直接儲存它們。
+- 本 repository 其他模組的型別，在它自己的模組、它的定義處加上 `@PlainData`（key 則加 `@TurnKey`），絕不在別處用 extension 加。land 的狀態與 transport 保存的 ID 和值都已這樣標註：`SessionID`、`PlayerID`（`@TurnKey`）、`ClientID`、`EventTarget`、`StateSnapshot`、`SnapshotValue` 和 `MessagePackValue`。machine 可以直接儲存它們。
 - **限制。** macro 與 lint 是用來抓錯誤的，不是安全邊界。Swift 沒有 sealed protocol，所以刻意寫來繞過它們的程式碼（手寫 witness、alias 或 extension 的技巧、被 lint 當成核心讀取的 symlink 原始碼目錄）可以讓非純資料的型別符合 `PlainData`，代價是 replay 的保真度。這類繞過是已知限制，不是檢查承諾要堵住的漏洞。自己寫、不加 module 名稱、名字和本專案 macro 相同的 macro（`@SnapshotConvertible`）也是：attribute 只靠寫法區分，所以它會通過，它加入的 stored property 不會被檢查（#774）。加上 module 名稱的寫法，`@Other.SnapshotConvertible` 或 `@Other::SnapshotConvertible`，會被拒絕。有兩種正當的寫法會被拒絕而不是被檢查：欄位型別用到只有外層 extension 宣告的泛型參數（`extension Outer { @PlainData struct Inner { var value: T } }`，macro 讀不到 `Outer` 的參數；請把 `Inner` 宣告在 `struct Outer<T>` 裡，或在那裡加上 `T: PlainData`），以及基本名稱相同的 enum case（`case item(count: Int)` 與 `case item(label: String)` 並存；請給每個 case 不同的名稱，互斥的 `#if` 分支除外）。欄位用到外層型別自己的泛型參數時，conformance 會以該參數是 `PlainData` 為條件（#782）；欄位必須直接寫出該參數，用外層型別替它取的別名當欄位型別，仍會被拒絕。只有方法或計算屬性用到的參數不會加上條件。
 - 在 `Optional`、`Array`、`ContiguousArray` 或 `Dictionary` 的 value 裡，請在欄位宣告處直接寫出 `any P`，不要經過 alias：macro 是靠讀到的 `any` 找出 existential，所以 `typealias PayloadValue = any Payload` 用在型別為 `PayloadValue` 的欄位可以，用在 `PayloadValue?` 或 `[PayloadValue]` 則無法編譯。
 
@@ -88,7 +90,7 @@ struct Room {
 ```swift
 @PlainData
 struct Room {
-    var players: Set<PlayerID>                // PlayerID 是 @PlainData
+    var players: Set<PlayerID>                // PlayerID 是 @TurnKey，所以是純資料
     var lastChat: TurnInstant
 }
 ```
@@ -239,6 +241,8 @@ case .leave(let player):
     turn.end(.player(player))
     seats[player] = nil
 ```
+
+key 型別是 `TurnKey`（`@TurnKey`）：它的 `==` 和 `hash` 由 macro 產生，是結構性的，所以 core 的表永遠和自己一致。
 
 API：`start`、`end`、`isLive`。
 
@@ -502,9 +506,7 @@ actor 一次只執行一個呼叫。在同一個呼叫裡，core 在每種 build
 
 所以 read 可以巢狀，而在 `read` 的 closure 裡，一個會立刻執行的 `send`，或一個 `query`，即使裡面另一個 `read` 已經執行完並返回，也會停止行程。不會立刻執行的 `send`（在 batch 執行中送出的、它的 hold 正生效的、在 admission 被拒的）不會停止。
 
-**採用者必須守住的事。** core 在改自己的狀態時，也會執行採用者的一些程式碼，這時它擋不住重疊：
-- key 型別的 `==` 和 `hash(into:)`，在 core 更新它的表時執行；
-- core 丟掉的 input 或 key 的 deinit（被撤回的 input、清空的佇列、結束的 key）。
+**採用者必須守住的事。** core 在改自己的狀態時，也會執行採用者的一些程式碼，這時它擋不住重疊：core 丟掉的 input 或 key 的 deinit（被撤回的 input、清空的佇列、結束的 key）。key 和 follow-up slot 的 `==` 與 `hash(into:)` 也在這裡執行，在 core 更新它的表時；它們由 `@TurnKey` 產生（結構性的），所以不會呼叫任何東西。
 
 這些程式碼不可以回頭呼叫 actor：不能在裡面 `send`、`sendAndWait`、`query`、`read` 或 `stats`。在沒有檢查的 release build 裡，這樣的呼叫會在另一次修改的途中改掉 core 的狀態，而且不會有任何錯誤。用下面有檢查的 build 來測試它。
 

@@ -28,6 +28,8 @@ struct Room {
         case log(String)
     }
 
+    @TurnKey
+
     enum Key: Hashable, Sendable {
         case player(Int)
         case database
@@ -199,11 +201,14 @@ struct Scoreboard {
         case publish
     }
 
+    @TurnKey
+
     enum Key: Hashable, Sendable {
         case board
     }
 
     // docs:scoreboard-slot
+    @TurnKey
     enum FollowUpSlot: Hashable, Sendable {
         case publish
     }
@@ -280,7 +285,7 @@ fileprivate enum PlainDataDocExample {
     enum After {
         @PlainData
         struct Room {
-            var players: Set<PlayerID>                // PlayerID is @PlainData
+            var players: Set<PlayerID>                // PlayerID is @TurnKey, so plain data
             var lastChat: TurnInstant
         }
     }
@@ -295,7 +300,7 @@ fileprivate enum PlainDataDocExample {
     enum AfterZH {
         @PlainData
         struct Room {
-            var players: Set<PlayerID>                // PlayerID 是 @PlainData
+            var players: Set<PlayerID>                // PlayerID 是 @TurnKey，所以是純資料
             var lastChat: TurnInstant
         }
     }
@@ -326,6 +331,8 @@ struct Keeper {
     enum Failure: Sendable {
         case transportFailed
     }
+
+    @TurnKey
 
     enum Key: Hashable, Sendable {
         case land

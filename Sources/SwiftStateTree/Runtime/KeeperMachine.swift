@@ -9,6 +9,7 @@ import SwiftStateTurns
 /// The keys the machine's work belongs to (plan §4.1). The ids are today's: an entry is named by
 /// its player and its generation (the `Epoch` in `entryGenerations`), a sync binding by its
 /// `GenerationTable` ticket.
+@TurnKey
 enum KeeperKey: Hashable, Sendable {
     case land
     case initialization
@@ -17,6 +18,7 @@ enum KeeperKey: Hashable, Sendable {
 }
 
 /// What a caller waits on in the core's barrier (#953, `Turn.wait`).
+@TurnKey
 enum KeeperBarrierKey: Hashable, Sendable {
     /// The end of `player`'s leave in flight of the entry `generation` (#943): released by the
     /// step that ends it, the leave's own (`endLeaveInFlight`) or the drain's start
@@ -78,6 +80,7 @@ enum KeeperBarrierKey: Hashable, Sendable {
 
 /// The test-only waits (`.awaitTest`, #953 W4). Each is answered once its condition holds, at
 /// once when it already does or the core ended.
+@TurnKey
 enum KeeperTestWait: Hashable, Sendable {
     /// Once no work is in flight (`debugInFlightWork == 0`): `waitForInFlightWorkForTesting`.
     case inFlightWorkIdle
@@ -111,6 +114,7 @@ enum KeeperTestWait: Hashable, Sendable {
 }
 
 /// What a test harness tells the keeper in a step of its own (`KeeperTestWait.harnessNote`).
+@TurnKey
 enum KeeperHarnessNote: Hashable, Sendable {
     /// Resolver runs that parked on a harness hold (positive) or were released from one.
     case heldRuns(Int)
@@ -140,6 +144,7 @@ enum KeeperTestWaitKind: Hashable, Sendable {
 
 /// The waiter counts a test can wait for (`.awaitWaitCount`), each the core's twin of a keeper
 /// test hook (Review r1 on #1074).
+@TurnKey
 enum KeeperWaitCount: Hashable, Sendable {
     /// Calls that parked on a running initialization, since the start
     /// (`waitForInitializationWaitersForTesting`).

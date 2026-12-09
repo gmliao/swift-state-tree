@@ -23,6 +23,7 @@ enum ProbeRefusal: Error, Equatable {
     case refused(Int)
 }
 
+@TurnKey
 enum ProbeKey: Hashable, Sendable {
     case flow(FlowInstanceID)
     case land

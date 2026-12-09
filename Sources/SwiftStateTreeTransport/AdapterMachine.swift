@@ -13,6 +13,7 @@ package struct AdapterMachine {
     package enum Input: Sendable {}
     package enum Effect: Sendable {}
     package enum Output {}
+    @TurnKey
     package enum Key: Hashable, Sendable {
         /// The adapter's land: started by the machine's first step (B2), ended at the adapter's
         /// end (B5).

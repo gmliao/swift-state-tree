@@ -13,6 +13,8 @@ struct FollowUpBenchMachine {
         case ran
     }
 
+    @TurnKey
+
     enum FollowUpSlot: Hashable, Sendable {
         case only
     }

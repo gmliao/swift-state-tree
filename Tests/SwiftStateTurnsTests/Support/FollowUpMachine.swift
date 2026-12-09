@@ -45,7 +45,7 @@ indirect enum Op: Sendable {
     }
 }
 
-@PlainData
+@TurnKey
 enum Slot: Hashable, Sendable {
     case a, b
 }

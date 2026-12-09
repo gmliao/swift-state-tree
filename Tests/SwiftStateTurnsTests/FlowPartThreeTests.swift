@@ -2,12 +2,13 @@ import Foundation
 @testable import SwiftStateTurns
 import Testing
 
-// #1157 (D47, D48): part 3 of an engine step (after the final check) runs nothing of the host's
-// at the barrier seam, and after a recorded failure no entry runs a seam or reads a definition.
+// #1157 (D47, D48): part 3 of an engine step (after the final check) runs no host predicate
+// at the barrier seam (the key's `==` and `hash` may run there: a `TurnKey`'s are generated
+// and structural, D47 as decided; extra key calls are the benches' to catch, #1180), and after
+// a recorded failure no entry runs a seam or reads a definition.
 // The cases began as Codex's design probes on #1157, all red at fdb3b6a2.
 //
-// The witnesses are a meter the host's code reports to: the barrier key's `==` and `hash`, a
-// release predicate, the definitions, the drain predicate, the caller's flag and the final
+// The witnesses are a meter the host's code reports to: a release predicate, the definitions, the drain predicate, the caller's flag and the final
 // check. It is a task local set for one synchronous engine call, so the driver, a later queued
 // resume and other test cases add nothing to that call's counts. A call counted after the
 // step's final check ran is "late".
@@ -16,12 +17,6 @@ final class HostCallMeter: @unchecked Sendable {
 
     struct Counts: Sendable {
         var checks = 0
-        var comparisons = 0
-        var lateComparisons = 0
-        var lateHashes = 0
-        /// Every `hash`, late or not: after a recorded failure a step runs no check, so
-        /// nothing there counts as late.
-        var hashes = 0
         var predicates = 0
         var latePredicates = 0
         var definitions = 0
@@ -204,8 +199,8 @@ struct FlowPartThreeTests {
         }
     }
 
-    @Test("The end's walk takes an intact wait with no key comparison or hash after its final check, on the commit and on the settlement", arguments: [false, true])
-    func endWalkRunsNoKeyCodeAfterTheCheck(settles: Bool) async throws {
+    @Test("The end's walk takes an intact wait itself, on the commit and on the settlement", arguments: [false, true])
+    func endWalkTakesAnIntactWait(settles: Bool) async throws {
         let actor = MeteredFlowActor()
         let call = park(actor)
         try #require(await actor.fixture.reach("barrier wait #1"))
@@ -218,8 +213,6 @@ struct FlowPartThreeTests {
         })
         let counts = actor.behavior.meter.snapshot
         try #require(counts.checks == 1)
-        #expect(counts.lateComparisons == 0)
-        #expect(counts.lateHashes == 0)
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) ==
                 (settles ? "\(FlowError.landFailed("first failure"))" : "\(TurnError.closed)"))
@@ -230,8 +223,8 @@ struct FlowPartThreeTests {
         #expect(await actor.lostWaitState == 0)
     }
 
-    @Test("A caller's wake takes its key's waits and files the peer's again with no key comparison or hash after its final check")
-    func wakeRunsNoKeyCodeAfterTheCheck() async throws {
+    @Test("A caller's wake takes its key's waits and files the peer's again")
+    func wakeTakesAndFilesAgain() async throws {
         let actor = MeteredFlowActor()
         let first = park(actor)
         try #require(await actor.fixture.reach("barrier wait #1"))
@@ -244,8 +237,6 @@ struct FlowPartThreeTests {
         })
         let counts = actor.behavior.meter.snapshot
         try #require(counts.checks == 1)
-        #expect(counts.lateComparisons == 0)
-        #expect(counts.lateHashes == 0)
         try #require(await actor.registrations == 1)
         try #require(await actor.caller != caller)
         try #require(await actor.unanswered == 1)
@@ -290,7 +281,7 @@ struct FlowPartThreeTests {
         #expect(await raceHangBound(calls[2]).map(outcome) == "\(TurnError.closed)")
     }
 
-    @Test("A release runs its predicate once, before its final check, and takes with no key code after it")
+    @Test("A release runs its predicate once, before its final check")
     func releasePredicateRunsBeforeTheCheck() async throws {
         let actor = MeteredFlowActor()
         let call = park(actor)
@@ -301,14 +292,12 @@ struct FlowPartThreeTests {
                     $0.predicates += 1
                     if $0.checks > 0 { $0.latePredicates += 1 }
                 }
-                return key == MeteredKey(raw: 1)
+                return key == FlowBarrierKey(raw: 1)
             }, &turn)
         })
         let counts = actor.behavior.meter.snapshot
         try #require(counts.checks == 1 && counts.predicates == 1)
         #expect(counts.latePredicates == 0)
-        #expect(counts.lateComparisons == 0)
-        #expect(counts.lateHashes == 0)
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) == "success 7")
     }
@@ -327,7 +316,6 @@ struct FlowPartThreeTests {
         #expect(counts.flags == 0)
         #expect(counts.definitions == 0)
         // No check ran in the hook's step, so nothing is "late" there: the totals.
-        #expect(counts.hashes == 0 && counts.comparisons == 0)
         try #require(await actor.waitingForEnd)
         await actor.end()
         try #require(await actor.unanswered == 0)
@@ -358,7 +346,6 @@ struct FlowPartThreeTests {
         #expect(counts.drains == 0)
         #expect(counts.flags == 0)
         #expect(counts.definitions == 0)
-        #expect(counts.hashes == 0 && counts.comparisons == 0)
         try #require(await actor.waitingForEnd)
         #expect(await raceHangBound(call).map(outcome) == "cancelled")
         await actor.end()
@@ -366,16 +353,17 @@ struct FlowPartThreeTests {
         #expect(await actor.recordCount == 0)
     }
 
-    @Test("After a recorded failure a later begin compares no barrier key")
-    func recordedFailureRunsNoKeyCodeInALaterBegin() async throws {
+    @Test("After a recorded failure a later begin leaves the parked caller to the end, which answers the failure")
+    func recordedFailureLeavesAParkedCallerInALaterBegin() async throws {
         let actor = MeteredFlowActor()
         let call = park(actor)
         try #require(await actor.fixture.reach("barrier wait #1"))
         await actor.recordFailure()
         try #require(await actor.failure == "first failure")
         await actor.send(.measured { host, turn in host.flowBegin(1, caller: nil, value: 0, &turn) })
-        #expect(actor.behavior.meter.snapshot.comparisons == 0)
-        #expect(actor.behavior.meter.snapshot.hashes == 0)
+        // The begin answered nobody: the parked caller still waits, for the end.
+        #expect(await actor.unanswered == 1)
+        #expect(actor.behavior.meter.snapshot.definitions == 0)
         await actor.end()
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
@@ -415,7 +403,6 @@ struct FlowPartThreeTests {
         let counts = actor.behavior.meter.snapshot
         #expect(counts.definitions == 0)
         #expect(counts.drains == 0)
-        #expect(counts.hashes == 0 && counts.comparisons == 0)
         if delivery == .abandoned {
             try #require(await actor.retiring == 1)
             actor.fixture.open("return result")
@@ -467,7 +454,7 @@ struct FlowPartThreeTests {
         #expect(await raceHangBound(call).map(outcome) == "\(FlowError.waitLost(link: 0))")
     }
 
-    @Test("2,000 begins next to 2,000 intact parked callers compare no more than one key each: the lost-wait check reads what changed")
+    @Test("2,000 begins next to 2,000 intact parked callers: the lost-wait check reads what changed")
     func idleStepsDontWalkTheParkedWaits() async throws {
         let actor = MeteredFlowActor()
         let n = 2_000
@@ -481,7 +468,6 @@ struct FlowPartThreeTests {
         }
         let counts = actor.behavior.meter.snapshot
         try #require(counts.checks == n)
-        #expect(counts.comparisons <= n)
         // Nothing was removed, so the check had nothing to look at: no walk of the parked waits.
         #expect(await actor.lostWaitLooks == 0)
         await actor.end()
@@ -506,20 +492,17 @@ struct FlowPartThreeTests {
             if let own = turn.release(where: { $0.raw == 1 }).first {
                 #expect(own.caller == caller)
                 #expect(own.payload.flow != nil)
-                _ = turn.wait(own.caller, on: MeteredKey(raw: refiledKey), holding: own.payload)
+                _ = turn.wait(own.caller, on: FlowBarrierKey(raw: refiledKey), holding: own.payload)
             }
         })
         try #require(await actor.registrations == 1)
         await actor.send(.measured { host, turn in
             host.flowEndAll(&turn)
-            // Raw values, so the assertion compares no metered key.
-            let remaining = turn.core.barrierKeysForTesting.map(\.raw)
+                let remaining = turn.core.barrierKeysForTesting.map(\.raw)
             #expect(remaining == [refiledKey])
         })
         let counts = actor.behavior.meter.snapshot
         try #require(counts.checks == 1)
-        #expect(counts.lateComparisons == 0)
-        #expect(counts.lateHashes == 0)
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) == "\(TurnError.closed)")
         // The wait filed again ended `.answered` through the hook, as a flow's wait that is no
@@ -541,7 +524,7 @@ struct FlowPartThreeTests {
         try #require(await actor.fixture.reach("barrier wait #1"))
         await actor.send(.step { _, turn in
             if let own = turn.release(where: { $0.raw == 1 }).first {
-                _ = turn.wait(own.caller, on: MeteredKey(raw: refiledKey), holding: own.payload, timeout: .seconds(5))
+                _ = turn.wait(own.caller, on: FlowBarrierKey(raw: refiledKey), holding: own.payload, timeout: .seconds(5))
             }
         })
         try #require(await actor.registrations == 1)

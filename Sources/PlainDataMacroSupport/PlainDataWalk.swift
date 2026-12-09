@@ -22,6 +22,9 @@ public enum PlainDataWalk {
     ///   not. Any other wrapper is refused. Empty for `@PlainData` and `@Payload`, which refuse
     ///   every wrapper.
     ///
+    /// - `fieldCheck`: the function each value's check calls; `turnKeyField` for `@TurnKey`'s
+    ///   witness (#1169), `plainDataField` otherwise.
+    ///
     /// A freestanding macro expansion among the members is refused: the storage it expands to
     /// isn't in the syntax this walk reads. `#warning` and `#error` are compiler directives and
     /// pass.
@@ -30,6 +33,7 @@ public enum PlainDataWalk {
         isEnum: Bool,
         readThrough: Set<String> = [],
         refusesInitializedLet: Bool = false,
+        fieldCheck: String = PlainDataWalk.plainDataField,
         failed: inout Bool,
         _ context: some MacroExpansionContext
     ) -> String {
@@ -43,7 +47,7 @@ public enum PlainDataWalk {
                     if case .decls(let nested) = clause.elements {
                         let inner = checkLines(
                             nested, isEnum: isEnum, readThrough: readThrough,
-                            refusesInitializedLet: refusesInitializedLet, failed: &failed, context)
+                            refusesInitializedLet: refusesInitializedLet, fieldCheck: fieldCheck, failed: &failed, context)
                         if !inner.isEmpty { block.append(inner) }
                     }
                 }
@@ -67,7 +71,7 @@ public enum PlainDataWalk {
                     if parameters.isEmpty { continue }
                     var inner: [String] = []
                     for (index, parameter) in parameters.enumerated() {
-                        guard let found = checks(parameter.type, "v\(index)", context) else { failed = true; continue }
+                        guard let found = checks(parameter.type, "v\(index)", fieldCheck: fieldCheck, context) else { failed = true; continue }
                         inner.append(contentsOf: found)
                     }
                     let bindings = parameters.indices.map { "v\($0)" }.joined(separator: ", ")
@@ -117,14 +121,14 @@ public enum PlainDataWalk {
                 }
                 if isWrapped, let pattern = binding.pattern.as(IdentifierPatternSyntax.self) {
                     // The wrapper's storage: the attribute's name doesn't say which wrapper it is.
-                    lines.append(check("value._\(storageName(pattern.identifier))"))
+                    lines.append(check("value._\(storageName(pattern.identifier))", fieldCheck))
                 }
                 guard let annotation = binding.typeAnnotation?.type ?? typeOfNextBinding(binding, in: variable) else {
                     // With no annotation the walk can't choose a check by type, so it reads the
                     // value as it is: the storage line above covers the wrapper, and this line
                     // covers what its `wrappedValue` returns.
                     if isWrapped, let pattern = binding.pattern.as(IdentifierPatternSyntax.self) {
-                        lines.append(check("value.\(pattern.identifier.trimmed)"))
+                        lines.append(check("value.\(pattern.identifier.trimmed)", fieldCheck))
                         continue
                     }
                     context.diagnose(Diagnostic(node: binding.pattern, message: PlainDataDiagnostic.annotation(binding.pattern.trimmedDescription)))
@@ -132,7 +136,7 @@ public enum PlainDataWalk {
                     continue
                 }
                 guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self),
-                      let found = checks(annotation, "value.\(pattern.identifier.trimmed)", context)
+                      let found = checks(annotation, "value.\(pattern.identifier.trimmed)", fieldCheck: fieldCheck, context)
                 else { failed = true; continue }
                 lines.append(contentsOf: found)
             }
@@ -162,9 +166,9 @@ public enum PlainDataWalk {
     /// The modules a qualified spelling of this project's attribute `name` may name: the module
     /// that declares it and the modules that re-export it.
     public static func modules(declaring name: String) -> Set<String> {
-        // `@PlainData` and `@TurnMachine` are declared in SwiftStateTurns, which SwiftStateTree
-        // re-exports.
-        name == "PlainData" || name == "TurnMachine" ? stateTreeModules.union(["SwiftStateTurns"]) : stateTreeModules
+        // `@PlainData`, `@TurnKey` and `@TurnMachine` are declared in SwiftStateTurns, which
+        // SwiftStateTree re-exports.
+        ["PlainData", "TurnKey", "TurnMachine"].contains(name) ? stateTreeModules.union(["SwiftStateTurns"]) : stateTreeModules
     }
 
     /// Whether `attribute` spells this project's attribute `name`: bare, or qualified by a module
@@ -202,8 +206,13 @@ public enum PlainDataWalk {
         String(identifier.text.filter { $0 != "`" })
     }
 
-    private static func check(_ value: String) -> String {
-        "SwiftStateTurns::PlainDataCheck.field(\(value))"
+    /// The check `@PlainData` writes for one value: compiles only when it is `PlainData`.
+    public static let plainDataField = "SwiftStateTurns::PlainDataCheck.field"
+    /// The check `@TurnKey` writes for one value: compiles only when it is a `TurnKey` (#1169).
+    public static let turnKeyField = "SwiftStateTurns::TurnKeyCheck.field"
+
+    private static func check(_ value: String, _ fieldCheck: String) -> String {
+        "\(fieldCheck)(\(value))"
     }
 
     /// The checks for one stored value, read by the expression `value`, or nil after a
@@ -213,11 +222,13 @@ public enum PlainDataWalk {
     /// inside `Optional`, `Array`, `ContiguousArray` or a `Dictionary`'s value the elements are
     /// checked instead of the wrapper, which can't conform. Anywhere else, the macro can't see
     /// what holds it, so it is refused.
-    public static func checks(_ type: TypeSyntax, _ value: String, _ context: some MacroExpansionContext) -> [String]? {
-        guard containsAny(type) else { return accept(type, context) ? [check(value)] : nil }
+    public static func checks(
+        _ type: TypeSyntax, _ value: String, fieldCheck: String = plainDataField, _ context: some MacroExpansionContext
+    ) -> [String]? {
+        guard containsAny(type) else { return accept(type, context) ? [check(value, fieldCheck)] : nil }
         if let paren = type.as(TupleTypeSyntax.self), paren.elements.count == 1,
            let only = paren.elements.first, only.firstName == nil {
-            return checks(only.type, value, context)
+            return checks(only.type, value, fieldCheck: fieldCheck, context)
         }
         if let existential = type.as(SomeOrAnyTypeSyntax.self), existential.someOrAnySpecifier.tokenKind == .keyword(.any) {
             if existential.constraint.is(MetatypeTypeSyntax.self) {
@@ -242,18 +253,18 @@ public enum PlainDataWalk {
         // so a value of the module's own namesake (or of an alias to another type) doesn't
         // compile, and passes each element to the closure, whose checks read it as `$0` (a
         // dictionary's key as `$0`, its value as `$1`).
-        if let optional = type.as(OptionalTypeSyntax.self) { return wrap("optional", [optional.wrappedType], value, context) }
-        if let optional = type.as(ImplicitlyUnwrappedOptionalTypeSyntax.self) { return wrap("optional", [optional.wrappedType], value, context) }
-        if let array = type.as(ArrayTypeSyntax.self) { return wrap("array", [array.element], value, context) }
-        if let dictionary = type.as(DictionaryTypeSyntax.self) { return wrap("dictionary", [dictionary.key, dictionary.value], value, context) }
-        if let found = standardWrapper(type) { return wrap(found.helper, found.arguments, value, context) }
+        if let optional = type.as(OptionalTypeSyntax.self) { return wrap("optional", [optional.wrappedType], value, fieldCheck, context) }
+        if let optional = type.as(ImplicitlyUnwrappedOptionalTypeSyntax.self) { return wrap("optional", [optional.wrappedType], value, fieldCheck, context) }
+        if let array = type.as(ArrayTypeSyntax.self) { return wrap("array", [array.element], value, fieldCheck, context) }
+        if let dictionary = type.as(DictionaryTypeSyntax.self) { return wrap("dictionary", [dictionary.key, dictionary.value], value, fieldCheck, context) }
+        if let found = standardWrapper(type) { return wrap(found.helper, found.arguments, value, fieldCheck, context) }
         context.diagnose(Diagnostic(node: type, message: PlainDataDiagnostic.existentialInGeneric))
         return nil
     }
 
     /// `PlainDataCheck.<helper>(value) { … }` with the element checks inside. A dictionary's key
     /// is checked as a whole: it can't hold an existential (an existential key isn't `Hashable`).
-    private static func wrap(_ helper: String, _ arguments: [TypeSyntax], _ value: String, _ context: some MacroExpansionContext) -> [String]? {
+    private static func wrap(_ helper: String, _ arguments: [TypeSyntax], _ value: String, _ fieldCheck: String, _ context: some MacroExpansionContext) -> [String]? {
         var inner: [String] = []
         if arguments.count == 2 {
             let key = arguments[0]
@@ -261,10 +272,10 @@ public enum PlainDataWalk {
                 context.diagnose(Diagnostic(node: key, message: PlainDataDiagnostic.existentialInGeneric))
                 return nil
             }
-            guard accept(key, context), let valueChecks = checks(arguments[1], "$1", context) else { return nil }
-            inner = [check("$0")] + valueChecks
+            guard accept(key, context), let valueChecks = checks(arguments[1], "$1", fieldCheck: fieldCheck, context) else { return nil }
+            inner = [check("$0", fieldCheck)] + valueChecks
         } else {
-            guard let elementChecks = checks(arguments[0], "$0", context) else { return nil }
+            guard let elementChecks = checks(arguments[0], "$0", fieldCheck: fieldCheck, context) else { return nil }
             inner = elementChecks
         }
         return ["SwiftStateTurns::PlainDataCheck.\(helper)(\(value)) { \(inner.joined(separator: "; ")) }"]

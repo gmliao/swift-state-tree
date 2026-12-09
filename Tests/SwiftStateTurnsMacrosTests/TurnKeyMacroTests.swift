@@ -1,0 +1,290 @@
+// Tests/SwiftStateTurnsMacrosTests/TurnKeyMacroTests.swift
+//
+// `@TurnKey` (#1169): `@PlainData`'s checks, a `TurnKey` check per stored value, and the refusal
+// of a hand-written `==`, `hash(into:)` or `hashValue` in the declaration. These read the
+// expanded source and each diagnostic; whether a check fails to compile is the must-fail
+// snippets' job (scripts/must-not-compile/turns/turnkey-*).
+
+import Foundation
+import SwiftDiagnostics
+import SwiftParser
+import SwiftSyntax
+import SwiftSyntaxMacroExpansion
+import SwiftSyntaxMacros
+import Testing
+import SwiftStateTurnsMacros
+
+private func squashed(_ text: String) -> String {
+    text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+}
+
+private func expand(_ source: String, missing: [String] = ["PlainData", "TurnKey"]) -> (text: String, messages: [String]) {
+    let sourceFile = Parser.parse(source: source)
+    let context = BasicMacroExpansionContext(
+        sourceFiles: [sourceFile: .init(moduleName: "TestModule", fullFilePath: "test.swift")]
+    )
+    let conformances = missing.map { TypeSyntax(stringLiteral: $0) }
+    let expanded = sourceFile.expand(
+        macroSpecs: [
+            "TurnKey": MacroSpec(type: TurnKeyMacro.self, conformances: conformances),
+            "PlainData": MacroSpec(type: PlainDataMacro.self, conformances: [TypeSyntax(stringLiteral: "PlainData")]),
+        ],
+        contextGenerator: { BasicMacroExpansionContext(sharingWith: context, lexicalContext: $0.allMacroLexicalContexts()) },
+        indentationWidth: .spaces(4)
+    )
+    return (squashed(expanded.description), context.diagnostics.map(\.message))
+}
+
+@Suite("@TurnKey expansion (#1169)")
+struct TurnKeyMacroTests {
+    @Test("A struct gets both conformances, PlainData's checks and one TurnKey check per stored value")
+    func structChecks() {
+        let (text, messages) = expand("""
+            @TurnKey
+            struct Seat: Hashable, Sendable {
+                let room: String
+                var index: Int?
+                var label: String { room }
+            }
+            """)
+        #expect(messages.isEmpty)
+        #expect(text.contains("extension Seat: SwiftStateTurns::PlainData, SwiftStateTurns::TurnKey {"))
+        #expect(text.contains("static func _plainDataCheck()"))
+        #expect(text.contains("static func _turnKeyCheck()"))
+        #expect(text.contains("SwiftStateTurns::TurnKeyCheck.field(value.room)"))
+        #expect(text.contains("SwiftStateTurns::TurnKeyCheck.field(value.index)"))
+        #expect(text.components(separatedBy: "TurnKeyCheck.field").count - 1 == 2)
+        #expect(text.components(separatedBy: "PlainDataCheck.field").count - 1 == 2)
+    }
+
+    @Test("An enum's associated values are each checked as a TurnKey")
+    func enumChecks() {
+        let (text, messages) = expand("""
+            @TurnKey
+            enum Key: Hashable, Sendable {
+                case land
+                case entry(String, UInt64)
+            }
+            """)
+        #expect(messages.isEmpty)
+        #expect(text.contains("if case let .entry(v0, v1) = value { SwiftStateTurns::TurnKeyCheck.field(v0) SwiftStateTurns::TurnKeyCheck.field(v1) }"))
+    }
+
+    @Test("Beside @PlainData, only the TurnKey part: a conditional conformance on the generic parameters")
+    func besidePlainData() {
+        let (text, messages) = expand("""
+            @PlainData
+            @TurnKey
+            struct Ticket<Key: Hashable & Sendable>: Hashable, Sendable {
+                let key: Key
+                let epoch: UInt64
+            }
+            """, missing: ["TurnKey"])
+        #expect(messages.isEmpty)
+        #expect(text.contains("extension Ticket: SwiftStateTurns::PlainData where Key: SwiftStateTurns::PlainData {"))
+        #expect(text.contains("extension Ticket: SwiftStateTurns::TurnKey where Key: SwiftStateTurns::TurnKey {"))
+        // The TurnKey extension holds no second `_plainDataCheck`.
+        #expect(text.components(separatedBy: "static func _plainDataCheck()").count - 1 == 1)
+    }
+
+    // The #1169 probe's case 1: a hand-written operation in the declaration.
+    @Test("Refused: a hand-written ==, hash(into:) or hashValue in the declaration, #if included", arguments: [
+        ("static func == (lhs: Self, rhs: Self) -> Bool { true }", "=="),
+        ("public static func `==` (lhs: K, rhs: K) -> Bool { true }", "=="),
+        ("func hash(into hasher: inout Hasher) {}", "hash(into:)"),
+        ("var hashValue: Int { 0 }", "hashValue"),
+        ("#if DEBUG\nfunc hash(into hasher: inout Hasher) {}\n#endif", "hash(into:)"),
+    ])
+    func refusesHandWritten(member: String, name: String) {
+        let (text, messages) = expand("""
+            @TurnKey
+            struct K: Hashable, Sendable {
+                let raw: String
+                \(member)
+            }
+            """)
+        #expect(messages == ["@TurnKey: a turn key's \(name) is generated by @TurnKey (#1169): remove it and normalize the value where it is made (lower-case a name, drop a field) instead; a key declares no member of that name, static or of another signature"])
+        #expect(!text.contains("extension K"))
+    }
+
+    @Test("Not refused: a hash function with another label, and other methods")
+    func allowsOthers() {
+        let (_, messages) = expand("""
+            @TurnKey
+            struct K: Hashable, Sendable {
+                let raw: String
+                func hash(seed: Int) -> Int { seed }
+                func lowered() -> String { raw.lowercased() }
+            }
+            """)
+        #expect(messages.isEmpty)
+    }
+
+    @Test("A field inside #if gets the TurnKey check, under the same condition (Review r0 on #1180)")
+    func ifConfigField() {
+        let (text, messages) = expand("""
+            @TurnKey
+            struct K: Hashable, Sendable {
+                #if DEBUG
+                let x: Double
+                #endif
+            }
+            """)
+        #expect(messages.isEmpty)
+        #expect(text.contains("static func _turnKeyCheck() { @available(*, deprecated, message: \"the @TurnKey checks; never called\") func check(_ value: inout Self) { #if DEBUG SwiftStateTurns::TurnKeyCheck.field(value.x) #endif"))
+    }
+
+    @Test("Refused: a class, an actor or a protocol, with the key's own message", arguments: ["class", "actor", "protocol"])
+    func refusesNonValue(kind: String) {
+        let (text, messages) = expand("""
+            @TurnKey
+            \(kind) K {}
+            """)
+        #expect(messages == ["@TurnKey applies to a struct or an enum; a class, an actor or a protocol isn't a key"])
+        #expect(!text.contains("extension K"))
+    }
+
+    @Test("Beside @PlainData, a refused attribute is reported once, by @PlainData")
+    func besidePlainDataReportsOnce() {
+        let (_, messages) = expand("""
+            @PlainData
+            @TurnKey
+            @Other
+            struct K: Hashable, Sendable { let raw: String }
+            """, missing: ["TurnKey"])
+        #expect(messages.filter { $0.hasPrefix("@Other can't be on") }.count == 1, "\(messages)")
+    }
+
+    private func flat(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+    }
+
+    @Test("Generates == and hash(into:) field by field through the helpers, mirroring #if, with the type's access level (#1180)")
+    func generatesStructMembers() {
+        let (text, messages) = expand("""
+            @TurnKey
+            public struct K: Hashable, Sendable {
+                public let a: Int
+                #if DEBUG
+                let d: String
+                #endif
+                var computed: Int { a }
+                static let shared = 0
+            }
+            """)
+        #expect(messages.isEmpty)
+        let f = flat(text)
+        #expect(f.contains("public static func == (lhs: Self, rhs: Self) -> Swift::Bool { guard SwiftStateTurns::TurnKeyCheck.equal(lhs.a, rhs.a) else { return false } #if DEBUG guard SwiftStateTurns::TurnKeyCheck.equal(lhs.d, rhs.d) else { return false } #endif return true }"), "\(f)")
+        #expect(f.contains("public func hash(into hasher: inout Swift::Hasher) { SwiftStateTurns::TurnKeyCheck.hash(self.a, into: &hasher) #if DEBUG SwiftStateTurns::TurnKeyCheck.hash(self.d, into: &hasher) #endif }"), "\(f)")
+    }
+
+    @Test("Generates an enum's == as one switch on lhs whose arms test rhs, with no default, and hashes the case index first as UInt")
+    func generatesEnumMembers() {
+        let (text, messages) = expand("""
+            @TurnKey
+            indirect enum K: Hashable, Sendable {
+                case room(Int)
+                case pair(K, label: String)
+                case none
+            }
+            """)
+        #expect(messages.isEmpty)
+        let f = flat(text)
+        #expect(f.contains("switch lhs { case let .room(l0): guard case let .room(r0) = rhs else { return false } guard SwiftStateTurns::TurnKeyCheck.equal(l0, r0) else { return false } return true case let .pair(l0, l1): guard case let .pair(r0, r1) = rhs else { return false } guard SwiftStateTurns::TurnKeyCheck.equal(l0, r0) else { return false } guard SwiftStateTurns::TurnKeyCheck.equal(l1, r1) else { return false } return true case .none: if case .none = rhs { return true } return false }"), "\(f)")
+        #expect(f.contains("case let .pair(l0, l1): SwiftStateTurns::TurnKeyCheck.hash(1 as Swift::UInt, into: &hasher) SwiftStateTurns::TurnKeyCheck.hash(l0, into: &hasher) SwiftStateTurns::TurnKeyCheck.hash(l1, into: &hasher) case .none: SwiftStateTurns::TurnKeyCheck.hash(2 as Swift::UInt, into: &hasher)"), "\(f)")
+        #expect(!f.contains("default:"))
+        #expect(!f.contains("&&"), "no operator left for the client's scope")
+    }
+
+    @Test("A caseless enum gets empty bodies; an empty struct's == is true")
+    func generatesEmpty() {
+        let (caseless, m1) = expand("@TurnKey\nenum K: Hashable, Sendable {}")
+        #expect(m1.isEmpty)
+        #expect(flat(caseless).contains("static func == (lhs: Self, rhs: Self) -> Swift::Bool { } func hash(into hasher: inout Swift::Hasher) { }"), "\(flat(caseless))")
+        let (empty, m2) = expand("@TurnKey\nstruct K: Hashable, Sendable {}")
+        #expect(m2.isEmpty)
+        #expect(flat(empty).contains("static func == (lhs: Self, rhs: Self) -> Swift::Bool { true } func hash(into hasher: inout Swift::Hasher) { }"), "\(flat(empty))")
+    }
+
+    @Test("A key in a public extension takes the extension's access")
+    func accessFromExtension() {
+        let (text, messages) = expand("""
+            public extension Outer {
+                @TurnKey
+                struct K: Hashable, Sendable { public let a: Int }
+            }
+            """)
+        #expect(messages.isEmpty)
+        #expect(flat(text).contains("public static func == (lhs: Self, rhs: Self)"), "\(flat(text))")
+        #expect(flat(text).contains("public func hash(into hasher: inout Swift::Hasher)"))
+    }
+
+    @Test("A hand-written == in the body: the macro's message, and no generated member")
+    func handWrittenWritesNoMembers() {
+        let (text, _) = expand("""
+            @TurnKey
+            struct K: Hashable, Sendable {
+                let a: Int
+                static func == (lhs: Self, rhs: Self) -> Bool { true }
+            }
+            """)
+        #expect(!text.contains("hash(into hasher"))
+    }
+
+    @Test("Refused: a hand-written _rawHashValue, and a hash whose into label is backticked")
+    func refusesUnderscoredAndBackticked() {
+        let (rawText, raw) = expand("@TurnKey\nstruct K: Hashable, Sendable {\n    let a: Int\n    func _rawHashValue(seed: Int) -> Int { 0 }\n}")
+        #expect(raw == ["@TurnKey: a turn key's _rawHashValue(seed:) is generated by @TurnKey (#1169): remove it and normalize the value where it is made (lower-case a name, drop a field) instead; a key declares no member of that name, static or of another signature"], "\(raw)")
+        #expect(!rawText.contains("static func =="))
+        let (_, ticked) = expand("@TurnKey\nstruct K: Hashable, Sendable {\n    let a: Int\n    func hash(`into` hasher: inout Hasher) {}\n}")
+        #expect(ticked.contains { $0.contains("hash(into:) is generated by @TurnKey") }, "\(ticked)")
+    }
+
+    private static let needsHashable = "@TurnKey: a turn key states Hashable on its declaration, as its own entry or in a composition (not through a typealias or a refining protocol), so its == and hash are the generated ones; a conformance in a constrained extension would take that extension's instead"
+
+    @Test("Refused: a key whose declaration doesn't state Hashable, generic, nested in a generic type, or plain; and it writes nothing", arguments: [
+        "@TurnKey\nstruct K<T: Sendable>: Sendable { let x: T }",
+        "struct Outer<T: Hashable & Sendable> {\n    @TurnKey\n    struct K: Sendable { let t: T }\n}",
+        "extension Outer {\n    @TurnKey\n    struct K: Sendable { let t: Int }\n}",
+        "@TurnKey\nenum K: Sendable { case a }",
+        "@TurnKey\nstruct K: Equatable, Sendable { let a: Int }",
+        "@TurnKey\nstruct K: Other.Hashable, Sendable { let a: Int }",
+    ])
+    func needsHashable(source: String) {
+        let (text, messages) = expand(source)
+        #expect(messages == [Self.needsHashable], "\(source)")
+        #expect(!text.contains("static func =="))
+    }
+
+    @Test("Hashable stated as its own entry, in a composition, qualified, or backticked")
+    func statesHashable() {
+        for clause in ["Hashable, Sendable", "Hashable & Sendable", "Sendable & Hashable", "Swift.Hashable, Sendable", "Swift::Hashable, Sendable", "`Hashable`, Sendable"] {
+            let (_, messages) = expand("@TurnKey\nstruct K: \(clause) { let a: Int }")
+            #expect(messages.isEmpty, "\(clause): \(messages)")
+        }
+    }
+
+    @Test("Refused: a lazy property")
+    func refusesLazy() {
+        let (text, messages) = expand("@TurnKey\nstruct K: Hashable, Sendable {\n    lazy var a: Int = 1\n    let b: Int\n}")
+        #expect(messages == ["@TurnKey: a turn key has no lazy property: reading one mutates the value, and a key's == reads two values it can't change"])
+        #expect(!text.contains("static func =="))
+    }
+
+    @Test("A key's raw value isn't part of its equality: no check reads it")
+    func rawValueNotRead() {
+        let (raw, messages) = expand("@TurnKey\nenum K: String, Hashable, Sendable { case a = \"A\" }")
+        #expect(messages.isEmpty)
+        #expect(!raw.contains("rawValue"))
+    }
+
+    @Test("Refused: another project macro beside it, as on any PlainData type")
+    func refusesOtherMacro() {
+        let (_, messages) = expand("""
+            @TurnKey
+            @Payload
+            struct K: Hashable, Sendable { let raw: String }
+            """)
+        #expect(messages.contains { $0.hasPrefix("@Payload can't be on a turn key") })
+    }
+}

@@ -1,0 +1,6 @@
+# commit da54318b7c6e67dbec437d1ce0075d6f7e80fc67 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# P16: arm64 macOS 26.6.2, -O. Run: bash Notes/plans/probes/2026-12-05-chain-api/P16-turn-key-codegen.sh in an empty directory.
+struct ==          generated 16  synthesized 16
+struct hash(into:) generated 16  synthesized 16
+enum ==            generated 34  synthesized 34
+enum hash(into:)   generated 27  synthesized 27

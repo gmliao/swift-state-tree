@@ -53,6 +53,7 @@ struct MembershipModel {
     }
 
     @PlainData
+    @TurnKey
     enum Key: Hashable, Sendable {
         case txn(Int)
         case membership

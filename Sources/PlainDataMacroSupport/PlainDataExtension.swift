@@ -15,17 +15,25 @@ public enum PlainDataExtension {
     ///     when its type conforms through a payload protocol: that conformance is unconditional,
     ///     so a conditional witness couldn't satisfy it, and the parameters carry the constraint
     ///     themselves.
+    ///   - turnKey: `@TurnKey` (#1169): the conformance is `TurnKey`, a generic parameter is
+    ///     constrained to it, and a second witness, `_turnKeyCheck`, checks that every stored
+    ///     value is a `TurnKey`. `_plainDataCheck` keeps `PlainData`'s checks.
+    ///   - writesPlainDataWitness: false for `@TurnKey` beside `@PlainData`, which writes
+    ///     `_plainDataCheck` itself: the extension then holds `_turnKeyCheck` only.
     public static func build(
         of node: AttributeSyntax,
         attachedTo declaration: some DeclGroupSyntax,
         providingExtensionsOf type: some TypeSyntaxProtocol,
         conformingTo protocols: [TypeSyntax],
         constrainGenerics: Bool = true,
+        turnKey: Bool = false,
+        writesPlainDataWitness: Bool = true,
         in context: some MacroExpansionContext
     ) -> [ExtensionDeclSyntax] {
         let generics: GenericParameterClauseSyntax?
         var failed = false
         let checks: String
+        var keyChecks = ""
 
         if let structDecl = declaration.as(StructDeclSyntax.self) {
             generics = structDecl.genericParameterClause
@@ -33,10 +41,19 @@ public enum PlainDataExtension {
             // initial value; a state node's witness (`memberWitness`) isn't decoded from a client.
             checks = PlainDataWalk.checkLines(
                 structDecl.memberBlock.members, isEnum: false, refusesInitializedLet: true, failed: &failed, context)
+            if turnKey, !failed {
+                keyChecks = PlainDataWalk.checkLines(
+                    structDecl.memberBlock.members, isEnum: false, refusesInitializedLet: true,
+                    fieldCheck: PlainDataWalk.turnKeyField, failed: &failed, context)
+            }
         } else if let enumDecl = declaration.as(EnumDeclSyntax.self) {
             generics = enumDecl.genericParameterClause
             diagnoseSharedCaseNames(enumDecl.memberBlock.members, failed: &failed, context)
             checks = PlainDataWalk.checkLines(enumDecl.memberBlock.members, isEnum: true, failed: &failed, context)
+            if turnKey, !failed {
+                keyChecks = PlainDataWalk.checkLines(
+                    enumDecl.memberBlock.members, isEnum: true, fieldCheck: PlainDataWalk.turnKeyField, failed: &failed, context)
+            }
         } else {
             context.diagnose(Diagnostic(node: node, message: PlainDataDiagnostic.notValue))
             return []
@@ -61,9 +78,15 @@ public enum PlainDataExtension {
         let all = !named.isDisjoint(with: localTypeNames(members))
         let own = parameters.filter { all || named.contains(name(of: $0)) }.map(\.name.text)
         let enclosing = enclosingParameters(named: named, in: context).filter { !ownNames.contains(String($0.filter { $0 != "`" })) }
-        let constraints = constrainGenerics ? (own + enclosing).map { "\($0): SwiftStateTurns::PlainData" } : []
+        let protocolName = turnKey ? "SwiftStateTurns::TurnKey" : "SwiftStateTurns::PlainData"
+        let constraints = constrainGenerics ? (own + enclosing).map { "\($0): \(protocolName)" } : []
         let whereClause = constraints.isEmpty ? "" : " where " + constraints.joined(separator: ", ")
-        let conformance = protocols.isEmpty ? "" : ": SwiftStateTurns::PlainData"
+        // `@TurnKey` names both protocols: a macro's extension doesn't imply the inherited one.
+        // Beside `@PlainData`, that macro's extension names `PlainData`.
+        let conformances = turnKey && writesPlainDataWitness
+            ? ["SwiftStateTurns::PlainData", "SwiftStateTurns::TurnKey"]
+            : [protocolName]
+        let conformance = protocols.isEmpty ? "" : ": " + conformances.joined(separator: ", ")
         let access = witnessAccess(of: declaration, in: context)
         // A local function, not a closure: the compiler checks each statement of a function on
         // its own, so every field that isn't plain data gets its error, where a closure's body
@@ -76,12 +99,28 @@ public enum PlainDataExtension {
             \(checks)
             }
             """
+        let keyBody = keyChecks.isEmpty ? "" : """
+            @available(*, deprecated, message: "the @TurnKey checks; never called")
+            func check(_ value: inout Self) {
+            \(keyChecks)
+            }
+            """
+        let keyWitness = !turnKey ? "" : """
+
+                /// Compiled, never called: each line fails to compile unless the value it reads is a TurnKey.
+                \(access)static func _turnKeyCheck() {
+                    \(keyBody)
+                }
+            """
+        let plainDataWitness = !writesPlainDataWitness ? "" : """
+                /// Compiled, never called: each line fails to compile unless the value it reads is PlainData.
+                \(access)static func _plainDataCheck() {
+                    \(body)
+                }
+            """
         let decl: DeclSyntax = """
             extension \(type.trimmed)\(raw: conformance)\(raw: whereClause) {
-                /// Compiled, never called: each line fails to compile unless the value it reads is PlainData.
-                \(raw: access)static func _plainDataCheck() {
-                    \(raw: body)
-                }
+            \(raw: plainDataWitness)\(raw: keyWitness)
             }
             """
         guard let ext = decl.as(ExtensionDeclSyntax.self) else { return [] }
