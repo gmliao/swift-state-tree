@@ -1471,7 +1471,7 @@ extension TakeoverRetiresOldSessionTests {
     /// (possible since the queue is released while a join waits). The retired join's client
     /// gets the supersede's answer, as when the same supersede is found by the registration,
     /// not a counted "Join denied".
-    @Test("A takeover that retires a session between its admission and its end item: the first join is answered superseded, and the frame isn't counted against its connection")
+    @Test("A takeover that retires a session between its admission and its end item: the first join ends as the supersede (its 4017 close, no Join denied), and the frame isn't counted against its connection")
     func supersededBetweenAdmissionAndEnd() async throws {
         let log = EventLog()
         let (transport, router, manager) = try await retireRouter(disableBudget: true)
@@ -1495,10 +1495,17 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [second])
         outcome.open()
         await firstJoin.value
-        #expect(await log.waitFor("first says Join superseded by a newer join of the player"), "\(log.events)")
         await adapter.waitForOutboundIdleForTesting()
-        #expect(log.events.filter { $0.hasPrefix("first says") } == ["first says Join superseded by a newer join of the player"], "\(log.events)")
+        // The supersede's 4017 close went out when the takeover retired the session, with
+        // nothing queued before it, so the join's own answer finds the connection closed: the
+        // close is what the first client sees. What the end item decides is how the router
+        // treats the join: as the supersede (not a refusal of the frame), never "Join denied".
+        #expect(log.events.filter { $0.hasPrefix("first ") } == ["first close \(SessionClose.Code.superseded)"], "\(log.events)")
         #expect(await router.refusedHandshakeFramesForTesting(first) == 0, "the supersede was counted against the first connection")
+        // In this fixture the close's disconnect ends the router's attempt before the join's
+        // answer, so the router shows no difference; the adapter's own count does: the end
+        // item threw the supersede, it didn't answer the stale refusal.
+        #expect(await adapter.staleJoinAttemptsRefused == 0, "a superseded admission was answered as a stale refusal")
         #expect(await !adapter.joinEndStateForTesting(first).waiter)
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [second])
         await land.keeper.forceShutdown()
