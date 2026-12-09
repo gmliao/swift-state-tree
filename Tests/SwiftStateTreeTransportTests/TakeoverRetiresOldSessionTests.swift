@@ -338,3 +338,64 @@ extension TakeoverRetiresOldSessionTests {
         await container.keeper.forceShutdown()
     }
 }
+
+// MARK: - A waiting join doesn't hold the membership queue (#1097, I1)
+
+extension TakeoverRetiresOldSessionTests {
+    private func queueJoin(_ requestID: String, playerID: String) -> Data {
+        try! JSONEncoder().encode(TransportMessage.join(
+            requestID: requestID, landType: "retire", landInstanceId: "one",
+            playerID: playerID, deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+        ))
+    }
+
+    /// The land's membership queue orders a join's start and its end; it isn't held while the
+    /// keeper's join waits. Here the waiting join is a takeover parked behind the kick's leave,
+    /// which needs a tick nobody steps. Another player's join and a joined player's disconnect
+    /// both go through before that tick.
+    @Test("While a routed takeover waits for the leave's tick, another player's join is admitted and a joined player's disconnect runs its leave")
+    func aParkedTakeoverDoesNotHoldTheMembershipQueue() async throws {
+        let log = EventLog()
+        let (transport, router, manager) = try await retireRouter(manualTick: true)
+        let third = SessionID("s-third"), old = SessionID("s-old"), new = SessionID("s-new"), other = SessionID("s-other")
+        await transport.handleConnection(sessionID: third, connection: RetireConnection("third", log), authInfo: AuthenticatedInfo(playerID: "p3"))
+        await transport.handleIncomingMessage(sessionID: third, data: queueJoin("join-third", playerID: "p3"))
+        let landID = try #require(await router.getBoundLandID(for: third))
+        let container = try #require(await manager.getLand(landID: landID))
+        let keeper = container.keeper, adapter = container.transportAdapter
+        await keeper.stepTickOnce()
+        try #require(await log.waitFor("third join ok"))
+        await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
+        await keeper.stepTickOnce()
+        try #require(await log.waitFor("old join ok"))
+        // The takeover of p1, parked: no tick is stepped from here until the end.
+        await transport.handleConnection(sessionID: new, connection: RetireConnection("new", log), authInfo: retireToken)
+        let takeover = Task { await transport.handleIncomingMessage(sessionID: new, data: retireJoin("join-new")) }
+        try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }, "the takeover never waited for the kick's leave")
+        try #require(await keeper.playerCount() == 1, "control: only p3 has an entry while the takeover waits")
+
+        // Another player's join: its handler returns once the session is admitted.
+        await transport.handleConnection(sessionID: other, connection: RetireConnection("other", log), authInfo: AuthenticatedInfo(playerID: "p2"))
+        let otherJoin = Task { await transport.handleIncomingMessage(sessionID: other, data: queueJoin("join-other", playerID: "p2")) }
+        #expect(await withinHangBound { await otherJoin.value }, "p2's join waited behind the parked takeover")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p2")) == [other])
+        #expect(await keeper.playerCount() == 2, "p2 has no entry in the keeper")
+
+        // A joined player's disconnect: forwarded to the adapter, which runs the keeper's leave.
+        await transport.handleDisconnection(sessionID: third)
+        #expect(await withinHangBound { await router.waitForDisconnectForwardsForTesting() }, "p3's disconnect waited behind the parked takeover")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p3")).isEmpty)
+        #expect(await keeper.playerCount() == 1, "p3's entry is still in the keeper")
+        // The takeover is still waiting: nothing above stepped a tick.
+        #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1)
+
+        await keeper.stepTickOnce()
+        await takeover.value
+        await keeper.stepTickOnce()
+        #expect(await log.waitFor("new join ok"), "\(log.events)")
+        #expect(await log.waitFor("other join ok"), "\(log.events)")
+        #expect(await keeper.playerCount() == 2)
+        await keeper.forceShutdown()
+    }
+}
