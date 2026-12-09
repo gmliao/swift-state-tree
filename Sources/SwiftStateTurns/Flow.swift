@@ -379,7 +379,7 @@ package struct FlowRecord<M: FlowHost>: Sendable {
     /// when the engine files it and cleared when the wait is over. The instance's own wait is
     /// that registration and no other: not another wait of the same caller, key or payload
     /// (#1157, D47).
-    package var waitSerial: UInt64?
+    package var waitSerial: BarrierSerial?
     /// The wait's original deadline, kept when a wake files it again (MF-2), and its budget (the
     /// `rewaitFullTimeout` mutant's).
     package var waitDeadline: TurnInstant?
@@ -1648,11 +1648,11 @@ extension FlowHost {
         switch turn.registerWait(caller, on: key, holding: FlowWait.flow(id), limit: limit, countsLater: true) {
         case .waiting:
             // The registration just made: the record names it from here on.
-            record.waitSerial = turn.core.rt.nextBarrierSerial
+            record.waitSerial = turn.core.rt.lastBarrierSerial
             #if DEBUG
             // The lost-wait check watches this registration: its removal is journaled, whoever
             // removes it (`endLostWaits`).
-            if flows.rules == .all, flows.mutations.isEmpty { turn.core.rt.watchedBarriers.insert(turn.core.rt.nextBarrierSerial) }
+            if flows.rules == .all, flows.mutations.isEmpty { turn.core.rt.watchedBarriers.insert(turn.core.rt.lastBarrierSerial) }
             #endif
             flows.waitsToReport += 1
             return true
@@ -1902,6 +1902,7 @@ extension FlowSeamPassage: PlainData {
         }
     }
 }
+extension BarrierSerial: PlainData { @usableFromInline package static func _plainDataCheck() {} }
 extension FlowWaitFailure: PlainData { package static func _plainDataCheck() {} }
 extension FlowRules: PlainData { package static func _plainDataCheck() {} }
 extension FlowMutations: PlainData { package static func _plainDataCheck() {} }
@@ -2003,7 +2004,7 @@ extension TurnActor where M: FlowHost {
             core.staleActsRefused += 1
             return false
         }
-        guard mirrorOnly || (core.rt.open[request] != nil && core.rt.live[M.flowKey(seam.instance)] == seam.generation.raw) else {
+        guard mirrorOnly || (core.rt.open[request] != nil && core.rt.live[M.flowKey(seam.instance)] == seam.generation) else {
             core.staleActsRefused += 1
             return false
         }

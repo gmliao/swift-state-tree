@@ -45,6 +45,13 @@ FOLLOW_UP_REQUIRED='SwiftStateTurns.TurnCore.step(
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.scheduleContinuation(
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.settleQuiescence(
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.registerQuiescenceWaiter('
+# The deadline paths (a machine timer, a barrier wait's timeout, the sleeper's wake) are checked
+# on TimerBenchMachine, whose benches take them.
+TIMER_TYPES='TurnsBench\.(TimerBenchMachine|TimerBenchActor)'
+TIMER_REQUIRED='SwiftStateTurns.TurnCore.step(
+(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.runSegment(
+(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.timerWoke(
+(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.fireDeadline('
 # The mailbox's paths fold away on machines without mail; they are checked on TurnsMailboxBench's
 # MailBenchMachine, which takes them (a separate binary, so its machines don't merge with
 # TurnsBench's gated ones).
@@ -98,19 +105,28 @@ missing_in() {  # binary types required
     || { echo "check-turns-inlinable: FAILED: no $module symbols in $1" >&2; return 1; }
   # Identical specializations on two bench actors are folded into one `merged generic
   # specialization` symbol, named after one of them: it counts.
-  specialized="$(grep -E "^(merged )?generic specialization <[^>]*$2" <<<"$demangled" || true)"
+  # A generic specialization whose unused parameter the optimizer dropped is named
+  # `function signature specialization <Arg[1] = Dead> of generic specialization <…> of …`
+  # (`fireDeadline`'s `generation` on a machine without a mailbox): it counts too.
+  # `types` is matched as whole names, one of the specialization's type arguments (so
+  # `TimerBenchActor` doesn't match `TimerBenchActorShadow`), and the function is read right
+  # after that specialization's own `> of `, not anywhere on the line. An argument may hold one
+  # level of generic arguments (`GenericLand<GameState>`).
+  local arg='([^<>]|<[^<>]*>)*'
+  specialized="$(sed -nE "s/^(function signature specialization <$arg> of )?(merged )?generic specialization <($arg, )?$2(, $arg)?> of /@@/p" <<<"$demangled")"
   while IFS= read -r required; do
     [ -n "$required" ] || continue
-    grep -q -F -- "> of $required" <<<"$specialized" || echo "$required"
+    grep -q -F -- "@@$required" <<<"$specialized" || echo "$required"
   done <<<"$3"
 }
 
 binary="$(build_bench "$root" "$scratch")"
 missing="$(missing_in "$binary" "$BENCH_TYPES" "$REQUIRED")" || exit 1
 follow_up_missing="$(missing_in "$binary" "$FOLLOW_UP_TYPES" "$FOLLOW_UP_REQUIRED")" || exit 1
+timer_missing="$(missing_in "$binary" "$TIMER_TYPES" "$TIMER_REQUIRED")" || exit 1
 mailbox_binary="$(build_bench "$root" "$scratch" TurnsMailboxBench)"
 mailbox_missing="$(missing_in "$mailbox_binary" "$MAILBOX_TYPES" "$MAILBOX_REQUIRED")" || exit 1
-if [ -n "$missing$follow_up_missing$mailbox_missing" ]; then
+if [ -n "$missing$follow_up_missing$timer_missing$mailbox_missing" ]; then
   if [ -n "$missing" ]; then
     echo "check-turns-inlinable: FAILED: no specialization on BenchMachine/BenchActor for:"
     awk '{ print "  " $0 }' <<<"$missing"
@@ -118,6 +134,10 @@ if [ -n "$missing$follow_up_missing$mailbox_missing" ]; then
   if [ -n "$follow_up_missing" ]; then
     echo "check-turns-inlinable: FAILED: no specialization on FollowUpBenchMachine/FollowUpBenchActor for:"
     awk '{ print "  " $0 }' <<<"$follow_up_missing"
+  fi
+  if [ -n "$timer_missing" ]; then
+    echo "check-turns-inlinable: FAILED: no specialization on TimerBenchMachine/TimerBenchActor for:"
+    awk '{ print "  " $0 }' <<<"$timer_missing"
   fi
   if [ -n "$mailbox_missing" ]; then
     echo "check-turns-inlinable: FAILED: no specialization on MailBenchMachine/MailBenchActor for:"
@@ -184,16 +204,18 @@ if ! control_binary="$(build_bench "$control/package" "$control/build" 2>"$contr
 fi
 control_missing="$(missing_in "$control_binary" "$BENCH_TYPES" "$REQUIRED")" || exit 1
 control_follow_up_missing="$(missing_in "$control_binary" "$FOLLOW_UP_TYPES" "$FOLLOW_UP_REQUIRED")" || exit 1
+control_timer_missing="$(missing_in "$control_binary" "$TIMER_TYPES" "$TIMER_REQUIRED")" || exit 1
 if ! control_mailbox_binary="$(build_bench "$control/package" "$control/build" TurnsMailboxBench 2>>"$control/build.log")"; then
   echo "check-turns-inlinable: FAILED: the negative control's TurnsMailboxBench didn't build:"
   cat "$control/build.log"
   exit 1
 fi
 control_mailbox_missing="$(missing_in "$control_mailbox_binary" "$MAILBOX_TYPES" "$MAILBOX_REQUIRED")" || exit 1
-if [ "$control_missing" != "$REQUIRED" ] || [ "$control_follow_up_missing" != "$FOLLOW_UP_REQUIRED" ] || [ "$control_mailbox_missing" != "$MAILBOX_REQUIRED" ]; then
+if [ "$control_missing" != "$REQUIRED" ] || [ "$control_follow_up_missing" != "$FOLLOW_UP_REQUIRED" ] || [ "$control_timer_missing" != "$TIMER_REQUIRED" ] || [ "$control_mailbox_missing" != "$MAILBOX_REQUIRED" ]; then
   echo "check-turns-inlinable: FAILED: the negative control (no @inlinable) still has specializations for:"
   grep -v -x -F -f <(printf '%s\n' "$control_missing") <<<"$REQUIRED" | sed 's/^/  BenchMachine: /' || true
   grep -v -x -F -f <(printf '%s\n' "$control_follow_up_missing") <<<"$FOLLOW_UP_REQUIRED" | sed 's/^/  FollowUpBenchMachine: /' || true
+  grep -v -x -F -f <(printf '%s\n' "$control_timer_missing") <<<"$TIMER_REQUIRED" | sed 's/^/  TimerBenchMachine: /' || true
   grep -v -x -F -f <(printf '%s\n' "$control_mailbox_missing") <<<"$MAILBOX_REQUIRED" | sed 's/^/  MailBenchMachine: /' || true
   echo "(the check can't tell an inlinable step path from one that isn't)"
   exit 1
@@ -211,7 +233,7 @@ if [ -n "$adopter_missing" ]; then
   awk '{ print "  " $0 }' <<<"$adopter_missing"
   exit 1
 fi
-generic_missing="$(missing_in "$adopter_binary" 'ProbeLib\.GenericLand<ProbeApp\.GameState' "$ADOPTER_REQUIRED")" || exit 1
+generic_missing="$(missing_in "$adopter_binary" 'ProbeLib\.GenericLand<ProbeApp\.GameState>' "$ADOPTER_REQUIRED")" || exit 1
 if [ "$generic_missing" != "$ADOPTER_REQUIRED" ]; then
   echo "check-turns-inlinable: FAILED: the negative control (G, a generic actor from the library) has specializations for:"
   grep -v -x -F -f <(printf '%s\n' "$generic_missing") <<<"$ADOPTER_REQUIRED" | sed 's/^/  /' || true
@@ -231,7 +253,7 @@ fi
 # in the build where the detector runs: its `main` sets `TurnDiagnostics.unspecializedStepMode`
 # to `.fatal`, so a keeper core that ran unspecialized would stop it.
 keeper_binary="$(build_bench "$root" "$scratch" KeeperStepBench)"
-keeper_missing="$(missing_in "$keeper_binary" 'SwiftStateTree\.(LiveLandTurns|KeeperModel)[,>]' "$KEEPER_REQUIRED")" || exit 1
+keeper_missing="$(missing_in "$keeper_binary" 'SwiftStateTree\.(LiveLandTurns|KeeperModel)' "$KEEPER_REQUIRED")" || exit 1
 if [ -n "$keeper_missing" ]; then
   echo "check-turns-inlinable: FAILED: the keeper's step path isn't specialized on LiveLandTurns/KeeperModel for:"
   awk '{ print "  " $0 }' <<<"$keeper_missing"

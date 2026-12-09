@@ -169,7 +169,7 @@ actor FlowProbeActor: TurnActor {
     func cancel(onNextFlush task: Task<Int, any Error>) { cancelOnFlush = task }
 
     #if DEBUG
-    // The deadline hook is the core's debug-only seam (`onDeadlineClosedForTesting`), so these
+    // The deadline hook is the core's debug-only seam (`hooks.onDeadlineClosedForTesting`), so these
     // helpers and the cases that use them exist in debug builds only (rev 0.3.5, MF-2).
 
     /// An act for `seam` from this actor's own executor, between steps (a synchronous
@@ -179,8 +179,8 @@ actor FlowProbeActor: TurnActor {
         // Not `unowned`: an Asserts toolchain's SIL verifier refuses an unowned capture as the
         // isolated argument of `flowAct` (Windows CI, 6.4.3+Asserts). Not `weak`: the closure
         // would lose the actor's isolation.
-        core.onDeadlineClosedForTesting = { _ in
-            self.core.onDeadlineClosedForTesting = nil
+        core.hooks.onDeadlineClosedForTesting = { _ in
+            self.core.hooks.onDeadlineClosedForTesting = nil
             self.noteAct(self.flowAct(seam) {})
         }
     }
@@ -188,7 +188,7 @@ actor FlowProbeActor: TurnActor {
     /// Calls `hook` right after the next deadline closes its request, before its abandonment.
     /// The hook must not capture this actor strongly (the core holds it).
     func onDeadlineClosed(_ hook: @escaping @Sendable (RequestID) -> Void) {
-        core.onDeadlineClosedForTesting = hook
+        core.hooks.onDeadlineClosedForTesting = hook
     }
     #endif
 

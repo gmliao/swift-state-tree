@@ -158,7 +158,7 @@ extension TurnActor {
         let core = self.core
         guard TurnCore<M>.usesMailbox else { return }
         core.noteDispatch()
-        core.onEntryBoundaryForTesting?()
+        core.hooks.onEntryBoundaryForTesting?()
     }
 
     // MARK: The mailbox
@@ -208,8 +208,8 @@ extension TurnActor {
         case .remainderWake: core.ownJobStartsForTesting.remainderWakes &+= 1
         }
         #if DEBUG
-        if case .edgeWake = kind, let hold = core.onEdgeWakeHoldForTesting?() { await hold() }
-        if case .continuation = kind, let hold = core.onContinuationHoldForTesting?() { await hold() }
+        if case .edgeWake = kind, let hold = core.hooks.onEdgeWakeHoldForTesting?() { await hold() }
+        if case .continuation = kind, let hold = core.hooks.onContinuationHoldForTesting?() { await hold() }
         #endif
         if takesOwnJobYield(core) { await Task.yield() }
         switch kind {
@@ -226,7 +226,7 @@ extension TurnActor {
     /// while a remainder wake is pending.
     @inlinable func mailboxWoke(remainder: Bool = false) {
         let core = self.core
-        core.onMailboxWakeForTesting?()
+        core.hooks.onMailboxWakeForTesting?()
         if remainder { core.mailboxWakeScheduled = false }
         if let mailbox = core.mailbox, mailbox.isEmpty { core.counters.emptyMailboxWakes += 1 }
         // A replay's mail comes from its record only, never from a wake: a replayed `flush` that
@@ -277,7 +277,7 @@ extension TurnActor {
         let core = self.core
         if core.mailBudget == 0 { return false }
         let watermark = mailbox.watermark
-        core.onMailboxCheckForTesting?()
+        core.hooks.onMailboxCheckForTesting?()
         var stepped = false
         while core.mailBudget > 0, let mail = mailbox.removeHead(atOrBelow: watermark) {
             core.mailBudget -= 1
@@ -376,7 +376,7 @@ extension TurnActor {
         guard let waiter = core.waiters.removeValue(forKey: id) else { return }
         _ = core.rt.withdraw(caller: id)
         core.counters.cancelledCalls += 1
-        core.onResumeForTesting?(id)
+        core.hooks.onResumeForTesting?(id)
         waiter.resume(throwing: CancellationError())
     }
 
@@ -452,7 +452,7 @@ extension TurnActor {
     }
 
     /// An effect's result. Never gated by `close`: only by its request being open.
-    @inlinable func complete(_ id: RequestID?, _ input: M.Input?, incarnation: UInt64) {
+    @inlinable func complete(_ id: RequestID?, _ input: M.Input?, incarnation: Incarnation) {
         let core = self.core
         guard core.incarnation == incarnation else {
             core.counters.foreignCompletions += 1
@@ -517,7 +517,7 @@ extension TurnActor {
     /// first and, on every `TurnCore.ownJobYieldBudget`-th one, yields here, on the actor, before
     /// `timerWoke` reads anything. A hop that a re-arm superseded during the yield is dropped by
     /// `timerWoke`'s generation check; its charge counts, since the job ran.
-    @inlinable func timerWokeJob(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) async -> TurnInstant? {
+    @inlinable func timerWokeJob(_ target: TurnInstant, generation: SleeperGeneration, incarnation: Incarnation) async -> TurnInstant? {
         let core = self.core
         core.ownJobStartsForTesting.timerHops &+= 1
         if takesOwnJobYield(core) { await Task.yield() }
@@ -536,7 +536,7 @@ extension TurnActor {
     /// work queued on the actor can run before it. A compaction check runs before the due list
     /// is taken and after it is stepped, never while a due entry is outside the heap, so the
     /// stale count never under-counts.
-    @inlinable func timerWoke(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) -> TurnInstant? {
+    @inlinable func timerWoke(_ target: TurnInstant, generation: SleeperGeneration, incarnation: Incarnation) -> TurnInstant? {
         let core = self.core
         guard core.incarnation == incarnation else {
             core.counters.foreignCompletions += 1
@@ -547,11 +547,11 @@ extension TurnActor {
         // every entry.
         guard core.sleeperGeneration == generation else {
             core.supersededWakesForTesting &+= 1
-            core.onTimerWakeForTesting?(true)
+            core.hooks.onTimerWakeForTesting?(true)
             return nil
         }
         core.timerWakesForTesting &+= 1
-        core.onTimerWakeForTesting?(false)
+        core.hooks.onTimerWakeForTesting?(false)
         core.compactDeadlinesIfStale()
         core.sleeperAwake = true
         // The due list is taken first: an entry a step arms during this wake isn't due in it,
@@ -641,7 +641,7 @@ extension TurnActor {
     ///
     /// `taken`: the wake took this entry's mail before it read the due list, and nothing has
     /// stepped since, so the entry is live and goes straight to its boundary.
-    @inlinable func fireDeadline(_ entry: DeadlineEntry, generation: UInt64, taken: Bool) {
+    @inlinable func fireDeadline(_ entry: DeadlineEntry, generation: SleeperGeneration, taken: Bool) {
         let core = self.core
         if !taken {
             let stale: TurnDiagnostic = entry.kind == .request ? .staleDeadline : .staleTimer
@@ -670,15 +670,15 @@ extension TurnActor {
         if TurnCore<M>.usesMailbox { entryBoundary() }
         switch entry.kind {
         case .timer:
-            // Live: `timerKeys` holds only current generations, so both lookups succeed.
-            if let key = core.rt.timerKeys.removeValue(forKey: entry.ticket),
+            // Live: `keyTimers` holds only current tickets, so both lookups succeed.
+            if let key = core.rt.keyTimers.cancel(TimerTicket(raw: entry.ticket)),
                let armed = core.rt.timers.removeValue(forKey: key) {
                 core.step(armed.input, caller: nil)
             }
         case .barrier:
-            // Live: only the matching generation is consumed; a re-wait has a fresh one.
+            // Live: only the matching ticket is consumed; a re-wait has a fresh one.
             // Its entry has left the heap already, so the removal counts nothing stale.
-            if let caller = core.rt.barrierTimers[entry.ticket], let waiting = core.rt.removeBarrier(caller, fired: true) {
+            if let caller = core.rt.barrierTimers.owner(ofRaw: entry.ticket), let waiting = core.rt.removeBarrier(caller, fired: true) {
                 core.rt.settling[caller] = Settling(answer: nil)
                 core.stepWaitEnded(caller, waiting, .timedOut)
             }
@@ -687,7 +687,7 @@ extension TurnActor {
             if core.rt.open[id] != nil {
                 core.rt.closeRequest(id, .deadline)
                 #if DEBUG
-                core.onDeadlineClosedForTesting?(id)
+                core.hooks.onDeadlineClosedForTesting?(id)
                 #endif
             } else {
                 // A follow-up's gate deadline: the follow-up closes unrun.
@@ -699,10 +699,29 @@ extension TurnActor {
         runSegment()
     }
 
-    /// Arms a deadline entry on the core's one timer, after the step that made it was flushed.
-    /// A sleeper is started when there is none, or re-armed when the entry is due before the
-    /// instant it sleeps until and no wake is being serviced (that wake returns the next target).
-    @inlinable func armDeadline(_ instant: TurnInstant, ticket: UInt64, kind: DeadlineKind) {
+    // The three arms below push a deadline entry on the core's one timer, after the step that
+    // made it was flushed. A sleeper is started when there is none, or re-armed when the entry
+    // is due before the instant it sleeps until and no wake is being serviced (that wake
+    // returns the next target).
+
+    /// A request's deadline, or a follow-up gate's.
+    @inlinable func armDeadline(_ instant: TurnInstant, request id: RequestID) {
+        pushDeadline(instant, ticket: id.raw, kind: .request)
+    }
+
+    /// A machine timer's fire.
+    @inlinable func armDeadline(_ instant: TurnInstant, timer ticket: TimerTicket<M.Key>) {
+        pushDeadline(instant, ticket: ticket.raw, kind: .timer)
+    }
+
+    /// A barrier wait's timeout.
+    @inlinable func armDeadline(_ instant: TurnInstant, timeout ticket: TimerTicket<InputID>) {
+        pushDeadline(instant, ticket: ticket.raw, kind: .barrier)
+    }
+
+    /// The three arms' body. The heap entry carries its ticket raw beside its kind; the arms
+    /// above are where a typed ticket and its kind are paired, so call one of them.
+    @inlinable func pushDeadline(_ instant: TurnInstant, ticket: UInt64, kind: DeadlineKind) {
         let core = self.core
         // Not during a wake: its due entries are outside the heap and still counted.
         if !core.sleeperAwake { core.compactDeadlinesIfStale() }
@@ -726,7 +745,7 @@ extension TurnActor {
     /// the step that happened to arm the first one.
     @inlinable func startSleeper(until instant: TurnInstant) {
         let core = self.core
-        core.sleeperGeneration &+= 1
+        core.sleeperGeneration.advance()
         core.sleeperTarget = instant
         core.sleeperStartsForTesting &+= 1
         let generation = core.sleeperGeneration
@@ -751,7 +770,7 @@ extension TurnActor {
     @inlinable func continueBatch() {
         let core = self.core
         core.continuationScheduled = false
-        core.onContinuationJobForTesting?()
+        core.hooks.onContinuationJobForTesting?()
         if TurnCore<M>.usesMailbox {
             // The follow-ups due at the job's start, captured before the mailbox's take: an
             // `.afterBatch` follow-up a mail arms becomes due after this, so it steps in the
@@ -816,7 +835,7 @@ extension TurnActor {
     /// which re-checks that this arm is still pending (the result's step may have consumed it,
     /// ended its key or called `endAll`). A gate whose follow-up was already consumed or closed
     /// reports `.staleFollowUp`; its result still steps, and may arm new work.
-    @inlinable func gateReturned(_ id: RequestID, _ input: M.Input?, incarnation: UInt64) {
+    @inlinable func gateReturned(_ id: RequestID, _ input: M.Input?, incarnation: Incarnation) {
         let core = self.core
         guard core.incarnation == incarnation else {
             core.counters.foreignCompletions += 1
@@ -908,7 +927,7 @@ extension TurnActor {
             waiter.continuation.resume(returning: true)
             return
         }
-        core.onQuiescenceRegistrationForTesting?()
+        core.hooks.onQuiescenceRegistrationForTesting?()
         core.quiescenceWaiters[id] = waiter
     }
 
@@ -1021,7 +1040,7 @@ extension TurnActor {
         var mailLeft = false
         if TurnCore<M>.usesMailbox, let mailbox = core.mailbox {
             #if DEBUG
-            core.onBeforeCloseCheckForTesting?()
+            core.hooks.onBeforeCloseCheckForTesting?()
             #endif
             if core.tookMailThisSpan {
                 core.tookMailThisSpan = false
@@ -1037,7 +1056,7 @@ extension TurnActor {
         #endif
         if TurnCore<M>.usesMailbox, mailLeft, !core.mailboxWakeScheduled {
             core.mailboxWakeScheduled = true
-            let hold = core.onRemainderWakeForTesting?()
+            let hold = core.hooks.onRemainderWakeForTesting?()
             Task {
                 await hold?()
                 await self.ownJob(.remainderWake)
@@ -1067,7 +1086,7 @@ extension TurnActor {
                 for (caller, result) in replies {
                     if TurnCore<M>.usesBarriers, claimForBarrier(caller, result) { continue }
                     if let waiter = core.waiters.removeValue(forKey: caller) {
-                        core.onResumeForTesting?(caller)
+                        core.hooks.onResumeForTesting?(caller)
                         waiter.resume(with: result)
                     }
                 }
@@ -1080,7 +1099,7 @@ extension TurnActor {
                 for (caller, result) in released {
                     core.rt.releasing.remove(caller)
                     if let waiter = core.waiters.removeValue(forKey: caller) {
-                        core.onResumeForTesting?(caller)
+                        core.hooks.onResumeForTesting?(caller)
                         waiter.resume(with: result)
                     }
                 }
@@ -1116,22 +1135,19 @@ extension TurnActor {
                 }
                 progressed = true
             }
-            if !core.rt.timersToArm.isEmpty {
-                var timers: [PendingTimer<M>] = []
-                swap(&timers, &core.rt.timersToArm)
-                for timer in timers where core.rt.timers[timer.key]?.generation == timer.generation {
-                    armDeadline(timer.instant, ticket: timer.generation, kind: .timer)
+            if !core.rt.keyTimers.staged.isEmpty {
+                // One replaced or dropped in the step that armed it isn't armed.
+                for timer in core.rt.keyTimers.takeStaged() where core.rt.keyTimers.owner(ofRaw: timer.ticket.raw) != nil {
+                    armDeadline(timer.instant, timer: timer.ticket)
                 }
                 progressed = true
             }
-            if TurnCore<M>.usesBarriers, !core.rt.barrierTimersToArm.isEmpty {
-                var timers: [(UInt64, TurnInstant)] = []
-                swap(&timers, &core.rt.barrierTimersToArm)
+            if TurnCore<M>.usesBarriers, !core.rt.barrierTimers.staged.isEmpty {
                 // One whose wait ended in the step that armed it isn't armed.
-                for (generation, instant) in timers {
-                    guard let caller = core.rt.barrierTimers[generation] else { continue }
+                for timer in core.rt.barrierTimers.takeStaged() {
+                    guard let caller = core.rt.barrierTimers.owner(ofRaw: timer.ticket.raw) else { continue }
                     core.rt.barrierWaiters[caller]?.armed = true
-                    armDeadline(instant, ticket: generation, kind: .barrier)
+                    armDeadline(timer.instant, timeout: timer.ticket)
                 }
                 progressed = true
             }
@@ -1224,7 +1240,7 @@ extension TurnActor {
             if core.rt.open[id] != nil { core.workers[id] = worker } else { worker.cancel() }
         }
         if let id, let instant = pending.deadline, core.rt.open[id] != nil {
-            armDeadline(instant, ticket: id.raw, kind: .request)
+            armDeadline(instant, request: id)
         }
     }
 
@@ -1246,7 +1262,7 @@ extension TurnActor {
             self.gateReturned(id, input, incarnation: incarnation)
         }
         if let instant = pending.deadline {
-            armDeadline(instant, ticket: id.raw, kind: .request)
+            armDeadline(instant, request: id)
         }
     }
 }

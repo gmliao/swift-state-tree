@@ -19,7 +19,7 @@ actor BarrierActor: TurnActor {
         core.onDiagnostic = { event in fixture.observe(event) }
         // Each resume, from inside the segment: which payload's caller, and the machine's last
         // log line then (so a check sees whether its hook had stepped).
-        core.onResumeForTesting = { [unowned core] id in
+        core.hooks.onResumeForTesting = { [unowned core] id in
             let (payload, last) = core.read { m in (m.callers.first { $0.value == id }?.key ?? -1, m.log.last ?? "") }
             fixture.record("resume \(payload) after \(last)")
         }
