@@ -9,7 +9,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
-@testable import SwiftStateTreeTransport
+@_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
 private struct RetireJoinRefused: Error {}
@@ -22,6 +22,14 @@ struct RetireLoaded: ResolverOutput {}
 private enum RetireHeldLoads {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
+
+    static func replaceGate(for sessionID: SessionID) -> TestGate {
+        lock.withLock {
+            let gate = TestGate()
+            gates[sessionID.rawValue] = gate
+            return gate
+        }
+    }
 
     static func gate(for sessionID: SessionID) -> TestGate {
         lock.withLock {
@@ -63,7 +71,10 @@ private actor RetireConnection: WebSocketConnection {
         }
         switch message.payload {
         case .joinResponse(let payload): log.append("\(name) join \(payload.success ? "ok" : "failed")")
-        case .error(let payload): log.append("\(name) error \(payload.code)")
+        case .error(let payload):
+            log.append("\(name) error \(payload.code)")
+            // The message too, on a line of its own: two answers can share a code.
+            log.append("\(name) says \(payload.message)")
         default: log.append("\(name) frame")
         }
     }
@@ -82,34 +93,59 @@ private func retireJoin(_ requestID: String) -> Data {
     ))
 }
 
-/// A router over tickless lands of the type "retire": OnJoin has a resolver, so a join can fail
-/// after its kick.
-private func retireRouter(manualTick: Bool = false) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
-    let transport = WebSocketTransport()
-    let registry = try LandTypeRegistry<RouterTestState>(
-        landFactory: { _, _ in
-            Land("retire", using: RouterTestState.self) {
-                if manualTick {
-                    Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
-                }
-                Rules {
-                    OnJoin(resolvers: RetireLoadResolver.self) { state, _, ctx in
-                        state.players[ctx.playerID] = ctx.sessionID.rawValue
-                    }
-                    OnLeave { state, ctx in
-                        state.players.removeValue(forKey: ctx.playerID)
-                    }
+/// The land of `retireRouter`, by itself: a replay builds the same definition.
+private func retireLand(manualTick: Bool = false, deny: Bool = false, cancelOnJoin: Bool = false, cancelCanJoin: Bool = false) -> LandDefinition<RouterTestState> {
+    Land("retire", using: RouterTestState.self) {
+        if manualTick {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
+        Rules {
+            if deny {
+                CanJoin(resolvers: RetireLoadResolver.self) { _, _, _, _ in .deny(reason: "refused") }
+            }
+            if cancelCanJoin {
+                // CanJoin's resolver fails with a cancellation of its own (not for a session
+                // whose ID starts with "pass").
+                CanJoin(resolvers: CancelOnJoin.self) { _, session, _, _ in .allow(playerID: PlayerID(session.playerID)) }
+            }
+            if cancelOnJoin {
+                // OnJoin's resolver waits on the session's gate, then fails with a
+                // cancellation: a failure after the insert that reads like a cancel.
+                OnJoin(resolvers: CancelOnJoin.self) { state, _, ctx in
+                    state.players[ctx.playerID] = ctx.sessionID.rawValue
                 }
             }
-        },
+            if !cancelOnJoin {
+                OnJoin(resolvers: RetireLoadResolver.self) { state, _, ctx in
+                    state.players[ctx.playerID] = ctx.sessionID.rawValue
+                }
+            }
+            OnLeave { state, ctx in
+                state.players.removeValue(forKey: ctx.playerID)
+            }
+        }
+    }
+}
+
+/// A router over tickless lands of the type "retire": OnJoin has a resolver, so a join can fail
+/// after its kick.
+private func retireRouter(manualTick: Bool = false, disableBudget: Bool = false, deny: Bool = false, cancelOnJoin: Bool = false, cancelCanJoin: Bool = false, recording: Bool = false) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
+    let transport = WebSocketTransport()
+    let registry = try LandTypeRegistry<RouterTestState>(
+        landFactory: { _, _ in retireLand(manualTick: manualTick, deny: deny, cancelOnJoin: cancelOnJoin, cancelCanJoin: cancelCanJoin) },
         initialStateFactory: { _, _ in RouterTestState() }
     )
     let manager = LandManager<RouterTestState>(
         landFactory: { registry.getLandDefinition(landType: $0.landType, landID: $0) },
         initialStateFactory: { registry.initialStateFactory($0.landType, $0) },
-        transport: transport
+        transport: transport,
+        enableLiveStateHashRecording: recording
     )
-    let router = LandRouter<RouterTestState>(landManager: manager, landTypeRegistry: registry, transport: transport, allowAutoCreateOnJoin: true)
+    let router = LandRouter<RouterTestState>(
+        landManager: manager, landTypeRegistry: registry, transport: transport,
+        allowAutoCreateOnJoin: true, maxRefusedHandshakeFrames: 8
+    )
+    if disableBudget { await router.setJoinTimeoutForTesting(.zero) }
     await transport.setDelegate(router)
     return (transport, router, manager)
 }
@@ -271,8 +307,11 @@ extension TakeoverRetiresOldSessionTests {
 extension TakeoverRetiresOldSessionTests {
     /// A tick land with p1 joined as "s-old" through the router, and a takeover by `new` parked
     /// in the keeper's join behind the kick's leave, which needs a tick nobody stepped.
-    private func parkedRoutedTakeover(by new: SessionID, _ log: EventLog) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandContainer<RouterTestState>, Task<Void, Never>) {
-        let (transport, router, manager) = try await retireRouter(manualTick: true)
+    private func parkedRoutedTakeover(
+        by new: SessionID, _ log: EventLog, disableBudget: Bool = false,
+        beforeTakeover: (@Sendable (LandRouter<RouterTestState>) async -> Void)? = nil
+    ) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandContainer<RouterTestState>, Task<Void, Never>) {
+        let (transport, router, manager) = try await retireRouter(manualTick: true, disableBudget: disableBudget)
         let old = SessionID("s-old")
         await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
         await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
@@ -281,6 +320,7 @@ extension TakeoverRetiresOldSessionTests {
         await container.keeper.stepTickOnce()
         try #require(await log.waitFor("old join ok"))
         try #require(await container.transportAdapter.getPlayerSlot(for: PlayerID("p1")) != nil)
+        await beforeTakeover?(router)
         await transport.handleConnection(sessionID: new, connection: RetireConnection("new", log), authInfo: retireToken)
         let join = Task { await transport.handleIncomingMessage(sessionID: new, data: retireJoin("join-new")) }
         try #require(await withinHangBound { await container.keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }, "the takeover never waited for the kick's leave")
@@ -292,7 +332,7 @@ extension TakeoverRetiresOldSessionTests {
     @Test("A takeover on a tick land that fails after the kick's leave applied: JOIN_DENIED, the OnLeave applied, and the player's slot is released")
     func failedTakeoverOnATickLand() async throws {
         let log = EventLog()
-        let (_, _, container, join) = try await parkedRoutedTakeover(by: SessionID("bad-new"), log)
+        let (_, _, container, join) = try await parkedRoutedTakeover(by: SessionID("bad-new"), log, disableBudget: true)
         let adapter = container.transportAdapter
         #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) != nil, "the slot is kept while the takeover is in flight")
         try #require(await log.waitFor("old close \(SessionClose.Code.superseded)"), "\(log.events)")
@@ -313,28 +353,1480 @@ extension TakeoverRetiresOldSessionTests {
         await container.keeper.forceShutdown()
     }
 
-    /// The bound of a parked takeover on the routed path: it holds the land's membership queue
-    /// until the kick's leave applies, at the next tick. Nothing ends it sooner: the joining
-    /// connection's disconnect is taken by the router at once, and the keeper's join still waits
-    /// for the tick. At that tick the join ends with no player, no session and no slot.
-    @Test("A routed takeover whose connection drops while it waits for the leave's tick: the join ends at that tick, and the player has no session, entry or slot")
+    /// A parked takeover on the routed path ends when its connection drops, without the tick
+    /// (#1097, I1): the router's disconnect ends the attempt, which cancels the keeper's join
+    /// where it waits. The kick's leave still applies at the next tick; the join is gone by then.
+    @Test("A routed takeover whose connection drops while it waits for the leave's tick: the join ends before that tick, and the player has no session, entry or slot")
     func routedTakeoverDroppedWhileParked() async throws {
         let log = EventLog()
         let new = SessionID("s-new")
-        let (transport, router, container, join) = try await parkedRoutedTakeover(by: new, log)
+        let (transport, router, container, join) = try await parkedRoutedTakeover(by: new, log, disableBudget: true)
         let adapter = container.transportAdapter
         await transport.handleDisconnection(sessionID: new)
         #expect(await !router.isJoining(new), "the router still counts the dropped connection as joining")
-        // The stated bound: the keeper's join is still parked until the tick.
-        #expect(await container.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1)
-        await container.keeper.stepTickOnce()
-        await join.value
+        // No tick was stepped: the join's handler returns, and nothing waits for the leave.
+        #expect(await withinHangBound { await join.value }, "the dropped connection's join waited for the tick")
         #expect(await container.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
+        await router.waitForDisconnectForwardsForTesting()
+        await container.keeper.stepTickOnce()
         #expect(!log.events.contains("new join ok"), "\(log.events)")
         #expect(await container.keeper.playerCount() == 0, "the dropped connection's join left a player with no session")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
         #expect(await !adapter.isJoined(sessionID: new))
         #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == nil, "the player's slot outlived the abandoned takeover")
         await container.keeper.forceShutdown()
+    }
+}
+
+// MARK: - A waiting join doesn't hold the membership queue (#1097, I1)
+
+extension TakeoverRetiresOldSessionTests {
+    private func queueJoin(_ requestID: String, playerID: String) -> Data {
+        try! JSONEncoder().encode(TransportMessage.join(
+            requestID: requestID, landType: "retire", landInstanceId: "one",
+            playerID: playerID, deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+        ))
+    }
+
+    /// The land's membership queue orders a join's start and its end; it isn't held while the
+    /// keeper's join waits. Here the waiting join is a takeover parked behind the kick's leave,
+    /// which needs a tick nobody steps. Another player's join and a joined player's disconnect
+    /// both go through before that tick.
+    @Test("While a routed takeover waits for the leave's tick, another player's join is admitted and a joined player's disconnect runs its leave")
+    func aParkedTakeoverDoesNotHoldTheMembershipQueue() async throws {
+        let log = EventLog()
+        let (transport, router, manager) = try await retireRouter(manualTick: true, disableBudget: true)
+        let third = SessionID("s-third"), old = SessionID("s-old"), new = SessionID("s-new"), other = SessionID("s-other")
+        await transport.handleConnection(sessionID: third, connection: RetireConnection("third", log), authInfo: AuthenticatedInfo(playerID: "p3"))
+        await transport.handleIncomingMessage(sessionID: third, data: queueJoin("join-third", playerID: "p3"))
+        let landID = try #require(await router.getBoundLandID(for: third))
+        let container = try #require(await manager.getLand(landID: landID))
+        let keeper = container.keeper, adapter = container.transportAdapter
+        await keeper.stepTickOnce()
+        try #require(await log.waitFor("third join ok"))
+        await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
+        await keeper.stepTickOnce()
+        try #require(await log.waitFor("old join ok"))
+        // The takeover of p1, parked: no tick is stepped from here until the end.
+        await transport.handleConnection(sessionID: new, connection: RetireConnection("new", log), authInfo: retireToken)
+        let takeover = Task { await transport.handleIncomingMessage(sessionID: new, data: retireJoin("join-new")) }
+        try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }, "the takeover never waited for the kick's leave")
+        try #require(await keeper.playerCount() == 1, "control: only p3 has an entry while the takeover waits")
+
+        // Another player's join: its handler returns once the session is admitted.
+        await transport.handleConnection(sessionID: other, connection: RetireConnection("other", log), authInfo: AuthenticatedInfo(playerID: "p2"))
+        let otherJoin = Task { await transport.handleIncomingMessage(sessionID: other, data: queueJoin("join-other", playerID: "p2")) }
+        #expect(await withinHangBound { await otherJoin.value }, "p2's join waited behind the parked takeover")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p2")) == [other])
+        #expect(await keeper.playerCount() == 2, "p2 has no entry in the keeper")
+
+        // A joined player's disconnect: forwarded to the adapter, which runs the keeper's leave.
+        await transport.handleDisconnection(sessionID: third)
+        #expect(await withinHangBound { await router.waitForDisconnectForwardsForTesting() }, "p3's disconnect waited behind the parked takeover")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p3")).isEmpty)
+        #expect(await keeper.playerCount() == 1, "p3's entry is still in the keeper")
+        // The takeover is still waiting: nothing above stepped a tick.
+        #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1)
+
+        await keeper.stepTickOnce()
+        await takeover.value
+        await keeper.stepTickOnce()
+        #expect(await log.waitFor("new join ok"), "\(log.events)")
+        #expect(await log.waitFor("other join ok"), "\(log.events)")
+        #expect(await keeper.playerCount() == 2)
+        await keeper.forceShutdown()
+    }
+}
+extension TakeoverRetiresOldSessionTests {
+    private func direct(recording: Bool = false, tick: Bool = false) async -> (LandKeeper<RouterTestState>, TransportAdapter<RouterTestState>, WebSocketTransport) {
+        let definition = Land("direct", using: RouterTestState.self) {
+            if tick { Lifetime { Tick(every: .seconds(3600)) { _, _ in } } }
+            Rules {
+                OnJoin(resolvers: RetireLoadResolver.self) { state, _, _ in state.count += 1 }
+                OnLeave { state, _ in state.count *= 10 }
+            }
+        }
+        let keeper = LandKeeper(definition: definition, initialState: RouterTestState(),
+                                enableLiveStateHashRecording: recording, autoStartLoops: false)
+        let transport = WebSocketTransport()
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "direct")
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        return (keeper, adapter, transport)
+    }
+
+    @Test("A drain answers a join parked on a takeover's leave: JOIN_DENIED, and nothing of the attempt is left")
+    func drainParked() async throws {
+        let log = EventLog(), id = SessionID("drain")
+        let (_, _, land, join) = try await parkedRoutedTakeover(by: id, log, disableBudget: true)
+        let keeper = land.keeper, adapter = land.transportAdapter, player = PlayerID("p1")
+        try #require(await adapter.joinBookkeepingForTesting(id).expectedAdmission)
+        await keeper.forceShutdown()
+        await join.value
+        // The error goes out through the session's writer: the handler's return doesn't mean
+        // the connection has it yet.
+        #expect(await log.waitFor("new error JOIN_DENIED"), "\(log.events)")
+        #expect(log.events.filter { $0.hasPrefix("new error") } == ["new error JOIN_DENIED"], "\(log.events)")
+        #expect(await keeper.leaveEndWaiterCountForTesting(player) == 0)
+        #expect(await keeper.playerCount() == 0)
+        #expect(await adapter.teardownTicketEnds == 1)
+        #expect(await adapter.sessionTicketForTesting(id) == nil)
+        #expect(await adapter.getPlayerSlot(for: player) == nil)
+        #expect(await !adapter.joinBookkeepingForTesting(id).expectedAdmission)
+    }
+
+    @Test("A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered")
+    func teardownStateTwo() async throws {
+        let (keeper, adapter, transport) = await direct()
+        let id = SessionID("teardown"), client = ClientID("c"), player = PlayerID("p")
+        let returned = TestGate()
+        defer { returned.open() }
+        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
+                                        sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
+        }
+        try #require(await returned.waitForArrivals(1))
+        try #require(await adapter.admittedNotRegisteredForTesting(id))
+        await adapter.endSessionTicketsForTeardown()
+        try #require(await adapter.sessionTicketForTesting(id) == nil)
+        returned.open()
+        // The admission's ticket ended before the join's end registered it: the end answers
+        // what ended it, the flip waiter's failure, and returns no JoinResult.
+        switch await join.result {
+        case .success(let outcome): Issue.record("the join's end answered \(String(describing: outcome)) for an admission a teardown ended")
+        case .failure(let error): #expect(error as? JoinFlipError == .landClosed, "\(error)")
+        }
+        #expect(await transport.playerSessionsForTesting(player).isEmpty)
+        #expect(await !adapter.isInTurnJoinRegisteredForTesting(id), "the transportRegistered bit must describe a real registration")
+        #expect(await !adapter.joinEndStateForTesting(id).waiter, "the end item read the waiter's failure and left the waiter behind")
+        await keeper.forceShutdown()
+    }
+
+    @Test("A join that disconnects after its insert on a tick land: its OnJoin and its OnLeave can apply in one tick")
+    func stateOneSameTick() async throws {
+        let (keeper, adapter, _) = await direct(tick: true)
+        let id = SessionID("held-same-tick-\(UUID())"), client = ClientID("c")
+        let load = RetireHeldLoads.gate(for: id)
+        defer { load.open() }
+        await adapter.onConnect(sessionID: id, clientID: client)
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
+                                        sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
+        }
+        try #require(await load.waitForArrivals(1))
+        // The disconnect's item runs first, while the resolver is still held: the join's end
+        // item then finds a record that has left.
+        await adapter.onDisconnect(sessionID: id, clientID: client)
+        load.open()
+        #expect(try await join.value == nil)
+        #expect(await keeper.currentState().count == 0)
+        await keeper.stepTickOnce()
+        #expect(await keeper.currentState().count == 10)
+        await keeper.forceShutdown()
+    }
+
+    /// State 1 (#1097, I1): the join inserted its entry, its OnJoin resolver is still running,
+    /// and the session disconnects. The disconnect no longer waits behind the join. The keeper
+    /// doesn't admit the session (its record had left), the join goes on to its OnJoin, and
+    /// the join's end leaves the entry by its generation. The lifecycle is kept; nothing is
+    /// planned for, sent to or recorded for the joiner (before the split the admitted path
+    /// recorded a seed and a clear for it).
+    @Test("A disconnect after the insert and before the admission: one OnJoin, then one OnLeave, nothing admitted, and no sync record for the joiner", arguments: [false, true])
+    func disconnectAfterTheInsertBeforeTheAdmission(tick: Bool) async throws {
+        let (keeper, adapter, _) = await direct(recording: true, tick: tick)
+        let id = SessionID("held-state-one-\(UUID())"), client = ClientID("c"), player = PlayerID("p")
+        let load = RetireHeldLoads.gate(for: id), outcome = TestGate()
+        defer { load.open(); outcome.open() }
+        await adapter.onConnect(sessionID: id, clientID: client)
+        await adapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await outcome.arrive() })
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id,
+                                        authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
+        }
+        try #require(await load.waitForArrivals(1))
+        let entry = try #require(await keeper.entrySession(for: player), "the join hasn't inserted its entry")
+        let disconnect = Task { await adapter.onDisconnect(sessionID: id, clientID: client) }
+        #expect(await withinHangBound { await disconnect.value }, "the disconnect waited behind the join")
+        #expect(await keeper.entrySession(for: player)?.generation == entry.generation, "the disconnect removed the entry before its OnJoin")
+        load.open()
+        // Held between the keeper's outcome and the end item: the admission was answered
+        // `.notAdmitted`, so nothing was issued for the session. A tick land's join is done at
+        // its append, and the tick then applies OnJoin; a tickless one waited for its turn.
+        try #require(await outcome.waitForArrivals(1))
+        if tick { await keeper.stepTickOnce() }
+        #expect(await adapter.sessionTicketForTesting(id) == nil)
+        #expect(await adapter.getPlayerSlot(for: player) == nil)
+        #expect(await !adapter.joinEndStateForTesting(id).waiter)
+        #expect(await !adapter.isJoining(id))
+        #expect(await keeper.currentState().count == 1, "OnJoin ran once")
+        outcome.open()
+        #expect(try await join.value == nil)
+        if tick { await keeper.stepTickOnce() }
+        // OnJoin adds one, OnLeave multiplies by ten.
+        #expect(await keeper.currentState().count == 10, "OnLeave ran once, after OnJoin")
+        #expect(await keeper.entrySession(for: player) == nil)
+        #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await adapter.getPlayerSlot(for: player) == nil)
+        #expect(await !adapter.joinBookkeepingForTesting(id).expectedAdmission, "the attempt's record outlived its end")
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        let markers = ReevaluationSyncStreamEntry.stream(of: await recorder.getAllFrames()).compactMap { entry -> String? in
+            if case .marker(let marker) = entry { return String(describing: marker.kind) }
+            return nil
+        }
+        #expect(markers.isEmpty, "a seed or a clear was recorded for a joiner that was never admitted: \(markers)")
+        await keeper.forceShutdown()
+    }
+
+    @Test("A second admitJoin for a session whose join is in flight is refused, and the first is admitted")
+    func directVersusRouted() async throws {
+        let (transport, router, manager) = try await retireRouter(disableBudget: true)
+        let log = EventLog()
+        let id = SessionID("held-direct-\(UUID())")
+        let gate = RetireHeldLoads.gate(for: id), queued = TestGate()
+        queued.open()
+        defer { gate.open() }
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("new", log), authInfo: retireToken)
+        let routed = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("routed")) }
+        try #require(await gate.waitForArrivals(1))
+        let landID = try #require(await router.getBoundLandID(for: id))
+        let land = try #require(await manager.getLand(landID: landID))
+        let adapter = land.transportAdapter
+        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+        let direct = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "direct"), clientID: ClientID("direct"),
+                                        sessionID: id, authInfo: nil)
+        }
+        try #require(await queued.waitForArrivals(1))
+        #expect(await adapter.joinBookkeepingForTesting(id).expectedAdmission)
+        gate.open()
+        await routed.value
+        let second = try await direct.value
+        #expect(second == nil, "a second admitJoin for a session whose join is in flight was let through")
+        // The first join is the one admitted: the session is a member of its player, and the
+        // refused join inserted nothing.
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [id])
+        #expect(await land.keeper.entrySession(for: PlayerID("p1"))?.sessionID == id)
+        #expect(await land.keeper.entrySession(for: PlayerID("direct")) == nil)
+        await land.keeper.forceShutdown()
+    }
+
+    @Test("A land failure's close set doesn't include a routed attempt before its admission")
+    func failureCloseSet() async throws {
+        let log = EventLog(), id = SessionID("failure-set")
+        let (transport, _, land, join) = try await parkedRoutedTakeover(by: id, log, disableBudget: true)
+        let adapter = land.transportAdapter
+        try #require(await adapter.joinBookkeepingForTesting(id).expectedAdmission)
+        try #require(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
+        #expect(await !adapter.isConnected(sessionID: id))
+        await adapter.closeSessionsForLandFailure(LandFailure(kind: .syncPlan, detail: "test", position: .init(tickId: 0, stage: .syncPhase)))
+        #expect(await !adapter.joinEndStateForTesting(id).ended)
+        #expect(!log.events.contains { $0.hasPrefix("new close") })
+        await transport.handleDisconnection(sessionID: id)
+        await land.keeper.forceShutdown()
+        await join.value
+    }
+
+    @Test("A land failure's close set includes a join after its insert only when the session is connected", arguments: [false, true])
+    func failureCloseSetStateOne(connected: Bool) async throws {
+        let (keeper, adapter, _) = await direct()
+        let id = SessionID("held-failure-\(UUID())"), client = ClientID("c"), player = PlayerID("p")
+        let load = RetireHeldLoads.gate(for: id)
+        defer { load.open() }
+        if connected { await adapter.onConnect(sessionID: id, clientID: client) }
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
+                                        sessionID: id, authInfo: nil, joinAttempt: 1)
+        }
+        try #require(await load.waitForArrivals(1))
+        try #require(await keeper.entrySession(for: player) != nil)
+        try #require(await adapter.joinBookkeepingForTesting(id).expectedAdmission)
+        try #require(await adapter.membershipSessionIDs(for: player).isEmpty)
+        await adapter.closeSessionsForLandFailure(LandFailure(kind: .syncPlan, detail: "test", position: .init(tickId: 0, stage: .syncPhase)))
+        #expect(await adapter.joinEndStateForTesting(id).ended == connected)
+        load.open()
+        let result = try await join.value
+        if connected {
+            // The close marked the attempt: the keeper's step didn't admit it, and the join's
+            // end left the entry it had inserted, by its generation.
+            #expect(result == nil, "a join whose session was closed before its admission was admitted")
+            #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+            #expect(await adapter.sessionTicketForTesting(id) == nil)
+            #expect(await keeper.entrySession(for: player) == nil, "the closed attempt's entry stayed in the keeper")
+            // OnJoin adds one, OnLeave multiplies by ten.
+            #expect(await keeper.currentState().count == 10, "OnJoin once, then OnLeave once")
+        } else {
+            // Not in the close set: the join goes on and is admitted, as before.
+            #expect(result != nil)
+            #expect(await adapter.membershipSessionIDs(for: player) == [id])
+            #expect(await keeper.entrySession(for: player) != nil)
+        }
+        #expect(await !adapter.joinBookkeepingForTesting(id).expectedAdmission, "the attempt's record outlived its end")
+        await keeper.forceShutdown()
+    }
+
+    /// Staged at both holds: `.keeperJoinOutcome` is the window a close really lands in (between
+    /// the keeper's admitting step and the end item, an await in production);
+    /// `.keeperJoinReturned` is inside the end item, where production passes straight through.
+    @Test("A final-frame close between the keeper's admission and the join's registration: the session isn't registered",
+          arguments: [TransportAdapterHoldPoint.keeperJoinOutcome, .keeperJoinReturned])
+    func finalFrameClose(at point: TransportAdapterHoldPoint) async throws {
+        let (keeper, adapter, transport) = await direct()
+        let id = SessionID("final-frame-\(point)"), player = PlayerID("p"), returned = TestGate()
+        defer { returned.open() }
+        await adapter.installHolds(HoldRegistry.at(point) { await returned.arrive() })
+        // The router's mark for the attempt, as the router passes it.
+        let attemptEnd = JoinAttemptEnd()
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
+                                        sessionID: id, authInfo: nil, connectionGeneration: nil,
+                                        joinResponse: { _, _ in Data() }, joinAttempt: 1, joinDeadline: nil, attemptEnd: attemptEnd)
+        }
+        try #require(await returned.waitForArrivals(1))
+        // A host's own caller of `awaitJoined`, started before the close.
+        let flip = Task { try await adapter.awaitJoined(sessionID: id) }
+        await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: id)
+        try #require(await adapter.joinEndStateForTesting(id).ended)
+        returned.open()
+        let outcome = try await join.value
+        #expect(outcome == nil)
+        // The close held no failure: the undo resolves the flip's waiter as the disconnect
+        // would (counted), and whoever awaits it returns. The end item's read of the waiter
+        // doesn't drop it unresolved.
+        #expect(await adapter.inTurnJoinFailures[.disconnected] == 1, "the closed admission's flip waiter wasn't resolved")
+        #expect(await withinHangBound { _ = await flip.result }, "a caller of awaitJoined never returned")
+        #expect(await !adapter.joinEndStateForTesting(id).waiter)
+        // The close was the join's answer: the router reads this mark and sends nothing more.
+        #expect(attemptEnd.isAnsweredByClose, "a join ended by its session's close wasn't marked as answered by it")
+        #expect(await adapter.joinEndStateForTesting(id).ended)
+        #expect(await !transport.playerSessionsForTesting(player).contains(id))
+        #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await keeper.entrySession(for: player) == nil, "the closed admission's entry stayed in the keeper")
+        await keeper.forceShutdown()
+    }
+
+    @Test("The budget ends a parked takeover, the timer returning first: one timeout answer and the close, counted, without a tick")
+    func budgetTimerFirst() async throws {
+        let log = EventLog(), id = SessionID("timer-first")
+        // The takeover's attempt gets a budget that ends at once; its timer is held before its
+        // check until the takeover is parked, and again where it returns.
+        let expiry = TestGate(), returned = TestGate(), outcome = TestGate(), metrics = JoinTimeoutMetrics()
+        defer { expiry.open(); returned.open(); outcome.open() }
+        let (transport, _, land, join) = try await parkedRoutedTakeover(by: id, log, disableBudget: true) { router in
+            await router.setJoinTimeoutMetricsForTesting(metrics)
+            await router.setJoinTimeoutForTesting(.milliseconds(1))
+            let holds = HoldRegistry<LandRouterHoldPoint>()
+                .on(.joinBudgetExpired, arrival: 1) { await expiry.arrive() }
+                .on(.joinBudgetLeftToHandler, arrival: 1) { await returned.arrive() }
+            await router.installHolds(holds.hook)
+        }
+        // The cancelled join's outcome is held before its end item until the timer is back in
+        // the router: otherwise the handler could record its answer first, and the timer would
+        // answer it instead of leaving it.
+        await land.transportAdapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await outcome.arrive() })
+        try #require(await expiry.waitForArrivals(1))
+        expiry.open()
+        try #require(await returned.waitForArrivals(1), "the budget's timer didn't leave the answer to the handler")
+        returned.open()
+        outcome.open()
+        // The timer has returned: it cancelled the join in the keeper, and the join's handler
+        // answers the timeout once the voided join's end item has run. No tick is stepped.
+        #expect(await withinHangBound { await join.value }, "the cancelled join waited for the tick")
+        #expect(await log.waitFor("new close"), "\(log.events)")
+        await land.transportAdapter.waitForOutboundIdleForTesting()
+        #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED", "new close"], "\(log.events)")
+        #expect(metrics.snapshot[.admission] == 1)
+        #expect(await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
+        await transport.handleDisconnection(sessionID: id)
+        await land.keeper.forceShutdown()
+        await join.value
+    }
+
+    @Test("The budget ends while CanJoin's resolver runs: the join is answered the timeout once its resolver ends, whether the handler or the timer comes first", arguments: [false, true])
+    func budgetDenial(handlerFirst: Bool) async throws {
+        let log = EventLog(), id = SessionID("held-budget-\(UUID())")
+        let (transport, router, manager) = try await retireRouter(disableBudget: true, deny: true)
+        let load = RetireHeldLoads.gate(for: id), afterAnswer = TestGate(), expiry = TestGate(), returned = TestGate()
+        defer { load.open(); afterAnswer.open(); expiry.open(); returned.open() }
+        let metrics = JoinTimeoutMetrics()
+        await router.setJoinTimeoutMetricsForTesting(metrics)
+        // The attempt's budget ends at once; its timer is held before its check until CanJoin's
+        // resolver is held, then after the adapter's answer (handler first) or where it
+        // returns (timer first).
+        await router.setJoinTimeoutForTesting(.milliseconds(1))
+        var holds = HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await expiry.arrive() }
+        holds = handlerFirst
+            ? holds.on(.joinBudgetAdmissionAnswered, arrival: 1) { await afterAnswer.arrive() }
+            : holds.on(.joinBudgetLeftToHandler, arrival: 1) { await returned.arrive() }
+        await router.installHolds(holds.hook)
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("new", log), authInfo: retireToken)
+        let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("budget-denial")) }
+        try #require(await load.waitForArrivals(1))
+        let landID = try #require(await router.getBoundLandID(for: id))
+        let land = try #require(await manager.getLand(landID: landID))
+        try #require(await expiry.waitForArrivals(1))
+        expiry.open()
+        if handlerFirst { try #require(await afterAnswer.waitForArrivals(1)) }
+        else {
+            try #require(await returned.waitForArrivals(1))
+            returned.open()
+        }
+        load.open()
+        await join.value
+        if handlerFirst {
+            #expect(log.events.filter { $0.hasPrefix("new error") }.isEmpty)
+            afterAnswer.open()
+        }
+        // The budget's cancel reached the join while CanJoin's resolver was still running: the
+        // join ends when the resolver does, answers the cancel, and the client gets the
+        // timeout, once, in both orders. (Before the split this join was left to finish and
+        // the client got the denial.)
+        #expect(await log.waitFor("new close"), "\(log.events)")
+        #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED", "new close"], "\(log.events)")
+        #expect(metrics.snapshot[.admission] == 1)
+        await land.keeper.forceShutdown()
+    }
+
+    /// The budget's cancel loses to the insert: the join's entry is in the keeper and its OnJoin
+    /// resolver is running when the budget ends. The timer cancels the join and returns; the
+    /// resolver then fails with a cancellation. That failure is the join's own, not the
+    /// budget's: the keeper marked the insert, so the handler doesn't answer the timeout.
+    @Test("The budget ends after the join's insert, and OnJoin's resolver then fails with a cancellation: the join's own failure is answered, not the timeout")
+    func theBudgetsCancelAfterTheInsertIsNotATimeout() async throws {
+        let log = EventLog(), id = SessionID("after-insert-\(UUID())")
+        let (transport, router, manager) = try await retireRouter(disableBudget: true, cancelOnJoin: true)
+        let load = RetireHeldLoads.gate(for: id), expiry = TestGate(), returned = TestGate()
+        defer { load.open(); expiry.open(); returned.open() }
+        let metrics = JoinTimeoutMetrics()
+        await router.setJoinTimeoutMetricsForTesting(metrics)
+        await router.setJoinTimeoutForTesting(.milliseconds(1))
+        let holds = HoldRegistry<LandRouterHoldPoint>()
+            .on(.joinBudgetExpired, arrival: 1) { await expiry.arrive() }
+            .on(.joinBudgetLeftToHandler, arrival: 1) { await returned.arrive() }
+        await router.installHolds(holds.hook)
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("new", log), authInfo: retireToken)
+        let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("after-insert")) }
+        try #require(await load.waitForArrivals(1))
+        let landID = try #require(await router.getBoundLandID(for: id))
+        let land = try #require(await manager.getLand(landID: landID))
+        try #require(await land.keeper.entrySession(for: PlayerID("p1")) != nil, "the join hasn't inserted its entry")
+        // The budget ends now: the timer cancels the join in the keeper and returns.
+        try #require(await expiry.waitForArrivals(1))
+        expiry.open()
+        try #require(await returned.waitForArrivals(1), "the budget's timer didn't leave the answer to the handler")
+        returned.open()
+        load.open()
+        await join.value
+        #expect(await log.waitFor("new error JOIN_DENIED"), "\(log.events)")
+        await land.transportAdapter.waitForOutboundIdleForTesting()
+        #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED"], "answered as the timeout, with its close: \(log.events)")
+        #expect(metrics.snapshot[.admission] == 0, "a failure after the insert was counted as a timeout")
+        #expect(await land.keeper.entrySession(for: PlayerID("p1")) == nil)
+        await land.keeper.forceShutdown()
+    }
+
+    @Test("A resolver's cancellation after the insert isn't a voided join: the classifier reads the inserted mark, in both of the cancel's forms")
+    func postInsertCancellation() async throws {
+        let definition = Land("cancel-origin", using: RouterTestState.self) {
+            Rules { OnJoin(resolvers: CancelOnJoin.self) { _, _, _ in } }
+        }
+        let keeper = LandKeeper(definition: definition, initialState: RouterTestState(), autoStartLoops: false)
+        await keeper.awaitInitialization()
+        let id = SessionID("cancel-\(UUID())"), player = PlayerID("p")
+        let load = RetireHeldLoads.gate(for: id)
+        defer { load.open() }
+        let task = Task {
+            try await keeper.joinReportingAdmission(session: PlayerSession(playerID: "p"), clientID: ClientID("c"),
+                                                    sessionID: id, services: LandServices(), admitThroughTransport: false)
+        }
+        try #require(await load.waitForArrivals(1))
+        try #require(await keeper.entrySession(for: player) != nil)
+        load.open()
+        let result = await task.result
+        if case .failure(let error) = result {
+            // The failure a resolver gives after the insert is a wrapped cancellation: the
+            // cancellation test alone accepts it, so it can't stand in for the pre-insert cut.
+            #expect(!(error is CancellationError))
+            #expect(ResolverExecutionError.isCancellation(error))
+            // With the attempt's `inserted` mark the router's classifier doesn't call it voided.
+            #expect(!LandRouter<RouterTestState>.cancelVoidedBeforeInsert(error, inserted: true))
+            #expect(LandRouter<RouterTestState>.cancelVoidedBeforeInsert(error, inserted: false), "control: without the mark the same error reads as voided")
+            #expect(await keeper.entrySession(for: player) == nil, "the rollback was generation-fenced")
+        } else {
+            Issue.record("the resolver did not throw")
+        }
+        // The bare form, which a resolver can't produce on a live land, at the classifier.
+        #expect(!LandRouter<RouterTestState>.cancelVoidedBeforeInsert(CancellationError(), inserted: true))
+        #expect(LandRouter<RouterTestState>.cancelVoidedBeforeInsert(CancellationError(), inserted: false))
+        // No attempt end to read the mark from: never voided. And only a cancellation is.
+        #expect(!LandRouter<RouterTestState>.cancelVoidedBeforeInsert(CancellationError(), inserted: nil))
+        #expect(!LandRouter<RouterTestState>.cancelVoidedBeforeInsert(JoinError.landShuttingDown, inserted: false))
+        await keeper.forceShutdown()
+    }
+
+    @Test("The outbound ceiling's close between the join's end check and its registration, with no disconnect behind it: the admission is undone")
+    func writerCeilingClose() async throws {
+        let writer = TestGate(), returned = TestGate()
+        defer { writer.open(); returned.open() }
+        let transport = HeldWriter(gate: writer)
+        let definition = Land("ceiling", using: RouterTestState.self) { Rules { OnJoin { _, _ in } } }
+        let keeper = LandKeeper(definition: definition, initialState: RouterTestState(), autoStartLoops: false)
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "ceiling",
+            transportEnvConfig: TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta,
+                                                   profilingConfig: nil, outboundWriterMaxBytes: 1))
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        let id = SessionID("ceiling")
+        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
+                                        sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
+        }
+        try #require(await returned.waitForArrivals(1))
+        await adapter.enqueueOutbound(Data([1]), to: SessionID("block-writer"))
+        try #require(await writer.waitForArrivals(1))
+        await adapter.enqueueOutbound(Data([2]), to: id)
+        try #require(await adapter.outboundCeilingDisconnectCount() == 1)
+        try #require(await adapter.joinEndStateForTesting(id).ended)
+        returned.open()
+        let outcome = try await join.value
+        #expect(outcome == nil)
+        #expect(await adapter.joinEndStateForTesting(id).ended)
+        writer.open()
+        await adapter.waitForOutboundIdleForTesting()
+        await keeper.forceShutdown()
+    }
+
+    @Test("A teardown before the join's end check: nothing is registered")
+    func teardownBeforeEndCheck() async throws {
+        let (keeper, adapter, transport) = await direct()
+        let id = SessionID("before-end"), player = PlayerID("p"), atRecord = TestGate()
+        defer { atRecord.open() }
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("joiner", EventLog()))
+        await keeper.installHolds(HoldRegistry.at(.turnRecord) { await atRecord.arrive() })
+        let join = Task {
+            // No JoinResponse builder: the tickless keeper awaits its actual OnJoin record
+            // before the adapter can reach the end check.
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
+                                        sessionID: id, authInfo: nil, joinAttempt: 1)
+        }
+        try #require(await atRecord.waitForArrivals(1))
+        try #require(await adapter.isJoining(id))
+        try #require(await adapter.sessionTicketForTesting(id) != nil)
+        try #require(await transport.playerSessionsForTesting(player).isEmpty)
+        await adapter.endSessionTicketsForTeardown()
+        #expect(await adapter.isJoining(id))
+        #expect(await adapter.sessionTicketForTesting(id) == nil)
+        atRecord.open()
+        let outcome = try await join.value
+        #expect(await transport.playerSessionsForTesting(player).isEmpty)
+        #expect(outcome == nil, "passing the end check did not mean registration succeeded")
+        await keeper.forceShutdown()
+    }
+
+
+    @Test("A close outside the membership queue after the keeper's admission: the join's end undoes the admission and leaves its entry", arguments: ["failure", "final-ended"])
+    func stateTwoClose(site: String) async throws {
+        let (keeper, adapter, _) = await direct(recording: true, tick: true)
+        let id = SessionID("" + site), player = PlayerID("p"), client = ClientID("c"), gate = TestGate()
+        defer { gate.open() }
+        if site == "final-ended" {
+            // Leave an old tombstone under an ID with no registered generation.
+            await adapter.onDisconnect(sessionID: id, clientID: client)
+        }
+        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
+                                        sessionID: id, authInfo: nil, connectionGeneration: 42,
+                                        joinResponse: { _, _ in Data() }, joinAttempt: site == "final-ended" ? nil : 1)
+        }
+        try #require(await gate.waitForArrivals(1))
+        try #require(await adapter.admittedNotRegisteredForTesting(id))
+        switch site {
+        case "failure":
+            // Exercise the adapter fallback, not the real keeper drain.
+            await adapter.closeSessionsForLandFailure(
+                LandFailure(kind: .syncPlan, detail: "review", position: .init(tickId: 0, stage: .syncPhase)))
+        default:
+            await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: id, generation: 42)
+        }
+        #expect(await adapter.joinEndStateForTesting(id).ended)
+        gate.open()
+        let outcome = try await join.value
+        #expect(outcome == nil)
+        #expect(await keeper.entrySession(for: player) == nil)
+        #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await adapter.getPlayerSlot(for: player) == nil)
+        #expect(await adapter.sessionTicketForTesting(id) == nil)
+        #expect(await !adapter.joinEndStateForTesting(id).waiter)
+        // The player's tail ran: it records the player's clear, as the disconnect's item does
+        // for a player's last session. (No seed precedes it here: the join was closed before
+        // its first sync.) The slot alone doesn't show the tail: the end item's exit releases
+        // the slot whatever the arm did.
+        await keeper.stepTickOnce()
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        let markers = ReevaluationSyncStreamEntry.stream(of: await recorder.getAllFrames()).compactMap { entry -> String? in
+            if case .marker(let marker) = entry { return String(describing: marker.kind) }
+            return nil
+        }
+        #expect(markers == ["clear"], "the undone admission's sync record: \(markers)")
+        await keeper.forceShutdown()
+    }
+
+    @Test("An older connection's final-frame close doesn't end a later connection's join before its registration")
+    func staleFinalFrameBeforeRegistration() async throws {
+        let (keeper, adapter, transport) = await direct(tick: true)
+        let id = SessionID("stale-final"), client = ClientID("c"), returned = TestGate()
+        defer { returned.open() }
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("current", EventLog()))
+        let generation = try #require(await transport.connectionGeneration(for: id))
+        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
+                                        sessionID: id, authInfo: nil, connectionGeneration: generation,
+                                        joinResponse: { _, _ in Data() }, joinAttempt: 1)
+        }
+        try #require(await returned.waitForArrivals(1))
+        await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: id, generation: generation &- 1)
+        #expect(await !adapter.joinEndStateForTesting(id).ended, "the adapter must reject the mismatched generation before mutating")
+        returned.open()
+        #expect(try await join.value != nil)
+        #expect(await transport.connectionGeneration(for: id) == generation)
+        await keeper.forceShutdown()
+    }
+
+    @Test("A teardown during the registration's transport call, after its first segment: as on main, the admission returns and its flip waiter answers the land's closing")
+    func teardownDuringRegistration() async throws {
+        let (keeper, adapter, transport) = await direct(tick: true)
+        let id = SessionID("registration"), player = PlayerID("p"), gate = TestGate()
+        defer { gate.open() }
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("new", EventLog()))
+        await adapter.installHolds(HoldRegistry.at(.registrationGeneration) { await gate.arrive() })
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
+                                        sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
+        }
+        try #require(await gate.waitForArrivals(1))
+        try #require(await transport.playerSessionsForTesting(player).isEmpty)
+        await adapter.endSessionTicketsForTeardown()
+        try #require(await adapter.sessionTicketForTesting(id) == nil)
+        gate.open()
+        // After the registration's first segment the teardown is what it is on main: the
+        // transport call completes and the admission returns its result; the flip waiter the
+        // teardown resolved answers the join, where `performJoin` and the router read it.
+        let outcome = try #require(try await join.value)
+        #expect(outcome.completedInTurn)
+        do {
+            try await adapter.awaitJoined(sessionID: id)
+            Issue.record("the flip waiter didn't report the teardown")
+        } catch {
+            #expect(error as? JoinFlipError == .landClosed, "\(error)")
+        }
+        await keeper.forceShutdown()
+    }
+
+    @Test("A member that rejoins its own player on the same session and disconnects during OnJoin's resolver: one OnJoin, then one OnLeave, for the new entry")
+    func unfencedSameSession() async throws {
+        let (keeper, adapter, _) = await direct()
+        let id = SessionID("held-r3-rebind-" + UUID().uuidString), player = PlayerID("p"), client = ClientID("c")
+        let load = RetireHeldLoads.gate(for: id)
+        defer { load.open() }
+        let session = PlayerSession(playerID: "p", isVerified: true)
+        // Let the original join complete, then install a fresh hold for the same session.
+        load.open()
+        let original = Task {
+            try await adapter.admitJoin(playerSession: session, clientID: client, sessionID: id, authInfo: nil)
+        }
+        _ = try #require(try await original.value)
+        let oldEntry = try #require(await keeper.entrySession(for: player))
+        let nextLoad = RetireHeldLoads.replaceGate(for: id)
+        defer { nextLoad.open() }
+        let rejoin = Task {
+            try await adapter.admitJoin(playerSession: session, clientID: client, sessionID: id, authInfo: nil)
+        }
+        try #require(await nextLoad.waitForArrivals(1))
+        let newEntry = try #require(await keeper.entrySession(for: player))
+        try #require(oldEntry.generation != newEntry.generation)
+        // The session disconnects while the rejoin's OnJoin resolver is held. Its earlier
+        // binding is left by that binding's generation, which finds the old entry already
+        // kicked and removes nothing. (The public leave carries no generation: the new entry
+        // has the same client and session, and it would go with its pending OnJoin.)
+        let disconnect = Task { await adapter.onDisconnect(sessionID: id, clientID: client) }
+        #expect(await withinHangBound { await disconnect.value }, "the disconnect waited for the held join")
+        #expect(await keeper.entrySession(for: player)?.generation == newEntry.generation, "the disconnect removed the rejoin's entry")
+        nextLoad.open()
+        // The rejoin wasn't admitted (its record had left); its end leaves the entry it inserted.
+        #expect(try await rejoin.value == nil)
+        #expect(await keeper.entrySession(for: player) == nil)
+        // OnJoin adds one, OnLeave multiplies by ten: the first join (1), the kick's leave (10),
+        // the rejoin's OnJoin (11), then its OnLeave (110). Neither handler dropped.
+        #expect(await keeper.currentState().count == 110)
+        #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await adapter.getPlayerSlot(for: player) == nil)
+        await keeper.forceShutdown()
+    }
+
+}
+
+private struct CancelOnJoin: ContextResolver {
+    static func resolve(ctx: ResolverContext) async throws -> RetireLoaded {
+        if ctx.sessionID.rawValue.hasPrefix("pass") { return RetireLoaded() }
+        await RetireHeldLoads.gate(for: ctx.sessionID).arrive()
+        throw CancellationError()
+    }
+}
+
+private actor HeldWriter: Transport {
+    var delegate: TransportDelegate?
+    let gate: TestGate
+    init(gate: TestGate) { self.gate = gate }
+    func start() async throws {}
+    func stop() async throws {}
+    func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {}
+    func sendSessionFrames(_ frames: [SessionFrame]) async { await gate.arrive() }
+}
+extension TakeoverRetiresOldSessionTests {
+    @Test("A teardown between the keeper's admission and the join's end, through the router: the retry hint, not counted against the connection, and not delivered to a later connection of the ID", arguments: [false, true])
+    func aTeardownBeforeTheJoinsEndIsAnsweredAsTheFlipsWaiterAnswers(reconnect: Bool) async throws {
+        try await landClosedWire(throwFromAdmission: true, reconnect: reconnect)
+    }
+
+    @Test("A teardown during the registration's transport call, through the router: the same answer, from the flip's waiter", arguments: [false, true])
+    func aTeardownDuringTheRegistrationIsAnsweredByTheFlipsWaiter(reconnect: Bool) async throws {
+        try await landClosedWire(throwFromAdmission: false, reconnect: reconnect)
+    }
+
+    private func landClosedWire(throwFromAdmission: Bool, reconnect: Bool) async throws {
+        let (transport, router, manager) = try await retireRouter(manualTick: true, disableBudget: true)
+        let id = SessionID("land-closed")
+        let landID = LandID(landType: "retire", instanceId: "one")
+        let container = try await manager.getOrCreateLand(
+            landID: landID, definition: Land("retire", using: RouterTestState.self) {
+                Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+                Rules { OnJoin { state, _ in state.count += 1 } }
+            }, initialState: RouterTestState(), metadata: [:]
+        )
+        let adapter = container.transportAdapter
+        let original = JoinErrorConnection(), replacement = JoinErrorConnection()
+        await transport.handleConnection(sessionID: id, connection: original, authInfo: retireToken)
+        let generation = try #require(await transport.connectionGeneration(for: id))
+        let registration = TestGate(), sending = TestGate()
+        defer { registration.open(); sending.open() }
+        // The teardown ends the admission's ticket before the join's end registers it (the
+        // admission then throws the flip waiter's failure), or during the registration's
+        // transport call (the admission returns, and the flip's waiter answers).
+        await adapter.installHolds(HoldRegistry.at(throwFromAdmission ? .keeperJoinReturned : .registrationGeneration) { await registration.arrive() })
+        // The answer is held after the router read the connection it is for, before the send.
+        await router.installHolds(HoldRegistry.at(.flipFailed) { await sending.arrive() })
+        let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("land-closed-request")) }
+        try #require(await registration.waitForArrivals(1))
+        await adapter.endSessionTicketsForTeardown()
+        registration.open()
+        try #require(await sending.waitForArrivals(1))
+        #expect(await router.refusedHandshakeFramesForTesting(id) == 0, "the land's closing isn't the frame's fault")
+        let staleDrops = await transport.framesDroppedStaleGeneration
+        if reconnect {
+            await transport.handleDisconnection(sessionID: id)
+            await transport.handleConnection(sessionID: id, connection: replacement, authInfo: retireToken)
+            try #require(await transport.connectionGeneration(for: id) != generation)
+        }
+        sending.open()
+        await join.value
+        await router.waitForNoPendingFlipForTesting()
+        await transport.flushSessionQueues()
+        if reconnect {
+            #expect(await replacement.errors.isEmpty, "the earlier connection's error leaked to its replacement")
+            #expect(await transport.framesDroppedStaleGeneration == staleDrops + 1)
+        } else {
+            let errors = await original.errors
+            #expect(errors == ["JOIN_DENIED: Land is shutting down, retry the join"])
+        }
+        await container.keeper.forceShutdown()
+    }
+
+    @Test("A registerSession for another player between the keeper's admission and the join's end is refused: the session stays the player it joined as")
+    func registerOnMainRebinds() async throws {
+        let (keeper, adapter, _) = await direct(tick: true)
+        let id = SessionID("rebind"), client = ClientID("c"), p = PlayerID("p"), q = PlayerID("q")
+        let end = TestGate(), queued = TestGate()
+        defer { end.open(); queued.open() }
+        await adapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await end.arrive() })
+        let join = Task { try await adapter.admitJoin(
+            playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
+        ) }
+        try #require(await end.waitForArrivals(1))
+        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
+        let registration = Task { await adapter.registerSession(sessionID: id, clientID: client, playerID: q, authInfo: nil) }
+        try #require(await queued.waitForArrivals(1))
+        #expect(await adapter.membershipSessionIDs(for: p) == [id])
+        queued.open()
+        end.open()
+        // The registration's item was queued in the gap, ahead of the join's end item.
+        await registration.value
+        _ = try #require(try await join.value)
+        #expect(await adapter.staleRegistrationRefusals == 1, "the split must refuse the registration instead of letting it rebind")
+        #expect(await adapter.membershipSessionIDs(for: p) == [id])
+        #expect(await adapter.membershipSessionIDs(for: q).isEmpty)
+        #expect(await keeper.entrySession(for: p) != nil, "even on main the old entry is the host's to clean up")
+        await keeper.forceShutdown()
+    }
+
+    @Test("A registerSession for a session whose join is in flight is refused, before and after the keeper's admission: counted, the session not closed, its ticket untouched", arguments: [false, true])
+    func aRegistrationForASessionWithAJoinInFlightIsRefused(admitted: Bool) async throws {
+        try await registrationsRefusedWhileAJoinIsInFlight(admitted: admitted)
+    }
+
+    private func registrationsRefusedWhileAJoinIsInFlight(admitted: Bool) async throws {
+        let (keeper, adapter, _) = await direct(tick: true)
+        let id = SessionID("held-registration-\(UUID())"), client = ClientID("c"), p = PlayerID("p")
+        let load = RetireHeldLoads.gate(for: id), end = TestGate()
+        defer { load.open(); end.open() }
+        if admitted {
+            // Admitted in the keeper's step, held before the join's end item.
+            load.open()
+            await adapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await end.arrive() })
+        }
+        let join = Task { try await adapter.admitJoin(
+            playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
+        ) }
+        if admitted { try #require(await end.waitForArrivals(1)) }
+        else { try #require(await load.waitForArrivals(1)) }
+        let ticket = await adapter.sessionTicketForTesting(id)
+        try #require((ticket != nil) == admitted)
+        for _ in 0..<2 {
+            await adapter.registerSession(sessionID: id, clientID: client, playerID: PlayerID("other"), authInfo: nil)
+        }
+        #expect(await adapter.staleRegistrationRefusals == 2, "exactly one refusal per call")
+        // The refusal sits after the registration's holder is counted and released: a refusal
+        // before that would leave a provisional ticket behind, or end the join's admitted one.
+        #expect(await adapter.sessionTicketForTesting(id) == ticket)
+        #expect(await !adapter.joinEndStateForTesting(id).ended, "a refused registration doesn't close the session")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("other")).isEmpty)
+        load.open()
+        end.open()
+        _ = try #require(try await join.value)
+        #expect(await adapter.membershipSessionIDs(for: p) == [id])
+        await keeper.forceShutdown()
+    }
+
+    @Test("leaveEntry and the public leave wait for OnLeave's resolvers alike, then the tickless input", arguments: [false, true], [false, true])
+    func rowTwoLeave(fenced: Bool, tick: Bool) async throws {
+        let definition = Land("leave", using: RouterTestState.self) {
+            if tick { Lifetime { Tick(every: .seconds(3600)) { _, _ in } } }
+            Rules {
+                OnJoin { state, _ in state.count += 1 }
+                OnLeave(resolvers: SlowLeaveResolver.self) { state, _, ctx in
+                    state.players[ctx.playerID] = ctx.sessionID.rawValue + "/" + ctx.clientID.rawValue
+                    state.count *= 10
+                }
+            }
+        }
+        let keeper = LandKeeper(definition: definition, initialState: RouterTestState(), autoStartLoops: false)
+        let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "leave")
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        let id = SessionID("leave-\(UUID())"), client = ClientID("actual"), p = PlayerID("p")
+        let load = RetireHeldLoads.gate(for: id), facade = TestGate(), done = TestGate()
+        defer { load.open(); facade.open(); done.open() }
+        done.open()
+        _ = try #require(try await adapter.admitJoin(
+            playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil
+        ))
+        if tick { await keeper.stepTickOnce() }
+        let generation = try #require(await keeper.entrySession(for: PlayerID("p"))?.generation)
+        await keeper.installHolds { point in if point == .leave { await facade.arrive() } }
+        let leave = Task {
+            if fenced { try await keeper.leaveEntry(playerID: p, generation: generation) }
+            else { try await keeper.leave(playerID: p, clientID: client, sessionID: id) }
+            await done.arrive()
+        }
+        try #require(await facade.waitForArrivals(1))
+        #expect(await keeper.entrySession(for: p)?.generation == generation)
+        facade.open()
+        try #require(await load.waitForArrivals(1))
+        #expect(await keeper.entrySession(for: p) == nil)
+        #expect(await keeper.currentState().count == 1)
+        #expect(done.arrivalCount == 0)
+        load.open()
+        try await leave.value
+        #expect(facade.arrivalCount == 1)
+        #expect(await keeper.currentState().count == (tick ? 1 : 10))
+        if tick { await keeper.stepTickOnce() }
+        #expect(await keeper.currentState().count == 10)
+        #expect(await keeper.currentState().players[p] == id.rawValue + "/" + client.rawValue)
+        await keeper.forceShutdown()
+    }
+
+    @Test("leaveEntry with an older generation leaves a replacement alone, even one with the same client and session IDs")
+    func rowTwoFencedReplacement() async throws {
+        let (keeper, adapter, _) = await direct()
+        let id = SessionID("leave-replacement"), client = ClientID("same"), p = PlayerID("p")
+        let session = PlayerSession(playerID: "p", isVerified: true)
+        _ = try #require(try await adapter.admitJoin(
+            playerSession: session, clientID: client, sessionID: id, authInfo: nil
+        ))
+        let old = try #require(await keeper.entrySession(for: PlayerID("p"))?.generation)
+        let facade = TestGate()
+        defer { facade.open() }
+        await keeper.installHolds { point in if point == .leave { await facade.arrive() } }
+        let leave = Task { try await keeper.leaveEntry(playerID: p, generation: old) }
+        try #require(await facade.waitForArrivals(1))
+        _ = try #require(try await adapter.admitJoin(
+            playerSession: session, clientID: client, sessionID: id, authInfo: nil
+        ))
+        let current = try #require(await keeper.entrySession(for: p))
+        try #require(current.generation != old)
+        let count = await keeper.currentState().count
+        facade.open()
+        try await leave.value
+        #expect(await keeper.entrySession(for: p)?.generation == current.generation)
+        #expect(await keeper.currentState().count == count)
+        #expect(facade.arrivalCount == 1)
+        await keeper.forceShutdown()
+    }
+
+    @Test("A second join of a session that fails before its insert doesn't undo the session's earlier admission (#1188)")
+    func abandonRejoinTouchesPreviousAdmission() async throws {
+        let keeper = LandKeeper(
+            definition: Land("abandon", using: RouterTestState.self) {
+                Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+                Rules {
+                    CanJoin { _, session, _ in
+                        if session.isVerified { throw RetireJoinRefused() }
+                        return .allow(playerID: PlayerID(session.playerID))
+                    }
+                    OnJoin { state, _ in state.count += 1 }
+                }
+            }, initialState: RouterTestState(), autoStartLoops: false
+        )
+        let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "abandon")
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        let id = SessionID("still-joining"), p = PlayerID("p"), client = ClientID("c")
+        let first = try #require(try await adapter.admitJoin(
+            playerSession: PlayerSession(playerID: "p", isVerified: false), clientID: client,
+            sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
+        ))
+        try #require(first.completedInTurn)
+        try #require(await adapter.isJoining(id))
+        let g = try #require(await keeper.entrySession(for: p)?.generation)
+        let admittedTicket = try #require(await adapter.sessionTicketForTesting(id))
+        let intake = TestGate()
+        defer { intake.open() }
+        await keeper.installHolds { point in if point == .join { await intake.arrive() } }
+        let rejoin = Task { try await adapter.admitJoin(
+            playerSession: PlayerSession(playerID: "p", isVerified: true),
+            clientID: client, sessionID: id, authInfo: nil
+        ) }
+        try #require(await intake.waitForArrivals(1))
+        try #require(await adapter.joinBookkeepingForTesting(id).expectedAdmission)
+        try #require(await adapter.getPlayerSlot(for: p) != nil)
+        intake.open()
+        guard case .failure = await rejoin.result else {
+            Issue.record("the second CanJoin should fail before the insert")
+            return
+        }
+        #expect(await keeper.entrySession(for: p)?.generation == g)
+        #expect(await adapter.isJoining(id), "the failed rejoin undid the earlier attempt's admission (#1188)")
+        #expect(await adapter.sessionTicketForTesting(id) == admittedTicket)
+        #expect(await adapter.membershipSessionIDs(for: p) == [id])
+        #expect(await adapter.getPlayerSlot(for: p) != nil, "the earlier admission's slot was released")
+        await keeper.forceShutdown()
+    }
+
+    @Test("A live attempt that names a player keeps the player's slot when the player's member disconnects")
+    func mappedRecordAtDisconnectTail() async throws {
+        let keeper = LandKeeper(
+            definition: Land("slot", using: RouterTestState.self) {
+                Rules {
+                    CanJoin { _, session, _ in
+                        .allow(playerID: PlayerID(session.playerID == "p" && session.isVerified ? "q" : session.playerID))
+                    }
+                    OnJoin(resolvers: RetireLoadResolver.self) { _, _, _ in }
+                    OnLeave { _, _ in }
+                }
+            },
+            initialState: RouterTestState(), autoStartLoops: false
+        )
+        let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "slot")
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        let p = PlayerID("p"), q = PlayerID("q"), old = SessionID("slot-incumbent")
+        let other = SessionID("held-r4-mapping-\(UUID())"), client = ClientID("c")
+        let onJoin = RetireHeldLoads.gate(for: other)
+        defer { onJoin.open() }
+        _ = try #require(try await adapter.admitJoin(
+            playerSession: PlayerSession(playerID: p.rawValue, isVerified: false),
+            clientID: client, sessionID: old, authInfo: nil
+        ))
+        let pending = Task { try await adapter.admitJoin(
+            playerSession: PlayerSession(playerID: p.rawValue, isVerified: true),
+            clientID: ClientID("new"), sessionID: other, authInfo: nil
+        ) }
+        try #require(await onJoin.waitForArrivals(1))
+        try #require(await adapter.joinBookkeepingForTesting(other).expectedAdmission)
+        try #require(await keeper.entrySession(for: q)?.sessionID == other)
+        try #require(await adapter.membershipSessionIDs(for: p) == [old])
+        try #require(await adapter.getPlayerSlot(for: p) != nil)
+        // The disconnect doesn't wait behind the held join any more.
+        let disconnect = Task { await adapter.onDisconnect(sessionID: old, clientID: client) }
+        #expect(await withinHangBound { await disconnect.value }, "the member's disconnect waited behind the held join")
+        #expect(await adapter.joinBookkeepingForTesting(other).expectedAdmission, "the other attempt is still live in state 1")
+        #expect(await adapter.membershipSessionIDs(for: p).isEmpty)
+        #expect(await adapter.getPlayerSlot(for: p) != nil, "the live attempt still names p as its requested player")
+        onJoin.open()
+        #expect(try await pending.value?.playerID == q)
+        await keeper.forceShutdown()
+    }
+}
+
+private struct SlowLeaveResolver: ContextResolver {
+    static func resolve(ctx: ResolverContext) async throws -> RetireLoaded {
+        await RetireHeldLoads.gate(for: ctx.sessionID).arrive()
+        return RetireLoaded()
+    }
+}
+
+private actor JoinErrorConnection: WebSocketConnection {
+    private(set) var errors: [String] = []
+
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws {
+        if case .error(let p) = try JSONDecoder().decode(TransportMessage.self, from: data).payload {
+            errors.append("\(p.code): \(p.message)")
+        }
+    }
+
+    func close() async throws {}
+}
+
+// MARK: - Review round 0 on #1190
+
+extension TakeoverRetiresOldSessionTests {
+    /// A land whose CanJoin maps a verified "p" to "q", with a tick, so a takeover of "q" waits
+    /// for the kicked entry's leave.
+    private func mappingTickLand() async -> (LandKeeper<RouterTestState>, TransportAdapter<RouterTestState>) {
+        let keeper = LandKeeper(
+            definition: Land("slot", using: RouterTestState.self) {
+                Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+                Rules {
+                    CanJoin { _, session, _ in
+                        .allow(playerID: PlayerID(session.playerID == "p" && session.isVerified ? "q" : session.playerID))
+                    }
+                    OnJoin { _, _ in }
+                    OnLeave { _, _ in }
+                }
+            },
+            initialState: RouterTestState(), autoStartLoops: false
+        )
+        let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "slot")
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        return (keeper, adapter)
+    }
+
+    /// A join with no router attempt number names its resolved player on its record too: the
+    /// kick keeps that player's slot for the join in flight, and the join's end releases it.
+    @Test("A direct takeover of a mapped player that is voided while parked: the mapped player's slot is kept while the join is in flight, and released at its end")
+    func mappedDirectTakeoverVoidedReleasesTheResolvedSlot() async throws {
+        let (keeper, adapter) = await mappingTickLand()
+        let p = PlayerID("p"), q = PlayerID("q")
+        let old = SessionID("mapped-incumbent"), new = SessionID("mapped-takeover"), newClient = ClientID("new")
+        _ = try await adapter.admitJoin(playerSession: PlayerSession(playerID: "q", isVerified: true),
+                                        clientID: ClientID("old"), sessionID: old, authInfo: nil)
+        await keeper.stepTickOnce()
+        try #require(await adapter.membershipSessionIDs(for: q) == [old])
+        try #require(await adapter.getPlayerSlot(for: q) != nil)
+        await adapter.onConnect(sessionID: new, clientID: newClient)
+        // No attempt number: a direct join.
+        let takeover = Task { try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p", isVerified: true),
+                                                          clientID: newClient, sessionID: new, authInfo: nil) }
+        try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(q, count: 1) }, "the takeover never waited for the kick's leave")
+        // The kick retired the old session; the join in flight keeps the slot of the player
+        // CanJoin resolved it to.
+        #expect(await adapter.membershipSessionIDs(for: q).isEmpty)
+        #expect(await adapter.getPlayerSlot(for: q) != nil, "the resolved player's slot went while its takeover was in flight")
+        await adapter.onDisconnect(sessionID: new, clientID: newClient)
+        #expect(await withinHangBound { _ = await takeover.result }, "the voided takeover waited for the tick")
+        #expect(try await takeover.value == nil)
+        await keeper.stepTickOnce()
+        #expect(await keeper.playerCount() == 0)
+        #expect(await adapter.getPlayerSlot(for: q) == nil, "the resolved player's slot outlived the voided takeover")
+        #expect(await adapter.getPlayerSlot(for: p) == nil)
+        #expect(await !adapter.joinBookkeepingForTesting(new).expectedAdmission)
+        await keeper.forceShutdown()
+    }
+
+    /// A disconnect between the keeper's admission and the join's end item: the record stops
+    /// being live at the disconnect, not at the end item, so an older attempt of the player
+    /// isn't refused as stale against an attempt of which nothing is left.
+    @Test("A disconnect between the keeper's admission and the join's end: an older attempt of the player is admitted meanwhile")
+    func admittedRecordLeavesAtItsDisconnect() async throws {
+        let (keeper, adapter, _) = await direct()
+        let newer = SessionID("left-newer"), older = SessionID("left-older"), player = PlayerID("p")
+        let outcome = TestGate()
+        defer { outcome.open() }
+        await adapter.onConnect(sessionID: newer, clientID: ClientID("c2"))
+        await adapter.onConnect(sessionID: older, clientID: ClientID("c1"))
+        await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        let newerJoin = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c2"), sessionID: newer,
+                                        authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 2)
+        }
+        try #require(await outcome.waitForArrivals(1))
+        try #require(await adapter.membershipSessionIDs(for: player) == [newer], "the keeper's step didn't admit the newer attempt")
+        await adapter.onDisconnect(sessionID: newer, clientID: ClientID("c2"))
+        #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await keeper.entrySession(for: player) == nil, "the disconnect didn't leave the admitted entry")
+        #expect(await adapter.getPlayerSlot(for: player) == nil, "a record that left kept the player's slot")
+        // The newer attempt's end item hasn't run; nothing of it is left to be stale against.
+        let admitted = try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c1"), sessionID: older,
+                                                   authInfo: nil, joinAttempt: 1)
+        #expect(admitted != nil, "an older attempt was refused as stale against an attempt whose session had left")
+        #expect(await adapter.membershipSessionIDs(for: player) == [older])
+        outcome.open()
+        #expect(try await newerJoin.value == nil)
+        #expect(await adapter.membershipSessionIDs(for: player) == [older])
+        #expect(await !adapter.joinEndStateForTesting(newer).waiter)
+        await keeper.forceShutdown()
+    }
+
+    /// A routed takeover retires a session between its in-step admission and its end item
+    /// (possible since the queue is released while a join waits). The retired join's client
+    /// gets the supersede's answer, as when the same supersede is found by the registration,
+    /// not a counted "Join denied".
+    @Test("A takeover that retires a session between its admission and its end item: the first join ends as the supersede (its 4017 close, no Join denied), and the frame isn't counted against its connection")
+    func supersededBetweenAdmissionAndEnd() async throws {
+        let log = EventLog()
+        let (transport, router, manager) = try await retireRouter(disableBudget: true)
+        // A witness creates the land, so the adapter's hold can be installed before the joins.
+        let witness = SessionID("s-witness"), first = SessionID("s-first"), second = SessionID("s-second")
+        await transport.handleConnection(sessionID: witness, connection: RetireConnection("witness", log), authInfo: AuthenticatedInfo(playerID: "p3"))
+        await transport.handleIncomingMessage(sessionID: witness, data: queueJoin("join-witness", playerID: "p3"))
+        try #require(await log.waitFor("witness join ok"), "\(log.events)")
+        let landID = try #require(await router.getBoundLandID(for: witness))
+        let land = try #require(await manager.getLand(landID: landID))
+        let adapter = land.transportAdapter, outcome = TestGate()
+        defer { outcome.open() }
+        await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        // The first session's disconnect (its 4017 close causes it) is held at the router's
+        // entry, before it removes the session, until the first join's handler has returned:
+        // the handler then answers with its attempt still current, and the count it leaves is
+        // readable.
+        let forwarding = TestGate()
+        defer { forwarding.open() }
+        await router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.disconnectEntry, arrival: 1) { await forwarding.arrive() }.hook)
+        await transport.handleConnection(sessionID: first, connection: RetireConnection("first", log), authInfo: retireToken)
+        let firstJoin = Task { await transport.handleIncomingMessage(sessionID: first, data: retireJoin("join-first")) }
+        try #require(await outcome.waitForArrivals(1))
+        try #require(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [first])
+        await transport.handleConnection(sessionID: second, connection: RetireConnection("second", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: second, data: retireJoin("join-second"))
+        try #require(await log.waitFor("second join ok"), "\(log.events)")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [second])
+        outcome.open()
+        await firstJoin.value
+        // Read while the session's disconnect is still held: the router drops the session's
+        // count with the session. The handler took the supersede's answer; a stale refusal
+        // would have counted the frame.
+        #expect(await router.refusedHandshakeFramesForTesting(first) == 0, "the supersede was counted against the first connection")
+        forwarding.open()
+        // The close is delivered by the first connection's own send queue: wait for it.
+        #expect(await log.waitFor("first close \(SessionClose.Code.superseded)"), "\(log.events)")
+        await adapter.waitForOutboundIdleForTesting()
+        // The supersede's 4017 close went out when the takeover retired the session. What the
+        // end item decides is how the router treats the join: as the supersede (not a refusal
+        // of the frame), never "Join denied".
+        #expect(!log.events.contains("first says Join denied"), "\(log.events)")
+        #expect(log.events.filter { $0.hasPrefix("first close") } == ["first close \(SessionClose.Code.superseded)"], "\(log.events)")
+        // The adapter's own count: the end item threw the supersede, it didn't answer the
+        // stale refusal.
+        #expect(await adapter.staleJoinAttemptsRefused == 0, "a superseded admission was answered as a stale refusal")
+        #expect(await !adapter.joinEndStateForTesting(first).waiter)
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [second])
+        await land.keeper.forceShutdown()
+    }
+}
+
+// MARK: - Review round 1 on #1190
+
+extension TakeoverRetiresOldSessionTests {
+    private static let landFailure = LandFailure(kind: .syncPlan, detail: "test", position: .init(tickId: 0, stage: .syncPhase))
+
+    /// A land failure's close for a session before its registration carries its join attempt's
+    /// connection generation only while that attempt is live.
+    /// - `live`: the first connection's join is admitted and held before its end item; the
+    ///   connection drops at the transport and another connects under the ID, before the
+    ///   first one's disconnect reaches the adapter. The failure's close is the first
+    ///   attempt's: it carries that generation and doesn't close the replacement.
+    /// - not live: the first connection's disconnect has run (the record has left, its end
+    ///   item still waits), and the replacement is connected on the adapter. The close is the
+    ///   replacement's: it goes by ID and reaches it (#535: every session the adapter holds is
+    ///   closed).
+    ///
+    /// Stages a reused ID, which the transport is to refuse (#652); until it does, this pins
+    /// what the adapter does with one.
+    @Test("A land failure's close before the registration: by the attempt's generation while the attempt is live, by ID once its connection has gone", arguments: [true, false])
+    func failureCloseGenerationFallback(live: Bool) async throws {
+        let (keeper, adapter, transport) = await direct()
+        let log = EventLog(), id = SessionID("fallback-\(live)"), client = ClientID("c"), outcome = TestGate()
+        defer { outcome.open() }
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("first", log))
+        let first = try #require(await transport.connectionGeneration(for: id))
+        await adapter.onConnect(sessionID: id, clientID: client)
+        await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id,
+                                        authInfo: nil, connectionGeneration: first, joinResponse: { _, _ in Data() }, joinAttempt: 1)
+        }
+        try #require(await outcome.waitForArrivals(1))
+        // The first connection drops and another takes the ID at the transport.
+        await transport.handleDisconnection(sessionID: id)
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("second", log))
+        let second = try #require(await transport.connectionGeneration(for: id))
+        try #require(second != first)
+        if !live {
+            await adapter.onDisconnect(sessionID: id, clientID: client, generation: first)
+            await adapter.onConnect(sessionID: id, clientID: client)
+        }
+        await adapter.closeSessionsForLandFailure(Self.landFailure)
+        if live {
+            await adapter.waitForDetachedClosesForTesting()
+            await adapter.waitForOutboundIdleForTesting()
+            #expect(!log.events.contains { $0.hasPrefix("second close") }, "the first attempt's close reached the replacement: \(log.events)")
+        } else {
+            #expect(await log.waitFor("second close \(SessionClose.Code.landFailed)"), "the replacement stayed open on a failed land: \(log.events)")
+        }
+        outcome.open()
+        _ = await join.result
+        await keeper.forceShutdown()
+    }
+
+    /// An older connection's late disconnect, after a later connection's join record stopped
+    /// being live and a third connection took the ID: it changes nothing of the third.
+    ///
+    /// Stages a reused ID, which the transport is to refuse (#652); until it does, this pins
+    /// what the adapter does with one.
+    @Test("An older connection's late disconnect doesn't end a later connection once the join record between them isn't live")
+    func olderDisconnectAfterTheRecordLeft() async throws {
+        let (keeper, adapter, _) = await direct()
+        let id = SessionID("older-late"), client = ClientID("c"), outcome = TestGate()
+        defer { outcome.open() }
+        await adapter.onConnect(sessionID: id, clientID: client)
+        await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        // Connection 2's join, held before its end item; connection 1 never joined.
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id,
+                                        authInfo: nil, connectionGeneration: 2, joinResponse: { _, _ in Data() }, joinAttempt: 1)
+        }
+        try #require(await outcome.waitForArrivals(1))
+        await adapter.onDisconnect(sessionID: id, clientID: client, generation: 2)
+        // Connection 3 under the ID.
+        await adapter.onConnect(sessionID: id, clientID: client)
+        try #require(await adapter.isConnected(sessionID: id))
+        // Connection 1's disconnect arrives late.
+        await adapter.onDisconnect(sessionID: id, clientID: client, generation: 1)
+        #expect(await adapter.isConnected(sessionID: id), "an older connection's disconnect dropped the later connection's registration")
+        // Connection 3's own disconnect still goes through.
+        await adapter.onDisconnect(sessionID: id, clientID: client, generation: 3)
+        #expect(await !adapter.isConnected(sessionID: id))
+        outcome.open()
+        _ = await join.result
+        await keeper.forceShutdown()
+    }
+
+    /// The server closes a session with a last frame between the keeper's admission and the
+    /// join's end. That close was the join's answer: the router sends no second error and
+    /// doesn't count the join's frame against the connection. The close's disconnect is held
+    /// at the router's entry, so the handler answers with its attempt still current: without
+    /// the router's arm for the mark, the frame is counted. The transport has already taken
+    /// the connection's send queue then, so a second answer wouldn't show on the client: the
+    /// count is what tells.
+    @Test("A final-frame close between the admission and the join's end, through the router: no second answer, and the frame isn't counted")
+    func closedAdmissionIsAnsweredByItsClose() async throws {
+        let log = EventLog()
+        let (transport, router, manager) = try await retireRouter(disableBudget: true)
+        let witness = SessionID("s-witness"), id = SessionID("s-closed")
+        await transport.handleConnection(sessionID: witness, connection: RetireConnection("witness", log), authInfo: AuthenticatedInfo(playerID: "p3"))
+        await transport.handleIncomingMessage(sessionID: witness, data: queueJoin("join-witness", playerID: "p3"))
+        try #require(await log.waitFor("witness join ok"), "\(log.events)")
+        let landID = try #require(await router.getBoundLandID(for: witness))
+        let land = try #require(await manager.getLand(landID: landID))
+        let adapter = land.transportAdapter, outcome = TestGate(), forwarding = TestGate()
+        defer { outcome.open(); forwarding.open() }
+        await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        // The close's disconnect is held at the router's entry, before it removes the session,
+        // until the join's handler has returned.
+        await router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.disconnectEntry, arrival: 1) { await forwarding.arrive() }.hook)
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("closed", log), authInfo: retireToken)
+        let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("join-closed")) }
+        try #require(await outcome.waitForArrivals(1))
+        try #require(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [id])
+        let last = try JSONEncoder().encode(TransportMessage.error(ErrorPayload(code: .joinDenied, message: "the last frame", details: [:])))
+        await adapter.sendFinalFrameAndClose(last, kind: .text, to: id)
+        outcome.open()
+        await join.value
+        // Read while the session's disconnect is still held: the router drops the session's
+        // count with the session.
+        #expect(await router.refusedHandshakeFramesForTesting(id) == 0, "a join the server closed was counted against its connection")
+        forwarding.open()
+        #expect(await log.waitFor("closed close"), "\(log.events)")
+        await adapter.waitForOutboundIdleForTesting()
+        #expect(log.events.filter { $0.hasPrefix("closed says") } == ["closed says the last frame"], "a second answer followed the session's last frame: \(log.events)")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
+        #expect(await land.keeper.entrySession(for: PlayerID("p1")) == nil)
+        await land.keeper.forceShutdown()
+    }
+
+    /// The budget ends after the keeper's join has returned and while its end item waits. The
+    /// join failed before its insert by a cancellation of its own (CanJoin's resolver): the
+    /// budget didn't end it, and it is answered as itself, not as an admission timeout.
+    @Test("The budget ends after the keeper's join returned with a cancellation of its own: the join's failure is answered, and no timeout is counted")
+    func budgetAfterTheKeeperReturned() async throws {
+        let log = EventLog()
+        let (transport, router, manager) = try await retireRouter(disableBudget: true, cancelCanJoin: true)
+        let witness = SessionID("pass-witness"), id = SessionID("own-cancel-\(UUID())")
+        await transport.handleConnection(sessionID: witness, connection: RetireConnection("witness", log), authInfo: AuthenticatedInfo(playerID: "p3"))
+        await transport.handleIncomingMessage(sessionID: witness, data: queueJoin("join-witness", playerID: "p3"))
+        try #require(await log.waitFor("witness join ok"), "\(log.events)")
+        let landID = try #require(await router.getBoundLandID(for: witness))
+        let land = try #require(await manager.getLand(landID: landID))
+        let adapter = land.transportAdapter
+        let load = RetireHeldLoads.gate(for: id), outcome = TestGate(), expiry = TestGate(), returned = TestGate()
+        defer { load.open(); outcome.open(); expiry.open(); returned.open() }
+        let metrics = JoinTimeoutMetrics()
+        await router.setJoinTimeoutMetricsForTesting(metrics)
+        await router.setJoinTimeoutForTesting(.milliseconds(1))
+        await router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.joinBudgetExpired, arrival: 1) { await expiry.arrive() }
+            .on(.joinBudgetLeftToHandler, arrival: 1) { await returned.arrive() }.hook)
+        await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("new", log), authInfo: retireToken)
+        let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("own-cancel")) }
+        try #require(await load.waitForArrivals(1))
+        try #require(await expiry.waitForArrivals(1))
+        // CanJoin's resolver fails with its cancellation: the keeper's join returns, and its
+        // end item is held.
+        load.open()
+        try #require(await outcome.waitForArrivals(1))
+        // The budget ends now.
+        expiry.open()
+        try #require(await returned.waitForArrivals(1), "the budget's timer didn't leave the answer to the handler")
+        returned.open()
+        outcome.open()
+        await join.value
+        #expect(await log.waitFor("new error JOIN_DENIED"), "\(log.events)")
+        await adapter.waitForOutboundIdleForTesting()
+        #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED"], "answered as the timeout, with its close: \(log.events)")
+        #expect(metrics.snapshot[.admission] == 0, "a join that ended by its own cancellation was counted as an admission timeout")
+        await land.keeper.forceShutdown()
+    }
+}
+
+// MARK: - The record of a voided join, and of a join that left before its admission, replays
+
+extension TakeoverRetiresOldSessionTests {
+    /// What a recorded run holds for the joins the split ends early (#1097, I1), and that a
+    /// replay of the record reproduces the land without knowing how they ended:
+    /// - a join voided before its insert applied nothing, and nothing of it is recorded;
+    /// - a join whose connection left after its insert applied OnJoin, and the leave of its
+    ///   entry is an ordinary leave input: both are recorded and replayed;
+    /// - a takeover voided while it waited for the old entry's leave applied only that leave.
+    @Test("A record with a voided join, a join that left before its admission and a takeover voided while parked replays with no mismatch", arguments: [false, true])
+    func theRecordOfJoinsEndedEarlyReplays(tick: Bool) async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("join-ended-early-\(UUID().uuidString).sstr").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let log = EventLog()
+        let (transport, router, manager) = try await retireRouter(manualTick: tick, disableBudget: true, recording: true)
+        func join(_ session: SessionID, as player: String, _ name: String) -> Task<Void, Never> {
+            Task {
+                await transport.handleConnection(sessionID: session, connection: RetireConnection(name, log), authInfo: AuthenticatedInfo(playerID: player))
+                await transport.handleIncomingMessage(sessionID: session, data: queueJoin("join-\(name)", playerID: player))
+            }
+        }
+        // A witness creates the land and stays to the end.
+        let witness = SessionID("s-witness")
+        await join(witness, as: "p3", "witness").value
+        let landID = try #require(await router.getBoundLandID(for: witness))
+        let container = try #require(await manager.getLand(landID: landID))
+        let keeper = container.keeper, adapter = container.transportAdapter
+        if tick { await keeper.stepTickOnce() }
+        try #require(await log.waitFor("witness join ok"), "\(log.events)")
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        await recorder.setMetadata(ReevaluationRecordMetadata(
+            landID: landID.rawValue,
+            landType: "retire",
+            createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            metadata: [:],
+            landDefinitionID: "retire",
+            rngSeed: DeterministicSeed.fromLandID(landID.rawValue),
+            recordsSyncStream: await keeper.recordsSyncStream,
+            syncConfig: adapter.syncConfigForRecord
+        ))
+
+        // 1. A join voided before its insert: held at the keeper's `.join`, its connection drops.
+        let intake = TestGate()
+        defer { intake.open() }
+        await keeper.installHolds { point in if point == .join { await intake.arrive() } }
+        let voided = SessionID("s-voided")
+        let voidedJoin = join(voided, as: "p4", "voided")
+        try #require(await intake.waitForArrivals(1))
+        await transport.handleDisconnection(sessionID: voided)
+        intake.open()
+        await voidedJoin.value
+        await router.waitForDisconnectForwardsForTesting()
+        await keeper.installHolds(nil)
+        #expect(await keeper.entrySession(for: PlayerID("p4")) == nil, "the voided join inserted an entry")
+
+        // 2. A join whose connection leaves after its insert, while OnJoin's resolver runs.
+        let left = SessionID("held-left-\(UUID())")
+        let load = RetireHeldLoads.gate(for: left)
+        defer { load.open() }
+        let leftJoin = join(left, as: "p5", "left")
+        try #require(await load.waitForArrivals(1))
+        try #require(await keeper.entrySession(for: PlayerID("p5")) != nil)
+        await transport.handleDisconnection(sessionID: left)
+        await router.waitForDisconnectForwardsForTesting()
+        load.open()
+        await leftJoin.value
+        // The handler returns after the join's end item, which has submitted the entry's leave;
+        // on a tick land one tick applies OnJoin and then OnLeave.
+        if tick { await keeper.stepTickOnce() }
+        #expect(await keeper.entrySession(for: PlayerID("p5")) == nil, "the join that left kept its entry")
+
+        // 3. On a tick land: a takeover voided while it waits for the old entry's leave.
+        if tick {
+            let old = SessionID("s-old"), new = SessionID("s-new")
+            await join(old, as: "p1", "old").value
+            await keeper.stepTickOnce()
+            try #require(await log.waitFor("old join ok"), "\(log.events)")
+            let takeover = join(new, as: "p1", "new")
+            try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }, "the takeover never waited for the kick's leave")
+            await transport.handleDisconnection(sessionID: new)
+            #expect(await withinHangBound { await takeover.value }, "the dropped takeover waited for the tick")
+            await router.waitForDisconnectForwardsForTesting()
+            await keeper.stepTickOnce()
+            #expect(await keeper.playerCount() == 1, "only the witness is left")
+        }
+
+        await keeper.waitForRecorderSubmissionsForTesting()
+        try await recorder.save(to: path)
+        let live = await keeper.currentState()
+        await keeper.forceShutdown()
+
+        let result = try await ReevaluationEngine.run(
+            definition: retireLand(manualTick: tick),
+            initialState: RouterTestState(),
+            recordFilePath: path
+        )
+        #expect(result.recordCompleteness == .complete)
+        #expect(result.serverEventVerification == .passed, "\(result.serverEventMismatches.map(\.tickId))")
+        let differing = result.recordedStateHashes.filter { tick, hash in result.tickHashes[tick].map { $0 != hash } ?? false }
+        #expect(differing.isEmpty, "the replay's state differs from the record at \(differing.keys.sorted())")
+        if !tick { #expect(result.recordedPassMismatches.isEmpty, "\(result.recordedPassMismatches)") }
+        if case .failed = result.syncOutput.verdict { Issue.record("the replay's sync output differs: \(result.syncOutput.summary)") }
+        #expect(live.players.keys.map(\.rawValue) == ["p3"], "the live land ended with \(live.players)")
     }
 }

@@ -893,7 +893,15 @@ extension KeeperModel {
         case let .leave(who):
             let caller = turn.input
             let request = step(behavior, store) { m, side, outputs in
-                m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
+                // A leave of one entry, by its generation (`leaveEntry`): the entry's own IDs
+                // are used, and an entry of another generation is left alone.
+                if case .entry(let generation) = who.ticket {
+                    return m.leaveBegin(
+                        behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID,
+                        sessionID: who.sessionID, entryGeneration: generation, useEntryIdentity: true
+                    )
+                }
+                return m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
             }
             leaveDrive(behavior, store, &turn, request, .reply(caller))
         case let .leaveStepped(capture, continuation, result):

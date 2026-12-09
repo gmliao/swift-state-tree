@@ -158,7 +158,11 @@ let diffScenarios: [DiffScenario] = [
         outcomes: ["join-B": .reply, "join-A": .none],
         lifecycle: ["pb": [.join, .leave]]
     ),
-    // The disconnect queues behind the join held in the keeper: admitted, then left.
+    // The connection ends while its join is held in the keeper, before the join's intake: the
+    // join is voided (#1097, I1). Its steps read the attempt's end, so it stops before its
+    // insert: no OnJoin, no OnLeave, nothing of A in the state, on the wire or in the record.
+    // (Before the join queue split the disconnect waited in the queue behind the whole join:
+    // A was admitted and then left, for a connection that was gone.)
     DiffScenario(
         name: "disconnect-during-keeper-join",
         cells: .all,
@@ -167,32 +171,30 @@ let diffScenarios: [DiffScenario] = [
             .arm(.keeper(.join)),
             .startJoin("A", player: "pa"),
             .reach(.keeper(.join)),
+            // The join's start item holds the membership queue until the keeper's intake, so
+            // the forwarded disconnect queues behind it; the router has already marked the
+            // attempt's end.
             .observe(.adapter(.membershipQueued)),
             .startDisconnect("A"),
             .reach(.adapter(.membershipQueued)),
-            .check("the leave waits behind the join") { run in
-                let players = await run.keeper.currentState().players
-                guard !players.contains("pa") else { throw DiffRunFailure("A is in the state while its join holds: \(players)") }
-            },
-            .arm(.keeper(.leave)),
             .release(.keeper(.join)),
-            // The leave runs once the join returns. The join's sync-only turn queued B's update:
-            // the writer hands it off first, or the leave's sync (tickless in-turn) would find it
-            // and defer for back-pressure into a sync-only turn (#676).
-            .reach(.keeper(.leave)),
-            .flushOutbound,
-            .release(.keeper(.leave)),
-            // The leave's turn goes before the next step's sync cycle (#676); on a tick land the
-            // leave is only queued, for the next tick.
             .awaitDisconnectForwards,
             .awaitJoin("A"),
             .settleDisconnects,
+            .check("the join was voided: A never entered the land") { run in
+                let players = await run.keeper.currentState().players
+                guard !players.contains("pa") else { throw DiffRunFailure("A is in the state after its voided join: \(players)") }
+                try expect(await run.keeper.entrySession(for: PlayerID("pa")) == nil, "the voided join left an entry")
+                try expect(await run.adapter.membershipSessionIDs(for: PlayerID("pa")).isEmpty, "the voided join left a member")
+                let bookkeeping = await run.adapter.joinBookkeepingForTesting(SessionID("s-a"))
+                try expect(!bookkeeping.expectedAdmission, "the voided join's record outlived its end")
+            },
             .liveCheckpoint,
             .disconnect("B"),
         ],
         // The transport removed A's queue when the disconnect started, so no reply reaches A.
         outcomes: ["join-B": .reply, "join-A": .none],
-        lifecycle: ["pb": [.join, .leave], "pa": [.join, .leave]]
+        lifecycle: ["pb": [.join, .leave]]
     ),
     // A disconnect at the in-turn registration: after the keeper's admission and before the
     // registration; then registered and not flipped; then the pre-leave checkpoint.

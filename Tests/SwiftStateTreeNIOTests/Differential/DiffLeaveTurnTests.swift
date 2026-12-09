@@ -1,7 +1,9 @@
 // Tests/SwiftStateTreeNIOTests/Differential/DiffLeaveTurnTests.swift
 //
-// #676: in disconnect-during-keeper-join on a tickless land, the queued leave runs its own input
-// turn once the held join returns. A legacy sync cycle that held the keeper's sync flag while
+// #676: on a tickless land, a disconnect queued behind a held join runs its leave in its own input
+// turn once the join returns. The row that pinned it was disconnect-during-keeper-join; since the
+// join queue split (#1097, I1) that join is voided and has no leave, so the pin reads
+// disconnect-at-registration, the row that still has a join followed by its queued leave. A legacy sync cycle that held the keeper's sync flag while
 // that turn ran moved the turn's sync phase into a sync-only turn after the cycle's `endSync`,
 // so the record's output after the leave's pass read `syncOnly` instead of `tick`. The row pins
 // the order with `awaitDisconnectForwards` (and a flush before the leave, against the writer's
@@ -36,7 +38,7 @@ extension DifferentialHarness {
             // The flake was the leave pass's first output (`syncOutputs[3]`): sequence 3, after
             // pass 3, `tick` then `syncOnly`. Found by its pass, not by its index, so an output
             // that a deferral moves or merges earlier in the stream (#908) doesn't hide it.
-            let pinned = try #require(diffScenarios.first { $0.name == "disconnect-during-keeper-join" })
+            let pinned = try #require(diffScenarios.first { $0.name == "disconnect-at-registration" })
             let result = try await runChecked(pinned, cell)
             let pinnedOutputs = try syncOutputs(result)
             // The run's back-pressure deferrals, when there were any: a deferral can move or

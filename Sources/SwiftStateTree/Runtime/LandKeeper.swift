@@ -1475,6 +1475,27 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `admitJoiningSessionInStep` in the same step as the player's insert (or as its
     /// OnJoin input's append, for a first join with OnJoin). Off that path, or for a non-live
     /// keeper, nothing is admitted here (`admitted == false`).
+    /// `joinReportingAdmission` as a handle (#1097, I1). Synchronous: the join's task exists
+    /// when this returns, so its caller can record the handle before any await. The task
+    /// fires the intake signal when the join publishes its arrival token, and on every return
+    /// and throw, so `waitForIntake()` can't outlast the join.
+    package nonisolated func makeJoin(
+        session: PlayerSession,
+        clientID: ClientID,
+        sessionID: SessionID,
+        services: LandServices,
+        admitThroughTransport: Bool,
+        attemptEnded: (@Sendable () -> Bool)? = nil,
+        inserted: (@Sendable () -> Void)? = nil
+    ) -> KeeperJoinHandle {
+        let intake = KeeperJoinIntake()
+        let task = Task {
+            defer { intake.fire() }
+            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
+        }
+        return KeeperJoinHandle(task: task, intake: intake)
+    }
+
     package func joinReportingAdmission(
         session: PlayerSession,
         clientID: ClientID,
@@ -1482,10 +1503,23 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         services: LandServices,
         admitThroughTransport: Bool
     ) async throws -> KeeperJoinOutcome {
+        try await joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: nil, attemptEnded: nil, inserted: nil)
+    }
+
+    func joinReportingAdmission(
+        session: PlayerSession,
+        clientID: ClientID,
+        sessionID: SessionID,
+        services: LandServices,
+        admitThroughTransport: Bool,
+        intake: KeeperJoinIntake?,
+        attemptEnded: (@Sendable () -> Bool)?,
+        inserted: (@Sendable () -> Void)?
+    ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted) }
         try await ensureInitializedForJoin()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport)
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
         var request = try withTurn { m, side, outputs in try m.joinBegin(behavior, &side, &outputs, call) }
         // The attempt's rejoin reservation, ended on every exit (the insert ends it too), and its
         // arrival token, removed on every exit if no later attempt replaced it.
@@ -2078,6 +2112,26 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             return try await liveTurns.leave(playerID: playerID, clientID: clientID, sessionID: sessionID)
         }
         try await leave(playerID: playerID, clientID: clientID, sessionID: sessionID, entryGeneration: nil)
+    }
+
+    /// The leave of one entry, named by its generation (#1097, I1): for a caller that inserted
+    /// or admitted that entry and must undo it, whatever client and session IDs the player's
+    /// slot carries by now. An entry of another generation (a replacement, even one that
+    /// reuses both IDs) is left alone, and so is a player with no entry. The entry's own IDs
+    /// are used for its OnLeave; there is no read before the leave's turn. Otherwise the
+    /// ordinary leave: the `.leave` hold, OnLeave and its resolvers, the leave's sync.
+    package func leaveEntry(playerID: PlayerID, generation: Epoch) async throws {
+        if let liveTurns {
+            await liveTurns.startOwned()
+            return try await liveTurns.leaveEntry(playerID: playerID, generation: generation)
+        }
+        try await ensureInitialized()
+        await holds.at(.leave)
+        let request = withTurn { m, side, outputs in
+            m.leaveBegin(behavior, &side, &outputs, playerID: playerID, clientID: behavior.config.systemClientID, sessionID: nil,
+                         entryGeneration: generation, useEntryIdentity: true)
+        }
+        driveLeave(request)
     }
 
     /// The leave, applying only to the entry of `entryGeneration` when given: a join's kick
@@ -5042,8 +5096,14 @@ extension KeeperModel {
         playerID: PlayerID,
         clientID: ClientID,
         sessionID: SessionID?,
-        entryGeneration: Epoch? = nil
+        entryGeneration: Epoch? = nil,
+        // With `entryGeneration`: the entry is named by its generation alone, so the caller's
+        // client and session IDs aren't compared, and the entry's own are used (`leaveEntry`).
+        useEntryIdentity: Bool = false
     ) -> KeeperLeaveRequest {
+        // Without a generation, the entry's own identity would skip every check below and
+        // remove by the player's key alone.
+        precondition(!useEntryIdentity || entryGeneration != nil, "a leave by the entry's identity names the entry's generation")
         guard let session = players[playerID] else {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) but not found in players dictionary")
@@ -5060,13 +5120,13 @@ extension KeeperModel {
         }
 
         // Verify this is the correct client (should always match since we only allow one client per playerID)
-        guard session.clientID == clientID else {
+        guard useEntryIdentity || session.clientID == clientID else {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) with mismatched clientID: expected=\(session.clientID?.rawValue ?? "nil"), received=\(clientID.rawValue)")
             }
             return .done
         }
-        if let sessionID, let recorded = session.lastSessionID, recorded != sessionID {
+        if !useEntryIdentity, let sessionID, let recorded = session.lastSessionID, recorded != sessionID {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) with mismatched session: expected=\(recorded.rawValue), received=\(sessionID.rawValue)")
             }
@@ -5076,6 +5136,8 @@ extension KeeperModel {
         if behavior.logger.logLevel <= .debug {
             behavior.logger.debug("Player \(playerID.rawValue) leave: clientID=\(clientID.rawValue)")
         }
+
+        let clientID = useEntryIdentity ? session.clientID ?? behavior.config.systemClientID : clientID
 
         // Since we only allow one client per playerID, always call OnLeave handler
         // The OnLeave resolvers get the outgoing entry's services, read before it goes.
@@ -5329,6 +5391,11 @@ extension KeeperModel {
         playerSession.generation = entryGeneration
         players[playerID] = playerSession
         side.playerServices[playerID] = (generation: entryGeneration, services: decided.call.services)
+        // The join's commit point, marked once, in the segment of the insert (#1097, I1): a
+        // cancel that is answered without this mark voided the join before its own insert. (A
+        // takeover voided while it waited for the old entry's leave has applied its kick: that
+        // OnLeave stays.)
+        decided.call.inserted?()
         if let reservation = decided.reservation { endRejoinReservation(reservation, of: playerID) }
 
         side.cancelDestroy()
@@ -7734,6 +7801,8 @@ extension KeeperModel {
         // than every one before it (#940).
         let arrival = joinArrivals.next()
         latestJoinArrivals[playerID] = arrival
+        // The join has its place in the keeper's order (#1097, I1).
+        call.intake?.fire()
         return .holdThenKickCheck(KeeperJoinDecided(call: call, decision: decision, playerID: playerID, reservation: reservation, arrival: arrival))
     }
 
