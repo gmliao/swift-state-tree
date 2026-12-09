@@ -23,6 +23,44 @@ public struct Generation: Hashable, Sendable {
     @inlinable init(raw: UInt64) { self.raw = raw }
 }
 
+// MARK: - The core's own generations
+
+/// Which sleeper task owns the deadline heap: advanced at each sleeper start and when `endAll`
+/// stops the timer, so a wake from an older sleeper is superseded.
+///
+/// The pattern is a generation tag on a slot that is reused (an ABA tag; the generation a keyed
+/// timer scheduler puts on a timer's message, so one cancelled while its message is already
+/// queued is dropped on arrival: Akka Typed's `TimerScheduler`). It is a bare counter and not a
+/// `GenerationTable`: there is one slot and no key, and it is compared on every wake and before
+/// every due entry, where a table's dictionary lookup would be the cost. Its own type keeps it
+/// from being passed where a core's `Incarnation` or a timer's ticket is wanted.
+@usableFromInline
+struct SleeperGeneration: Equatable, Sendable {
+    @usableFromInline var raw: UInt64
+
+    @inlinable init() { raw = 0 }
+
+    /// The next sleeper's generation: every earlier one is superseded.
+    @inlinable mutating func advance() { raw &+= 1 }
+
+    @inlinable static func == (a: Self, b: Self) -> Bool { a.raw == b.raw }
+}
+
+/// Which core a completion, a gate's return or a sleeper's wake was started by: one made by a
+/// core this actor no longer has is foreign, and is counted and dropped.
+///
+/// The pattern is an incarnation number (Erlang's node `creation`: a restarted node gets a new
+/// one, so a pid or a reference of the old node isn't taken for the new one's). Drawn at random
+/// at the core's creation and never changed, so it is a value to compare, not a table.
+@usableFromInline
+struct Incarnation: Equatable, Sendable {
+    @usableFromInline let raw: UInt64
+
+    @inlinable init(raw: UInt64) { self.raw = raw }
+
+    @inlinable static func == (a: Self, b: Self) -> Bool { a.raw == b.raw }
+}
+
 // MARK: - Withdraw tokens
 
 /// Evidence, owned upstream, that an input is no longer wanted (a router's join attempt that

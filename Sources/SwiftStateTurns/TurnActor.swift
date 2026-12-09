@@ -452,7 +452,7 @@ extension TurnActor {
     }
 
     /// An effect's result. Never gated by `close`: only by its request being open.
-    @inlinable func complete(_ id: RequestID?, _ input: M.Input?, incarnation: UInt64) {
+    @inlinable func complete(_ id: RequestID?, _ input: M.Input?, incarnation: Incarnation) {
         let core = self.core
         guard core.incarnation == incarnation else {
             core.counters.foreignCompletions += 1
@@ -517,7 +517,7 @@ extension TurnActor {
     /// first and, on every `TurnCore.ownJobYieldBudget`-th one, yields here, on the actor, before
     /// `timerWoke` reads anything. A hop that a re-arm superseded during the yield is dropped by
     /// `timerWoke`'s generation check; its charge counts, since the job ran.
-    @inlinable func timerWokeJob(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) async -> TurnInstant? {
+    @inlinable func timerWokeJob(_ target: TurnInstant, generation: SleeperGeneration, incarnation: Incarnation) async -> TurnInstant? {
         let core = self.core
         core.ownJobStartsForTesting.timerHops &+= 1
         if takesOwnJobYield(core) { await Task.yield() }
@@ -536,7 +536,7 @@ extension TurnActor {
     /// work queued on the actor can run before it. A compaction check runs before the due list
     /// is taken and after it is stepped, never while a due entry is outside the heap, so the
     /// stale count never under-counts.
-    @inlinable func timerWoke(_ target: TurnInstant, generation: UInt64, incarnation: UInt64) -> TurnInstant? {
+    @inlinable func timerWoke(_ target: TurnInstant, generation: SleeperGeneration, incarnation: Incarnation) -> TurnInstant? {
         let core = self.core
         guard core.incarnation == incarnation else {
             core.counters.foreignCompletions += 1
@@ -641,7 +641,7 @@ extension TurnActor {
     ///
     /// `taken`: the wake took this entry's mail before it read the due list, and nothing has
     /// stepped since, so the entry is live and goes straight to its boundary.
-    @inlinable func fireDeadline(_ entry: DeadlineEntry, generation: UInt64, taken: Bool) {
+    @inlinable func fireDeadline(_ entry: DeadlineEntry, generation: SleeperGeneration, taken: Bool) {
         let core = self.core
         if !taken {
             let stale: TurnDiagnostic = entry.kind == .request ? .staleDeadline : .staleTimer
@@ -726,7 +726,7 @@ extension TurnActor {
     /// the step that happened to arm the first one.
     @inlinable func startSleeper(until instant: TurnInstant) {
         let core = self.core
-        core.sleeperGeneration &+= 1
+        core.sleeperGeneration.advance()
         core.sleeperTarget = instant
         core.sleeperStartsForTesting &+= 1
         let generation = core.sleeperGeneration
@@ -816,7 +816,7 @@ extension TurnActor {
     /// which re-checks that this arm is still pending (the result's step may have consumed it,
     /// ended its key or called `endAll`). A gate whose follow-up was already consumed or closed
     /// reports `.staleFollowUp`; its result still steps, and may arm new work.
-    @inlinable func gateReturned(_ id: RequestID, _ input: M.Input?, incarnation: UInt64) {
+    @inlinable func gateReturned(_ id: RequestID, _ input: M.Input?, incarnation: Incarnation) {
         let core = self.core
         guard core.incarnation == incarnation else {
             core.counters.foreignCompletions += 1
