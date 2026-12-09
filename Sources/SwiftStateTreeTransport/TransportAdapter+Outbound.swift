@@ -113,6 +113,11 @@ extension TransportAdapter {
     /// it, and no adapter state changes (#911).
     func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal) {
         if let generation, let current = connectionGenerations[sessionID], current != generation { return }
+        // The same for an older connection's close while a later connection's join under the
+        // ID is before its registration (#1097, I1): nothing is recorded in
+        // `connectionGenerations` yet, and the join's record has the generation.
+        if let generation, connectionGenerations[sessionID] == nil,
+           let own = joinAttempts[sessionID]?.connectionGeneration, own != generation { return }
         let generation = generation ?? connectionGenerations[sessionID]
         // Before the early return below: an ID that ended once and joins again is still in
         // `endedSessions` until its registration.

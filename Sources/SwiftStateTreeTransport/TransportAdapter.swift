@@ -2964,6 +2964,9 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         discardHeldEvents(of: sessionID, includingQueued: true)
         discardDeferredInbound(of: sessionID)
         endSessionOwnState(sessionID)
+        // The waiter was resolved just above. The join's caller gets the refusal and nobody
+        // awaits the flip, so nothing else would remove it.
+        joinWaiters.removeValue(forKey: sessionID)
         membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: playerID)
         membershipCoordinator.unregisterSession(sessionID: sessionID)
         // 2. The entry, by its generation. After a land failure the keeper has no entries and

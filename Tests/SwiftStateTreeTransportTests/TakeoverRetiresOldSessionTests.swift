@@ -452,7 +452,7 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await !adapter.round2JoinFacts(id).expected)
     }
 
-    @Test("Round 2: state-2 teardown cannot re-register but the adapter still reports success")
+    @Test("A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered")
     func round2TeardownStateTwo() async throws {
         let (keeper, adapter, transport) = await round2Direct()
         let id = SessionID("round2-teardown"), client = ClientID("c"), player = PlayerID("p")
@@ -468,16 +468,15 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.endSessionTicketsForTeardown()
         try #require(await adapter.sessionTicketForTesting(id) == nil)
         returned.open()
-        let outcome = try await join.value
-        #expect(await transport.playerSessionsForTesting(player).isEmpty)
-        #expect(outcome == nil, "the closed adapter should refuse the admission, not return JoinResult")
-        #expect(await !adapter.round2JoinFacts(id).registered, "the transportRegistered bit must describe a real registration")
-        do {
-            try await adapter.awaitJoined(sessionID: id)
-            Issue.record("the invalid admission did not report the closed flip")
-        } catch {
-            #expect(error as? JoinFlipError == .landClosed)
+        // The admission's ticket ended before the join's end registered it: the end answers
+        // what ended it, the flip waiter's failure, and returns no JoinResult.
+        switch await join.result {
+        case .success(let outcome): Issue.record("the join's end answered \(String(describing: outcome)) for an admission a teardown ended")
+        case .failure(let error): #expect(error as? JoinFlipError == .landClosed, "\(error)")
         }
+        #expect(await transport.playerSessionsForTesting(player).isEmpty)
+        #expect(await !adapter.round2JoinFacts(id).registered, "the transportRegistered bit must describe a real registration")
+        #expect(await !adapter.round2JoinFacts(id).waiter, "the end item read the waiter's failure and left the waiter behind")
         await keeper.forceShutdown()
     }
 
@@ -921,7 +920,7 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("Round 3: teardown during registration must not register an ended admission")
+    @Test("A teardown during the registration's transport call, after its first segment: as on main, the admission returns and its flip waiter answers the land's closing")
     func round3TeardownDuringRegistration() async throws {
         let (keeper, adapter, transport) = await round2Direct(tick: true)
         let id = SessionID("r3-registration"), player = PlayerID("p"), gate = TestGate()
@@ -937,14 +936,21 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.endSessionTicketsForTeardown()
         try #require(await adapter.sessionTicketForTesting(id) == nil)
         gate.open()
-        let outcome = try await join.value
-        #expect(outcome == nil)
-        #expect(await transport.playerSessionsForTesting(player).isEmpty)
-        #expect(await !adapter.round2JoinFacts(id).registered)
+        // After the registration's first segment the teardown is what it is on main: the
+        // transport call completes and the admission returns its result; the flip waiter the
+        // teardown resolved answers the join, where `performJoin` and the router read it.
+        let outcome = try #require(try await join.value)
+        #expect(outcome.completedInTurn)
+        do {
+            try await adapter.awaitJoined(sessionID: id)
+            Issue.record("the flip waiter didn't report the teardown")
+        } catch {
+            #expect(error as? JoinFlipError == .landClosed, "\(error)")
+        }
         await keeper.forceShutdown()
     }
 
-    @Test("Round 3: an unfenced leave for an earlier binding removes the new same-ID entry")
+    @Test("A member that rejoins its own player on the same session and disconnects during OnJoin's resolver: one OnJoin, then one OnLeave, for the new entry")
     func round3UnfencedSameSession() async throws {
         let (keeper, adapter, _) = await round2Direct()
         let id = SessionID("held-r3-rebind-" + UUID().uuidString), player = PlayerID("p"), client = ClientID("c")
@@ -966,16 +972,22 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await nextLoad.waitForArrivals(1))
         let newEntry = try #require(await keeper.entrySession(for: player))
         try #require(oldEntry.generation != newEntry.generation)
-        // Model the proposed split with its earlier-binding leave changed to the public leave.
-        try await keeper.leave(playerID: player, clientID: client, sessionID: id)
-        #expect(await keeper.entrySession(for: player) != nil)
+        // The session disconnects while the rejoin's OnJoin resolver is held. Its earlier
+        // binding is left by that binding's generation, which finds the old entry already
+        // kicked and removes nothing. (The public leave carries no generation: the new entry
+        // has the same client and session, and it would go with its pending OnJoin.)
+        let disconnect = Task { await adapter.onDisconnect(sessionID: id, clientID: client) }
+        #expect(await withinHangBound { await disconnect.value }, "the disconnect waited for the held join")
+        #expect(await keeper.entrySession(for: player)?.generation == newEntry.generation, "the disconnect removed the rejoin's entry")
         nextLoad.open()
-        if case .failure(let error) = await rejoin.result, case .superseded? = error as? JoinError {
-            // The pending OnJoin was dropped when it tried to append.
-        } else {
-            Issue.record("Expected the dropped append to answer superseded")
-        }
-        #expect(await keeper.currentState().count == 10)
+        // The rejoin wasn't admitted (its record had left); its end leaves the entry it inserted.
+        #expect(try await rejoin.value == nil)
+        #expect(await keeper.entrySession(for: player) == nil)
+        // OnJoin adds one, OnLeave multiplies by ten: the first join (1), the kick's leave (10),
+        // the rejoin's OnJoin (11), then its OnLeave (110). Neither handler dropped.
+        #expect(await keeper.currentState().count == 110)
+        #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await adapter.getPlayerSlot(for: player) == nil)
         await keeper.forceShutdown()
     }
 
@@ -1060,13 +1072,13 @@ extension TakeoverRetiresOldSessionTests {
         await container.keeper.forceShutdown()
     }
 
-    @Test("Round 4: main serializes the state-2 registration, then permits the rebind")
+    @Test("A registerSession for another player between the keeper's admission and the join's end is refused: the session stays the player it joined as")
     func round4RegisterOnMainRebinds() async throws {
         let (keeper, adapter, _) = await round2Direct(tick: true)
         let id = SessionID("round4-rebind"), client = ClientID("c"), p = PlayerID("p"), q = PlayerID("q")
         let end = TestGate(), queued = TestGate()
         defer { end.open(); queued.open() }
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await end.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await end.arrive() })
         let join = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
         ) }
@@ -1078,8 +1090,9 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await adapter.round4RegistrationHolderCount(id) == 0)
         queued.open()
         end.open()
-        _ = try #require(try await join.value)
+        // The registration's item was queued in the gap, ahead of the join's end item.
         await registration.value
+        _ = try #require(try await join.value)
         #expect(await adapter.staleRegistrationRefusals == 1, "the split must refuse the registration instead of letting it rebind")
         #expect(await adapter.membershipSessionIDs(for: p) == [id])
         #expect(await adapter.membershipSessionIDs(for: q).isEmpty)
