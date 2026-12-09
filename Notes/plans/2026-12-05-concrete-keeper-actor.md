@@ -588,7 +588,7 @@ The order after step 6:
 
 Anchors in this section are at d883cccd (LK = LandKeeper.swift, KM = KeeperMachine.swift, TA = TransportAdapter.swift), from the re-anchoring posted on #1109 (issuecomment-7504663312) and Review's round 1 on #1129. They are re-anchored on main after PR C (#1128) merges. Every claim is marked **verified** (read at d883cccd, with its site) or **assumption** (each has a probe or a failing-first test in § Probes, rev 4). Where this section and §4.6 differ, this section holds.
 
-**Rev 4.5** answers round 1 on #1172 with the smallest wire change: the teardown and #548 are left as they are (no closing mark, no drain), a join that disconnects after its insert still arrives and departs as on main, the ticket table goes, the record's state decides the disconnect's and the end item's branch, and §4.7.14 says what #954's step 5 owes the interface (the chain plan's D50–D55).
+**Rev 4.5** answers round 1 on #1172 with the smallest wire change: the teardown and #548 are left as they are (no closing mark, no drain), a join that disconnects after its insert still arrives and departs as on main, the ticket table goes, the record's state decides the disconnect's and the end item's branch, and §4.7.14 says what #954's step 5 owes the interface (the chain plan's D51–D56).
 
 **Rev 4.4a** re-anchors §4.7.13 and §4.7.14 at d0e297c8 (#1165 merged) and adds the connection generation to the attempt record.
 
@@ -1165,20 +1165,20 @@ The maintainer's direction (2026-12-09): the keeper's interface isn't built twic
 
 **The interface.** The call's envelope: how a caller starts a join (`makeJoin`), learns it has its place (`waitForIntake()`), gets its one answer (`outcome()`), withdraws (`cancel()`, the attempt's end read by the steps, `voidedBeforeInsert`), is asked for its admission (the port call, answered from the adapter's record, `.notAdmitted` included), and how one entry is left (`leaveEntry(playerID:generation:)`).
 
-**What step 5 owes**, as rows of the chain plan's §8 (D50–D55, added with this revision) and of #954's checklist:
+**What step 5 owes**, as rows of the chain plan's §8 (D51–D56, added with this revision) and of #954's checklist:
 
-1. **A firing site for intake (D50).** `flowBegin` runs the links from link 0 until the instance parks or ends, in one step (Flow.swift:751–752, 1230): the `.intake` link, the takeover gate's first run and, when the gate opens, the `.join` link's staging. A link body takes no outputs. So "the `.intake` link's commit" is the begin step's commit, and the site is the keeper's `.join` handler after `flowBegin` returns, or a hook the engine doesn't have. Today's site (LK:7712) moves there.
-2. **A cancel read before link 0 (D51).** Today the `.join` step reads the flag before anything (KM:880). `flowBegin` goes from its type checks to `advance` (Flow.swift:719–751); seam check 4 is read at later seams. A join whose attempt has already ended would reach the `.intake` link's `apply`, which submits the old entry's leave. "Voided before its commit point" needs a read before link 0 claims or removes anything.
-3. **What a refused intake does to the scope's claim (D52).** The claim is staged before the link decides (Flow.swift:1215–1220). §4.7.3's rule (an unverified join of a player with an active attempt is refused at intake and publishes no arrival token) needs a refused intake to supersede nobody.
-4. **`.notAdmitted` as an admission outcome (D53).** The chain plan's §4.9 item 3 puts the admission's call in part 3 of the commit link's step, and its step 1b pins "the adapter gone or not admitting" as: the entry removed, the admission's error as the reply. Here a record that isn't `started` and live answers `.notAdmitted`, the join completes, and the end item leaves the entry by generation. They are two rows and must not be merged; which one the chain keeps decides whether `leaveEntry` has a caller after step 5.
-5. **#234 for mapped lands (D54).** The chain's commit link runs `validate` and `apply` back to back, and its one call out is the admission (D18); the port check by the resolved player has no place there, and the chain plan replaces it by the accepted player's "has an entry or a leave in flight: `alreadyJoined`" (§3.1). A mapped identity is only known at the commit, so the record has no resolved player while the join waits. Step 5 says the port check is dropped and what then keeps #234's order for mapped lands. Rev 4.4's paragraph that had the check "run at the commit" is withdrawn.
-6. **The drain's answer (D55).** §4.7.13 relies on `landShuttingDown` for a join dropped at a drain. The engine answers `FlowError.landClosed` for an ended core (Flow.swift:726–727) and `onDrain`'s exit for a parked instance. Step 5 maps both to the one error the adapter's end item reads.
+1. **A firing site for intake (D51).** `flowBegin` runs the links from link 0 until the instance parks or ends, in one step (Flow.swift:751–752, 1230): the `.intake` link, the takeover gate's first run and, when the gate opens, the `.join` link's staging. A link body takes no outputs. So "the `.intake` link's commit" is the begin step's commit, and the site is the keeper's `.join` handler after `flowBegin` returns, or a hook the engine doesn't have. Today's site (LK:7712) moves there.
+2. **A cancel read before link 0 (D52).** Today the `.join` step reads the flag before anything (KM:880). `flowBegin` goes from its type checks to `advance` (Flow.swift:719–751); seam check 4 is read at later seams. A join whose attempt has already ended would reach the `.intake` link's `apply`, which submits the old entry's leave. "Voided before its commit point" needs a read before link 0 claims or removes anything.
+3. **What a refused intake does to the scope's claim (D53).** The claim is staged before the link decides (Flow.swift:1215–1220). §4.7.3's rule (an unverified join of a player with an active attempt is refused at intake and publishes no arrival token) needs a refused intake to supersede nobody.
+4. **`.notAdmitted` as an admission outcome (D54).** The chain plan's §4.9 item 3 puts the admission's call in part 3 of the commit link's step, and its step 1b pins "the adapter gone or not admitting" as: the entry removed, the admission's error as the reply. Here a record that isn't `started` and live answers `.notAdmitted`, the join completes, and the end item leaves the entry by generation. They are two rows and must not be merged; which one the chain keeps decides whether `leaveEntry` has a caller after step 5.
+5. **#234 for mapped lands (D55).** The chain's commit link runs `validate` and `apply` back to back, and its one call out is the admission (D18); the port check by the resolved player has no place there, and the chain plan replaces it by the accepted player's "has an entry or a leave in flight: `alreadyJoined`" (§3.1). A mapped identity is only known at the commit, so the record has no resolved player while the join waits. Step 5 says the port check is dropped and what then keeps #234's order for mapped lands. Rev 4.4's paragraph that had the check "run at the commit" is withdrawn.
+6. **The drain's answer (D56).** §4.7.13 relies on `landShuttingDown` for a join dropped at a drain. The engine answers `FlowError.landClosed` for an ended core (Flow.swift:726–727) and `onDrain`'s exit for a parked instance. Step 5 maps both to the one error the adapter's end item reads.
 
 **Open rows of the chain plan this section answers or touches.**
 - **D39** (whether `.joinCallerCancelled` stays as the wake input): it stays. `cancel()`'s contract is "a parked join takes its next step", and that input is the wake.
 - **D37** (the actor-path join): `cancel()` cancels the handle's task, which that path reads as `Task.isCancelled` (LK:1528). The attempt's end and `voidedBeforeInsert` are the core path's; on the actor path the disconnect's item and the budget reach the join through `cancel()` alone. The contract's finer points are scoped to the core path until D37 is decided.
 - **D33**: `outcome()` is its row.
-- The call now carries three lock-guarded references (the signal, the end's read, the voided mark) beside the caller's flag. The chain's call type is a `FlowValue: PlainData`; step 5 carries them beside the call value, not in it (noted on D50).
+- The call now carries three lock-guarded references (the signal, the end's read, the voided mark) beside the caller's flag. The chain's call type is a `FlowValue: PlainData`; step 5 carries them beside the call value, not in it (noted on D51).
 
 **What step 5 deletes behind the interface.** `joinDrive`, `KeeperJoinStage`, `.joinAfterLeave`, `latestJoinArrivals` and the hand-written seam checks (`.joinAfterKick` goes earlier, with #1097's step 6: the chain plan's D35). Of §4.7.13: the signal's firing site moves (item 1), and the port check by the resolved player goes with the record's resolved-player field if item 5 drops it.
 
@@ -1186,7 +1186,7 @@ The maintainer's direction (2026-12-09): the keeper's interface isn't built twic
 
 **Size.** The keeper part as prototyped is +108 lines in three files (64 in `KeeperJoinTypes.swift`, 38 in `LandKeeper.swift`, 6 in `KeeperOwner.swift`), one of them inside the hand-written drive. `leaveEntry`, `voidedBeforeInsert` and the entry-generation read are not in the prototype yet.
 
-**Order.** Unchanged: §4.7.13's pull request first, then option A's reply, then (after step 6) the chain's step 5 behind this interface, with D50–D55 answered in the chain plan's revision for that step.
+**Order.** Unchanged: §4.7.13's pull request first, then option A's reply, then (after step 6) the chain's step 5 behind this interface, with D51–D56 answered in the chain plan's revision for that step.
 
 ## 5. `TransportAdapter<State>` (#546): non-generic in the same shape
 
@@ -1417,6 +1417,10 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 
 - `Notes/plans/probes/2026-12-09-join-queue/P1-queue-held-by-a-parked-takeover.md` with its `.out`, on main 8269369d: while a routed takeover waits for its leave's tick, another player's join doesn't reach the keeper and a joined player's disconnect doesn't end its membership (both `false` after 2 s, no tick stepped); after two ticks both joins are answered. This is §4.7.13's defect, measured for the one join that parks on main today.
 - Not probed at 88abb530: the three-part join itself. Its first acceptance case is P1's scenario with the two waits reached before any tick (§4.7.13, Tests).
+
+### Rev 4.5a (2026-12-09)
+
+Probes: none — a renumbering: §4.7.14's six rows are the chain plan's D51–D56, since #954's checklist already had a D50.
 
 ### Rev 4.5 (2026-12-09)
 
