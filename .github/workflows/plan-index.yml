@@ -3,7 +3,7 @@
 # It runs here, not in Swift Build & Test: that workflow ignores Notes/** and *.md, and a plan-only
 # change is the usual way a row is added or changed. The plan-probes job runs
 # scripts/check-plan-probes.sh: each plan changed in the push or pull request adds a Probes entry,
-# and a new plan has a Probes section (AGENTS.md, Documentation). The solutions-index job checks
+# and a new plan has a Probes section and a Pull requests section (AGENTS.md, Documentation). The solutions-index job checks
 # that Notes/solutions/README.md's index matches the entries' front matter; it moved here from Swift
 # Build & Test (#1073), which Notes/** doesn't trigger, so a lessons-only change runs it too. These
 # scripts read prose (Notes/**) and say so with `ci-prose: workflow plan-index.yml`: this workflow

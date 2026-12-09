@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Each plan revision records its probes (AGENTS.md, Documentation): a plan under Notes/plans/
 # changed since the base must add a Probes entry in that change, and a new plan must have a
-# Probes section.
+# Probes section. A new plan also needs a `## Pull requests` section, or the line
+# `Pull requests: none \u2014 <reason>` (a hyphen or a colon may stand in for the dash); a changed
+# plan isn't checked for it.
 #
 # A plan is a Markdown file directly in Notes/plans/, except README.md (the index) and the
 # `.zh-TW.md` companions; specs/ and other subfolders aren't plans. The change is the working tree
@@ -120,6 +122,41 @@ MIGRATION = ("an inline-output entry from before #1137 moves to the file form: p
              "Notes/plans/probes/<plan-file-stem>/P1-<slug>.swift and its output beside it as P1-<slug>.out, under the header "
              "`# commit <sha> \u00b7 <swift --version, first line>` (paths from the repository root; see AGENTS.md, Documentation), "
              "or write `Probes: none \u2014 <reason>`")
+
+
+# A new plan says how its work ships (AGENTS.md, Documentation): a `## Pull requests` section (a
+# heading of level 2 to 6, after an optional section number), or the line `Pull requests: none \u2014
+# <reason>` (the dash forms of the Probes `none` line). Never checked for what it says.
+PR_HEADING = re.compile(r"(?:\d+(?:\.\d+)*\.?\s+)?Pull requests", re.IGNORECASE)
+PR_NONE_LINE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Pull requests(?::(?:\\*\\*|__)?|(?:\\*\\*|__):)\\s*none\\s*(?:\u2014|\u2013|-|:)\\s*\\S", re.IGNORECASE)
+PR_NONE_BARE = re.compile("^\\s*(?:[-*+]\\s+)?(?:\\*\\*|__)?Pull requests(?::(?:\\*\\*|__)?|(?:\\*\\*|__):)\\s*none\\b", re.IGNORECASE)
+
+
+def pull_requests_errors(path, text):
+    """The failures of a new plan's Pull requests rule: none when it has the section or a `none`
+    line with a reason (outside fenced code blocks)."""
+    fence, bare = None, False
+    for line in text.splitlines():
+        m = FENCE.match(line)
+        if m:
+            if fence is None:
+                fence = m.group(1)
+            elif m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        h = HEADING.match(line)
+        if h and 2 <= len(h.group(1)) <= 6 and h.group(2) and PR_HEADING.fullmatch(h.group(2).strip()):
+            return []
+        if PR_NONE_LINE.match(line):
+            return []
+        bare = bare or bool(PR_NONE_BARE.match(line))
+    if bare:
+        return [f"{path}: `Pull requests: none` needs a reason after the dash: `Pull requests: none \u2014 <reason>` "
+                "(a hyphen or a colon may stand in for the dash)"]
+    return [f"{path}: a new plan without a Pull requests section: add `## Pull requests` with one line per pull request "
+            "(the items it carries), or the line `Pull requests: none \u2014 <reason>`"]
 
 
 def probes_entry(line):
@@ -376,6 +413,7 @@ def errors_in(root, base, only=None):
         inside, has_section = probes_lines(text)
         checked.append(path)
         if status == "A":
+            errors += pull_requests_errors(path, text)
             if not has_section:
                 errors.append(f"{path}: a new plan without a Probes section: add `## Probes` naming the probe files run "
                               "(Notes/plans/probes/), or the line `Probes: none \u2014 <reason>`")
@@ -583,6 +621,10 @@ def self_test():
     out_ok = "# commit {BASE} \u00b7 Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)\nok\n"
     valid = {pf + ".swift": "// probe: swiftc\nprint(\"ok\")\n", pf + ".out": out_ok}
     entry = f"P2: {pf}.swift, its output in {pf}.out.\n"
+    # A new plan also needs its Pull requests section: the fixtures of new plans carry it, so each
+    # case isolates the Probes rule, and the Pull requests cases below leave it out or vary it.
+    pr_ok = "# P\n\n## Probes\n\nProbes: none \u2014 a data move proved by the tests.\n"
+    prs = "\n## Pull requests\n\nPR1: the whole change, one commit.\n"
 
     def probe_plan(line, files=None):
         return {plan: base_plan.replace("Output above.\n", "Output above.\n\n" + line), **(valid if files is None else files)}
@@ -619,12 +661,24 @@ def self_test():
         ("a heading that only mentions Probes isn't a section", {plan: "# P\n\n## 2. What the probe shows (§ Probes)\n\nx\n"},
          {plan: "# P\n\n## 2. What the probe shows (§ Probes)\n\nx\ny\n"}, [plan]),
         ("an empty line added under Probes isn't an entry", {plan: numbered}, {plan: numbered.replace("P1: ok.\n", "P1: ok.\n\n")}, [plan]),
-        ("a new plan without the heading fails", {}, {plan: "# P\n\n## Design\n\nProse.\n"}, [plan]),
-        ("a new plan with the heading and `Probes: none \u2014 reason` passes", {}, {plan: "# P\n\n## Probes\n\nProbes: none \u2014 a data move proved by the tests.\n"}, []),
-        ("a new plan with the heading and prose only fails (#1137)", {}, {plan: "# P\n\n## Probes\n\nNone: a data move proved by the tests.\n"}, [plan]),
-        ("a new plan naming a valid probe file passes", {}, {plan: f"# P\n\n## Probes\n\nP1: {pf}.swift, {pf}.out.\n", **valid}, []),
-        ("a new plan naming a missing probe file fails", {}, {plan: f"# P\n\n## Probes\n\nP1: {pf}.out.\n"}, [plan]),
-        ("a new untracked plan without the heading fails", {}, {plan: ("untracked", "# P\n")}, [plan]),
+        ("a new plan without the heading fails", {}, {plan: "# P\n\n## Design\n\nProse.\n" + prs}, [plan]),
+        ("a new plan with the heading and `Probes: none \u2014 reason` passes", {}, {plan: "# P\n\n## Probes\n\nProbes: none \u2014 a data move proved by the tests.\n" + prs}, []),
+        ("a new plan with the heading and prose only fails (#1137)", {}, {plan: "# P\n\n## Probes\n\nNone: a data move proved by the tests.\n" + prs}, [plan]),
+        ("a new plan naming a valid probe file passes", {}, {plan: f"# P\n\n## Probes\n\nP1: {pf}.swift, {pf}.out.\n" + prs, **valid}, []),
+        ("a new plan naming a missing probe file fails", {}, {plan: f"# P\n\n## Probes\n\nP1: {pf}.out.\n" + prs}, [plan]),
+        ("a new untracked plan without the heading fails", {}, {plan: ("untracked", "# P\n" + prs)}, [plan]),
+        # The Pull requests section of a new plan (AGENTS.md, Documentation): a section, or `Pull requests: none \u2014 <reason>`.
+        ("a new plan with a Pull requests section passes", {}, {plan: pr_ok + "\n## Pull requests\n\nPR1: #1, one commit.\n"}, []),
+        ("a new plan with a numbered `### 9. Pull requests` section passes", {}, {plan: pr_ok + "\n### 9. Pull requests\n\nPR1: #1.\n"}, []),
+        ("a new plan with `Pull requests: none \u2014 status update` passes", {}, {plan: pr_ok + "\nPull requests: none \u2014 status update.\n"}, []),
+        ("a new plan with `- **Pull requests:** none - a decision record` passes", {}, {plan: pr_ok + "\n- **Pull requests:** none - a decision record.\n"}, []),
+        ("a new plan with `Pull requests: none: reason` passes", {}, {plan: pr_ok + "\nPull requests: none: a measurement plan.\n"}, []),
+        ("a new plan with a bare `Pull requests: none` fails", {}, {plan: pr_ok + "\nPull requests: none\n"}, [plan]),
+        ("a new plan with `Pull requests: none \u2014` and no reason fails", {}, {plan: pr_ok + "\nPull requests: none \u2014\n"}, [plan]),
+        ("a new plan with neither the section nor the line fails", {}, {plan: pr_ok}, [plan]),
+        ("a new plan whose only Pull requests heading sits in a code fence fails", {}, {plan: pr_ok + "\n```\n## Pull requests\n```\n"}, [plan]),
+        ("a new untracked plan without the Pull requests section fails", {}, {plan: ("untracked", pr_ok)}, [plan]),
+        ("a changed old plan without the section passes", {plan: base_plan}, {plan: base_plan.replace("Prose.\n", "Prose.\n\nA change.\n\nProbes: none \u2014 a typo.\n", 1)}, []),
         ("README.md is skipped", {"Notes/plans/README.md": "x\n"}, {"Notes/plans/README.md": "x\ny\n"}, []),
         (".zh-TW.md is skipped", {"Notes/plans/p.zh-TW.md": "x\n"}, {"Notes/plans/p.zh-TW.md": "x\ny\n"}, []),
         ("specs/ is skipped", {}, {"Notes/plans/specs/s.md": "x\n"}, []),
