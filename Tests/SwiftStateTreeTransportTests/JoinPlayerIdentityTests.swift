@@ -271,6 +271,28 @@ struct JoinByNameOnTheWireTests {
         let guest = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
         #expect(guest.isGuest)
         #expect(!guest.isVerified)
+        // The flag is the server's: a client can't claim it in its join's metadata.
+        let claimed = await adapter.preparePlayerSession(
+            sessionID: session, clientID: client, requestedPlayerID: "p2", deviceID: nil,
+            metadata: ["isVerified": AnyCodable("true"), "verified": AnyCodable("true")], authInfo: nil
+        )
+        #expect(!claimed.isVerified)
+    }
+
+    @Test("preparePlayerSession: a guest factory that returns a verified session doesn't make the guest verified")
+    func guestFactoryCannotVerify() async throws {
+        let definition = Land("identity-guest", using: RouterTestState.self) { Rules {} }
+        let transport = WebSocketTransport()
+        let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
+        let adapter = TransportAdapter<RouterTestState>(
+            keeper: keeper, transport: transport, landID: "identity-guest",
+            createGuestSession: { sessionID, _ in PlayerSession(playerID: "guest-\(sessionID.rawValue)", isVerified: true) }
+        )
+        let guest = await adapter.preparePlayerSession(sessionID: SessionID("s-guest"), clientID: ClientID("c-guest"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        #expect(guest.playerID == "guest-s-guest")
+        #expect(guest.isGuest)
+        #expect(!guest.isVerified)
+        await keeper.forceShutdown()
     }
 
     @Test("Router, no authentication: a second connection naming a joined player gets JOIN_ALREADY_JOINED, and the first stays joined")

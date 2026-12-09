@@ -46,7 +46,29 @@ A session is verified when the server vouches for the player it names: the conne
 
 Limit: a client with no authentication that reconnects by name can be refused with `JOIN_ALREADY_JOINED` until the server has seen its old connection close. After a connection that dropped without closing, that can take up to about 50 seconds (the keepalive's ping interval plus its pong timeout). The client retries, or the land turns `UnverifiedTakeover` on.
 
-A retry has a budget. Each refused join counts as a refused frame for its connection, and a connection that passes the budget is closed (`HANDSHAKE_REFUSED_FRAME_BUDGET`, 8 by default). So a client that retries on the same connection waits between tries, or retries on a new connection. A refused connection can still join: once the old session has left, its next join succeeds.
+A retry has a budget. Each refused join counts as a refused frame for its connection, and the count never goes back down while the connection lives. A connection that passes the budget is closed (`HANDSHAKE_REFUSED_FRAME_BUDGET`, 8 by default). So a client gets at most eight refused tries on one connection; after that it retries on a new connection. A refused connection can still join: once the old session has left, its next join succeeds.
+
+### What a takeover looks like
+
+A takeover runs in a fixed order:
+
+1. The old session is removed, and its connection is closed with the code 4017 (`superseded`). From here on the old session receives no further update and no event. An event that `OnLeave` sends to the leaving player isn't delivered to the old connection; the close code is what its client gets.
+2. The old session's `OnLeave` runs: its resolvers first, then its handler's write.
+3. The new session's join goes on: its `OnJoin` resolvers start only after step 2's write, so they read what `OnLeave` saved.
+4. The new session's `OnJoin` runs.
+
+On a land with a `Tick`, step 2's write and step 4's write happen in different ticks. A sync that runs between the two shows the other players a leave and then a join. Example: on a scoreboard that lists the players in the land, the player's row disappears in one update and comes back in a later one. Limit: the two updates are not promised to arrive apart. When `Sync(every:)` is slower than the tick, or a slow client's frames are merged, a player sees one update with the net change.
+
+The same order holds without a takeover. A player who leaves and joins again before that leave's `OnLeave` has applied (a reconnect within one tick) waits for it: the `OnLeave` applies in one tick and the new `OnJoin` in the next. The other players see a leave and then a join here too.
+
+While a join waits in step 3 for the tick that applies step 2's write, the land's other joins, leaves and disconnects wait behind it. Limit: on a land with a slow tick, a takeover or such a reconnect delays them by up to one tick interval, after `OnLeave`'s resolvers have finished.
+
+A land that wants to keep a player's data across a takeover has two ways:
+
+- Don't delete it in `OnLeave`. Keep the data under the player's ID and mark the player as away; `OnJoin` finds it there.
+- Save it in `OnLeave` or its resolvers and load it in `OnJoin`'s resolver. Step 3 guarantees the load runs after the handler's write to the land's state and after the work `OnLeave`'s resolvers finished. A save that the handler only starts, and that finishes later, isn't ordered by step 3.
+
+Limit: step 1 doesn't wait for the new join to succeed. If the new join fails afterwards (for example its `OnJoin` resolver throws), the old session stays closed and step 2 still happens, so the player is out of the land until a client joins again. If `OnLeave`'s own resolver fails, its handler's write is dropped: the player is out of the land, and what the handler would have changed stays as it was.
 
 ## ClientEvents / ServerEvents
 

@@ -337,7 +337,9 @@ struct KeeperTestHarnessTests {
 
     @Test("a dropped harness lets its parked runs go")
     func droppedHarnessLetsRunsGo() async throws {
-        var land: KeeperTestHarness<RigState>? = try await rig(tick: true).land
+        // Tickless: once the run is let go, the kicking join needs no tick for the kick's leave to
+        // apply (#1097 step 6), and nothing steps one after the harness is gone.
+        var land: KeeperTestHarness<RigState>? = try await rig(tick: false).land
         land?.hold(.onLeave)
         let rejoin = try #require(land).begin(join: "p1", client: "b", verified: true)
         #expect(await land?.settle() == .settled)
@@ -351,9 +353,52 @@ struct KeeperTestHarnessTests {
         #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the parked run was never let go")
     }
 
+    /// The same on a tick land. Letting the run go doesn't end the keeper, and the harness steps
+    /// nothing once it is gone: the kicking join then waits for the tick that applies the kick's
+    /// leave (#1097 step 6), which is the test's to step, as any tick is. With the run still
+    /// parked no tick would end the join.
+    @Test("a dropped harness on a tick land lets its parked runs go: the join behind the leave ends once the test steps the leave's tick")
+    func droppedHarnessLetsRunsGoOnATickLand() async throws {
+        var land: KeeperTestHarness<RigState>? = try await rig(tick: true).land
+        let keeper = try #require(land).keeper
+        land?.hold(.onLeave)
+        let stepper = await JoinTickStepper(keeper)
+        let rejoin = try #require(land).begin(join: "p1", client: "b", verified: true)
+        #expect(await land?.settle() == .settled)
+        #expect(!rejoin.isEnded)
+        weak let dropped = land
+        land = nil
+        let stillAlive = dropped != nil
+        try #require(!stillAlive, "something still holds the dropped harness (the hold seam?)")
+        #expect(!rejoin.isEnded, "the join ended with no tick stepped for the kick's leave")
+        // The keeper's count of held runs was the harness's to bring back, and the harness is
+        // gone (#1154): the test brings it back, so the land can settle. With the run still
+        // parked the land would not settle, and the stepper would throw.
+        await keeper.testPort.noteHeldRuns(-1)
+        let ticks = try await stepper.step(untilAnswered: 1, begun: 1)
+        #expect(ticks >= 1, "the join was answered without the leave's tick")
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the parked run was never let go")
+        await keeper.forceShutdown()
+    }
+
+    /// A join still waiting for the leave's tick when the land is shut down is answered by the
+    /// shutdown, with no tick: nothing is left parked.
+    @Test("a dropped harness on a tick land, then a shutdown: the join behind the leave is answered without a tick")
+    func droppedHarnessThenShutdownAnswersTheWaitingJoin() async throws {
+        var land: KeeperTestHarness<RigState>? = try await rig(tick: true).land
+        let keeper = try #require(land).keeper
+        land?.hold(.onLeave)
+        let rejoin = try #require(land).begin(join: "p1", client: "b", verified: true)
+        #expect(await land?.settle() == .settled)
+        land = nil
+        await keeper.forceShutdown()
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the shutdown left the join parked")
+    }
+
     @Test("a hold left armed fails finish by name, and its runs are let go")
     func finishNamesAnOpenHold() async throws {
-        let (land, _, _) = try await rig(tick: true)
+        // Tickless, for the same reason as `droppedHarnessLetsRunsGo`.
+        let (land, _, _) = try await rig(tick: false)
         land.hold(.onLeave)
         let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(await land.settle() == .settled)
@@ -406,6 +451,7 @@ struct KeeperTestHarnessTests {
         let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(await closed.waitForArrivals(1))
         // Shortened only now: the setup above ran under the full bound.
+        let fullBound = land.hangBound
         land.setHangBound(.milliseconds(200))
         let before = land.ticksStepped
         do {
@@ -418,6 +464,9 @@ struct KeeperTestHarnessTests {
         }
         #expect(land.ticksStepped == before)
         closed.open()
+        // The rejoin is answered after the tick that applies the kick's leave (#1097 step 6).
+        land.setHangBound(fullBound)
+        _ = try await land.reply(of: rejoin, within: .ticks(4))
         #expect(await rejoin.ended.wait(giveUp: rigGiveUp))
     }
 

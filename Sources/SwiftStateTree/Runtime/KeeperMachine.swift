@@ -830,9 +830,14 @@ extension KeeperModel {
             // step. A stale ticket (a rejoin cancelled it, a later leave replaced it) drains nothing.
             let current = store.withSide { $0.destroyTicket === ticket }
             var drains = false
-            if current, players.isEmpty {
+            // A reservation is a player on its way back in (a takeover between its kick and its
+            // insert, #1097 step 6): the room isn't empty for the timer while one is held. The
+            // attempt's end re-arms the timer if it leaves the room empty (`finishJoin`).
+            if current, players.isEmpty, rejoinReservations.isEmpty {
                 startDrainIfIdle(behavior, store, &turn, cause: .emptyTimeout)
                 drains = drainRequested && drainPhase != .finished
+            } else if current, players.isEmpty {
+                store.withSide { $0.destroyFiringIgnoredForReservation = true }
             }
             // The keeper's timer task ends after the destruction it started (`shutdownIfIdle`
             // awaits the drain), and callers rely on it (`destroyTimerForTesting`'s value): a
@@ -2036,6 +2041,30 @@ extension KeeperModel {
         }
     }
 
+    /// The old session's retirement at the transport, in the step that removed its entry for a
+    /// takeover (#1097 step 6, §4.7.4): through the attached port when it syncs in the turn (it
+    /// shares the executor), never through the transport's membership queue, which the joining
+    /// request holds across this join. The entries it made (the player's clear) are recorded
+    /// here. A re-entry from the port ends the land in this step, as an admission's does; the
+    /// kick's leave then finds the land draining.
+    mutating func retireKickedSessionBody(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, playerID: PlayerID, sessionID: SessionID, joiningSessionID: SessionID, entryGeneration: Epoch) {
+        guard side.storedSyncsInTurn, let port = side.attachedTransport else { return }
+        let recordsSyncStream = behavior.config.mode == .live && behavior.reevaluationRecorder != nil
+        guard case let .answered(retirement) = callOut(behavior, &side, &outputs, { _, _ in
+            port.retireSessionInStep(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, recordsSyncStream: recordsSyncStream)
+        }), !retirement.syncStreamDrafts.isEmpty else { return }
+        // On a tickless land this step isn't an input turn, so the clear joins the recorder's
+        // open record and is cut with the next turn's end: the kick's OnLeave input when it
+        // queues one, else the join's own turn, else (the join failed and nothing was queued)
+        // the next turn of the land, or a read of the frames or a save, which close the open
+        // record. The clear is never lost; only where the record is cut differs.
+        let before = behavior.reentrySentinel.reentryViolations
+        recordSyncStream(behavior, side, retirement.syncStreamDrafts)
+        if behavior.reentrySentinel.reentryViolations != before {
+            _ = applyReentryFailure(behavior, &side, &outputs)
+        }
+    }
+
     /// Makes the requests of the follow-ups this step armed (K2-2 commit 3c), each a tracked
     /// request under `.land`, and cancels the open writer-drain requests a port attach left
     /// waiting on the old port. A request the core can't make (`.land` not live) is undone: its
@@ -2788,8 +2817,17 @@ extension KeeperModel {
             case let .kick(made, oldClientID, oldSessionID, kickedGeneration):
                 // The kick is the leave flow, nested, of the kicked entry alone: L1 in this
                 // step; J2c runs when it ends.
+                // The removal segment also retires the old session at the transport (#1097 step
+                // 6, §4.7.4): from here on it owns no player, so no later sync addresses it,
+                // whether or not this join succeeds.
                 let leave = step(behavior, store) { m, side, outputs in
-                    m.leaveBegin(behavior, &side, &outputs, playerID: made.playerID, clientID: oldClientID, sessionID: oldSessionID, entryGeneration: kickedGeneration)
+                    let request = m.leaveBegin(behavior, &side, &outputs, playerID: made.playerID, clientID: oldClientID, sessionID: oldSessionID, entryGeneration: kickedGeneration)
+                    // A session's own rejoin (the kicked entry's session is the one joining) has
+                    // no old session to retire: its socket is the joiner's.
+                    if let oldSessionID, oldSessionID != made.call.sessionID, m.players[made.playerID] == nil {
+                        m.retireKickedSessionBody(behavior, &side, &outputs, playerID: made.playerID, sessionID: oldSessionID, joiningSessionID: made.call.sessionID, entryGeneration: kickedGeneration)
+                    }
+                    return request
                 }
                 leaveDrive(behavior, store, &turn, leave, .joinAfterKick(made, kickedGeneration: kickedGeneration, caller: caller))
                 return
@@ -3143,8 +3181,17 @@ extension KeeperModel {
         caller: InputID?
     ) {
         if let decided {
-            step(behavior, store) { m, _, _ in
-                if let reservation = decided.reservation { m.endRejoinReservation(reservation, of: decided.playerID) }
+            step(behavior, store) { m, side, outputs in
+                if let reservation = decided.reservation {
+                    m.endRejoinReservation(reservation, of: decided.playerID)
+                    // The last reservation ended after a firing of the empty-room timer was
+                    // ignored for it (#1097 step 6, the plan's MF7): that firing is spent, so
+                    // the timer starts over if the room is empty. Only then: without an ignored
+                    // firing, the timer another path armed (or didn't) still answers.
+                    if m.rejoinReservations.isEmpty, side.destroyFiringIgnoredForReservation {
+                        m.scheduleDestroyIfNeeded(behavior, &side, &outputs)
+                    }
+                }
                 m.endJoinArrival(decided.arrival, of: decided.playerID)
             }
         }

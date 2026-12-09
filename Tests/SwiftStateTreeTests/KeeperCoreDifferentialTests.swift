@@ -1575,7 +1575,22 @@ struct KeeperCoreDifferentialTests {
     func kickThenJoin(shape: CoreDiffShape) async {
         let pair = await CoreDiffPair.make(shape, "kick")
         _ = await coreJoin(pair, "p1", "c1")
-        let again = await coreJoin(pair, "p1", "c2")
+        let again: CoreDiffJoinResult
+        if shape.tick {
+            // The kicking join waits for the kick's OnLeave to apply (#1097 step 6): it parks
+            // behind the leave once that input is appended, and the tick that applies it lets
+            // the join go on.
+            let (waits, probe) = probeEvents("join-awaits-leave")
+            await pair.harness.setProbe(probe)
+            let joining = Task { await coreJoin(pair, "p1", "c2") }
+            guard await firstWithinHangBound(waits) else { Issue.record("the kicking join never waited for the kick's leave"); return }
+            await pair.harness.setProbe(nil)
+            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            guard let joined = await valueWithinHangBound(joining) else { Issue.record("the kicking join never returned"); return }
+            again = joined
+        } else {
+            again = await coreJoin(pair, "p1", "c2")
+        }
         #expect(again == .joined(allowed: true, admitted: false), "\(again)")
         await pair.expectClean("after the kick and the join")
         await pair.expectKicked()
@@ -1600,9 +1615,11 @@ struct KeeperCoreDifferentialTests {
         #expect(held.leavesInFlight[PlayerID("p1")] != nil && held.players[PlayerID("p1")] == nil, "the leave is in flight, the rejoin not inserted")
 
         coreGate.release()
-        // The leave's end releases the rejoin in that step (b1, b8 fail here, not at the bound).
         guard await pair.harness.waitForInputs(named: "leaveStepped", count: 1) else { return }
-        #expect(await pair.harness.barrierTables().waiters == 0, "the leave's step released no waiting rejoin")
+        // The leave's end is its input's apply (#1097 step 6): on a tick land, the tick's step.
+        if tick { await pair.harness.drive(.tickDue(fold: nil, foldStart: nil)) }
+        // The leave's end releases the rejoin in that step (b1, b8 fail here, not at the bound).
+        #expect(await pair.harness.barrierTables().waiters == 0, "the leave's end released no waiting rejoin")
         guard let cl = await valueWithinHangBound(coreLeft), let cj = await valueWithinHangBound(coreJoined) else {
             Issue.record("the leave or the rejoin never returned"); return
         }
@@ -5964,6 +5981,16 @@ struct KeeperFacadeInputsTests {
         }
         let core = await describe { try await pair.harness.join(playerID: PlayerID("denied"), clientID: ClientID("c1"), sessionID: SessionID("c1")) }
         #expect(core == "\(JoinError.landShuttingDown)", "the facade refuses before CanJoin: \(core)")
+    }
+
+    /// The owner's server-named join vouches for its player, as `LandKeeper.join(playerID:)` does
+    /// (#1097 step 6): on a land with no opt-in, its second join of a player takes over.
+    @Test("A second join(playerID:) through the facade takes over: it is a verified join")
+    func serverNamedJoinTakesOver() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-join-takeover")
+        try await pair.harness.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"))
+        try await pair.harness.join(playerID: PlayerID("p1"), clientID: ClientID("c2"), sessionID: SessionID("c2"))
+        await pair.expectKicked()
     }
 
     @Test("A tick land's server inputs through the facade: a declared one queued, an undeclared one .unknownType (Review r1 on #1004, should 2)")

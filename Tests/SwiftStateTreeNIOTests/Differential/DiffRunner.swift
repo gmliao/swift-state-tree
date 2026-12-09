@@ -359,6 +359,7 @@ final class DiffRun: @unchecked Sendable {
 
         case .join(let name, let player):
             try startJoin(name, player: player)
+            try await stepTicksForAWaitingJoin(name, player: player)
             try await settleJoin(name)
 
         case .refusedJoin(let name, let player):
@@ -624,6 +625,31 @@ final class DiffRun: @unchecked Sendable {
     private func awaitIngress(_ name: String) async throws {
         guard let task = ingress[name] else { return }
         try await bounded("\(name)'s frame") { await task.value }
+    }
+
+    /// A join that kicks an older session, or finds its player's leave in flight, is answered
+    /// only after that leave's input applied (#1097 step 6). On a tick land a tick applies it,
+    /// and the loops are off: when the join parks behind its player's leave, step a tick, as the
+    /// tick loop would. The join's ingress returning first means it needed no tick. (Not the
+    /// keeper's settle wait: a scenario may hold another input's resolver across the join.)
+    private func stepTicksForAWaitingJoin(_ name: String, player: String) async throws {
+        guard cell.land == .tick, let ingress = ingress[name] else { return }
+        for _ in 0 ..< 4 {
+            let (events, continuation) = AsyncStream<Bool>.makeStream()
+            let ended = Task { await ingress.value; continuation.yield(false) }
+            let parked = Task { [keeper] in
+                await keeper.waitForLeaveEndWaitersForTesting(PlayerID(player), count: 1)
+                if !Task.isCancelled { continuation.yield(true) }
+            }
+            defer { ended.cancel(); parked.cancel() }
+            let waitsForALeave = try await bounded("\(name)'s join: its answer, or its wait for a leave") { () -> Bool in
+                for await event in events { return event }
+                return false
+            }
+            guard waitsForALeave else { return }
+            try await stepTick()
+        }
+        throw DiffRunFailure("\(name)'s join still waited for a leave after 4 ticks")
     }
 
     /// A join's ingress has returned (the router spawns the in-turn flip wait and returns), the

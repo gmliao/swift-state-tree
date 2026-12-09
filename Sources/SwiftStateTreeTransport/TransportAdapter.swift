@@ -2077,31 +2077,84 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     private func supersedeSessions(of playerID: PlayerID, keeping sessionID: SessionID, clears: SyncStreamClearSink? = nil) {
         let superseded = membershipCoordinator.sessionIDs(for: playerID).filter { $0 != sessionID }
         guard !superseded.isEmpty else { return }
-        for old in superseded {
-            // The close runs later, behind the frames queued for the session: it closes only
-            // this connection, never a later one that reuses the ID (#531).
-            let generation = connectionGenerations[old]
-            // Before the membership goes: its queued targeted events still match it, and are
-            // counted with its held ones.
-            failInTurnJoin(sessionID: old, reason: .superseded, removeRecord: true)
-            if let drain = inboundAfterFlip.removeValue(forKey: old) {
-                inboundDroppedForJoiningSessions += drain.frames.count
-            }
-            membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
-            membershipCoordinator.unregisterSession(sessionID: old)
-            sessionTickets.end(old)
-            syncLag.removeValue(forKey: old)
-            connectionGenerations.removeValue(forKey: old)
-            endedSessions.insert(old)
-            memberJoinAttempts.removeValue(forKey: old)
-            supersededSessionCount += 1
+        for old in superseded { endSupersededSession(old, of: playerID, newSessionID: sessionID) }
+        syncEngine.clearCacheForDisconnectedPlayer(playerID)
+        perPlayerTables?.clear(playerID)
+        recordSyncStreamClear(playerID, into: clears)
+        initialSyncingPlayers.removeValue(forKey: playerID)
+    }
+
+    /// Ends one superseded session: see `supersedeSessions`.
+    private func endSupersededSession(_ old: SessionID, of playerID: PlayerID, newSessionID: SessionID?) {
+        // The close runs later, behind the frames queued for the session: it closes only
+        // this connection, never a later one that reuses the ID (#531).
+        let generation = connectionGenerations[old]
+        // Before the membership goes: its queued targeted events still match it, and are
+        // counted with its held ones.
+        failInTurnJoin(sessionID: old, reason: .superseded, removeRecord: true)
+        if let drain = inboundAfterFlip.removeValue(forKey: old) {
+            inboundDroppedForJoiningSessions += drain.frames.count
+        }
+        membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
+        membershipCoordinator.unregisterSession(sessionID: old)
+        sessionTickets.end(old)
+        syncLag.removeValue(forKey: old)
+        connectionGenerations.removeValue(forKey: old)
+        endedSessions.insert(old)
+        memberJoinAttempts.removeValue(forKey: old)
+        supersededSessionCount += 1
+        // Written at once, unless a sync commit is in progress (then when it ends). In a kick's
+        // retirement no commit is in progress, so the line is written inside the keeper's step.
+        let total = supersededSessionCount
+        logAfterCommit { [logger] in
             logger.info("Session superseded by a newer join of its player", metadata: [
                 "playerID": .string(playerID.rawValue),
                 "supersededSessionID": .string(old.rawValue),
-                "newSessionID": .string(sessionID.rawValue),
-                "supersededTotal": .stringConvertible(supersededSessionCount),
+                "newSessionID": .string(newSessionID?.rawValue ?? "(the takeover in flight)"),
+                "supersededTotal": .stringConvertible(total),
             ])
-            closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded)
+        }
+        closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded)
+    }
+
+    /// The slots kept across a takeover in flight, by the joining session (`retireSessionIsolated`).
+    private var slotsKeptForTakeover: [SessionID: PlayerID] = [:]
+
+    /// The end of a join that a retirement kept a slot for: released when the join left the
+    /// player with no session (it failed, was denied or was refused as stale after its kick).
+    private func releaseSlotKeptForTakeover(by sessionID: SessionID) {
+        guard let playerID = slotsKeptForTakeover.removeValue(forKey: sessionID),
+              membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return }
+        membershipCoordinator.releasePlayerSlot(playerID: playerID)
+    }
+
+    /// The keeper's retirement of a kicked entry's session (`retireSessionInStep`, #1097 step
+    /// 6), in the keeper's removal step: the same ending as `supersedeSessions`, for the one
+    /// session, at the kick instead of at the new session's admission. So a sync between the
+    /// two (a tick that applies the kick's OnLeave) doesn't address the old session, and a
+    /// takeover that fails later still leaves it ended.
+    ///
+    /// Acts only while the session is still the member the kicked entry was admitted as: bound
+    /// to `playerID`, with that entry's generation as its input ticket (stored at its
+    /// admission, compared here with the generation the kick captured). The keeper doesn't call
+    /// this for a takeover by the kicked entry's own session ID (a session's own rejoin, or a
+    /// connection that reuses the old one's ID, which a transport must not do): the socket
+    /// under that ID is the joiner's. The admission's `supersedeSessions` then finds the old
+    /// session gone.
+    func retireSessionIsolated(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, clears: SyncStreamClearSink) {
+        guard membershipCoordinator.playerID(for: sessionID) == playerID,
+              membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration) else { return }
+        endSupersededSession(sessionID, of: playerID, newSessionID: nil)
+        // The player's slot is kept here, as a supersede keeps it: a takeover that succeeds
+        // never sees it released and allocated again (which could move it). One that fails
+        // leaves the player with no session, and then nothing else would release the slot (the
+        // old session's disconnect finds no membership). The join whose admission is in flight
+        // (`performJoinQueued`) of the session the keeper names as taking over: its exit
+        // releases the slot if it ended with no session for the player. A takeover made on the
+        // keeper directly has no such exit here; its slot stays until the player's next
+        // session ends.
+        if expectedAdmissions[joiningSessionID] != nil {
+            slotsKeptForTakeover[joiningSessionID] = playerID
         }
         syncEngine.clearCacheForDisconnectedPlayer(playerID)
         perPlayerTables?.clear(playerID)
@@ -2114,8 +2167,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     ///
     /// It holds until the keeper acts on the player: every writer of `memberJoinAttempts` and of
     /// the player's member sessions runs in the membership queue, which `performJoinQueued`
-    /// holds for the whole keeper join, or synchronously inside this join (its admission). No
-    /// other adapter reaches this keeper.
+    /// holds for the whole keeper join, or synchronously inside a keeper step: this join's
+    /// admission, and a kick's retirement of the old session (`retireSessionIsolated`, which
+    /// can be another join's kick when that join was made on the keeper directly). No other
+    /// adapter reaches this keeper.
     func refusesResolvedJoinIsolated(playerID: PlayerID, sessionID: SessionID) -> Bool {
         guard let attempt = expectedAdmissions[sessionID]?.joinAttempt else { return false }
         return staleJoinAttempt(attempt, sessionID: sessionID, playerID: playerID)
@@ -2420,7 +2475,10 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // session inside the join, in the step of its state change (`admitJoiningSessionInStep`);
         // otherwise it is admitted below, right after the join returns, before any await.
         expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline, joinAttempt: joinAttempt, attemptEnd: attemptEnd)
-        defer { expectedAdmissions.removeValue(forKey: sessionID) }
+        defer {
+            expectedAdmissions.removeValue(forKey: sessionID)
+            releaseSlotKeptForTakeover(by: sessionID)
+        }
         let outcome: KeeperJoinOutcome
         do {
             outcome = try await keeper.joinReportingAdmission(
@@ -2454,7 +2512,22 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             let senderTicket = SenderTicket.entry(entryGeneration)
             // Admission: membership, slot and the `.joining` mark (exactly once).
             let slot: Int32
-            if outcome.admitted, let joining = joiningSessions[sessionID] {
+            if outcome.admitted {
+                // The keeper admitted the session in its join's step, and this join returned
+                // after an await. The admission must still stand: its record here, and the
+                // session a member under this entry's ticket. Otherwise it ended meanwhile (a
+                // takeover's kick retired the session, #1097 step 6), and admitting it again
+                // would bring back a member whose entry is gone. Answered as the stale refusal.
+                // A teardown isn't seen here: it removes neither the record nor the ticket.
+                guard let joining = joiningSessions[sessionID],
+                      membershipCoordinator.admittedTicket(for: sessionID) == senderTicket else {
+                    // The in-step admission started the session's join waiter, and the kick
+                    // resolved it without removing it; nothing else would.
+                    joinWaiters.removeValue(forKey: sessionID)
+                    memberJoinAttempts.removeValue(forKey: sessionID)
+                    staleJoinAttemptsRefused += 1
+                    return nil
+                }
                 slot = joining.playerSlot
             } else {
                 slot = admitJoining(sessionID: sessionID, playerID: playerID, authInfo: authInfo, ticket: senderTicket)

@@ -66,7 +66,8 @@ struct RejoinLeaveResolver: ContextResolver {
 }
 
 /// A tick land with `maxPlayers = 2`. OnJoin has no resolvers, so a join returns once it is
-/// inserted, without waiting for a tick.
+/// inserted, without waiting for a tick; a join behind a leave waits for the tick that applies
+/// that leave (#1097 step 6).
 private func makeRejoinDefinition(withLeaveResolver: Bool = true) -> LandDefinition<RejoinState> {
     Land("rejoin-hold-test", using: RejoinState.self) {
         AccessControl { MaxPlayers(2) }
@@ -132,7 +133,10 @@ struct RejoinHoldsPlaceTests {
         // The old entry is gone and the rejoin hasn't inserted yet.
         #expect(await keeper.playerCount() == 1)
         let newcomer = try await join(keeper, "p3", client: "p3-a")
+        // The rejoin waits for the kick's leave to apply (#1097 step 6): a tick, stepped here.
+        let stepper = await JoinTickStepper(keeper)
         box.gate.open()
+        try await stepper.step()
         let returning = try await rejoin.value
         await keeper.stepTickOnce()
         let finalCount = await keeper.playerCount()
@@ -155,17 +159,22 @@ struct RejoinHoldsPlaceTests {
         #expect(await box.gate.waitForArrivals(1), "the kick is held in OnLeave's resolver")
         // The old entry is gone, and the join hasn't inserted yet.
         #expect(await keeper.playerCount() == 1)
+        let stepper = await JoinTickStepper(keeper)
         box.gate.open()
+        // Not during the kick, and not before the kick's leave applied (#1097 step 6).
+        try await stepper.step()
         try await rejoin.value
         #expect(await keeper.playerCount() == 2)
         await keeper.stepTickOnce()
         #expect(await keeper.currentState().log == ["join:p1:p1-a", "join:p2:p2-a", "join:p1:p1-b"])
     }
 
-    @Test("control: without an OnLeave resolver the kick doesn't suspend, the newcomer is refused and the count stays 2")
+    @Test("control: without an OnLeave resolver the kick's leave still applies first; the newcomer is refused and the count stays 2")
     func noResolverNoSuspension() async throws {
         let (keeper, _) = try await makeFullKeeper(withLeaveResolver: false)
-        #expect(try await join(keeper, "p1", client: "p1-b") == .admitted)
+        // The kick's leave has no resolver to wait for, but its input still has to apply before
+        // the rejoin goes on (#1097 step 6): one tick.
+        #expect(try await joinSteppingTicks(keeper) { try await join(keeper, "p1", client: "p1-b") } == .admitted)
         #expect(try await join(keeper, "p3", client: "p3-a") == .roomIsFull)
         #expect(await keeper.playerCount() == 2)
     }
@@ -231,7 +240,10 @@ struct RejoinHoldsPlaceTests {
         #expect(await keeper.playerCount() == 1)
         // Both logins hold p1's place: p2 plus that place fill the land.
         #expect(try await join(keeper, "p3", client: "p3-a") == .roomIsFull, "p1's place was given away during the kick")
+        let stepper = await JoinTickStepper(keeper)
         box.gate.open()
+        // A is answered when its kick returns; B after the kick's leave applied (#1097 step 6).
+        try await stepper.step(untilAnswered: 2)
         // B arrived after A, so A is fenced out when its kick returns, and B joins (#940).
         do {
             let outcome = try await older.value
@@ -269,20 +281,29 @@ struct RejoinHoldsPlaceTests {
         }
         #expect(parked == 1, "the parked rejoin isn't counted")
         #expect(try await join(keeper, "p3", client: "p3-a") == .roomIsFull, "the waiting rejoin's place was given to a newcomer")
+        let stepper = await JoinTickStepper(keeper)
         box.gate.open()
         try await leaving.value
+        // The rejoin goes on once the leave applied (#1097 step 6).
+        try await stepper.step()
         #expect(try await rejoin.value == .admitted)
         #expect(await keeper.playerCount() == 2)
         await keeper.stepTickOnce()
         #expect(await keeper.currentState().log == ["join:p1:p1-a", "join:p2:p2-a", "join:p1:p1-b"])
     }
 
-    @Test("W8: a leave without OnLeave resolvers opens no window: a rejoin right after it is admitted without waiting (#943)")
-    func leaveWithoutResolversOpensNoWindow() async throws {
+    /// Before #1097 step 6 a leave without resolvers opened no window (#943's window ended at
+    /// the append). The window now runs to the leave input's apply, with or without resolvers.
+    @Test("W8: a leave without OnLeave resolvers is in flight until its input applies: a rejoin right after it waits for that tick (#943, #1097 step 6)")
+    func leaveWithoutResolversIsInFlightUntilItApplies() async throws {
         let (keeper, _) = try await makeFullKeeper(withLeaveResolver: false)
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("p1-a"), sessionID: SessionID("p1-a"))
+        #expect(await keeper.leavesInFlightForTesting().keys.map(\.rawValue) == ["p1"])
+        let stepper = await JoinTickStepper(keeper)
+        let rejoin = Task { try await join(keeper, "p1", client: "p1-b") }
+        #expect(try await stepper.step(begun: 1) == 1, "the rejoin was answered without the leave's tick, or needed more than one")
+        #expect(try await rejoin.value == .admitted)
         #expect(await keeper.leavesInFlightForTesting().isEmpty)
-        #expect(try await join(keeper, "p1", client: "p1-b") == .admitted)
         #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
         #expect(await keeper.playerCount() == 2)
     }
@@ -293,7 +314,9 @@ struct RejoinHoldsPlaceTests {
         defer { box.gate.open() }
         let rejoin = Task { try await join(keeper, "p1", client: "p1-b") }
         #expect(await box.gate.waitForArrivals(1))
+        let stepper = await JoinTickStepper(keeper)
         box.gate.open()
+        try await stepper.step()
         #expect(try await rejoin.value == .admitted)
         // p1 leaves (its OnLeave passes the open gate): nobody holds its place any more.
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("p1-b"), sessionID: SessionID("p1-b"))

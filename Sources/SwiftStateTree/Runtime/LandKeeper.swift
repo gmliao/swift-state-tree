@@ -4646,8 +4646,8 @@ extension KeeperModel {
     }
 
     /// Ends the leave of the entry with `generation` (#943), in the segment that ends its window
-    /// (the OnLeave's append, its drop, its resolvers' failure), and resumes the joins that wait
-    /// for it: each re-checks in its own J2c. A marker of another generation is left alone.
+    /// (the OnLeave input's apply, its drop, its resolvers' failure; #1097 step 6, §4.7.1), and
+    /// resumes the joins that wait for it: each re-checks in its own J2c. A marker of another generation is left alone.
     mutating func endLeaveInFlight(_ side: inout KeeperTurnSide, of playerID: PlayerID, generation: Epoch) {
         guard leavesInFlight[playerID] == generation else { return }
         leavesInFlight[playerID] = nil
@@ -5093,6 +5093,14 @@ extension KeeperModel {
             resolvedAtTick: lastCommittedTickId
         )
 
+        // The window opens, in the segment that removes the entry (#1097 step 6, §4.7.1): a join
+        // of the player waits for the leave's end, which is its apply or its drop, never its
+        // append (#943 waited for the append). Every leave that queues an input opens it, with
+        // or without resolvers. One at a time: no join inserts for the player while it is open,
+        // so no second entry can start a leave.
+        assert(leavesInFlight[playerID] == nil, "a second leave in flight for player \(playerID.rawValue)")
+        leavesInFlight[playerID] = session.generation
+
         // Execute resolvers in parallel if any are declared
         guard !behavior.ops.onLeaveResolverExecutors.isEmpty else {
             return leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: [:], resolvedAtTick: capture.resolvedAtTick)
@@ -5112,10 +5120,6 @@ extension KeeperModel {
             eventPayload: nil,
             currentState: state
         )
-        // The window opens: a join of the player waits for it to end (#943). One at a time: no
-        // join inserts for the player while it is open, so no second entry can start a leave.
-        assert(leavesInFlight[playerID] == nil, "a second leave in flight for player \(playerID.rawValue)")
-        leavesInFlight[playerID] = session.generation
         return .runOnLeaveResolvers(capture, resolverContext, ctx)
     }
 
@@ -5149,14 +5153,15 @@ extension KeeperModel {
         resolverOutputs: [String: HeldResolverOutput],
         resolvedAtTick: Int64
     ) -> KeeperLeaveRequest {
-        // The window ends in this segment, whether the OnLeave is appended or dropped: a join
-        // waiting for it resumes after this segment, so its OnJoin comes after this OnLeave.
-        // L1 without resolvers calls this too, with no marker set: a no-op.
-        endLeaveInFlight(&side, of: capture.playerID, generation: capture.entryGeneration)
+        // The window stays open across the append (#1097 step 6, §4.7.1): it ends when the
+        // OnLeave's input is applied or dropped (`applyLifecycleItem`, `dropPendingInputs`), so a
+        // join waiting for it starts its resolvers only after the leave's write.
         // Same synchronous segment as the append: a drain that started during the resolvers
         // has taken the pending inputs and runs the destroy handlers, so this OnLeave is dropped
         // (its sequence is a gap replay steps over). The player was already removed.
         guard !side.isDraining else {
+            // Dropped here: the window ends in this segment.
+            endLeaveInFlight(&side, of: capture.playerID, generation: capture.entryGeneration)
             behavior.logger.warning("OnLeave dropped: the land started closing during its resolvers", metadata: [
                 "playerID": .string(capture.playerID.rawValue),
             ])
@@ -5698,6 +5703,11 @@ extension KeeperModel {
         serverInputsInFlight = max(0, serverInputsInFlight - droppedServerInputs)
         var failed: [CheckedContinuation<InputOutcome, any Error>] = []
         for item in dropped {
+            // A dropped leave's window ends here (#1097 step 6, §4.7.1).
+            if case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave,
+               let playerID = lifecycle.playerID, let generation = leavesInFlight[playerID] {
+                endLeaveInFlight(&side, of: playerID, generation: generation)
+            }
             if let waiter = side.inputTurnWaiters.removeValue(forKey: item.sequence) {
                 failed.append(waiter)
             } else if let wait = side.coreInputReplies.waits.removeValue(forKey: item.sequence) {
@@ -6199,6 +6209,12 @@ extension KeeperModel {
     /// don't throw (#586), and a replayed OnInitialize whose `validate` throws writes nothing and
     /// is noted for the initialize check (#593).
     fileprivate mutating func applyLifecycleItem(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ lifecycleItem: PendingLifecycleItem, executingTickId: Int64, into applied: inout KeeperAppliedInputs) {
+        // A leave's input ends its window in the segment that applies or skips it (#1097 step 6,
+        // §4.7.1): the joins waiting for it resume after this segment, so after its write. One
+        // leave is in flight per player, so the open marker is this item's.
+        if lifecycleItem.kind == .leave, let playerID = lifecycleItem.playerID, let generation = leavesInFlight[playerID] {
+            endLeaveInFlight(&side, of: playerID, generation: generation)
+        }
         if skipsAfterDestroy(behavior, .lifecycle(lifecycleItem)) { return }
         // Recorded before the handler runs (see the action case). Its outputs are projected only
         // when something reads records, as the action case's are.
