@@ -17,8 +17,11 @@ enum AdapterErrorMapping {
         }
     }
 
-    /// A join failure's code and message on either join path: a `JoinError` by its case, as
-    /// `joinErrorResponse` answers it; any other error by its description.
+    /// A join failure's code and message. A `JoinError` is answered by its case, as
+    /// `joinErrorResponse` answers it, the same on both join paths. Any other error is answered by
+    /// its description, and there the paths still differ: the adapter runs a check for "full" in
+    /// the text, while the router answers `JOIN_DENIED` with the error's description. That
+    /// difference predates #1199; `AdapterErrorMappingTests` pins the adapter's side.
     static func mapJoinFailure(_ error: Error) -> (ErrorCode, String) {
         if let joinError = error as? JoinError { return joinErrorResponse(joinError) }
         if error.localizedDescription.localizedCaseInsensitiveContains("full") {

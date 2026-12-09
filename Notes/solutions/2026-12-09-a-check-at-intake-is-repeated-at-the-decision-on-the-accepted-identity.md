@@ -64,7 +64,9 @@ sites had already drifted in the change that introduced them.
   joins, a failed attempt leaving no claim, a land with no `AccessControl` block, and wire
   cases on the router and the adapter's own join path.
 - `AdapterErrorMapping.mapJoinFailure` gained the arm for the new error: a new error case
-  needs every mapper, not only the one with an exhaustive switch.
+  needs every mapper, not only the one with an exhaustive switch. #1199 then made the two one
+  switch, `AdapterErrorMapping.joinErrorResponse`, used by the router and the adapter's join
+  path, so a new case fails to compile until both paths answer it.
 
 ## How to check a new refusal
 

@@ -53,6 +53,8 @@ struct AdapterErrorMappingTests {
     /// plain deny.
     @Test("A JoinError is answered with the router's code and text for its case", arguments: [
         (JoinError.custom("Not on the guest list"), ErrorCode.joinDenied, "Not on the guest list"),
+        // A custom refusal whose text says "full" still goes out with its own text, not as a full room.
+        (.custom("Account fully suspended"), .joinDenied, "Account fully suspended"),
         (.roomIsFull, .joinRoomFull, "Land is full"),
         (.levelTooLow(required: 7), .joinDenied, "Level too low (required: 7)"),
         (.banned, .joinDenied, "You are banned from this land"),
