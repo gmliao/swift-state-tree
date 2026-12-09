@@ -102,11 +102,15 @@ struct FlowProbeMachine: FlowHost {
         /// Moves the engine's seam witness out of the model to the board, in a step of its own
         /// (a debug build's witness; a release build's step does nothing).
         case takeSeams
+        /// A test's own step (#1213): the host files, ends or posts what the body says.
+        case hostStep(@Sendable (inout FlowProbeMachine, inout Turn<FlowProbeMachine>) -> Void)
     }
 
     enum Effect: Sendable {
         case flow(FlowSeam, ProbeRequest)
         case block(String)
+        /// A host's own request, not a flow's: its worker waits at the gate, then returns nil.
+        case hostNil(String)
     }
 
     typealias Output = Int
@@ -126,6 +130,9 @@ struct FlowProbeMachine: FlowHost {
     /// What the commit links wrote (a join's insert).
     var committed: [Int] = []
     var log: [String] = []
+    /// Each abandonment the host stepped, and whether the flow engine took it ("flow") or left it
+    /// to the host ("host").
+    var abandonments: [String] = []
 
     init(rules: FlowRules, mutations: FlowMutations) { flows = FlowTable(rules: rules, mutations: mutations) }
 
@@ -165,7 +172,9 @@ struct FlowProbeMachine: FlowHost {
                 turn.behavior.board.event("resume with cancel flag")
             }
             #endif
-            flowResume(id, &turn)
+            HostCallMeter.$current.withValue(turn.behavior.board.meter) {
+                flowResume(id, &turn)
+            }
             turn.behavior.board.event("resumed")
         case .timer(let id, let at):
             flowTimer(id, at: at, &turn)
@@ -211,11 +220,16 @@ struct FlowProbeMachine: FlowHost {
             let taken = flows.takeSeamWitness()
             turn.behavior.board.addSeams(taken.passages, dropped: taken.dropped)
             #endif
+        case .hostStep(let body):
+            body(&self, &turn)
         }
     }
 
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<FlowProbeMachine>) {
-        flowAbandoned(request, why, &turn)
+        let flowOwned = HostCallMeter.$current.withValue(turn.behavior.board.meter) {
+            flowAbandoned(request, why, &turn)
+        }
+        abandonments.append("\(request): \(why) \(flowOwned ? "flow" : "host")")
         turn.behavior.board.event("abandoned \(why)")
     }
 
@@ -237,14 +251,23 @@ struct FlowProbeMachine: FlowHost {
         }
     }
 
-    static func flowDefinitions(_ behavior: ProbeBehavior) -> [FlowDefinition<FlowProbeMachine>] { behavior.definitions }
+    static func flowDefinitions(_ behavior: ProbeBehavior) -> [FlowDefinition<FlowProbeMachine>] {
+        HostCallMeter.current?.update { $0.definitions += 1 }
+        return behavior.definitions
+    }
     static func flowKey(_ instance: FlowInstanceID) -> ProbeKey { .flow(instance) }
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at: at) }
     static func flowEffect(_ seam: FlowSeam, _ request: ProbeRequest) -> Effect { .flow(seam, request) }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
-    func flowIsDraining() -> Bool { draining }
-    func flowCallerFlag(_ caller: InputID, _ behavior: ProbeBehavior) -> Bool { behavior.board.isCancelled(caller) }
+    func flowIsDraining() -> Bool {
+        HostCallMeter.current?.update { $0.drains += 1 }
+        return draining
+    }
+    func flowCallerFlag(_ caller: InputID, _ behavior: ProbeBehavior) -> Bool {
+        HostCallMeter.current?.update { $0.flags += 1 }
+        return behavior.board.isCancelled(caller)
+    }
     func flowFinalCheck(_ behavior: ProbeBehavior) -> String? { behavior.board.landFailure }
     mutating func flowReleaseHold(_ hold: String, of instance: FlowInstanceID) {
         reservations -= 1

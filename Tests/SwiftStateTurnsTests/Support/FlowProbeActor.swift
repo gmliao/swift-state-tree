@@ -14,6 +14,8 @@ final class ProbeBoard: @unchecked Sendable {
     private var cancelled: Set<InputID> = []
     private var flagReads = 0
     private var onEvent: (@Sendable (String) -> Void)?
+    /// Counts the host predicates a probe step reads (#1213's D48 cases).
+    let meter = HostCallMeter()
 
     /// A step's event for the test to reach ("late #n": a late result stepped).
     func event(_ name: String) { lock.withLock { onEvent }?(name) }
@@ -71,6 +73,8 @@ actor FlowProbeActor: TurnActor {
     nonisolated let board: ProbeBoard
     nonisolated let returnHolds: HoldPoints<ReturnPoint>
     private(set) var acts: [Bool] = []
+    private(set) var recordedMail: [MailRecordEntry<ProbeMail>] = []
+    private(set) var replayDivergences: [TurnReplayDivergence] = []
 
     /// `FLOW_PROBE_RULES_OFF` (comma-separated rule names) turns rules off for a failing-first
     /// run: with a rule off the engine is plan rev 0.3.3's, and that rule's cases fail.
@@ -133,8 +137,14 @@ actor FlowProbeActor: TurnActor {
         self.board = board
         let core = TurnCore(machine: FlowProbeMachine(rules: rules, mutations: mutations), behavior: ProbeBehavior(definitions: definitions, board: board),
                             queueLimit: 64, maxReleasesPerBatch: 16, clock: clock)
-        core.onDiagnostic = { event in fixture.observe(event) }
-        board.onEvent { name in fixture.openCounted(name) }
+        core.onDiagnostic = { event in
+            fixture.observe(event)
+            if case .idleCompletion = event { fixture.open("nil returned") }
+        }
+        board.onEvent { name in
+            fixture.openCounted(name)
+            if name == "abandoned noResult" { fixture.open("nil returned") }
+        }
         self.core = core
         self.mailbox = core.mailbox
     }
@@ -168,6 +178,10 @@ actor FlowProbeActor: TurnActor {
             fixture.open("at " + gate)
             _ = await fixture.waitUnlessCancelled(gate)
             return .unblocked
+        case .hostNil(let gate):
+            fixture.open("at " + gate)
+            await fixture.wait(gate)
+            return nil
         }
     }
 
@@ -230,5 +244,18 @@ actor FlowProbeActor: TurnActor {
     var turnStats: TurnStats { core.stats }
     var model: FlowProbeMachine { core.read { $0 } }
     var barrierWaiters: Int { core.barrierWaitersForTesting }
+    var cancellationFlags: Int { core.cancelledCallersForTesting }
     var staleActsRefused: Int { core.staleActsRefused }
+
+    /// Records the mail each step takes, for a replay (#1213's host nil case).
+    func recordMail() {
+        core.onMailTaken = { [unowned self] key, mail, now in
+            recordedMail.append(MailRecordEntry(key: key, mail: mail, now: now))
+        }
+    }
+
+    func replay(_ entries: [MailRecordEntry<ProbeMail>]) {
+        core.onReplayDivergence = { [unowned self] divergence in replayDivergences.append(divergence) }
+        core.replayMail(entries)
+    }
 }

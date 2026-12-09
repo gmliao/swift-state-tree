@@ -1575,3 +1575,173 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 }
+
+// Review r2 on #1213, from Codex's probes (r1213r2).
+extension FlowEngineRuleTests {
+    @Test("#1213: a host's own closed request's late nil is no entry and no second abandonment, and a replay reads the same takes")
+    func aHostsOwnLateNilIsInvisible() async throws {
+        // The live and replay halves run the same steps with the nil and X swapped. Only the
+        // live half posts mail; X must take it in both.
+        let live = FlowProbeActor([])
+        await live.recordMail()
+        try await runHostLateNil(live, replaying: false)
+        let tape = await live.recordedMail
+        try #require(tape.count == 1)
+        let replay = FlowProbeActor([])
+        await replay.replay(tape)
+        try await runHostLateNil(replay, replaying: true)
+        await replay.finishReplay()
+        #expect(await replay.replayDivergences.isEmpty)
+    }
+
+    private func runHostLateNil(_ actor: FlowProbeActor, replaying: Bool) async throws {
+        let fixture = actor.fixture
+        defer {
+            fixture.open("host work")
+            fixture.open("untracked work")
+        }
+        await actor.send(.hostStep { _, turn in
+            turn.start(.land)
+            turn.request(.hostNil("host work"), for: .land)
+            turn.run(.hostNil("untracked work"))
+        })
+        try #require(await fixture.reach("at host work"))
+        try #require(await fixture.reach("at untracked work"))
+        await actor.send(.hostStep { _, turn in turn.end(.land) })
+        try #require(await fixture.reach("abandoned keyEnded #1"))
+        let before = await actor.model.abandonments
+        #expect(before == ["RequestID(raw: 1): keyEnded host"])
+        #expect(await actor.waitForQuiescence(.requests))
+        #expect(await actor.pendingWork(.effects) == 1)
+        if !replaying {
+            fixture.open("host work")
+            try #require(await fixture.reach("nil returned"))
+        }
+        await actor.send(.hostStep { model, turn in
+            if !replaying { _ = actor.post(.drain) }
+            model.log.append("X took \(turn.takeMail().count)")
+        })
+        if replaying {
+            fixture.open("host work")
+            try #require(await fixture.reach("nil returned"))
+        }
+        #expect(await actor.model.abandonments == before, "a closed host request was abandoned twice")
+        #expect(await actor.log == ["X took 1"])
+        #expect(await actor.pendingWork(.requests) == 0)
+        #expect(await actor.pendingWork(.effects) == 1)
+        fixture.open("untracked work")
+        #expect(await actor.waitForQuiescence(.effects))
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a host's own open request's nil comes to the host once, and leaves the flow's retiring request alone")
+    func aHostsOwnOpenNilLeavesTheFlowsRetiring() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "flow work", value: 7, acts: true, holdsAct: true) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let host = FlowProbeActor([definition([intake(), link])])
+        let f = host.fixture
+        defer {
+            f.open("flow work")
+            f.open("act release")
+            f.open("host open")
+        }
+        await host.send(.trigger(definition: 0, value: 7))
+        f.open("flow work")
+        try #require(await f.reach("act hold"))
+        host.clock.advance(to: 5)
+        try #require(await f.reach("abandoned deadline #1"))
+        let retiring = await host.flows.retiring
+        #expect(retiring.count == 1)
+        await host.send(.hostStep { _, turn in
+            turn.start(.land)
+            turn.request(.hostNil("host open"), for: .land)
+        })
+        try #require(await f.reach("at host open"))
+        f.open("host open")
+        try #require(await f.reach("abandoned noResult #1"))
+        #expect(await host.model.abandonments == ["RequestID(raw: 1): deadline flow", "RequestID(raw: 2): noResult host"])
+        #expect(await host.flows.inFlight.isEmpty)
+        #expect(await host.flows.retiring == retiring)
+        f.open("act release")
+        try #require(await f.reach("late #1"))
+        #expect(await host.flows.isEmpty)
+        await host.send(.end)
+    }
+
+    @Test("#1213: a nil and a close in one race: a held deadline loses to the nil; a queued deadline or the end's mail wins",
+          arguments: ["nil first", "deadline first", "end mail first"])
+    func aNilAndACloseRace(winner: String) async throws {
+        let f = Fixture()
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: .seconds(5), runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "work", value: 7, acts: true, returnsNil: .afterAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([intake(), link])], fixture: f, holdReturn: { _ in
+            f.open("worker held")
+            await f.wait("return nil")
+        })
+        defer {
+            f.open("work")
+            f.open("return nil")
+            f.open("return deadline 5")
+            f.open("mail wake")
+        }
+        if winner == "nil first" { actor.clock.holdEveryReturn() }
+        let caller = call(actor, 7)
+        try #require(await f.reach("at work"))
+        f.open("work")
+        try #require(await f.reach("worker held"))
+        let expected: String
+        switch winner {
+        case "nil first":
+            actor.clock.advance(to: 5)
+            try #require(await f.reach("woke deadline 5"))
+            f.open("return nil")
+            try #require(await f.reach("abandoned noResult #1"))
+            f.open("return deadline 5")
+            try #require(await f.reach("stale deadline #1"))
+            expected = "\(FlowError.noResult(link: 1))"
+        case "deadline first":
+            // The nil returns with `.deadline` queued but not yet stepped.
+            #if DEBUG
+            await actor.onDeadlineClosed { _ in f.open("return nil") }
+            actor.clock.advance(to: 5)
+            #else
+            actor.clock.advance(to: 5)
+            try #require(await f.reach("abandoned deadline #1"))
+            f.open("return nil")
+            #endif
+            try #require(await f.reach("abandoned noResult #1"))
+            expected = "\(FlowError.deadline(link: 1))"
+        default:
+            let post = Task {
+                await actor.postForTesting(.end, afterAppend: {
+                    f.open("end mail appended")
+                    await f.wait("mail wake")
+                })
+            }
+            try #require(await f.reach("end mail appended"))
+            f.open("return nil")
+            try #require(await f.reach("abandoned noResult #1"))
+            f.open("mail wake")
+            #expect(await post.value)
+            expected = "\(ProbeRefusal.landShuttingDown)"
+        }
+        #expect(await answer(caller) == expected)
+        let events = await actor.model.abandonments
+        let nilEvent = "RequestID(raw: 1): noResult flow"
+        switch winner {
+        case "nil first": #expect(events == [nilEvent])
+        case "deadline first": #expect(events == ["RequestID(raw: 1): deadline flow", nilEvent])
+        default:
+            // The end's walk retired the request before `.keyEnded` reached the host.
+            #expect(events == ["RequestID(raw: 1): keyEnded host", nilEvent])
+        }
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.endedTwice == 0)
+        #expect(await actor.pendingWork(.requests) == 0)
+        await actor.send(.end)
+    }
+}

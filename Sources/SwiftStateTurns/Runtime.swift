@@ -141,6 +141,10 @@ struct Runtime<M: TurnMachine> {
     @usableFromInline var open: [RequestID: RequestRecord<M.Key>] = [:]
     /// Closed requests whose worker still keeps a hold (`Hold.untilWorkerReturns`).
     @usableFromInline var retiring: [RequestID: M.Key] = [:]
+    /// A flow host's closed requests that its flow engine retires (`FlowTable.retiring`), until
+    /// their worker returns (#1213). A late nil steps only for one of these: a host's own closed
+    /// request's late nil stays no entry and no ordinal.
+    @usableFromInline var flowRetiring: Set<RequestID> = []
     /// Hold key → how many open requests (or workers that have not returned) own it.
     @usableFromInline var held: [M.Key: Int] = [:]
     /// Deadline heap entries invalidated (their request or gate closed, their timer replaced or

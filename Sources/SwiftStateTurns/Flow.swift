@@ -1144,7 +1144,7 @@ extension FlowHost {
             // The instance already ended (the end's walk, an exit): cleanup only. A worker that
             // returned no input has returned: nothing late is to be retired.
             flows.inFlight.removeValue(forKey: request)
-            if why != .noResult { flows.retiring[request] = seam }
+            if why != .noResult { retire(request, seam, &turn) }
             witness(.retiredBy, "\(request) abandonment")
             if !oneTerminal, why == .deadline { flows.endedTwice += 1 }
             return true
@@ -1156,7 +1156,7 @@ extension FlowHost {
             // to the engine: the instance would stay parked with no terminal event.
             assertionFailure("flow engine: \(why) abandoned a live instance's request; flow keys are the engine's")
             flows.inFlight.removeValue(forKey: request)
-            flows.retiring[request] = seam
+            retire(request, seam, &turn)
             witness(.retiredBy, "\(request) abandonment")
             return true
         }
@@ -1164,7 +1164,7 @@ extension FlowHost {
         staging.consumedRequests.append((request, seam.instance))
         record.inFlight = nil
         flows.inFlight.removeValue(forKey: request)
-        if why != .noResult { flows.retiring[request] = seam }
+        if why != .noResult { retire(request, seam, &turn) }
         witness(.retiredBy, "\(request) abandonment")
         // D48: the request is retired and its event consumed; a recorded failure then runs no
         // seam (the drain predicate, the caller's flag) and reads no definition.
@@ -1184,6 +1184,13 @@ extension FlowHost {
         exit(record, seam.instance, kind, &staging, &turn)
         finishStep(&staging, &turn)
         return true
+    }
+
+    /// Moves a closed request to `retiring` until its worker returns, and tells the core, so a
+    /// late nil of it steps (#1213).
+    mutating func retire(_ request: RequestID, _ seam: FlowSeam, _ turn: inout Turn<Self>) {
+        flows.retiring[request] = seam
+        turn.core.rt.flowRetiring.insert(request)
     }
 
     /// `handleLateResult`'s forward: a worker of a closed request returned.
@@ -1808,7 +1815,7 @@ extension FlowHost {
             if let request = record.inFlight, walkRetires || !staging.isEndStep {
                 let keeps = staging.isEndStep && mutant(.walkKeepsInFlight)
                 if let seam = keeps ? flows.inFlight[request] : flows.inFlight.removeValue(forKey: request) {
-                    flows.retiring[request] = seam
+                    retire(request, seam, &turn)
                     witness(.retiredBy, "\(request) \(staging.isEndStep ? "walk" : "exit")")
                 }
             }
@@ -1957,7 +1964,7 @@ extension FlowHost {
             }
             if let scope = record.scope, flows.latest[scope] == id { flows.latest.removeValue(forKey: scope) }
             if let request = record.inFlight, let seam = flows.inFlight.removeValue(forKey: request) {
-                flows.retiring[request] = seam
+                retire(request, seam, &turn)
                 witness(.retiredBy, "\(request) walk")
             }
             if let sequence = record.inputTurn { flows.inputTurns.removeValue(forKey: sequence) }
