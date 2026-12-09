@@ -711,7 +711,7 @@ extension TakeoverRetiresOldSessionTests {
         await land.keeper.forceShutdown()
     }
 
-    @Test("Round 2: the cancellation classifier also accepts a resolver failure after insert")
+    @Test("A resolver's cancellation after the insert isn't a voided join: the classifier reads the inserted mark, in both of the cancel's forms")
     func round2PostInsertCancellation() async throws {
         let definition = Land("round2-cancel-origin", using: RouterTestState.self) {
             Rules { OnJoin(resolvers: Round2CancelOnJoin.self) { _, _, _ in } }
@@ -730,12 +730,23 @@ extension TakeoverRetiresOldSessionTests {
         load.open()
         let result = await task.result
         if case .failure(let error) = result {
+            // The failure a resolver gives after the insert is a wrapped cancellation: the
+            // cancellation test alone accepts it, so it can't stand in for the pre-insert cut.
             #expect(!(error is CancellationError))
-            #expect(!ResolverExecutionError.isCancellation(error), "cancellation classification should not stand in for the pre-insert cut")
+            #expect(ResolverExecutionError.isCancellation(error))
+            // With the attempt's `inserted` mark the router's classifier doesn't call it voided.
+            #expect(!LandRouter<RouterTestState>.cancelVoidedBeforeInsert(error, inserted: true))
+            #expect(LandRouter<RouterTestState>.cancelVoidedBeforeInsert(error, inserted: false), "control: without the mark the same error reads as voided")
             #expect(await keeper.entrySession(for: player) == nil, "the rollback was generation-fenced")
         } else {
             Issue.record("the resolver did not throw")
         }
+        // The bare form, which a resolver can't produce on a live land, at the classifier.
+        #expect(!LandRouter<RouterTestState>.cancelVoidedBeforeInsert(CancellationError(), inserted: true))
+        #expect(LandRouter<RouterTestState>.cancelVoidedBeforeInsert(CancellationError(), inserted: false))
+        // No attempt end to read the mark from: never voided. And only a cancellation is.
+        #expect(!LandRouter<RouterTestState>.cancelVoidedBeforeInsert(CancellationError(), inserted: nil))
+        #expect(!LandRouter<RouterTestState>.cancelVoidedBeforeInsert(JoinError.landShuttingDown, inserted: false))
         await keeper.forceShutdown()
     }
 
