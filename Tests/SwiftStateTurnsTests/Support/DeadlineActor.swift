@@ -16,7 +16,7 @@ actor DeadlineActor: TurnActor {
         self.clock = clock
         core = TurnCore(DeadlineMachine(), queueLimit: 1024, maxReleasesPerBatch: maxReleasesPerBatch, clock: clock)
         core.onDiagnostic = { event in fixture.observe(event) }
-        core.onTimerWakeForTesting = { superseded in fixture.openCounted(superseded ? "superseded wake" : "timer wake") }
+        core.hooks.onTimerWakeForTesting = { superseded in fixture.openCounted(superseded ? "superseded wake" : "timer wake") }
     }
 
     @concurrent nonisolated func perform(_ effect: DeadlineMachine.Effect) async -> DeadlineMachine.Input? {
