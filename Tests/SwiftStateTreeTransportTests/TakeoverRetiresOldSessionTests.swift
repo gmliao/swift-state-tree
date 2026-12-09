@@ -440,7 +440,7 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await adapter.round2JoinFacts(id).expected)
         await keeper.forceShutdown()
         await join.value
-        #expect(log.events.filter { $0.hasPrefix("new error") } == ["new error JOIN_DENIED"])
+        #expect(log.events.filter { $0.hasPrefix("new error") } == ["new error JOIN_DENIED"], "\(log.events)")
         #expect(await keeper.leaveEndWaiterCountForTesting(player) == 0)
         #expect(await keeper.playerCount() == 0)
         #expect(await adapter.teardownTicketEnds == 1)
@@ -1152,7 +1152,7 @@ extension TakeoverRetiresOldSessionTests {
         let generation = try #require(await adapter.round4AdmittedGeneration(id))
         await keeper.installHolds { point in if point == .leave { await facade.arrive() } }
         let leave = Task {
-            if fenced { try await keeper.round4LeaveEntry(playerID: p, generation: generation) }
+            if fenced { try await keeper.leaveEntry(playerID: p, generation: generation) }
             else { try await keeper.leave(playerID: p, clientID: client, sessionID: id) }
             await done.arrive()
         }
@@ -1185,7 +1185,7 @@ extension TakeoverRetiresOldSessionTests {
         let facade = TestGate()
         defer { facade.open() }
         await keeper.installHolds { point in if point == .leave { await facade.arrive() } }
-        let leave = Task { try await keeper.round4LeaveEntry(playerID: p, generation: old) }
+        let leave = Task { try await keeper.leaveEntry(playerID: p, generation: old) }
         try #require(await facade.waitForArrivals(1))
         _ = try #require(try await adapter.admitJoin(
             playerSession: session, clientID: client, sessionID: id, authInfo: nil

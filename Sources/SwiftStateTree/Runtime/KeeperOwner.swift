@@ -205,16 +205,24 @@ extension LiveLandTurns {
 
     /// `LandKeeper.leave(playerID:clientID:sessionID:)`: the `.leave` call. The caller's cancel
     /// doesn't withdraw it (`.ignoresCancel`): the keeper's leave runs to its end once begun.
-    func leave(
-        playerID: PlayerID, clientID: ClientID, sessionID: SessionID? = nil, ticket: SenderTicket = .unfenced
-    ) async throws {
+    func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID? = nil) async throws {
+        try await leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced))
+    }
+
+    /// `LandKeeper.leaveEntry(playerID:generation:)`: the same `.leave` call, with the entry's
+    /// generation as the caller's ticket. The client ID isn't compared for it.
+    func leaveEntry(playerID: PlayerID, generation: Epoch) async throws {
+        try await leave(KeeperCaller(playerID: playerID, clientID: ClientID(""), sessionID: nil, ticket: .entry(generation)))
+    }
+
+    private func leave(_ who: KeeperCaller) async throws {
         try await ensureInitialized()
         // The keeper's `.leave`, at the seam the actor path takes it: after the initialization
         // wait, before any check (Review r1 on #1074).
         await keeperHolds.holds.at(.leave)
         let reply: KeeperReply
         do {
-            reply = try await callNoted(.leave(KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket)), cancellation: .ignoresCancel)
+            reply = try await callNoted(.leave(who), cancellation: .ignoresCancel)
         } catch let error as TurnError where error == .closed {
             // A closed intake: the land is draining, and its drain has the departures; the
             // keeper's leave doesn't throw for a draining land either (plan §15's closed-intake

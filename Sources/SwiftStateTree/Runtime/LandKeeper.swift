@@ -2112,15 +2112,25 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         try await leave(playerID: playerID, clientID: clientID, sessionID: sessionID, entryGeneration: nil)
     }
 
-    #if DEBUG
-    // Probe-only envelope for the proposed leaveEntry. No separate read before the leave turn.
-    package func round4LeaveEntry(playerID: PlayerID, generation: Epoch) async throws {
-        guard let liveTurns else { preconditionFailure("The probe uses a live keeper") }
-        await liveTurns.startOwned()
-        try await liveTurns.leave(playerID: playerID, clientID: ClientID("unused"),
-                                  sessionID: SessionID("unused"), ticket: .entry(generation))
+    /// The leave of one entry, named by its generation (#1097, I1): for a caller that inserted
+    /// or admitted that entry and must undo it, whatever client and session IDs the player's
+    /// slot carries by now. An entry of another generation (a replacement, even one that
+    /// reuses both IDs) is left alone, and so is a player with no entry. The entry's own IDs
+    /// are used for its OnLeave; there is no read before the leave's turn. Otherwise the
+    /// ordinary leave: the `.leave` hold, OnLeave and its resolvers, the leave's sync.
+    package func leaveEntry(playerID: PlayerID, generation: Epoch) async throws {
+        if let liveTurns {
+            await liveTurns.startOwned()
+            return try await liveTurns.leaveEntry(playerID: playerID, generation: generation)
+        }
+        try await ensureInitialized()
+        await holds.at(.leave)
+        let request = withTurn { m, side, outputs in
+            m.leaveBegin(behavior, &side, &outputs, playerID: playerID, clientID: behavior.config.systemClientID, sessionID: nil,
+                         entryGeneration: generation, useEntryIdentity: true)
+        }
+        driveLeave(request)
     }
-    #endif
 
     /// The leave, applying only to the entry of `entryGeneration` when given: a join's kick
     /// names the entry it decided to kick (#860), since the leave can suspend at its hold before
@@ -5085,6 +5095,8 @@ extension KeeperModel {
         clientID: ClientID,
         sessionID: SessionID?,
         entryGeneration: Epoch? = nil,
+        // With `entryGeneration`: the entry is named by its generation alone, so the caller's
+        // client and session IDs aren't compared, and the entry's own are used (`leaveEntry`).
         useEntryIdentity: Bool = false
     ) -> KeeperLeaveRequest {
         guard let session = players[playerID] else {
