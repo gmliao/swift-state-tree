@@ -99,6 +99,10 @@ if let id = turn.request(.writeStats(player: player), for: .player(player), hold
 
 Every hold has a deadline, and the compiler requires it. Without one, a load that hangs would keep every later join waiting for as long as it hangs.
 
+A hold also gives each key its own line of waiting inputs, a *lane*. While a hold keeps a key, the inputs that wait for that key queue in one first-in, first-out list. When the hold ends, they step in the order they arrived. Inputs that name another key don't wait: they step as usual. So a slow save for one player delays only that player's inputs, not the room's. A new input for a key that still has inputs queued joins the end of the list, even after the hold has ended, so it never steps ahead of them.
+
+Limit: the queue limit (see Input policy) counts the queued inputs of every key together, not each key's own. A long queue behind one key can get another key's input refused with `queueFull`.
+
 API: ``Hold``, ``Turn/request(_:for:holding:)``.
 
 ## Input policy
@@ -113,7 +117,7 @@ case .saveStats: .normal(waitsFor: .database, belongsTo: nil)
 
 An input is queued only when it waits behind a hold, or when a step queues it with `queue(_:behind:)`, which parks it even when the key is free. Every other accepted input steps in the batch it arrives in; one deferred while a batch runs steps later in that batch (see What a send waits for).
 
-The queue has a limit, set when the core is made. An input over the limit is refused with `queueFull`, so a flood of inputs can't grow memory without bound. A `control` input is never gated: a disconnect or a stop always steps. A step's own follow-up can keep its place behind a hold with `queue`. Such a *pinned* input isn't withdrawn by a scope or refused by the limit.
+The queue has a limit, set when the core is made (`queueLimit`). It counts every queued input, whatever key it waits for. An input over the limit is refused with `queueFull`, so a flood of inputs can't grow memory without bound. A `control` input is never gated: a disconnect or a stop always steps. A step's own follow-up can keep its place behind a hold with `queue`. Such a *pinned* input isn't withdrawn by a scope or refused by the limit.
 
 API: ``InputPolicy``, ``Turn/queue(_:behind:)``, ``TurnError``.
 
