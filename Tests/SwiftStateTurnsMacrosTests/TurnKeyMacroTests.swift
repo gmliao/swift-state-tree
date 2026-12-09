@@ -258,7 +258,7 @@ struct TurnKeyMacroTests {
 
     @Test("Hashable stated as its own entry, in a composition, qualified, or backticked")
     func statesHashable() {
-        for clause in ["Hashable, Sendable", "Hashable & Sendable", "Sendable & Hashable", "Swift.Hashable, Sendable", "`Hashable`, Sendable"] {
+        for clause in ["Hashable, Sendable", "Hashable & Sendable", "Sendable & Hashable", "Swift.Hashable, Sendable", "Swift::Hashable, Sendable", "`Hashable`, Sendable"] {
             let (_, messages) = expand("@TurnKey\nstruct K: \(clause) { let a: Int }")
             #expect(messages.isEmpty, "\(clause): \(messages)")
         }

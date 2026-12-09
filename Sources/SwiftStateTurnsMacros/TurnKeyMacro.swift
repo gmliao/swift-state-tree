@@ -94,7 +94,9 @@ public struct TurnKeyMacro: ExtensionMacro, MemberMacro {
     /// entry or inside a composition). Every key states it, generic or not: a key nested in a
     /// generic type is conditional through its parent without a generic clause of its own, so
     /// a rule keyed on that clause misses it (Review r2 on #1180). With `Hashable` on the
-    /// declaration, the generated members are the witnesses whatever an extension writes.
+    /// declaration, the generated members are the witnesses whatever an extension writes. The
+    /// match is by spelling (`Hashable`, `Swift.Hashable`, `Swift::Hashable`, backticks
+    /// dropped): a parenthesized entry, an alias or a refining protocol is refused, the safe side.
     static func needsHashableOnDeclaration(_ declaration: some DeclGroupSyntax) -> Bool {
         let types = declaration.inheritanceClause?.inheritedTypes.map(\.type) ?? []
         return !types.contains(where: namesHashable)

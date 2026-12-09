@@ -74,7 +74,7 @@ Review's round 1 found the two exceptions, each with a probe:
    This is Rust's derive, which calls `::core::cmp::PartialEq::eq(&self.x, &other.x)` by its
    full path. `TurnKeyGeneratedTests.parentReachesOnlyWitnesses` counts the overloads' calls.
 
-At `-O` the generated members compile to the same instruction counts as synthesis. The macro
+At `-O` the generated members compile to the same instruction counts as synthesis, the enum's guard-per-payload `==` included (P16 in `Notes/plans/probes/2026-12-05-chain-api/`: `==` 16/16 and 34/34, `hash(into:)` 16/16 and 27/27). The macro
 still refuses a hand-written member in the declaration first, and then writes none. The lint
 shrinks to conformances that skip the macro. What is left takes a member written on purpose
 and is documented: `hashValue`, and the underscored `_rawHashValue(seed:)` and `@_implements`,

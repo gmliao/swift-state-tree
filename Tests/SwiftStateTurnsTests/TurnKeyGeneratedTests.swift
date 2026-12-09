@@ -16,11 +16,11 @@ final class RouteCounter: @unchecked Sendable {
     var value: Int { lock.withLock { count } }
 }
 
-let protocolDefaultCalls = RouteCounter()
-let constrainedExtensionCalls = RouteCounter()
-let optionalOperatorCalls = RouteCounter()
-let arrayOperatorCalls = RouteCounter()
-let combineOverloadCalls = RouteCounter()
+private let protocolDefaultCalls = RouteCounter()
+private let constrainedExtensionCalls = RouteCounter()
+private let optionalOperatorCalls = RouteCounter()
+private let arrayOperatorCalls = RouteCounter()
+private let combineOverloadCalls = RouteCounter()
 /// Hit by the same-signature file-scope `==` on `Leaf` in TurnKeyFileScopeOperator.swift.
 let fileScopeOperatorCalls = RouteCounter()
 
@@ -80,6 +80,18 @@ extension Hasher {
     fileprivate mutating func combine(_ value: Leaf) { combineOverloadCalls.hit() }
 }
 
+/// Round 2's shape: a key nested in a generic type, stating Hashable, with a constrained
+/// extension that writes its own == and hash(into:). The generated members stay the witnesses.
+struct Shelf<T: Hashable & Sendable> {
+    @TurnKey
+    struct Slot: Hashable, Sendable { let t: T }
+}
+extension Shelf.Slot where T == Int {
+    static func == (lhs: Self, rhs: Self) -> Bool { nestedExtensionCalls.hit(); return true }
+    func hash(into hasher: inout Hasher) { nestedExtensionCalls.hit() }
+}
+private let nestedExtensionCalls = RouteCounter()
+
 @TurnKey
 struct Parent: Hashable, Sendable {
     let boxed: Boxed<Int>
@@ -134,6 +146,13 @@ struct TurnKeyGeneratedTests {
         #expect(Bare.lobby == .lobby)
         #expect(Bare.lobby != .game)
         #expect(Set([Bare.lobby, .game, .done, .lobby]).count == 3)
+    }
+
+    @Test("A key nested in a generic type keeps its generated members over a constrained extension's")
+    func nestedInGeneric() {
+        let result = structural(Shelf<Int>.Slot(t: 1), Shelf<Int>.Slot(t: 2))
+        #expect(!result.equal && result.setCount == 2 && result.dictionaryCount == 2)
+        #expect(nestedExtensionCalls.value == 0)
     }
 
     @Test("A parent key calls none of the overloads in scope for its fields' types: == and hash agree")

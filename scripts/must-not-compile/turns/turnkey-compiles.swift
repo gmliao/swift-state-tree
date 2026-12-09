@@ -54,6 +54,13 @@ struct Holder<T: Hashable & Sendable> {
     struct Nested: Hashable, Sendable { let t: T }
 }
 
+// A key declared in an extension of a generic type, stating Hashable: the positive twin of
+// turnkey-extension-of-generic-without-hashable.swift.
+extension Holder {
+    @TurnKey
+    struct InExtension: Hashable, Sendable { let raw: Int }
+}
+
 // Hashable in a composition.
 @TurnKey
 struct Composed: Hashable & Sendable { let raw: Int }
