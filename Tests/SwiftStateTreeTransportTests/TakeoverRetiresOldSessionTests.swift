@@ -646,15 +646,19 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("Round 2: timer-first expiry should answer a parked takeover without a tick")
+    @Test("The budget ends a parked takeover, the timer returning first: one timeout answer and the close, counted, without a tick")
     func round2BudgetTimerFirst() async throws {
         let log = EventLog(), id = SessionID("round2-timer-first")
         let (transport, router, land, join) = try await parkedRoutedTakeover(by: id, log, disableBudget: true)
         let metrics = JoinTimeoutMetrics()
         await router.setJoinTimeoutMetricsForTesting(metrics)
         await router.round2ExpireJoin(id)
+        // The timer has returned: it cancelled the join in the keeper, and the join's handler
+        // answers the timeout once the voided join's end item has run. No tick is stepped.
+        #expect(await withinHangBound { await join.value }, "the cancelled join waited for the tick")
+        #expect(await log.waitFor("new close"), "\(log.events)")
         await land.transportAdapter.waitForOutboundIdleForTesting()
-        #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED", "new close 1000"])
+        #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED", "new close"], "\(log.events)")
         #expect(metrics.snapshot[.admission] == 1)
         #expect(await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
         await transport.handleDisconnection(sessionID: id)
@@ -662,7 +666,7 @@ extension TakeoverRetiresOldSessionTests {
         await join.value
     }
 
-    @Test("Round 2: a CanJoin denial is answered once whether it beats or follows the timer's return", arguments: [false, true])
+    @Test("The budget ends while CanJoin's resolver runs: the join is answered the timeout once its resolver ends, whether the handler or the timer comes first", arguments: [false, true])
     func round2BudgetDenial(handlerFirst: Bool) async throws {
         let log = EventLog(), id = SessionID("held-round2-budget-\(UUID())")
         let (transport, router, manager) = try await retireRouter(disableBudget: true, deny: true)
@@ -688,9 +692,13 @@ extension TakeoverRetiresOldSessionTests {
             afterAnswer.open()
         }
         await timer.value
-        #expect(await log.waitFor("new error JOIN_DENIED"))
-        #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED"])
-        #expect(metrics.snapshot[.admission] == 0)
+        // The budget's cancel reached the join while CanJoin's resolver was still running: the
+        // join ends when the resolver does, answers the cancel, and the client gets the
+        // timeout, once, in both orders. (Before the split this join was left to finish and
+        // the client got the denial.)
+        #expect(await log.waitFor("new close"), "\(log.events)")
+        #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED", "new close"], "\(log.events)")
+        #expect(metrics.snapshot[.admission] == 1)
         await land.keeper.forceShutdown()
     }
 
