@@ -168,13 +168,11 @@ if let provBaseUrl = getEnvStringOptional(key: ProvisioningEnvKeys.baseUrl) {
 - Order-sensitive per-session or per-player work goes through one serial queue (the adapter's membership queue), not independent Tasks.
 - Tests for these paths force the interleaving with a hold at the `await` (`HoldPoints` in library code, `TestGate` in tests); they don't rely on timing. TSan does not catch this class (it is a logic race, not a data race).
 
-### Safe Task.sleep Usage (avoid Swift Concurrency runtime bug)
-- **Never use `Task.sleep(for: Duration)` directly in library code** (`Sources/SwiftStateTree`).
-  - `Task.sleep(for:)` has a known bug in Swift Concurrency runtime that can cause crashes (`SIGABRT` in `swift_task_dealloc`) on macOS release builds under load.
-  - **Always use `safeTaskSleep(for: Duration)` instead** (defined in `Sources/SwiftStateTree/Support/SafeTaskSleep.swift`).
-  - This helper converts `Duration` to nanoseconds and uses `Task.sleep(nanoseconds:)` to work around the runtime bug.
-- **Exceptions**: `Task.sleep(for:)` is acceptable in `Tests/`, `Examples/`, and documentation code, but library runtime code must use `safeTaskSleep(for:)`.
-- **Rationale**: This ensures stability in production server environments where release builds are used and load conditions can trigger the bug.
+### Task.sleep and safeTaskSleep
+- `Task.sleep` is fine (#1176). No `Task.sleep` crash was ever reproduced; the old rule against it is withdrawn.
+- Use `safeTaskSleep(for:)` / `safeTaskSleep(until:)` (in `Sources/SwiftStateTree/Support/SafeTaskSleep.swift`) when a duration may be huge or negative, or a deadline is far away:
+  - `safeTaskSleep(for:)` converts a `Duration` to nanoseconds from `attoseconds`, so it doesn't trap past `Int64.max` seconds (#963), and clamps what `UInt64` nanoseconds can't hold.
+  - `safeTaskSleep(until:)` sleeps in chunks of at most an hour and re-reads the clock after each wake.
 
 #### Collision Detection Range Limits
 
@@ -345,4 +343,4 @@ When encountering bugs, test failures, or unexpected behavior, refer to the comp
 - `swift build -c release`: Release build (optimized, for production/benchmarks)
 - `swift run -c release ServerLoadTest`: Run with release configuration
 - `swift test -c release`: Run tests in release mode
-- **Important**: Release builds can expose bugs not visible in debug (e.g., Swift Concurrency runtime bugs on macOS)
+- **Important**: Release builds can expose bugs not visible in debug (e.g., `String(format:)` with `%s` and a Swift `String`)

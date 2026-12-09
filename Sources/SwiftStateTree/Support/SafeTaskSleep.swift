@@ -4,37 +4,31 @@
 //
 //  Created: 2026-01-26
 //
-//  Created to work around a Swift Concurrency runtime bug where Task.sleep(for: Duration)
-//  can crash in macOS release builds under load (SIGABRT in swift_task_dealloc).
+//  Sleeps that take a `Duration` or a deadline that may be huge or negative:
+//  - `safeTaskSleep(for:)` converts a `Duration` to nanoseconds without trapping (#963) and
+//    sleeps with `Task.sleep(nanoseconds:)`.
+//  - `safeTaskSleep(until:)` sleeps until a deadline in chunks of at most an hour, reading the
+//    clock after each wake.
 //
-//  This module provides a safe alternative that converts Duration to nanoseconds
-//  and uses Task.sleep(nanoseconds:) instead.
-//
-//  Related:
-//  - Repository: https://github.com/gmliao/swift-state-tree
-//  - Investigation: See Examples/GameDemo/MESSAGEPACK_INVESTIGATION.md
-//  - Swift Concurrency Runtime Bug: Task.sleep(for: Duration) crashes on macOS release builds
+//  Plain `Task.sleep` is fine elsewhere (#1176). Use these when the duration comes from a caller
+//  and may be huge or negative, or when the deadline is far away.
 //
 
 import Foundation
 
-/// Safe wrapper around Task.sleep that avoids the macOS release build crash bug.
+/// Sleeps for `duration`, converting it to nanoseconds without trapping.
 ///
-/// **DO NOT use `Task.sleep(for:)` directly in library code.**
-/// Use this function instead for all sleep operations in `Sources/SwiftStateTree`.
-///
-/// This function converts `Duration` to nanoseconds and uses `Task.sleep(nanoseconds:)`
-/// to work around a known Swift Concurrency runtime bug on macOS release builds.
+/// `Duration.components` converts the seconds part to `Int64` and traps for a duration past
+/// `Int64.max` seconds (#963), so this reads `attoseconds` instead. A negative duration returns at
+/// once, and a duration past `UInt64`'s nanoseconds (about 584 years) sleeps for the longest the
+/// sleep can take, until the task is cancelled.
 ///
 /// - Parameter duration: The duration to sleep for.
 /// - Throws: `CancellationError` if the task is cancelled during sleep.
 public func safeTaskSleep(for duration: Duration) async throws {
     // Convert Duration to nanoseconds for Task.sleep(nanoseconds:).
     //
-    // NOTE: We intentionally avoid Task.sleep(for:) here. It was observed to crash in
-    // macOS release builds under load (SIGABRT in swift_task_dealloc).
-    //
-    // NOTE: We read `attoseconds` (Int128), not `components`. `Duration.components` converts the
+    // We read `attoseconds` (Int128), not `components`. `Duration.components` converts the
     // seconds part to Int64 and traps for a duration past Int64.max seconds (#963).
     let attoseconds = duration.attoseconds
 
@@ -48,7 +42,6 @@ public func safeTaskSleep(for duration: Duration) async throws {
     let nanos = attoseconds / 1_000_000_000
     let totalNanos = nanos > Int128(UInt64.max) ? UInt64.max : UInt64(nanos)
 
-    // Use Task.sleep(nanoseconds:) instead of Task.sleep(for:)
     try await Task.sleep(nanoseconds: totalNanos)
 }
 
@@ -60,11 +53,7 @@ public func safeTaskSleep(for duration: Duration) async throws {
 /// sleep is short, and a longer wait is taken in chunks.
 private let longestDeadlineSleepChunk: Duration = .seconds(3600)
 
-/// Sleeps until `deadline` on the continuous clock, without `Task.sleep(until:clock:)`.
-///
-/// **DO NOT use `Task.sleep(until:clock:)` directly in library code**, for the same reason as
-/// `Task.sleep(for:)`: it was not shown safe against the macOS release-build crash.
-/// `scripts/lint-lessons.sh` (`task-sleep`) rejects both.
+/// Sleeps until `deadline` on the continuous clock.
 ///
 /// It returns at once for a deadline that has already passed. Otherwise it sleeps the time left
 /// with `safeTaskSleep(for:)` (at most one hour at a time, see `longestDeadlineSleepChunk`) and

@@ -1,5 +1,5 @@
 ---
-title: "Release-only crashes: `Task.sleep(for:)` and `%s` with a Swift `String`"
+title: "Release-only crash: `%s` with a Swift `String` (the `Task.sleep(for:)` attribution is withdrawn)"
 module: SwiftStateTree, Examples
 date: 2026-01-27
 problem_type: gotcha
@@ -14,12 +14,15 @@ severity: high
 tags:
   - release
   - crash
-  - task-sleep
   - string-format
   - macos
 ---
 
-# Release-only crashes: `Task.sleep(for:)` and `%s` with a Swift `String`
+# Release-only crash: `%s` with a Swift `String` (the `Task.sleep(for:)` attribution is withdrawn)
+
+## Correction (2026-12-09)
+
+The investigation this entry cites ([`Examples/GameDemo/MESSAGEPACK_INVESTIGATION.md`](../../Examples/GameDemo/MESSAGEPACK_INVESTIGATION.md)) resolved the crash as `String(format:)` with `%s`. No `Task.sleep` crash was ever reproduced. A 20-minute macOS Swift 6.4.3 release stress run (~93M tasks, sleeps with cancellation and `async let`) had no crash (#1176). The `%s` lesson stands; the `Task.sleep` lesson is withdrawn, and so is the rule against `Task.sleep` in library code. `safeTaskSleep` stays for what it does: an overflow-safe `Duration` conversion (#963) and a deadline sleep taken in chunks. The text below is kept as it was written.
 
 ## Problem
 

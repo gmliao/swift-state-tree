@@ -1,5 +1,7 @@
 # GameServer release crash (macOS) - swift-websocket Task.sleep(for:) issue
 
+> **Correction (2026-12-09, #1176):** the attribution below to a `Task.sleep(for:)` runtime bug is withdrawn. No `Task.sleep` crash was ever reproduced; a 20-minute macOS Swift 6.4.3 release stress run (~93M tasks, sleeps with cancellation and `async let`) had no crash. This page stays as the record of what was seen then.
+
 ## Summary
 GameServer E2E in **release** on macOS crashed with:
 
