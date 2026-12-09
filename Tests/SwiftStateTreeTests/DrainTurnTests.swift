@@ -427,7 +427,10 @@ struct DrainTurnTests {
         #expect(state.log == ["join", "tick", "finalize"])
     }
 
-    @Test("A leave whose OnLeave resolver is held when another leave empties the land: its OnLeave is dropped, OnFinalize runs last and once")
+    /// #1167: a leave in flight holds the room as a player would. The timer p2's leave armed
+    /// fires while the held leave's resolver runs and drains nothing; the held leave's end
+    /// starts the timer over, and only then is the land destroyed.
+    @Test("A leave whose OnLeave resolver is held when another leave empties the land: its OnLeave applies before the destroy, OnFinalize runs last and once")
     func leaveHeldAcrossEmptyDestroy() async throws {
         let transport = DestroyHoldTransport()
         let key = DeliveryGates.freshKey()
@@ -438,19 +441,25 @@ struct DrainTurnTests {
 
         let leave = Task { try await keeper.leave(playerID: heldLeaver, clientID: c1, sessionID: s1) }
         guard await DeliveryGates.gate(key).waitUntilEntered() else { return }
-        // p2's leave empties the land; the destroy timer drains it and finalizes.
+        // p2's leave empties the land and arms the timer; its firing finds a leave in flight.
         try await keeper.leave(playerID: p2, clientID: c2, sessionID: s2)
-        guard await transport.gate.waitUntilEntered() else { return }
+        let timer = try #require(await keeper.destroyTimerForTesting())
+        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
+            Issue.record("the timer never ended")
+        }
+        #expect(!keeper.isDraining, "the land drained with a leave in flight")
 
         DeliveryGates.gate(key).release()
         try await leave.value
+        // The held leave's end starts the timer over; its drain finalizes.
+        guard await transport.gate.waitUntilEntered() else { return }
         transport.gate.release()
 
-        #expect(await keeper.currentState().log == ["join:held-leaver", "join:p2", "leave:p2", "finalize"])
+        #expect(await keeper.currentState().log == ["join:held-leaver", "join:p2", "leave:p2", "leave:held-leaver", "finalize"])
         #expect(await keeper.inputsSkippedAfterDestroy == 0)
     }
 
-    @Test("A leave whose OnLeave resolver is held across forceShutdown: its OnLeave is dropped, OnFinalize runs last and once")
+    @Test("A leave whose OnLeave resolver is held across forceShutdown: its OnLeave is dropped and the leave throws landClosed (#1167), OnFinalize runs last and once")
     func leaveHeldAcrossForceShutdown() async throws {
         let key = DeliveryGates.freshKey()
         let keeper = await makeLifecycleKeeper(gateKey: key)
@@ -461,7 +470,7 @@ struct DrainTurnTests {
         await keeper.forceShutdown()
 
         DeliveryGates.gate(key).release()
-        try await leave.value
+        await #expect(throws: LandInputRejection.landClosed) { try await leave.value }
 
         #expect(await keeper.currentState().log == ["join:held-leaver", "finalize"])
         #expect(await keeper.inputsSkippedAfterDestroy == 0)

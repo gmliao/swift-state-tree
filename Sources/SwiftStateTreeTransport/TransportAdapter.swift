@@ -1407,6 +1407,13 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                 if logger.logLevel <= .debug {
                     logger.debug("Successfully called keeper.leave() for player \(playerID.rawValue)")
                 }
+            } catch LandInputRejection.landClosed {
+                // The land started closing during the leave's resolvers, and its drain dropped
+                // the OnLeave (#1167): expected during a shutdown, not a handler failure.
+                logger.info("OnLeave dropped: the land closed during the leave", metadata: [
+                    "sessionID": .string(sessionID.rawValue),
+                    "playerID": .string(playerID.rawValue),
+                ])
             } catch {
                 // Log error but don't block disconnection flow
                 logger.error("❌ OnLeave handler failed", metadata: [

@@ -833,11 +833,14 @@ extension KeeperModel {
             // A reservation is a player on its way back in (a takeover between its kick and its
             // insert, #1097 step 6): the room isn't empty for the timer while one is held. The
             // attempt's end re-arms the timer if it leaves the room empty (`finishJoin`).
-            if current, players.isEmpty, rejoinReservations.isEmpty {
+            // A leave in flight is the same (#1167): its player is out of `players` but its
+            // OnLeave isn't applied yet, and a drain now would drop it. The leave's end re-arms
+            // the timer (`rearmDestroyAfterIgnoredFiring`).
+            if current, players.isEmpty, rejoinReservations.isEmpty, leavesInFlight.isEmpty {
                 startDrainIfIdle(behavior, store, &turn, cause: .emptyTimeout)
                 drains = drainRequested && drainPhase != .finished
             } else if current, players.isEmpty {
-                store.withSide { $0.destroyFiringIgnoredForReservation = true }
+                store.withSide { $0.destroyFiringIgnored = true }
             }
             // The keeper's timer task ends after the destruction it started (`shutdownIfIdle`
             // awaits the drain), and callers rely on it (`destroyTimerForTesting`'s value): a
@@ -3184,13 +3187,8 @@ extension KeeperModel {
             step(behavior, store) { m, side, outputs in
                 if let reservation = decided.reservation {
                     m.endRejoinReservation(reservation, of: decided.playerID)
-                    // The last reservation ended after a firing of the empty-room timer was
-                    // ignored for it (#1097 step 6, the plan's MF7): that firing is spent, so
-                    // the timer starts over if the room is empty. Only then: without an ignored
-                    // firing, the timer another path armed (or didn't) still answers.
-                    if m.rejoinReservations.isEmpty, side.destroyFiringIgnoredForReservation {
-                        m.scheduleDestroyIfNeeded(behavior, &side, &outputs)
-                    }
+                    // The plan's MF7: a firing ignored for the reservation starts over.
+                    m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs)
                 }
                 m.endJoinArrival(decided.arrival, of: decided.playerID)
             }
@@ -3211,6 +3209,14 @@ extension KeeperModel {
         switch request {
         case .done:
             continueAfterLeave(behavior, store, &turn, .success(()), continuation)
+        case .droppedByDrain:
+            // The caller of `leave` gets `landClosed` (#1167). A join's kick goes on to J2c,
+            // which answers the draining land with `landShuttingDown`.
+            if case .reply = continuation {
+                continueAfterLeave(behavior, store, &turn, .failure(LandInputRejection.landClosed), continuation)
+            } else {
+                continueAfterLeave(behavior, store, &turn, .success(()), continuation)
+            }
         case .runOnLeaveResolvers:
             turn.run(.leave(request, continuation))
         case let .awaitInputTurn(sequence):
