@@ -75,8 +75,9 @@ private final class LeaveInFlightTimerHolds: @unchecked Sendable {
     }
 }
 
-/// A tickless land, `DestroyWhenEmpty(after: 1 ms)`, its OnLeave behind a resolver.
-private func makeKeeper() async -> (LandKeeper<LeaveInFlightState>, LeaveInFlightBox, LeaveInFlightTimerHolds) {
+/// `DestroyWhenEmpty(after: 1 ms)`, its OnLeave behind a resolver; tickless unless `tick`
+/// (a one-hour tick the case steps by hand).
+private func makeKeeper(tick: Bool = false) async -> (LandKeeper<LeaveInFlightState>, LeaveInFlightBox, LeaveInFlightTimerHolds) {
     let landID = "leave-in-flight:\(UUID().uuidString)"
     let definition = Land("leave-in-flight-test", using: LeaveInFlightState.self) {
         Rules {
@@ -84,7 +85,14 @@ private func makeKeeper() async -> (LandKeeper<LeaveInFlightState>, LeaveInFligh
                 state.left.append(ctx.playerID.rawValue)
             }
         }
-        Lifetime { DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in } }
+        if tick {
+            Lifetime {
+                Tick(every: .seconds(3600)) { _, _ in }
+                DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in }
+            }
+        } else {
+            Lifetime { DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in } }
+        }
     }
     let keeper = LandKeeper<LeaveInFlightState>(
         definition: definition,
@@ -133,6 +141,39 @@ struct EmptyRoomTimerLeaveInFlightTests {
 
         // The ignored firing is spent: p2's end starts the timer over, and it drains.
         #expect(await holds.later.waitForArrivals(1), "the leave's end re-arms the timer")
+        holds.later.open()
+        if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
+            Issue.record("the drain never ended")
+        }
+        #expect(keeper.isDraining)
+    }
+
+    /// On a tick land a leave stays in flight from its append until the tick that applies its
+    /// OnLeave. The timer the last append armed fires in that window and does nothing; the
+    /// apply ends the leaves and starts the timer over (`rearmDestroyAfterIgnoredFiring` in
+    /// `applyInputs`).
+    @Test("tick land: a firing while the OnLeave inputs wait for their tick drains nothing; the tick applies them and starts the timer over")
+    func tickLandFiringWaitsForTheLeavesTick() async throws {
+        let (keeper, box, holds) = await makeKeeper(tick: true)
+        defer { box.gate.open(); holds.first.open(); holds.later.open() }
+        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+        await keeper.stepTickOnce()
+
+        try await keeper.leave(playerID: PlayerID("p2"), clientID: ClientID("c2"))
+        try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"))
+        #expect(await keeper.currentState().left.isEmpty, "control: the OnLeave inputs wait for a tick")
+        let timer = try #require(await keeper.destroyTimerForTesting(), "the last leave arms the timer")
+        #expect(await holds.first.waitForArrivals(1))
+        holds.first.open()
+        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
+            Issue.record("the timer never ended")
+        }
+        #expect(!keeper.isDraining, "the timer drained the land with two OnLeave inputs queued")
+
+        await keeper.stepTickOnce()
+        #expect(await keeper.currentState().left == ["p2", "p1"])
+        #expect(await holds.later.waitForArrivals(1), "the OnLeave apply didn't start the timer over")
         holds.later.open()
         if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
             Issue.record("the drain never ended")

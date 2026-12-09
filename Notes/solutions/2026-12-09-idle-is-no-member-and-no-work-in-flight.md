@@ -44,9 +44,10 @@ must include the work in flight, not only the members.
 
 - The firing does nothing while `leavesInFlight` is non-empty, as it already did for a rejoin
   reservation, and marks the firing spent (`destroyFiringIgnored`).
-- Every end of a leave that is not a drain re-arms through one helper
-  (`rearmDestroyAfterIgnoredFiring`): the OnLeave's apply (`applyInputs`), the failed
-  resolvers, the end of a reservation. The ends inside a drain need none.
+- Every end of a leave that is not a drain re-arms: the OnLeave's apply (`applyInputs`) and
+  the end of a reservation through one helper (`rearmDestroyAfterIgnoredFiring`), the failed
+  resolvers by calling `scheduleDestroyIfNeeded` directly, as they did before. The ends inside
+  a drain need none.
 - A leave whose OnLeave a drain drops returns `landClosed`, not success. A join's kick still
   goes on to J2c, which answers `landShuttingDown`.
 
