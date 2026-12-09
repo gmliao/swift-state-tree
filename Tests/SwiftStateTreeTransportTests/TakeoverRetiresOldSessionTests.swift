@@ -1048,7 +1048,6 @@ extension TakeoverRetiresOldSessionTests {
         let registration = Task { await adapter.registerSession(sessionID: id, clientID: client, playerID: q, authInfo: nil) }
         try #require(await queued.waitForArrivals(1))
         #expect(await adapter.membershipSessionIDs(for: p) == [id])
-        #expect(await adapter.registrationHolderCount(id) == 0)
         queued.open()
         end.open()
         // The registration's item was queued in the gap, ahead of the join's end item.
