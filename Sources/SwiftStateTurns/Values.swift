@@ -18,6 +18,10 @@ public struct RequestID: Hashable, Sendable {
 
 /// One life of a key, from `Turn.start` to `Turn.end`. For comparisons and logs only: a handler
 /// never needs one to know whether a result is still wanted, because the core decides that.
+///
+/// The pattern is a generational index (a slot map's generation: a key that is started again
+/// is a new life, and a handle to the old one no longer matches). The core keeps the current
+/// one per live key and compares; it doesn't look a generation up.
 public struct Generation: Hashable, Sendable {
     @usableFromInline let raw: UInt64
     @inlinable init(raw: UInt64) { self.raw = raw }
@@ -59,6 +63,22 @@ struct Incarnation: Equatable, Sendable {
     @inlinable init(raw: UInt64) { self.raw = raw }
 
     @inlinable static func == (a: Self, b: Self) -> Bool { a.raw == b.raw }
+}
+
+/// One registration of a barrier wait: fresh for every `Turn.wait`, so a wait filed again by
+/// the same caller isn't taken for the one before it (`BarrierRegistrationID`).
+///
+/// The pattern is a reference made per request (Erlang's `make_ref`, which a `gen_server` call
+/// puts on its request so a reply to an earlier call isn't taken for this one's; a monitor's
+/// reference). Compared, never looked up, so it is a value and not a table.
+@usableFromInline
+package struct BarrierSerial: Hashable, Sendable {
+    @usableFromInline let raw: UInt64
+
+    @inlinable init(raw: UInt64) { self.raw = raw }
+
+    @inlinable package static func == (a: Self, b: Self) -> Bool { a.raw == b.raw }
+    @inlinable package func hash(into hasher: inout Hasher) { hasher.combine(raw) }
 }
 
 // MARK: - Withdraw tokens

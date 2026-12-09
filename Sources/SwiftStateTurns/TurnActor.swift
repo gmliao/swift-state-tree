@@ -702,7 +702,24 @@ extension TurnActor {
     /// Arms a deadline entry on the core's one timer, after the step that made it was flushed.
     /// A sleeper is started when there is none, or re-armed when the entry is due before the
     /// instant it sleeps until and no wake is being serviced (that wake returns the next target).
-    @inlinable func armDeadline(_ instant: TurnInstant, ticket: UInt64, kind: DeadlineKind) {
+    /// A request's deadline, or a follow-up gate's.
+    @inlinable func armDeadline(_ instant: TurnInstant, request id: RequestID) {
+        pushDeadline(instant, ticket: id.raw, kind: .request)
+    }
+
+    /// A machine timer's fire.
+    @inlinable func armDeadline(_ instant: TurnInstant, timer ticket: TimerTicket<M.Key>) {
+        pushDeadline(instant, ticket: ticket.raw, kind: .timer)
+    }
+
+    /// A barrier wait's timeout.
+    @inlinable func armDeadline(_ instant: TurnInstant, timeout ticket: TimerTicket<InputID>) {
+        pushDeadline(instant, ticket: ticket.raw, kind: .barrier)
+    }
+
+    /// The three arms' body. The heap entry carries its ticket raw beside its kind; the arms
+    /// above are where a typed ticket and its kind are paired, so call one of them.
+    @inlinable func pushDeadline(_ instant: TurnInstant, ticket: UInt64, kind: DeadlineKind) {
         let core = self.core
         // Not during a wake: its due entries are outside the heap and still counted.
         if !core.sleeperAwake { core.compactDeadlinesIfStale() }
@@ -1119,7 +1136,7 @@ extension TurnActor {
             if !core.rt.keyTimers.staged.isEmpty {
                 // One replaced or dropped in the step that armed it isn't armed.
                 for timer in core.rt.keyTimers.takeStaged() where core.rt.keyTimers.owner(ofRaw: timer.ticket.raw) != nil {
-                    armDeadline(timer.instant, ticket: timer.ticket.raw, kind: .timer)
+                    armDeadline(timer.instant, timer: timer.ticket)
                 }
                 progressed = true
             }
@@ -1128,7 +1145,7 @@ extension TurnActor {
                 for timer in core.rt.barrierTimers.takeStaged() {
                     guard let caller = core.rt.barrierTimers.owner(ofRaw: timer.ticket.raw) else { continue }
                     core.rt.barrierWaiters[caller]?.armed = true
-                    armDeadline(timer.instant, ticket: timer.ticket.raw, kind: .barrier)
+                    armDeadline(timer.instant, timeout: timer.ticket)
                 }
                 progressed = true
             }
@@ -1221,7 +1238,7 @@ extension TurnActor {
             if core.rt.open[id] != nil { core.workers[id] = worker } else { worker.cancel() }
         }
         if let id, let instant = pending.deadline, core.rt.open[id] != nil {
-            armDeadline(instant, ticket: id.raw, kind: .request)
+            armDeadline(instant, request: id)
         }
     }
 
@@ -1243,7 +1260,7 @@ extension TurnActor {
             self.gateReturned(id, input, incarnation: incarnation)
         }
         if let instant = pending.deadline {
-            armDeadline(instant, ticket: id.raw, kind: .request)
+            armDeadline(instant, request: id)
         }
     }
 }

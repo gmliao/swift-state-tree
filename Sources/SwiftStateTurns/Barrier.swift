@@ -14,9 +14,9 @@ public struct ReleasedWait<M: TurnMachine>: Sendable {
     /// an `.ignoresCancel` caller, whose cancellation is not observed.
     public let cancelled: Bool
     /// The registration's serial (`BarrierRegistrationID`).
-    @usableFromInline let serial: UInt64
+    @usableFromInline let serial: BarrierSerial
 
-    @inlinable init(caller: InputID, key: M.BarrierKey, payload: M.BarrierPayload, cancelled: Bool, serial: UInt64) {
+    @inlinable init(caller: InputID, key: M.BarrierKey, payload: M.BarrierPayload, cancelled: Bool, serial: BarrierSerial) {
         self.caller = caller
         self.key = key
         self.payload = payload
@@ -33,9 +33,9 @@ public struct ReleasedWait<M: TurnMachine>: Sendable {
 /// take them later by these alone (`Turn.registrations(matching:)`, `Turn.take(_:)`).
 @usableFromInline package struct BarrierRegistrationID: Hashable, Sendable {
     @usableFromInline package let caller: InputID
-    @usableFromInline package let serial: UInt64
+    @usableFromInline package let serial: BarrierSerial
 
-    @inlinable package init(caller: InputID, serial: UInt64) {
+    @inlinable package init(caller: InputID, serial: BarrierSerial) {
         self.caller = caller
         self.serial = serial
     }
@@ -107,9 +107,9 @@ struct BarrierEntry<M: TurnMachine> {
     /// Its timeout's heap entry was pushed: only then does its removal leave a stale entry.
     @usableFromInline var armed = false
     /// This registration's serial (`BarrierRegistrationID`).
-    @usableFromInline var serial: UInt64
+    @usableFromInline var serial: BarrierSerial
 
-    @inlinable init(key: M.BarrierKey, payload: M.BarrierPayload, timer: TimerTicket<InputID>?, serial: UInt64) {
+    @inlinable init(key: M.BarrierKey, payload: M.BarrierPayload, timer: TimerTicket<InputID>?, serial: BarrierSerial) {
         self.key = key
         self.payload = payload
         self.timer = timer
@@ -302,8 +302,7 @@ extension Turn {
             timer = core.rt.barrierTimers.arm(caller, at: TurnInstant(nanoseconds: instant))
             core.rt.dirty = true
         }
-        core.rt.nextBarrierSerial &+= 1
-        core.rt.barrierWaiters[caller] = BarrierEntry(key: key, payload: payload, timer: timer, serial: core.rt.nextBarrierSerial)
+        core.rt.barrierWaiters[caller] = BarrierEntry(key: key, payload: payload, timer: timer, serial: core.rt.issueBarrierSerial())
         if countsLater {
             core.rt.barrierCountChanges.append((key, true))
         } else {

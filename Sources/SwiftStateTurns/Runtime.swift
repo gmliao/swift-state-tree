@@ -135,7 +135,7 @@ struct FollowUpRecord<M: TurnMachine> {
 struct Runtime<M: TurnMachine> {
     // Lifetimes.
     @usableFromInline var counter: UInt64 = 0
-    @usableFromInline var live: [M.Key: UInt64] = [:]
+    @usableFromInline var live: [M.Key: Generation] = [:]
     // Requests and the holds they own.
     @usableFromInline var nextRequest: UInt64 = 0
     @usableFromInline var open: [RequestID: RequestRecord<M.Key>] = [:]
@@ -199,11 +199,11 @@ struct Runtime<M: TurnMachine> {
     /// (`settleBarrierCounts`).
     @usableFromInline var barrierCountChanges: [(M.BarrierKey, Bool)] = []
     /// The last registration's serial (`BarrierRegistrationID`).
-    @usableFromInline var nextBarrierSerial: UInt64 = 0
+    @usableFromInline var lastBarrierSerial = BarrierSerial(raw: 0)
     /// The serials of the registrations whose removal is journaled (`barrierRemovals`): empty
     /// unless a reader watches some. A removal takes its serial out, so the set holds only
     /// watched registrations still in the table.
-    @usableFromInline var watchedBarriers: Set<UInt64> = []
+    @usableFromInline var watchedBarriers: Set<BarrierSerial> = []
     /// The watched registrations removed since the journal's reader last took it, each with its
     /// payload (#1157: the flow engine's debug check for a wait lost outside it watches the
     /// waits it files and reads what changed, instead of walking its table). A registration
@@ -313,6 +313,12 @@ struct Runtime<M: TurnMachine> {
         if open.isEmpty { return }
         let ids = open.filter { $0.value.key == key }.map(\.key).sorted { $0.raw < $1.raw }
         for id in ids { closeRequest(id, .keyEnded) }
+    }
+
+    /// A new registration's serial.
+    @inlinable mutating func issueBarrierSerial() -> BarrierSerial {
+        lastBarrierSerial = BarrierSerial(raw: lastBarrierSerial.raw &+ 1)
+        return lastBarrierSerial
     }
 
     @inlinable mutating func dropTimer(of key: M.Key) {
