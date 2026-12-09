@@ -8,9 +8,11 @@
 // reservations, so every `GenerationTable` gets a key type of its own, a thin `Hashable` wrapper
 // when the value is shared (`struct JoinKey: Hashable { let player: PlayerID }`, not
 // `GenerationTable<PlayerID>`). Each lifetime a value has (a session's admission, the same
-// session's action responses) is a table of its own. The compiler then refuses another table's
-// ticket or reservation; nothing checks it at run time, since a table is plain data that is
-// copied and rebuilt in replay (#1194, the maintainer's decision on Q1).
+// session's action responses) is a table of its own. The compiler then refuses a ticket or
+// reservation of a table with another key type. It is per declaration, not per instance: two
+// instances of one declaration (two adapters' tables) share the key type, so each owner keeps
+// its tickets with its own table. Nothing checks it at run time, since a table is plain data that
+// is copied and rebuilt in replay (#1194, the maintainer's decision on Q1).
 
 /// A generation number, for "did the state change while I was awaiting?".
 ///
@@ -73,9 +75,9 @@ package struct Current<Key: Hashable & Sendable>: ~Copyable {
 /// Only `GenerationTable.reserve()` makes one. Each one ends exactly once: by `issue(_:reserved:)`
 /// once its key is known, or by `withdraw` when the attempt ends without a key (failed,
 /// cancelled). The table keeps marks for its keys while a reservation is outstanding, so one
-/// that is never ended keeps them. A reservation of another table is a compile error, because
-/// each table has its own key type (the file's header rule); two tables over one key type would
-/// accept each other's reservations, as they do tickets.
+/// that is never ended keeps them. A reservation of a table with another key type is a compile
+/// error, and each table declaration has its own key type (the file's header rule); two tables
+/// over one key type would accept each other's reservations, as they do tickets.
 @PlainData
 package struct Reservation<Key: Hashable & Sendable>: Hashable, Sendable, CustomStringConvertible {
     package let epoch: Epoch
@@ -106,8 +108,8 @@ package enum ReservedIssue<Key: Hashable & Sendable>: Hashable, Sendable {
 /// again, also after its key was ended and issued anew.
 ///
 /// Its key type is its own: no other table uses it (a thin `Hashable` wrapper when the value is
-/// shared), so the compiler refuses another table's ticket or reservation. There is no run-time
-/// origin check.
+/// shared), so the compiler refuses a ticket or reservation of a table with another key type.
+/// There is no run-time origin check: two instances of one declaration share the key type.
 ///
 /// Owned by one actor (a stored `var`), like `SingleFlight`.
 @PlainData
@@ -159,8 +161,8 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
     ///
     /// The later-started of two attempts wins whatever order their keys arrive in, which `issue`
     /// after the `await` can't give: there the attempt whose `await` returned last would win.
-    /// End it with `issue(_:reserved:)` or `withdraw`, on this table: its key type is this
-    /// table's own, so another table's methods don't take it.
+    /// End it with `issue(_:reserved:)` or `withdraw`, on this table: a table with another key
+    /// type doesn't take it.
     package mutating func reserve() -> Reservation<Key> {
         let epoch = counter.next()
         outstanding.insert(epoch)
@@ -181,8 +183,8 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
     /// An attempt that started before its key's latest issue works from what it read before that
     /// issue's generation, which may have changed the key's data (a session that saved on leave):
     /// admitting it would lose that update. A reservation that had ended already is `.superseded`.
-    /// `reservation` comes from this table's `reserve()`: the key type is this table's own, so
-    /// one from another table doesn't compile.
+    /// `reservation` comes from this table's `reserve()`: one from a table with another key type
+    /// doesn't compile.
     package mutating func issue(_ key: Key, reserved reservation: Reservation<Key>) -> ReservedIssue<Key> {
         let epoch = reservation.epoch
         // Read the mark before ending the reservation, which may drop it.
