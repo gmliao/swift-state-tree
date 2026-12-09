@@ -226,6 +226,18 @@ extension FlowHost {
 }
 
 extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
+    /// The common first-wake gate (5d-pre, §7.4 item 5): parks the caller on `key` on its first
+    /// run and opens with the same value once the wait is released. A `gate` with `maxRuns: 2`,
+    /// so it adds no engine path: a timed-out wait doesn't wake it, and the instance ends with
+    /// `FlowError.deadline` through `onFailure`, as for any gate's wait (§4.5).
+    package func wait(
+        _ label: String, key: @escaping @Sendable (M, Carried) -> M.BarrierKey, timeout: Duration? = nil
+    ) -> Then<Gated<Carried>> {
+        gate(label, yields: Carried.self, maxRuns: 2) { model, carried, wake in
+            wake.isFirst ? .wait(key(model, carried), timeout: timeout) : .open(carried)
+        }
+    }
+
 
     /// The commit link, as an `.apply`.
     package func apply<Next: FlowValue>(

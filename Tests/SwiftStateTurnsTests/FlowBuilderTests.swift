@@ -114,6 +114,24 @@ private func gateAfterADelay(_ seen: Seen, waits: Bool) -> FlowDefinition<FlowPr
         .end().definition
 }
 
+/// A `.wait` on "leave" as the flow's first link, with a timeout (5d-pre item 5).
+private func waitingFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
+    FlowProbeMachine.flow("WaitLink", call: Int.self)
+        .wait("leave", key: { _, _ in "leave" }, timeout: .seconds(5))
+        .apply("done", yields: Int.self) { _, gated in
+            seen.note("waited \(gated.waited)")
+            return gated.value
+        }
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .unsuperseded()
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, label, error in
+            seen.note("failure at \(label)")
+            return .failed(error)
+        }
+        .end().definition
+}
+
 /// The same with a synchronous link between the `.after` link and the gate: an `.apply`, or a
 /// `.validate`.
 private func gateAfterADelayAndALink(_ seen: Seen, waits: Bool, validates: Bool) -> FlowDefinition<FlowProbeMachine> {
@@ -487,6 +505,32 @@ struct FlowBuilderTests {
         await actor.send(.release("leave"))
         #expect(await answer(task) == "success \(placement.bumps ? 8 : 7)")
         #expect(seen.all == ["gate first", "gate released", "waited true"])
+        await actor.send(.end)
+    }
+
+    @Test(".wait parks the caller on its key and opens with the same value when the wait is released")
+    func aWaitOpensOnRelease() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([waitingFlow(seen)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("begun #1") else { return }
+        #expect(await theRecord(actor)?.waitKey == "leave", "the wait didn't park")
+        await actor.send(.release("leave"))
+        #expect(await answer(task) == "success 7")
+        #expect(seen.all == ["waited true"])
+        await actor.send(.end)
+    }
+
+    @Test(".wait's timeout doesn't open it: the instance ends with .deadline through onFailure, as any gate's wait")
+    func aWaitTimesOut() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([waitingFlow(seen)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("begun #1") else { return }
+        actor.clock.advance(to: 5)
+        #expect(await answer(task) == "\(FlowError.deadline(link: 0))")
+        #expect(seen.all == ["failure at leave"])
+        #expect(await actor.flows.isEmpty)
         await actor.send(.end)
     }
 
