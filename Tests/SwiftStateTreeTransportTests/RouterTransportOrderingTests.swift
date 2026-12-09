@@ -119,7 +119,7 @@ struct RouterTransportOrderingTests {
         let late = OrderingConnection()
         let acceptance = await transport.handleConnection(sessionID: SessionID("s-late"), connection: late, authInfo: nil)
         #expect(acceptance == .rejected(.transportStopped))
-        #expect(await late.closed, "the refused connection was closed")
+        #expect(await late.closeCode == 1001, "the refused connection was closed with Going Away")
 
         closeGate.open()
         await stop.value

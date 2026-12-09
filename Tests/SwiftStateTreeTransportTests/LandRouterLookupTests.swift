@@ -187,7 +187,8 @@ struct LandRouterLookupTests {
 
         #expect(await h.router.getBoundLandID(for: session) == nil)
         #expect(await withinHangBound { await connection.waitForFrames(1) }, "the refusal was sent")
-        #expect(await connection.errorCodes.count == 1)
+        // The keeper's shutting-down refusal, retryable; not "not found".
+        #expect(await connection.errorCodes == [ErrorCode.joinDenied.rawValue])
         afterFinalizeGate.open()
         await destruction.value
     }
