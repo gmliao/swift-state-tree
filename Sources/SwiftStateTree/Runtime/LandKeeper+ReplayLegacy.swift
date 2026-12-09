@@ -970,7 +970,7 @@ extension LandKeeper {
         // Same synchronous segment as the emptiness check: joins from now on are rejected.
         drainFlag.set(cause: cause)
         model.releaseHeldInputsForDrain(behavior, &turnSide)
-        // The joins waiting for a leave in flight resume into a draining land (#943).
+        // Clears the leave markers; off the core no join waits on one.
         model.endAllLeavesInFlight(&turnSide)
         // No action job can be delivered any more; their callers get `.landClosed`.
         model.cancelAllActionJobs(behavior, &turnSide)
