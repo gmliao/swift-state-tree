@@ -494,7 +494,9 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// none of them (`witness`).
     package var exitLog: [String] = []
     package var holdsReleased: [String] = []
-    /// Which step moved each request to `retiring`: "walk", "exit" or "abandonment" (MF-2).
+    /// Which step retired each request: "walk", "exit" or "abandonment" (MF-2). An abandonment
+    /// moves the request to `retiring`, except a live `.noResult` (#1207), whose worker has
+    /// already returned: that one is witnessed with nothing left to retire.
     package var retiredBy: [String] = []
     /// Each wait's limit as filed with the core ("f1 until 5s", "f1 budget 5s", "f1 none").
     package var waitLimits: [String] = []
@@ -973,7 +975,7 @@ extension FlowHost {
         // The wake releases the key's waits. Each instance whose caller has cancelled ends, the
         // woken one and every other one on the key (§4.5: "ends each one whose caller's flag is
         // set", #1200), each through its own seam checks; the others wait again
-        // (`wakeCancelledCallers`), each with its own deadline (MF-2).
+        // (the plan's `wakeCancelledCallers`, built as this wake), each with its own deadline (MF-2).
         // The cutoff (#1213): the flags are read here, before the woken instance's exit runs. A
         // host flag set by that exit's own code is the next wake's (the peer waits again, with
         // its deadline); a `.cancelsCall` cancel the core sees at the re-filing refuses it, and
@@ -2061,8 +2063,11 @@ extension TurnActor where M: FlowHost {
     /// commit link, only while the caller hasn't cancelled (§4.2 check 4, #1181).
     ///
     /// The worker's contract on `false`: it doesn't act and doesn't retry, and it returns the
-    /// request's result input as usual, whose step's seam ends the flow. A nil completion steps
-    /// nothing, so the instance would wait until the land ends (#1207 ends it in the engine).
+    /// request's result input as usual, whose step's seam ends the flow. A refusal leaves an
+    /// open request open (the cancel, a superseded scope, a recorded failure), but a stale act
+    /// can find its request already closed (a deadline, the key's end). A nil completion is the
+    /// engine's backstop on a flow host: `.noResult` ends a live instance in the result seam's
+    /// order (#1207), and a closed request's late nil leaves `retiring` (#1213).
     package func flowAct(_ seam: FlowSeam, _ body: () -> Void) -> Bool {
         let core = core
         // The cancel is read only for a current seam: after a recorded failure (fail-stop, D48)
