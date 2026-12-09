@@ -173,7 +173,7 @@ struct EmptyRoomTimerLeaveInFlightTests {
 
         await keeper.stepTickOnce()
         #expect(await keeper.currentState().left == ["p2", "p1"])
-        #expect(await holds.later.waitForArrivals(1), "the OnLeave apply didn't start the timer over")
+        try #require(await holds.later.waitForArrivals(1, within: .seconds(10)), "the OnLeave apply didn't start the timer over")
         holds.later.open()
         if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
             Issue.record("the drain never ended")
