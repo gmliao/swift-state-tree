@@ -588,6 +588,8 @@ The order after step 6:
 
 Anchors in this section are at d883cccd (LK = LandKeeper.swift, KM = KeeperMachine.swift, TA = TransportAdapter.swift), from the re-anchoring posted on #1109 (issuecomment-7504663312) and Review's round 1 on #1129. They are re-anchored on main after PR C (#1128) merges. Every claim is marked **verified** (read at d883cccd, with its site) or **assumption** (each has a probe or a failing-first test in § Probes, rev 4). Where this section and §4.6 differ, this section holds.
 
+**Rev 4.2** adds §4.7.13, the answer to design input I1 on #1097 (issuecomment-7531447791): a join that waits (for a leave's apply today, for its own apply under option A) must not hold the adapter's membership queue. It lands as its own pull request before option A's reply.
+
 **Rev 4.1** folds a second reader's audit of rev 4 (posted on #1097, issuecomment-7523754027; its probes ran on main 991f5851). One must-fix and two shoulds: §4.7.2 and §4.7.3 state the rule for a second unverified attempt explicitly; §4.7.3 says which value a prebuilt adapter join trusts; §4.7.4 drops the reuse of a session ID as a supported reconnect. §4.7.12 lists the audit's probes, which become step 6's red tests.
 
 **Rev 4** folds Review's round 1 on rev 3.4 (NOT GO: 10 must-fix, 10 should, 4 nits). The must-fixes are answered in §4.7.0–4.7.6 and the new §4.7.11 (MF6's attempt phase). Each is marked with its number.
@@ -993,6 +995,69 @@ The audit ran six probes on main 991f5851. Each names something step 6 changes, 
 
 Not probed, because main has none of it yet: `isVerified`, `alreadyJoined`, the replay round trip and the opt-in. Their tests are rev 4's (Probes, "The step-6 cases").
 
+#### 4.7.13 A waiting join and the adapter's membership queue (I1, rev 4.2)
+
+Anchors in this section are at 8269369d (TA = TransportAdapter.swift, LR = LandRouter.swift, LK = LandKeeper.swift, KO = KeeperOwner.swift).
+
+**The defect, on main today.** The adapter runs every membership change of a land through one serial queue (`enqueueMembership`, TA:3373). A join's queue item is `performJoinQueued` (TA:2446), and it awaits the keeper's whole join inside the item (`keeper.joinReportingAdmission`, TA:2484). The item therefore lasts as long as the keeper's join does:
+- CanJoin's and OnJoin's resolvers, bounded by their own deadline;
+- since slice 2 (#1164), a takeover's wait for the old leave's apply, bounded by the land's tick (`.awaitLeave`, LK:5216);
+- under option A (§4.7.2), every join on a tick land, until the tick that applies it.
+
+Every other join, disconnect and registration of that land waits behind it. Probe P1 shows it for the takeover: while one routed takeover is parked, another player's join doesn't reach the keeper and a third player's disconnect doesn't end its membership until the tick is stepped. With option A as written, a tick land would admit one join per tick. #1164 recorded the takeover's case as a stated bound (`routedTakeoverDroppedWhileParked`) and sent the structural fix here.
+
+**The rule.** The queue orders a join's *start* and its *end*; it is not held in between. This is the reentrancy rule's shape for work outside turns: the request goes out under a ticket, and the result comes back as a new item that re-reads the state and checks the ticket.
+
+A join is three parts:
+
+1. **Start (a queue item, short).** Today's checks, unchanged and in today's order: the attempt's end, the stale attempt (#97), `memberJoinAttempts`, `markKeeperJoinStarted`, the expected admission. Then the keeper's join **begins**: the item awaits the keeper only until the join has taken its place in the keeper's order (its *intake*), and returns a handle. The item ends there.
+   - **What intake is.** Today it is the segment that publishes the arrival token (`joinDecide`, LK:7632), which runs after CanJoin's resolvers, so those stay inside the item for now; they are bounded by their deadline, as today. When `HandleJoin` lands (§4.6), the attempt and its token are created at the call's first step (§4.7.2), and the item no longer contains any resolver.
+   - **Why the item waits for intake at all.** Two sessions' joins of one player are ordered by their arrival tokens (newest wins, or rule A's refusal, §4.7.3). Intake inside the item keeps that order equal to the queue's order, as it is today. A join started from a detached task would take its token whenever the task first ran.
+   - A join that ends at intake (refused, stale by the resolved player, drained) ends in this item, as today.
+2. **The wait (outside the queue).** The caller's own task awaits the handle's outcome. Nothing of the adapter's state is read or written here. The keeper's admission of the session, when its join input applies, is the existing synchronous port call (`admitJoiningSessionInStep`): it already runs in the keeper's step and never went through the queue.
+3. **End (a second queue item).** With the keeper's outcome, the item re-reads the state and does what `performJoinQueued` does today after its await: the stale and denied arms, the check that an in-step admission still stands (TA:2522, by the entry's sender ticket), the registration with the transport, `requestJoinSyncTurn`. The start's `defer` moves here: the expected admission is removed and the slot kept for a takeover is released in this item, whatever the outcome.
+   - The start hands the end a ticket from a `GenerationTable` keyed by session ID. The end acts under `ifCurrent`; a start, a disconnect or a teardown of the session ends the ticket. An end whose ticket is no longer current still releases what its own start took (the slot, its `memberJoinAttempts` entry if it is still this attempt's) and does nothing else.
+   - The keeper answers every join that began exactly once (§4.7.11), so every start gets its end. A debug count of started and ended joins is asserted equal when the adapter's teardown finishes.
+
+**The keeper's side.** `LandKeeper.joinReportingAdmission` gains a two-step form, package only:
+- `beginJoin(…) async throws -> KeeperJoinHandle`: returns when the join's intake step ran. A join that finished in that step returns a handle whose outcome is ready.
+- `KeeperJoinHandle.outcome() async throws -> KeeperJoinOutcome`: the join's one completion.
+- `KeeperJoinHandle.cancel()`: nonisolated and synchronous. It sets the call's set-once flag (`KeeperCallerCancellation`, KO:164) and sends the wake (`.joinCallerCancelled`). The cut point is unchanged: every step before the insert reads the flag; after the insert the join runs to its end and the handle gets the real result.
+
+`joinReportingAdmission` stays, as `beginJoin` then `outcome` under the caller's cancellation handler, so the direct callers and their tests don't change. No public API changes.
+
+**Who cancels a waiting join, without the queue.**
+- **The caller's cancel:** the task that awaits `outcome()` forwards its cancel to `cancel()`, as KO:168–174 does today.
+- **The joiner's disconnect.** The router marks the attempt's end in its own segment (LR:389) and forwards the disconnect to the adapter's queue. `JoinAttemptEnd` gains one set-once hook, installed by the start: `markEnded()` calls the handle's `cancel()`. So a join parked behind a tick is cancelled in the router's disconnect segment, before the forwarded disconnect is queued. The forwarded disconnect, when its item runs:
+  - the session is a member (the join's input applied and admitted it): today's path, the keeper's leave. The join's end item then finds its ticket ended and admits nothing;
+  - the session is not a member and has a join in flight: the item ends the join's ticket and marks the attempt *left*. It runs no leave, since no entry is known yet. When the join's end item runs and the keeper's outcome says the join inserted, that item undoes it with the keeper's leave for the inserted entry (by its generation), the way the router already undoes an admission that a disconnect overtook (LR:1108–1116). If the outcome is a refusal or the cancel, there is nothing to undo.
+- **The router's budget** (LR:1309). Today `endJoinBeforeAdmission` (TA:1933) leaves a join alone once the keeper's join has started, because its resolvers have their own deadline. A wait for a tick has none: on a slow-tick land the budget would end while the join is parked, and nothing would answer until the tick. So a join whose keeper call has begun and has not inserted is cancelled there through the handle. The function still returns false (the handler answers with the keeper's outcome, one answer, as today); the handler maps the cancel of an `expiring` attempt to the timeout's error.
+- A cancel that loses to the insert changes nothing: the join stands, and its flip has what is left of the budget (#104).
+
+**What may now interleave, and who decides.** Between a join's start and its end, other items run. Each case is decided by state the keeper or the adapter already keeps by ticket:
+
+| Between start and end | Decided by |
+|---|---|
+| another player's join, leave or disconnect | independent: different player, different session |
+| a second session's join of the same player | the keeper: arrival order at intake (unchanged), rule A or newest-wins (§4.7.3); the adapter's stale check reads `memberJoinAttempts`, written at the start |
+| a takeover's kick retires this session after its in-step admission | the end's check that the admission still stands (TA:2522; case `aRetiredSessionIsNotAdmittedAgainByItsReturningJoin`) |
+| this session's disconnect | above: member → leave now; not a member → the end undoes |
+| a second join frame of this session | the router refuses it while the first is bound (unchanged); on the adapter used directly, the start refuses a session that has a join in flight (`expectedAdmissions[sessionID] != nil`), answered as the stale refusal |
+| the land's teardown or failure | the keeper ends the attempt (`landShuttingDown`); the end item runs with that error |
+
+**What stays in the queue, on purpose.** A disconnect's item still awaits the keeper's leave (TA:1406). On a tick land the leave returns at its append; on a tickless one after its input turn (LK:5189); in both it contains the leave's resolvers, bounded by their deadline, as today. It is not bounded by a tick, so it is not I1's case and is not changed here.
+
+**Order of work.** This lands as its own pull request, before option A's reply (the rest of step 6): the defect exists on main for takeovers, P1 is red there, and option A must not land on a queue that is held. That pull request changes no reply timing: a tick land's join still returns at its append (LK:5388). Option A then moves the keeper's answer to the apply and changes nothing in the adapter.
+
+**Tests** (holds, no timing; through the router and a real adapter unless said):
+- P1's scenario as a case: with a takeover parked behind an unstepped tick, another player's join is admitted and a joined player's disconnect ends its membership and runs its leave, before any tick. Red on main.
+- The stated bound flips: `routedTakeoverDroppedWhileParked` asserts that the dropped connection's join ends before the tick (no leave-end waiter left), with no player, member or slot.
+- The budget ends a parked takeover: one timeout error, the close behind it, no entry after the tick.
+- A disconnect between the keeper's insert and the end item (held at `.keeperJoinReturned`): the entry leaves, OnLeave applies once, the slot is released.
+- Two sessions' joins of one player, the first held in OnJoin's resolver: the second's intake follows the first's (arrival order = queue order), and the outcome is today's.
+- Started and ended joins are equal at teardown, including a teardown with a join parked.
+- Mutants: the end item run without its ticket check; the hook on `markEnded` removed; intake awaited outside the item.
+
 ## 5. `TransportAdapter<State>` (#546): non-generic in the same shape
 
 **The audit** (at 51ed25b4; TA = TransportAdapter.swift). `State` has a real use in four places. Everything after extraction is the non-generic `StateSnapshot`, `StatePatch` and `StateUpdate`; the encoders and the send path never see `State`.
@@ -1217,6 +1282,11 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 - **Q6 (closed, 2026-12-06).** "Framework-default exits" meant #954's chain exits, which a handler gets from the framework. The defaults for omitted stages are a separate point. §4.3 states both.
 
 ## Probes
+
+### Rev 4.2 (2026-12-09)
+
+- `Notes/plans/probes/2026-12-09-join-queue/P1-queue-held-by-a-parked-takeover.md` with its `.out`, on main 8269369d: while a routed takeover waits for its leave's tick, another player's join doesn't reach the keeper and a joined player's disconnect doesn't end its membership (both `false` after 2 s, no tick stepped); after two ticks both joins are answered. This is §4.7.13's defect, measured for the one join that parks on main today.
+- Not probed: the three-part join itself. Its first acceptance case is P1's scenario with the two waits reached before any tick (§4.7.13, Tests).
 
 ### Rev 4.1, as built in slice 2 (2026-12-09)
 
