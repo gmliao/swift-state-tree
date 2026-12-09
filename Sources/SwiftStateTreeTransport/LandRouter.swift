@@ -997,7 +997,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // keeper's join error, so `landShuttingDown` stays a retryable JOIN_DENIED here too.
             guard isCurrent(sessionID, attempt: attempt) else { return }
             endAttempt(sessionID)
-            let (errorCode, errorMessage) = (error as? JoinError).map(Self.joinErrorResponse)
+            let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
                 ?? (ErrorCode.joinRoomNotFound, "\(error)")
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: frame.unlessServerCaused(error), code: errorCode, message: errorMessage)
             logger.error("Join failed (land creation or replay load)", metadata: [
@@ -1015,7 +1015,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // before is in `closeSessionsForShutdown`'s snapshot.
         if isShuttingDown {
             endAttempt(sessionID)
-            let (code, message) = Self.joinErrorResponse(.landShuttingDown)
+            let (code, message) = AdapterErrorMapping.joinErrorResponse(.landShuttingDown)
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: nil, code: code, message: message)
             return
         }
@@ -1023,7 +1023,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // bound to it before is in `closeSessions(boundTo:)`'s snapshot.
         if closingEpochs.contains(container.epoch) {
             endAttempt(sessionID)
-            let (code, message) = Self.joinErrorResponse(.landShuttingDown)
+            let (code, message) = AdapterErrorMapping.joinErrorResponse(.landShuttingDown)
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: nil, code: code, message: message)
             return
         }
@@ -1228,7 +1228,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID)
 
         case .failure(let error):
-            let (errorCode, errorMessage) = (error as? JoinError).map(Self.joinErrorResponse)
+            let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
                 ?? (ErrorCode.joinDenied, "\(error)")
             // As for no join: the budget's timeout, waiting for the adapter, answers it.
             let superseded: Bool
@@ -1800,31 +1800,6 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         }
     }
     
-    /// The error code and message a join error is answered with.
-    static func joinErrorResponse(_ joinError: JoinError) -> (ErrorCode, String) {
-        switch joinError {
-        case .roomIsFull:
-            return (.joinRoomFull, "Land is full")
-        case .levelTooLow(let required):
-            return (.joinDenied, "Level too low (required: \(required))")
-        case .banned:
-            return (.joinDenied, "You are banned from this land")
-        case .custom(let message):
-            return (.joinDenied, message)
-        case .alreadyJoined:
-            return (.joinAlreadyJoined, "The player is already joined from another session")
-        case .landShuttingDown:
-            // The land started its destruction during this join, or its previous instance has
-            // not finished destruction yet: a later join gets a fresh instance for the same ID.
-            return (.joinDenied, "Land is shutting down, retry the join")
-        case .superseded:
-            // A newer join of the same player replaced this one, or a leave removed it, before
-            // its OnJoin applied; or a later join arrived while this one kicked the old session
-            // (the fence). The newer session is the player's.
-            return (.joinDenied, "Join superseded by a newer join of the player")
-        }
-    }
-
     /// Send a join error to the client.
     /// - Parameters:
     ///   - frame: The client frame this refuses (`RefusedFrame`), or `nil` for an error that is

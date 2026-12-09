@@ -573,7 +573,7 @@ struct LandManagerSingleFlightTests {
 
     @Test("landShuttingDown is answered with a retryable JOIN_DENIED")
     func landShuttingDownMapsToJoinDenied() {
-        let (code, message) = LandRouter<SingleFlightTestState>.joinErrorResponse(.landShuttingDown)
+        let (code, message) = AdapterErrorMapping.joinErrorResponse(.landShuttingDown)
         #expect(code == .joinDenied)
         #expect(message.contains("retry"))
     }
