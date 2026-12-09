@@ -916,7 +916,7 @@ extension TakeoverRetiresOldSessionTests {
 
     @Test("A close outside the membership queue after the keeper's admission: the join's end undoes the admission and leaves its entry", arguments: ["failure", "final-ended"])
     func stateTwoClose(site: String) async throws {
-        let (keeper, adapter, _) = await direct(tick: true)
+        let (keeper, adapter, _) = await direct(recording: true, tick: true)
         let id = SessionID("" + site), player = PlayerID("p"), client = ClientID("c"), gate = TestGate()
         defer { gate.open() }
         if site == "final-ended" {
@@ -948,6 +948,16 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await adapter.getPlayerSlot(for: player) == nil)
         #expect(await adapter.sessionTicketForTesting(id) == nil)
         #expect(await !adapter.joinEndStateForTesting(id).waiter)
+        // The player's tail ran: the admission's seed is followed by a clear in the record. The
+        // slot alone doesn't show it (the end item's exit releases the slot whatever the arm did).
+        await keeper.stepTickOnce()
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        let markers = ReevaluationSyncStreamEntry.stream(of: await recorder.getAllFrames()).compactMap { entry -> String? in
+            if case .marker(let marker) = entry { return String(describing: marker.kind) }
+            return nil
+        }
+        #expect(markers == ["seed", "clear"], "the undone admission's sync record: \(markers)")
         await keeper.forceShutdown()
     }
 
