@@ -391,6 +391,9 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
 package enum FlowWaitFailure: Sendable, Equatable {
     /// `.refused(_, .cancelled)` or `.refused(_, .noWaiter)`: the caller's cancel.
     case refused
+    /// A wake's re-filing refused for a `.cancelsCall` cancel the core saw (#1213): answered
+    /// through the seam checks, so a draining land answers the drain.
+    case refusedAtRefiling
     case expired
     // `.refused(_, .ended)` (a gate after `endAll`) isn't one: the commit closes that instance
     // with `landClosed` (`closeUnfiled`), since a queued resume would be dropped.
@@ -1375,15 +1378,17 @@ extension FlowHost {
 
     /// A gate's wait that ended without its release (MF-2's reply order, §4.5): an expiry is the
     /// gate's timeout, a seam like a request's deadline (drain, superseded, cancel, then the
-    /// timeout); a refusal is the caller's cancel, after the drain and superseded checks (#1213:
-    /// a wake's re-filing refused for a `.cancelsCall` cancel on a draining land answers the
-    /// drain). Rule off (rev 0.3.3): both are a cancel.
+    /// timeout); a refusal is the caller's cancel; a wake's re-filing refused for a
+    /// `.cancelsCall` cancel takes the drain and superseded checks first (#1213), so a draining
+    /// land answers the drain. Rule off (rev 0.3.3): each is a cancel.
     mutating func waitFailureExit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ failed: FlowWaitFailure,
                          _ turn: inout Turn<Self>) -> FlowExitKind {
         let timeout = FlowError.deadline(link: record.link)
         switch failed {
         case .refused:
-            guard rule(.waitKeepsItsOutcome), rule(.oneTerminalPerRequest), !mutant(.refusalSkipsSeam) else { return .cancelled }
+            return .cancelled
+        case .refusedAtRefiling:
+            guard !mutant(.refusalSkipsSeam) else { return .cancelled }
             // The cancel is known (the core refused for it), so it isn't read again.
             return seamExit(record, id, .resume, failure: nil, readsCancel: false, &turn) ?? .cancelled
         case .expired:
@@ -1727,7 +1732,7 @@ extension FlowHost {
     /// False: the ended core refused the wait (`.refused(_, .ended)`), and the caller closes the
     /// instance (`closeUnfiled`).
     mutating func fileWait(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ caller: InputID,
-                           _ key: BarrierKey, _ limit: WaitLimit?, _ turn: inout Turn<Self>) -> Bool {
+                           _ key: BarrierKey, _ limit: WaitLimit?, refiling: Bool = false, _ turn: inout Turn<Self>) -> Bool {
         switch limit {
         case .until(let deadline): witness(.waitLimits, "\(id) until \(deadline.nanoseconds / 1_000_000_000)s")
         case .budget(let budget): witness(.waitLimits, "\(id) budget \(budget.components.seconds)s")
@@ -1748,6 +1753,8 @@ extension FlowHost {
             return true
         case .refused(_, .ended):
             return false
+        case .refused(_, .cancelled) where refiling && rule(.waitKeepsItsOutcome) && rule(.oneTerminalPerRequest):
+            failed = .refusedAtRefiling
         case .refused:
             failed = .refused
         case .expired:
@@ -1869,7 +1876,7 @@ extension FlowHost {
             } else {
                 limit = record.waitDeadline.map { .until($0) }
             }
-            if fileWait(&record, id, caller, key, limit, &turn) {
+            if fileWait(&record, id, caller, key, limit, refiling: true, &turn) {
                 flows.records[id] = record
             } else {
                 closeUnfiled(record, id, &staging, &turn)

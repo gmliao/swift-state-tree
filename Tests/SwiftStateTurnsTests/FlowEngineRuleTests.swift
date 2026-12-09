@@ -1670,6 +1670,58 @@ extension FlowEngineRuleTests {
         await host.send(.end)
     }
 
+    @Test("#1213: a cancel before its hop at a fresh gate keeps the cancel's answer, draining or not", arguments: [false, true])
+    func aFreshGatesRefusalKeepsTheCancel(draining: Bool) async throws {
+        let cancel = OneShotHook()
+        let gate: FlowLink<FlowProbeMachine> = .gate("first wait", maxRuns: 1) { _, _, _ in
+            cancel.runOnce()
+            return .wait("leave", timeout: nil)
+        }
+        let actor = FlowProbeActor([definition([intake(), gate])])
+        let fixture = actor.fixture
+        if draining { await actor.send(.drain) }
+        let caller = Task {
+            await fixture.wait("send call")
+            return try await actor.sendAndWait(.begin(definition: 0, value: 7), cancellation: .cancelsCall)
+        }
+        cancel.install { caller.cancel() }
+        fixture.open("send call")
+        try #require(await fixture.reach("resume with cancel flag #1"))
+        #expect(await answer(caller) == "cancelled")
+        #expect(await actor.barrierWaiters == 0)
+        #expect(await actor.flows.isEmpty)
+        try #require(await fixture.reach("stale cancellation #1"))
+        #expect(await actor.cancellationFlags == 0)
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a fresh no-waiter refusal after a post-commit cancel still runs onCancelled's cleanup")
+    func aFreshNoWaiterRefusalKeepsTheCancelCleanup() async throws {
+        let drains = Count()
+        let cancels = Count()
+        let flow = FlowDefinition<FlowProbeMachine>(
+            name: "post-commit wait", links: [
+                intake(), .after("pause", delay: .seconds(5)),
+                .apply("enter drain") { model, value in model.draining = true; return value },
+                takeover()
+            ], commitLink: 0,
+            onDrain: { _, _ in drains.bump(); return .done(0) },
+            onSuperseded: ProbeExits().onSuperseded,
+            onCancelled: { _, _ in cancels.bump(); return .failed(CancellationError()) },
+            onFailure: ProbeExits().onFailure)
+        let actor = FlowProbeActor([flow])
+        let caller = call(actor, 7, .cancelsCall)
+        try #require(await actor.fixture.reach("sleeping deadline 5 #1"))
+        caller.cancel()
+        #expect(await answer(caller) == "cancelled")
+        actor.clock.advance(to: 5)
+        try #require(await actor.fixture.reach("resumed #1"))
+        #expect(cancels.count == 1)
+        #expect(drains.count == 0)
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
     @Test("#1213: a nil and a close in one race: a held deadline loses to the nil; a queued deadline or the end's mail wins",
           arguments: ["nil first", "deadline first", "end mail first"])
     func aNilAndACloseRace(winner: String) async throws {
@@ -1742,6 +1794,36 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.isEmpty)
         #expect(await actor.flows.endedTwice == 0)
         #expect(await actor.pendingWork(.requests) == 0)
+        await actor.send(.end)
+    }
+
+    @Test("#1213: a cancel before its hop during a wake's re-filing keeps the peer's superseded answer")
+    func aRefilingRefusalChecksSuperseded() async throws {
+        let cancel = OneShotHook()
+        let exits = ProbeExits()
+        let woken = FlowDefinition<FlowProbeMachine>(
+            name: "woken", links: [intake(), takeover(timeout: .seconds(5))],
+            onDrain: exits.onDrain, onSuperseded: exits.onSuperseded,
+            onCancelled: { _, _ in cancel.runOnce(); return .done(101) },
+            onFailure: exits.onFailure)
+        let actor = FlowProbeActor([woken, joinFlow(gateTimeout: .seconds(10), scope: "p"),
+                                    definition([intake(scope: "p"), insert])])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let peer = call(actor, 2, definition: 1, .cancelsCall)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        let newer = call(actor, 3, definition: 2)
+        #expect(await answer(newer) == "success 3")
+        cancel.install { peer.cancel() }
+        actor.board.cancel(a)
+        await actor.send(.wake(a))
+        try #require(await actor.fixture.reach("resume with cancel flag #1"))
+        #expect(await answer(first) == "success 101")
+        #expect(await answer(peer) == "\(ProbeRefusal.superseded)")
+        #expect(actor.board.meter.snapshot.flags == 0, "a refusal doesn't read the host flag again")
+        #expect(await actor.barrierWaiters == 0)
+        #expect(await actor.flows.isEmpty)
         await actor.send(.end)
     }
 }
