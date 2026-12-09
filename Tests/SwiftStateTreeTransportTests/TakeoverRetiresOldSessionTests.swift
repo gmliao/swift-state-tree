@@ -92,7 +92,7 @@ private func retireJoin(_ requestID: String) -> Data {
 
 /// A router over tickless lands of the type "retire": OnJoin has a resolver, so a join can fail
 /// after its kick.
-private func retireRouter(manualTick: Bool = false, disableBudget: Bool = false, deny: Bool = false) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
+private func retireRouter(manualTick: Bool = false, disableBudget: Bool = false, deny: Bool = false, cancelOnJoin: Bool = false) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
     let transport = WebSocketTransport()
     let registry = try LandTypeRegistry<RouterTestState>(
         landFactory: { _, _ in
@@ -104,8 +104,17 @@ private func retireRouter(manualTick: Bool = false, disableBudget: Bool = false,
                     if deny {
                         CanJoin(resolvers: RetireLoadResolver.self) { _, _, _, _ in .deny(reason: "refused") }
                     }
-                    OnJoin(resolvers: RetireLoadResolver.self) { state, _, ctx in
-                        state.players[ctx.playerID] = ctx.sessionID.rawValue
+                    if cancelOnJoin {
+                        // OnJoin's resolver waits on the session's gate, then fails with a
+                        // cancellation: a failure after the insert that reads like a cancel.
+                        OnJoin(resolvers: CancelOnJoin.self) { state, _, ctx in
+                            state.players[ctx.playerID] = ctx.sessionID.rawValue
+                        }
+                    }
+                    if !cancelOnJoin {
+                        OnJoin(resolvers: RetireLoadResolver.self) { state, _, ctx in
+                            state.players[ctx.playerID] = ctx.sessionID.rawValue
+                        }
                     }
                     OnLeave { state, ctx in
                         state.players.removeValue(forKey: ctx.playerID)
@@ -723,6 +732,44 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await log.waitFor("new close"), "\(log.events)")
         #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED", "new close"], "\(log.events)")
         #expect(metrics.snapshot[.admission] == 1)
+        await land.keeper.forceShutdown()
+    }
+
+    /// The budget's cancel loses to the insert: the join's entry is in the keeper and its OnJoin
+    /// resolver is running when the budget ends. The timer cancels the join and returns; the
+    /// resolver then fails with a cancellation. That failure is the join's own, not the
+    /// budget's: the keeper marked the insert, so the handler doesn't answer the timeout.
+    @Test("The budget ends after the join's insert, and OnJoin's resolver then fails with a cancellation: the join's own failure is answered, not the timeout")
+    func theBudgetsCancelAfterTheInsertIsNotATimeout() async throws {
+        let log = EventLog(), id = SessionID("after-insert-\(UUID())")
+        let (transport, router, manager) = try await retireRouter(disableBudget: true, cancelOnJoin: true)
+        let load = RetireHeldLoads.gate(for: id), expiry = TestGate(), returned = TestGate()
+        defer { load.open(); expiry.open(); returned.open() }
+        let metrics = JoinTimeoutMetrics()
+        await router.setJoinTimeoutMetricsForTesting(metrics)
+        await router.setJoinTimeoutForTesting(.milliseconds(1))
+        let holds = HoldRegistry<LandRouterHoldPoint>()
+            .on(.joinBudgetExpired, arrival: 1) { await expiry.arrive() }
+            .on(.joinBudgetLeftToHandler, arrival: 1) { await returned.arrive() }
+        await router.installHolds(holds.hook)
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("new", log), authInfo: retireToken)
+        let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("after-insert")) }
+        try #require(await load.waitForArrivals(1))
+        let landID = try #require(await router.getBoundLandID(for: id))
+        let land = try #require(await manager.getLand(landID: landID))
+        try #require(await land.keeper.entrySession(for: PlayerID("p1")) != nil, "the join hasn't inserted its entry")
+        // The budget ends now: the timer cancels the join in the keeper and returns.
+        try #require(await expiry.waitForArrivals(1))
+        expiry.open()
+        try #require(await returned.waitForArrivals(1), "the budget's timer didn't leave the answer to the handler")
+        returned.open()
+        load.open()
+        await join.value
+        #expect(await log.waitFor("new error JOIN_DENIED"), "\(log.events)")
+        await land.transportAdapter.waitForOutboundIdleForTesting()
+        #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED"], "answered as the timeout, with its close: \(log.events)")
+        #expect(metrics.snapshot[.admission] == 0, "a failure after the insert was counted as a timeout")
+        #expect(await land.keeper.entrySession(for: PlayerID("p1")) == nil)
         await land.keeper.forceShutdown()
     }
 
