@@ -5,6 +5,20 @@
 
 import SwiftStateTree
 
+extension TestGate {
+    /// `waitForArrivals(count)` under a deadline shorter than `testHangBound`: `true` when the
+    /// arrivals happened, `false` when `deadline` passed first. For a wait that a regression
+    /// leaves unanswered, where the 60 s hang bound is the suite's time limit: the test then
+    /// stops at its named failure instead of at the limit. The deadline's wait is left behind,
+    /// ended when the test opens the gate.
+    package func waitForArrivals(_ count: Int, within deadline: Duration) async -> Bool {
+        guard case .finished(.success(true)) = await raceDeadline(deadline, { await self.waitForArrivals(count) }) else {
+            return false
+        }
+        return true
+    }
+}
+
 /// Runs `wait` under `testHangBound`: `true` when it returned on its own, `false` when the bound
 /// ran out first. `wait` runs in its own task, and the bound doesn't await it: a task group would
 /// wait for its cancelled child, so a wait that ignores cancellation (the keeper's

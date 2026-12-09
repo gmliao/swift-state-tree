@@ -23,6 +23,10 @@ private func spoolDirectory(_ name: String = #function) throws -> URL {
 /// on the file it no longer finds and leaves the directory, empty (#669: the leftover the
 /// one-build isolation proof found, from `encodeMidRunIsAnIncompleteCopy`). That file is gone, so
 /// that error alone gets one more removal.
+///
+/// A test whose recorder is never saved calls `discardSpoolForTesting()` before it ends, so the
+/// spool file is closed and gone when this runs: on Windows a file with an open handle can't be
+/// deleted, and the race with that discard failed this removal about once in six runs (#971).
 private func removeSpoolDirectory(_ url: URL) {
     do {
         try FileManager.default.removeItem(at: url)
@@ -321,6 +325,7 @@ func encodeMidRunIsAnIncompleteCopy() async throws {
 
     let spool = try #require(await recorder.getSpoolPath())
     let live = Array(try Data(contentsOf: URL(fileURLWithPath: spool)))
+    await recorder.discardSpoolForTesting()
     let liveSource = try ReevaluationRecordLogSource(bytes: live)
     guard case .incomplete(let reason, _) = try await liveSource.getRecordCompleteness() else {
         Issue.record("the live file has a footer")
@@ -587,6 +592,7 @@ func truncationKeepsTheSyncStreamGapless() async throws {
     let full = try await complete.getSyncStream().map(\.streamIndex)
     #expect(stream.count < full.count)
     #expect(Array(full.prefix(stream.count)) == stream)
+    await recorder.discardSpoolForTesting()
 }
 
 @Test("A cut file keeps only the dense prefix of the sync stream, also when the left-out tick has no entries")

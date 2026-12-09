@@ -597,7 +597,7 @@ struct JoinTakeoverStep6Tests {
         #expect(await keeper.currentState().left.count == 1, "the kick's OnLeave never applied")
         // A second timer. Its firing is held, so the slot is read with the timer still in it:
         // once the firing drains the land, the drain's start empties the slot.
-        guard await holds.later.waitForArrivals(1) else {
+        guard await holds.later.waitForArrivals(1, within: .seconds(10)) else {
             Issue.record("no empty-room timer fired after the abandoned takeover")
             await keeper.forceShutdown()
             return
@@ -730,7 +730,7 @@ struct JoinTakeoverStep6Tests {
         // The kicks' OnLeave inputs apply: the last leave in flight ends.
         await keeper.stepTickOnce()
         // The restarted timer's firing is held, so the slot is read with the timer still in it.
-        try #require(await holds.later.waitForArrivals(1), "the end of the last reservation and leave didn't start the timer over: no second firing")
+        try #require(await holds.later.waitForArrivals(1, within: .seconds(10)), "the end of the last reservation and leave didn't start the timer over: no second firing")
         let restarted = try #require(await keeper.destroyTimerForTesting())
         #expect(restarted != fired, "the last reservation's end didn't start the timer over")
         #expect(!keeper.isDraining, "the land is draining before the restarted timer's firing was let go")
