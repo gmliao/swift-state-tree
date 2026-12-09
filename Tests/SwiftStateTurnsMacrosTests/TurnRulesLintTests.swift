@@ -32,6 +32,14 @@
 //   unchecked-state  every stored var of TurnCore carries `@exclusivity(unchecked)` under
 //                    exactly `#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED` (#621), unless it is
 //                    the first member of an `#if DEBUG` clause (debug builds keep the checks).
+//   table-key        one key type per `GenerationTable` (#1198): under Sources/ and Examples/,
+//                    no key type `X` of a `GenerationTable<X>` is the key of two variable
+//                    declarations (a stored property or a local: the tables), so a ticket or a
+//                    reservation of one table is a compile error at another's. A declaration
+//                    counts once, whether its annotation, its initializer or both spell the
+//                    type; a key that is a generic parameter of an enclosing declaration is
+//                    skipped; a table named as a parameter's, a return's or an alias's type is
+//                    no declaration of a table. No allow marker covers it.
 //
 // Together with plain-data (PlainDataLintTests) these tests are the authoritative check.
 // scripts/lint-turns.sh keeps the same rules on a line-oriented reader as a fast pre-filter for
@@ -157,6 +165,9 @@ enum TurnRulesLint {
         var turnCores: [(findings: [Located], stored: Int)] = []
         /// The first line of unexpected nodes, or line 1 when only `hasError` knows of the recovery, or nil.
         var parseErrorLine: Int?
+        /// The `GenerationTable` variable declarations: each one's key type and line, once per
+        /// declaration.
+        var tableKeys: [(key: String, line: Int)] = []
 
         func allows(_ line: Int, _ rule: String) -> Bool {
             if case .valid(let r)? = markers[line] { return r == rule }
@@ -207,6 +218,9 @@ enum TurnRulesLint {
 
     // MARK: - The report
 
+    static func tableKeyMessage(_ key: String, _ count: Int) -> String {
+        "[table-key] the key type \(key) keys \(count) GenerationTable declarations: give each table its own key type, so one table's ticket can't be checked against another (#1198)"
+    }
     static let parseMessage = "[parse] the file doesn't parse cleanly: the rules read a recovered tree, and a member the parser lost has no facts"
     static let markerMessage = "[allow] a lint-allow marker names a rule (plain-data|let-core|machine-file|isolated) and a reason of at least ten characters"
 
@@ -293,6 +307,17 @@ enum TurnRulesLint {
         }
         for (path, listed) in listedBoundaries where isolatedCounts[path, default: 0] < listed {
             out.append("\(path): [isolated] \(isolatedCounts[path, default: 0]) assumeIsolated call(s), listed \(listed): lower the list in TurnRulesLintTests.swift")
+        }
+
+        // table-key, over Sources/ and Examples/.
+        var tables: [String: [(path: String, line: Int)]] = [:]
+        for (path, facts) in files where path.hasPrefix("Sources/") || path.hasPrefix("Examples/") {
+            for table in facts.tableKeys { tables[table.key, default: []].append((path, table.line)) }
+        }
+        for (key, declarations) in tables where declarations.count > 1 {
+            for declaration in declarations {
+                out.append("\(declaration.path):\(declaration.line): \(tableKeyMessage(key, declarations.count))")
+            }
         }
 
         // unchecked-state, over TurnCore.swift.
@@ -397,6 +422,9 @@ private final class FactsVisitor: SyntaxVisitor {
 
     override func visit(_ node: GenericSpecializationExprSyntax) -> SyntaxVisitorContinueKind {
         if isTask(node.expression) { facts.taskLines.append(line(node.expression)) }
+        if let name = node.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+            noteTable(name, node.genericArgumentClause.arguments, at: node)
+        }
         return .visitChildren
     }
 
@@ -409,6 +437,7 @@ private final class FactsVisitor: SyntaxVisitor {
 
     override func visit(_ node: IdentifierTypeSyntax) -> SyntaxVisitorContinueKind {
         if node.name.text == "Task", node.genericArgumentClause != nil { facts.taskLines.append(line(node)) }
+        noteTable(node.name.text, node.genericArgumentClause?.arguments, at: node)
         return .visitChildren
     }
 
@@ -432,6 +461,44 @@ private final class FactsVisitor: SyntaxVisitor {
             facts.unsafeLines.append(line(node))
         }
         return .visitChildren
+    }
+
+    // MARK: table-key: the key of each GenerationTable variable declaration
+
+    /// The key type of a `GenerationTable<X>` spelling (a type or a specialized initializer),
+    /// counted once for its variable declaration, unless `X` is a generic parameter of an
+    /// enclosing declaration. Any other place (a parameter, a return type, an alias) declares
+    /// no table.
+    private func noteTable(_ name: String, _ arguments: GenericArgumentListSyntax?, at node: some SyntaxProtocol) {
+        guard name == "GenerationTable", let arguments, arguments.count == 1, let argument = arguments.first else { return }
+        let key = argument.argument.trimmedDescription
+        var parent = node.parent
+        var declaration: VariableDeclSyntax?
+        while let current = parent {
+            if declaration == nil, let variable = current.as(VariableDeclSyntax.self) { declaration = variable }
+            if let generic = genericParameters(of: current), generic.contains(key) { return }
+            parent = current.parent
+        }
+        guard let declaration else { return }
+        let line = line(declaration.bindingSpecifier)
+        if facts.tableKeys.contains(where: { $0.key == key && $0.line == line }) { return }
+        facts.tableKeys.append((key, line))
+    }
+
+    /// The names of a declaration's generic parameters, or nil for a node that has none.
+    private func genericParameters(of node: Syntax) -> Set<String>? {
+        let clause: GenericParameterClauseSyntax?
+        if let decl = node.as(StructDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(ClassDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(EnumDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(ActorDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(FunctionDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(InitializerDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(SubscriptDeclSyntax.self) { clause = decl.genericParameterClause }
+        else if let decl = node.as(TypeAliasDeclSyntax.self) { clause = decl.genericParameterClause }
+        else { return nil }
+        guard let clause else { return nil }
+        return Set(clause.parameters.map(\.name.text))
     }
 
     // MARK: Types: conformances, and the actors and extensions the core and mailbox rules read

@@ -3,7 +3,7 @@
 #
 # The authoritative check is the Swift Testing lints on SwiftSyntax's tree: PlainDataLintTests
 # (plain-data) and TurnRulesLintTests (let-core, let-mailbox, machine-file, isolated,
-# unchecked-state, the allow markers and the two lists below), under
+# unchecked-state, table-key, the allow markers and the two lists below), under
 # Tests/SwiftStateTurnsMacrosTests/. This script stays as a fast pre-filter for the pre-push
 # checks (no build): it reads lines, so an unclosed block comment holding
 # triple quotes, nested block comments, code after a closing triple quote, a raw string `#"\"#`
@@ -69,6 +69,14 @@
 #                isn't unsafe, only a release-build slowdown: every use of that var pays the
 #                runtime exclusivity check. Debug builds, and release builds with
 #                `-Xswiftc -DTURNS_EXCLUSIVITY_CHECKED`, keep the checks.
+#   table-key    one key type per `GenerationTable` (#1198): under Sources/ and Examples/, no key
+#                type `X` of a `GenerationTable<X>` is the key of two `var` or `let` lines (the
+#                tables), so a ticket of one table is a compile error at another's. A line counts
+#                once, whether its annotation, its initializer or both spell the type. A key named
+#                as a generic parameter (`<Key: …>` after `struct`, `class`, `enum`, `actor`,
+#                `func`, `init`, `subscript` or `typealias`) anywhere in the file is skipped: this
+#                reader doesn't scope generic parameters, where TurnRulesLint does. No lint-allow
+#                marker covers it.
 #   facade       in the file that declares `enum KeeperOwner` (the keeper's facade, #700 K2 plan
 #                §3; Sources/SwiftStateTree/Runtime/KeeperOwner.swift since K2-2), on
 #                `LandKeeper`'s declaration and its extensions there:
@@ -415,6 +423,7 @@ lint() {  # root
     }' >> "$findings" || return 1
   rm -f "$findings.counts"
 
+  table_key "$corpus" >> "$findings" || return 1
   unchecked_state >> "$findings" || return 1
   facade_rule "$heads" "$corpus" >> "$findings" || return 1
 
@@ -422,6 +431,42 @@ lint() {  # root
     sort "$findings"
     return 1
   fi
+}
+
+# table-key, over the corpus of Sources/ and Examples/: pass 1 collects each file's generic
+# parameter names, pass 2 the key of each `var` or `let` line that spells `GenerationTable<…>`.
+table_key() {  # corpus
+  # shellcheck disable=SC2016 # awk program, not shell
+  run_awk table-key awk -F'\t' '
+    function rest(n,   t, i) { t = $0; for (i = 1; i < n; i++) sub(/^[^\t]*\t/, "", t); return t }
+    FNR == 1 { pass++ }
+    $1 !~ /^(Sources|Examples)\// { next }
+    pass == 1 {
+      code = rest(4)
+      while (match(code, /(struct|class|enum|actor|func|typealias)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*<[^>]*>|(init|subscript)[ \t]*<[^>]*>/)) {
+        clause = substr(code, RSTART, RLENGTH); code = substr(code, RSTART + RLENGTH)
+        sub(/^[^<]*</, "", clause); sub(/>$/, "", clause)
+        k = split(clause, params, ",")
+        for (i = 1; i <= k; i++) {
+          name = params[i]; sub(/^[ \t]+/, "", name); sub(/[^A-Za-z0-9_].*/, "", name)
+          if (name != "") generic[$1, name] = 1
+        }
+      }
+      next
+    }
+    {
+      code = rest(4)
+      if (code !~ /(^|[^A-Za-z0-9_])(var|let)[ \t]/) next
+      if (!match(code, /(^|[^A-Za-z0-9_.])GenerationTable[ \t]*<[ \t]*[A-Za-z_][A-Za-z0-9_.]*[ \t]*>/)) next
+      key = substr(code, RSTART, RLENGTH); sub(/^[^<]*<[ \t]*/, "", key); sub(/[ \t]*>$/, "", key)
+      if (($1, key) in generic) next
+      count[key]++; at[key, count[key]] = $1 ":" $2
+    }
+    END {
+      for (key in count) if (count[key] > 1)
+        for (i = 1; i <= count[key]; i++)
+          print at[key, i] ": [table-key] the key type " key " keys " count[key] " GenerationTable declarations: give each table its own key type, so one table'"'"'s ticket can'"'"'t be checked against another (#1198)"
+    }' "$1" "$1"
 }
 
 # unchecked-state, over TurnCore.swift as written (its `#if` lines are what it checks).
@@ -859,6 +904,22 @@ actor LandKeeper {
     public func f() -> Int { if true { return 1 }; return x }
 }
 EOF
+  # table-key: each table its own key; a type spelled twice in one declaration counts once; a
+  # key that is a generic parameter is skipped; a table named as a parameter's type is no
+  # declaration; under Tests/ the rule doesn't read.
+  cat > "$dir/Sources/App/Tables.swift" <<'EOF'
+struct Owner {
+    private var spelled: GenerationTable<SpelledKey> = GenerationTable<SpelledKey>()
+    private var other = GenerationTable<OtherKey>()
+    func read(_ table: GenerationTable<OtherKey>) {}
+}
+struct First<Key: Hashable & Sendable> { var table = GenerationTable<Key>() }
+struct Second<Key: Hashable & Sendable> { var table = GenerationTable<Key>() }
+EOF
+  cat > "$dir/Tests/SharedInTests.swift" <<'EOF'
+var a = GenerationTable<Int>()
+var b = GenerationTable<Int>()
+EOF
   if ! out="$(lint "$dir" 2>&1)"; then
     echo "self-test: the passing fixture failed:"; echo "$out"; return 1
   fi
@@ -874,6 +935,14 @@ EOF
   [ "$broken" -ne 0 ] || { echo "self-test: a broken awk passed the lint"; echo "$out"; return 1; }
   grep -q -F "lint-turns: awk failed in unchecked-state" <<<"$out" || { echo "self-test: no 'awk failed in unchecked-state' in:"; echo "$out"; return 1; }
   # Failing fixture: one hit per case.
+  cat > "$dir/Sources/App/SharedKey.swift" <<'EOF'
+struct Twice {
+    var one = GenerationTable<SharedKey>()
+    var two: GenerationTable<SharedKey> = .init()
+}
+EOF
+  mkdir -p "$dir/Examples/Demo"
+  echo 'let three = GenerationTable<SharedKey>()' > "$dir/Examples/Demo/Third.swift"
   cat > "$dir/Sources/App/Bad.swift" <<'EOF'
 // (plain-data: PlainDataLintTests)
 // (plain-data: PlainDataLintTests)
@@ -1161,7 +1230,10 @@ TurnCore.swift:39: [unchecked-state] a stored var
 TurnCore.swift:44: [unchecked-state] a stored var
 TurnCore.swift:52: [unchecked-state] a stored var
 TurnCore.swift:56: [unchecked-state] a stored var
-TurnCore.swift:61: [unchecked-state] a stored var'
+TurnCore.swift:61: [unchecked-state] a stored var
+SharedKey.swift:2: [table-key] the key type SharedKey keys 3 GenerationTable declarations
+SharedKey.swift:3: [table-key] the key type SharedKey keys 3 GenerationTable declarations
+Third.swift:1: [table-key] the key type SharedKey keys 3 GenerationTable declarations'
   while IFS= read -r want; do
     if ! grep -q -F -- "$want" <<<"$out"; then
       echo "self-test: missing '$want' in:"; echo "$out"; return 1
