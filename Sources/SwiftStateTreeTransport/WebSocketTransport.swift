@@ -302,13 +302,13 @@ public actor WebSocketTransport: Transport {
     /// default close). A server shutdown passes 1001 Going Away (#351), so a session its
     /// close-sessions step cut gets the same close as the others.
     package func stop(closingWith close: SessionClose?) async {
-        // Stopped, and the maps detached, before the first await (#1215, #101): a connection
-        // that arrives during the closes below is refused, not registered into maps this stop
-        // has already walked.
+        // Stopped, and the send state detached, before the first await (#1215, #101): a
+        // connection that arrives during the closes below is refused, not registered into maps
+        // this stop has already walked. The client IDs stay until the closes are done: a
+        // disconnect callback that a close delivers reports the ID its connect was given.
         isStopped = true
         let queues = sessionQueues
         sessionQueues.removeAll()
-        sessionToClientID.removeAll()
         playerSessions.removeAll()
         // Finish all continuations so drain tasks exit, then close connections
         for (_, queue) in queues {
@@ -322,6 +322,7 @@ public actor WebSocketTransport: Transport {
                 try? await queue.connection.close()
             }
         }
+        sessionToClientID.removeAll()
         logger.info("WebSocketTransport stopped")
     }
 

@@ -16,21 +16,40 @@ struct OrderingRouterState: StateNodeProtocol {
     var count: Int = 0
 }
 
-/// A connection whose close, when `closeGate` is given, is held until the gate opens.
+/// A connection whose close, when `closeGate` is given, is held until the gate opens. With
+/// `disconnectsOnClose`, its close delivers the disconnect callback, as a real connection's does.
 private actor OrderingConnection: WebSocketConnection {
     let closeGate: TestGate?
     private(set) var closed = false
+    private(set) var closeCode: UInt16?
+    private var disconnectsOnClose: (transport: WebSocketTransport, session: SessionID)?
 
     init(closeGate: TestGate? = nil) { self.closeGate = closeGate }
 
-    func send(_ data: Data, kind: WebSocketFrameKind) async throws {}
-    func close() async throws { await closeHeld() }
-    func close(with close: SessionClose) async throws { await closeHeld() }
-
-    private func closeHeld() async {
-        closed = true
-        await closeGate?.arrive()
+    func disconnectOnClose(_ transport: WebSocketTransport, _ session: SessionID) {
+        disconnectsOnClose = (transport, session)
     }
+
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws {}
+    func close() async throws { await closeHeld(code: 1000) }
+    func close(with close: SessionClose) async throws { await closeHeld(code: close.code) }
+
+    private func closeHeld(code: UInt16) async {
+        closed = true
+        closeCode = code
+        await closeGate?.arrive()
+        if let disconnectsOnClose { await disconnectsOnClose.transport.handleDisconnection(sessionID: disconnectsOnClose.session) }
+    }
+}
+
+/// Records each connect's and disconnect's client ID.
+private actor ClientIDRecorder: TransportDelegate {
+    private(set) var connected: [ClientID] = []
+    private(set) var disconnected: [ClientID] = []
+
+    func onConnect(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo?) async { connected.append(clientID) }
+    func onDisconnect(sessionID: SessionID, clientID: ClientID) async { disconnected.append(clientID) }
+    func onMessage(_ message: Data, from sessionID: SessionID) async {}
 }
 
 private func makeRouter(transport: WebSocketTransport) throws -> LandRouter<OrderingRouterState> {
@@ -105,5 +124,23 @@ struct RouterTransportOrderingTests {
         closeGate.open()
         await stop.value
         #expect(await transport.connectionGeneration(for: SessionID("s-late")) == nil, "nothing is registered for it")
+    }
+
+    @Test("a disconnect that a stop's close delivers reports the client ID its connect was given")
+    func disconnectDuringStopKeepsTheClientID() async throws {
+        let transport = WebSocketTransport()
+        let delegate = ClientIDRecorder()
+        await transport.setDelegate(delegate)
+        let session = SessionID("s-stopping")
+        let connection = OrderingConnection()
+        await connection.disconnectOnClose(transport, session)
+        #expect(await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil) == .accepted)
+        let connected = await delegate.connected
+        try #require(connected.count == 1)
+
+        await transport.stop(closingWith: .goingAway)
+
+        let disconnected = await delegate.disconnected
+        #expect(disconnected == connected, "the disconnect reported \(disconnected)")
     }
 }
