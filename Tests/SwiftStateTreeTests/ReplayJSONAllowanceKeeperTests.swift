@@ -9,6 +9,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+@testable import SwiftStateTreeReevaluationMonitor
 
 // MARK: - Sources
 
@@ -87,6 +88,12 @@ private func openJSONView(ofSavedRecordAt saved: String) throws -> any Reevaluat
 
 /// Runs the action live with recording on and returns its JSON view as a source, with the live state.
 private func recordResolverOutput() async throws -> (source: any ReevaluationSource, live: ResolverReplayState) {
+    let (saved, live) = try await recordResolverOutputSaved()
+    return (try openJSONView(ofSavedRecordAt: saved), live)
+}
+
+/// Runs the action live with recording on and returns the saved 3.x record's path, with the live state.
+private func recordResolverOutputSaved() async throws -> (saved: String, live: ResolverReplayState) {
     let landID = "resolver-replay:local"
     let keeper = LandKeeper<ResolverReplayState>(
         definition: makeResolverReplayLand(),
@@ -117,7 +124,7 @@ private func recordResolverOutput() async throws -> (source: any ReevaluationSou
     let live = await keeper.currentState()
     let saved = tempPath("sstr")
     try await recorder.save(to: saved)
-    return (try openJSONView(ofSavedRecordAt: saved), live)
+    return (saved, live)
 }
 
 // MARK: - Server input site
@@ -226,4 +233,73 @@ struct ReplayJSONAllowanceKeeperTests {
         // the view holds the Double live applied and no allowance is needed.
         #expect(replayed.seen == live.seen, "\(flag): applied with the live value")
     }
+}
+
+/// The JSON record at `source` written as a 3.x record, as the GameDemo runner's `--convert`
+/// writes one: its metadata with the version kept, then every frame field.
+private func convertedTo3x(_ source: JSONReevaluationSource) async throws -> any ReevaluationSource {
+    let path = tempPath("sstr")
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let recorder = ReevaluationRecorder()
+    await recorder.setMetadata(try await source.getMetadata(), keepingVersion: true)
+    for frame in await source.getAllFrames() {
+        await recorder.recordTick(ReevaluationTickRecord(
+            tickId: frame.tickId, actions: frame.actions, clientEvents: frame.clientEvents,
+            lifecycleEvents: frame.lifecycleEvents, serverEvents: frame.serverEvents,
+            stateHash: frame.stateHash, sequenceBeforeInputs: frame.sequenceBeforeInputs,
+            sequenceBeforeTickHandler: frame.sequenceBeforeTickHandler, syncOutputs: frame.syncOutputs,
+            syncMarkers: frame.syncMarkers, initialize: frame.initialize, passes: frame.passes,
+            serverInputs: frame.serverInputs, landFailure: frame.landFailure, rejected: frame.rejected
+        ))
+    }
+    try await recorder.save(to: path)
+    return try ReevaluationRecordFile.openSource(filePath: path)
+}
+
+@Test("A JSON record converted to 3.x replays a resolver output as its JSON source does: the integer the JSON holds reads as the live Double (#1203)")
+func convertedRecordKeepsTheJSONAllowance() async throws {
+    let (source, live) = try await recordResolverOutput()
+    let json = try #require(source as? JSONReevaluationSource)
+    let converted = try await convertedTo3x(json)
+    #expect(converted is ReevaluationRecordLogSource, "control: the converted record is a 3.x one")
+    #expect(try await converted.getMetadata().numbersFromJSON == true)
+    // Both allowance sites read the property: the keeper's resolver outputs and the runner's
+    // recorded events (`ReevaluationReplayFrame.integralFloats(for:)`).
+    #expect(converted.readsJSONRecord)
+    #expect(ReevaluationReplayFrame.integralFloats(for: converted))
+    let keeper = LandKeeper<ResolverReplayState>(
+        reevaluating: makeResolverReplayLand(),
+        initialState: ResolverReplayState(),
+        source: converted)
+    await keeper.stepTickOnce()
+    #expect(await keeper.currentState().seen == live.seen)
+}
+
+@Test("A native 3.x record stays strict: no numbersFromJSON, no allowance, and its Double replays as recorded (#824, #1203)")
+func nativeRecordStaysStrict() async throws {
+    let (saved, live) = try await recordResolverOutputSaved()
+    defer { try? FileManager.default.removeItem(atPath: saved) }
+    let native = try ReevaluationRecordFile.openSource(filePath: saved)
+    #expect(try await native.getMetadata().numbersFromJSON == nil)
+    #expect(!native.readsJSONRecord)
+    #expect(!ReevaluationReplayFrame.integralFloats(for: native))
+    let keeper = LandKeeper<ResolverReplayState>(
+        reevaluating: makeResolverReplayLand(),
+        initialState: ResolverReplayState(),
+        source: native)
+    await keeper.stepTickOnce()
+    #expect(await keeper.currentState().seen == live.seen)
+}
+
+@Test("A recording stamped with this build's version drops numbersFromJSON: its numbers are its own (#1203)")
+func freshRecordingDropsTheMark() async throws {
+    let (source, _) = try await recordResolverOutput()
+    let metadata = try await source.getMetadata()
+    #expect(metadata.numbersFromJSON == true, "control: a record read from JSON is marked")
+    let fresh = ReevaluationRecorder()
+    await fresh.setMetadata(metadata)
+    #expect(await fresh.getMetadata()?.numbersFromJSON == nil)
+    let converting = ReevaluationRecorder()
+    await converting.setMetadata(metadata, keepingVersion: true)
+    #expect(await converting.getMetadata()?.numbersFromJSON == true)
 }

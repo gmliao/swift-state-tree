@@ -72,11 +72,12 @@ public protocol ReevaluationSource: Sendable {
     /// per-entry encoding can't hide behind the header's.
     func getPayloadEncodings() async throws -> Set<RecordPayloadEncoding>
 
-    /// True only when this source parsed its frames from JSON bytes — the two JSON-reading
+    /// True when this source parsed its frames from JSON bytes — the two JSON-reading
     /// initializers (`init(data:)` and `init(filePath:)`). JSON's number representation loses the
     /// float/integer distinction, so a runner reading such a source decodes with the integral-float
     /// allowance. Sources that hold canonical frames built in memory (`init(metadata:frames:)`) or
-    /// that read a 3.x binary record never set this, and their runners decode strictly.
+    /// that read a 3.x binary record decode strictly, except a 3.x record converted from JSON
+    /// (`ReevaluationRecordMetadata.numbersFromJSON`, #1203), whose numbers JSON read.
     /// A source that wraps another source and forwards its reads must also forward this property.
     nonisolated var readsJSONRecord: Bool { get }
 }
@@ -346,7 +347,8 @@ public actor JSONReevaluationSource: ReevaluationSource {
         }
 
         let recordFile = try decoder.decode(ReevaluationRecordFile.self, from: data)
-        self.metadata = recordFile.recordMetadata
+        // Its numbers are read from JSON here, whatever the file says (#1203).
+        self.metadata = recordFile.recordMetadata.readFromJSON()
         let frames = recordFile.tickFrames
         
         self.frames = frames
@@ -470,6 +472,11 @@ public actor ReevaluationRecordLogSource: ReevaluationSource {
     private let maxTickId: Int64
     private let completeness: ReevaluationRecordCompleteness
     private let holdsNonNFCText: Bool
+    private let numbersFromJSON: Bool
+
+    /// True for a record converted from JSON (`ReevaluationRecordMetadata.numbersFromJSON`): its
+    /// replay gets the JSON record's integer-to-float allowance, as the JSON record's would.
+    public nonisolated var readsJSONRecord: Bool { numbersFromJSON }
 
     public init(filePath: String, maxReplayTicks: Int64 = ReevaluationRecordFile.defaultMaxReplayTicks) throws {
         precondition(maxReplayTicks >= 1, "maxReplayTicks must be at least 1")
@@ -484,6 +491,7 @@ public actor ReevaluationRecordLogSource: ReevaluationSource {
         precondition(maxReplayTicks >= 1, "maxReplayTicks must be at least 1")
         let contents = try ReevaluationRecordLogReader.read(bytes)
         metadata = contents.metadata
+        numbersFromJSON = contents.metadata.numbersFromJSON == true
         frames = contents.frames
         // The assembler merges one tick's records into one frame, so a duplicate can't fail here.
         // The checks see the assembled frames, after the reader has merged and trimmed the turns,
