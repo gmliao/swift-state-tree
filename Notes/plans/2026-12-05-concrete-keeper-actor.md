@@ -588,6 +588,8 @@ The order after step 6:
 
 Anchors in this section are at d883cccd (LK = LandKeeper.swift, KM = KeeperMachine.swift, TA = TransportAdapter.swift), from the re-anchoring posted on #1109 (issuecomment-7504663312) and Review's round 1 on #1129. They are re-anchored on main after PR C (#1128) merges. Every claim is marked **verified** (read at d883cccd, with its site) or **assumption** (each has a probe or a failing-first test in § Probes, rev 4). Where this section and §4.6 differ, this section holds.
 
+**Rev 4.4a** re-anchors §4.7.13 and §4.7.14 at d0e297c8 (#1165 merged) and adds the connection generation to the attempt record.
+
 **Rev 4.4** adds §4.7.14 (the maintainer, 2026-12-09): the keeper's join and leave interface that §4.7.13 introduces, stated as the shape #954's step 5 also exposes, with what step 5 replaces behind it.
 
 **Rev 4.3** rewrites §4.7.13 after round 0 on #1172: one attempt record from a join's start to its end, the keeper's intake signal written down, the end item owned by the adapter, one owner per undo, the teardown's closing mark and drain, and the wire-visible change stated as a rule (a join whose connection ended before its insert is voided).
@@ -1001,11 +1003,11 @@ Not probed, because main has none of it yet: `isVerified`, `alreadyJoined`, the 
 
 #### 4.7.13 A waiting join and the adapter's membership queue (I1, rev 4.3)
 
-Anchors in this section are at 8269369d (TA = TransportAdapter.swift, LR = LandRouter.swift, LK = LandKeeper.swift, KM = KeeperMachine.swift, KO = KeeperOwner.swift). Rev 4.3 rewrites rev 4.2a's section after round 0 on #1172 (not ready: 5 must-fix, 6 should, with red probes on main from a second reader). The shape is unchanged; what round 0 showed is that the held queue did more than order, so this revision is written as an inventory: everything the held queue protected, and where each invariant lives once the queue is released.
+Anchors in this section and in §4.7.14 are at d0e297c8, main with #1165 merged (re-anchored in rev 4.4a; TA = TransportAdapter.swift, LR = LandRouter.swift, LK = LandKeeper.swift, KM = KeeperMachine.swift, KO = KeeperOwner.swift). Rev 4.3 rewrites rev 4.2a's section after round 0 on #1172 (not ready: 5 must-fix, 6 should, with red probes on main from a second reader). The shape is unchanged; what round 0 showed is that the held queue did more than order, so this revision is written as an inventory: everything the held queue protected, and where each invariant lives once the queue is released.
 
-**The defect, on main today.** The adapter runs every membership change of a land through one serial queue (`enqueueMembership`, TA:3373). A join's queue item is `performJoinQueued` (TA:2446), and it awaits the keeper's whole join inside the item (TA:2484). The item therefore lasts as long as the keeper's join does:
+**The defect, on main today.** The adapter runs every membership change of a land through one serial queue (`enqueueMembership`, TA:3403). A join's queue item is `performJoinQueued` (TA:2466), and it awaits the keeper's whole join inside the item (TA:2514). The item therefore lasts as long as the keeper's join does:
 - CanJoin's and OnJoin's resolvers, bounded by their own deadline;
-- since slice 2 (#1164), a takeover's wait for the old leave's apply, bounded by the land's tick (`.awaitLeave`, LK:5216);
+- since slice 2 (#1164), a takeover's wait for the old leave's apply, bounded by the land's tick (`.awaitLeave`, LK:5217);
 - under option A (§4.7.2), every join on a tick land, until the tick that applies it.
 
 Every other join, disconnect and registration of that land waits behind it (probe P1). With option A as written, a tick land would admit one join per tick.
@@ -1014,25 +1016,26 @@ Every other join, disconnect and registration of that land waits behind it (prob
 
 ##### The attempt record
 
-One adapter record per join, by session ID, from the start item to the end item: `joinAttempts: [SessionID: JoinAttemptRecord]`. It replaces `expectedAdmissions` (TA:750), whose lifetime differs from the join's at both ends (it outlives the session's disconnect and is consumed at the in-step admission, TA:2184). It holds:
+One adapter record per join, by session ID, from the start item to the end item: `joinAttempts: [SessionID: JoinAttemptRecord]`. It replaces `expectedAdmissions` (TA:750), whose lifetime differs from the join's at both ends (it outlives the session's disconnect and is consumed at the in-step admission, TA:2185). It holds:
 - its ticket, from a `GenerationTable` of its own, `joinAttemptTickets` (not `sessionTickets`: the in-step admission issues a new session ticket, TA:1873, which would end the attempt's);
 - the router's attempt number, the requested player, and the resolved player once the keeper asked with it (`refusesResolvedJoinIsolated`);
 - what the admission needs (authentication, the join response builder, the deadline, the router's attempt end);
+- the connection generation the start was given (#911, #1159);
 - the keeper's handle (below);
 - its state: `started`, `admitted(entryGeneration)` (written by the keeper's in-step admission), and the mark `left` (the session's disconnect ran before the session was a member);
 - the completion task that owns the end item (below).
 
-**One key type per lifetime (rev 4.3a).** The attempt's table is `GenerationTable<JoinAttemptKey>`, where `JoinAttemptKey` wraps the session ID and is used by nothing else. The adapter's other tables at 8269369d key on a bare `SessionID` for two different lifetimes: `sessionTickets` (TA:511, the session's registration) and `actionResponseTickets` (TA:517, its pending action responses); `debugFreezeTickets` (TA:908) already has its own key. A `Ticket<JoinAttemptKey>` can't be checked against either of the session-keyed tables, so the compiler refuses a ticket of the wrong lifetime, which a second `GenerationTable<SessionID>` would accept. `GenerationTable` is moving into SwiftStateTurns with the same API; this section uses nothing that move changes. Giving `sessionTickets` and `actionResponseTickets` key types of their own is the same rule applied to existing code, and is not part of this pull request.
+**One key type per lifetime (rev 4.3a).** The attempt's table is `GenerationTable<JoinAttemptKey>`, where `JoinAttemptKey` wraps the session ID and is used by nothing else. The adapter's other tables at d0e297c8 key on a bare `SessionID` for two different lifetimes: `sessionTickets` (TA:508, the session's registration) and `actionResponseTickets` (TA:514, its pending action responses); `debugFreezeTickets` (TA:900) already has its own key. A `Ticket<JoinAttemptKey>` can't be checked against either of the session-keyed tables, so the compiler refuses a ticket of the wrong lifetime, which a second `GenerationTable<SessionID>` would accept. `GenerationTable` is moving into SwiftStateTurns with the same API; this section uses nothing that move changes. Giving `sessionTickets` and `actionResponseTickets` key types of their own is the same rule applied to existing code, and is not part of this pull request.
 
 **Writers of the ticket.** The start issues it, after refusing a start for a session that already has a record (one join per session at a time; rev 4.2's "a start ends the ticket" was wrong). Only the end item ends it. A disconnect, a retirement and the closes outside the queue don't end it: they write state the end item reads (the table below). The adapter's teardown sets a closing mark beside the table (below).
 
 ##### The three parts
 
-1. **Start (a queue item).** Today's checks in today's order: the attempt's end, the stale attempt (#97), a session that already has a record, `memberJoinAttempts`, `markKeeperJoinStarted`. Then, with no await in between: the keeper's handle is made (synchronously), the record is written with it, and the completion task is started. Then the item awaits the handle's intake and ends.
+1. **Start (a queue item).** Today's checks in today's order: the attempt's end, an ID an earlier connection still holds as a member (#1159, TA:2485–2494), the stale attempt (#97), a session that already has a record, `memberJoinAttempts`, `markKeeperJoinStarted`. Then, with no await in between: the keeper's handle is made (synchronously), the record is written with it, and the completion task is started. Then the item awaits the handle's intake and ends.
 2. **The wait (outside the queue).** The record's completion task, owned by the adapter, awaits the keeper's outcome and then enqueues the end item, whoever is or isn't still waiting for the answer. `admitJoin`'s caller only awaits that task's result. So every start has its end by construction, not by each call site, and the teardown has something to drain.
-3. **End (a second queue item).** Under `joinAttemptTickets.ifCurrent`, it applies the keeper's outcome to the state as it is now and removes the record. The start's `defer` (TA:2478–2481) moves here.
+3. **End (a second queue item).** Under `joinAttemptTickets.ifCurrent`, it applies the keeper's outcome to the state as it is now and removes the record. The start's `defer` (TA:2508–2511) moves here.
 
-**Intake, and why the start waits for it.** Intake is the segment that publishes the arrival token (`joinDecide`, LK:7711–7712). That segment also asks the adapter's stale check with the resolved player (LK:7665), after CanJoin's resolvers. A start that returned earlier would let two joins of one player take tokens out of the queue's order, and a queued disconnect overtake the join's intake. So CanJoin's resolvers stay inside the start item for now, bounded by their deadline as today. When `HandleJoin` creates the token at the call's first step (§4.7.2), the start item contains no resolver.
+**Intake, and why the start waits for it.** Intake is the segment that publishes the arrival token (`joinDecide`, LK:7711–7712). That segment also asks the adapter's stale check with the resolved player (LK:7661), after CanJoin's resolvers. A start that returned earlier would let two joins of one player take tokens out of the queue's order, and a queued disconnect overtake the join's intake. So CanJoin's resolvers stay inside the start item for now, bounded by their deadline as today. When `HandleJoin` creates the token at the call's first step (§4.7.2), the start item contains no resolver.
 
 ##### The keeper's side
 
@@ -1050,16 +1053,17 @@ No public API changes. `joinReportingAdmission` stays for direct callers.
 
 | Invariant (today, by the held queue) | After |
 |---|---|
-| **#97 and #234: an older attempt of a player never wins over a newer one.** `staleJoinAttempt` (TA:2596) and `refusesResolvedJoinIsolated` (TA:2174) read member sessions only; a newer join was a member before any older one could start. | Both read the records too: a record of another session whose attempt is newer and whose requested or resolved player is this one makes the attempt stale. Without it, a newer takeover parked on its leave is invisible, the older attempt takes a later token and wins. |
-| **The kept slot** (`releaseSlotKeptForTakeover`, TA:2125): released when the player has no member session at the join's exit. | Also kept while another record names the player; the slot's keeper becomes that record, whose end releases it. |
+| **#97 and #234: an older attempt of a player never wins over a newer one.** `staleJoinAttempt` (TA:2626) and `refusesResolvedJoinIsolated` (TA:2175) read member sessions only; a newer join was a member before any older one could start. | Both read the records too: a record of another session whose attempt is newer and whose requested or resolved player is this one makes the attempt stale. Without it, a newer takeover parked on its leave is invisible, the older attempt takes a later token and wins. |
+| **The kept slot** (`releaseSlotKeptForTakeover`, TA:2126): released when the player has no member session at the join's exit. | Also kept while another record names the player; the slot's keeper becomes that record, whose end releases it. |
 | **One join per session.** | The record: a second start is refused while it exists (not `expectedAdmissions`, which is gone at the in-step admission). |
-| **A session that left is never admitted.** The disconnect's item ran after the join's. | The disconnect's item marks the record `left` in its own segment; the keeper's admission (`admitJoiningSessionIsolated`, TA:2183) admits only a record that is `started`, not `left`, on an adapter that isn't closing, and answers `.notAdmitted` otherwise. |
+| **A session that left is never admitted.** The disconnect's item ran after the join's. | The disconnect's item marks the record `left` in its own segment; the keeper's admission (`admitJoiningSessionIsolated`, TA:2184) admits only a record that is `started`, not `left`, on an adapter that isn't closing, and answers `.notAdmitted` otherwise. |
+| **A disconnect acts on its own connection's session** (#911, #1159). The forward carries a connection generation, and `handleDisconnectQueued` compares it with `connectionGenerations[sessionID]` (TA:1364–1367), which is written at registration. A join's item ran to its registration before any later item, so a session that joined had its generation there. | A join in flight isn't registered, so that map has nothing for it: an earlier connection's forward that arrives while a later connection's join of the same ID is in flight would pass the check and mark the wrong join. The disconnect's item therefore compares its generation with the record's too, and leaves a record of another connection alone. (A transport must not reuse an ID; #1165's cases use one that does, and they keep passing.) |
 | **A join's exit cleans up what its start wrote.** One function, one `defer`. | The end item, owned by the record's completion task. |
 | **A teardown finds no join half done.** | The closing mark, and the drain of the completion tasks (below). |
 | **The budget finds a join either not started or inside a bounded keeper call.** | A third case, a waiting join (below). |
-| **The registration follows the admission with nothing in between** (`_registerSessionImpl` takes the session out of `endedSessions`, TA:1733). | The end item registers only if the admission still stands: today's check for the admitted arm (TA:2522, the `.joining` record and the entry's sender ticket), and the same check before the not-admitted arm's `admitJoining` (which supersedes the player's other sessions), against the keeper's entry generation. |
+| **The registration follows the admission with nothing in between** (`_registerSessionImpl` takes the session out of `endedSessions`, TA:1733). | The end item registers only if the admission still stands: today's check for the admitted arm (TA:2552, the `.joining` record and the entry's sender ticket), and the same check before the not-admitted arm's `admitJoining` (which supersedes the player's other sessions), against the keeper's entry generation. |
 
-**Three states of a join that is past its insert.** With an OnJoin resolver the insert and the admission are different steps (`joinInsert` returns `.runOnJoinResolvers`, LK:5343–5347; the admission comes at the append, LK:5354–5364):
+**Three states of a join that is past its insert.** With an OnJoin resolver the insert and the admission are different steps (`joinInsert` returns `.runOnJoinResolvers`, LK:5343–5347; the admission comes at the append, LK:5354–5365):
 1. inserted, not admitted: the keeper has an entry, the session is not a member;
 2. admitted in the step, not registered: a member with a `.joining` record;
 3. registered (the end item ran).
@@ -1069,8 +1073,8 @@ No public API changes. `joinReportingAdmission` stays for direct callers.
 | Cause | The keeper's entry is removed by | The adapter's admission is removed by | The end item still does |
 |---|---|---|---|
 | the session's disconnect before it was a member (states 0 and 1; the record is `left`) | the end item, `leaveEntry` with the outcome's generation, when the join inserted | none was made (the admission answered `.notAdmitted`) | removes the record and `memberJoinAttempts`, releases the slot; answers the stale refusal |
-| the session's disconnect after the in-step admission (state 2) | the disconnect's item, the ordinary leave (TA:1406) | the disconnect's item (TA:1364–1400) | finds no admission; removes the flip waiter the disconnect resolved (TA:2526), the record; no leave |
-| a takeover's retirement or a supersede (state 2) | the kick | `retireSessionIsolated` / `supersedeSessions` | as today (TA:2522–2530): the waiter, the stale refusal |
+| the session's disconnect after the in-step admission (state 2) | the disconnect's item, the ordinary leave (TA:1406) | the disconnect's item (TA:1364–1400) | finds no admission; removes the flip waiter the disconnect resolved (TA:2556), the record; no leave |
+| a takeover's retirement or a supersede (state 2) | the kick | `retireSessionIsolated` / `supersedeSessions` | as today (TA:2552–2560): the waiter, the stale refusal |
 | the land's failure, the lag close, the outbound ceiling (closes outside the queue) | the land's drain, or the session's own disconnect item that follows the close | the same | the "still stands" check; a session in `endedSessions` isn't registered by an end item (the check is added: today the registration takes it out) |
 | the adapter's teardown | the land's drain | the teardown | removes the record; nothing else |
 | a newer start of the session | can't happen: refused while the record exists | | |
@@ -1079,14 +1083,14 @@ Two leaves never run for one entry: the end item's `leaveEntry` runs only for a 
 
 ##### Who cancels a waiting join
 
-- **The joiner's disconnect.** The router marks the attempt's end in its own segment (LR:389); the keeper's steps read it. The forwarded disconnect's item, which now waits behind short items only, finds the record: for a session that isn't a member it marks the record `left` and calls `cancel()` (the wake). One cancel path, in the queue's order. A disconnect during CanJoin's resolvers waits behind the start item (bounded by the resolvers' deadline), and the join is already voided by the mark at its next step. An adapter used directly has no attempt end; its disconnect's item cancels through the record in the same way.
-- **The router's budget** (LR:1309). `endJoinBeforeAdmission` (TA:1933) gains a third answer: *cancelled, waiting for the keeper*, for a record that isn't a member; it calls `cancel()`. The router then sets a mark on the attempt that stays until the handler returns (today `expiring` is cleared at LR:1355 before the cancelled join's answer can arrive). The handler's failure arm, when the mark is set and the error is the cancel, answers with the timeout's error, counts `noteJoinTimedOut(.admission)` and closes; a join that inserted anyway ignores the mark (its flip has what is left of the budget, #104).
+- **The joiner's disconnect.** The router marks the attempt's end in its own segment (LR:403); the keeper's steps read it. The forwarded disconnect's item, which now waits behind short items only, finds the record: for a session that isn't a member it marks the record `left` and calls `cancel()` (the wake). One cancel path, in the queue's order. A disconnect during CanJoin's resolvers waits behind the start item (bounded by the resolvers' deadline), and the join is already voided by the mark at its next step. An adapter used directly has no attempt end; its disconnect's item cancels through the record in the same way.
+- **The router's budget** (LR:1327). `endJoinBeforeAdmission` (TA:1933) gains a third answer: *cancelled, waiting for the keeper*, for a record that isn't a member; it calls `cancel()`. The router then sets a mark on the attempt that stays until the handler returns (today `expiring` is cleared at LR:1373 before the cancelled join's answer can arrive). The handler's failure arm, when the mark is set and the error is the cancel, answers with the timeout's error, counts `noteJoinTimedOut(.admission)` and closes; a join that inserted anyway ignores the mark (its flip has what is left of the budget, #104).
   - This also reaches a join still in CanJoin's resolvers when the budget ends: today it is left to finish; after this it is cancelled, and the cancel wins over the resolver's error. It is the one reply-timing change of this pull request besides the wire-visible one below.
-- **The caller's task.** Not forwarded. A join made through the queue never saw its caller's cancel (the item runs in an unstructured task, TA:3377), and it still doesn't: the wait is in the adapter's completion task. The second reader's probe 7 (a cancelled caller's join still inserts) stays as it is on main, on purpose; cancelling is the disconnect's and the budget's.
+- **The caller's task.** Not forwarded. A join made through the queue never saw its caller's cancel (the item runs in an unstructured task, TA:3407), and it still doesn't: the wait is in the adapter's completion task. The second reader's probe 7 (a cancelled caller's join still inserts) stays as it is on main, on purpose; cancelling is the disconnect's and the budget's.
 
 ##### The teardown
 
-`sessionTickets.endAll()` (TA:1775) ends what exists and doesn't stop a later issue, so an in-step admission after the teardown (a join parked across it) gets a session ticket, a `.joining` record and a waiter on an adapter that has closed. Today the window is the keeper's join inside the item; released, it is as long as the park.
+`sessionTickets.endAll()` (TA:1756) ends what exists and doesn't stop a later issue, so an in-step admission after the teardown (a join parked across it) gets a session ticket, a `.joining` record and a waiter on an adapter that has closed. Today the window is the keeper's join inside the item; released, it is as long as the park.
 - The adapter gets a closing mark, set by the teardown in its first segment, read by the keeper's admission (which then answers `.notAdmitted`) and by the end item.
 - The teardown then awaits the records' completion tasks. They end: the keeper answers every join once (§4.7.11), with `landShuttingDown` at a drain.
 - The count of started and ended joins is asserted equal after that drain, which is the point where it is true (rev 4.2 asserted it at a point nothing ordered).
@@ -1121,17 +1125,18 @@ Holds, no timing; through the router and a real adapter unless said. Each mutant
 | A disconnect during CanJoin's resolver of a takeover that would park: the join ends before any tick, no entry, no member (probe 2) | the attempt's end not read by the steps |
 | `routedTakeoverDroppedWhileParked`, flipped: the dropped connection's join ends before the tick | the disconnect item's `cancel()` (the wake) removed |
 | State 1: OnJoin's resolver held, the session disconnects (the adapter used directly, so no attempt end), the resolver returns: no member, no slot, no waiter; the entry left by generation, no OnLeave (probe 5 is its control: inserted, not a member) | the admission's `left` check; the end's `leaveEntry` |
-| State 2: a hold between the outcome and the end's enqueue (a new hold; `.keeperJoinReturned` is inside the end item, TA:2540), the session disconnects: the disconnect's item leaves, the end finds no admission, one OnLeave | a second leave from the end item |
+| State 2: a hold between the outcome and the end's enqueue (a new hold; `.keeperJoinReturned` is inside the end item, TA:2570), the session disconnects: the disconnect's item leaves, the end finds no admission, one OnLeave | a second leave from the end item |
 | `leaveEntry` against a replacement that reuses both IDs: the replacement's entry stays (probe 4 is the public leave's red) | the generation check |
 | The budget ends a parked takeover, both orders of the handler and the timer (the router's holds `.joinBudgetAdmissionAnswered`, `.joinBudgetLeftToHandler`): one timeout error, the count, the close, no leave-end waiter (probe 1) | the mark that stays; the third answer |
 | The budget's cancel loses to the insert: the join stands, flips with what is left of the budget | the mark applied to an inserted join |
 | The budget ends during CanJoin's resolver: the timeout's error, not the resolver's | (the stated timing change) |
 | A teardown with a join parked: no session ticket, `.joining` record or waiter afterwards; the records drained; started equals ended (probes 6 and 10) | the closing mark; the drain |
 | An end item for a session a close outside the queue ended: not registered | the `endedSessions` check |
+| An earlier connection's forwarded disconnect (its own generation) while a later connection's join of the same ID is parked: the join isn't marked or cancelled, and is admitted at the tick | the record's generation compare |
 
 #### 4.7.14 The keeper's join and leave interface, once (rev 4.4)
 
-The maintainer's direction (2026-12-09): the keeper's interface isn't built twice. §4.7.13 adds keeper entry points to today's hand-written join drive, and #954's step 5 then rewrites the join as a chain flow (`Notes/plans/2026-12-05-chain-api.md` §3.1, §7 step 5). This section states the interface as the shape step 5 also exposes, what step 5 replaces behind it, and what of §4.7.13's keeper part step 5 would throw away. The chain plan was read at 8269369d.
+The maintainer's direction (2026-12-09): the keeper's interface isn't built twice. §4.7.13 adds keeper entry points to today's hand-written join drive, and #954's step 5 then rewrites the join as a chain flow (`Notes/plans/2026-12-05-chain-api.md` §3.1, §7 step 5). This section states the interface as the shape step 5 also exposes, what step 5 replaces behind it, and what of §4.7.13's keeper part step 5 would throw away. The chain plan was read at 8269369d; #1165 didn't change it.
 
 **Result: the shapes line up.** The interface is the call's envelope (how a caller starts a join, learns it has its place, gets its one answer, and withdraws), and the chain flow is what runs inside the envelope. No thinner §4.7.13 is needed.
 
@@ -1392,6 +1397,10 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 
 - `Notes/plans/probes/2026-12-09-join-queue/P1-queue-held-by-a-parked-takeover.md` with its `.out`, on main 8269369d: while a routed takeover waits for its leave's tick, another player's join doesn't reach the keeper and a joined player's disconnect doesn't end its membership (both `false` after 2 s, no tick stepped); after two ticks both joins are answered. This is §4.7.13's defect, measured for the one join that parks on main today.
 - Not probed at 88abb530: the three-part join itself. Its first acceptance case is P1's scenario with the two waits reached before any tick (§4.7.13, Tests).
+
+### Rev 4.4a (2026-12-09)
+
+Probes: none — §4.7.13 and §4.7.14 are re-anchored at d0e297c8 (main with #1165), each cited line looked up by its text with `git show d0e297c8:<file> | grep -n -F`; three anchors that were off by three lines at 8269369d too are corrected (the adapter's ticket tables). One invariant is added from reading #1165's merged code: a forwarded disconnect is fenced by the connection generation, which a join in flight doesn't have in `connectionGenerations` yet, so the record carries it (the inventory's new row and its case).
 
 ### Rev 4.4 (2026-12-09)
 
