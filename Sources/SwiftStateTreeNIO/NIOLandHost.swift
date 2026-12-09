@@ -330,7 +330,8 @@ public actor NIOLandHost {
     /// Registrations past their phase check and not yet published or failed (#1215). A start
     /// waits for them before it reads the registered paths, so a registration that began on an
     /// idle host is served. A shutdown needs no wait: on an idle host it has nothing to stop,
-    /// and on a started one it runs after the start, which waited.
+    /// and on a started one it runs after the start, which waited. A registration admitted
+    /// before an idle shutdown still completes; nothing serves it.
     private var registrationsInFlight = 0
     private var registrationsSettledWaiters: [CheckedContinuation<Void, Never>] = []
 
