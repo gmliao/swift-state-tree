@@ -19,6 +19,7 @@ struct SteppingMachine {
         case tick
     }
     enum Effect: Sendable { case work }
+    @TurnKey
     enum Key: Hashable, Sendable { case room }
     enum Query: Sendable { case ask }
     enum Mail: Sendable { case ping }

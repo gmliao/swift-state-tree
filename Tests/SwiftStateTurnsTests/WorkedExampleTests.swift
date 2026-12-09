@@ -30,6 +30,7 @@ struct Lobby {
     }
 
     /// A player's binding, and the profile store, which one load holds at a time.
+    @TurnKey
     enum Key: Hashable, Sendable {
         case player(Int)
         case store

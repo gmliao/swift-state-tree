@@ -30,5 +30,5 @@ public struct PlainDataMacro: ExtensionMacro {
 
 @main
 struct SwiftStateTurnsMacrosPlugin: CompilerPlugin {
-    let providingMacros: [Macro.Type] = [PlainDataMacro.self, TurnMachineMacro.self]
+    let providingMacros: [Macro.Type] = [PlainDataMacro.self, TurnKeyMacro.self, TurnMachineMacro.self]
 }

@@ -37,7 +37,7 @@ package enum LandMode: Sendable {
 
 
 /// The one key of a keeper's sync binding generations (#546 L2a).
-@PlainData
+@TurnKey
 package enum SyncBindingKey: Hashable, Sendable {
     case binding
 }

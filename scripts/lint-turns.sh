@@ -109,6 +109,7 @@ FACADE_EXCEPTIONS='
 # Test files that carry allow markers, with their counts.
 ALLOW_MARKERS='
 Tests/SwiftStateTurnsTests/Support/DemoActor.swift 6 the runtime stops (reentry, a replaced core, a class machine and its checks)
+Tests/SwiftStateTurnsTests/Support/MeteredFlowMachine.swift 1 the metered barrier key, whose hand-written == and hash count the key calls of the core (#1157): the one test escape from the turn-key rule (#1169)
 Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift 1 a handler that re-enters its keeper, to show the exclusivity trap of the model access (LandKeeper.withHandlerStep)
 Tests/SwiftStateTreeTests/DecimalRegistrationTests.swift 1 a Decimal in state for the registration walk (#597), which keeps guarding hand-written witnesses
 Tests/SwiftStateTreeTests/KeeperTurnSkeletonTests.swift 5 the keeper refuses a synchronous re-entry from a transport or a staged effect during a turn body, its backstop applies one (and refuses the intake whose input it dropped), and an attach from the callback is refused (#700)
@@ -130,7 +131,7 @@ Tests/SwiftStateTreeTests/SyncWrapperInPlaceTests.swift 1 a shared box that tell
 Tests/SwiftStateTreeTests/SyncValueSemanticsTests.swift 9 classes in state for the runtime walk (#464), which keeps guarding hand-written witnesses
 '
 
-RULES='plain-data|let-core|machine-file|isolated'
+RULES='plain-data|turn-key|let-core|machine-file|isolated'
 
 # Runs one awk program of a check and fails when awk exits nonzero or writes to stderr: a syntax
 # error in a program does both. `lint` runs under `if`, where `set -e` is off, so a failed awk

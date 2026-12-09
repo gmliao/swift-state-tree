@@ -1776,6 +1776,8 @@ extension FlowHost {
 // (`FlowValue`). Written by hand, as this module's other conformances are, with the field
 // checks `@PlainData` would write, one per stored field: a field added to either is added here.
 extension FlowInstanceID: PlainData { package static func _plainDataCheck() {} }
+// A flow host's `Key` (#1169): its one field is a `UInt64`, and its `==` and `hash` are synthesized.
+extension FlowInstanceID: TurnKey { package static func _turnKeyCheck() {} }
 extension FlowScope: PlainData { package static func _plainDataCheck() {} }
 extension FlowSeam: PlainData { package static func _plainDataCheck() {} }
 extension FlowWaitFailure: PlainData { package static func _plainDataCheck() {} }

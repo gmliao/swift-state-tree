@@ -13,7 +13,7 @@
 /// Capture the current epoch before an `await`; after it, compare in the same synchronous segment
 /// as the act (insert, remove, admit) and skip or compensate when it is no longer current.
 /// Implements the "capture a generation" half of the actor reentrancy rule.
-@PlainData
+@TurnKey
 public struct Epoch: Hashable, Comparable, Sendable, CustomStringConvertible {
     public let rawValue: UInt64
 
@@ -45,6 +45,7 @@ public struct EpochCounter: Sendable {
 
 /// One key's generation, captured before an `await` and checked after it.
 @PlainData
+@TurnKey
 package struct Ticket<Key: Hashable & Sendable>: Hashable, Sendable, CustomStringConvertible {
     package let key: Key
     package let epoch: Epoch

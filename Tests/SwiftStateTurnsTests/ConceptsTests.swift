@@ -28,6 +28,8 @@ struct Room {
         case log(String)
     }
 
+    @TurnKey
+
     enum Key: Hashable, Sendable {
         case player(Int)
         case database
@@ -199,6 +201,8 @@ struct Scoreboard {
         case publish
     }
 
+    @TurnKey
+
     enum Key: Hashable, Sendable {
         case board
     }
@@ -326,6 +330,8 @@ struct Keeper {
     enum Failure: Sendable {
         case transportFailed
     }
+
+    @TurnKey
 
     enum Key: Hashable, Sendable {
         case land

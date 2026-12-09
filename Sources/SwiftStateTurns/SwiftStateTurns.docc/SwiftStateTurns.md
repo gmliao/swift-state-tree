@@ -29,6 +29,8 @@ An effect's result, a deadline or a timer comes back as a new input. Each entry 
 
 `@PlainData` checks at compile time that a machine stores only plain values, so a step can't call through anything it holds. Only a `PlainData` machine can be run (``TurnCore/init(_:queueLimit:maxReleasesPerBatch:clock:)``).
 
+A machine's `Key` and `BarrierKey` are ``TurnKey``s: plain data whose `==` and `hash` are the compiler's at every depth. `@TurnKey` writes the conformance and refuses a hand-written `==`, `hash(into:)` or `hashValue`; the standard integer types, `String`, `Bool`, `Character`, and optionals, arrays and sets of keys are keys already. Normalize a value where it is made (lower-case a name) instead of customizing its equality.
+
 ## How it's tested
 
 The tests are also examples. Each one below shows a way to check a turn-based actor.
@@ -78,6 +80,8 @@ The tests are also examples. Each one below shows a way to check a turn-based ac
 - ``PlainData``
 - ``PlainDataCheck``
 - ``PlainPair``
+- ``TurnKey``
+- ``TurnKeyCheck``
 
 ### Observing a core
 

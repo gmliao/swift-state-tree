@@ -65,6 +65,7 @@ enum TurnRulesLint {
     /// until the list is lowered in the same change.
     static let allowMarkers: [Listed] = [
         Listed(path: "Tests/SwiftStateTurnsTests/Support/DemoActor.swift", count: 6, reason: "the runtime stops (reentry, a replaced core, a class machine and its checks)"),
+        Listed(path: "Tests/SwiftStateTurnsTests/Support/MeteredFlowMachine.swift", count: 1, reason: "the metered barrier key, whose hand-written == and hash count the key calls of the core (#1157): the one test escape from the turn-key rule (#1169)"),
         Listed(path: "Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift", count: 1, reason: "a handler that re-enters its keeper, to show the exclusivity trap of the model access (LandKeeper.withHandlerStep)"),
         Listed(path: "Tests/SwiftStateTreeTests/DecimalRegistrationTests.swift", count: 1, reason: "a Decimal in state for the registration walk (#597), which keeps guarding hand-written witnesses"),
         Listed(path: "Tests/SwiftStateTreeTests/KeeperTurnSkeletonTests.swift", count: 5, reason: "the keeper refuses a synchronous re-entry from a transport or a staged effect during a turn body, its backstop applies one (and refuses the intake whose input it dropped), and an attach from the callback is refused (#700)"),
@@ -98,7 +99,7 @@ enum TurnRulesLint {
     static let turnCorePath = "Sources/SwiftStateTurns/TurnCore.swift"
 
     /// The rules an allow marker may name.
-    static let markerRules: Set<String> = ["plain-data", "let-core", "machine-file", "isolated"]
+    static let markerRules: Set<String> = ["plain-data", "turn-key", "let-core", "machine-file", "isolated"]
 
     /// The allow marker's start, built in two parts so this file holds no marker itself (the
     /// script's marker count reads raw lines).
@@ -208,7 +209,7 @@ enum TurnRulesLint {
     // MARK: - The report
 
     static let parseMessage = "[parse] the file doesn't parse cleanly: the rules read a recovered tree, and a member the parser lost has no facts"
-    static let markerMessage = "[allow] a lint-allow marker names a rule (plain-data|let-core|machine-file|isolated) and a reason of at least ten characters"
+    static let markerMessage = "[allow] a lint-allow marker names a rule (plain-data|turn-key|let-core|machine-file|isolated) and a reason of at least ten characters"
 
     /// The findings over `files` (path to source), as `path:line: [rule] message` or
     /// `path: [rule] message`, sorted.

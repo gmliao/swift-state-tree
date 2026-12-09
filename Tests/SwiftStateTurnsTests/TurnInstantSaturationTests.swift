@@ -17,6 +17,8 @@ struct FarTimerMachine {
 
     enum Effect: Sendable {}
 
+    @TurnKey
+
     enum Key: Hashable, Sendable {
         case timer
     }

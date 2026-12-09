@@ -31,6 +31,10 @@ struct MeteredKey: Hashable, Sendable {
     }
 }
 
+// The one test escape from #1169's rule: counting the core's key calls needs a hand-written `==`
+// and `hash`, which `@TurnKey` refuses. Its two operations agree (both read `raw` alone).
+extension MeteredKey: TurnKey { static func _turnKeyCheck() {} } // lint-allow: turns-turn-key: a metered barrier key, its == and hash count calls (#1157)
+
 struct MeteredFlowBehavior: Sendable {
     typealias Host = MeteredFlowMachine
     let fixture: Fixture

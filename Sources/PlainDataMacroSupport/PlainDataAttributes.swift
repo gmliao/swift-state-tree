@@ -55,9 +55,21 @@ public enum PlainDataAttributes {
             // the PlainData check. Allowed, not advertised: a refusal lists what a PlainData type
             // is, and most aren't machines.
             "TurnMachine",
+            // `@TurnKey` beside `@PlainData` (#1169) adds only a conditional `TurnKey`
+            // conformance and its `_turnKeyCheck`, for a generic type that is plain data for
+            // more parameters than it is a key for (`Ticket<Key>`).
+            "TurnKey",
         ],
         advertised: ["PlainData", "SnapshotConvertible"],
         noun: "PlainData type"
+    )
+
+    /// `@TurnKey` (#1169) writes the `PlainData` conformance itself, unless `@PlainData` is
+    /// beside it; every other project macro is refused (a key is neither state nor a payload).
+    public static let turnKey = Rule(
+        allowed: ["TurnKey", "PlainData"],
+        advertised: ["TurnKey"],
+        noun: "turn key"
     )
 
     /// The project macros that check before `macro`, in the order above.
@@ -115,7 +127,7 @@ public enum PlainDataAttributes {
 
     /// The project macros a nested type may carry: each writes the nested type's own members and
     /// extensions, never a peer of the outer type's.
-    static let nestedTypeMacros = ["StateNodeBuilder", "SnapshotConvertible", "Payload", "PlainData"]
+    static let nestedTypeMacros = ["StateNodeBuilder", "SnapshotConvertible", "Payload", "PlainData", "TurnKey"]
 
     /// Diagnoses every attribute on a member that could add declarations to the type: on a
     /// function, an initializer, a subscript, a computed or `static` property, an enum case, a

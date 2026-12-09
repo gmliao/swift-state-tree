@@ -547,7 +547,7 @@ struct StatePlainDataMacroTests {
     func memberAttributes() {
         let rest = " can't be in a state type: a macro attached to a member can add stored members the PlainData check doesn't see; members take only built-in attributes that add none, such as @available and @inlinable"
         // A nested type's message also names the project macros it may carry.
-        let nested = "; a nested type also takes @Payload, @PlainData, @SnapshotConvertible, @StateNodeBuilder"
+        let nested = "; a nested type also takes @Payload, @PlainData, @SnapshotConvertible, @StateNodeBuilder, @TurnKey"
         let refused: [(member: String, name: String)] = [
             ("@Memoized func cost() -> Int { 0 }", "@Memoized on 'cost()'"),
             ("@AddRef var view: Int { 0 }", "@AddRef on 'view'"),

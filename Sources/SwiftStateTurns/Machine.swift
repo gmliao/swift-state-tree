@@ -16,7 +16,8 @@ public protocol TurnMachine: Sendable {
     associatedtype Effect: Sendable
     /// What a step leaves for the adopter's synchronous `flush`.
     associatedtype Output
-    associatedtype Key: Hashable & Sendable
+    /// A key's `==` and `hash` are the compiler's, at every depth (`TurnKey`, #1169).
+    associatedtype Key: TurnKey
     associatedtype Reply: Sendable
     /// A synchronous collaborator's questions, answered as a step (`TurnActor.query`).
     associatedtype Query = Never
@@ -41,7 +42,7 @@ public protocol TurnMachine: Sendable {
     /// the record shows it. Default: none (`Void`).
     associatedtype Behavior: Sendable = Void
     /// The keys a caller waits on (`Turn.wait`). Default: none, and the barrier paths fold away.
-    associatedtype BarrierKey: Hashable & Sendable = Never
+    associatedtype BarrierKey: TurnKey = Never
     /// What a waiting caller holds; handed back to the machine however its wait ends.
     associatedtype BarrierPayload: Sendable = Never
 
