@@ -1,8 +1,8 @@
 // expect-error: a turn key's stored value must be a TurnKey
 import SwiftStateTurns
 
-// The #1169 probe, case 4: the key's own equality is synthesized, but a stored field's type
-// writes its == by hand, so the key's synthesized == calls it.
+// The #1169 probe, case 4: a stored field's type writes its == by hand, so the key's == would
+// call it: the field check refuses a type that isn't a TurnKey.
 @PlainData
 struct LooseName: Hashable, Sendable {
     let name: String

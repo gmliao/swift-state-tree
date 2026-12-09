@@ -22,9 +22,9 @@
 #                declaration named after a standard wrapper the expansion pins). Its `lint-allow`
 #                markers are still validated and counted here, one per line.
 #   turn-key     a test on SwiftSyntax's tokens: Tests/SwiftStateTurnsMacrosTests/
-#                TurnKeyLintTests.swift (no hand-written TurnKey conformance outside
-#                Sources/SwiftStateTurns, no hand-written == or hash for a @TurnKey type anywhere,
-#                #1169). It has no `lint-allow` marker.
+#                TurnKeyLintTests.swift (outside Sources/SwiftStateTurns: no hand-written TurnKey
+#                conformance or _turnKeyCheck, no TurnKeyCheck, no alias of TurnKey; #1169). A
+#                key's == and hash are the macro's members. It has no `lint-allow` marker.
 #   let-core     a type that conforms to TurnActor (in its declaration or in an extension, in any
 #                file) declares `let core` as a member of its declaration, and no `var core`
 #                member anywhere (the protocol can't require a stored `let`).

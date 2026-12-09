@@ -155,7 +155,11 @@ struct TurnKeyMacroTests {
         #expect(messages.filter { $0.hasPrefix("@Other can't be on") }.count == 1, "\(messages)")
     }
 
-    @Test("Generates == and hash(into:) field by field, mirroring #if, with the type's access level (#1180)")
+    private func flat(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+    }
+
+    @Test("Generates == and hash(into:) field by field through the helpers, mirroring #if, with the type's access level (#1180)")
     func generatesStructMembers() {
         let (text, messages) = expand("""
             @TurnKey
@@ -169,12 +173,12 @@ struct TurnKeyMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        let flat = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
-        #expect(flat.contains("public static func == (lhs: Self, rhs: Self) -> Bool { guard lhs.a == rhs.a else { return false } #if DEBUG guard lhs.d == rhs.d else { return false } #endif return true }"), "\(flat)")
-        #expect(flat.contains("public func hash(into hasher: inout Hasher) { hasher.combine(self.a) #if DEBUG hasher.combine(self.d) #endif }"), "\(flat)")
+        let f = flat(text)
+        #expect(f.contains("public static func == (lhs: Self, rhs: Self) -> Swift::Bool { guard SwiftStateTurns::TurnKeyCheck.equal(lhs.a, rhs.a) else { return false } #if DEBUG guard SwiftStateTurns::TurnKeyCheck.equal(lhs.d, rhs.d) else { return false } #endif return true }"), "\(f)")
+        #expect(f.contains("public func hash(into hasher: inout Swift::Hasher) { SwiftStateTurns::TurnKeyCheck.hash(self.a, into: &hasher) #if DEBUG SwiftStateTurns::TurnKeyCheck.hash(self.d, into: &hasher) #endif }"), "\(f)")
     }
 
-    @Test("Generates an enum's == and hash(into:) by case, the case index hashed first as UInt")
+    @Test("Generates an enum's == as one switch on lhs whose arms test rhs, with no default, and hashes the case index first as UInt")
     func generatesEnumMembers() {
         let (text, messages) = expand("""
             @TurnKey
@@ -185,20 +189,33 @@ struct TurnKeyMacroTests {
             }
             """)
         #expect(messages.isEmpty)
-        let flat = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
-        #expect(flat.contains("switch (lhs, rhs) { case let (.room(l0), .room(r0)): return l0 == r0 case let (.pair(l0, l1), .pair(r0, r1)): return l0 == r0 && l1 == r1 case (.none, .none): return true default: return false }"), "\(flat)")
-        #expect(flat.contains("case let .pair(l0, l1): hasher.combine(1 as UInt) hasher.combine(l0) hasher.combine(l1) case .none: hasher.combine(2 as UInt)"), "\(flat)")
+        let f = flat(text)
+        #expect(f.contains("switch lhs { case let .room(l0): if case let .room(r0) = rhs { return SwiftStateTurns::TurnKeyCheck.equal(l0, r0) } return false case let .pair(l0, l1): if case let .pair(r0, r1) = rhs { return SwiftStateTurns::TurnKeyCheck.equal(l0, r0) && SwiftStateTurns::TurnKeyCheck.equal(l1, r1) } return false case .none: if case .none = rhs { return true } return false }"), "\(f)")
+        #expect(f.contains("case let .pair(l0, l1): SwiftStateTurns::TurnKeyCheck.hash(1 as Swift::UInt, into: &hasher) SwiftStateTurns::TurnKeyCheck.hash(l0, into: &hasher) SwiftStateTurns::TurnKeyCheck.hash(l1, into: &hasher) case .none: SwiftStateTurns::TurnKeyCheck.hash(2 as Swift::UInt, into: &hasher)"), "\(f)")
+        #expect(!f.contains("default:"))
     }
 
-    @Test("A caseless enum and an empty struct get members too")
+    @Test("A caseless enum gets empty bodies; an empty struct's == is true")
     func generatesEmpty() {
         let (caseless, m1) = expand("@TurnKey\nenum K: Hashable, Sendable {}")
         #expect(m1.isEmpty)
-        #expect(caseless.contains("switch lhs {"))
+        #expect(flat(caseless).contains("static func == (lhs: Self, rhs: Self) -> Swift::Bool { } func hash(into hasher: inout Swift::Hasher) { }"), "\(flat(caseless))")
         let (empty, m2) = expand("@TurnKey\nstruct K: Hashable, Sendable {}")
         #expect(m2.isEmpty)
-        let flat = empty.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
-        #expect(flat.contains("static func == (lhs: Self, rhs: Self) -> Bool { true }"), "\(flat)")
+        #expect(flat(empty).contains("static func == (lhs: Self, rhs: Self) -> Swift::Bool { true } func hash(into hasher: inout Swift::Hasher) { }"), "\(flat(empty))")
+    }
+
+    @Test("A key in a public extension takes the extension's access")
+    func accessFromExtension() {
+        let (text, messages) = expand("""
+            public extension Outer {
+                @TurnKey
+                struct K: Hashable, Sendable { public let a: Int }
+            }
+            """)
+        #expect(messages.isEmpty)
+        #expect(flat(text).contains("public static func == (lhs: Self, rhs: Self)"), "\(flat(text))")
+        #expect(flat(text).contains("public func hash(into hasher: inout Swift::Hasher)"))
     }
 
     @Test("A hand-written == in the body: the macro's message, and no generated member")
@@ -213,12 +230,35 @@ struct TurnKeyMacroTests {
         #expect(!text.contains("hash(into hasher"))
     }
 
-    @Test("A raw-value enum checks its raw value as a field; a plain enum doesn't")
-    func rawValueCheck() {
-        let (raw, _) = expand("@TurnKey\nenum K: String, Hashable, Sendable { case a = \"A\" }")
-        #expect(raw.contains("TurnKeyCheck.field(value.rawValue)"))
-        let (plain, _) = expand("@TurnKey\nenum K: Hashable, Sendable { case a }")
-        #expect(!plain.contains("rawValue"))
+    @Test("Refused: a hand-written _rawHashValue, and a hash whose into label is backticked")
+    func refusesUnderscoredAndBackticked() {
+        let (_, raw) = expand("@TurnKey\nstruct K: Hashable, Sendable {\n    let a: Int\n    func _rawHashValue(seed: Int) -> Int { 0 }\n}")
+        #expect(raw.contains { $0.hasPrefix("@TurnKey: a turn key's _rawHashValue(seed:) is generated by @TurnKey") || $0.contains("_rawHashValue(seed:)") }, "\(raw)")
+        let (_, ticked) = expand("@TurnKey\nstruct K: Hashable, Sendable {\n    let a: Int\n    func hash(`into` hasher: inout Hasher) {}\n}")
+        #expect(ticked.contains { $0.contains("hash(into:) is generated by @TurnKey") }, "\(ticked)")
+    }
+
+    @Test("Refused: a generic key that doesn't state Hashable on its declaration, and writes nothing")
+    func genericNeedsHashable() {
+        let (text, messages) = expand("@TurnKey\nstruct K<T: Sendable>: Sendable { let x: T }")
+        #expect(messages == ["@TurnKey: a generic turn key states Hashable on its declaration, so its == and hash are the generated ones; a conformance in a constrained extension would take that extension's instead"])
+        #expect(!text.contains("static func =="))
+        let (_, fine) = expand("@TurnKey\nstruct K<T: Hashable & Sendable>: Hashable, Sendable { let x: T }")
+        #expect(fine.isEmpty)
+    }
+
+    @Test("Refused: a lazy property")
+    func refusesLazy() {
+        let (text, messages) = expand("@TurnKey\nstruct K: Hashable, Sendable {\n    lazy var a: Int = 1\n    let b: Int\n}")
+        #expect(messages == ["@TurnKey: a turn key has no lazy property: reading one mutates the value, and a key's == reads two values it can't change"])
+        #expect(!text.contains("static func =="))
+    }
+
+    @Test("A key's raw value isn't part of its equality: no check reads it")
+    func rawValueNotRead() {
+        let (raw, messages) = expand("@TurnKey\nenum K: String, Hashable, Sendable { case a = \"A\" }")
+        #expect(messages.isEmpty)
+        #expect(!raw.contains("rawValue"))
     }
 
     @Test("Refused: another project macro beside it, as on any PlainData type")

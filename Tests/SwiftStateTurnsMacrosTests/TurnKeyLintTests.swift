@@ -131,6 +131,11 @@ struct TurnKeyLintTests {
     func repository() async throws {
         let files = try swiftFiles(under: turnKeyRepositoryRoot, in: ["Sources", "Tests", "Examples", "Benchmarks"])
         #expect(files.count > 300, "found \(files.count) Swift files under \(turnKeyRepositoryRoot.path)")
+        // Each top was walked: Sources alone has more than 300 files.
+        for top in ["Sources/", "Tests/", "Examples/", "Benchmarks/"] {
+            #expect(files.contains { $0.hasPrefix(top) }, "no Swift file under \(top)")
+        }
+        #expect(files.contains("Tests/SwiftStateTurnsTests/TurnKeyGeneratedTests.swift"))
         let report = try await scanTurnKeys(files, under: turnKeyRepositoryRoot)
         #expect(report.isEmpty, "\(report.joined(separator: "\n"))")
     }

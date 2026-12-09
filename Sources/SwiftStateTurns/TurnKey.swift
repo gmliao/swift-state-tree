@@ -14,17 +14,21 @@ import Foundation
 /// customizing equality.
 ///
 /// Conform with `@TurnKey`, which generates `static func ==` and `func hash(into:)` field by
-/// field (as the compiler's synthesis does, the same code at `-O`), writes the `PlainData`
-/// checks, and checks that every stored value, and a raw value, is a `TurnKey` itself. Because
-/// the macro declares the two members, a second `==` or `hash(into:)` for the type is a
-/// redeclaration the compiler refuses, in an extension or through a typealias, and a file-scope
-/// or protocol-default `==`, or `RawRepresentable`'s, never becomes the witness. One written in
-/// the declaration is refused by the macro with its own message. Outside this module the lint
-/// refuses a hand-written conformance.
+/// field (as the compiler's synthesis does, the same code at `-O`), each field through
+/// `TurnKeyCheck.equal` and `.hash` so only the field type's witnesses run, writes the
+/// `PlainData` checks, and checks that every stored value is a `TurnKey` itself. Because the
+/// macro declares the two members, a second `==` or `hash(into:)` for the type in an
+/// unconstrained extension, or through a typealias, is a redeclaration the compiler refuses;
+/// one in a constrained extension compiles but is never the witness (a generic key states
+/// `Hashable` on its declaration) and is never called by a key that holds this one. A
+/// file-scope or protocol-default `==`, or `RawRepresentable`'s, never becomes the witness. One
+/// written in the declaration is refused by the macro with its own message. Outside this module
+/// the lint refuses a hand-written conformance.
 ///
-/// Limit: a `hashValue` written in an extension compiles. The core's sets and dictionaries
-/// don't read it (they hash through `hash(into:)`); only code that reads `.hashValue` directly
-/// sees it.
+/// Limits, each a member written on purpose: a `hashValue` in an extension, seen only by code
+/// that reads `.hashValue` directly; and `_rawHashValue(seed:)` in an extension or a method marked
+/// `@_implements(Hashable, hash(into:))`, both underscored, which the core's sets and dictionaries
+/// do call.
 ///
 /// Floating-point values aren't keys: `Double.nan != Double.nan`, so a key holding one wouldn't
 /// equal itself.
@@ -34,11 +38,12 @@ public protocol TurnKey: PlainData, Hashable, Sendable {
 }
 
 /// Generates `==` and `hash(into:)` and writes the `TurnKey` conformance (with `PlainData`'s
-/// checks) and one check per stored property, associated value and raw value, which fails to
+/// checks) and one check per stored property and associated value, which fails to
 /// compile unless that value's type is a `TurnKey`. Refuses a hand-written `==`,
-/// `hash(into:)` or `hashValue` among the members. A generic type gets `where T: TurnKey` for
-/// each parameter a stored value names; its generated members compare fields under the
-/// declaration's own constraints, as a synthesized conformance would.
+/// `hash(into:)`, `hashValue` or `_rawHashValue` among the members, and a `lazy` property. A
+/// generic type states `Hashable` on its declaration and gets `where T: TurnKey` for each
+/// parameter a stored value names; its generated members compare fields under the declaration's
+/// own constraints, as a synthesized conformance would.
 @attached(member, names: named(==), named(hash(into:)))
 @attached(extension, conformances: PlainData, TurnKey, names: named(_plainDataCheck), named(_turnKeyCheck))
 public macro TurnKey() = #externalMacro(module: "SwiftStateTurnsMacros", type: "TurnKeyMacro")
@@ -53,6 +58,17 @@ public enum TurnKeyCheck {
     /// whose type isn't a `TurnKey`.
     @available(*, unavailable, message: "a turn key's stored value must be a TurnKey: add @TurnKey to its struct or enum (a type with a hand-written == or hash can't be one); Double and Float aren't keys")
     public static func field<T>(_: T) {}
+
+    /// The generated `==`'s comparison of one field: a generic function, so it reaches only the
+    /// field type's `Equatable` witness, never a more specific `==` in scope at the key (a
+    /// constrained extension's, a file-scope one on `Key?`) (#1180).
+    @inlinable @inline(__always)
+    public static func equal<T: Equatable>(_ lhs: T, _ rhs: T) -> Bool { lhs == rhs }
+
+    /// The generated `hash(into:)`'s hashing of one field, through the field type's witness, never
+    /// a `Hasher.combine` overload in scope at the key (#1180).
+    @inlinable @inline(__always)
+    public static func hash<T: Hashable>(_ value: T, into hasher: inout Hasher) { hasher.combine(value) }
 }
 
 // The standard key types. Their `==` and `hash` are the standard library's, which agree.

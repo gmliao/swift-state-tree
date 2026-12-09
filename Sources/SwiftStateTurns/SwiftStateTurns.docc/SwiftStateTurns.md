@@ -29,7 +29,7 @@ An effect's result, a deadline or a timer comes back as a new input. Each entry 
 
 `@PlainData` checks at compile time that a machine stores only plain values, so a step can't call through anything it holds. Only a `PlainData` machine can be run (``TurnCore/init(_:queueLimit:maxReleasesPerBatch:clock:)``).
 
-A machine's `Key`, `BarrierKey` and `FollowUpSlot` are ``TurnKey``s: plain data whose `==` and `hash` are structural at every depth. `@TurnKey` generates them field by field and writes the conformance; a second `==` or `hash(into:)` for the key is a redeclaration the compiler refuses; the standard integer types, `String`, `Bool`, `Character`, and optionals, arrays and sets of keys are keys already. Normalize a value where it is made (lower-case a name) instead of customizing its equality.
+A machine's `Key`, `BarrierKey` and `FollowUpSlot` are ``TurnKey``s: plain data whose `==` and `hash` are structural at every depth. `@TurnKey` generates them field by field, through ``TurnKeyCheck``'s helpers, and writes the conformance; a second `==` or `hash(into:)` for the key in an unconstrained extension is a redeclaration the compiler refuses, and a generic key states `Hashable` on its declaration. The standard integer types, `String`, `Bool`, `Character`, ``PlainPair``, and optionals, arrays, contiguous arrays and sets of keys are keys already. Normalize a value where it is made (lower-case a name) instead of customizing its equality.
 
 ## How it's tested
 

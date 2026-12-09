@@ -1,7 +1,8 @@
 // expect: compiles
 import SwiftStateTurns
 
-// The control (#1169): keys with synthesized equality, at every depth.
+// The control (#1169, #1180): keys whose == and hash @TurnKey generates, at every depth, built
+// with warnings as errors.
 @TurnKey
 struct RoomName: Hashable, Sendable {
     let name: String
@@ -16,9 +17,41 @@ enum RoomKey: Hashable, Sendable {
     case pair(PlainPair<String, Int>)
 }
 
-// A raw-value key whose raw value is a key.
+// A raw-value key: its raw value isn't part of its equality.
 @TurnKey
-enum Channel: String, Hashable, Sendable { case lobby, game }
+enum Channel: String, Hashable, Sendable { case lobby = "lobby", game }
+
+// Shapes whose generated members must compile clean: cases inside #if, one active case, a
+// caseless enum, an empty struct, public and package keys, a key in a public extension.
+@TurnKey
+enum Flagged: Hashable, Sendable {
+    #if DEBUG
+    case debug(Int)
+    #else
+    case release
+    #endif
+}
+
+@TurnKey
+enum OnlyOne: Hashable, Sendable { case one(String) }
+
+@TurnKey
+enum NoCases: Hashable, Sendable {}
+
+@TurnKey
+struct NoFields: Hashable, Sendable {}
+
+@TurnKey
+public struct PublicKey: Hashable, Sendable { public let raw: Int }
+
+@TurnKey
+package enum PackageKey: Hashable, Sendable { case a, b(Int) }
+
+public enum Outer {}
+public extension Outer {
+    @TurnKey
+    struct Inner: Hashable, Sendable { public let raw: String }
+}
 
 // A generic type that is plain data for more parameters than it is a key for.
 @PlainData

@@ -16,7 +16,7 @@ public protocol TurnMachine: Sendable {
     associatedtype Effect: Sendable
     /// What a step leaves for the adopter's synchronous `flush`.
     associatedtype Output
-    /// A key's `==` and `hash` are the compiler's, at every depth (`TurnKey`, #1169).
+    /// A key's `==` and `hash` are `@TurnKey`'s, structural at every depth (`TurnKey`, #1169).
     associatedtype Key: TurnKey
     associatedtype Reply: Sendable
     /// A synchronous collaborator's questions, answered as a step (`TurnActor.query`).

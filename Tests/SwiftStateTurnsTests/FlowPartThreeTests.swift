@@ -3,8 +3,9 @@ import Foundation
 import Testing
 
 // #1157 (D47, D48): part 3 of an engine step (after the final check) runs no host predicate
-// at the barrier seam (the key's `==` and `hash` may run there: a `TurnKey`'s are the
-// compiler's, D47 as decided; extra key calls are the benches' to catch, #1180), and after a recorded failure no entry runs a seam or reads a definition.
+// at the barrier seam (the key's `==` and `hash` may run there: a `TurnKey`'s are generated
+// and structural, D47 as decided; extra key calls are the benches' to catch, #1180), and after
+// a recorded failure no entry runs a seam or reads a definition.
 // The cases began as Codex's design probes on #1157, all red at fdb3b6a2.
 //
 // The witnesses are a meter the host's code reports to: a release predicate, the definitions, the drain predicate, the caller's flag and the final
@@ -199,7 +200,7 @@ struct FlowPartThreeTests {
     }
 
     @Test("The end's walk takes an intact wait itself, on the commit and on the settlement", arguments: [false, true])
-    func endWalkRunsNoKeyCodeAfterTheCheck(settles: Bool) async throws {
+    func endWalkTakesAnIntactWait(settles: Bool) async throws {
         let actor = MeteredFlowActor()
         let call = park(actor)
         try #require(await actor.fixture.reach("barrier wait #1"))
@@ -223,7 +224,7 @@ struct FlowPartThreeTests {
     }
 
     @Test("A caller's wake takes its key's waits and files the peer's again")
-    func wakeRunsNoKeyCodeAfterTheCheck() async throws {
+    func wakeTakesAndFilesAgain() async throws {
         let actor = MeteredFlowActor()
         let first = park(actor)
         try #require(await actor.fixture.reach("barrier wait #1"))
@@ -353,13 +354,16 @@ struct FlowPartThreeTests {
     }
 
     @Test("After a recorded failure a later begin leaves the parked caller to the end, which answers the failure")
-    func recordedFailureRunsNoKeyCodeInALaterBegin() async throws {
+    func recordedFailureLeavesAParkedCallerInALaterBegin() async throws {
         let actor = MeteredFlowActor()
         let call = park(actor)
         try #require(await actor.fixture.reach("barrier wait #1"))
         await actor.recordFailure()
         try #require(await actor.failure == "first failure")
         await actor.send(.measured { host, turn in host.flowBegin(1, caller: nil, value: 0, &turn) })
+        // The begin answered nobody: the parked caller still waits, for the end.
+        #expect(await actor.unanswered == 1)
+        #expect(actor.behavior.meter.snapshot.definitions == 0)
         await actor.end()
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
