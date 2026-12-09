@@ -1,5 +1,6 @@
 import Foundation
-import SwiftStateTurns
+// `@testable`: #1213's cases read the core's mirror of the engine's retiring requests.
+@testable import SwiftStateTurns
 import SwiftStateTurnsTesting
 import Testing
 
@@ -1889,5 +1890,127 @@ extension FlowEngineRuleTests {
         #expect(await actor.barrierWaiters == 0)
         #expect(await actor.flows.isEmpty)
         await actor.send(.end)
+    }
+}
+
+// Review r3 on #1213, from Codex's probes (r1213r3).
+extension FlowEngineRuleTests {
+    @Test("#1213: the end retires a request staged in the same step, before its worker launches; either return empties the core's mirror",
+          arguments: [false, true], [false, true])
+    func theEndRetiresAStagedRequest(failingEnd: Bool, returnsNil: Bool) async throws {
+        let f = Fixture()
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "staged work", value: 7, acts: true,
+                                            returnsNil: returnsNil ? .afterAct : .never) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([intake(), link])], fixture: f, holdReturn: { _ in
+            f.open("staged worker can return")
+            await f.wait("release staged worker")
+        })
+        defer { f.open("staged work"); f.open("release staged worker") }
+        let id = RequestID(raw: 1)
+        await actor.send(.hostStep { model, turn in
+            model.flowBegin(0, caller: nil, value: 7, &turn)
+            #expect(turn.core.rt.effects.map(\.request) == [id])
+            #expect(turn.core.workers.isEmpty)
+            if failingEnd { turn.behavior.board.fail("end failed") }
+            model.flowEndAll(&turn)
+            #expect(turn.core.rt.flowRetiring == [id])
+            #expect(turn.core.workers.isEmpty)
+        })
+        try #require(await f.reach("staged worker can return"))
+        #expect(await actor.acts == [false])
+        #expect(await actor.flowRetiring == [id])
+        #expect(await actor.flows.landFailure == (failingEnd ? "end failed" : nil))
+        f.open("release staged worker")
+        try #require(await f.reach(returnsNil ? "nil returned" : "late #1"))
+        #expect(await actor.flowRetiring.isEmpty)
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.model.abandonments == (returnsNil
+            ? ["RequestID(raw: 1): keyEnded host", "RequestID(raw: 1): noResult flow"]
+            : ["RequestID(raw: 1): keyEnded host"]))
+    }
+
+    @Test("#1213: a replay rebuilds the core's mirror when the end's mail wins over a flow's nil")
+    func aReplayRebuildsTheMirror() async throws {
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "replay work", value: 7, returnsNil: .always) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let definitions = [definition([intake(), link])]
+        let live = FlowProbeActor(definitions)
+        await live.recordMail()
+        try await runMirrorReplay(live, replaying: false)
+        let tape = await live.recordedMail
+        try #require(tape.count == 1)
+        let replay = FlowProbeActor(definitions)
+        await replay.replay(tape)
+        try await runMirrorReplay(replay, replaying: true)
+        await replay.finishReplay()
+        #expect(await replay.replayDivergences.isEmpty)
+    }
+
+    private func runMirrorReplay(_ actor: FlowProbeActor, replaying: Bool) async throws {
+        let f = actor.fixture
+        defer { f.open("replay work"); f.open("release mail wake") }
+        await actor.send(.trigger(definition: 0, value: 7))
+        try #require(await f.reach("at replay work"))
+        // On replay the nil is again the entry that takes the staged end.
+        let post = replaying ? nil : Task {
+            await actor.postForTesting(.end, afterAppend: {
+                f.open("replay end appended")
+                await f.wait("release mail wake")
+            })
+        }
+        if post != nil { try #require(await f.reach("replay end appended")) }
+        f.open("replay work")
+        try #require(await f.reach("nil returned"))
+        #expect(await actor.model.abandonments == ["RequestID(raw: 1): keyEnded host", "RequestID(raw: 1): noResult flow"])
+        #expect(await actor.flowRetiring.isEmpty)
+        #expect(await actor.flows.isEmpty)
+        f.open("release mail wake")
+        if let post { #expect(await post.value) }
+    }
+
+    @Test("#1213: an open nil whose completion's entry boundary takes the end's mail leaves no entry in the core's mirror",
+          arguments: [false, true])
+    func anOpenNilThenTheEndsMail(failingEnd: Bool) async throws {
+        let f = Fixture()
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, _ in ProbeRequest(gate: "boundary work", value: 7, acts: true, returnsNil: .afterAct) },
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([definition([intake(), link])], fixture: f, holdReturn: { _ in
+            f.open("at nil completion")
+            await f.wait("release nil completion")
+        })
+        defer { f.open("boundary work"); f.open("release nil completion") }
+        await actor.send(.trigger(definition: 0, value: 7))
+        f.open("boundary work")
+        try #require(await f.reach("at nil completion"))
+        #expect(await actor.acts == [true])
+        #expect(await actor.turnStats.openRequests == 1)
+        await actor.postEndAtNextBoundary(failing: failingEnd)
+        f.open("release nil completion")
+        try #require(await f.reach("abandoned noResult #1"))
+        #expect(await actor.model.abandonments == ["RequestID(raw: 1): noResult flow"])
+        #expect(await actor.flows.landFailure == (failingEnd ? "end failed" : nil))
+        #expect(await actor.flows.retiring.isEmpty)
+        #expect(await actor.flowRetiring.isEmpty, "the end's walk retired the request after its nil, and the core kept it")
+    }
+}
+
+private extension FlowProbeActor {
+    /// The core's mirror of the engine's retiring requests (#1213).
+    var flowRetiring: Set<RequestID> { core.rt.flowRetiring }
+
+    /// Posts the end's mail at the next entry boundary, once (#1213).
+    func postEndAtNextBoundary(failing: Bool) {
+        core.hooks.onEntryBoundaryForTesting = { [unowned self] in
+            core.hooks.onEntryBoundaryForTesting = nil
+            if failing { board.fail("end failed") }
+            #expect(post(.end))
+        }
     }
 }

@@ -1136,6 +1136,10 @@ extension FlowHost {
     /// `handleAbandoned`'s forward. True: the request was a flow's.
     @discardableResult
     package mutating func flowAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<Self>) -> Bool {
+        // A `.noResult`'s worker has returned: the core's mirror of `retiring` drops it on every
+        // path, including a walk that retired the request between its completion and this step
+        // (#1213, Review r3: end mail taken at the completion's entry boundary).
+        if why == .noResult, !mutant(.lateNilIgnored) { turn.core.rt.flowRetiring.remove(request) }
         guard let seam = flows.inFlight[request] else {
             // A late nil (#1213): the worker of a request already closed returned no input, so
             // no late result will take its retiring entry; it leaves here, and no exit runs.
