@@ -1203,6 +1203,14 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             )
             logger.warning("Join denied: session=\(sessionID.rawValue)")
 
+        case .failure(let flipFailure as JoinFlipError):
+            // The admission ended before the join's end registered it, and what ended it is the
+            // join's answer (a teardown: the land is closing; a supersede; a flip timeout or an
+            // overflow). Before the hand-off to the budget's expiry below: the expiry would
+            // send the answer with no connection generation, and on the flip's own path an
+            // admitted join is never handed to it.
+            await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID)
+
         case .failure(let error):
             let (errorCode, errorMessage) = (error as? JoinError).map(Self.joinErrorResponse)
                 ?? (ErrorCode.joinDenied, "\(error)")
@@ -1464,6 +1472,17 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             failure = .onJoinFailed
         }
         guard isCurrent(sessionID, attempt: attempt) else { return }
+        await answerFlipFailure(failure, requestID: pending.requestID, adapter: pending.adapter, sessionID: sessionID, clientID: clientID)
+    }
+
+    /// Answers a join whose flip failed: every arm of the failure, with the connection the
+    /// failure is about. Called in a segment that checked the attempt is current, by the flip's
+    /// waiter (`awaitFlip`) and by the join's handler when the admission itself throws the
+    /// failure: an admission that ended between the keeper's admitting step and the join's end
+    /// (#1097, I1) is answered with what ended it, as the flip's waiter would have answered.
+    private func answerFlipFailure(
+        _ failure: JoinFlipError, requestID: String, adapter: TransportAdapter<State>, sessionID: SessionID, clientID: ClientID
+    ) async {
         // The connection this failure is about, read in the segment of the check: the final
         // frame's close below must not reach a later connection under the same ID. A supersede
         // before it removes the adapter's own record of the generation (#911).
@@ -1485,7 +1504,6 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             "reason": .string("\(failure)"),
             "phase": .string(failure == .timeout ? JoinTimeoutPhase.flip.phrase : "-"),
         ])
-        let requestID = pending.requestID
         if case .timeout = failure { joinTimeoutMetrics.noteTimedOut(.flip) }
         switch failure {
         case .disconnected:
@@ -1509,7 +1527,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // the close behind it, so the close can't overtake it (handed to the connection
             // within `JoinFlipConfig.finalFrameCloseTimeout`).
             if let errorData = joinErrorData(requestID: requestID, code: code, message: message) {
-                await pending.adapter.sendFinalFrameAndClose(errorData, kind: .text, to: sessionID, generation: connectionGeneration)
+                await adapter.sendFinalFrameAndClose(errorData, kind: .text, to: sessionID, generation: connectionGeneration)
             } else {
                 await transport.closeSession(sessionID, with: .normal, generation: connectionGeneration)
             }
@@ -1518,7 +1536,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // unbound above, so the disconnect the close causes doesn't reach the adapter. A
             // retry is a new session. With the connection's generation: a later connection the
             // adapter registered under the ID keeps its state (#911).
-            await pending.adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
+            await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
         }
         await holds.at(.flipFailureHandled)
     }
