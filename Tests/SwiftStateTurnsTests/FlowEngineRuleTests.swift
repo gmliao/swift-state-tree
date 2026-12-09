@@ -970,8 +970,8 @@ struct FlowEngineRuleTests {
         #expect(await answer(task) == "\(ProbeRefusal.landShuttingDown)")
     }
 
-    @Test("D20: a caller's cancel during an act's hold doesn't close the fence: the act runs, none is counted refused, and the result's seam answers the cancel")
-    func aCancelDuringTheHoldDoesNotRefuseTheAct() async throws {
+    @Test("#1181: a caller's cancel during an act's hold refuses the act; the result's seam answers the cancel")
+    func aCancelDuringTheHoldRefusesTheAct() async throws {
         let actor = FlowProbeActor([heldAct()])
         let task = call(actor, 1, .cancelsCall)
         try #require(await actor.fixture.reach("at g1"))
@@ -982,9 +982,9 @@ struct FlowEngineRuleTests {
         #expect(await actor.pendingWork(.requests) == 1)
         actor.fixture.open("act release")
         try #require(await actor.fixture.reach("acted 1"))
-        #expect(await actor.acts == [true])
-        #expect(actor.fixture.isOpen("act body f1"))
-        #expect(await actor.staleActsRefused == 0)
+        #expect(await actor.acts == [false])
+        #expect(!actor.fixture.isOpen("act body f1"))
+        #expect(await actor.staleActsRefused == 1)
         try #require(await actor.fixture.reach("result #1"))
         let witness = await actor.takeSeamWitness()
         #expect(witness.passages.map { "\($0.entry) \($0.verdict)" } == ["result cancelled"])
@@ -1025,3 +1025,43 @@ struct FlowEngineRuleTests {
         #expect(await answer(first) == "landShuttingDown")
     }
 }
+
+// The audit of the merged engine (2026-12-09, job 20): each case was red on main at 354f8fbe.
+#if DEBUG
+extension FlowEngineRuleTests {
+    @Test("#1181: a caller cancelled before its flow begins reaches no link, and is answered by the cancel")
+    func audit20CancelledBegin() async throws {
+        let actor = FlowProbeActor([definition([insert])])
+        let task = Task { try await actor.sendAndWait(.beginCancelled(7), cancellation: .ignoresCancel) }
+        #expect(await answer(task) == "cancelled")
+        #expect(await actor.committed.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1182: a refused validate link doesn't take the scope from the instance that holds it")
+    func audit20RefusedClaim() async throws {
+        let refuse: FlowLink<FlowProbeMachine> = .validate("intake", supersedes: { _ in FlowScope("p") },
+            takesHold: nil, decision: FlowDecision(validate: { _, _ in .refuse(ProbeRefusal.refused(2)) },
+                                                    apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([joinFlow(gate: false, scope: "p"), definition([refuse])])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("at g1"))
+        _ = await answer(call(actor, 2, definition: 1))
+        actor.fixture.open("g1")
+        #expect(await answer(first) == "success 1")
+        await actor.send(.end)
+    }
+
+    @Test("#1181: a worker's act after its caller's cancel doesn't run")
+    func audit20CancelledWorkerAct() async throws {
+        let actor = FlowProbeActor([joinFlow(gate: false, acts: true)])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        try #require(await cancelIgnoringCaller(of: 7, actor))
+        actor.fixture.open("g7")
+        #expect(await answer(task) == "cancelled")
+        #expect(!actor.fixture.isOpen("act body f1"))
+        await actor.send(.end)
+    }
+}
+#endif

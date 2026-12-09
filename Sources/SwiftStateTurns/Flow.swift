@@ -344,6 +344,13 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let wakeIgnoresFailure = FlowMutations(rawValue: 1 << 19)
     /// A begin on an ended core runs its links (Review's round 2 on #1118).
     package static let beginRunsAfterEnd = FlowMutations(rawValue: 1 << 20)
+    /// `liveCallerCancel`: a begin runs link 0 for a caller that is already cancelled (#1181).
+    package static let beginIgnoresCancel = FlowMutations(rawValue: 1 << 21)
+    /// `liveCallerCancel`: a worker's act doesn't read its caller's cancel (#1181).
+    package static let actIgnoresCancel = FlowMutations(rawValue: 1 << 22)
+    /// A `.validate` link stages its scope's claim before its decision, so a refusal still
+    /// commits it (#1182).
+    package static let claimBeforeDecision = FlowMutations(rawValue: 1 << 23)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -805,6 +812,15 @@ extension FlowHost {
             finishStep(&staging, &turn)
             return
         }
+        // Link 0 makes the flow's first effect, so it is a seam that reads the caller's cancel
+        // (§4.2 check 4, #1181): a caller cancelled before its flow begins reaches no link. A
+        // halted or ended land answers first (above). The drain isn't read here: a begin on a
+        // draining land is the host's to refuse, as today.
+        if callerCancelled(record, &turn), !mutant(.beginIgnoresCancel) {
+            exit(record, id, .cancelled, &staging, &turn)
+            finishStep(&staging, &turn)
+            return
+        }
         if !rule(.stageUntilCommit) {
             // Rev 0.3.3: the key starts now, so part 1 can file at once.
             turn.start(Self.flowKey(id))
@@ -1214,15 +1230,22 @@ extension FlowHost {
 
     /// The caller's cancel, read at the seam that acts on it.
     func callerCancelled(_ record: FlowRecord<Self>, _ turn: inout Turn<Self>) -> Bool {
+        callerCancelled(record, core: turn.core)
+    }
+
+    /// The caller's cancel (§4.2 check 4), commit-aware: past the commit link it is never read.
+    /// The one predicate every seam that makes an effect reads, a worker's act included, which
+    /// reads it through `core.read` between steps (#1181).
+    func callerCancelled(_ record: FlowRecord<Self>, core: TurnCore<Self>) -> Bool {
         guard let caller = record.caller else { return false }
-        let definition = Self.flowDefinitions(turn.behavior)[record.definition]
+        let definition = Self.flowDefinitions(core.behavior)[record.definition]
         if let commit = definition.commitLink, record.link > commit { return false }
-        if flowCallerFlag(caller, turn.behavior) { return true }
+        if flowCallerFlag(caller, core.behavior) { return true }
         guard rule(.liveCallerCancel) else { return record.releasedCancelled }
         #if DEBUG
-        if mutant(.flagOnlyCancel) { return turn.callerCancelFlag(caller) }
+        if mutant(.flagOnlyCancel) { return core.isCancelled(caller) }
         #endif
-        return !turn.callerWaits(caller)
+        return !core.callerWaits(caller)
     }
 
     /// The seam checks in one order (§4.2): drain, superseded, then the cancel and a failed
@@ -1293,14 +1316,20 @@ extension FlowHost {
         // `.validate` link runs once, and the builder refuses a flow with two claiming links
         // (`flowClaimsError`, D46), so only a hand-built definition with two reaches this a
         // second time, and it keeps the first.
-        if let supersedes, record.scope == nil {
-            let scope = supersedes(input)
-            record.scope = scope
-            staging.claims.append((scope, id))
+        // The claim is staged only when the link accepts (#1182): a refused link supersedes
+        // nobody. Its scope comes from the link's input, read before `apply` replaces the value.
+        let claim = record.scope == nil ? supersedes.map { $0(input) } : nil
+        if let claim, mutant(.claimBeforeDecision) {
+            record.scope = claim
+            staging.claims.append((claim, id))
         }
         switch decision.run(&self, input) {
         case .success(let value):
             record.value = value
+            if let claim, !mutant(.claimBeforeDecision) {
+                record.scope = claim
+                staging.claims.append((claim, id))
+            }
             if let takesHold { staging.provisionalHolds.append((id, takesHold)) }
             return nil
         case .failure(let error):
@@ -1948,10 +1977,20 @@ extension TurnActor where M: FlowHost {
     /// key still at the seam's generation), since the core closes a request before the step
     /// that updates the table, and a caller between steps can see that gap.
     package func flowAct(_ seam: FlowSeam, _ body: () -> Void) -> Bool {
-        let (current, mirrorOnly, skipsBody) = core.read {
-            ($0.flowCurrentRequest(seam), $0.mutant(.actReadsMirrorOnly), $0.mutant(.actSkipsBody))
+        let core = core
+        let (current, cancelled, mirrorOnly, skipsBody) = core.read { machine in
+            (machine.flowCurrentRequest(seam),
+             machine.flows.records[seam.instance].map { machine.callerCancelled($0, core: core) } ?? false,
+             machine.mutant(.actReadsMirrorOnly), machine.mutant(.actSkipsBody))
         }
         guard let request = current else {
+            core.staleActsRefused += 1
+            return false
+        }
+        // The act makes the request's effect, so it reads the caller's cancel too (§4.2 check
+        // 4, #1181): a cancelled caller's request stays open, and its result's seam answers the
+        // cancel, but nothing acts for it. Past the commit link the cancel isn't read.
+        if cancelled, !core.read({ $0.mutant(.actIgnoresCancel) }) {
             core.staleActsRefused += 1
             return false
         }
@@ -1968,9 +2007,9 @@ extension TurnActor where M: FlowHost {
     /// `flowAct` behind a test's hold (plan §4.4): the hold is awaited first, and the fence is
     /// read after it, in the same segment as the body. A wait goes before the check it would
     /// otherwise outlive: what lands during the hold (a superseding begin, the land's end) is
-    /// read by the fence. A caller's cancel alone isn't: its request stays open until the
-    /// result's seam, which answers the cancel, so the act runs. Debug builds only: production
-    /// acts have no hold.
+    /// read by the fence, and so is a caller's cancel (#1181): its request stays open until the
+    /// result's seam, which answers the cancel, but the act doesn't run. Debug builds only:
+    /// production acts have no hold.
     package func flowAct(_ seam: FlowSeam, before hold: @Sendable () async -> Void, _ body: @Sendable () -> Void) async -> Bool {
         await hold()
         return flowAct(seam, body)

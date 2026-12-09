@@ -53,6 +53,8 @@ struct FlowProbeMachine: FlowHost {
         /// A begin as a control input: it still steps after `.end` (the core takes control inputs
         /// after `endAll`), so a test can begin a flow on an ended core.
         case beginControl(definition: Int, value: Int)
+        /// A begin of definition 0 whose caller is marked cancelled first (#1181).
+        case beginCancelled(Int)
         /// A flow with no caller (a trigger): nobody is answered.
         case trigger(definition: Int, value: Int)
         /// A typed flow's begin through its start (`FlowSet.add`): a caller's, and a trigger's.
@@ -128,6 +130,10 @@ struct FlowProbeMachine: FlowHost {
             turn.behavior.board.event("begun")
         case .beginControl(let definition, let value):
             flowBegin(definition, caller: turn.input, value: value, &turn)
+        case .beginCancelled(let value):
+            guard let caller = turn.input else { return }
+            turn.behavior.board.cancel(caller)
+            flowBegin(0, caller: caller, value: value, &turn)
         case .trigger(let definition, let value):
             flowBegin(definition, caller: nil, value: value, &turn)
         case .call(let start, let value):
