@@ -575,8 +575,9 @@ struct JoinTakeoverStep6Tests {
 
     /// The other half: that firing is spent. When the takeover then ends without inserting
     /// (its caller cancels while it waits for the leave's tick), the room is empty with no
-    /// reservation, and the reservation's end starts the timer over.
-    @Test("a sole player's takeover abandoned after the empty-room timer fired: the timer starts over at the reservation's end, and the land is destroyed")
+    /// reservation, and the timer starts over once the kick's leave ends too: its OnLeave
+    /// applies in the next tick (#1167: a leave in flight holds the room like a reservation).
+    @Test("a sole player's takeover abandoned after the empty-room timer fired: the timer starts over once the kick's OnLeave applies, and the land is destroyed")
     func emptyRoomTimerStartsOverAfterAnAbandonedTakeover() async throws {
         let holds = TakeoverTimerHolds()
         defer { holds.later.open() }
@@ -590,6 +591,10 @@ struct JoinTakeoverStep6Tests {
         } catch {
             Issue.record("the cancelled takeover threw \(error)")
         }
+        #expect(!keeper.isDraining, "the land drained with the kick's OnLeave still queued")
+        // The kick's OnLeave applies: the last leave in flight ends.
+        await keeper.stepTickOnce()
+        #expect(await keeper.currentState().left.count == 1, "the kick's OnLeave never applied")
         // A second timer. Its firing is held, so the slot is read with the timer still in it:
         // once the firing drains the land, the drain's start empties the slot.
         guard await holds.later.waitForArrivals(1) else {
@@ -686,8 +691,9 @@ struct JoinTakeoverStep6Tests {
         await keeper.forceShutdown()
     }
 
-    /// One ignored firing, two reservations: the restart waits for the last one's end.
-    @Test("two takeovers abandoned after one ignored firing of the empty-room timer: the first one's end arms nothing, the last one's starts the timer over")
+    /// One ignored firing, two reservations: the restart waits for the last one's end, and for
+    /// the kicks' leaves to end (#1167): their OnLeave applies in the next tick.
+    @Test("two takeovers abandoned after one ignored firing of the empty-room timer: the first one's end arms nothing, the kicks' OnLeave tick after the last one starts the timer over")
     func emptyRoomTimerStartsOverOnlyAtTheLastReservationsEnd() async throws {
         let keeper = LandKeeper<TakeoverState>(
             definition: takeoverLand(tick: true, destroyAfter: .milliseconds(1)), initialState: TakeoverState(),
@@ -719,8 +725,12 @@ struct JoinTakeoverStep6Tests {
 
         second.cancel()
         _ = await second.result
+        #expect(await keeper.destroyTimerForTesting() == fired, "the last reservation's end armed a timer while the kicks' leaves are in flight")
+        #expect(!keeper.isDraining)
+        // The kicks' OnLeave inputs apply: the last leave in flight ends.
+        await keeper.stepTickOnce()
         // The restarted timer's firing is held, so the slot is read with the timer still in it.
-        try #require(await holds.later.waitForArrivals(1), "the last reservation's end didn't start the timer over: no second firing")
+        try #require(await holds.later.waitForArrivals(1), "the end of the last reservation and leave didn't start the timer over: no second firing")
         let restarted = try #require(await keeper.destroyTimerForTesting())
         #expect(restarted != fired, "the last reservation's end didn't start the timer over")
         #expect(!keeper.isDraining, "the land is draining before the restarted timer's firing was let go")

@@ -2971,6 +2971,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// and `shutdownIfIdle`'s emptiness check and drain flag are one synchronous segment.
     func destroyTimerFired(_ ticket: DestroyTicket) async {
         guard turnSide.destroyTicket === ticket else { return }
+        // A leave in flight or a reservation is a player not yet done with the room (#1167): the
+        // firing is spent, and the end of the last of them starts the timer over.
+        if model.players.isEmpty, !model.leavesInFlight.isEmpty || !model.rejoinReservations.isEmpty {
+            turnSide.destroyFiringIgnored = true
+            return
+        }
         await shutdownIfIdle(cause: .emptyTimeout)
     }
 
@@ -3466,6 +3472,9 @@ enum KeeperLeaveRequest: Sendable {
     /// The OnLeave input's turn, on a tickless land; L3 follows it.
     case awaitInputTurn(sequence: Int64)
     case done
+    /// The OnLeave was dropped because a drain started during its resolvers (#1167): the
+    /// caller gets `LandInputRejection.landClosed`, not a success.
+    case droppedByDrain
 }
 
 /// What the leave carries across its awaits: the outgoing entry, read in L1.
@@ -4978,6 +4987,19 @@ extension KeeperModel {
         fillActionSlot(behavior, &side, &outputs, sequence, with: outcome)
     }
 
+    /// A firing of the empty-room timer was ignored because a leave was in flight or a
+    /// reservation stood (#1097 step 6, #1167): that firing is spent, so when the last of them
+    /// ends the timer starts over if the room is empty. Only then: without an ignored firing,
+    /// the timer another path armed (or didn't) still answers.
+    mutating func rearmDestroyAfterIgnoredFiring(
+        _ behavior: KeeperBehavior,
+        _ side: inout KeeperTurnSide,
+        _ outputs: inout TurnOutputs
+    ) {
+        guard side.destroyFiringIgnored, leavesInFlight.isEmpty, rejoinReservations.isEmpty else { return }
+        scheduleDestroyIfNeeded(behavior, &side, &outputs)
+    }
+
     /// `scheduleDestroyIfNeeded` in a turn body: the decision inline, the timer's start staged
     /// (D15.1, through the side's keeper reference). A `cancelDestroy` before the flush stops it.
     mutating func scheduleDestroyIfNeeded(
@@ -5165,7 +5187,7 @@ extension KeeperModel {
             behavior.logger.warning("OnLeave dropped: the land started closing during its resolvers", metadata: [
                 "playerID": .string(capture.playerID.rawValue),
             ])
-            return .done
+            return .droppedByDrain
         }
 
         let pendingItem = KeeperPendingItem.lifecycle(
@@ -6576,6 +6598,8 @@ extension KeeperModel {
             // A lifecycle input can't fail: OnJoin and OnLeave don't throw (#586).
             if case let .lifecycle(lifecycle) = item {
                 applyLifecycleItem(behavior, &side, lifecycle, executingTickId: executingTickId, into: &applied)
+                // The leave's window ended at its apply: a firing ignored for it starts over.
+                if lifecycle.kind == .leave { rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
                 if lifecycle.kind == .join { joinResults.append(JoinInputResult(sequence: item.sequence)) }
                 outcomes[item.sequence] = .success(.none)
                 continue

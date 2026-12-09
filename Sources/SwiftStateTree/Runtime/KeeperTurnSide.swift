@@ -115,10 +115,11 @@ package struct KeeperTurnSide {
     /// The empty-land destroy timer's ticket (D15.1, D16), beside the job handles.
     var destroyTicket: DestroyTicket?
     /// The empty-room timer fired while a join's reservation stood for a player on its way
-    /// back in, and the firing did nothing (#1097 step 6). That firing is spent, so the end of
-    /// the last reservation starts the timer over when the room is still empty. Cleared by a
+    /// back in (#1097 step 6) or a leave was in flight (#1167), and the firing did nothing.
+    /// That firing is spent, so the end of the last of them starts the timer over when the room
+    /// is still empty. Cleared by a
     /// cancel and by a new arm: then a live timer, or a player, already answers for the room.
-    var destroyFiringIgnoredForReservation = false
+    var destroyFiringIgnored = false
     /// Where a staged destroy timer reports its firing, when not to the keeper reference: a core
     /// side's reference is empty by design, so the core's side sets this to send the core its
     /// `.destroyTimerFired` input (4d-5). Nil: the keeper's `destroyTimerFired`.
@@ -231,7 +232,7 @@ package struct KeeperTurnSide {
         if destroyTicket != nil { probe?("destroy-timer-cancelled") }
         destroyTicket?.cancel()
         destroyTicket = nil
-        destroyFiringIgnoredForReservation = false
+        destroyFiringIgnored = false
     }
 
     /// A new ticket in the slot; the old one's timer is cancelled.
@@ -239,7 +240,7 @@ package struct KeeperTurnSide {
         destroyTicket?.cancel()
         let ticket = DestroyTicket()
         destroyTicket = ticket
-        destroyFiringIgnoredForReservation = false
+        destroyFiringIgnored = false
         if keepsLastDestroyTicketForTesting { lastDestroyTicketForTesting = ticket }
         return ticket
     }
