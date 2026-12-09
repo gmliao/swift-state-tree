@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
 # Lessons enforced in CI instead of prose (CLAUDE.md § Coding Conventions):
 #
-#   task-sleep  `Task.sleep(for:` and `Task.sleep(until:` (also `Task<…>.sleep(…)`) in Sources/,
-#               except Sources/SwiftStateTree/Support/SafeTaskSleep.swift: `for:` crashes the Swift
-#               runtime on macOS release builds under load, and `until:` was not shown safe. Use
-#               `safeTaskSleep(for:)` or `safeTaskSleep(until:)`. Only a `Task` receiver is
-#               matched: a Swift `Clock`'s own sleep (`ContinuousClock().sleep(`) is not, and
-#               none exists in Sources/ today.
 #   format-s    a `%s` specifier (not `%%s`) in a `String(format:` call in Sources/ or Examples/:
 #               `%s` reads a C string pointer, and a Swift String there crashes release builds. Use
 #               `%@` or interpolation.
@@ -31,10 +25,8 @@
 
 set -euo pipefail
 
-TASK_SLEEP='Task(<[^>]*>)?\.sleep\((for|until):'
 # A `%` not escaped as `%%`: preceded by an even number of `%`.
 FORMAT_S='String\(format:.*([^%]|^)(%%)*%[-+ #0]*[0-9*]*(\.[0-9*]+)?s'
-SAFE_TASK_SLEEP='Sources/SwiftStateTree/Support/SafeTaskSleep.swift'
 
 # Runs one awk program of a rule over its stdin. When awk exits nonzero or writes to stderr (a
 # syntax error does both), it prints `lint-lessons: awk failed in <rule>` as a finding instead of
@@ -118,8 +110,6 @@ scan_ticket_after_await() {
 lint() {
   local root=$1 out
   out=$(
-    find "$root/Sources" -name '*.swift' -not -path "$root/$SAFE_TASK_SLEEP" -not -path '*/.build/*' -print0 2>/dev/null \
-      | scan "$root" task-sleep "$TASK_SLEEP"
     find "$root/Sources" "$root/Examples" -name '*.swift' -not -path '*/.build/*' -print0 2>/dev/null \
       | scan "$root" format-s "$FORMAT_S"
     find "$root/Sources/SwiftStateTreeTransport" -name '*.swift' -not -path '*/.build/*' -print0 2>/dev/null \
@@ -138,26 +128,18 @@ self_test() {
   local tmp out status
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' RETURN
-  mkdir -p "$tmp/seeded/Sources/A/Support" "$tmp/seeded/Sources/SwiftStateTree/Support" "$tmp/seeded/Examples/B/Sources"
+  mkdir -p "$tmp/seeded/Sources/A" "$tmp/seeded/Examples/B/Sources"
   cat > "$tmp/seeded/Sources/A/Bad.swift" <<'SWIFT'
-try await Task.sleep(for: .seconds(1))
 let a = String(format: "%s", name)
 let b = String(format: "%-27s|%.1f", name, x)
-// try await Task.sleep(for: .seconds(1)) and String(format: "%s") in a comment
-try await Task.sleep(for: .seconds(1)) // lint-allow: task-sleep
+// String(format: "%s") in a comment
 let c = String(format: "%@ %d", name, n)
 let d = String(format: "%.2f%%", x)
-try await Task<Never, Never>.sleep(for: .seconds(1))
-print("lint-allow: task-sleep"); try await Task.sleep(for: .seconds(1))
 let e = String(format: "100%%s", x)
 let f = String(format: "%%%s", name)
-try await Task.sleep(until: deadline, clock: .continuous)
-try await Task<Never, Never>.sleep(until: deadline, clock: .continuous)
-try await Task.sleep(until: deadline, clock: .continuous) // lint-allow: task-sleep
+let g = String(format: "%s", name) // lint-allow: format-s
 SWIFT
-  echo 'try await Task.sleep(for: .seconds(1))' > "$tmp/seeded/Sources/SwiftStateTree/Support/SafeTaskSleep.swift"
-  echo 'try await Task.sleep(for: .seconds(1))' > "$tmp/seeded/Sources/A/Support/SafeTaskSleep.swift"
-  printf '%s\n' 'try await Task.sleep(for: .seconds(1))' 'print(String(format: "%5s", s))' > "$tmp/seeded/Examples/B/Sources/main.swift"
+  printf '%s\n' 'print(String(format: "%5s", s))' > "$tmp/seeded/Examples/B/Sources/main.swift"
   mkdir -p "$tmp/seeded/Sources/SwiftStateTreeTransport"
   cat > "$tmp/seeded/Sources/SwiftStateTreeTransport/Tickets.swift" <<'SWIFT'
 func before(_ k: Int) async {
@@ -191,20 +173,14 @@ SWIFT
   echo 'func f() async { await g(); let t = tickets.issue(1) }' > "$tmp/seeded/Sources/A/OtherModule.swift"
   local expected
   expected=$(cat <<'OUT'
-Examples/B/Sources/main.swift:2: [format-s] print(String(format: "%5s", s))
-Sources/A/Bad.swift:1: [task-sleep] try await Task.sleep(for: .seconds(1))
-Sources/A/Bad.swift:2: [format-s] let a = String(format: "%s", name)
-Sources/A/Bad.swift:3: [format-s] let b = String(format: "%-27s|%.1f", name, x)
-Sources/A/Bad.swift:8: [task-sleep] try await Task<Never, Never>.sleep(for: .seconds(1))
-Sources/A/Bad.swift:9: [task-sleep] print("lint-allow: task-sleep"); try await Task.sleep(for: .seconds(1))
-Sources/A/Bad.swift:11: [format-s] let f = String(format: "%%%s", name)
-Sources/A/Bad.swift:12: [task-sleep] try await Task.sleep(until: deadline, clock: .continuous)
-Sources/A/Bad.swift:13: [task-sleep] try await Task<Never, Never>.sleep(until: deadline, clock: .continuous)
-Sources/A/Support/SafeTaskSleep.swift:1: [task-sleep] try await Task.sleep(for: .seconds(1))
+Examples/B/Sources/main.swift:1: [format-s] print(String(format: "%5s", s))
+Sources/A/Bad.swift:1: [format-s] let a = String(format: "%s", name)
+Sources/A/Bad.swift:2: [format-s] let b = String(format: "%-27s|%.1f", name, x)
+Sources/A/Bad.swift:7: [format-s] let f = String(format: "%%%s", name)
 Sources/SwiftStateTreeTransport/Tickets.swift:7: [ticket-after-await] let t = tickets.ticket(for: k) ?? tickets.issue(k)
 Sources/SwiftStateTreeTransport/Tickets.swift:10: [ticket-after-await] let e = await read(k); let t = tickets.issue(k)
 Sources/SwiftStateTreeTransport/Tickets.swift:26: [ticket-after-await] let t = tickets.issue(k)
-lint-lessons: 13 finding(s)
+lint-lessons: 7 finding(s)
 OUT
 )
   set +e; out=$(lint "$tmp/seeded"); status=$?; set -e
@@ -253,14 +229,14 @@ OUT
   # A file with a NUL byte or bytes that aren't valid UTF-8 gives the plain finding (Review of #1144),
   # not a "Binary file ... matches" line, an awk multibyte failure or a "grep failed".
   mkdir -p "$tmp/binary"
-  printf 'let a = 1\ntry await Task.sleep(for: .seconds(1))\n\0\n' > "$tmp/binary/NulElsewhere.swift"
-  printf 'try await Task.sleep(for: .seconds(1)) // \377\376\n' > "$tmp/binary/BadUtf8.swift"
-  printf 'try await Task.sleep(for: .seconds(1)) // a\0b\n' > "$tmp/binary/NulOnLine.swift"
+  printf 'let a = 1\nlet b = String(format: "%%s", s)\n\0\n' > "$tmp/binary/NulElsewhere.swift"
+  printf 'let b = String(format: "%%s", s) // \377\376\n' > "$tmp/binary/BadUtf8.swift"
+  printf 'let b = String(format: "%%s", s) // a\0b\n' > "$tmp/binary/NulOnLine.swift"
   local binary_name binary_line
   for binary_name in NulElsewhere:2 BadUtf8:1 NulOnLine:1; do
     binary_line=${binary_name#*:}; binary_name=${binary_name%%:*}
-    set +e; out=$(printf '%s\0' "$tmp/binary/$binary_name.swift" | scan "$tmp/binary" task-sleep "$TASK_SLEEP" 2>&1); status=$?; set -e
-    if [[ $(grep -c . <<<"$out") -ne 1 ]] || ! grep -q -F "$binary_name.swift:$binary_line: [task-sleep] try await Task.sleep(for: .seconds(1))" <<<"$out"; then
+    set +e; out=$(printf '%s\0' "$tmp/binary/$binary_name.swift" | scan "$tmp/binary" format-s "$FORMAT_S" 2>&1); status=$?; set -e
+    if [[ $(grep -c . <<<"$out") -ne 1 ]] || ! grep -q -F "$binary_name.swift:$binary_line: [format-s] let b = String(format: \"%s\", s)" <<<"$out"; then
       echo "lint-lessons self-test FAILED: $binary_name.swift didn't give its plain finding (exit $status)"; echo "$out"
       return 1
     fi

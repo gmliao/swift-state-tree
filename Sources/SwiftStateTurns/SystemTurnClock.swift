@@ -6,8 +6,7 @@
 ///
 /// Its sleep returns once `now` has reached the instant, never earlier unless its task is
 /// cancelled. A timed sleep can wake slightly early on some platforms, so the sleep reads the clock
-/// again after each wake and sleeps on for what is left. It sleeps with `Task.sleep(nanoseconds:)`,
-/// never `Task.sleep(for:)`, which can crash in macOS release builds under load.
+/// again after each wake and sleeps on for what is left.
 ///
 /// It compares instants by their order, never by the sign of their difference: a caller can pass
 /// any instant, near either end of the range, and a difference clamped there no longer measures
@@ -33,7 +32,7 @@ public struct SystemTurnClock: TurnClock {
                 ? Self.longestSleepNanoseconds
                 : min(UInt64(difference), Self.longestSleepNanoseconds)
             do {
-                try await turnsSafeSleep(nanoseconds: chunk)
+                try await Task.sleep(nanoseconds: chunk)
             } catch {
                 // The protocol's sleep doesn't throw: a cancelled sleep returns at once.
                 return

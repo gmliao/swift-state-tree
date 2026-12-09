@@ -294,7 +294,7 @@ swift test list
    - Optimizations can change behavior
    - Assertions may be removed
    - Memory layout can differ
-   - Example: `Task.sleep(for:)` crashes only in macOS release builds
+   - Example: `String(format: "%s", swiftString)` crashes only in release builds (see `Notes/solutions/2026-01-27-release-only-crashes-task-sleep-and-format-s.md`)
 
 2. **Always test in release mode** for:
    - Performance benchmarks
@@ -598,9 +598,9 @@ elif OS_TYPE == "Darwin":
 
 **Example:**
 ```python
-# Task.sleep crashes intermittently on macOS release builds
-# Root cause: Swift Concurrency runtime bug
-# Solution: Use safe wrapper (safeTaskSleep)
+# A release-only crash that shows up intermittently under load
+# Root cause: `String(format: "%s", swiftString)` (a C varargs mismatch)
+# Solution: string interpolation or `%@`
 ```
 
 ### Pattern 5: "Works in debug but fails in release"
@@ -731,11 +731,10 @@ try await safeTaskSleep(for: delay)  // ✅ Works in release
 **Debug Process:**
 1. Reproduce: `swift run -c release ServerLoadTest` → Crashes with SIGABRT
 2. Check crash logs: `*.ips` files show `swift_task_dealloc` in backtrace
-3. Search code: `grep "Task.sleep" Sources/` → Found usage
-4. Research: Web search confirms Swift Concurrency bug
-5. Root cause: `Task.sleep(for: Duration)` bug on macOS release builds
-6. Fix: Create `safeTaskSleep()` wrapper using `Task.sleep(nanoseconds:)`
-7. Verify: Test in both debug and release modes
+3. Search code: `grep "String(format:" Sources/ Examples/` → Found a `%s` with a Swift `String`
+4. Root cause: `%s` reads a C string pointer (the correction in the solutions note: no `Task.sleep` crash was ever reproduced, #1176)
+5. Fix: string interpolation or `%@`
+6. Verify: Test in both debug and release modes
 
 ---
 
