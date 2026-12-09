@@ -774,7 +774,15 @@ public actor WebSocketTransport: Transport {
     /// Sends single-session frames in order. A frame whose `connectionGeneration` is set and
     /// differs from the session's current connection is dropped: it was produced for a connection
     /// that has ended.
+    #if DEBUG
+    private var round4BeforeSend: (@Sendable () async -> Void)?
+    func round4HoldSend(_ hook: (@Sendable () async -> Void)?) { round4BeforeSend = hook }
+    #endif
+
     public func sendSessionFrames(_ frames: [SessionFrame]) async {
+        #if DEBUG
+        if let round4BeforeSend { await round4BeforeSend() }
+        #endif
         for frame in frames {
             logOutgoing(frame.data, target: .session(frame.sessionID))
             guard let queue = sessionQueues[frame.sessionID] else {

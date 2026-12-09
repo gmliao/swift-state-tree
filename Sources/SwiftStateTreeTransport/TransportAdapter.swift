@@ -1520,6 +1520,20 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             ticket = sessionTickets.issue(SessionLifeKey(sessionID))
             registrationTicketHolders[sessionID] = RegistrationTicketHolders(ticket: ticket, holders: 1)
         }
+        #if DEBUG
+        if let refuseBeforeDefer = round4RegistrationGuard[sessionID] {
+            // Emulate only the new gap and guard placement. Admission still runs normally.
+            if refuseBeforeDefer {
+                staleRegistrationRefusals += 1
+            } else {
+                await registerSessionCheckingKeeper(
+                    sessionID: sessionID, clientID: clientID, playerID: playerID, authInfo: authInfo,
+                    acceptedConnectionGeneration: acceptedConnectionGeneration, ticket: ticket
+                )
+            }
+            return
+        }
+        #endif
         do {
             try await enqueueMembership {
                 await self.registerSessionCheckingKeeper(
@@ -1553,6 +1567,24 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     private var registrationTicketHolders: [SessionID: RegistrationTicketHolders] = [:]
+    #if DEBUG
+    private var round4RegistrationGuard: [SessionID: Bool] = [:]
+    func round4ModelRegisterRefusal(_ sessionID: SessionID, beforeDefer: Bool) {
+        round4RegistrationGuard[sessionID] = beforeDefer
+    }
+    func round4RegistrationHolderCount(_ sessionID: SessionID) -> Int {
+        registrationTicketHolders[sessionID]?.holders ?? 0
+    }
+    func round4AdmittedGeneration(_ sessionID: SessionID) -> Epoch? {
+        if case .entry(let g) = membershipCoordinator.admittedTicket(for: sessionID) { return g }
+        return nil
+    }
+    // Exactly the body a split membership item would use. Main's public entry waits behind
+    // the whole join. Tests call this only with that join held past its intake.
+    func round4SplitGapDisconnect(_ sessionID: SessionID, client: ClientID) async {
+        await handleDisconnectQueued(sessionID: sessionID, clientID: client)
+    }
+    #endif
 
     /// One holder of `ticket` is done. The last one ends the ticket, unless the session is a
     /// member by now (a holder registered it; the ticket, or its renewal, is the session's).
@@ -1579,6 +1611,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     ) async {
         // In the segment that returns, whatever the outcome.
         defer { releaseRegistrationTicket(sessionID, queuedTicket) }
+        #if DEBUG
+        if round4RegistrationGuard[sessionID] == false {
+            staleRegistrationRefusals += 1
+            return
+        }
+        #endif
         // Checked after the keeper read: a teardown outside this queue can end the ticket
         // during the await. Then the land is gone, and the registration neither refuses nor
         // registers. A registration ahead of this one that rebound the session renewed the
@@ -2474,6 +2512,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         )
     }
 
+    #if DEBUG
+    private var round4AdmissionError: JoinFlipError?
+    func round4InjectAdmissionError(_ error: JoinFlipError) { round4AdmissionError = error }
+    #endif
+
     /// `admitJoin`, with the router attempt's `JoinAttemptEnd`: an admission whose attempt the
     /// budget's timeout ended is refused when it runs (#242).
     func admitJoin(
@@ -2488,6 +2531,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         attemptEnd: JoinAttemptEnd?
     ) async throws -> JoinResult? {
         await holds.at(.admitJoinEntry)
+        #if DEBUG
+        if let error = round4AdmissionError {
+            round4AdmissionError = nil
+            throw error
+        }
+        #endif
         // The membership queue orders the join's start and its end, and isn't held in between
         // (#1097, I1): the keeper's join can wait for a tick, and every other session's join,
         // disconnect and registration would wait behind it.
@@ -3906,6 +3955,18 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     package func expectAdmissionForTesting(_ sessionID: SessionID) {
         expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: nil, joinResponse: nil, joinDeadline: nil, joinAttempt: nil, attemptEnd: nil)
     }
+
+    #if DEBUG
+    func round3DecideLagClose(_ id: SessionID) {
+        endAndCloseSession(id, code: SessionClose.Code.slowConsumer, reason: "review lag decision")
+    }
+
+    func round2JoinFacts(_ id: SessionID) -> (expected: Bool, joining: Bool, waiter: Bool, ended: Bool, connected: Bool, registered: Bool) {
+        (expectedAdmissions[id] != nil, joiningSessions[id] != nil, joinWaiters[id] != nil,
+         endedSessions.contains(id), membershipCoordinator.connectedSessions.contains(id),
+         joiningSessions[id]?.inTurn?.transportRegistered == true)
+    }
+    #endif
 
     /// Tests: whether the adapter still holds a join attempt's bookkeeping for the session: its
     /// expected admission, and its member join attempt.

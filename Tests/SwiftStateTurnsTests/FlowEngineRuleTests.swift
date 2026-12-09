@@ -921,3 +921,53 @@ struct FlowEngineRuleTests {
         #expect(await answer(first) == "landShuttingDown")
     }
 }
+
+#if DEBUG
+extension FlowEngineRuleTests {
+    @Test("Round 2 D51: flowBegin return is not an intake commit acknowledgement")
+    func round2FlowBeginCanSettle() async {
+        let ran = Count()
+        let actor = FlowProbeActor([joinFlow(gateRuns: ran, scope: "p1")])
+        actor.board.fail("reject begin's final check")
+        let result = await answer(call(actor, 1))
+        #expect(ran.count == 1)
+        #expect(result == "\(FlowError.landFailed("reject begin's final check"))")
+        #expect(await actor.flows.settlements == 1)
+        #expect(await actor.flows.latest.isEmpty)
+        #expect(await actor.barrierWaiters == 0)
+        await actor.send(.end)
+    }
+
+    @Test("Round 2 D52: an already-ended caller must not reach intake apply")
+    func round2FlowBeginAlreadyCancelled() async {
+        let actor = FlowProbeActor([joinFlow(scope: "p1")])
+        actor.board.cancelBeforeBeginForRound2()
+        let task = call(actor, 1)
+        guard await actor.fixture.reach("begun #1") else { return }
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.latest.isEmpty)
+        await actor.send(.end)
+        #expect(await answer(task) == "cancelled")
+    }
+
+    @Test("Round 2 D53: refusing a scoped intake must not supersede its incumbent")
+    func round2RefusedIntakeClaim() async throws {
+        let scope = FlowScope("p1")
+        let incumbent = definition([intake(scope: "p1"), takeover(), insert], commitLink: 2)
+        let refusals = Count()
+        let refusal = definition([.validate("intake", supersedes: { _ in scope }, takesHold: nil, decision: FlowDecision(
+            validate: { _, _ in refusals.bump(); return .refuse(LateRefusal()) },
+            apply: { _, value, _ in value }))])
+        let actor = FlowProbeActor([incumbent, refusal])
+        let first = call(actor, 1)
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let (firstID, _) = try #require(await instance(of: 1, actor))
+        _ = await answer(call(actor, 2, definition: 1))
+        #expect(refusals.count == 1)
+        #expect(await actor.flows.latest[scope] == firstID)
+        await actor.send(.release("leave"))
+        #expect(await answer(first) == "success 1")
+        await actor.send(.end)
+    }
+}
+#endif

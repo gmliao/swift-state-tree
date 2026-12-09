@@ -888,7 +888,15 @@ extension KeeperModel {
         case let .leave(who):
             let caller = turn.input
             let request = step(behavior, store) { m, side, outputs in
-                m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
+                #if DEBUG
+                if case .entry(let g) = who.ticket {
+                    return m.leaveBegin(
+                        behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID,
+                        sessionID: who.sessionID, entryGeneration: g, useEntryIdentity: true
+                    )
+                }
+                #endif
+                return m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
             }
             leaveDrive(behavior, store, &turn, request, .reply(caller))
         case let .leaveStepped(capture, continuation, result):

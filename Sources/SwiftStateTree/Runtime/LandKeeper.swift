@@ -2112,6 +2112,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         try await leave(playerID: playerID, clientID: clientID, sessionID: sessionID, entryGeneration: nil)
     }
 
+    #if DEBUG
+    // Probe-only envelope for the proposed leaveEntry. No separate read before the leave turn.
+    package func round4LeaveEntry(playerID: PlayerID, generation: Epoch) async throws {
+        guard let liveTurns else { preconditionFailure("The probe uses a live keeper") }
+        await liveTurns.startOwned()
+        try await liveTurns.leave(playerID: playerID, clientID: ClientID("unused"),
+                                  sessionID: SessionID("unused"), ticket: .entry(generation))
+    }
+    #endif
+
     /// The leave, applying only to the entry of `entryGeneration` when given: a join's kick
     /// names the entry it decided to kick (#860), since the leave can suspend at its hold before
     /// its checks, and a replacement with the same client and session IDs may hold the slot by
@@ -5074,7 +5084,8 @@ extension KeeperModel {
         playerID: PlayerID,
         clientID: ClientID,
         sessionID: SessionID?,
-        entryGeneration: Epoch? = nil
+        entryGeneration: Epoch? = nil,
+        useEntryIdentity: Bool = false
     ) -> KeeperLeaveRequest {
         guard let session = players[playerID] else {
             if behavior.logger.logLevel <= .debug {
@@ -5092,13 +5103,13 @@ extension KeeperModel {
         }
 
         // Verify this is the correct client (should always match since we only allow one client per playerID)
-        guard session.clientID == clientID else {
+        guard useEntryIdentity || session.clientID == clientID else {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) with mismatched clientID: expected=\(session.clientID?.rawValue ?? "nil"), received=\(clientID.rawValue)")
             }
             return .done
         }
-        if let sessionID, let recorded = session.lastSessionID, recorded != sessionID {
+        if !useEntryIdentity, let sessionID, let recorded = session.lastSessionID, recorded != sessionID {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) with mismatched session: expected=\(recorded.rawValue), received=\(sessionID.rawValue)")
             }
@@ -5108,6 +5119,8 @@ extension KeeperModel {
         if behavior.logger.logLevel <= .debug {
             behavior.logger.debug("Player \(playerID.rawValue) leave: clientID=\(clientID.rawValue)")
         }
+
+        let clientID = useEntryIdentity ? session.clientID ?? behavior.config.systemClientID : clientID
 
         // Since we only allow one client per playerID, always call OnLeave handler
         // The OnLeave resolvers get the outgoing entry's services, read before it goes.
