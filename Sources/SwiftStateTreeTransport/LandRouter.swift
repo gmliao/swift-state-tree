@@ -1648,9 +1648,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// In this segment, before any await, the session's router state goes as on a disconnect:
     /// the session is unbound, `refusedSessions` drops every later frame, so nothing the client
     /// sends next can join, and a join attempt in progress ends. That stops a join not yet in
-    /// the keeper. A join already in the keeper's join (CanJoin, the admission) isn't cut: it
-    /// finishes, and the forwarded disconnect then removes the player, as on a client
-    /// disconnect at that point (whether to cut it is #241). Then the error goes out, stamped
+    /// the keeper. A join already in the keeper's join is cut too, while it is before its
+    /// insert: the attempt's end is the mark each of the join's steps reads, and the join is
+    /// voided there (#1097, I1). After its insert it finishes, and the forwarded disconnect
+    /// then leaves the entry, as on a client disconnect at that point. Then the error goes out, stamped
     /// with the session's connection, and the close behind it.
     private func refuseHandshakeSession(_ sessionID: SessionID, errorData: Data?, kind: WebSocketFrameKind, close: SessionClose) async {
         refusedSessions.insert(sessionID)

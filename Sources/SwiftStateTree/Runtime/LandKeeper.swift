@@ -5101,6 +5101,9 @@ extension KeeperModel {
         // client and session IDs aren't compared, and the entry's own are used (`leaveEntry`).
         useEntryIdentity: Bool = false
     ) -> KeeperLeaveRequest {
+        // Without a generation, the entry's own identity would skip every check below and
+        // remove by the player's key alone.
+        precondition(!useEntryIdentity || entryGeneration != nil, "a leave by the entry's identity names the entry's generation")
         guard let session = players[playerID] else {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) but not found in players dictionary")
@@ -5389,7 +5392,9 @@ extension KeeperModel {
         players[playerID] = playerSession
         side.playerServices[playerID] = (generation: entryGeneration, services: decided.call.services)
         // The join's commit point, marked once, in the segment of the insert (#1097, I1): a
-        // cancel that is answered without this mark voided the join before it changed anything.
+        // cancel that is answered without this mark voided the join before its own insert. (A
+        // takeover voided while it waited for the old entry's leave has applied its kick: that
+        // OnLeave stays.)
         decided.call.inserted?()
         if let reservation = decided.reservation { endRejoinReservation(reservation, of: playerID) }
 

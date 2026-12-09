@@ -146,7 +146,7 @@ final class JoinAttemptEnd: @unchecked Sendable {
 
     /// The keeper inserted the join's entry: the join's commit point (#1097, I1), marked once
     /// in the segment of the insert. A join that is answered a cancel without this mark was
-    /// voided before it changed anything.
+    /// voided before its own insert (a takeover's kick, applied before it parked, stays).
     private var inserted = false
     var isInserted: Bool { lock.withLock { inserted } }
     func markInserted() { lock.withLock { inserted = true } }
