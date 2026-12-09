@@ -369,6 +369,42 @@ struct FlowHarnessTests {
     }
     #endif
 
+    @Test("D43: each hand-off is counted in the step that makes it, before it arrives: a resume queued, a request filed, a timer armed")
+    func handOffsAreCountedWhereTheyAreMade() async throws {
+        let actor = FlowProbeActor([harnessJoin().definition, harnessPause().definition])
+        let join = call(actor, 7)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        // Parked on a wait: nothing is out.
+        #expect(FlowHarness.handOffs(of: await actor.read { copy $0 }).isQuiet)
+
+        // The release's step queues the resume; the instance's key is held, so it hasn't stepped.
+        await actor.send(.releaseHeld("leave", gate: "hold"))
+        try #require(await actor.fixture.reach("at hold"))
+        let queued = FlowHarness.handOffs(of: await actor.read { copy $0 })
+        #expect(queued == FlowHarness.HandOffs(timers: 0, requests: 0, resumes: 1, inputTurns: 0), "\(queued)")
+        #expect(!queued.isQuiet)
+
+        // The resume's step files the request; its worker waits at its gate.
+        actor.fixture.open("hold")
+        try #require(await actor.fixture.reach("at g7"))
+        let filed = FlowHarness.handOffs(of: await actor.read { copy $0 })
+        #expect(filed == FlowHarness.HandOffs(timers: 0, requests: 1, resumes: 0, inputTurns: 0), "\(filed)")
+        actor.fixture.open("g7")
+        #expect(await raceHangBound(join).map(outcome) == "success 7")
+        #expect(FlowHarness.handOffs(of: await actor.read { copy $0 }).isQuiet)
+
+        // An `.after` link's timer, armed in the begin's step.
+        let pause = call(actor, 1, definition: 1)
+        try #require(await actor.fixture.reach("begun #2"))
+        let armed = FlowHarness.handOffs(of: await actor.read { copy $0 })
+        #expect(armed == FlowHarness.HandOffs(timers: 1, requests: 0, resumes: 0, inputTurns: 0), "\(armed)")
+        #expect(armed.description.contains("1 timer(s) armed (FlowTable.records, timerAt)"))
+        actor.clock.advance(to: 5)
+        #expect(await raceHangBound(pause).map(outcome) == "success 2")
+        #expect(FlowHarness.handOffs(of: await actor.read { copy $0 }).isQuiet)
+        await actor.send(.end)
+    }
+
     @Test("Each broken invariant is named: an instance left, one ended twice, a request retiring, a hold kept, a lost wait, the domain's own")
     func eachViolationIsNamed() {
         var broken = model()

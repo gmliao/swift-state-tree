@@ -1951,12 +1951,27 @@ extension TurnActor where M: FlowHost {
         let (current, mirrorOnly, skipsBody) = core.read {
             ($0.flowCurrentRequest(seam), $0.mutant(.actReadsMirrorOnly), $0.mutant(.actSkipsBody))
         }
-        guard let request = current else { return false }
+        guard let request = current else {
+            core.staleActsRefused += 1
+            return false
+        }
         guard mirrorOnly || (core.rt.open[request] != nil && core.rt.live[M.flowKey(seam.instance)] == seam.generation.raw) else {
+            core.staleActsRefused += 1
             return false
         }
         if skipsBody { return true }
         body()
         return true
     }
+
+    #if DEBUG
+    /// `flowAct` behind a test's hold (plan §4.4): the hold is awaited first, and the fence is
+    /// read after it, in the same segment as the body. A wait goes before the check it would
+    /// otherwise outlive: what lands during the hold (a cancel, a superseding begin, the land's
+    /// end) is read by the fence. Debug builds only: production acts have no hold.
+    package func flowAct(_ seam: FlowSeam, before hold: @Sendable () async -> Void, _ body: @Sendable () -> Void) async -> Bool {
+        await hold()
+        return flowAct(seam, body)
+    }
+    #endif
 }

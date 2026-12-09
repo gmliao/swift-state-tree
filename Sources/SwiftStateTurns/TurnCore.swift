@@ -235,6 +235,13 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var sleeperAwake = false
+    /// Acts a flow's fence refused (`flowAct`, #954 D20): the seam was no longer current when the
+    /// worker acted. Counted on the actor between steps, so it is the core's and not the
+    /// model's: in no record, reply or replay. Every build configuration, as its neighbours.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var staleActsRefused = 0
     /// Tests: sleeper tasks started.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)

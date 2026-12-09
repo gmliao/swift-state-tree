@@ -10,6 +10,9 @@ struct ProbeRequest: Sendable {
     var value: Int
     var fails: Bool = false
     var acts: Bool = false
+    /// With `acts`: the act waits behind a test's hold first ("act hold" opens, "act release"
+    /// lets it go). Debug builds only; a release build's act has no hold.
+    var holdsAct: Bool = false
 }
 
 struct ProbeFailure: Error, Equatable {

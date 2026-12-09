@@ -447,6 +447,45 @@ struct FlowInterleavingTests {
         }
     }
 
+    @Test("A .cancelsCall caller's cancel around the resume: its hop before the resume's step, and after it, both end the flow cancelled at the resume's seam")
+    func aRawCancelsHopBeforeAndAfterTheResume() async throws {
+        /// Whether the first join still waits on "leave": the two orders exist at the release's
+        /// seam only. At the result's seam each is a plain cancel.
+        @Sendable func parked(_ world: SeamWorld) async -> Bool {
+            await world.actor.flows.records[f1]?.waitKey == "leave"
+        }
+        @Sendable func cancelAndAnswer(_ world: SeamWorld) async throws {
+            world.first.cancel()
+            guard await raceHangBound(world.first) != nil else { throw SeamStall(description: "the cancel never answered the caller") }
+        }
+        let report = try await interleavings(.cancelsCall).run([
+            // The release steps with the instance's key held, so its resume queues; the cancel's
+            // hop answers the caller; then the key is let go and the resume steps.
+            .init("hop before the resume") { world in
+                guard await parked(world) else { return try await cancelAndAnswer(world) }
+                await world.actor.send(.releaseHeld("leave", gate: "hold"))
+                try await reach(world, "at hold")
+                try await cancelAndAnswer(world)
+                world.actor.fixture.open("hold")
+                try await reach(world, "resumed #1")
+            },
+            // The flush between the release's step and the resume's cancels the caller: the
+            // resume steps before the cancel's hop.
+            .init("hop after the resume") { world in
+                guard await parked(world) else { return try await cancelAndAnswer(world) }
+                await world.actor.cancel(onNextFlush: world.first)
+            },
+        ])
+        #expect(report.cases.count == 4)
+        for found in report.cases {
+            #expect(found.violations == [], "\(found.label)")
+        }
+        #expect(firstJoin(try #require(report.find("the release", "hop before the resume"))) == ["resume cancelled"])
+        #expect(firstJoin(try #require(report.find("the release", "hop after the resume"))) == ["resume cancelled"])
+        #expect(firstJoin(try #require(report.find("the result", "hop before the resume"))) == ["result cancelled"])
+        #expect(firstJoin(try #require(report.find("the result", "hop after the resume"))) == ["result cancelled"])
+    }
+
     @Test("At each seam: a .cancelsCall caller's cancel leaves no violation; with its request out, the result's seam reads it live")
     func aRawCancelAtEachSeam() async throws {
         let report = try await interleavings(.cancelsCall).run([
