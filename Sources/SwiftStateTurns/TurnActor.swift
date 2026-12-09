@@ -703,6 +703,25 @@ extension TurnActor {
     /// A sleeper is started when there is none, or re-armed when the entry is due before the
     /// instant it sleeps until and no wake is being serviced (that wake returns the next target).
     /// A request's deadline, or a follow-up gate's.
+    /// Arms the machine timers staged since the last flush. Out of line: the flush is inlined into
+    /// every send, and this loop runs only in a flush after a step that armed a timer.
+    /// One replaced or dropped in the step that armed it isn't armed.
+    @inline(never) @usableFromInline func armStagedTimers() {
+        for timer in core.rt.keyTimers.takeStaged() where core.rt.keyTimers.owner(ofRaw: timer.ticket.raw) != nil {
+            armDeadline(timer.instant, timer: timer.ticket)
+        }
+    }
+
+    /// Arms the barrier timeouts staged since the last flush; out of line as `armStagedTimers`.
+    /// One whose wait ended in the step that armed it isn't armed.
+    @inline(never) @usableFromInline func armStagedTimeouts() {
+        for timer in core.rt.barrierTimers.takeStaged() {
+            guard let caller = core.rt.barrierTimers.owner(ofRaw: timer.ticket.raw) else { continue }
+            core.rt.barrierWaiters[caller]?.armed = true
+            armDeadline(timer.instant, timeout: timer.ticket)
+        }
+    }
+
     @inlinable func armDeadline(_ instant: TurnInstant, request id: RequestID) {
         pushDeadline(instant, ticket: id.raw, kind: .request)
     }
@@ -1134,19 +1153,11 @@ extension TurnActor {
                 progressed = true
             }
             if !core.rt.keyTimers.staged.isEmpty {
-                // One replaced or dropped in the step that armed it isn't armed.
-                for timer in core.rt.keyTimers.takeStaged() where core.rt.keyTimers.owner(ofRaw: timer.ticket.raw) != nil {
-                    armDeadline(timer.instant, timer: timer.ticket)
-                }
+                armStagedTimers()
                 progressed = true
             }
             if TurnCore<M>.usesBarriers, !core.rt.barrierTimers.staged.isEmpty {
-                // One whose wait ended in the step that armed it isn't armed.
-                for timer in core.rt.barrierTimers.takeStaged() {
-                    guard let caller = core.rt.barrierTimers.owner(ofRaw: timer.ticket.raw) else { continue }
-                    core.rt.barrierWaiters[caller]?.armed = true
-                    armDeadline(timer.instant, timeout: timer.ticket)
-                }
+                armStagedTimeouts()
                 progressed = true
             }
             if TurnCore<M>.usesFollowUps, !core.rt.followUpGates.isEmpty {
