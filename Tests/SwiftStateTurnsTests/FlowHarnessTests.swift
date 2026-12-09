@@ -199,6 +199,33 @@ struct FlowHarnessTests {
         #expect(FlowHarness.run(harnessTwins(), HarnessTwin.two, model: model(), carried: 7).model.committed == [2])
     }
 
+    // The two fatal paths of the selection, as exit tests.
+
+    @Test("A name two links share stops the process in the erased run, naming the count and both positions")
+    func anAmbiguousNameStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = FlowHarness.run(harnessTwins().definition, link: "twin", model: model(), carried: 7)
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow HarnessTwin has 2 links named twin (at [0, 1])"), "\(text)")
+    }
+
+    @Test("A phase of another flow's enum stops the process in the typed run: one past the flow's links, and one whose position holds a link of another name")
+    func aForeignPhaseStops() async {
+        // `HarnessLink.join` is the third case; the pause flow has two links.
+        let past = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = FlowHarness.run(harnessPause(), HarnessLink.join, model: model(), carried: 7)
+        }
+        let pastText = String(decoding: past?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(pastText.contains("HarnessLink.join isn't a phase of flow HarnessPause") && pastText.contains("[\"bump\", \"pause\"]"), "\(pastText)")
+        // `HarnessLink.intake` is the first case, where the pause flow has `bump`.
+        let other = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = FlowHarness.run(harnessPause(), HarnessLink.intake, model: model(), carried: 7)
+        }
+        let otherText = String(decoding: other?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(otherText.contains("HarnessLink.intake isn't a phase of flow HarnessPause"), "\(otherText)")
+    }
+
     @Test("A gate that asks: its request and deadline on the first run, open on a result, its delay on another, and a result of another type is a mismatch")
     func gateAsks() {
         let asked = FlowHarness.run(harnessAsk(), HarnessAsk.ask, model: model(), carried: 7)
