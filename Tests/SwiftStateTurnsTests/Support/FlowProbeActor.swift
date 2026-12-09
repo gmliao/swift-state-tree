@@ -105,6 +105,7 @@ actor FlowProbeActor: TurnActor {
             "beginRunsAfterEnd": .beginRunsAfterEnd, "beginIgnoresCancel": .beginIgnoresCancel,
             "actIgnoresCancel": .actIgnoresCancel, "claimBeforeDecision": .claimBeforeDecision,
             "beginIgnoresDrain": .beginIgnoresDrain,
+            "wakeRefilesCancelled": .wakeRefilesCancelled,
             "noResultIgnored": .noResultIgnored,
         ]
         var mutations: FlowMutations = []

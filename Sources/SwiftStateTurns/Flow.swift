@@ -373,6 +373,9 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let claimBeforeDecision = FlowMutations(rawValue: 1 << 23)
     /// A begin on a draining land runs link 0 for a flow that refuses during a drain (#1208).
     package static let beginIgnoresDrain = FlowMutations(rawValue: 1 << 24)
+    /// `wakeThroughSeam`: a caller's wake re-files every other wait on its key, a cancelled
+    /// caller's included (#1200).
+    package static let wakeRefilesCancelled = FlowMutations(rawValue: 1 << 25)
     /// A request whose worker returned no input leaves its live instance as it was: the flow
     /// waits for a result that never comes (#1207).
     package static let noResultIgnored = FlowMutations(rawValue: 1 << 26)
@@ -959,20 +962,30 @@ extension FlowHost {
               let key = found.value.waitKey, !waitsForEnd(found.value) else { return }
         let (id, record) = (found.key, found.value)
         var staging = FlowStaging<Self>()
-        // The wake releases the key's waits; the cancelled caller's instance ends, the others
-        // wait again (`wakeCancelledCallers`), each with its own deadline (MF-2).
+        // The wake releases the key's waits. Each instance whose caller has cancelled ends, the
+        // woken one and every other one on the key (§4.5: "ends each one whose caller's flag is
+        // set", #1200), each through its own seam checks; the others wait again
+        // (`wakeCancelledCallers`), each with its own deadline (MF-2).
         // Picked here, where the key's `==` may run: the instances whose own wait is on the key.
         // The key counts earlier commits left for later are applied here too, as at a gate and
         // at a release, so the list holds one step's changes at most.
         turn.core.rt.settleBarrierCounts()
         var others: [FlowInstanceID] = []
+        var cancelledOthers: [FlowInstanceID] = []
         if let own = ownWait(record, &turn) { staging.takes.append(own) }
         for (other, parked) in flows.records where other != id && parked.waitKey == key {
             guard let own = ownWait(parked, &turn) else { continue }
             staging.takes.append(own)
-            others.append(other)
+            // The commit-aware cancel (§4.2 check 4): the flag, or the core's live record of a
+            // `.cancelsCall` caller.
+            if rule(.wakeThroughSeam), !mutant(.wakeRefilesCancelled), callerCancelled(parked, &turn) {
+                cancelledOthers.append(other)
+            } else {
+                others.append(other)
+            }
         }
         others.sort()
+        cancelledOthers.sort()
         staging.rewaits = others
         // D27: the re-filings' expiry reads the batch's clock sample; it is taken here, before
         // the check, so the commit reads it cached.
@@ -986,6 +999,12 @@ extension FlowHost {
             kind = .cancelled
         }
         exit(record, id, kind, &staging, &turn)
+        // The other cancelled callers' instances, in instance order: the same seam checks as
+        // the woken one (drain, superseded, then `onCancelled`).
+        for other in cancelledOthers {
+            guard let parked = flows.records[other] else { continue }
+            exit(parked, other, seamExit(parked, other, .wake, failure: nil, &turn) ?? .cancelled, &staging, &turn)
+        }
         finishStep(&staging, &turn)
     }
 

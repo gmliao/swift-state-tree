@@ -1294,3 +1294,45 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 }
+
+// #1200 (the audit of 2026-12-09, job 20, finding 4): a caller's wake ends every instance on
+// its key whose caller cancelled, not only its own.
+extension FlowEngineRuleTests {
+    @Test("#1200: a caller's wake ends every flagged instance on its key and re-files none of them")
+    func aWakeEndsEveryFlaggedInstanceOnItsKey() async throws {
+        let actor = FlowProbeActor([joinFlow()])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let second = call(actor, 2)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        let b = try #require(await caller(of: 2, actor))
+        actor.board.cancel(a)
+        actor.board.cancel(b)
+        await actor.send(.wake(a))
+        #expect(await actor.barrierWaiters == 0)
+        #expect(await answer(first) == "cancelled")
+        #expect(await answer(second) == "cancelled")
+        #expect(await actor.flows.records.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1200: an unflagged instance on the woken key waits again and completes on its release")
+    func anUnflaggedInstanceOnTheKeyWaitsAgain() async throws {
+        let actor = FlowProbeActor([joinFlow()])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let second = call(actor, 2)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let a = try #require(await caller(of: 1, actor))
+        actor.board.cancel(a)
+        await actor.send(.wake(a))
+        #expect(await answer(first) == "cancelled")
+        #expect(await actor.barrierWaiters == 1)
+        await actor.send(.release("leave"))
+        try #require(await actor.fixture.reach("at g2"))
+        actor.fixture.open("g2")
+        #expect(await answer(second) == "success 2")
+        await actor.send(.end)
+    }
+}
