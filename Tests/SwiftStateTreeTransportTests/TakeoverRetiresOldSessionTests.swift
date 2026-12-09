@@ -529,10 +529,11 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await withinHangBound { await disconnect.value }, "the disconnect waited behind the join")
         #expect(await keeper.entrySession(for: player)?.generation == entry.generation, "the disconnect removed the entry before its OnJoin")
         load.open()
-        if tick { await keeper.stepTickOnce() }
         // Held between the keeper's outcome and the end item: the admission was answered
-        // `.notAdmitted`, so nothing was issued for the session.
+        // `.notAdmitted`, so nothing was issued for the session. A tick land's join is done at
+        // its append, and the tick then applies OnJoin; a tickless one waited for its turn.
         try #require(await outcome.waitForArrivals(1))
+        if tick { await keeper.stepTickOnce() }
         #expect(await adapter.sessionTicketForTesting(id) == nil)
         #expect(await adapter.getPlayerSlot(for: player) == nil)
         #expect(await !adapter.round2JoinFacts(id).waiter)
