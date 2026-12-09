@@ -5,6 +5,11 @@
 //
 // `park-64` runs `iterations / 64` rounds of 64 holds; give it a multiple of 64.
 //
+// The timer benches (`timer-rearm`, `sleeper-rearm`, `timer-fire`, `wait-timeout`,
+// `wait-released`) measure the core's deadline paths and have a turn side only: there
+// is no hand-written counterpart to compare with, and they exist to compare one revision of
+// the core with another. A completion's incarnation check is on `request`'s path.
+//
 // One bench and one side per run is what a normal counter (`perf stat`) wraps. On Darwin the
 // run also prints the process's retired instructions, for development only.
 
@@ -65,45 +70,67 @@ actor BenchActor: TurnActor {
 
     func setUp() { send(.setup) }
 
-    /// The synchronous benches: `n` operations inside one actor job.
+    /// The synchronous benches: `n` operations inside one actor job. Each runs in a function of
+    /// its own, kept out of line, so a change to one bench's inlined code (a step's body) can't
+    /// change how the optimizer compiles another's loop.
     func run(_ bench: String, _ n: Int) -> Int {
         switch bench {
-        case "idle": for _ in 0 ..< n { send(.noop) }
-        case "emit": for _ in 0 ..< n { send(.emit) }
-        case "issue-end": for _ in 0 ..< n { send(.issueEnd) }
-        case "now": for _ in 0 ..< n { send(.now) }
-        case "held-lookup":
-            send(.takeHold)
-            for _ in 0 ..< n { send(.lookup) }
-            send(.releaseHold)
-        case "park":
-            for _ in 0 ..< n {
-                send(.takeHold)
-                send(.held)
-                send(.releaseHold)
-            }
-        case "park-64":
-            // Per hold: 64 outstanding at once, then released in one step.
-            for _ in 0 ..< n / 64 {
-                for _ in 0 ..< 64 { send(.takeKept) }
-                send(.releaseKept)
-            }
-        case "read1":
-            var sum = 0
-            for i in 0 ..< n { sum &+= core.read { $0.table[i & 63] ?? 0 } }
-            return sum
-        case "read4":
-            var sum = 0
-            for i in 0 ..< n {
-                sum &+= core.read { machine in
-                    (machine.table[i & 63] ?? 0) &+ (machine.table[(i + 1) & 63] ?? 0)
-                        &+ (machine.table[(i + 2) & 63] ?? 0) &+ (machine.table[(i + 3) & 63] ?? 0)
-                }
-            }
-            return sum
+        case "idle": idle(n)
+        case "emit": emit(n)
+        case "issue-end": issueEnd(n)
+        case "now": now(n)
+        case "held-lookup": heldLookup(n)
+        case "park": park(n)
+        case "park-64": park64(n)
+        case "read1": return read1(n)
+        case "read4": return read4(n)
         default: fatalError("unknown bench \(bench)")
         }
         return core.read { $0.counter } &+ flushed
+    }
+
+    @inline(never) func idle(_ n: Int) { for _ in 0 ..< n { send(.noop) } }
+    @inline(never) func emit(_ n: Int) { for _ in 0 ..< n { send(.emit) } }
+    @inline(never) func issueEnd(_ n: Int) { for _ in 0 ..< n { send(.issueEnd) } }
+    @inline(never) func now(_ n: Int) { for _ in 0 ..< n { send(.now) } }
+
+    @inline(never) func heldLookup(_ n: Int) {
+        send(.takeHold)
+        for _ in 0 ..< n { send(.lookup) }
+        send(.releaseHold)
+    }
+
+    @inline(never) func park(_ n: Int) {
+        for _ in 0 ..< n {
+            send(.takeHold)
+            send(.held)
+            send(.releaseHold)
+        }
+    }
+
+    @inline(never) func park64(_ n: Int) {
+        // Per hold: 64 outstanding at once, then released in one step.
+        for _ in 0 ..< n / 64 {
+            for _ in 0 ..< 64 { send(.takeKept) }
+            send(.releaseKept)
+        }
+    }
+
+    @inline(never) func read1(_ n: Int) -> Int {
+        var sum = 0
+        for i in 0 ..< n { sum &+= core.read { $0.table[i & 63] ?? 0 } }
+        return sum
+    }
+
+    @inline(never) func read4(_ n: Int) -> Int {
+        var sum = 0
+        for i in 0 ..< n {
+            sum &+= core.read { machine in
+                (machine.table[i & 63] ?? 0) &+ (machine.table[(i + 1) & 63] ?? 0)
+                    &+ (machine.table[(i + 2) & 63] ?? 0) &+ (machine.table[(i + 3) & 63] ?? 0)
+            }
+        }
+        return sum
     }
 }
 
@@ -184,8 +211,11 @@ actor DirectActor {
     func callNoop() -> Int { counter }
 }
 
-let syncBenches = ["idle", "emit", "issue-end", "held-lookup", "read1", "read4", "park", "park-64", "now", "follow-up-join"]
-let asyncBenches = ["request", "call", "follow-up"]
+let syncBenches = ["idle", "emit", "issue-end", "held-lookup", "read1", "read4", "park", "park-64", "now", "follow-up-join",
+                   "timer-rearm", "sleeper-rearm"]
+let asyncBenches = ["request", "call", "follow-up", "timer-fire", "wait-timeout", "wait-released"]
+/// The benches with no direct side.
+let turnOnlyBenches: Set<String> = ["timer-rearm", "sleeper-rearm", "timer-fire", "wait-timeout", "wait-released"]
 
 func instructions() -> UInt64? {
     #if canImport(Darwin)
@@ -204,8 +234,10 @@ func measure(_ bench: String, _ side: String, _ n: Int) async -> (nanoseconds: D
     let direct = DirectActor()
     let followUps = FollowUpBenchActor()
     let directFollowUps = DirectFollowUpActor()
+    let timers = TimerBenchActor()
     await turn.setUp()
     await followUps.setUp()
+    await timers.setUp()
     let startInstructions = instructions()
     let start = ContinuousClock.now
     var sink = 0
@@ -216,6 +248,11 @@ func measure(_ bench: String, _ side: String, _ n: Int) async -> (nanoseconds: D
     case ("direct", "call"): for _ in 0 ..< n { sink &+= await direct.callNoop() }
     case ("turn", "follow-up"): for _ in 0 ..< n { sink &+= await followUps.armAndRun() }
     case ("direct", "follow-up"): for _ in 0 ..< n { sink &+= await directFollowUps.armAndRun() }
+    case ("turn", "timer-rearm"): sink = await timers.rearm(n)
+    case ("turn", "sleeper-rearm"): sink = await timers.rearmEarlier(n)
+    case ("turn", "timer-fire"): for _ in 0 ..< n { sink &+= await timers.armAndFire() }
+    case ("turn", "wait-timeout"): for _ in 0 ..< n { sink &+= await timers.waitAndTimeOut() }
+    case ("turn", "wait-released"): sink = await timers.swapWaits(n)
     case ("turn", "follow-up-join"): sink = await followUps.armMany(n)
     case ("direct", "follow-up-join"): sink = await directFollowUps.armMany(n)
     case ("turn", _): sink = await turn.run(bench, n)
@@ -242,7 +279,7 @@ print("bench          side    ns/op     instr/op")
 var total = 0
 for bench in benches {
     let n = iterations ?? (asyncBenches.contains(bench) ? 100_000 : 1_000_000)
-    for side in sides {
+    for side in sides where side == "turn" || !turnOnlyBenches.contains(bench) {
         let result = await measure(bench, side, n)
         total &+= result.sink
         let instr = result.instructions.map { String(format: "%9.1f", $0) } ?? "        -"

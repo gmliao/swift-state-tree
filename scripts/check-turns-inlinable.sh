@@ -45,6 +45,13 @@ FOLLOW_UP_REQUIRED='SwiftStateTurns.TurnCore.step(
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.scheduleContinuation(
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.settleQuiescence(
 (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.registerQuiescenceWaiter('
+# The deadline paths (a machine timer, a barrier wait's timeout, the sleeper's wake) are checked
+# on TimerBenchMachine, whose benches take them.
+TIMER_TYPES='TurnsBench\.(TimerBenchMachine|TimerBenchActor)'
+TIMER_REQUIRED='SwiftStateTurns.TurnCore.step(
+(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.runSegment(
+(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.timerWoke(
+(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.fireDeadline('
 # The mailbox's paths fold away on machines without mail; they are checked on TurnsMailboxBench's
 # MailBenchMachine, which takes them (a separate binary, so its machines don't merge with
 # TurnsBench's gated ones).
@@ -98,7 +105,10 @@ missing_in() {  # binary types required
     || { echo "check-turns-inlinable: FAILED: no $module symbols in $1" >&2; return 1; }
   # Identical specializations on two bench actors are folded into one `merged generic
   # specialization` symbol, named after one of them: it counts.
-  specialized="$(grep -E "^(merged )?generic specialization <[^>]*$2" <<<"$demangled" || true)"
+  # A generic specialization whose unused parameter the optimizer dropped is named
+  # `function signature specialization <Arg[1] = Dead> of generic specialization <…> of …`
+  # (`fireDeadline`'s `generation` on a machine without a mailbox): it counts too.
+  specialized="$(grep -E "^(function signature specialization <.*> of )?(merged )?generic specialization <[^>]*$2" <<<"$demangled" || true)"
   while IFS= read -r required; do
     [ -n "$required" ] || continue
     grep -q -F -- "> of $required" <<<"$specialized" || echo "$required"
@@ -108,9 +118,10 @@ missing_in() {  # binary types required
 binary="$(build_bench "$root" "$scratch")"
 missing="$(missing_in "$binary" "$BENCH_TYPES" "$REQUIRED")" || exit 1
 follow_up_missing="$(missing_in "$binary" "$FOLLOW_UP_TYPES" "$FOLLOW_UP_REQUIRED")" || exit 1
+timer_missing="$(missing_in "$binary" "$TIMER_TYPES" "$TIMER_REQUIRED")" || exit 1
 mailbox_binary="$(build_bench "$root" "$scratch" TurnsMailboxBench)"
 mailbox_missing="$(missing_in "$mailbox_binary" "$MAILBOX_TYPES" "$MAILBOX_REQUIRED")" || exit 1
-if [ -n "$missing$follow_up_missing$mailbox_missing" ]; then
+if [ -n "$missing$follow_up_missing$timer_missing$mailbox_missing" ]; then
   if [ -n "$missing" ]; then
     echo "check-turns-inlinable: FAILED: no specialization on BenchMachine/BenchActor for:"
     awk '{ print "  " $0 }' <<<"$missing"
@@ -118,6 +129,10 @@ if [ -n "$missing$follow_up_missing$mailbox_missing" ]; then
   if [ -n "$follow_up_missing" ]; then
     echo "check-turns-inlinable: FAILED: no specialization on FollowUpBenchMachine/FollowUpBenchActor for:"
     awk '{ print "  " $0 }' <<<"$follow_up_missing"
+  fi
+  if [ -n "$timer_missing" ]; then
+    echo "check-turns-inlinable: FAILED: no specialization on TimerBenchMachine/TimerBenchActor for:"
+    awk '{ print "  " $0 }' <<<"$timer_missing"
   fi
   if [ -n "$mailbox_missing" ]; then
     echo "check-turns-inlinable: FAILED: no specialization on MailBenchMachine/MailBenchActor for:"
