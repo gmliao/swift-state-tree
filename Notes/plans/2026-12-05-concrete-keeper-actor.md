@@ -1020,6 +1020,8 @@ One adapter record per join, by session ID, from the start item to the end item:
 - its state: `started`, `admitted(entryGeneration)` (written by the keeper's in-step admission), and the mark `left` (the session's disconnect ran before the session was a member);
 - the completion task that owns the end item (below).
 
+**One key type per lifetime (rev 4.3a).** The attempt's table is `GenerationTable<JoinAttemptKey>`, where `JoinAttemptKey` wraps the session ID and is used by nothing else. The adapter's other tables at 8269369d key on a bare `SessionID` for two different lifetimes: `sessionTickets` (TA:511, the session's registration) and `actionResponseTickets` (TA:517, its pending action responses); `debugFreezeTickets` (TA:908) already has its own key. A `Ticket<JoinAttemptKey>` can't be checked against either of the session-keyed tables, so the compiler refuses a ticket of the wrong lifetime, which a second `GenerationTable<SessionID>` would accept. `GenerationTable` is moving into SwiftStateTurns with the same API; this section uses nothing that move changes. Giving `sessionTickets` and `actionResponseTickets` key types of their own is the same rule applied to existing code, and is not part of this pull request.
+
 **Writers of the ticket.** The start issues it, after refusing a start for a session that already has a record (one join per session at a time; rev 4.2's "a start ends the ticket" was wrong). Only the end item ends it. A disconnect, a retirement and the closes outside the queue don't end it: they write state the end item reads (the table below). The adapter's teardown sets a closing mark beside the table (below).
 
 ##### The three parts
@@ -1354,6 +1356,10 @@ k instructions:u per action, median of 3 (the adopter probe's land-shaped machin
 
 - `Notes/plans/probes/2026-12-09-join-queue/P1-queue-held-by-a-parked-takeover.md` with its `.out`, on main 8269369d: while a routed takeover waits for its leave's tick, another player's join doesn't reach the keeper and a joined player's disconnect doesn't end its membership (both `false` after 2 s, no tick stepped); after two ticks both joins are answered. This is §4.7.13's defect, measured for the one join that parks on main today.
 - Not probed at 88abb530: the three-part join itself. Its first acceptance case is P1's scenario with the two waits reached before any tick (§4.7.13, Tests).
+
+### Rev 4.3a (2026-12-09)
+
+Probes: none — one paragraph of §4.7.13 names the attempt table's key type (`JoinAttemptKey`) and which of the adapter's tables key on what; the three declarations were read at 8269369d (TA:511, 517, 908).
 
 ### Rev 4.3 (2026-12-09)
 
