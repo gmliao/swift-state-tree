@@ -424,11 +424,12 @@ package struct FlowEnding<M: FlowHost, Phase: FlowPhase, Origin, Call: FlowValue
         return next
     }
 
-    /// Declares that the flow runs during a drain: a begin on a draining land runs its links
-    /// instead of exiting with `onDrain` before link 0 (#1208). For the framework's flows that
-    /// the drain needs (the leave, the drain, the stop). Without it, a flow begun with no caller
-    /// (a trigger) is refused on a draining land, and a caller's flow is left to the host's
-    /// intake check.
+    /// Declares that the flow's begin runs during a drain: a begin on a draining land runs link 0
+    /// instead of exiting with `onDrain` (#1208). Only the begin: a later seam of the flow still
+    /// checks the drain (§4.2 check 2) and exits with `onDrain` there. For the framework's flows
+    /// that the drain needs (the leave, the drain, the stop). Without it, a flow begun with no
+    /// caller (a trigger, or a handler begun with no caller) is refused on a draining land, and
+    /// a caller's flow is left to the host's intake check.
     package func runsDuringDrain() -> Self {
         var next = self
         next.parts.refusesDuringDrain = false

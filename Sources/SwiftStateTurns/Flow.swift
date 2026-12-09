@@ -208,10 +208,16 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     /// which may be begun either way).
     package let hasCaller: Bool?
     /// Whether a begin on a draining land is refused before link 0, with `onDrain` (#1208, read
-    /// at `flowBegin` with `flowIsDraining()`). nil: the default, which refuses a flow begun with
-    /// no caller (a trigger, begun from a host's step that passes no intake check) and lets a
-    /// caller's flow through to the host's intake check. The framework's flows that must run
-    /// during a drain (the leave, the drain, the stop) declare false (`runsDuringDrain()`).
+    /// at `flowBegin` with `flowIsDraining()`, after a halted or ended land and the type and
+    /// origin checks, and before a caller's cancel).
+    /// - nil, the default: a flow begun with no caller is refused (a trigger, or a handler begun
+    ///   with no caller: begun from a host's step that passes no intake check). The engine never
+    ///   refuses a caller's flow during a drain, nor reads the drain for one; the host's intake
+    ///   check does that, before the begin. A cancelled caller's flow then exits `.cancelled`.
+    /// - true: refused whether or not it has a caller; the drain answers a cancelled caller too.
+    /// - false: never refused at the begin. The framework's flows that must run during a drain
+    ///   (the leave, the drain, the stop) declare it (`runsDuringDrain()`).
+    /// Only the begin reads this: a later seam of the flow still checks the drain (§4.2 check 2).
     package let refusesDuringDrain: Bool?
     /// The link that carries `commits: .cancelContract`: past it the caller's cancel isn't read.
     package let commitLink: Int?

@@ -1039,12 +1039,30 @@ extension FlowEngineRuleTests {
 
     @Test("#1208: a trigger begun from a timer's step on a draining land reaches no link; it exits with onDrain")
     func aTriggerOnADrainingLandReachesNoLink() async throws {
-        let actor = FlowProbeActor([definition([insert])])
+        // The exit's body is the user's code for a refused trigger: it runs once, at link 0
+        // (Review S4 on #1213).
+        let drainAtLinkZero = Count()
+        let e = ProbeExits()
+        let trigger = FlowDefinition<FlowProbeMachine>(
+            name: "trigger", links: [intake(scope: "trigger"), insert], holds: ["reservation"],
+            onDrain: { _, link in
+                if link == 0 { drainAtLinkZero.bump() }
+                return .done(42)
+            },
+            onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([trigger])
         await actor.send(.armTrigger)
         await actor.send(.drain)
         actor.clock.advance(to: 1)
         try #require(await actor.fixture.reach("triggered #1"))
-        #expect(await actor.committed.isEmpty, "link 0 ran on a draining land")
+        #expect(await actor.committed.isEmpty, "a link ran on a draining land")
+        #expect(drainAtLinkZero.count == 1)
+        // Nothing is left behind: no reservation, instance, scope, extra key or waiter.
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.latest.isEmpty)
+        #expect(await actor.flows.records.isEmpty)
+        #expect(await actor.turnStats.liveKeys == 1, "only the host timer's land key should be live")
+        #expect(await actor.turnStats.pendingWaiters == 0)
         #if DEBUG
         #expect(await actor.flows.exitLog == ["f1 drain"])
         #endif
@@ -1088,7 +1106,8 @@ extension FlowEngineRuleTests {
         await actor.send(.drain)
         // Cancelled and draining: the drain is read first (§4.2's order).
         let task = Task { try await actor.sendAndWait(.beginCancelled(7), cancellation: .ignoresCancel) }
-        _ = await answer(task)
+        // The drain's answer, not the cancel's: pins the order in every build.
+        #expect(await answer(task) == "\(ProbeRefusal.landShuttingDown)")
         #expect(await actor.committed.isEmpty)
         #if DEBUG
         #expect(await actor.flows.exitLog == ["f1 drain"])
@@ -1129,6 +1148,33 @@ extension FlowEngineRuleTests {
         #expect(await answer(task) == "\(FlowError.noResult(link: 0))")
         #expect(await actor.flows.records.isEmpty)
         #expect(await actor.flows.retiring.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1208: an ended land answers landClosed before an opted-in caller's begin reads the drain")
+    func anEndedLandAnswersBeforeTheDrain() async {
+        let e = ProbeExits()
+        let refuses = FlowDefinition<FlowProbeMachine>(
+            name: "caller", links: [insert], refusesDuringDrain: true,
+            onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([refuses])
+        await actor.send(.drain)
+        await actor.send(.end)
+        let late = Task { try await actor.sendAndWait(.beginControl(definition: 0, value: 9), cancellation: .ignoresCancel) }
+        #expect(await answer(late) == "\(FlowError.landClosed)")
+    }
+
+    @Test("#1208: a begin's value or origin mismatch answers before an opted-in drain refusal", arguments: [true, false])
+    func aMismatchAnswersBeforeTheDrain(wrongValue: Bool) async {
+        let e = ProbeExits()
+        let refuses = FlowDefinition<FlowProbeMachine>(
+            name: "mismatch", links: [insert], call: wrongValue ? FlowTypeCheck(String.self) : FlowTypeCheck(Int.self),
+            hasCaller: wrongValue, refusesDuringDrain: true,
+            onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        let actor = FlowProbeActor([refuses])
+        await actor.send(.drain)
+        let expected: FlowError = wrongValue ? .mismatch(link: 0, expected: "String", got: "Int") : .callerOfATrigger
+        #expect(await answer(call(actor, 7)) == "\(expected)")
         await actor.send(.end)
     }
 

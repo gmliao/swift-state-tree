@@ -216,6 +216,7 @@ actor FlowProbeActor: TurnActor {
     var log: [String] { core.read { $0.log } }
     var reservations: Int { core.read { $0.reservations } }
     var committed: [Int] { core.read { $0.committed } }
+    var turnStats: TurnStats { core.stats }
     var barrierWaiters: Int { core.barrierWaitersForTesting }
     var staleActsRefused: Int { core.staleActsRefused }
 }
