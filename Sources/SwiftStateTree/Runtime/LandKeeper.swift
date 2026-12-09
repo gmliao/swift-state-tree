@@ -1475,23 +1475,24 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `admitJoiningSessionInStep` in the same step as the player's insert (or as its
     /// OnJoin input's append, for a first join with OnJoin). Off that path, or for a non-live
     /// keeper, nothing is admitted here (`admitted == false`).
-    /// `joinReportingAdmission` in two steps (#1097, I1): returns once the join's intake ran
-    /// (its arrival token is published, or it ended before that), with a handle for its
-    /// outcome. Joins begun one after the other take their places in that order.
-    package nonisolated func beginJoin(
+    /// `joinReportingAdmission` as a handle (#1097, I1). Synchronous: the join's task exists
+    /// when this returns, so its caller can record the handle before any await. The task
+    /// fires the intake signal when the join publishes its arrival token, and on every return
+    /// and throw, so `waitForIntake()` can't outlast the join.
+    package nonisolated func makeJoin(
         session: PlayerSession,
         clientID: ClientID,
         sessionID: SessionID,
         services: LandServices,
-        admitThroughTransport: Bool
-    ) async -> KeeperJoinHandle {
+        admitThroughTransport: Bool,
+        attemptEnded: (@Sendable () -> Bool)? = nil
+    ) -> KeeperJoinHandle {
         let intake = KeeperJoinIntake()
         let task = Task {
             defer { intake.fire() }
-            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake)
+            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded)
         }
-        await intake.wait()
-        return KeeperJoinHandle(task: task)
+        return KeeperJoinHandle(task: task, intake: intake)
     }
 
     package func joinReportingAdmission(
@@ -1501,7 +1502,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         services: LandServices,
         admitThroughTransport: Bool
     ) async throws -> KeeperJoinOutcome {
-        try await joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: nil)
+        try await joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: nil, attemptEnded: nil)
     }
 
     func joinReportingAdmission(
@@ -1510,12 +1511,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices,
         admitThroughTransport: Bool,
-        intake: KeeperJoinIntake?
+        intake: KeeperJoinIntake?,
+        attemptEnded: (@Sendable () -> Bool)?
     ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded) }
         try await ensureInitializedForJoin()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake)
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded)
         var request = try withTurn { m, side, outputs in try m.joinBegin(behavior, &side, &outputs, call) }
         // The attempt's rejoin reservation, ended on every exit (the insert ends it too), and its
         // arrival token, removed on every exit if no later attempt replaced it.

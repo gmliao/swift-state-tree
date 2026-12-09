@@ -23,8 +23,13 @@ struct KeeperJoinCall: Sendable {
     /// it; `KeeperJoinHandle` fires it when the join ends.
     var intake: KeeperJoinIntake? = nil
 
-    /// The caller cancelled (the core's join only).
-    var callerCancelled: Bool { callerCancellation?.isSet == true }
+    /// The attempt ended outside the keeper (#1097, I1): its connection dropped, or its budget
+    /// ran out. Read like the caller's cancel, by every step before the insert; a lock-guarded
+    /// read that calls nothing back.
+    var attemptEnded: (@Sendable () -> Bool)? = nil
+
+    /// The caller cancelled, or the attempt ended elsewhere (the core's join only).
+    var callerCancelled: Bool { callerCancellation?.isSet == true || attemptEnded?() == true }
 }
 
 /// What the reporting join carries from J2's decision on.
@@ -106,11 +111,15 @@ final class KeeperJoinIntake: @unchecked Sendable {
 /// its membership queue and awaits the outcome outside it.
 package struct KeeperJoinHandle: Sendable {
     let task: Task<KeeperJoinOutcome, any Error>
+    let intake: KeeperJoinIntake
 
-    /// The join's one completion. The awaiting task's cancel is forwarded (`cancel()`).
-    package func outcome() async throws -> KeeperJoinOutcome {
-        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-    }
+    /// Returns once the join took its place in the keeper's order, or ended before that: the
+    /// join's task fires the signal on every return and throw.
+    package func waitForIntake() async { await intake.wait() }
+
+    /// The join's one completion. The awaiting task's cancel is not forwarded: a join made
+    /// through the adapter's queue never saw its caller's cancel, and still doesn't.
+    package func outcome() async throws -> KeeperJoinOutcome { try await task.value }
 
     /// Cancels the join as its caller would: every step before the insert voids it; after the
     /// insert it runs to its end and `outcome()` returns the real result. Synchronous.

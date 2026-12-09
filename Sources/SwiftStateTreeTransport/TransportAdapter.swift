@@ -1382,9 +1382,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // A join of the session still in flight (#1097, I1) is cancelled: before its insert the
         // keeper voids it. A session that isn't a member yet has no entry to leave here, so
         // the join's end undoes an insert that won the race.
-        if var inFlight = joinsInFlight[sessionID] {
+        if var inFlight = joinsInFlight[sessionID], membershipCoordinator.playerID(for: sessionID) == nil {
+            // Not a member yet: the expected admission goes in this segment, so the keeper
+            // admits nothing for a session that left, and the end's undo is the keeper's leave.
+            expectedAdmissions.removeValue(forKey: sessionID)
             inFlight.handle.cancel()
-            if membershipCoordinator.playerID(for: sessionID) == nil { inFlight.left = true }
+            inFlight.left = true
             joinsInFlight[sessionID] = inFlight
         }
         failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true)
@@ -2155,6 +2158,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     private func releaseSlotKeptForTakeover(by sessionID: SessionID) {
         guard let playerID = slotsKeptForTakeover.removeValue(forKey: sessionID),
               membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return }
+        // Another join of the player is still in flight (#1097, I1): the slot is kept for it,
+        // and its own end releases it.
+        if let other = joinsInFlight.first(where: { $0.key != sessionID && !$0.value.left && ($0.value.requestedPlayer == playerID || $0.value.resolvedPlayer == playerID) }) {
+            slotsKeptForTakeover[other.key] = playerID
+            return
+        }
         membershipCoordinator.releasePlayerSlot(playerID: playerID)
     }
 
@@ -2204,6 +2213,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// adapter reaches this keeper.
     func refusesResolvedJoinIsolated(playerID: PlayerID, sessionID: SessionID) -> Bool {
         guard let attempt = expectedAdmissions[sessionID]?.joinAttempt else { return false }
+        joinsInFlight[sessionID]?.resolvedPlayer = playerID
         return staleJoinAttempt(attempt, sessionID: sessionID, playerID: playerID)
     }
 
@@ -2517,6 +2527,13 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         /// Which start this is: the end acts only for its own.
         let flight: UInt64
         let handle: KeeperJoinHandle
+        /// The router's attempt number, and the player the join names; `resolvedPlayer` once the
+        /// keeper asked with the player CanJoin resolved. The stale checks (#97, #234) and the
+        /// kept slot's release read these as they read the member sessions: a join in flight
+        /// isn't a member yet.
+        let attempt: UInt64?
+        let requestedPlayer: PlayerID
+        var resolvedPlayer: PlayerID?
         /// The session's disconnect ran while the join was in flight and the session wasn't a
         /// member: the end undoes an insert.
         var left = false
@@ -2571,21 +2588,24 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // session inside the join, in the step of its state change (`admitJoiningSessionInStep`);
         // otherwise it is admitted below, right after the join returns, before any await.
         expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline, joinAttempt: joinAttempt, attemptEnd: attemptEnd)
-        let handle = await keeper.beginJoin(
+        // The handle exists, and the flight is recorded, before any await: a disconnect or the
+        // budget that comes while the join is still on its way to its intake finds the record.
+        // The attempt's end mark is read by the keeper's steps themselves (every step before
+        // the insert), so a join whose connection already dropped is voided where it stands;
+        // nothing is installed on the mark, and nothing calls back.
+        let handle = keeper.makeJoin(
             session: playerSession,
             clientID: clientID,
             sessionID: sessionID,
             services: LandServices(),
-            admitThroughTransport: true
+            admitThroughTransport: true,
+            attemptEnded: attemptEnd.map { end in { end.isEnded } }
         )
-        // After the await, in the segment that records the flight. The session's disconnect
-        // can't have run meanwhile: it is an item of this queue.
         nextJoinFlight += 1
         let flight = nextJoinFlight
-        joinsInFlight[sessionID] = JoinInFlight(flight: flight, handle: handle)
-        // The attempt's end (the session's disconnect at the router, #242's budget) cancels a
-        // join that waits in the keeper, without this queue.
-        attemptEnd?.onEnded { handle.cancel() }
+        joinsInFlight[sessionID] = JoinInFlight(flight: flight, handle: handle, attempt: joinAttempt, requestedPlayer: PlayerID(playerSession.playerID))
+        // The item ends when the join has its place in the keeper's order.
+        await handle.waitForIntake()
         return (handle, flight)
     }
 
@@ -2623,11 +2643,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         if own, inFlight?.left == true {
             memberJoinAttempts.removeValue(forKey: sessionID)
             if case .allow(let playerID) = outcome.decision, outcome.entryGeneration != nil {
-                if membershipCoordinator.playerID(for: sessionID) != nil {
-                    await handleDisconnectQueued(sessionID: sessionID, clientID: clientID)
-                } else {
-                    try? await keeper.leave(playerID: playerID, clientID: clientID, sessionID: sessionID)
-                }
+                try? await keeper.leave(playerID: playerID, clientID: clientID, sessionID: sessionID)
             }
             staleJoinAttemptsRefused += 1
             return nil
@@ -2734,8 +2750,13 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// in the keeper's turn (no attached keeper) checks only the requested player.
     private func staleJoinAttempt(_ attempt: UInt64, sessionID: SessionID, playerID: PlayerID) -> Bool {
         if endedSessions.contains(sessionID) { return true }
-        return membershipCoordinator.sessionIDs(for: playerID).contains { member in
+        if membershipCoordinator.sessionIDs(for: playerID).contains(where: { member in
             member != sessionID && (memberJoinAttempts[member] ?? 0) > attempt
+        }) { return true }
+        // A newer attempt of the player that is still in flight (#1097, I1): not a member yet.
+        return joinsInFlight.contains { other, inFlight in
+            other != sessionID && !inFlight.left && (inFlight.attempt ?? 0) > attempt
+                && (inFlight.requestedPlayer == playerID || inFlight.resolvedPlayer == playerID)
         }
     }
 
