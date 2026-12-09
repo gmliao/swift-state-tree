@@ -200,7 +200,7 @@ class HeroDefenseLand {
 - `kind`：`'close'`（WebSocket 關閉）、`'disconnect'`（client 呼叫了 `disconnect()`）或 `'viewRemoved'`；
 - `closeCode`、`closeReason`、`wasClean`：`kind` 為 `'close'` 時的 WebSocket 關閉資訊。
 
-兩個 `sendAction()` 依伺服器完成它們的順序結束，不是送出的順序：每個回應都帶著它的請求 ID，用來對應到它的呼叫。若順序重要，請等一個呼叫完成再送下一個。
+兩個等待中的 `sendAction()` 結束的順序沒有保證，不一定是送出的順序：每個回應都帶著它的請求 ID，用來對應到它的呼叫。若順序重要，請等一個呼叫完成再送下一個。
 
 每個等待中的請求只會結束一次：關閉之後才到的回應會被忽略。連線關閉時 runtime 會銷毀它的 view，因此重新連線前的 view 不再處於 join 狀態，其 `sendAction()` 會 reject；請在新連線上建立並 join 新的 view。目前沒有逐請求的 timeout；需要時請自行為呼叫加上期限。
 

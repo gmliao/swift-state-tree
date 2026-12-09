@@ -44,7 +44,7 @@ Class: **W** = who wins (ticket/generation/epoch/SingleFlight dedupe; stale work
 | A16 | conn | drain step vs session end / rejoin | TA:3138–3158 | ticket (#1033) | W | |
 | A17 | conn ↔ keeper | frame's admitted-under stamp vs leave+join during routing | TA:3197–3215 | `InboundSender` ticket | W, X | |
 | A18 | request | pending action answer vs disconnect/reconnect | TA:6302–6440 | `actionResponseTickets` | W | |
-| A19 | request×request | answer order of two pending actions of one session | TA:6376–6405 | one Task per sequence | none: **decided, no FIFO** (the maintainer, 2026-12-10) | answers come in completion order, matched by request ID; documented in `docs/sdk/README.md` (#1097 step 8's PR) |
+| A19 | request×request | answer order of two pending actions of one session | TA:6376–6405 | one Task per sequence | none: **decided, no FIFO** (the maintainer, 2026-12-10) | answers settle in no guaranteed order, matched by request ID; documented in `docs/sdk/README.md` (#1097 step 8's PR) |
 | A20 | conn | legacy join: JoinResponse before firstSync | TA:6927–6942, 1936–1972 | continuation + `initialSyncingPlayers` | M | sequential code |
 | A21 | player | initial-sync read vs disconnect/supersede/rebind | TA:6147–6165 | ticket + membership re-check | W | |
 | A22 | land | initial-sync read vs a phase commit | TA:6148, 6182–6193 | `syncPhaseCommits` | W | → B2's `.initialSyncCommit` answer |
@@ -278,6 +278,8 @@ One PR per area; small same-area items batched, one commit each; the next opens 
 
 ## Probes
 
+Probes: none — Review S5 on #1221: A19's wording; the order it names rests on Review's probe, not on one of this plan's.
+
 Probes: none — the erasure PR's touch records the maintainer's answer to question 2 (A19); it changes no design point.
 
 Probes: none — Review's round on rev 0.2: the renaming rests on Review's own `-typecheck` probe (quoted in §4.2), and `stateSnapshot()`'s contract is a decision, read from the snapshot builders and the facade's code.
@@ -296,4 +298,4 @@ Probes: none — rev 0.1 folds the review: the engine names and #1213's items ar
 ## Questions
 
 1. **Answered (the maintainer, 2026-12-10):** the erasure ships first, in its own PR, with no generic alias (§4).
-2. **Answered (the maintainer, 2026-12-10):** A19, no FIFO promise. One session's action answers come back in completion order, matched by request ID, and the SDK docs say so. A19 leaves the GAP list: no M row and no mechanism to add.
+2. **Answered (the maintainer, 2026-12-10):** A19, no FIFO promise. One session's action answers settle in no guaranteed order (not promised to follow completion either: Review S5 on #1221 showed a held answer overtaken), matched by request ID, and the SDK docs say so. A19 leaves the GAP list: no M row and no mechanism to add.

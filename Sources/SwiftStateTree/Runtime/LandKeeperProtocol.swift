@@ -13,8 +13,9 @@ public protocol LandKeeperProtocol: Actor {
     ///   `LandStateReadRefusal.duringStep` for a read made inside a turn's step. Only a caller on
     ///   the keeper's executor can make one, such as a transport's witness. That read is a
     ///   re-entry: it also fails the land (`LandFailure.Kind.keeperReentry`). It never answers
-    ///   an empty snapshot instead. A live keeper refuses it; a re-evaluation keeper, which has
-    ///   no turn core, doesn't check.
+    ///   an empty snapshot instead. This holds for a live keeper only: a re-evaluation keeper
+    ///   (a replay, which has no turn core) doesn't check, and a read during its step answers
+    ///   the state as `currentState()` does.
     func stateSnapshot() async throws -> StateSnapshot
 
     /// Handles a player joining the Land with session-based validation.
