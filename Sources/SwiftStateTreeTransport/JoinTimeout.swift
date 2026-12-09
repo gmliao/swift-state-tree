@@ -152,4 +152,12 @@ final class JoinAttemptEnd: @unchecked Sendable {
     func markInserted() { lock.withLock { inserted = true } }
 
     func markEnded() { lock.withLock { ended = true } }
+
+    /// The admission was undone because its connection was closed by the server (a final frame,
+    /// the land's failure, a lag close, the writer's ceiling) with no failure to report
+    /// (#1097, I1): that close was the join's answer. The router reads it when the admission
+    /// returns no result, and then sends nothing and counts nothing.
+    private var answeredByClose = false
+    var isAnsweredByClose: Bool { lock.withLock { answeredByClose } }
+    func markAnsweredByClose() { lock.withLock { answeredByClose = true } }
 }

@@ -116,11 +116,11 @@ extension TransportAdapter {
         // The same for an older connection's close while a later connection's join under the
         // ID is before its registration (#1097, I1): nothing is recorded in
         // `connectionGenerations` yet, and the join's record has the generation.
-        // Only while that record is live: after its connection left or was closed, a connection
-        // with another generation is a later one.
+        // While that record is live, any other generation isn't its connection's; after its
+        // connection left or was closed, only an older one is turned away (generations grow).
         if let generation, connectionGenerations[sessionID] == nil,
-           let record = joinAttempts[sessionID], record.isLive,
-           let own = record.connectionGeneration, own != generation { return }
+           let record = joinAttempts[sessionID], let own = record.connectionGeneration,
+           record.isLive ? generation != own : generation < own { return }
         let generation = generation ?? closeGeneration(of: sessionID)
         // Before the early return below: an ID that ended once and joins again is still in
         // `endedSessions` until its registration.

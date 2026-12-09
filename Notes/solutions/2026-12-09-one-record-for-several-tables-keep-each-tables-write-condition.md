@@ -33,12 +33,15 @@ The join queue split (#1190) replaced three adapter tables (the expected admissi
 
 Each old table had its own writers, each with its own condition. Folded into one record, two writes ended up behind one guard, and the guard was the stricter reader's. Nothing failed in the common path (routed joins always carry a number; a disconnect usually finds a `started` record or none), so the cases written from the old tests stayed green.
 
+A third one came with the fix itself. The closes read the connection's generation from a table that has nothing for a session before its registration, so a fallback to the record's generation was added. The record outlives its connection (it stays until its end item), and the fallback read it whether or not it was live: after a reconnect under the same ID, a land failure's close carried the gone connection's generation and the transport dropped it. The two fences fixed in the same round already read the record's liveness for that reason; the new function next to them didn't.
+
 ## Fix
 
-Each write is under its own condition again: the resolved player is written for every started record and only the stale check reads the number; `left` is set whatever the state and only the cancel depends on `started`.
+The fallback reads the record's generation only while the record is live. Each write is under its own condition again: the resolved player is written for every started record and only the stale check reads the number; `left` is set whatever the state and only the cancel depends on `started`.
 
 ## Prevention
 
 - When tables are folded into one record, list each old table's writers with the condition each ran under, and check each against the new code, one by one. A shared guard is right only when every write behind it had that condition before.
 - For each early return in a function that both answers a question and records something, ask which of the two the returning condition belongs to.
+- Each fallback keeps the liveness of what it falls back to. A value read from a record that can outlive its owner (here, a join record that waits for its end item after its connection has gone) is the owner's only while the record is live; a fallback that reads it without that test hands out a dead owner's identity.
 - A case per old table for the caller that the common path doesn't take (here: a join without an attempt number, on a land that maps players).

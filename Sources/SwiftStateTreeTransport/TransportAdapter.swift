@@ -782,8 +782,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         let requestedPlayer: PlayerID
         var resolvedPlayer: PlayerID?
         var state: State = .started
-        /// The session's disconnect ran while the record was `started`.
+        /// The session's disconnect ran before the join's end item, in either state.
         var left = false
+        /// The keeper's join returned, with its outcome or its failure; only the end item is
+        /// left. From here a cancel changes nothing.
+        var keeperReturned = false
         /// A close outside the membership queue ended this connection.
         var closed = false
 
@@ -1444,11 +1447,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // The same for a connection that never registered (nothing in `connectionGenerations`
         // to compare with) while a later connection's join under the ID is in flight: the
         // record has that join's generation.
-        // Only while that record is live: once its connection left or was closed, a connection
-        // with another generation is a later one, and its disconnect is its own.
+        // While that record is live, any other generation is not its connection's. Once its
+        // connection left or was closed, a later connection's disconnect is its own and goes
+        // on; an older one's still changes nothing (the transport's generations only grow).
         if let generation, connectionGenerations[sessionID] == nil,
-           let record = joinAttempts[sessionID], record.isLive,
-           let attemptGeneration = record.connectionGeneration, attemptGeneration != generation { return }
+           let record = joinAttempts[sessionID], let attemptGeneration = record.connectionGeneration,
+           record.isLive ? generation != attemptGeneration : generation < attemptGeneration { return }
         profilerCounters?.incrementDisconnects()
         // A join of the session still in flight (#1097, I1), by the record's state, never by
         // membership. The record stops being live in either state: from here it doesn't count
@@ -1458,7 +1462,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // generation. `admitted`: the session is a member under the attempt's entry, and the
         // member branch below leaves it; the end item finds the admission gone.
         let attemptInFlight = joinAttempts[sessionID] != nil
-        if var record = joinAttempts[sessionID], !record.left {
+        if var record = joinAttempts[sessionID], !record.left,
+           generation == nil || record.connectionGeneration == nil || record.connectionGeneration == generation {
             record.left = true
             joinAttempts[sessionID] = record
             if record.state == .started { record.handle?.cancel() }
@@ -2074,7 +2079,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // deadline bounds, so it is cancelled (before its insert the keeper voids it). Its
         // handler still answers with the outcome. Only the attempt this expiry was given: a
         // later attempt under a reused session ID isn't its to cancel.
-        if let record = joinAttempts[sessionID], record.state == .started, record.isLive, record.attemptEnd === attemptEnd {
+        // Not once the keeper's join has returned and only its end item waits in the queue:
+        // a cancel changes nothing then, the budget didn't end the join, and a join that
+        // failed by a cancellation of its own must not be read as the budget's void.
+        if let record = joinAttempts[sessionID], record.state == .started, record.isLive, !record.keeperReturned,
+           record.attemptEnd === attemptEnd {
             record.handle?.cancel()
             return .cancelled
         }
@@ -2275,19 +2284,34 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// An attempt the keeper hasn't admitted is also cancelled, as its disconnect would: where
     /// the transport can't close, no disconnect follows, and a join parked on a leave would
     /// stay parked until the tick.
-    /// The connection generation a close of the session carries: the registered one, or, for
-    /// a session before its registration, its join attempt's (#1097, I1). Without it such a
-    /// close goes out by ID and could reach a later connection that reuses the ID (#531).
-    func closeGeneration(of sessionID: SessionID) -> UInt64? {
-        connectionGenerations[sessionID] ?? joinAttempts[sessionID]?.connectionGeneration
-    }
-
     func markJoinAttemptClosed(_ sessionID: SessionID, generation: UInt64?) {
         guard var record = joinAttempts[sessionID], !record.closed else { return }
         if let generation, let own = record.connectionGeneration, own != generation { return }
         record.closed = true
         joinAttempts[sessionID] = record
         if record.state == .started { record.handle?.cancel() }
+    }
+
+    /// The connection generation a close of the session carries: the registered one, or, for
+    /// a session before its registration, its join attempt's while that attempt is live
+    /// (#1097, I1). Without it such a close goes out by ID and could reach a later connection
+    /// that reuses the ID (#531). A record that isn't live is a connection that has gone: a
+    /// connection under the ID now is a later one, and a close with the old generation would
+    /// be dropped by the transport, so the close goes by ID.
+    func closeGeneration(of sessionID: SessionID) -> UInt64? {
+        connectionGenerations[sessionID] ?? joinAttempts[sessionID].flatMap { $0.isLive ? $0.connectionGeneration : nil }
+    }
+
+    /// What ended an admission before its join's end registered it, as the join's answer: the
+    /// failure its flip waiter holds (a supersede, the land's closing, a flip timeout or an
+    /// overflow). `nil` for a disconnect (no one to answer) and for an admission with no
+    /// waiter or one that holds no failure. The waiter is removed: nobody awaits it, and
+    /// nothing else would. One reader for every place that finds such an admission, so the
+    /// answer depends on what ended it and not on the line that found it.
+    private func takeEndedAdmissionFailure(_ sessionID: SessionID) -> JoinFlipError? {
+        guard let waiter = joinWaiters.removeValue(forKey: sessionID),
+              case .failure(let failure)? = waiter.result, failure != .disconnected else { return nil }
+        return failure
     }
 
     /// The one place the adapter releases a player's slot. Kept while the player has a member
@@ -2734,6 +2758,8 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         let completion = Task { () async throws -> JoinResult? in
             let ended: Result<KeeperJoinOutcome, any Error>
             do { ended = .success(try await handle.outcome()) } catch { ended = .failure(error) }
+            // On the adapter, in the segment that resumes with the keeper's answer.
+            self.joinAttempts[sessionID]?.keeperReturned = true
             await self.holds.at(.keeperJoinOutcome)
             return try await self.enqueueMembership({
                 try await self.finishJoinQueued(ended, clientID: clientID, sessionID: sessionID)
@@ -2835,13 +2861,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
                       membershipCoordinator.admittedTicket(for: sessionID) == senderTicket else {
                     // The in-step admission started the session's join waiter, and what ended
                     // the admission resolved it without removing it; nothing else would.
-                    let waiter = joinWaiters.removeValue(forKey: sessionID)
                     memberJoinAttempts.removeValue(forKey: sessionID)
                     // Answered as the registration below answers the same end found a little
-                    // later (`.ticketEnded`): the waiter's failure (a supersede, the land's
-                    // closing), which the router answers as the flip's waiter would. A
-                    // disconnect has no one to answer: the stale refusal.
-                    if case .failure(let failure)? = waiter?.result, failure != .disconnected { throw failure }
+                    // later: what ended the admission (a supersede, the land's closing), which
+                    // the router answers as the flip's waiter would. A disconnect has no one
+                    // to answer: the stale refusal.
+                    if let failure = takeEndedAdmissionFailure(sessionID) { throw failure }
                     staleJoinAttemptsRefused += 1
                     return nil
                 }
@@ -2892,19 +2917,24 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             case .registered:
                 break
             case .closed:
+                // Read before the undo, which ends the session's own state.
+                let failure = takeEndedAdmissionFailure(sessionID)
                 await undoClosedAdmission(sessionID: sessionID, playerID: playerID, entryGeneration: entryGeneration)
+                if let failure { throw failure }
+                // A close with nothing on the waiter: the session already has its last frame
+                // and its close, and that was the answer. The join's caller sends nothing more
+                // and doesn't count the frame against the connection.
+                record.attemptEnd?.markAnsweredByClose()
                 staleJoinAttemptsRefused += 1
                 return nil
             case .ticketEnded:
                 // What ended the admission resolved its flip waiter (a teardown: the land
                 // closed; a supersede; a flip timeout or an overflow that came first): that
-                // failure is the join's answer, thrown as `awaitJoined` throws it. With no
-                // waiter (an admission with no join response) it is the stale refusal.
+                // failure is the join's answer, thrown as `awaitJoined` throws it. A
+                // disconnect, or no waiter (an admission with no join response): the stale
+                // refusal.
                 memberJoinAttempts.removeValue(forKey: sessionID)
-                if let waiter = joinWaiters[sessionID], case .failure(let failure)? = waiter.result {
-                    joinWaiters.removeValue(forKey: sessionID)
-                    throw failure
-                }
+                if let failure = takeEndedAdmissionFailure(sessionID) { throw failure }
                 staleJoinAttemptsRefused += 1
                 return nil
             }
@@ -4455,7 +4485,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         if let log = lifecycleLog {
             logAfterCommit { log.logSyncLagCloseDecided(sessionID: sessionID, code: code) }
         }
-        let generation = connectionGenerations[sessionID]
+        let generation = closeGeneration(of: sessionID)
         markJoinAttemptClosed(sessionID, generation: generation)
         // Both directions end with the decision: no more frames to it, and nothing it sends
         // after reaches the keeper (its acks are ignored once closing).

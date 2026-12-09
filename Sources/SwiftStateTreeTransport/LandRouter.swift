@@ -1196,6 +1196,12 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
 
             logger.info("Join successful: session=\(sessionID.rawValue), landID=\(landID.rawValue), playerID=\(joinResult.playerID.rawValue)")
 
+        case .success(nil) where admissionEnd?.isAnsweredByClose == true:
+            // The server closed this connection before the join's registration, and the close
+            // was the answer (#1097, I1): no second error, and the frame isn't counted.
+            endAttempt(sessionID)
+            logger.info("Join ended by the session's close: session=\(sessionID.rawValue)")
+
         case .success(nil):
             // Refused because the budget ran out, or denied, while the budget's timeout waits for
             // the adapter's answer: that timeout answers it (`joinBudgetExpired`).
