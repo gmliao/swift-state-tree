@@ -1,5 +1,5 @@
 ---
-title: "Release-only crashes: `Task.sleep(for:)` and `%s` with a Swift `String`"
+title: "Release-only crash: `%s` with a Swift `String` (the `Task.sleep(for:)` attribution is withdrawn)"
 module: SwiftStateTree, Examples
 date: 2026-01-27
 problem_type: gotcha
@@ -14,12 +14,11 @@ severity: high
 tags:
   - release
   - crash
-  - task-sleep
   - string-format
   - macos
 ---
 
-# Release-only crashes: `Task.sleep(for:)` and `%s` with a Swift `String`
+# Release-only crash: `%s` with a Swift `String` (the `Task.sleep(for:)` attribution is withdrawn)
 
 ## Correction (2026-12-09)
 

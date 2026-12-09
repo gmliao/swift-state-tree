@@ -613,16 +613,16 @@ elif OS_TYPE == "Darwin":
 1. Check for undefined behavior (uninitialized variables, out-of-bounds access)
 2. Look for optimization-related bugs
 3. Verify thread-safety (optimizations can expose race conditions)
-4. Check for platform-specific runtime bugs (e.g., Swift Concurrency on macOS)
+4. Check for C varargs or ABI mismatches that optimization exposes (e.g., `String(format:)` with `%s` and a Swift `String`)
 5. Test with sanitizers: `swift build -c release -Xswiftc -sanitize=thread`
 
 **Example:**
 ```swift
-// This crashes in release but not debug on macOS
-try await Task.sleep(for: delay)  // ❌ Crashes in release
+// Crashes in release builds under load: %s reads a C string pointer, not a Swift String
+let line = String(format: "%s", name)  // ❌
 
-// Solution: Use safe wrapper
-try await safeTaskSleep(for: delay)  // ✅ Works in release
+// Solution: string interpolation (or %@)
+let line = "\(name)"  // ✅
 ```
 
 ---

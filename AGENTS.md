@@ -343,4 +343,4 @@ When encountering bugs, test failures, or unexpected behavior, refer to the comp
 - `swift build -c release`: Release build (optimized, for production/benchmarks)
 - `swift run -c release ServerLoadTest`: Run with release configuration
 - `swift test -c release`: Run tests in release mode
-- **Important**: Release builds can expose bugs not visible in debug (e.g., Swift Concurrency runtime bugs on macOS)
+- **Important**: Release builds can expose bugs not visible in debug (e.g., `String(format:)` with `%s` and a Swift `String`)

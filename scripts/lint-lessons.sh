@@ -138,6 +138,7 @@ let d = String(format: "%.2f%%", x)
 let e = String(format: "100%%s", x)
 let f = String(format: "%%%s", name)
 let g = String(format: "%s", name) // lint-allow: format-s
+print("lint-allow: format-s"); let h = String(format: "%s", s)
 SWIFT
   printf '%s\n' 'print(String(format: "%5s", s))' > "$tmp/seeded/Examples/B/Sources/main.swift"
   mkdir -p "$tmp/seeded/Sources/SwiftStateTreeTransport"
@@ -177,10 +178,11 @@ Examples/B/Sources/main.swift:1: [format-s] print(String(format: "%5s", s))
 Sources/A/Bad.swift:1: [format-s] let a = String(format: "%s", name)
 Sources/A/Bad.swift:2: [format-s] let b = String(format: "%-27s|%.1f", name, x)
 Sources/A/Bad.swift:7: [format-s] let f = String(format: "%%%s", name)
+Sources/A/Bad.swift:9: [format-s] print("lint-allow: format-s"); let h = String(format: "%s", s)
 Sources/SwiftStateTreeTransport/Tickets.swift:7: [ticket-after-await] let t = tickets.ticket(for: k) ?? tickets.issue(k)
 Sources/SwiftStateTreeTransport/Tickets.swift:10: [ticket-after-await] let e = await read(k); let t = tickets.issue(k)
 Sources/SwiftStateTreeTransport/Tickets.swift:26: [ticket-after-await] let t = tickets.issue(k)
-lint-lessons: 7 finding(s)
+lint-lessons: 8 finding(s)
 OUT
 )
   set +e; out=$(lint "$tmp/seeded"); status=$?; set -e
