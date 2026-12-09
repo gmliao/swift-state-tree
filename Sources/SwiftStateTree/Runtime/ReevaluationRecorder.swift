@@ -383,6 +383,26 @@ public actor ReevaluationRecorder {
         try encodeCopy(complete: true).write(to: URL(fileURLWithPath: path))
     }
 
+    /// Closes and deletes the spool files of a recorder that was not saved, and returns once they
+    /// are gone: for tests that remove the spool directory right after. A recorder's `deinit`
+    /// does the same on the writer's queue without waiting, and where an open file can't be
+    /// deleted (NTFS refuses a file whose handle lacks `FILE_SHARE_DELETE`; POSIX unlinks it) a
+    /// directory removed in that window fails with access denied (#971). Does nothing for a
+    /// recorder that is already closed or saved.
+    package func discardSpoolForTesting() async {
+        switch phase {
+        case .recording, .stopped:
+            break
+        case .closing, .moveFailed, .saved, .closeFailed:
+            return
+        }
+        // `closing` keeps a call that runs while this one awaits from writing to a closed file.
+        phase = .closing
+        try? await writer?.finish(movingTo: nil)
+        try? await stateWriter?.finish(movingTo: nil)
+        phase = .closeFailed(reason: "discarded for testing")
+    }
+
     /// The record in the 2.6 JSON shape (`recordMetadata`, `tickFrames`): for tests that edit a
     /// record by hand and read it back through `JSONReevaluationSource`.
     package func encodeJSONViewForTesting() throws -> Data {
