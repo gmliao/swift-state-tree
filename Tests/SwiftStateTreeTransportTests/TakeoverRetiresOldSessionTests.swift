@@ -90,44 +90,48 @@ private func retireJoin(_ requestID: String) -> Data {
     ))
 }
 
-/// A router over tickless lands of the type "retire": OnJoin has a resolver, so a join can fail
-/// after its kick.
-private func retireRouter(manualTick: Bool = false, disableBudget: Bool = false, deny: Bool = false, cancelOnJoin: Bool = false) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
-    let transport = WebSocketTransport()
-    let registry = try LandTypeRegistry<RouterTestState>(
-        landFactory: { _, _ in
-            Land("retire", using: RouterTestState.self) {
-                if manualTick {
-                    Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
-                }
-                Rules {
-                    if deny {
-                        CanJoin(resolvers: RetireLoadResolver.self) { _, _, _, _ in .deny(reason: "refused") }
-                    }
-                    if cancelOnJoin {
-                        // OnJoin's resolver waits on the session's gate, then fails with a
-                        // cancellation: a failure after the insert that reads like a cancel.
-                        OnJoin(resolvers: CancelOnJoin.self) { state, _, ctx in
-                            state.players[ctx.playerID] = ctx.sessionID.rawValue
-                        }
-                    }
-                    if !cancelOnJoin {
-                        OnJoin(resolvers: RetireLoadResolver.self) { state, _, ctx in
-                            state.players[ctx.playerID] = ctx.sessionID.rawValue
-                        }
-                    }
-                    OnLeave { state, ctx in
-                        state.players.removeValue(forKey: ctx.playerID)
-                    }
+/// The land of `retireRouter`, by itself: a replay builds the same definition.
+private func retireLand(manualTick: Bool = false, deny: Bool = false, cancelOnJoin: Bool = false) -> LandDefinition<RouterTestState> {
+    Land("retire", using: RouterTestState.self) {
+        if manualTick {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
+        Rules {
+            if deny {
+                CanJoin(resolvers: RetireLoadResolver.self) { _, _, _, _ in .deny(reason: "refused") }
+            }
+            if cancelOnJoin {
+                // OnJoin's resolver waits on the session's gate, then fails with a
+                // cancellation: a failure after the insert that reads like a cancel.
+                OnJoin(resolvers: CancelOnJoin.self) { state, _, ctx in
+                    state.players[ctx.playerID] = ctx.sessionID.rawValue
                 }
             }
-        },
+            if !cancelOnJoin {
+                OnJoin(resolvers: RetireLoadResolver.self) { state, _, ctx in
+                    state.players[ctx.playerID] = ctx.sessionID.rawValue
+                }
+            }
+            OnLeave { state, ctx in
+                state.players.removeValue(forKey: ctx.playerID)
+            }
+        }
+    }
+}
+
+/// A router over tickless lands of the type "retire": OnJoin has a resolver, so a join can fail
+/// after its kick.
+private func retireRouter(manualTick: Bool = false, disableBudget: Bool = false, deny: Bool = false, cancelOnJoin: Bool = false, recording: Bool = false) async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
+    let transport = WebSocketTransport()
+    let registry = try LandTypeRegistry<RouterTestState>(
+        landFactory: { _, _ in retireLand(manualTick: manualTick, deny: deny, cancelOnJoin: cancelOnJoin) },
         initialStateFactory: { _, _ in RouterTestState() }
     )
     let manager = LandManager<RouterTestState>(
         landFactory: { registry.getLandDefinition(landType: $0.landType, landID: $0) },
         initialStateFactory: { registry.initialStateFactory($0.landType, $0) },
-        transport: transport
+        transport: transport,
+        enableLiveStateHashRecording: recording
     )
     let router = LandRouter<RouterTestState>(
         landManager: manager, landTypeRegistry: registry, transport: transport,
@@ -1333,4 +1337,110 @@ private actor JoinErrorConnection: WebSocketConnection {
     }
 
     func close() async throws {}
+}
+
+// MARK: - The record of a voided join, and of a join that left before its admission, replays
+
+extension TakeoverRetiresOldSessionTests {
+    /// What a recorded run holds for the joins the split ends early (#1097, I1), and that a
+    /// replay of the record reproduces the land without knowing how they ended:
+    /// - a join voided before its insert applied nothing, and nothing of it is recorded;
+    /// - a join whose connection left after its insert applied OnJoin, and the leave of its
+    ///   entry is an ordinary leave input: both are recorded and replayed;
+    /// - a takeover voided while it waited for the old entry's leave applied only that leave.
+    @Test("A record with a voided join, a join that left before its admission and a takeover voided while parked replays with no mismatch", arguments: [false, true])
+    func theRecordOfJoinsEndedEarlyReplays(tick: Bool) async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("join-ended-early-\(UUID().uuidString).sstr").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let log = EventLog()
+        let (transport, router, manager) = try await retireRouter(manualTick: tick, disableBudget: true, recording: true)
+        func join(_ session: SessionID, as player: String, _ name: String) -> Task<Void, Never> {
+            Task {
+                await transport.handleConnection(sessionID: session, connection: RetireConnection(name, log), authInfo: AuthenticatedInfo(playerID: player))
+                await transport.handleIncomingMessage(sessionID: session, data: queueJoin("join-\(name)", playerID: player))
+            }
+        }
+        // A witness creates the land and stays to the end.
+        let witness = SessionID("s-witness")
+        await join(witness, as: "p3", "witness").value
+        let landID = try #require(await router.getBoundLandID(for: witness))
+        let container = try #require(await manager.getLand(landID: landID))
+        let keeper = container.keeper, adapter = container.transportAdapter
+        if tick { await keeper.stepTickOnce() }
+        try #require(await log.waitFor("witness join ok"), "\(log.events)")
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        await recorder.setMetadata(ReevaluationRecordMetadata(
+            landID: landID.rawValue,
+            landType: "retire",
+            createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            metadata: [:],
+            landDefinitionID: "retire",
+            rngSeed: DeterministicSeed.fromLandID(landID.rawValue),
+            recordsSyncStream: await keeper.recordsSyncStream,
+            syncConfig: adapter.syncConfigForRecord
+        ))
+
+        // 1. A join voided before its insert: held at the keeper's `.join`, its connection drops.
+        let intake = TestGate()
+        defer { intake.open() }
+        await keeper.installHolds { point in if point == .join { await intake.arrive() } }
+        let voided = SessionID("s-voided")
+        let voidedJoin = join(voided, as: "p4", "voided")
+        try #require(await intake.waitForArrivals(1))
+        await transport.handleDisconnection(sessionID: voided)
+        intake.open()
+        await voidedJoin.value
+        await router.waitForDisconnectForwardsForTesting()
+        await keeper.installHolds { _ in }
+        #expect(await keeper.entrySession(for: PlayerID("p4")) == nil, "the voided join inserted an entry")
+
+        // 2. A join whose connection leaves after its insert, while OnJoin's resolver runs.
+        let left = SessionID("held-left-\(UUID())")
+        let load = RetireHeldLoads.gate(for: left)
+        defer { load.open() }
+        let leftJoin = join(left, as: "p5", "left")
+        try #require(await load.waitForArrivals(1))
+        try #require(await keeper.entrySession(for: PlayerID("p5")) != nil)
+        await transport.handleDisconnection(sessionID: left)
+        await router.waitForDisconnectForwardsForTesting()
+        load.open()
+        await leftJoin.value
+        if tick { await keeper.stepTickOnce() }
+        await adapter.waitForMembershipQueueIdleForReplayCase()
+        if tick { await keeper.stepTickOnce() }
+        #expect(await keeper.entrySession(for: PlayerID("p5")) == nil, "the join that left kept its entry")
+
+        // 3. On a tick land: a takeover voided while it waits for the old entry's leave.
+        if tick {
+            let old = SessionID("s-old"), new = SessionID("s-new")
+            await join(old, as: "p1", "old").value
+            await keeper.stepTickOnce()
+            try #require(await log.waitFor("old join ok"), "\(log.events)")
+            let takeover = join(new, as: "p1", "new")
+            try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }, "the takeover never waited for the kick's leave")
+            await transport.handleDisconnection(sessionID: new)
+            #expect(await withinHangBound { await takeover.value }, "the dropped takeover waited for the tick")
+            await router.waitForDisconnectForwardsForTesting()
+            await keeper.stepTickOnce()
+            #expect(await keeper.playerCount() == 1, "only the witness is left")
+        }
+
+        await keeper.waitForRecorderSubmissionsForTesting()
+        try await recorder.save(to: path)
+        let live = await keeper.currentState()
+        await keeper.forceShutdown()
+
+        let result = try await ReevaluationEngine.run(
+            definition: retireLand(manualTick: tick),
+            initialState: RouterTestState(),
+            recordFilePath: path
+        )
+        #expect(result.recordCompleteness == .complete)
+        #expect(result.serverEventVerification == .passed, "\(result.serverEventMismatches.map(\.tickId))")
+        let differing = result.recordedStateHashes.filter { tick, hash in result.tickHashes[tick].map { $0 != hash } ?? false }
+        #expect(differing.isEmpty, "the replay's state differs from the record at \(differing.keys.sorted())")
+        if !tick { #expect(result.recordedPassMismatches.isEmpty, "\(result.recordedPassMismatches)") }
+        #expect(result.syncOutput.verdict != .failed, "\(result.syncOutput.summary)")
+        #expect(live.players.keys.map(\.rawValue) == ["p3"], "the live land ended with \(live.players)")
+    }
 }
