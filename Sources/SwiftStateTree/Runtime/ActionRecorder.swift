@@ -53,7 +53,8 @@ public struct ReevaluationRecordMetadata: Codable, Sendable {
 
     /// Record format version. The recorder writes `ReevaluationRecordVersion.current` whatever a
     /// caller passes (`ReevaluationRecorder.setMetadata`): the build decides how hashes are
-    /// defined, so the version must be the writer's. Only records built directly carry another.
+    /// defined, so the version must be the writer's. A conversion that keeps its source's
+    /// version (`setMetadata(_:keepingVersion: true)`) and records built directly carry another.
     public let version: String?
 
     /// Optional extensions for future land-specific data.

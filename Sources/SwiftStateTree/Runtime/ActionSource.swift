@@ -589,10 +589,17 @@ public enum ReevaluationRecordFile {
         return try JSONReevaluationSource(data: data, maxReplayTicks: maxReplayTicks)
     }
 
-    /// The 2.6 JSON view of a 3.0 record's bytes (any other bytes are returned unchanged).
+    /// The 2.6 JSON view of a 3.0 record's bytes (any other bytes are returned unchanged). A
+    /// record of a version this build doesn't read is refused (`ReevaluationRecordVersionError
+    /// .incompatible`), before its typed decode: the view writes only the fields this build
+    /// knows, and would drop a newer version's without a word.
     public static func jsonView(ofRecordData data: Data) throws -> Data {
         guard ReevaluationRecordLog.hasMagic(data) else { return data }
-        let contents = try ReevaluationRecordLogReader.read(Array(data))
+        let bytes = Array(data)
+        if case .some(let version) = try ReevaluationRecordLogReader.lastHeaderVersion(bytes) {
+            try requireReadable(version)
+        }
+        let contents = try ReevaluationRecordLogReader.read(bytes)
         // A 3.7 record holding a tree is malformed: no view of it, as `openSource` refuses it.
         try ReevaluationRecordContentCheck.checkPayloadsAreBytes(contents.frames, recordVersion: contents.metadata.version)
         return try jsonViewData(metadata: contents.metadata, frames: contents.frames)
@@ -607,6 +614,13 @@ public enum ReevaluationRecordFile {
         try jsonView(ofRecordData: data).write(to: url)
     }
 
+    /// Refuses a version this build doesn't read (`ReevaluationRecordVersion.isReadable`).
+    static func requireReadable(_ version: String?) throws {
+        guard ReevaluationRecordVersion.isReadable(recorded: version) else {
+            throw ReevaluationRecordVersionError.incompatible(recorded: version, required: ReevaluationRecordVersion.current)
+        }
+    }
+
     static func jsonViewData(metadata: ReevaluationRecordMetadata, frames: [ReevaluationTickFrame]) throws -> Data {
         struct View: Encodable {
             let recordMetadata: ReevaluationRecordMetadata
@@ -619,9 +633,12 @@ public enum ReevaluationRecordFile {
     }
 
     /// The 2.6 JSON shape (`recordMetadata`, `tickFrames`, pretty-printed, sorted keys) of a
-    /// record, for reading by hand. Not a recording format: replay doesn't read it back.
+    /// record, for reading by hand. Not a recording format: replay doesn't read it back. A
+    /// record of a version this build doesn't read is refused, as `jsonView(ofRecordData:)`
+    /// refuses it; that one also refuses before the typed decode, which a source has done.
     public static func jsonView(of source: any ReevaluationSource) async throws -> Data {
         let metadata = try await source.getMetadata()
+        try requireReadable(metadata.version)
         let frames: [ReevaluationTickFrame]
         if let log = source as? ReevaluationRecordLogSource {
             frames = await log.getAllFrames()

@@ -243,6 +243,30 @@ public enum ReevaluationRecordLogError: Error, Equatable, CustomStringConvertibl
 }
 
 enum ReevaluationRecordLogReader {
+    /// The version of the last header in a 3.x log, read without the typed decode: of each
+    /// record only its kind and its metadata's version. A header whose other fields this build
+    /// can't decode (a newer version's) still shows its version, so a reader refuses it for
+    /// that. `.none` when no header is read before the bytes end; a cut tail is left to `read`.
+    static func lastHeaderVersion(_ bytes: [UInt8]) throws -> String?? {
+        struct Probe: Decodable {
+            struct Metadata: Decodable { let version: String? }
+            let kind: String
+            let metadata: Metadata?
+        }
+        var found: String?? = .none
+        var offset = ReevaluationRecordLog.preamble.count
+        while offset <= bytes.count, bytes.count - offset >= 4 {
+            let length = Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16
+                | Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3])
+            let start = offset + 4
+            guard bytes.count - start >= length else { break }
+            let probe = try CanonicalMessagePack.decode(Probe.self, from: Array(bytes[start..<(start + length)]))
+            if probe.kind == ReevaluationLogRecord.Kind.header.rawValue { found = .some(probe.metadata?.version) }
+            offset = start + length
+        }
+        return found
+    }
+
     static func read(_ bytes: [UInt8]) throws -> ReevaluationRecordLogContents {
         guard ReevaluationRecordLog.hasMagic(bytes) else { throw ReevaluationRecordLogError.notALog }
         guard bytes.count >= ReevaluationRecordLog.preamble.count else {

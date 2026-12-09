@@ -328,3 +328,36 @@ func recorderKeepsTheSourceVersion() async throws {
     await stamping.setMetadata(metadata)
     #expect(await stamping.getMetadata()?.version == ReevaluationRecordVersion.current)
 }
+
+/// A 3.x record holding one header of `version`, built without the recorder (which stamps).
+private func headerOnlyRecord(_ version: String?, payloadEncoding: RecordPayloadEncoding? = nil) throws -> [UInt8] {
+    let metadata = ReevaluationRecordMetadata(
+        landID: "version:local", landType: "version", createdAt: Date(timeIntervalSince1970: 0),
+        metadata: [:], version: version, payloadEncoding: payloadEncoding
+    )
+    return ReevaluationRecordLog.preamble + (try ReevaluationRecordLog.framed(.header(metadata)))
+}
+
+private let nextMinorVersion = "3.\((ReevaluationRecordVersion.minor(of: ReevaluationRecordVersion.current) ?? 0) + 1)"
+
+@Test("Both JSON views refuse a 3.x record of a version this build doesn't read: the view would drop its newer fields")
+func jsonViewsRefuseAnUnreadableVersion() async throws {
+    let bytes = try headerOnlyRecord(nextMinorVersion)
+    let refusal = ReevaluationRecordVersionError.incompatible(recorded: nextMinorVersion, required: ReevaluationRecordVersion.current)
+    #expect(throws: refusal) { _ = try ReevaluationRecordFile.jsonView(ofRecordData: Data(bytes)) }
+    let source = try ReevaluationRecordLogSource(bytes: bytes)
+    await #expect(throws: refusal) { _ = try await ReevaluationRecordFile.jsonView(of: source) }
+    // A readable version still has its view.
+    _ = try ReevaluationRecordFile.jsonView(ofRecordData: Data(try headerOnlyRecord(ReevaluationRecordVersion.current)))
+}
+
+@Test("The version is read before the typed decode: a newer header with a field value this build can't decode is refused for its version")
+func versionRefusalPrecedesTheTypedDecode() throws {
+    var bytes = Data(try headerOnlyRecord(nextMinorVersion, payloadEncoding: .messagepack))
+    // A payload encoding this build doesn't know, of the same length.
+    let range = try #require(bytes.range(of: Data("messagepack".utf8)))
+    bytes.replaceSubrange(range, with: Data("future-code".utf8))
+    #expect(throws: ReevaluationRecordVersionError.incompatible(recorded: nextMinorVersion, required: ReevaluationRecordVersion.current)) {
+        _ = try ReevaluationRecordFile.jsonView(ofRecordData: bytes)
+    }
+}

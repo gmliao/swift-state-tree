@@ -137,8 +137,11 @@ public actor ReevaluationRecorder {
     /// `keepingVersion`: the metadata's own version is kept instead. For a conversion that only
     /// changes a record's representation (a JSON record written as a 3.x one): its content is
     /// the source's, recorded under the source version's rules, and stamping this build's
-    /// version would make a reader apply a newer version's rules to it. The caller checks that
-    /// this build reads that version (`ReevaluationRecordVersion.isReadable`).
+    /// version would make a reader apply a newer version's rules to it. The version is taken
+    /// as given, unchecked (nil, malformed or unreadable included): the caller checks that this
+    /// build reads it (`ReevaluationRecordVersion.isReadable`). It labels the whole log, turns
+    /// already written included, since the last header gives the log its version: call it
+    /// once, before the first turn.
     public func setMetadata(_ metadata: ReevaluationRecordMetadata, keepingVersion: Bool = false) {
         let stamped = keepingVersion
             ? metadata.stamped(version: metadata.version, schemaFingerprint: schemaFingerprint)
