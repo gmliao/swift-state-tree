@@ -86,6 +86,8 @@ extension TransportAdapter {
             }
         }
         for sessionID in addressed {
+            // By ID, as the close below: the dropped frames' generations aren't the close's.
+            markJoinAttemptClosed(sessionID, generation: nil)
             endedSessions.insert(sessionID)
             Task { await transport.closeSession(sessionID) }
         }
@@ -112,6 +114,9 @@ extension TransportAdapter {
     func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal) {
         if let generation, let current = connectionGenerations[sessionID], current != generation { return }
         let generation = generation ?? connectionGenerations[sessionID]
+        // Before the early return below: an ID that ended once and joins again is still in
+        // `endedSessions` until its registration.
+        markJoinAttemptClosed(sessionID, generation: generation)
         guard !endedSessions.contains(sessionID) else {
             closeSessionBehindQueuedFrames(sessionID, generation: generation, with: close)
             return
