@@ -2593,13 +2593,15 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // The attempt's end mark is read by the keeper's steps themselves (every step before
         // the insert), so a join whose connection already dropped is voided where it stands;
         // nothing is installed on the mark, and nothing calls back.
+        let attemptEnded: (@Sendable () -> Bool)?
+        if let attemptEnd { attemptEnded = { attemptEnd.isEnded } } else { attemptEnded = nil }
         let handle = keeper.makeJoin(
             session: playerSession,
             clientID: clientID,
             sessionID: sessionID,
             services: LandServices(),
             admitThroughTransport: true,
-            attemptEnded: attemptEnd.map { end in { end.isEnded } }
+            attemptEnded: attemptEnded
         )
         nextJoinFlight += 1
         let flight = nextJoinFlight
