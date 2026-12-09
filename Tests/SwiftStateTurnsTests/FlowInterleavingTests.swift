@@ -15,7 +15,7 @@ import Testing
 /// takeover gate (a wait on "leave", five seconds), the commit link (a request, five seconds).
 private func seamJoin() -> FlowDefinition<FlowProbeMachine> {
     let intake: FlowLink<FlowProbeMachine> = .validate(
-        "intake", supersedes: { FlowScope("player \($0)") }, takesHold: "reservation",
+        "intake", supersedes: { FlowScope("player \($0)") }, acquires: "reservation",
         decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { model, value, _ in
             model.reservations += 1
             return value
@@ -26,7 +26,7 @@ private func seamJoin() -> FlowDefinition<FlowProbeMachine> {
     let join: FlowLink<FlowProbeMachine> = .prepare(
         "join", deadline: .seconds(5), runsIn: .completion,
         prepare: { _, value in ProbeRequest(gate: "g", value: value as! Int) },
-        decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { model, value, _ in
+        run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { model, value, _ in
             model.committed.append(value as! Int)
             return value
         }))
@@ -42,7 +42,7 @@ private func seamJoin() -> FlowDefinition<FlowProbeMachine> {
 /// ends in its begin's step.
 private func seamLeave() -> FlowDefinition<FlowProbeMachine> {
     let leave: FlowLink<FlowProbeMachine> = .validate(
-        "leave", supersedes: { FlowScope("player \($0)") }, takesHold: nil,
+        "leave", supersedes: { FlowScope("player \($0)") }, acquires: nil,
         decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
     return FlowDefinition(
         name: "leave", links: [leave], commitLink: 0, kind: .flow,
@@ -133,7 +133,7 @@ private func finish(_ world: SeamWorld) async throws {
 
 private func violations(_ world: SeamWorld) async -> [String] {
     let model = await world.actor.read { copy $0 }
-    return FlowHarness.violations(after: model, held: model.reservations) { model in
+    return FlowHarness.violations(after: model, unreleased: model.reservations) { model in
         Set(model.committed).count == model.committed.count ? nil : "a value committed twice: \(model.committed)"
     }
 }
@@ -281,8 +281,8 @@ struct FlowInterleavingTests {
         #expect(await refusal(short).hasPrefix("the flow passed 1 seam(s) no stage accounts for"))
 
         // The run with no injection leaves something behind.
-        let leaky = variant(of: base, violations: { _ in ["1 hold(s) not released"] })
-        #expect(await refusal(leaky) == "the run with no injection left: [\"1 hold(s) not released\"]")
+        let leaky = variant(of: base, violations: { _ in ["1 acquire(s) not released"] })
+        #expect(await refusal(leaky) == "the run with no injection left: [\"1 acquire(s) not released\"]")
 
         // A witness that overflowed.
         let dropping = variant(of: base, witness: { world in
@@ -317,7 +317,7 @@ struct FlowInterleavingTests {
         func ask(_ runsIn: FlowRunsIn) -> FlowLink<FlowProbeMachine> {
             .prepare("ask", deadline: nil, runsIn: runsIn,
                      prepare: { _, value in ProbeRequest(gate: "g", value: value as! Int) },
-                     decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+                     run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         }
         func answered(_ actor: FlowProbeActor, _ value: Int) -> Task<Int, any Error> {
             Task { try await actor.sendAndWait(.begin(definition: 0, value: value), cancellation: .ignoresCancel) }

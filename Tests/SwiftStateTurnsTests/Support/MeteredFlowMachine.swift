@@ -40,7 +40,7 @@ struct MeteredFlowBehavior: Sendable {
         triggerStart = set.add(TypedFlow<Host, FlowTrigger, Int>(definition: definition("unrelated", [], caller: false)))
         let prepare: FlowLink<Host> = .prepare("work", deadline: .seconds(10), runsIn: .inputTurn,
                                                prepare: { _, _ in 7 },
-                                               decision: FlowDecision(validate: { _, value in .accept(value) },
+                                               run: { ask, _ in ask }, decision: FlowDecision(validate: { _, value in .accept(value) },
                                                                       apply: { _, value, _ in value }))
         definitions = set.definitions + [definition("delivery", [prepare], caller: false)]
     }
@@ -65,7 +65,6 @@ struct MeteredFlowMachine: FlowHost {
     typealias Reply = Int
     typealias BarrierKey = FlowBarrierKey
     typealias BarrierPayload = FlowWait<Never>
-    typealias FlowRequest = Int
     typealias Behavior = MeteredFlowBehavior
 
     var flows: FlowTable<MeteredFlowMachine> = FlowTable()
@@ -119,7 +118,7 @@ struct MeteredFlowMachine: FlowHost {
     static func flowKey(_ instance: FlowInstanceID) -> Key { instance }
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .resume(instance) }
-    static func flowEffect(_ seam: FlowSeam, _ request: Int) -> Effect { seam }
+    static func flowEffect(_ seam: FlowSeam, _: FlowCall) -> Effect { seam }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining() -> Bool {
         HostCallMeter.current?.update { $0.drains += 1 }
@@ -133,7 +132,7 @@ struct MeteredFlowMachine: FlowHost {
         HostCallMeter.current?.update { $0.checks += 1 }
         return failsCheck ? "first failure" : nil
     }
-    mutating func flowReleaseHold(_: String, of _: FlowInstanceID) {}
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
     mutating func flowAppendInputTurn(_ sequence: UInt64) { pending.append(sequence) }
     mutating func flowTakePendingInputTurns() -> [UInt64] {
         defer { pending.removeAll() }

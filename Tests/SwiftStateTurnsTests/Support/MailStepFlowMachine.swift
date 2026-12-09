@@ -31,7 +31,6 @@ struct MailStepFlowMachine: FlowHost {
     typealias Reply = Int
     typealias BarrierKey = FlowBarrierKey
     typealias BarrierPayload = FlowWait<Never>
-    typealias FlowRequest = Never
     typealias Behavior = MailStepBehavior
 
     var flows: FlowTable<MailStepFlowMachine> = FlowTable()
@@ -87,12 +86,12 @@ struct MailStepFlowMachine: FlowHost {
     static func flowKey(_ instance: FlowInstanceID) -> FlowInstanceID { instance }
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at) }
-    static func flowEffect(_: FlowSeam, _ request: Never) -> Never { switch request {} }
+    static func flowEffect(_: FlowSeam, _: FlowCall) -> Never { preconditionFailure("the mail-step flows file no request") }
     static func flowReply(_ value: any FlowValue) -> Int { value as? Int ?? -999 }
     func flowIsDraining() -> Bool { false }
     func flowCallerFlag(_: InputID, _: Behavior) -> Bool { false }
     func flowFinalCheck(_: Behavior) -> String? { failsCheck ? "mail failure" : nil }
-    mutating func flowReleaseHold(_: String, of _: FlowInstanceID) {}
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
     mutating func flowAppendInputTurn(_: UInt64) {}
     mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
 }

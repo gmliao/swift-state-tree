@@ -1,28 +1,6 @@
-// #954 step 3: a flow's typed spelling (plan §3.1–§3.3). A method chain names each link by a case
-// of the flow's phase enum and types each seam; `end()` lowers it to the engine's `FlowDefinition`,
+// #954 step 3: a flow's typed spelling (plan §3.1–§3.3). A method chain names each link by a
+// string label and types each seam (5d-pre, §7.4: labels in place of a phase enum); `end()` lowers it to the engine's `FlowDefinition`,
 // and the host begins it through its typed start (`FlowSet.add`).
-
-/// A flow's phases: one case per link, in the links' order. The case names are the stable names
-/// a record and a log use (D2, D4), and the declared order is what an exit compares against
-/// (`phase < .grant`).
-package protocol FlowPhase: Hashable, Sendable, CaseIterable, Comparable {}
-
-extension FlowPhase {
-    /// The case's position in its declaration.
-    package var flowIndex: Int {
-        var index = 0
-        for phase in Self.allCases {
-            if phase == self { return index }
-            index += 1
-        }
-        preconditionFailure("\(Self.self).allCases doesn't hold \(self)")
-    }
-
-    /// The case's name.
-    package var flowName: String { String(describing: self) }
-
-    package static func < (a: Self, b: Self) -> Bool { a.flowIndex < b.flowIndex }
-}
 
 /// What a gate hands on: its value, and whether it waited before it opened.
 package struct Gated<Value: FlowValue>: FlowValue {
@@ -57,12 +35,12 @@ package enum FlowWake<Resolved: Sendable>: Sendable {
 }
 
 /// What a typed gate's body returns: `.open`, `.wait`, `.after`, and `.request` in a gate that
-/// declares what its requests resolve to.
-package struct FlowGate<M: FlowHost, Resolved: Sendable, Next: FlowValue, Waits: FlowWaitPolicy> {
+/// declares its requests (`run:`, what they ask and resolve to).
+package struct FlowGate<M: FlowHost, Ask: Sendable, Resolved: Sendable, Next: FlowValue, Waits: FlowWaitPolicy> {
     enum Step {
         case open(Next)
         case wait(Waits.Key, Duration?)
-        case request(M.FlowRequest, Duration?)
+        case request(Ask, Duration?)
         case after(Duration)
     }
     let step: Step
@@ -74,21 +52,10 @@ package struct FlowGate<M: FlowHost, Resolved: Sendable, Next: FlowValue, Waits:
     package static func after(_ delay: Duration) -> Self { .init(step: .after(delay)) }
 }
 
-extension FlowGate where Resolved: FlowValue {
-    /// Files a request; the gate runs again with its result as the wake (`.result`).
-    package static func request(_ ask: FlowAsk<M, Resolved>, deadline: Duration? = nil) -> Self { .init(step: .request(ask.request, deadline)) }
-}
-
-/// A host's request with the type its result resolves to. A typed link files only an ask of
-/// the type it resolves, so the host states the pairing once, where it declares the request
-/// (`extension FlowAsk where M == Host, Resolved == Outputs { static func resolve(…) -> Self }`),
-/// not at each link. The tie is as strong as those constructors: the worker's result still
-/// reaches the engine erased, so the engine's check of it against the link's type, before the
-/// link reads it (`FlowError.mismatch`), is the guard, and the ask only keeps a link from
-/// filing a request declared for another type.
-package struct FlowAsk<M: FlowHost, Resolved: FlowValue>: Sendable {
-    let request: M.FlowRequest
-    package init(_ request: M.FlowRequest, resolving: Resolved.Type) { self.request = request }
+extension FlowGate where Ask: FlowValue, Resolved: FlowValue {
+    /// Files a request with `ask`, which the gate's `run` takes in the worker; the gate runs
+    /// again with its result as the wake (`.result`).
+    package static func request(_ ask: Ask, deadline: Duration? = nil) -> Self { .init(step: .request(ask, deadline)) }
 }
 
 /// A flow's origin: a caller's call (it is answered, and can cancel and wait), or a trigger with
@@ -107,7 +74,7 @@ package enum NoFailureExit {}
 package enum FailureExit {}
 
 /// The links and exits a chain has collected so far, erased as the engine holds them.
-struct FlowParts<M: FlowHost, Phase: FlowPhase>: Sendable {
+struct FlowParts<M: FlowHost>: Sendable {
     var name: String
     /// What the flow begins with: the engine checks the host's value against it.
     var call: FlowTypeCheck?
@@ -115,7 +82,7 @@ struct FlowParts<M: FlowHost, Phase: FlowPhase>: Sendable {
     var hasCaller: Bool?
     /// Whether a begin on a draining land is refused (#1208); nil: the engine's default.
     var refusesDuringDrain: Bool?
-    var phases: [Phase] = []
+    var labels: [String] = []
     var links: [FlowLink<M>] = []
     var commitLink: Int?
     /// How many links claim a scope (`supersedes:`): at most one may (D46), and none on a flow
@@ -123,42 +90,44 @@ struct FlowParts<M: FlowHost, Phase: FlowPhase>: Sendable {
     var claims = 0
     /// Whether the flow declared `.unsuperseded()`.
     var unsuperseded = false
-    var holds: [String] = []
-    /// The holds the links take (`takesHold:`), which `end()` checks against `holds`.
-    var takenHolds: [String] = []
+    var acquires: [String] = []
+    /// What the links acquire (`acquires:`), which `end()` checks against `acquires`.
+    var acquiredByLinks: [String] = []
     var onDrain: (@Sendable (M, Int) -> FlowExit<any FlowValue>)?
     var onSuperseded: (@Sendable (M, Int) -> FlowExit<any FlowValue>)?
     var onCancelled: (@Sendable (M, Int) -> FlowExit<any FlowValue>)?
     var onFailure: (@Sendable (M, Int, any Error) -> FlowExit<any FlowValue>)?
 
-    func adding(_ phase: Phase, _ link: FlowLink<M>, commits: Bool) -> Self {
+    func adding(_ label: String, _ link: FlowLink<M>, commits: Bool) -> Self {
         var next = self
         if commits { next.commitLink = links.count }
-        next.phases.append(phase)
+        next.labels.append(label)
         next.links.append(link)
         return next
     }
 
-    func claiming(_ claims: Bool, taking hold: String?) -> Self {
+    func claiming(_ claims: Bool, acquiring name: String?) -> Self {
         var next = self
         if claims { next.claims += 1 }
-        if let hold { next.takenHolds.append(hold) }
+        if let name { next.acquiredByLinks.append(name) }
         return next
     }
 
     /// The trap's message for a carried value of another type than the seam's (`flowCast`).
-    func mismatch<T>(_ phase: Phase, _: T.Type) -> @Sendable (any FlowValue) -> String {
+    func mismatch<T>(_ label: String, _: T.Type) -> @Sendable (any FlowValue) -> String {
         let name = name
-        return { value in "flow \(name): link \(phase.flowName) got \(type(of: value)), its seam is \(T.self)" }
+        return { value in "flow \(name): link \(label) got \(type(of: value)), its seam is \(T.self)" }
     }
 }
 
-/// What is wrong with a flow whose links name `links`, or nil: every case of the phase enum
-/// names exactly one link, in the declared order.
-package func flowPhaseError<Phase: FlowPhase>(_ links: [Phase], flow: String) -> String? {
-    let declared = Array(Phase.allCases)
-    if links == declared { return nil }
-    return "flow \(flow): its links are \(links.map(\.flowName)), its phases \(declared.map(\.flowName)): each phase names one link, in order"
+/// What is wrong with a flow whose links carry `labels`, or nil: each label names one link. The
+/// exits and `FlowHarness` find a link by its label, so two links under one label would be
+/// ambiguous.
+package func flowLabelError(_ labels: [String], flow: String) -> String? {
+    var seen = Set<String>()
+    let repeated = labels.filter { !seen.insert($0).inserted }
+    if repeated.isEmpty { return nil }
+    return "flow \(flow): its links are \(labels), and \(Array(Set(repeated)).sorted()) label more than one: each label names one link"
 }
 
 func flowErase<Reply: FlowValue>(_ exit: FlowExit<Reply>) -> FlowExit<any FlowValue> {
@@ -184,14 +153,15 @@ package func flowClaimsError(claims: Int, flow: String) -> String? {
     return "flow \(flow): \(claims) links claim a scope (supersedes:); an instance has one scope, so one link claims it"
 }
 
-/// What is wrong with a flow's holds, or nil: every hold a link takes (`takesHold:`) is declared
-/// with `.holds(…)`, and every declared hold is taken by a link. The two lists are compared as
-/// sets of names: two links may take the same hold, and the engine releases once per take.
-package func flowHoldsError(declared: [String], taken: [String], flow: String) -> String? {
+/// What is wrong with what a flow acquires, or nil: every name a link acquires (`acquires:`) is
+/// declared with `.acquires(…)`, and every declared name is acquired by a link. The two lists are
+/// compared as sets of names: two links may acquire the same name, and the engine releases once
+/// per acquire. ("Hold" is the turn core's word for a key held while inputs queue behind it.)
+package func flowAcquiresError(declared: [String], taken: [String], flow: String) -> String? {
     let undeclared = taken.filter { !declared.contains($0) }
     let untaken = declared.filter { !taken.contains($0) }
     if undeclared.isEmpty, untaken.isEmpty { return nil }
-    return "flow \(flow): its links take the holds \(taken), it declares \(declared): each hold a link takes is declared, and each declared hold is taken"
+    return "flow \(flow): its links acquire \(taken), it declares \(declared): each name a link acquires is declared, and each declared name is acquired"
 }
 
 /// A link's cast of the value it is handed back to its seam's type. Two kinds of value reach it:
@@ -211,136 +181,171 @@ func flowCast<T>(_ value: any FlowValue, _ mismatch: (any FlowValue) -> String) 
 /// whether a gate may still park the caller (before the commit link).
 ///
 /// ```swift
-/// Flow(JoinLink.self, on: Machine.self, call: Call.self)
-///     .validate(.intake, yields: Admitted.self) { m, call in … } apply: { m, call, plan in … }
-///     .gate(.takeover, yields: Admitted.self, maxRuns: 2) { m, admitted, wake in … }
-///     .prepare(.join, resolving: Outputs.self, yields: Reply.self, commits: .cancelContract) { m, gated in … }
-///         validate: { m, outputs in … } apply: { m, outputs, plan in … }
-///     .onDrain { m, phase in … } .onSuperseded { … } .onCancelled { … } .onFailure { … }
+/// flow("join", call: Call.self)   // in `extension Machine`
+///     .validate("intake", yields: Admitted.self) { m, call in … } apply: { m, call, plan in … }
+///     .gate("takeover", yields: Admitted.self, maxRuns: 2) { m, admitted, wake in … }
+///     .prepare("join", resolving: Outputs.self, yields: Reply.self, commits: .cancelContract) { m, gated in ask }
+///         run: { ask, worker in try await … } validate: { m, outputs in … } apply: { m, outputs, plan in … }
+///     .onDrain { m, label in … } .onSuperseded { … } .onCancelled { … } .onFailure { … }
 ///     .end()
 /// ```
-package struct Flow<M: FlowHost, Phase: FlowPhase, Origin, Call: FlowValue, Carried: FlowValue, Waits: FlowWaitPolicy>: Sendable {
-    var parts: FlowParts<M, Phase>
+package struct Flow<M: FlowHost, Origin, Call: FlowValue, Carried: FlowValue, Waits: FlowWaitPolicy>: Sendable {
+    var parts: FlowParts<M>
 
     /// How many of the links so far claim a scope (`supersedes:`): what `end()` checks (D46).
     package var claimingLinks: Int { parts.claims }
 }
 
-extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, Call == Carried {
-    /// A flow started by a caller's `call`. `name` defaults to the phase enum's name.
-    package init(_ phase: Phase.Type, on machine: M.Type, call: Call.Type, name: String? = nil) {
-        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self), hasCaller: true)
+extension FlowHost {
+    /// A flow started by a caller's `call` (5d-pre, §7.4 item 3): the one way to begin a chain.
+    /// Inside the machine's extension the machine is inferred: `flow("join", call: Join.self)`.
+    /// `name` is the stable name a record and a log use. A generic machine can't hold a
+    /// `static let`, so its flow set is a `static func` or a computed property.
+    package static func flow<Call: FlowValue>(_ name: String, call: Call.Type)
+        -> Flow<Self, FlowCaller, Call, Call, FlowCallerWaits<Self>> {
+        Flow(parts: FlowParts(name: name, call: FlowTypeCheck(Call.self), hasCaller: true))
+    }
+
+    /// A flow started by a trigger, with no caller: nobody is answered, no gate parks a caller
+    /// and there is no commit link. It declares `.uncancellable()` in place of `onCancelled`.
+    package static func flow<Call: FlowValue>(_ name: String, trigger: Call.Type)
+        -> Flow<Self, FlowTrigger, Call, Call, FlowNoWaits> {
+        Flow(parts: FlowParts(name: name, call: FlowTypeCheck(Call.self), hasCaller: false))
     }
 }
 
 extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
+    /// The common first-wake gate (5d-pre, §7.4 item 5): parks the caller on `key` on its first
+    /// run and opens with the same value once the wait is released. A `gate` with `maxRuns: 2`,
+    /// so it adds no engine path: a timed-out wait doesn't wake it, and the instance ends with
+    /// `FlowError.deadline` through `onFailure`, as for any gate's wait (§4.5).
+    package func wait(
+        _ label: String, key: @escaping @Sendable (M, Carried) -> M.BarrierKey, timeout: Duration? = nil
+    ) -> Then<Gated<Carried>> {
+        gate(label, yields: Carried.self, maxRuns: 2) { model, carried, wake in
+            switch wake {
+            case .first: return .wait(key(model, carried), timeout: timeout)
+            case .released: return .open(carried)
+            // A timed-out wait doesn't wake the gate (§4.5), and it files no request or timer.
+            case .timer, .result: fatalError("flow \(label): a .wait gate woke by \(wake), not its release")
+            }
+        }
+    }
+
 
     /// The commit link, as an `.apply`.
     package func apply<Next: FlowValue>(
-        _ phase: Phase, yields: Next.Type, commits: FlowCommit,
+        _ label: String, yields: Next.Type, commits: FlowCommit,
         _ apply: @escaping @Sendable (inout M, Carried) -> Next
-    ) -> Flow<M, Phase, Origin, Call, Next, FlowNoWaits> {
-        .init(parts: parts.adding(phase, applyLink(phase, apply), commits: true))
+    ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
+        .init(parts: parts.adding(label, applyLink(label, apply), commits: true))
     }
 
     /// The commit link, as a `.validate`.
     package func validate<Plan: Sendable, Next: FlowValue>(
-        _ phase: Phase, yields: Next.Type, commits: FlowCommit,
-        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, takesHold: String? = nil,
+        _ label: String, yields: Next.Type, commits: FlowCommit,
+        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
         _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
-    ) -> Flow<M, Phase, Origin, Call, Next, FlowNoWaits> {
-        .init(parts: parts.adding(phase, validateLink(phase, supersedes, takesHold, validate, apply), commits: true).claiming(supersedes != nil, taking: takesHold))
+    ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
+        .init(parts: parts.adding(label, validateLink(label, supersedes, acquires, validate, apply), commits: true).claiming(supersedes != nil, acquiring: acquires))
     }
 
     /// The commit link, as a `.prepare`.
-    package func prepare<Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
-        _ phase: Phase, resolving: Resolved.Type, yields: Next.Type, commits: FlowCommit,
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, commits: FlowCommit,
         deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
-        _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<M, Resolved>,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
-    ) -> Flow<M, Phase, Origin, Call, Next, FlowNoWaits> {
-        .init(parts: parts.adding(phase, prepareLink(phase, deadline, runsIn, prepare, validate, apply), commits: true))
+    ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
+        .init(parts: parts.adding(label, prepareLink(label, deadline, runsIn, prepare, run, validate, apply), commits: true))
     }
 }
 
-extension Flow where Origin == FlowTrigger, Waits == FlowNoWaits, Call == Carried {
-    /// A flow started by a trigger, with no caller: nobody is answered, no gate parks a caller
-    /// and there is no commit link. It declares `.uncancellable()` in place of `onCancelled`.
-    package init(_ phase: Phase.Type, on machine: M.Type, trigger: Call.Type, name: String? = nil) {
-        parts = FlowParts(name: name ?? String(describing: Phase.self), call: FlowTypeCheck(Call.self), hasCaller: false)
-    }
-}
 
 extension Flow {
-    package typealias Then<Next: FlowValue> = Flow<M, Phase, Origin, Call, Next, Waits>
+    package typealias Then<Next: FlowValue> = Flow<M, Origin, Call, Next, Waits>
 
     /// A link that only writes: its `apply` runs in the step that delivered its input.
     package func apply<Next: FlowValue>(
-        _ phase: Phase, yields: Next.Type,
+        _ label: String, yields: Next.Type,
         _ apply: @escaping @Sendable (inout M, Carried) -> Next
     ) -> Then<Next> {
-        .init(parts: parts.adding(phase, applyLink(phase, apply), commits: false))
+        .init(parts: parts.adding(label, applyLink(label, apply), commits: false))
     }
 
     /// A link that decides with no request: `validate` and `apply` run back to back, one segment.
     /// `supersedes`: the scope it claims when it accepts (once), read from its input; a refusal
-    /// claims nothing (#1182). `takesHold`: a hold its
+    /// claims nothing (#1182). `acquires`: a name its
     /// `apply` takes, provisional until the step commits.
     package func validate<Plan: Sendable, Next: FlowValue>(
-        _ phase: Phase, yields: Next.Type,
-        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, takesHold: String? = nil,
+        _ label: String, yields: Next.Type,
+        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
         _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
     ) -> Then<Next> {
-        .init(parts: parts.adding(phase, validateLink(phase, supersedes, takesHold, validate, apply), commits: false).claiming(supersedes != nil, taking: takesHold))
+        .init(parts: parts.adding(label, validateLink(label, supersedes, acquires, validate, apply), commits: false).claiming(supersedes != nil, acquiring: acquires))
     }
 
-    /// A link with a request: `prepare` returns it, and its result (`Resolved`) reaches
+    /// A link with a request: `prepare` reads the model in the turn and returns the request's
+    /// ask, `run` resolves it in the worker (5d-pre item 4), and its result (`Resolved`) reaches
     /// `validate` and `apply` in one segment, in the completion's step or, with
     /// `runsIn: .inputTurn`, in the land's input turn the result is appended as.
-    package func prepare<Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
-        _ phase: Phase, resolving: Resolved.Type, yields: Next.Type,
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type,
         deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
-        _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<M, Resolved>,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
         apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
     ) -> Then<Next> {
-        .init(parts: parts.adding(phase, prepareLink(phase, deadline, runsIn, prepare, validate, apply), commits: false))
+        .init(parts: parts.adding(label, prepareLink(label, deadline, runsIn, prepare, run, validate, apply), commits: false))
     }
 
     /// A gate: its body reads and returns `.open`, `.wait` or `.after`; it runs again after each
     /// wait or timer, up to `maxRuns` times, and is told why (`wake`). The next link gets the
     /// opened value and whether the gate waited.
     package func gate<Next: FlowValue>(
-        _ phase: Phase, yields: Next.Type, maxRuns: Int = 8,
-        _ body: @escaping @Sendable (M, Carried, FlowWake<Never>) -> FlowGate<M, Never, Next, Waits>
+        _ label: String, yields: Next.Type, maxRuns: Int = 8,
+        _ body: @escaping @Sendable (M, Carried, FlowWake<Never>) -> FlowGate<M, Never, Never, Next, Waits>
     ) -> Then<Gated<Next>> {
         // `FlowTypeCheck(Never.self)` accepts no value, so the engine ends an instance whose
         // gate gets a result before this closure could run.
-        .init(parts: parts.adding(phase, gateLink(phase, maxRuns, FlowTypeCheck(Never.self), body) { _ in
+        .init(parts: parts.adding(label, gateLink(label, maxRuns, FlowTypeCheck(Never.self), nil, body) { _ in
             preconditionFailure("a gate that declares no `resolving:` files no request")
         }, commits: false))
     }
 
-    /// A gate that files requests: `resolving:` names what they resolve to, and a result reaches
-    /// the body as its wake, `.result`. The carried value stays the previous link's.
-    package func gate<Resolved: FlowValue, Next: FlowValue>(
-        _ phase: Phase, resolving: Resolved.Type, yields: Next.Type, maxRuns: Int = 8,
-        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Resolved, Next, Waits>
+    /// A gate that files requests: its body returns `.request(ask)`, `run` resolves the ask in
+    /// the worker (5d-pre item 4), and the result (`resolving:`) reaches the body as its wake,
+    /// `.result`. The carried value stays the previous link's.
+    package func gate<Ask: FlowValue, Resolved: FlowValue, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, maxRuns: Int = 8,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
+        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>
     ) -> Then<Gated<Next>> {
-        let mismatch = parts.mismatch(phase, Resolved.self)
-        return .init(parts: parts.adding(phase, gateLink(phase, maxRuns, FlowTypeCheck(Resolved.self), body) { flowCast($0, mismatch) }, commits: false))
+        let mismatch = parts.mismatch(label, Resolved.self)
+        return .init(parts: parts.adding(label, gateLink(label, maxRuns, FlowTypeCheck(Resolved.self), eraseRun(label, run), body) { flowCast($0, mismatch) }, commits: false))
     }
 
-    func gateLink<Resolved: Sendable, Next: FlowValue>(
-        _ phase: Phase, _ maxRuns: Int, _ resolves: FlowTypeCheck,
-        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Resolved, Next, Waits>,
+    /// A typed `run`, erased for the engine: the ask is the link's own (`prepare`'s or the
+    /// gate body's return), so the cast is the engine's invariant, like `flowCast`'s.
+    func eraseRun<Ask: FlowValue, Resolved: FlowValue>(
+        _ label: String, _ run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved
+    ) -> FlowRun<M> {
+        let mismatch = parts.mismatch(label, Ask.self)
+        return { ask, worker in try await run(flowCast(ask, mismatch), worker) }
+    }
+
+    func gateLink<Ask: Sendable, Resolved: Sendable, Next: FlowValue>(
+        _ label: String, _ maxRuns: Int, _ resolves: FlowTypeCheck, _ run: FlowRun<M>?,
+        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>,
         _ resolved: @escaping @Sendable (any FlowValue) -> Resolved
     ) -> FlowLink<M> {
-        let mismatch = parts.mismatch(phase, Carried.self)
-        return .gate(phase.flowName, maxRuns: maxRuns, resolves: resolves) { host, erased, wake in
+        let mismatch = parts.mismatch(label, Carried.self)
+        return .gate(label, maxRuns: maxRuns, resolves: resolves, run: run) { host, erased, wake in
             let typed: FlowWake<Resolved> = switch wake {
             case .first: .first
             case .released: .released
@@ -354,8 +359,10 @@ extension Flow {
                 // `Waits.Key` is the host's barrier key wherever a `.wait` can be built.
                 guard let key = key as? M.BarrierKey else { preconditionFailure("a gate's wait key is the host's barrier key") }
                 return .wait(key, timeout: timeout)
-            case .request(let request, let deadline):
-                return .request(request, deadline: deadline)
+            case .request(let ask, let deadline):
+                // `Ask` is a `FlowValue` wherever a `.request` can be built.
+                guard let ask = ask as? any FlowValue else { preconditionFailure("a gate's ask is a FlowValue") }
+                return .request(ask, deadline: deadline)
             case .after(let delay):
                 return .after(delay)
             }
@@ -363,64 +370,66 @@ extension Flow {
     }
 
     /// A delay: the next link gets the same value in the timer's step, after the seam checks.
-    package func after(_ phase: Phase, delay: Duration) -> Self {
-        .init(parts: parts.adding(phase, .after(phase.flowName, delay: delay), commits: false))
+    package func after(_ label: String, delay: Duration) -> Self {
+        .init(parts: parts.adding(label, .after(label, delay: delay), commits: false))
     }
 
-    func applyLink<Next: FlowValue>(_ phase: Phase, _ apply: @escaping @Sendable (inout M, Carried) -> Next) -> FlowLink<M> {
-        let mismatch = parts.mismatch(phase, Carried.self)
-        return .apply(phase.flowName) { host, erased in apply(&host, flowCast(erased, mismatch)) }
+    func applyLink<Next: FlowValue>(_ label: String, _ apply: @escaping @Sendable (inout M, Carried) -> Next) -> FlowLink<M> {
+        let mismatch = parts.mismatch(label, Carried.self)
+        return .apply(label) { host, erased in apply(&host, flowCast(erased, mismatch)) }
     }
 
     func validateLink<Plan: Sendable, Next: FlowValue>(
-        _ phase: Phase, _ supersedes: (@Sendable (Carried) -> FlowScope)?, _ takesHold: String?,
+        _ label: String, _ supersedes: (@Sendable (Carried) -> FlowScope)?, _ acquires: String?,
         _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
         _ apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
     ) -> FlowLink<M> {
-        let mismatch = parts.mismatch(phase, Carried.self)
+        let mismatch = parts.mismatch(label, Carried.self)
         var scope: (@Sendable (any FlowValue) -> FlowScope)?
         if let supersedes { scope = { erased in supersedes(flowCast(erased, mismatch)) } }
-        return .validate(phase.flowName, supersedes: scope, takesHold: takesHold,
+        return .validate(label, supersedes: scope, acquires: acquires,
                          decision: FlowDecision(input: Carried.self, mismatch: mismatch, validate: validate, apply: apply))
     }
 
-    func prepareLink<Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
-        _ phase: Phase, _ deadline: Duration?, _ runsIn: FlowRunsIn,
-        _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<M, Resolved>,
+    func prepareLink<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, _ deadline: Duration?, _ runsIn: FlowRunsIn,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        _ run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
         _ validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
         _ apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
     ) -> FlowLink<M> {
-        let mismatch = parts.mismatch(phase, Carried.self)
-        return .prepare(phase.flowName, deadline: deadline, runsIn: runsIn,
-                        prepare: { host, erased in prepare(host, flowCast(erased, mismatch)).request },
-                        decision: FlowDecision(input: Resolved.self, mismatch: parts.mismatch(phase, Resolved.self), validate: validate, apply: apply))
+        let mismatch = parts.mismatch(label, Carried.self)
+        return .prepare(label, deadline: deadline, runsIn: runsIn,
+                        prepare: { host, erased in prepare(host, flowCast(erased, mismatch)) },
+                        run: eraseRun(label, run),
+                        decision: FlowDecision(input: Resolved.self, mismatch: parts.mismatch(label, Resolved.self), validate: validate, apply: apply))
     }
 
     /// The exits follow the last link: `Carried` is now the flow's reply.
-    var ending: FlowEnding<M, Phase, Origin, Call, Carried, NoDrainExit, NoSupersededExit, NoCancelledExit, NoFailureExit> { .init(parts: parts) }
+    var ending: FlowEnding<M, Origin, Call, Carried, NoDrainExit, NoSupersededExit, NoCancelledExit, NoFailureExit> { .init(parts: parts) }
 
-    package func onDrain(_ exit: @escaping @Sendable (M, Phase) -> FlowExit<Carried>)
-        -> FlowEnding<M, Phase, Origin, Call, Carried, DrainExit, NoSupersededExit, NoCancelledExit, NoFailureExit> { ending.onDrain(exit) }
-    package func onSuperseded(_ exit: @escaping @Sendable (M, Phase) -> FlowExit<Carried>)
-        -> FlowEnding<M, Phase, Origin, Call, Carried, NoDrainExit, SupersededExit, NoCancelledExit, NoFailureExit> { ending.onSuperseded(exit) }
+    package func onDrain(_ exit: @escaping @Sendable (M, String) -> FlowExit<Carried>)
+        -> FlowEnding<M, Origin, Call, Carried, DrainExit, NoSupersededExit, NoCancelledExit, NoFailureExit> { ending.onDrain(exit) }
+    package func onSuperseded(_ exit: @escaping @Sendable (M, String) -> FlowExit<Carried>)
+        -> FlowEnding<M, Origin, Call, Carried, NoDrainExit, SupersededExit, NoCancelledExit, NoFailureExit> { ending.onSuperseded(exit) }
     package func unsuperseded()
-        -> FlowEnding<M, Phase, Origin, Call, Carried, NoDrainExit, SupersededExit, NoCancelledExit, NoFailureExit> { ending.unsuperseded() }
-    package func onFailure(_ exit: @escaping @Sendable (M, Phase, any Error) -> FlowExit<Carried>)
-        -> FlowEnding<M, Phase, Origin, Call, Carried, NoDrainExit, NoSupersededExit, NoCancelledExit, FailureExit> { ending.onFailure(exit) }
+        -> FlowEnding<M, Origin, Call, Carried, NoDrainExit, SupersededExit, NoCancelledExit, NoFailureExit> { ending.unsuperseded() }
+    package func onFailure(_ exit: @escaping @Sendable (M, String, any Error) -> FlowExit<Carried>)
+        -> FlowEnding<M, Origin, Call, Carried, NoDrainExit, NoSupersededExit, NoCancelledExit, FailureExit> { ending.onFailure(exit) }
 }
 
 /// A flow whose links are written: its exits, each required exactly once (plan §3.3), and its
-/// holds. `end()` exists only when all four exits are given.
-package struct FlowEnding<M: FlowHost, Phase: FlowPhase, Origin, Call: FlowValue, Reply: FlowValue, Drain, Superseded, Cancelled, Failure>: Sendable {
-    var parts: FlowParts<M, Phase>
+/// acquires. `end()` exists only when all four exits are given.
+package struct FlowEnding<M: FlowHost, Origin, Call: FlowValue, Reply: FlowValue, Drain, Superseded, Cancelled, Failure>: Sendable {
+    var parts: FlowParts<M>
 
-    /// Declares the holds the flow's links take (`takesHold:`). The engine releases a hold an
-    /// instance's record took, on every exit; this list is the flow's statement of them, which
-    /// `end()` checks both ways: a link's hold that isn't declared here is refused, and so is a
-    /// declared hold no link takes. A write an `.apply` makes on its own isn't a hold.
-    package func holds(_ holds: String...) -> Self {
+    /// Declares what the flow's links acquire (`acquires:`). The engine releases what an
+    /// instance's record acquired, on every exit; this list is the flow's statement of it, which
+    /// `end()` checks both ways: a link's acquire that isn't declared here is refused, and so is
+    /// a declared name no link acquires. A write an `.apply` makes on its own isn't an acquire.
+    package func acquires(_ acquires: String...) -> Self {
         var next = self
-        next.parts.holds += holds
+        next.parts.acquires += acquires
         return next
     }
 
@@ -438,41 +447,41 @@ package struct FlowEnding<M: FlowHost, Phase: FlowPhase, Origin, Call: FlowValue
 }
 
 extension FlowEnding where Drain == NoDrainExit {
-    /// The land is draining: what the caller gets, by the phase the instance stopped at.
-    package func onDrain(_ exit: @escaping @Sendable (M, Phase) -> FlowExit<Reply>)
-        -> FlowEnding<M, Phase, Origin, Call, Reply, DrainExit, Superseded, Cancelled, Failure> {
+    /// The land is draining: what the caller gets, by the label of the link the instance stopped at.
+    package func onDrain(_ exit: @escaping @Sendable (M, String) -> FlowExit<Reply>)
+        -> FlowEnding<M, Origin, Call, Reply, DrainExit, Superseded, Cancelled, Failure> {
         var parts = parts
-        let phases = parts.phases
-        parts.onDrain = { host, link in flowErase(exit(host, phases[link])) }
+        let labels = parts.labels
+        parts.onDrain = { host, link in flowErase(exit(host, labels[link])) }
         return .init(parts: parts)
     }
 }
 
 extension FlowEnding where Superseded == NoSupersededExit {
     /// A newer instance claimed the scope.
-    package func onSuperseded(_ exit: @escaping @Sendable (M, Phase) -> FlowExit<Reply>)
-        -> FlowEnding<M, Phase, Origin, Call, Reply, Drain, SupersededExit, Cancelled, Failure> {
+    package func onSuperseded(_ exit: @escaping @Sendable (M, String) -> FlowExit<Reply>)
+        -> FlowEnding<M, Origin, Call, Reply, Drain, SupersededExit, Cancelled, Failure> {
         var parts = parts
-        let phases = parts.phases
-        parts.onSuperseded = { host, link in flowErase(exit(host, phases[link])) }
+        let labels = parts.labels
+        parts.onSuperseded = { host, link in flowErase(exit(host, labels[link])) }
         return .init(parts: parts)
     }
 }
 
 extension Flow where Origin == FlowCaller {
-    package func onCancelled(_ exit: @escaping @Sendable (M, Phase) -> FlowExit<Carried>)
-        -> FlowEnding<M, Phase, Origin, Call, Carried, NoDrainExit, NoSupersededExit, CancelledExit, NoFailureExit> { ending.onCancelled(exit) }
+    package func onCancelled(_ exit: @escaping @Sendable (M, String) -> FlowExit<Carried>)
+        -> FlowEnding<M, Origin, Call, Carried, NoDrainExit, NoSupersededExit, CancelledExit, NoFailureExit> { ending.onCancelled(exit) }
 }
 
 extension Flow where Origin == FlowTrigger {
     package func uncancellable()
-        -> FlowEnding<M, Phase, Origin, Call, Carried, NoDrainExit, NoSupersededExit, CancelledExit, NoFailureExit> { ending.uncancellable() }
+        -> FlowEnding<M, Origin, Call, Carried, NoDrainExit, NoSupersededExit, CancelledExit, NoFailureExit> { ending.uncancellable() }
 }
 
 extension FlowEnding where Superseded == NoSupersededExit {
     /// The flow has no scope, so nothing supersedes it: in place of `onSuperseded`. `end()`
     /// refuses it on a flow with a link that claims one.
-    package func unsuperseded() -> FlowEnding<M, Phase, Origin, Call, Reply, Drain, SupersededExit, Cancelled, Failure> {
+    package func unsuperseded() -> FlowEnding<M, Origin, Call, Reply, Drain, SupersededExit, Cancelled, Failure> {
         var parts = parts
         parts.unsuperseded = true
         // Never run: with no scope the seam's fence check has nothing to read.
@@ -483,7 +492,7 @@ extension FlowEnding where Superseded == NoSupersededExit {
 
 extension FlowEnding where Cancelled == NoCancelledExit, Origin == FlowTrigger {
     /// The flow has no caller, so nothing cancels it: in place of `onCancelled`.
-    package func uncancellable() -> FlowEnding<M, Phase, Origin, Call, Reply, Drain, Superseded, CancelledExit, Failure> {
+    package func uncancellable() -> FlowEnding<M, Origin, Call, Reply, Drain, Superseded, CancelledExit, Failure> {
         var parts = parts
         // Never run: a cancel is a caller's.
         parts.onCancelled = { _, _ in .failed(CancellationError()) }
@@ -493,46 +502,46 @@ extension FlowEnding where Cancelled == NoCancelledExit, Origin == FlowTrigger {
 
 extension FlowEnding where Cancelled == NoCancelledExit, Origin == FlowCaller {
     /// The caller cancelled, before the commit link.
-    package func onCancelled(_ exit: @escaping @Sendable (M, Phase) -> FlowExit<Reply>)
-        -> FlowEnding<M, Phase, Origin, Call, Reply, Drain, Superseded, CancelledExit, Failure> {
+    package func onCancelled(_ exit: @escaping @Sendable (M, String) -> FlowExit<Reply>)
+        -> FlowEnding<M, Origin, Call, Reply, Drain, Superseded, CancelledExit, Failure> {
         var parts = parts
-        let phases = parts.phases
-        parts.onCancelled = { host, link in flowErase(exit(host, phases[link])) }
+        let labels = parts.labels
+        parts.onCancelled = { host, link in flowErase(exit(host, labels[link])) }
         return .init(parts: parts)
     }
 }
 
 extension FlowEnding where Failure == NoFailureExit {
     /// A request failed, a `validate` refused, or a deadline or a gate's bound ran out.
-    package func onFailure(_ exit: @escaping @Sendable (M, Phase, any Error) -> FlowExit<Reply>)
-        -> FlowEnding<M, Phase, Origin, Call, Reply, Drain, Superseded, Cancelled, FailureExit> {
+    package func onFailure(_ exit: @escaping @Sendable (M, String, any Error) -> FlowExit<Reply>)
+        -> FlowEnding<M, Origin, Call, Reply, Drain, Superseded, Cancelled, FailureExit> {
         var parts = parts
-        let phases = parts.phases
-        parts.onFailure = { host, link, error in flowErase(exit(host, phases[link], error)) }
+        let labels = parts.labels
+        parts.onFailure = { host, link, error in flowErase(exit(host, labels[link], error)) }
         return .init(parts: parts)
     }
 }
 
 extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Cancelled == CancelledExit, Failure == FailureExit {
-    /// The finished flow. Traps unless every case of the phase enum names exactly one link, in
-    /// the declared order, the holds match the links', `.unsuperseded()` fits and at most one
+    /// The finished flow. Traps unless each label names one link, the acquires match the links', `.unsuperseded()` fits and at most one
     /// link claims a scope: a flow is
     /// checked once, when it is built.
     package func end() -> TypedFlow<M, Origin, Call> {
         // `fatalError`, so the message names the flow in a release build too.
-        if let error = flowPhaseError(parts.phases, flow: parts.name) { fatalError(error) }
+        if parts.links.isEmpty { fatalError("flow \(parts.name): it has no link: a flow begins with its first link") }
+        if let error = flowLabelError(parts.labels, flow: parts.name) { fatalError(error) }
         if let error = flowScopeError(unsuperseded: parts.unsuperseded, claimsScope: parts.claims > 0, flow: parts.name) {
             fatalError(error)
         }
         if let error = flowClaimsError(claims: parts.claims, flow: parts.name) { fatalError(error) }
-        if let error = flowHoldsError(declared: parts.holds, taken: parts.takenHolds, flow: parts.name) { fatalError(error) }
+        if let error = flowAcquiresError(declared: parts.acquires, taken: parts.acquiredByLinks, flow: parts.name) { fatalError(error) }
         guard let onDrain = parts.onDrain, let onSuperseded = parts.onSuperseded,
               let onCancelled = parts.onCancelled, let onFailure = parts.onFailure else {
             fatalError("flow \(parts.name): an exit is missing")
         }
         return TypedFlow(definition: FlowDefinition(
             name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller,
-            refusesDuringDrain: parts.refusesDuringDrain, commitLink: parts.commitLink, holds: parts.holds,
+            refusesDuringDrain: parts.refusesDuringDrain, commitLink: parts.commitLink, acquires: parts.acquires,
             onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure))
     }
 }

@@ -45,7 +45,6 @@ struct HostWaiterMachine: FlowHost {
     typealias HostWait = Int
     typealias BarrierPayload = FlowWait<Int>
     typealias Behavior = HostWaiterFlags
-    typealias FlowRequest = Int
 
     var flows: FlowTable<HostWaiterMachine> = FlowTable()
     var log: [String] = []
@@ -125,12 +124,12 @@ struct HostWaiterMachine: FlowHost {
     static func flowKey(_ instance: FlowInstanceID) -> String { "\(instance)" }
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .noop }
-    static func flowEffect(_: FlowSeam, _ request: Int) -> Int { request }
+    static func flowEffect(_: FlowSeam, _ call: FlowCall) -> Int { call.ask as? Int ?? 0 }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining() -> Bool { false }
     func flowFinalCheck(_ behavior: HostWaiterFlags) -> String? { behavior.landFailure }
     func flowCallerFlag(_ caller: InputID, _ behavior: HostWaiterFlags) -> Bool { behavior.isCancelled(caller) }
-    mutating func flowReleaseHold(_: String, of _: FlowInstanceID) {}
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
     mutating func flowAppendInputTurn(_: UInt64) {}
     mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
 }

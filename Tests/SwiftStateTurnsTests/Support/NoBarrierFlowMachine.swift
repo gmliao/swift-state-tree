@@ -24,7 +24,6 @@ struct NoBarrierFlowMachine: FlowHost {
     typealias Reply = Int
     typealias BarrierKey = Never
     typealias BarrierPayload = FlowWait<Never>
-    typealias FlowRequest = Int
 
     var flows: FlowTable<NoBarrierFlowMachine> = FlowTable()
     var effects: Int = 0
@@ -49,7 +48,7 @@ struct NoBarrierFlowMachine: FlowHost {
         let apply: FlowLink<Self> = .apply("write") { model, value in model.effects += 1; return value }
         let work: FlowLink<Self> = .prepare("work", deadline: nil, runsIn: .completion,
             prepare: { _, _ in 7 },
-            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            run: { ask, _ in ask }, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         return [apply, work].map { link in
             FlowDefinition(name: "no barriers", links: [link], commitLink: 0,
                 onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
@@ -62,12 +61,12 @@ struct NoBarrierFlowMachine: FlowHost {
     static func flowKey(_ instance: FlowInstanceID) -> Key { .flow(instance) }
     static func flowResumeInput(_: FlowInstanceID) -> Input { .end }
     static func flowTimerInput(_: FlowInstanceID, at _: TurnInstant) -> Input { .end }
-    static func flowEffect(_ seam: FlowSeam, _: Int) -> FlowSeam { seam }
+    static func flowEffect(_ seam: FlowSeam, _: FlowCall) -> FlowSeam { seam }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining() -> Bool { false }
     func flowCallerFlag(_: InputID, _: NoBarrierBehavior) -> Bool { false }
     func flowFinalCheck(_: NoBarrierBehavior) -> String? { nil }
-    mutating func flowReleaseHold(_: String, of _: FlowInstanceID) {}
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
     mutating func flowAppendInputTurn(_: UInt64) {}
     mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
 }

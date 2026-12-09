@@ -63,16 +63,17 @@ final class ProbeBoard: @unchecked Sendable {
 /// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
 /// (returning early when cancelled), and acts on the actor first when its request says so.
 actor FlowProbeActor: TurnActor {
-    /// Where a test holds a worker before it returns (#1213): right after its act.
-    enum ReturnPoint: Hashable, Sendable { case afterAct }
+    typealias ReturnPoint = ProbeReturnPoint
 
     let core: TurnCore<FlowProbeMachine>
     nonisolated let mailbox: TurnMailbox<ProbeMail>?
     nonisolated let fixture: Fixture
     nonisolated let clock: TestClock
     nonisolated let board: ProbeBoard
-    nonisolated let returnHolds: HoldPoints<ReturnPoint>
-    private(set) var acts: [Bool] = []
+    nonisolated let behavior: ProbeBehavior
+    nonisolated let calls = ProbeCallLog()
+    /// The acts its workers made (`probeRun`, through their `FlowWorker`).
+    var acts: [Bool] { behavior.acts.all }
     /// The mail each step took and a replay's divergences. A lock-guarded box, not actor state:
     /// the Windows 6.4.3 compiler's SIL verifier crashed on an `[unowned self]` hook appending
     /// to actor state (#1213).
@@ -135,11 +136,12 @@ actor FlowProbeActor: TurnActor {
         let clock = TestClock(fixture: fixture)
         var returnHolds = HoldPoints<ReturnPoint>()
         returnHolds.install(holdReturn)
-        self.returnHolds = returnHolds
         self.fixture = fixture
         self.clock = clock
         self.board = board
-        let core = TurnCore(machine: FlowProbeMachine(rules: rules, mutations: mutations), behavior: ProbeBehavior(definitions: definitions, board: board),
+        let behavior = ProbeBehavior(definitions: definitions, board: board, fixture: fixture, returnHolds: returnHolds)
+        self.behavior = behavior
+        let core = TurnCore(machine: FlowProbeMachine(rules: rules, mutations: mutations), behavior: behavior,
                             queueLimit: 64, maxReleasesPerBatch: 16, clock: clock)
         core.onDiagnostic = { event in
             fixture.observe(event)
@@ -155,29 +157,18 @@ actor FlowProbeActor: TurnActor {
 
     @concurrent nonisolated func perform(_ effect: FlowProbeMachine.Effect) async -> FlowProbeMachine.Input? {
         switch effect {
-        case .flow(let seam, let request):
-            fixture.open("at " + request.gate)
-            _ = await fixture.waitUnlessCancelled(request.gate)
-            if request.returnsNil == .always { return nil }
-            if request.acts {
-                // The act's body opens "act body <instance>": a test sees that it ran.
-                let fixture = fixture
-                #if DEBUG
-                let current = request.holdsAct
-                    ? await flowAct(seam, before: {
-                        fixture.open("act hold")
-                        await fixture.wait("act release")
-                    }) { fixture.open("act body \(seam.instance)") }
-                    : await flowAct(seam) { fixture.open("act body \(seam.instance)") }
-                #else
-                let current = await flowAct(seam) { fixture.open("act body \(seam.instance)") }
-                #endif
-                await noteAct(current)
-                await returnHolds.at(.afterAct)
-                if request.returnsNil == .afterAct { return nil }
-                if !current, request.returnsNil == .afterARefusedAct { return nil }
+        case .flow(let seam, let call):
+            calls.append(seam, call)
+            // The host answers in place of the link's `run` (`hostAnswers`): another type than
+            // the link resolves.
+            if let request = call.ask as? ProbeRequest, request.hostAnswers {
+                fixture.open("at " + request.gate)
+                _ = await fixture.waitUnlessCancelled(request.gate)
+                return .result(seam, .success(request.value))
             }
-            return .result(seam, request.fails ? .failure(ProbeFailure(value: request.value)) : .success(request.value))
+            let result = await flowRun(seam, call, behavior: behavior)
+            if case .failure(let error) = result, error is ProbeNoResult { return nil }
+            return .result(seam, result)
         case .block(let gate):
             fixture.open("at " + gate)
             _ = await fixture.waitUnlessCancelled(gate)
@@ -235,8 +226,7 @@ actor FlowProbeActor: TurnActor {
     #endif
 
     private func noteAct(_ current: Bool) {
-        acts.append(current)
-        fixture.open("acted \(acts.count)")
+        fixture.open("acted \(behavior.acts.append(current))")
     }
 
 

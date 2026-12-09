@@ -5,8 +5,6 @@ import Testing
 // #954 step 3: a flow's typed spelling (`Flow`, plan §3.1–§3.3) lowers to the engine's
 // `FlowDefinition`, and the engine runs the lowered flow as it runs a hand-built one.
 
-private enum JoinLink: FlowPhase { case intake, takeover, join }
-private enum TwoLink: FlowPhase { case first, second }
 
 /// What a test reads back from a link's or an exit's closure.
 private final class Seen: @unchecked Sendable {
@@ -16,9 +14,9 @@ private final class Seen: @unchecked Sendable {
     var all: [String] { lock.withLock { values } }
 }
 
-/// The probe's request as a typed ask: its worker returns `value`, an `Int`.
-private func ask(_ gate: String, _ value: Int, fails: Bool = false) -> FlowAsk<FlowProbeMachine, Int> {
-    FlowAsk(ProbeRequest(gate: gate, value: value, fails: fails), resolving: Int.self)
+/// The probe's ask: its worker (`probeWork`) returns `value`, an `Int`.
+private func ask(_ gate: String, _ value: Int, fails: Bool = false) -> ProbeRequest {
+    ProbeRequest(gate: gate, value: value, fails: fails)
 }
 
 private func typedJoin(_ seen: Seen = Seen(), scope: String? = nil) -> FlowDefinition<FlowProbeMachine> {
@@ -30,48 +28,47 @@ private func typedJoin(_ seen: Seen = Seen(), scope: String? = nil) -> FlowDefin
 private func typedJoinFlow(_ seen: Seen = Seen(), scope: String? = nil) -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
     var supersedes: (@Sendable (Int) -> FlowScope)?
     if let scope { supersedes = { _ in FlowScope(scope) } }
-    return Flow(JoinLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .validate(.intake, yields: Int.self, supersedes: supersedes, takesHold: "reservation") { _, call -> FlowVerdict<Int> in
+    return FlowProbeMachine.flow("JoinLink", call: Int.self)
+        .validate("intake", yields: Int.self, supersedes: supersedes, acquires: "reservation") { _, call -> FlowVerdict<Int> in
             .accept(call * 10)
         } apply: { model, call, plan in
             seen.note("intake plan \(plan)")
             model.reservations += 1
             return call
         }
-        .gate(.takeover, yields: Int.self, maxRuns: 2) { _, admitted, wake in
+        .gate("takeover", yields: Int.self, maxRuns: 2) { _, admitted, wake in
             wake.isFirst ? .wait("leave") : .open(admitted)
         }
-        .prepare(.join, resolving: Int.self, yields: Int.self, commits: .cancelContract) { _, gated in
+        .prepare("join", resolving: Int.self, yields: Int.self, commits: .cancelContract) { _, gated in
             seen.note("gate waited \(gated.waited)")
             return ask("g\(gated.value)", gated.value)
-        } validate: { _, resolved -> FlowVerdict<Void> in
+        } run: { try await probeWork($0, $1) } validate: { _, resolved -> FlowVerdict<Void> in
             .accept(())
         } apply: { model, resolved, _ in
             model.committed.append(resolved)
             return resolved
         }
-        .onDrain { _, phase in
-            seen.note("drain at \(phase.flowName), before the join: \(phase < .join)")
+        .onDrain { _, label in
+            seen.note("drain at \(label), before the join: \(label != "join")")
             return .refused(ProbeRefusal.landShuttingDown)
         }
         .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
         .onCancelled { _, _ in .failed(CancellationError()) }
-        .onFailure { _, phase, error in
-            seen.note("failure at \(phase.flowName)")
+        .onFailure { _, label, error in
+            seen.note("failure at \(label)")
             return .failed(error)
         }
-        .holds("reservation")
+        .acquires("reservation")
         .end()
 }
 
-private enum PauseLink: FlowPhase { case intake, pause, done }
 
 /// A flow with a delay between two links: intake, five seconds, then the write.
 private func pausedFlow() -> FlowDefinition<FlowProbeMachine> {
-    Flow(PauseLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .apply(.intake, yields: Int.self) { _, call in call + 1 }
-        .after(.pause, delay: .seconds(5))
-        .apply(.done, yields: Int.self) { model, value in
+    FlowProbeMachine.flow("PauseLink", call: Int.self)
+        .apply("intake", yields: Int.self) { _, call in call + 1 }
+        .after("pause", delay: .seconds(5))
+        .apply("done", yields: Int.self) { model, value in
             model.committed.append(value)
             return value
         }
@@ -96,19 +93,17 @@ private func gateAfterADelay(_ seen: Seen, waits: Bool, _ placement: GatePlaceme
     }
 }
 
-private enum AfterGateLink: FlowPhase { case pause, check, done }
-private enum AfterApplyGateLink: FlowPhase { case pause, bump, check, done }
 
 /// A gate right after an `.after` link. `waits`: the gate waits on "leave" on its first run;
 /// otherwise it opens at once.
 private func gateAfterADelay(_ seen: Seen, waits: Bool) -> FlowDefinition<FlowProbeMachine> {
-    Flow(AfterGateLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .after(.pause, delay: .seconds(5))
-        .gate(.check, yields: Int.self, maxRuns: 2) { _, value, wake in
+    FlowProbeMachine.flow("AfterGateLink", call: Int.self)
+        .after("pause", delay: .seconds(5))
+        .gate("check", yields: Int.self, maxRuns: 2) { _, value, wake in
             seen.note("gate \(wake)")
             return wake.isFirst && waits ? .wait("leave") : .open(value)
         }
-        .apply(.done, yields: Int.self) { _, gated in
+        .apply("done", yields: Int.self) { _, gated in
             seen.note("waited \(gated.waited)")
             return gated.value
         }
@@ -116,23 +111,41 @@ private func gateAfterADelay(_ seen: Seen, waits: Bool) -> FlowDefinition<FlowPr
         .unsuperseded()
         .onCancelled { _, _ in .failed(CancellationError()) }
         .onFailure { _, _, error in .failed(error) }
+        .end().definition
+}
+
+/// A `.wait` on "leave" as the flow's first link, with a timeout (5d-pre item 5).
+private func waitingFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
+    FlowProbeMachine.flow("WaitLink", call: Int.self)
+        .wait("leave", key: { _, _ in "leave" }, timeout: .seconds(5))
+        .apply("done", yields: Int.self) { _, gated in
+            seen.note("waited \(gated.waited)")
+            return gated.value
+        }
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .unsuperseded()
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, label, error in
+            seen.note("failure at \(label)")
+            return .failed(error)
+        }
         .end().definition
 }
 
 /// The same with a synchronous link between the `.after` link and the gate: an `.apply`, or a
 /// `.validate`.
 private func gateAfterADelayAndALink(_ seen: Seen, waits: Bool, validates: Bool) -> FlowDefinition<FlowProbeMachine> {
-    let paused = Flow(AfterApplyGateLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .after(.pause, delay: .seconds(5))
+    let paused = FlowProbeMachine.flow("AfterApplyGateLink", call: Int.self)
+        .after("pause", delay: .seconds(5))
     let bumped = validates
-        ? paused.validate(.bump, yields: Int.self) { _, _ -> FlowVerdict<Int> in .accept(1) } apply: { _, value, plan in value + plan }
-        : paused.apply(.bump, yields: Int.self) { _, value in value + 1 }
+        ? paused.validate("bump", yields: Int.self) { _, _ -> FlowVerdict<Int> in .accept(1) } apply: { _, value, plan in value + plan }
+        : paused.apply("bump", yields: Int.self) { _, value in value + 1 }
     return bumped
-        .gate(.check, yields: Int.self, maxRuns: 2) { _, value, wake in
+        .gate("check", yields: Int.self, maxRuns: 2) { _, value, wake in
             seen.note("gate \(wake)")
             return wake.isFirst && waits ? .wait("leave") : .open(value)
         }
-        .apply(.done, yields: Int.self) { _, gated in
+        .apply("done", yields: Int.self) { _, gated in
             seen.note("waited \(gated.waited)")
             return gated.value
         }
@@ -143,16 +156,30 @@ private func gateAfterADelayAndALink(_ seen: Seen, waits: Bool, validates: Bool)
         .end().definition
 }
 
-private enum GateLink: FlowPhase { case check, done }
+
+/// One request link that commits: its worker (`probeWork`) waits at "a<value>", then returns it.
+private func askingFlow(_ name: String) -> TypedFlow<FlowProbeMachine, FlowCaller, Int> {
+    FlowProbeMachine.flow(name, call: Int.self)
+        .prepare("ask", resolving: Int.self, yields: Int.self, commits: .cancelContract) { _, value in
+            ProbeRequest(gate: "a\(value)", value: value)
+        } run: { try await probeWork($0, $1) } validate: { _, _ -> FlowVerdict<Void> in
+            .accept(())
+        } apply: { _, resolved, _ in resolved }
+        .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+        .unsuperseded()
+        .onCancelled { _, _ in .failed(CancellationError()) }
+        .onFailure { _, _, error in .failed(error) }
+        .end()
+}
 
 /// A gate that checks again after two seconds, then opens.
 private func recheckingFlow(_ seen: Seen = Seen()) -> FlowDefinition<FlowProbeMachine> {
-    Flow(GateLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .gate(.check, yields: Int.self, maxRuns: 2) { _, value, wake in
+    FlowProbeMachine.flow("GateLink", call: Int.self)
+        .gate("check", yields: Int.self, maxRuns: 2) { _, value, wake in
             seen.note("gate \(value) \(wake)")
             return wake.isFirst ? .after(.seconds(2)) : .open(value)
         }
-        .apply(.done, yields: Int.self) { model, gated in
+        .apply("done", yields: Int.self) { model, gated in
             seen.note("waited \(gated.waited)")
             model.committed.append(gated.value)
             return gated.value
@@ -170,8 +197,8 @@ private func recheckingFlow(_ seen: Seen = Seen()) -> FlowDefinition<FlowProbeMa
 /// `delayFirst`: its first run arms a two-second timer, and the timer's run files the request.
 private func requestingFlow(_ seen: Seen = Seen(), fails: Bool = false, always: Bool = false,
                             deadline: Duration? = nil, delayFirst: Bool = false) -> FlowDefinition<FlowProbeMachine> {
-    Flow(GateLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .gate(.check, resolving: Int.self, yields: Int.self, maxRuns: delayFirst ? 3 : 2) { _, value, wake in
+    FlowProbeMachine.flow("GateLink", call: Int.self)
+        .gate("check", resolving: Int.self, yields: Int.self, maxRuns: delayFirst ? 3 : 2, run: { try await probeWork($0, $1) }) { _, value, wake in
             seen.note("gate \(value) \(wake)")
             if delayFirst, wake.isFirst { return .after(.seconds(2)) }
             if case .result(let resolved) = wake {
@@ -179,29 +206,28 @@ private func requestingFlow(_ seen: Seen = Seen(), fails: Bool = false, always: 
             }
             return .request(ask("r\(value)", 100, fails: fails), deadline: deadline)
         }
-        .apply(.done, yields: Int.self) { model, gated in
+        .apply("done", yields: Int.self) { model, gated in
             model.committed.append(gated.value)
             return gated.value
         }
         .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
         .unsuperseded()
         .onCancelled { _, _ in .failed(CancellationError()) }
-        .onFailure { _, phase, error in
-            seen.note("failure at \(phase.flowName)")
+        .onFailure { _, label, error in
+            seen.note("failure at \(label)")
             return .failed(error)
         }
         .end().definition
 }
 
-private enum TriggerLink: FlowPhase { case wait, write }
 
 private func triggeredFlow() -> FlowDefinition<FlowProbeMachine> { triggeredTypedFlow().definition }
 
 /// A flow with no caller: a delay, then a write.
 private func triggeredTypedFlow() -> TypedFlow<FlowProbeMachine, FlowTrigger, Int> {
-    Flow(TriggerLink.self, on: FlowProbeMachine.self, trigger: Int.self)
-        .after(.wait, delay: .seconds(1))
-        .apply(.write, yields: Int.self) { model, value in
+    FlowProbeMachine.flow("TriggerLink", trigger: Int.self)
+        .after("wait", delay: .seconds(1))
+        .apply("write", yields: Int.self) { model, value in
             model.committed.append(value)
             return value
         }
@@ -212,12 +238,11 @@ private func triggeredTypedFlow() -> TypedFlow<FlowProbeMachine, FlowTrigger, In
         .end()
 }
 
-private enum OneLink: FlowPhase { case only }
 
 /// A flow that begins with a `String`: the probe's begin hands it an `Int`.
 private func stringCallFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
-    Flow(OneLink.self, on: FlowProbeMachine.self, call: String.self)
-        .apply(.only, yields: Int.self) { _, text in
+    FlowProbeMachine.flow("OneLink", call: String.self)
+        .apply("only", yields: Int.self) { _, text in
             seen.note("link ran")
             return text.count
         }
@@ -233,10 +258,10 @@ private func stringCallFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
 
 /// A `.prepare` link that resolves a `String`: the probe's worker returns an `Int`.
 private func stringResultFlow(_ seen: Seen, runsIn: FlowRunsIn = .completion) -> FlowDefinition<FlowProbeMachine> {
-    Flow(OneLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .prepare(.only, resolving: String.self, yields: Int.self, runsIn: runsIn) { _, value in
-            FlowAsk(ProbeRequest(gate: "s\(value)", value: value), resolving: String.self)
-        } validate: { _, text -> FlowVerdict<Void> in
+    FlowProbeMachine.flow("OneLink", call: Int.self)
+        .prepare("only", resolving: String.self, yields: Int.self, runsIn: runsIn) { _, value in
+            ProbeRequest(gate: "s\(value)", value: value, hostAnswers: true)
+        } run: { _, _ in "unused: the host answers" } validate: { _, text -> FlowVerdict<Void> in
             seen.note("link ran")
             return .accept(())
         } apply: { _, text, _ in text.count }
@@ -252,15 +277,15 @@ private func stringResultFlow(_ seen: Seen, runsIn: FlowRunsIn = .completion) ->
 
 /// A gate that resolves a `String`: the probe's worker returns an `Int`.
 private func stringGateFlow(_ seen: Seen) -> FlowDefinition<FlowProbeMachine> {
-    Flow(GateLink.self, on: FlowProbeMachine.self, call: Int.self)
-        .gate(.check, resolving: String.self, yields: Int.self, maxRuns: 2) { _, value, wake in
+    FlowProbeMachine.flow("GateLink", call: Int.self)
+        .gate("check", resolving: String.self, yields: Int.self, maxRuns: 2, run: { (_: ProbeRequest, _) in "unused: the host answers" }) { _, value, wake in
             if case .result(let text) = wake {
                 seen.note("link ran")
                 return .open(text.count)
             }
-            return .request(FlowAsk(ProbeRequest(gate: "s\(value)", value: value), resolving: String.self))
+            return .request(ProbeRequest(gate: "s\(value)", value: value, hostAnswers: true))
         }
-        .apply(.done, yields: Int.self) { _, gated in gated.value }
+        .apply("done", yields: Int.self) { _, gated in gated.value }
         .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
         .unsuperseded()
         .onCancelled { _, _ in .failed(CancellationError()) }
@@ -287,35 +312,26 @@ private func answer(_ task: Task<Int, any Error>) async -> String {
 
 @Suite("#954 step 3: the typed flow builder", .timeLimit(.minutes(1)))
 struct FlowBuilderTests {
-    @Test("A phase enum is ordered as declared, and a case's name is its link's")
-    func phaseOrder() {
-        #expect(JoinLink.intake < .takeover)
-        #expect(JoinLink.takeover < .join)
-        #expect(!(JoinLink.join < .intake))
-        #expect(JoinLink.allCases.map(\.flowIndex) == [0, 1, 2])
-        #expect(JoinLink.takeover.flowName == "takeover")
-    }
-
-    @Test("The chain lowers to the engine's definition: the links in order under their phases' names, the commit link, the holds")
+    @Test("The chain lowers to the engine's definition: the links in order under their labels, the commit link, the acquires")
     func lowering() {
         let flow = typedJoin()
         #expect(flow.name == "JoinLink")
         #expect(flow.links.count == 3)
         guard flow.links.count == 3 else { return }
-        if case .validate(let name, let supersedes, let takesHold, _) = flow.links[0] {
+        if case .validate(let name, let supersedes, let acquires, _) = flow.links[0] {
             #expect(name == "intake")
             #expect(supersedes == nil)
-            #expect(takesHold == "reservation")
+            #expect(acquires == "reservation")
         } else {
             Issue.record("link 0 isn't a validate link")
         }
-        if case .gate(let name, let maxRuns, _, _) = flow.links[1] {
+        if case .gate(let name, let maxRuns, _, _, _) = flow.links[1] {
             #expect(name == "takeover")
             #expect(maxRuns == 2)
         } else {
             Issue.record("link 1 isn't a gate")
         }
-        if case .prepare(let name, let deadline, let runsIn, _, _) = flow.links[2] {
+        if case .prepare(let name, let deadline, let runsIn, _, _, _) = flow.links[2] {
             #expect(name == "join")
             #expect(deadline == nil)
             #expect(runsIn == .completion)
@@ -324,16 +340,16 @@ struct FlowBuilderTests {
         }
         #expect(flow.commitLink == 2)
         #expect(flow.call?.name == "Int")
-        #expect(flow.holds == ["reservation"])
+        #expect(flow.acquires == ["reservation"])
         #expect(flow.kind == .flow)
     }
 
     @Test("runsDuringDrain() declares the flow runs during a drain; without it the engine's default stands (#1208)")
     func runsDuringDrainLowersToTheDefinition() {
         #expect(triggeredFlow().refusesDuringDrain == nil)
-        let runs = Flow(TriggerLink.self, on: FlowProbeMachine.self, trigger: Int.self)
-            .after(.wait, delay: .seconds(1))
-            .apply(.write, yields: Int.self) { _, value in value }
+        let runs = FlowProbeMachine.flow("TriggerLink", trigger: Int.self)
+            .after("wait", delay: .seconds(1))
+            .apply("write", yields: Int.self) { _, value in value }
             .onDrain { _, _ in .done(0) }
             .unsuperseded()
             .uncancellable()
@@ -343,14 +359,27 @@ struct FlowBuilderTests {
         #expect(runs.definition.refusesDuringDrain == false)
     }
 
-    @Test("A link's phase check: every case names one link, in order")
-    func phaseCheck() {
-        #expect(flowPhaseError([JoinLink.intake, .takeover, .join], flow: "join") == nil)
-        #expect(flowPhaseError([JoinLink.intake, .join], flow: "join") != nil, "a phase with no link passed")
-        #expect(flowPhaseError([JoinLink.intake, .join, .takeover], flow: "join") != nil, "links out of the declared order passed")
-        #expect(flowPhaseError([JoinLink.intake, .takeover, .join, .join], flow: "join") != nil, "a phase naming two links passed")
-        let message = flowPhaseError([TwoLink.second], flow: "two") ?? ""
-        #expect(message.contains("second") && message.contains("first"), "\(message)")
+    @Test("A flow's label check: each label names one link")
+    func labelCheck() {
+        #expect(flowLabelError(["intake", "takeover", "join"], flow: "join") == nil)
+        let message = flowLabelError(["intake", "join", "takeover", "join"], flow: "join") ?? ""
+        #expect(message.contains("[\"join\"] label more than one"), "\(message)")
+    }
+
+    @Test("A duplicate label stops the process at end(), naming the flow")
+    func aDuplicateLabelStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = FlowProbeMachine.flow("twice", call: Int.self)
+                .apply("same", yields: Int.self) { _, call in call }
+                .apply("same", yields: Int.self) { _, call in call }
+                .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+                .unsuperseded()
+                .onCancelled { _, _ in .failed(CancellationError()) }
+                .onFailure { _, _, error in .failed(error) }
+                .end()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow twice") && text.contains("label more than one"), "\(text)")
     }
 
     @Test("A flow's scope check: .unsuperseded() is refused on a flow with a link that claims a scope")
@@ -363,11 +392,11 @@ struct FlowBuilderTests {
 
     @Test("A flow's holds check: each hold a link takes is declared, and each declared hold is taken")
     func holdsCheck() {
-        #expect(flowHoldsError(declared: [], taken: [], flow: "join") == nil)
-        #expect(flowHoldsError(declared: ["reservation"], taken: ["reservation"], flow: "join") == nil)
-        #expect(flowHoldsError(declared: [], taken: ["reservation"], flow: "join") != nil, "an undeclared hold passed")
-        #expect(flowHoldsError(declared: ["reservation"], taken: [], flow: "join") != nil, "a hold no link takes passed")
-        #expect(flowHoldsError(declared: ["seat"], taken: ["reservation"], flow: "join") != nil, "a hold under another name passed")
+        #expect(flowAcquiresError(declared: [], taken: [], flow: "join") == nil)
+        #expect(flowAcquiresError(declared: ["reservation"], taken: ["reservation"], flow: "join") == nil)
+        #expect(flowAcquiresError(declared: [], taken: ["reservation"], flow: "join") != nil, "an undeclared hold passed")
+        #expect(flowAcquiresError(declared: ["reservation"], taken: [], flow: "join") != nil, "a hold no link takes passed")
+        #expect(flowAcquiresError(declared: ["seat"], taken: ["reservation"], flow: "join") != nil, "a hold under another name passed")
     }
 
     @Test("The engine runs a typed flow to its end: each seam gets its typed value, the plan reaches apply, and the gate hands on that it waited")
@@ -388,8 +417,8 @@ struct FlowBuilderTests {
         await actor.send(.end)
     }
 
-    @Test("An exit gets the phase the instance stopped at: a drain while the gate waits answers from onDrain with .takeover")
-    func exitGetsThePhase() async {
+    @Test("An exit gets the label of the link the instance stopped at: a drain while the gate waits answers from onDrain with takeover")
+    func exitGetsTheLabel() async {
         let seen = Seen()
         let actor = FlowProbeActor([typedJoin(seen)])
         let task = call(actor, 7)
@@ -491,6 +520,32 @@ struct FlowBuilderTests {
         await actor.send(.release("leave"))
         #expect(await answer(task) == "success \(placement.bumps ? 8 : 7)")
         #expect(seen.all == ["gate first", "gate released", "waited true"])
+        await actor.send(.end)
+    }
+
+    @Test(".wait parks the caller on its key and opens with the same value when the wait is released")
+    func aWaitOpensOnRelease() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([waitingFlow(seen)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("begun #1") else { return }
+        #expect(await theRecord(actor)?.waitKey == "leave", "the wait didn't park")
+        await actor.send(.release("leave"))
+        #expect(await answer(task) == "success 7")
+        #expect(seen.all == ["waited true"])
+        await actor.send(.end)
+    }
+
+    @Test(".wait's timeout doesn't open it: the instance ends with .deadline through onFailure, as any gate's wait")
+    func aWaitTimesOut() async {
+        let seen = Seen()
+        let actor = FlowProbeActor([waitingFlow(seen)])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("begun #1") else { return }
+        actor.clock.advance(to: 5)
+        #expect(await answer(task) == "\(FlowError.deadline(link: 0))")
+        #expect(seen.all == ["failure at leave"])
+        #expect(await actor.flows.isEmpty)
         await actor.send(.end)
     }
 
@@ -613,7 +668,7 @@ struct FlowBuilderTests {
         await actor.send(.end)
     }
 
-    @Test("A gate's request, (ii): a failed request takes onFailure with the gate's phase, and the body doesn't see it")
+    @Test("A gate's request, (ii): a failed request takes onFailure with the gate's label, and the body doesn't see it")
     func gateRequestFailure() async {
         let seen = Seen()
         let actor = FlowProbeActor([requestingFlow(seen, fails: true)])
@@ -870,13 +925,13 @@ struct FlowBuilderTests {
 
     @Test("The builder counts each link that claims a scope, which is what end() checks")
     func claimsCount() {
-        let none = Flow(TwoLink.self, on: FlowProbeMachine.self, call: Int.self)
-            .validate(.first, yields: Int.self) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
-        let one = Flow(TwoLink.self, on: FlowProbeMachine.self, call: Int.self)
-            .validate(.first, yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+        let none = FlowProbeMachine.flow("TwoLink", call: Int.self)
+            .validate("first", yields: Int.self) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+        let one = FlowProbeMachine.flow("TwoLink", call: Int.self)
+            .validate("first", yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
         // D46's shape: one scope per item, then one for the group.
         let two = one
-            .validate(.second, yields: Int.self, supersedes: { _ in FlowScope("group") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+            .validate("second", yields: Int.self, supersedes: { _ in FlowScope("group") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
         #expect(none.claimingLinks == 0)
         #expect(one.claimingLinks == 1)
         #expect(two.claimingLinks == 2)
@@ -889,6 +944,39 @@ struct FlowBuilderTests {
         #expect(flowClaimsError(claims: 1, flow: "join") == nil)
         let message = flowClaimsError(claims: 2, flow: "join") ?? ""
         #expect(message.contains("join") && message.contains("2 links"), "\(message)")
+    }
+
+    @Test("A request's call run on another host's flows stops the process, naming both flows (Review S1 on #1223)")
+    func aCallOfAnotherSetStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            var mine = FlowSet<FlowProbeMachine>()
+            let start = mine.add(askingFlow("Asks"))
+            var other = FlowSet<FlowProbeMachine>()
+            _ = other.add(askingFlow("Others"))
+            let filing = FlowProbeActor(mine.definitions)
+            let foreign = FlowProbeActor(other.definitions)
+            let task = Task { try await filing.sendAndWait(.call(start, value: 7), cancellation: .ignoresCancel) }
+            guard await filing.fixture.reach("at a7"), let (seam, call) = filing.calls.all.first else { return }
+            // The call goes to a host whose flow at the same index and link is another add's.
+            _ = await foreign.flowRun(seam, call, behavior: foreign.behavior)
+            task.cancel()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow Asks's request") && text.contains("flow Others at index 0"), "\(text)")
+    }
+
+    @Test("end() stops on a flow with no link, naming it (Review S4 on #1223)")
+    func anEmptyChainStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = FlowProbeMachine.flow("empty", trigger: Int.self)
+                .onDrain { _, _ in .done(0) }
+                .unsuperseded()
+                .uncancellable()
+                .onFailure { _, _, error in .failed(error) }
+                .end()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow empty") && text.contains("no link"), "\(text)")
     }
 
     @Test("A start made by another set stops the process, naming its flow and the flow at its index")
@@ -911,9 +999,9 @@ struct FlowBuilderTests {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             // D46's shape: one scope per item, then one for the group. The second link is the
             // commit link's spelling, so both `validate` forms are counted.
-            _ = Flow(TwoLink.self, on: FlowProbeMachine.self, call: Int.self)
-                .validate(.first, yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
-                .validate(.second, yields: Int.self, commits: .cancelContract, supersedes: { _ in FlowScope("group") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+            _ = FlowProbeMachine.flow("TwoLink", call: Int.self)
+                .validate("first", yields: Int.self, supersedes: { FlowScope("item-\($0)") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
+                .validate("second", yields: Int.self, commits: .cancelContract, supersedes: { _ in FlowScope("group") }) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, call, _ in call }
                 .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
                 .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
                 .onCancelled { _, _ in .failed(CancellationError()) }
