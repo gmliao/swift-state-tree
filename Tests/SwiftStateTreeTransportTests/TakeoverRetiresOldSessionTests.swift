@@ -1440,7 +1440,7 @@ extension TakeoverRetiresOldSessionTests {
         let differing = result.recordedStateHashes.filter { tick, hash in result.tickHashes[tick].map { $0 != hash } ?? false }
         #expect(differing.isEmpty, "the replay's state differs from the record at \(differing.keys.sorted())")
         if !tick { #expect(result.recordedPassMismatches.isEmpty, "\(result.recordedPassMismatches)") }
-        #expect(result.syncOutput.verdict != .failed, "\(result.syncOutput.summary)")
+        if case .failed = result.syncOutput.verdict { Issue.record("the replay's sync output differs: \(result.syncOutput.summary)") }
         #expect(live.players.keys.map(\.rawValue) == ["p3"], "the live land ended with \(live.players)")
     }
 }
