@@ -272,7 +272,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// Whether `sessionID` has a current session ticket (tests).
     func hasSessionTicketForTesting(_ sessionID: SessionID) -> Bool {
-        sessionTickets.ticket(for: sessionID) != nil
+        sessionTickets.ticket(for: SessionLifeKey(sessionID)) != nil
     }
 
     /// Dirty fields of failed plans, merged into the next plan's (tests).
@@ -498,20 +498,20 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// mark (`nil` from `beginInitialSync(for:)`). Only that initial sync removes it: when a
     /// newer session of the player (newest wins) starts its initial sync while an older one is
     /// still finishing, the older one must not clear the newer one's mark.
-    private var initialSyncingPlayers: [PlayerID: Ticket<SessionID>?] = [:]
+    private var initialSyncingPlayers: [PlayerID: SessionTicket?] = [:]
 
     /// One generation per admitted session: issued in the admission segment (`admitJoining`),
     /// ended when the session disconnects, is superseded or its join is abandoned. Work that
     /// awaits after the admission (the initial sync) captures the ticket and acts only while it
     /// is current, so it never acts for a session that ended meanwhile, also when a later
     /// connection reuses the SessionID.
-    private var sessionTickets = GenerationTable<SessionID>()
+    private var sessionTickets = GenerationTable<SessionLifeKey>()
     /// Per session, the tasks that answer its pending action jobs (an action with resolvers on
     /// a tick land), keyed by the job's sequence. A disconnect cancels and drops them.
     private var actionResponseTasks: [SessionID: [Int64: Task<Void, Never>]] = [:]
     /// A session's ticket for its action response tasks, ended on disconnect: a job submitted
     /// before the disconnect but returned after it gets no tracked task and no response.
-    private var actionResponseTickets = GenerationTable<SessionID>()
+    private var actionResponseTickets = GenerationTable<ActionResponseKey>()
     /// Tests only: pending answers finished (sent or dropped), and the waiters for a count.
     private var actionResponsesFinished = 0
     private var actionResponsesFinishedWaiters: [Int: (count: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
@@ -521,7 +521,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     struct JoiningSession: Sendable {
         let playerID: PlayerID
         let playerSlot: Int32
-        let ticket: Ticket<SessionID>
+        let ticket: SessionTicket
         /// Set when the join completes in a turn (in-turn path with a JoinResponse builder):
         /// the session flips to joined in the commit of a full sync phase.
         var inTurn: InTurnJoin?
@@ -543,7 +543,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// here instead of dispatched, so none overtakes the deferred ones; it is removed only in
     /// the segment that finds the queue empty after a dispatch.
     struct InboundDrain: Sendable {
-        let ticket: Ticket<SessionID>
+        let ticket: SessionTicket
         var frames: [Data]
         var bytes: Int
     }
@@ -589,7 +589,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// Starts the session's drain in a Task of its own and records it until the Task ends.
-    private func startInboundDrain(_ sessionID: SessionID, ticket: Ticket<SessionID>) {
+    private func startInboundDrain(_ sessionID: SessionID, ticket: SessionTicket) {
         nextInboundDrainToken += 1
         let token = nextInboundDrainToken
         // `ticket` is the queue's this drain owns: a later join under the same session ID has
@@ -641,12 +641,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// The waiter of a join that completes in a turn (`awaitJoined`), created at admission. The
     /// flip or a failure resolves it; it may resolve before the join's caller awaits it.
     final class JoinWaiter {
-        let ticket: Ticket<SessionID>
+        let ticket: SessionTicket
         var result: Result<Void, JoinFlipError>?
         var continuation: CheckedContinuation<Void, any Error>?
         var timeout: Task<Void, Never>?
 
-        init(ticket: Ticket<SessionID>) {
+        init(ticket: SessionTicket) {
             self.ticket = ticket
         }
 
@@ -1379,11 +1379,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             inboundDroppedForJoiningSessions += drain.frames.count
         }
         inboundClosedSessions.remove(sessionID)
-        sessionTickets.end(sessionID)
+        sessionTickets.end(SessionLifeKey(sessionID))
         syncLag.removeValue(forKey: sessionID)
         // Pending action responses: nothing is sent to the closed session. Cancelling a task
         // cancels its job (its caller stopped waiting); the task still reads the job's slot.
-        actionResponseTickets.end(sessionID)
+        actionResponseTickets.end(ActionResponseKey(sessionID))
         actionResponseTasks.removeValue(forKey: sessionID)?.values.forEach { $0.cancel() }
         let joinedPlayerID = membershipCoordinator.playerID(for: sessionID)
 
@@ -1491,14 +1491,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // disconnect of the session queued ahead ends it, and then the registration does nothing.
         // A ticket issued here is held by every registration queued with it until the last one
         // is done (`releaseRegistrationTicket`).
-        let ticket: Ticket<SessionID>
-        if let existing = sessionTickets.ticket(for: sessionID) {
+        let ticket: SessionTicket
+        if let existing = sessionTickets.ticket(for: SessionLifeKey(sessionID)) {
             ticket = existing
             if registrationTicketHolders[sessionID]?.ticket == existing {
                 registrationTicketHolders[sessionID]?.holders += 1
             }
         } else {
-            ticket = sessionTickets.issue(sessionID)
+            ticket = sessionTickets.issue(SessionLifeKey(sessionID))
             registrationTicketHolders[sessionID] = RegistrationTicketHolders(ticket: ticket, holders: 1)
         }
         do {
@@ -1529,7 +1529,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// registers it: the last holder to finish ends it when none did, so a refused registration
     /// doesn't end it under a later one queued with it (#531).
     struct RegistrationTicketHolders {
-        let ticket: Ticket<SessionID>
+        let ticket: SessionTicket
         var holders: Int
     }
 
@@ -1537,7 +1537,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
 
     /// One holder of `ticket` is done. The last one ends the ticket, unless the session is a
     /// member by now (a holder registered it; the ticket, or its renewal, is the session's).
-    private func releaseRegistrationTicket(_ sessionID: SessionID, _ ticket: Ticket<SessionID>) {
+    private func releaseRegistrationTicket(_ sessionID: SessionID, _ ticket: SessionTicket) {
         guard var held = registrationTicketHolders[sessionID], held.ticket == ticket else { return }
         held.holders -= 1
         guard held.holders == 0 else {
@@ -1556,7 +1556,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
         acceptedConnectionGeneration: UInt64?,
-        ticket queuedTicket: Ticket<SessionID>
+        ticket queuedTicket: SessionTicket
     ) async {
         // In the segment that returns, whatever the outcome.
         defer { releaseRegistrationTicket(sessionID, queuedTicket) }
@@ -1714,7 +1714,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         authInfo: AuthenticatedInfo?,
         acceptedConnectionGeneration: UInt64? = nil,
         senderTicket: SenderTicket,
-        ticket carried: Ticket<SessionID>
+        ticket carried: SessionTicket
     ) async {
         guard var ticket = sessionTickets.resolve(carried) else { return }
         // Rebinding the session to another player starts a new generation: work captured for
@@ -1817,9 +1817,9 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     private func withInitialSync<T: Sendable>(
         for playerID: PlayerID,
         sessionID: SessionID,
-        operation: (Ticket<SessionID>) async throws -> T
+        operation: (SessionTicket) async throws -> T
     ) async rethrows -> T? {
-        let ticket: Ticket<SessionID>
+        let ticket: SessionTicket
         if let joining = joiningSessions[sessionID] {
             // Another player's admission of this SessionID (the session ended and was admitted
             // again meanwhile): it isn't this initial sync's to take.
@@ -1835,7 +1835,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             ticket = joining.ticket
             noteSessionJoined(sessionID, playerID: playerID)
         } else if membershipCoordinator.playerID(for: sessionID) == playerID {
-            ticket = sessionTickets.ticket(for: sessionID) ?? sessionTickets.issue(sessionID)
+            ticket = sessionTickets.ticket(for: SessionLifeKey(sessionID)) ?? sessionTickets.issue(SessionLifeKey(sessionID))
         } else {
             logger.info("Initial sync skipped: the session left before it started", metadata: [
                 "sessionID": .string(sessionID.rawValue),
@@ -1877,7 +1877,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         )
         // Allocate playerSlot (uses playerID as accountKey by default)
         let slot = allocatePlayerSlot(accountKey: playerID.rawValue, for: playerID)
-        let ticket = sessionTickets.issue(sessionID)
+        let ticket = sessionTickets.issue(SessionLifeKey(sessionID))
         var joining = JoiningSession(playerID: playerID, playerSlot: slot, ticket: ticket)
         if let inTurn, let response = inTurn.joinResponse(playerID, slot) {
             nextInTurnJoinOrder += 1
@@ -1910,7 +1910,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         return override ?? JoinTimeoutConfig.flipWait(deadline: deadline)
     }
 
-    private func startJoinWaiter(sessionID: SessionID, ticket: Ticket<SessionID>, joinDeadline: ContinuousClock.Instant?) {
+    private func startJoinWaiter(sessionID: SessionID, ticket: SessionTicket, joinDeadline: ContinuousClock.Instant?) {
         joinWaiters[sessionID]?.resolve(.failure(.superseded))
         let waiter = JoinWaiter(ticket: ticket)
         joinWaiters[sessionID] = waiter
@@ -1961,7 +1961,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         return true
     }
 
-    private func timeOutJoin(sessionID: SessionID, ticket: Ticket<SessionID>) {
+    private func timeOutJoin(sessionID: SessionID, ticket: SessionTicket) {
         guard joiningSessions[sessionID]?.ticket == ticket, joiningSessions[sessionID]?.inTurn != nil else { return }
         failInTurnJoin(sessionID: sessionID, reason: .timeout)
     }
@@ -2105,7 +2105,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         }
         membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
         membershipCoordinator.unregisterSession(sessionID: old)
-        sessionTickets.end(old)
+        sessionTickets.end(SessionLifeKey(old))
         syncLag.removeValue(forKey: old)
         connectionGenerations.removeValue(forKey: old)
         endedSessions.insert(old)
@@ -2725,7 +2725,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// ID after each awaited dispatch, so it stops once the entry there is another join's (the
     /// session ended and joined again under the same ID, which starts that join's own drain):
     /// it neither pops nor removes that queue (#1033).
-    private func drainInbound(_ sessionID: SessionID, ticket: Ticket<SessionID>) async {
+    private func drainInbound(_ sessionID: SessionID, ticket: SessionTicket) async {
         while true {
             guard var drain = inboundAfterFlip[sessionID], drain.ticket == ticket else { return }
             guard !drain.frames.isEmpty else {
@@ -3789,12 +3789,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     }
 
     /// Tests: an opaque token for the session's current membership ticket, nil when it has none.
-    package func sessionTicketForTesting(_ sessionID: SessionID) -> Ticket<SessionID>? {
-        sessionTickets.ticket(for: sessionID)
+    package func sessionTicketForTesting(_ sessionID: SessionID) -> SessionTicket? {
+        sessionTickets.ticket(for: SessionLifeKey(sessionID))
     }
 
     /// Tests: whether that same ticket is still current.
-    package func ticketIsCurrentForTesting(_ ticket: Ticket<SessionID>) -> Bool {
+    package func ticketIsCurrentForTesting(_ ticket: SessionTicket) -> Bool {
         sessionTickets.isCurrent(ticket)
     }
 
@@ -4641,7 +4641,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // The flips (#69), in the commit's segment: the joins end, their waiters resume. Each
         // flip's held events follow its firstSync in this element.
         var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
-        var drainsToStart: [(sessionID: SessionID, ticket: Ticket<SessionID>)] = []
+        var drainsToStart: [(sessionID: SessionID, ticket: SessionTicket)] = []
         for flip in plan.flips where joiningSessions[flip.sessionID]?.ticket == flip.ticket {
             guard let joining = joiningSessions.removeValue(forKey: flip.sessionID) else { continue }
             noteSessionJoined(flip.sessionID, playerID: joining.playerID)
@@ -5632,7 +5632,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     ///
     /// Plan + commit like a sync cycle. A failed plan commits nothing, so the player stays unmarked
     /// and the next full cycle gives it its whole view (`planFullViewUpdate`).
-    private func _syncStateForNewPlayer(playerID: PlayerID, sessionID: SessionID, ticket: Ticket<SessionID>) async {
+    private func _syncStateForNewPlayer(playerID: PlayerID, sessionID: SessionID, ticket: SessionTicket) async {
         if rowAddressing {
             // Every join of such a land completes in a turn, and its firstSync comes from a
             // broadcast plan: a standalone one would bind rows outside the plans that number them.
@@ -5817,7 +5817,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // Every answer to this request, an ACK, a response or an error, is sent only while this
         // ticket is current: a disconnect ends it, so a reconnect that reuses the SessionID never
         // gets the old connection's answer.
-        let ticket = actionResponseTickets.ticket(for: sessionID) ?? actionResponseTickets.issue(sessionID)
+        let ticket = actionResponseTickets.ticket(for: ActionResponseKey(sessionID)) ?? actionResponseTickets.issue(ActionResponseKey(sessionID))
         do {
             let typeIdentifier = envelope.typeIdentifier
             let handleStart = ContinuousClock.now
@@ -5882,7 +5882,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// await, the task is cancelled at once and not tracked.
     private func trackActionResponse(
         sequence: Int64,
-        ticket: Ticket<SessionID>,
+        ticket: ActionResponseTicket,
         requestID: String,
         envelope: ActionEnvelope,
         playerID: PlayerID,
@@ -5918,7 +5918,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// A pending job's outcome: answered if the session's ticket is still current.
     private func finishActionResponse(
         sequence: Int64,
-        ticket: Ticket<SessionID>,
+        ticket: ActionResponseTicket,
         outcome: Result<InputOutcome, any Error>,
         requestID: String,
         envelope: ActionEnvelope,
@@ -6026,7 +6026,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         response: InputOutcome,
         playerID: PlayerID,
         sessionID: SessionID,
-        ticket: Ticket<SessionID>
+        ticket: ActionResponseTicket
     ) -> LandFailure? {
         do {
             // From the outcome, so the response isn't boxed on its way to the frame (#700 K1a);
@@ -6122,7 +6122,7 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         envelope: ActionEnvelope,
         playerID: PlayerID,
         sessionID: SessionID,
-        ticket: Ticket<SessionID>
+        ticket: ActionResponseTicket
     ) -> LandFailure? {
         if let rejection = error as? LandInputRejection {
             // Expected, not a handler error, as in the client-event branch: the land is

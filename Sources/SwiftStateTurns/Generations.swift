@@ -1,10 +1,47 @@
-// Sources/SwiftStateTree/Support/Generations.swift
+// Sources/SwiftStateTurns/Generations.swift
 //
-// Generation tickets and a synchronous check-and-act, for state that isn't changed inside a
-// keeper turn (adapter, transport, router, host). The keeper's own state changes only in turns;
-// async work there returns as a turn input (see the "Reentrancy" rule in CLAUDE.md / AGENTS.md).
+// Generation numbers, tickets and a synchronous check-and-act, for state that isn't changed
+// inside a turn (an adapter, a transport, a router, a host). A turn machine's own state changes
+// only in turns; async work there returns as a turn input.
+//
+// One key type per lifetime: two tables keyed by the same type accept each other's tickets, so
+// each lifetime a key has (a session's admission, the same session's action responses) gets a
+// key type of its own.
 
-import SwiftStateTurns
+/// A generation number, for "did the state change while I was awaiting?".
+///
+/// Capture the current epoch before an `await`; after it, compare in the same synchronous segment
+/// as the act (insert, remove, admit) and skip or compensate when it is no longer current.
+/// Implements the "capture a generation" half of the actor reentrancy rule.
+@PlainData
+public struct Epoch: Hashable, Comparable, Sendable, CustomStringConvertible {
+    public let rawValue: UInt64
+
+    public init(rawValue: UInt64) {
+        self.rawValue = rawValue
+    }
+
+    public static func < (lhs: Epoch, rhs: Epoch) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    public var description: String { "epoch \(rawValue)" }
+}
+
+/// Mints epochs. Every `next()` returns a value never handed out before by this counter, so an
+/// older owner can tell it has been replaced, also after its key was removed and started again.
+@PlainData
+public struct EpochCounter: Sendable {
+    private var last: UInt64 = 0
+
+    public init() {}
+
+    /// A new epoch, greater than every epoch minted before.
+    public mutating func next() -> Epoch {
+        last += 1
+        return Epoch(rawValue: last)
+    }
+}
 
 /// One key's generation, captured before an `await` and checked after it.
 @PlainData

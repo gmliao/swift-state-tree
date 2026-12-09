@@ -133,38 +133,3 @@ private final class FlightWaiter<Value: Sendable>: @unchecked Sendable {
         continuation?.resume(with: result)
     }
 }
-
-/// A generation number, for "did the state change while I was awaiting?".
-///
-/// Capture the current epoch before an `await`; after it, compare in the same synchronous segment
-/// as the act (insert, remove, admit) and skip or compensate when it is no longer current.
-/// Implements the "capture a generation" half of the actor reentrancy rule.
-@PlainData
-public struct Epoch: Hashable, Comparable, Sendable, CustomStringConvertible {
-    public let rawValue: UInt64
-
-    public init(rawValue: UInt64) {
-        self.rawValue = rawValue
-    }
-
-    public static func < (lhs: Epoch, rhs: Epoch) -> Bool {
-        lhs.rawValue < rhs.rawValue
-    }
-
-    public var description: String { "epoch \(rawValue)" }
-}
-
-/// Mints epochs. Every `next()` returns a value never handed out before by this counter, so an
-/// older owner can tell it has been replaced, also after its key was removed and started again.
-@PlainData
-public struct EpochCounter: Sendable {
-    private var last: UInt64 = 0
-
-    public init() {}
-
-    /// A new epoch, greater than every epoch minted before.
-    public mutating func next() -> Epoch {
-        last += 1
-        return Epoch(rawValue: last)
-    }
-}
