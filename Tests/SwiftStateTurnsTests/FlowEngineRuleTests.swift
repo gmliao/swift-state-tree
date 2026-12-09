@@ -970,8 +970,8 @@ struct FlowEngineRuleTests {
         #expect(await answer(task) == "\(ProbeRefusal.landShuttingDown)")
     }
 
-    @Test("D20: a caller's cancel during an act's hold doesn't close the fence: the act runs, none is counted refused, and the result's seam answers the cancel")
-    func aCancelDuringTheHoldDoesNotRefuseTheAct() async throws {
+    @Test("#1181: a caller's cancel during an act's hold refuses the act; the result's seam answers the cancel")
+    func aCancelDuringTheHoldRefusesTheAct() async throws {
         let actor = FlowProbeActor([heldAct()])
         let task = call(actor, 1, .cancelsCall)
         try #require(await actor.fixture.reach("at g1"))
@@ -982,9 +982,9 @@ struct FlowEngineRuleTests {
         #expect(await actor.pendingWork(.requests) == 1)
         actor.fixture.open("act release")
         try #require(await actor.fixture.reach("acted 1"))
-        #expect(await actor.acts == [true])
-        #expect(actor.fixture.isOpen("act body f1"))
-        #expect(await actor.staleActsRefused == 0)
+        #expect(await actor.acts == [false])
+        #expect(!actor.fixture.isOpen("act body f1"))
+        #expect(await actor.staleActsRefused == 1)
         try #require(await actor.fixture.reach("result #1"))
         let witness = await actor.takeSeamWitness()
         #expect(witness.passages.map { "\($0.entry) \($0.verdict)" } == ["result cancelled"])
@@ -1023,5 +1023,133 @@ struct FlowEngineRuleTests {
         #expect(await answer(second) == "success 2")
         await actor.send(.end)
         #expect(await answer(first) == "landShuttingDown")
+    }
+}
+
+// The audit of the merged engine (2026-12-09, job 20): each case was red on main at 354f8fbe.
+extension FlowEngineRuleTests {
+    @Test("#1181: a caller cancelled before its flow begins reaches no link, and is answered by the cancel")
+    func audit20CancelledBegin() async throws {
+        let actor = FlowProbeActor([definition([insert])])
+        let task = Task { try await actor.sendAndWait(.beginCancelled(7), cancellation: .ignoresCancel) }
+        #expect(await answer(task) == "cancelled")
+        #expect(await actor.committed.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1182: a refused validate link doesn't take the scope from the instance that holds it")
+    func audit20RefusedClaim() async throws {
+        let refuse: FlowLink<FlowProbeMachine> = .validate("intake", supersedes: { _ in FlowScope("p") },
+            takesHold: nil, decision: FlowDecision(validate: { _, _ in .refuse(ProbeRefusal.refused(2)) },
+                                                    apply: { _, value, _ in value }))
+        let actor = FlowProbeActor([joinFlow(gate: false, scope: "p"), definition([refuse])])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("at g1"))
+        _ = await answer(call(actor, 2, definition: 1))
+        actor.fixture.open("g1")
+        #expect(await answer(first) == "success 1")
+        await actor.send(.end)
+    }
+
+    @Test("#1181: a worker's act after its caller's cancel doesn't run")
+    func audit20CancelledWorkerAct() async throws {
+        let actor = FlowProbeActor([joinFlow(gate: false, acts: true)])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        try #require(await cancelIgnoringCaller(of: 7, actor))
+        actor.fixture.open("g7")
+        #expect(await answer(task) == "cancelled")
+        #expect(!actor.fixture.isOpen("act body f1"))
+        await actor.send(.end)
+    }
+
+    @Test("#1181: past the commit link the act doesn't read the cancel: it runs, and the flow completes")
+    func actAfterTheCommitLinkIgnoresTheCancel() async throws {
+        let actor = FlowProbeActor([definition([intake(), insert, join(acts: true)], commitLink: 1)])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        try #require(await cancelIgnoringCaller(of: 7, actor))
+        actor.fixture.open("g7")
+        #expect(await answer(task) == "success 7")
+        #expect(actor.fixture.isOpen("act body f1"))
+        #expect(await actor.staleActsRefused == 0)
+        await actor.send(.end)
+    }
+
+    @Test("#1182: the claimed scope is read from the link's input, not from what its apply returns")
+    func theClaimIsReadFromTheLinksInput() async throws {
+        let scoped: FlowLink<FlowProbeMachine> = .validate("intake", supersedes: { FlowScope("p\(int($0))") },
+            takesHold: nil, decision: FlowDecision(validate: { _, value in .accept(value) },
+                                                    apply: { _, value, _ in int(value) + 100 }))
+        let actor = FlowProbeActor([definition([scoped, join()])])
+        let task = call(actor, 1)
+        try #require(await actor.fixture.reach("at g101"))
+        let latest = await actor.flows.latest
+        #expect(latest[FlowScope("p1")] != nil)
+        #expect(latest[FlowScope("p101")] == nil)
+        actor.fixture.open("g101")
+        #expect(await answer(task) == "success 101")
+        await actor.send(.end)
+    }
+}
+
+// Review's round 0 on #1205 (Codex's probes, job 25).
+extension FlowEngineRuleTests {
+    @Test("#1181: a .cancelsCall call cancelled before it is sent steps with no waiter and reaches no link")
+    func aPreCancelledCallReachesNoLink() async {
+        let actor = FlowProbeActor([definition([insert])])
+        let task = Task {
+            await actor.fixture.wait("enter")
+            return try await actor.sendAndWait(.beginControl(definition: 0, value: 7), cancellation: .cancelsCall)
+        }
+        task.cancel()
+        actor.fixture.open("enter")
+        #expect(await answer(task) == "cancelled")
+        #if DEBUG
+        #expect(await actor.flows.exitLog == ["f1 cancelled"])
+        #endif
+        #expect(await actor.committed.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("D48: a failed land's act is refused without reading the host's caller flag")
+    func aFailedLandsActReadsNoCallerFlag() async throws {
+        let actor = FlowProbeActor([joinFlow(gate: false, acts: true)])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        actor.board.fail("fail stop")
+        await actor.send(.check)
+        try #require(await actor.flows.landFailure == "fail stop")
+        let readsBeforeAct = actor.board.callerFlagReads
+        actor.fixture.open("g7")
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await actor.acts == [false])
+        #expect(await actor.staleActsRefused == 1)
+        #expect(actor.board.callerFlagReads == readsBeforeAct)
+        try #require(await actor.fixture.reach("result #1"))
+        await actor.send(.end)
+        #expect(await answer(task) == "\(FlowError.landFailed("fail stop"))")
+    }
+
+    @Test("#1205: on a flow host with no barrier key, a cancel before its hop is read at the begin")
+    func noBarrierHostReadsTheCancelAtBegin() async {
+        let actor = NoBarrierFlowActor()
+        let task = Task { try await actor.sendAndWait(.synchronousBegin, cancellation: .cancelsCall) }
+        #expect(await answer(task) == "cancelled")
+        #expect(await actor.effects == 0)
+        await actor.send(.end)
+    }
+
+    @Test("#1205: on a flow host with no barrier key, a cancel before its hop refuses the act")
+    func noBarrierHostReadsTheCancelAtTheAct() async throws {
+        let actor = NoBarrierFlowActor()
+        let task = Task { try await actor.sendAndWait(.asynchronousBegin, cancellation: .cancelsCall) }
+        try #require(await actor.fixture.reach("no-barrier request"))
+        #expect(await actor.cancelAndAttemptAct(task) == false)
+        #expect(await actor.refusals == 1)
+        #expect(!actor.fixture.isOpen("no-barrier act body"))
+        #expect(await answer(task) == "cancelled")
+        actor.fixture.open("no-barrier result")
+        await actor.send(.end)
     }
 }

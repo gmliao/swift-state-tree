@@ -283,7 +283,8 @@ extension Flow {
     }
 
     /// A link that decides with no request: `validate` and `apply` run back to back, one segment.
-    /// `supersedes`: the scope it claims when it runs (once), read from its input. `takesHold`: a hold its
+    /// `supersedes`: the scope it claims when it accepts (once), read from its input; a refusal
+    /// claims nothing (#1182). `takesHold`: a hold its
     /// `apply` takes, provisional until the step commits.
     package func validate<Plan: Sendable, Next: FlowValue>(
         _ phase: Phase, yields: Next.Type,

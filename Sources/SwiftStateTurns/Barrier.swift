@@ -400,10 +400,7 @@ extension Turn {
     /// `.cancelsCall` task isn't cancelled. #954's flows read their caller's
     /// cancel here, at the seam that acts on it, never from a snapshot carried into a later step
     /// (#954 step 1, MF-1).
-    @inlinable package func callerWaits(_ caller: InputID) -> Bool {
-        core.waiters[caller] != nil && core.rt.settling[caller]?.answer == nil
-            && (core.rt.releasing.isEmpty || !core.rt.releasing.contains(caller)) && !core.isCancelled(caller)
-    }
+    @inlinable package func callerWaits(_ caller: InputID) -> Bool { core.callerWaits(caller) }
 
     #if DEBUG
     /// #954 step 1a (the `flagOnlyCancel` mutation only, debug builds): the core's cancel flag
@@ -428,6 +425,13 @@ extension TurnCore {
     /// The machine has barriers (`BarrierKey` isn't `Never`). A constant once specialized: the
     /// barrier paths fold away for a machine without them.
     @inlinable static var usesBarriers: Bool { M.BarrierKey.self != Never.self }
+
+    /// The core keeps a synchronous flag per cancelled `.cancelsCall` caller
+    /// (`CancelledCallers`): with barriers, and on every flow host, whose begin and acts read a
+    /// cancel before its hop has landed (#1205: a flow host needs no barrier key). Read at the
+    /// core's init and in a cancel's hop only, so it isn't inlined (`FlowHost` is a package
+    /// protocol, which inlinable code can't name).
+    @usableFromInline static var tracksCancelFlags: Bool { usesBarriers || M.self is any FlowHost.Type }
 
     /// A registered wait that ended without a release, in a step of its own. The caller is
     /// `settling` from the end until this step: a fixed answer is then released, published in
@@ -462,7 +466,7 @@ extension TurnCore {
         (TurnInstant(nanoseconds: now) + budget).nanoseconds
     }
 
-    /// Whether `caller`'s `.cancelsCall` task has been cancelled (barrier cores only).
+    /// Whether `caller`'s `.cancelsCall` task has been cancelled (cores with `tracksCancelFlags`).
     @inlinable func isCancelled(_ caller: InputID) -> Bool {
         cancelledCallers?.contains(caller) == true
     }
@@ -485,4 +489,13 @@ extension TurnCore {
     package var cancelledCallersForTesting: Int { cancelledCallers?.count ?? 0 }
     /// Tests: the instant the core's timer sleeps until, if it sleeps.
     package var sleeperTargetForTesting: TurnInstant? { sleeperTarget }
+}
+
+extension TurnCore {
+    /// `Turn.callerWaits`, read from the core itself: a worker's act reads it between steps,
+    /// where there is no `Turn` (#1181).
+    @inlinable package func callerWaits(_ caller: InputID) -> Bool {
+        waiters[caller] != nil && rt.settling[caller]?.answer == nil
+            && (rt.releasing.isEmpty || !rt.releasing.contains(caller)) && !isCancelled(caller)
+    }
 }

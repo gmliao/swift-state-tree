@@ -87,9 +87,9 @@ extension TurnActor {
                 if isControl { submit(input, caller: id, readControl: isControl) }
                 throw CancellationError()
             }
-            // On a core with barriers, the cancellation is also a flag set synchronously here,
-            // so a step that runs before the hop (a release, a re-wait) reads it; the hop removes
-            // it on every exit (`CancelledCallers`).
+            // On a core with barriers or a flow host's, the cancellation is also a flag set
+            // synchronously here, so a step that runs before the hop (a release, a re-wait, a
+            // flow's begin or act) reads it; the hop removes it on every exit (`CancelledCallers`).
             let flags = core.cancelledCallers
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<M.Reply, any Error>) in
@@ -344,7 +344,7 @@ extension TurnActor {
     @inlinable func callerCancelled(_ id: InputID) {
         let core = self.core
         // The hop owns the flag its `onCancel` set: removed on every exit, the stale ones too.
-        defer { if TurnCore<M>.usesBarriers { core.cancelledCallers?.remove(id) } }
+        defer { if TurnCore<M>.tracksCancelFlags { core.cancelledCallers?.remove(id) } }
         // A cancellation of a call already answered or refused (or never submitted) changes no
         // state: no entry, no ordinal, as a stale deadline.
         guard core.waiters[id] != nil else {
