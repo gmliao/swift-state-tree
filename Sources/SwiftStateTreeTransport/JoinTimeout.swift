@@ -144,5 +144,25 @@ final class JoinAttemptEnd: @unchecked Sendable {
 
     var isEnded: Bool { lock.withLock { ended } }
 
-    func markEnded() { lock.withLock { ended = true } }
+    /// Called once when the attempt ends, or now when it already has (#1097, I1): the
+    /// adapter's cancel of a keeper join that waits. Set once per attempt, by the join's start.
+    private var endHook: (@Sendable () -> Void)?
+
+    func onEnded(_ hook: @escaping @Sendable () -> Void) {
+        let runNow = lock.withLock {
+            if ended { return true }
+            endHook = hook
+            return false
+        }
+        if runNow { hook() }
+    }
+
+    func markEnded() {
+        let hook: (@Sendable () -> Void)? = lock.withLock {
+            ended = true
+            defer { endHook = nil }
+            return endHook
+        }
+        hook?()
+    }
 }

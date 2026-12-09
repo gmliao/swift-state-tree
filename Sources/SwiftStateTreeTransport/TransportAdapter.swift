@@ -15,6 +15,9 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case joinSyncRequested
     /// `admitJoin` on entry, before the join is queued on the membership queue (#97).
     case admitJoinEntry
+    /// `admitJoin` with the keeper's outcome in hand, before the join's end is queued on the
+    /// membership queue (#1097, I1): the join inserted or failed, and the adapter hasn't acted.
+    case keeperJoinOutcome
     /// The delayed follow-up of a dropped initial sync (#564), before its `syncNow()`, so a test
     /// decides when that cycle runs instead of racing its 100 ms delay.
     case failedPlanFollowUp
@@ -747,6 +750,11 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
     /// what the admission needs that the keeper doesn't pass.
     private var expectedAdmissions: [SessionID: ExpectedAdmission] = [:]
 
+    /// Joins between their start and their end (#1097, I1), and the counter their flights
+    /// are numbered from.
+    var joinsInFlight: [SessionID: JoinInFlight] = [:]
+    private var nextJoinFlight: UInt64 = 0
+
     struct ExpectedAdmission {
         let authInfo: AuthenticatedInfo?
         /// Builds the JSON JoinResponse from the final playerID and slot. With it, an in-turn
@@ -1371,6 +1379,14 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         connectionGenerations.removeValue(forKey: sessionID)
         endedSessions.insert(sessionID)
         memberJoinAttempts.removeValue(forKey: sessionID)
+        // A join of the session still in flight (#1097, I1) is cancelled: before its insert the
+        // keeper voids it. A session that isn't a member yet has no entry to leave here, so
+        // the join's end undoes an insert that won the race.
+        if var inFlight = joinsInFlight[sessionID] {
+            inFlight.handle.cancel()
+            if membershipCoordinator.playerID(for: sessionID) == nil { inFlight.left = true }
+            joinsInFlight[sessionID] = inFlight
+        }
         failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true)
         joiningSessions.removeValue(forKey: sessionID)
         // A drain in progress stops at its next step (its ticket ends below); what it still
@@ -1943,6 +1959,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         attemptEnd: JoinAttemptEnd,
         connectionGeneration: UInt64? = nil
     ) -> Bool {
+        // In the keeper's join and not a member yet: the join may be waiting for a tick, which
+        // no deadline bounds, so it is cancelled (before its insert the keeper voids it). Its
+        // handler still answers with the outcome.
+        if let inFlight = joinsInFlight[sessionID], membershipCoordinator.playerID(for: sessionID) == nil {
+            inFlight.handle.cancel()
+        }
         guard !attemptEnd.isKeeperJoinStarted,
               expectedAdmissions[sessionID] == nil,
               joiningSessions[sessionID] == nil,
@@ -2455,32 +2477,62 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         attemptEnd: JoinAttemptEnd?
     ) async throws -> JoinResult? {
         await holds.at(.admitJoinEntry)
-        return try await enqueueMembership({
-            try await self.performJoinQueued(
+        // The membership queue orders the join's start and its end, and isn't held in between
+        // (#1097, I1): the keeper's join can wait for a tick, and every other session's join,
+        // disconnect and registration would wait behind it.
+        // 1. Start, in the queue: the checks, and the keeper's join up to its intake.
+        let started = try await enqueueMembership({
+            await self.startJoinQueued(
                 playerSession: playerSession,
                 clientID: clientID,
                 sessionID: sessionID,
                 authInfo: authInfo,
-                connectionGeneration: connectionGeneration,
                 joinResponse: joinResponse,
                 joinAttempt: joinAttempt,
                 joinDeadline: joinDeadline,
                 attemptEnd: attemptEnd
             )
         })
+        guard let started else { return nil }
+        // 2. The wait, outside the queue. Nothing of the adapter is read or written here.
+        let ended: Result<KeeperJoinOutcome, any Error>
+        do { ended = .success(try await started.handle.outcome()) } catch { ended = .failure(error) }
+        await holds.at(.keeperJoinOutcome)
+        // 3. End, in the queue again: the outcome is applied to the state as it is now.
+        return try await enqueueMembership({
+            try await self.finishJoinQueued(
+                ended,
+                flight: started.flight,
+                clientID: clientID,
+                sessionID: sessionID,
+                authInfo: authInfo,
+                connectionGeneration: connectionGeneration
+            )
+        })
     }
 
-    private func performJoinQueued(
+    /// A join between its start and its end (#1097, I1), by session ID.
+    struct JoinInFlight {
+        /// Which start this is: the end acts only for its own.
+        let flight: UInt64
+        let handle: KeeperJoinHandle
+        /// The session's disconnect ran while the join was in flight and the session wasn't a
+        /// member: the end undoes an insert.
+        var left = false
+    }
+
+    /// The join's start, one item of the membership queue: returns once the keeper's join has
+    /// taken its place in the keeper's order. Nil: refused here, as a stale attempt.
+    private func startJoinQueued(
         playerSession: PlayerSession,
         clientID: ClientID,
         sessionID: SessionID,
         authInfo: AuthenticatedInfo?,
-        connectionGeneration: UInt64?,
         joinResponse: (@Sendable (PlayerID, Int32) -> Data?)?,
         joinAttempt: UInt64?,
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?
-    ) async throws -> JoinResult? {
+    ) async -> (handle: KeeperJoinHandle, flight: UInt64)? {
         // A router join that is stale here, in the membership queue's order, isn't admitted:
         // its keeper join would supersede the player's newer session (#97). Checked before the
         // keeper's join, which already changes the keeper's players. So is one whose attempt
@@ -2503,6 +2555,12 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
             staleJoinAttemptsRefused += 1
             return nil
         }
+        // The session already has a join in flight: one join per session at a time. The router
+        // refuses a second join frame before this; a direct caller is refused here.
+        if joinsInFlight[sessionID] != nil {
+            staleJoinAttemptsRefused += 1
+            return nil
+        }
         if let joinAttempt { memberJoinAttempts[sessionID] = joinAttempt }
         // In the segment of the checks above: the keeper's outcome answers the attempt from
         // here, even after the expected admission below is removed (#860).
@@ -2512,23 +2570,66 @@ package actor TransportAdapter<State: StateNodeProtocol>: TransportDelegate {
         // session inside the join, in the step of its state change (`admitJoiningSessionInStep`);
         // otherwise it is admitted below, right after the join returns, before any await.
         expectedAdmissions[sessionID] = ExpectedAdmission(authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline, joinAttempt: joinAttempt, attemptEnd: attemptEnd)
+        let handle = await keeper.beginJoin(
+            session: playerSession,
+            clientID: clientID,
+            sessionID: sessionID,
+            services: LandServices(),
+            admitThroughTransport: true
+        )
+        // After the await, in the segment that records the flight. The session's disconnect
+        // can't have run meanwhile: it is an item of this queue.
+        nextJoinFlight += 1
+        let flight = nextJoinFlight
+        joinsInFlight[sessionID] = JoinInFlight(flight: flight, handle: handle)
+        // The attempt's end (the session's disconnect at the router, #242's budget) cancels a
+        // join that waits in the keeper, without this queue.
+        attemptEnd?.onEnded { handle.cancel() }
+        return (handle, flight)
+    }
+
+    /// The join's end, a second item of the membership queue: the keeper's outcome, applied to
+    /// the state as it is now. What the start took is released here on every path.
+    private func finishJoinQueued(
+        _ ended: Result<KeeperJoinOutcome, any Error>,
+        flight: UInt64,
+        clientID: ClientID,
+        sessionID: SessionID,
+        authInfo: AuthenticatedInfo?,
+        connectionGeneration: UInt64?
+    ) async throws -> JoinResult? {
+        // This start's record, if it is still the session's: a disconnect marks it, and a
+        // teardown leaves it. Removed here, in the segment that reads it.
+        let inFlight = joinsInFlight[sessionID]
+        let own = inFlight?.flight == flight
+        if own { joinsInFlight.removeValue(forKey: sessionID) }
         defer {
-            expectedAdmissions.removeValue(forKey: sessionID)
+            if own { expectedAdmissions.removeValue(forKey: sessionID) }
             releaseSlotKeptForTakeover(by: sessionID)
         }
         let outcome: KeeperJoinOutcome
-        do {
-            outcome = try await keeper.joinReportingAdmission(
-                session: playerSession,
-                clientID: clientID,
-                sessionID: sessionID,
-                services: LandServices(),
-                admitThroughTransport: true
-            )
-        } catch {
-            memberJoinAttempts.removeValue(forKey: sessionID)
+        switch ended {
+        case .success(let value):
+            outcome = value
+        case .failure(let error):
+            if own { memberJoinAttempts.removeValue(forKey: sessionID) }
             abandonJoining(sessionID: sessionID)
             throw error
+        }
+        // The session's disconnect ran while the join was in flight, before the session was a
+        // member: the disconnect had no entry to leave. A join that inserted one is undone
+        // here, as the router undoes an admission its disconnect overtook.
+        if own, inFlight?.left == true {
+            memberJoinAttempts.removeValue(forKey: sessionID)
+            if case .allow(let playerID) = outcome.decision, outcome.entryGeneration != nil {
+                if membershipCoordinator.playerID(for: sessionID) != nil {
+                    await handleDisconnectQueued(sessionID: sessionID, clientID: clientID)
+                } else {
+                    try? await keeper.leave(playerID: playerID, clientID: clientID, sessionID: sessionID)
+                }
+            }
+            staleJoinAttemptsRefused += 1
+            return nil
         }
 
         // Stale by the player CanJoin resolved (#234): the keeper changed nothing, and nothing

@@ -1475,6 +1475,25 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `admitJoiningSessionInStep` in the same step as the player's insert (or as its
     /// OnJoin input's append, for a first join with OnJoin). Off that path, or for a non-live
     /// keeper, nothing is admitted here (`admitted == false`).
+    /// `joinReportingAdmission` in two steps (#1097, I1): returns once the join's intake ran
+    /// (its arrival token is published, or it ended before that), with a handle for its
+    /// outcome. Joins begun one after the other take their places in that order.
+    package nonisolated func beginJoin(
+        session: PlayerSession,
+        clientID: ClientID,
+        sessionID: SessionID,
+        services: LandServices,
+        admitThroughTransport: Bool
+    ) async -> KeeperJoinHandle {
+        let intake = KeeperJoinIntake()
+        let task = Task {
+            defer { intake.fire() }
+            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake)
+        }
+        await intake.wait()
+        return KeeperJoinHandle(task: task)
+    }
+
     package func joinReportingAdmission(
         session: PlayerSession,
         clientID: ClientID,
@@ -1482,10 +1501,21 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         services: LandServices,
         admitThroughTransport: Bool
     ) async throws -> KeeperJoinOutcome {
+        try await joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: nil)
+    }
+
+    func joinReportingAdmission(
+        session: PlayerSession,
+        clientID: ClientID,
+        sessionID: SessionID,
+        services: LandServices,
+        admitThroughTransport: Bool,
+        intake: KeeperJoinIntake?
+    ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake) }
         try await ensureInitializedForJoin()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport)
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake)
         var request = try withTurn { m, side, outputs in try m.joinBegin(behavior, &side, &outputs, call) }
         // The attempt's rejoin reservation, ended on every exit (the insert ends it too), and its
         // arrival token, removed on every exit if no later attempt replaced it.
@@ -7734,6 +7764,8 @@ extension KeeperModel {
         // than every one before it (#940).
         let arrival = joinArrivals.next()
         latestJoinArrivals[playerID] = arrival
+        // The join has its place in the keeper's order (#1097, I1).
+        call.intake?.fire()
         return .holdThenKickCheck(KeeperJoinDecided(call: call, decision: decision, playerID: playerID, reservation: reservation, arrival: arrival))
     }
 
