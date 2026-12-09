@@ -274,6 +274,28 @@ A `sendAndWait` waits, and the task that waits can be cancelled, for example whe
 
 API: ``CallerCancellation``.
 
+## Barrier wait
+
+A *barrier wait* keeps a caller waiting for its answer after its input has stepped, until a later step lets it go. Take a stop that must not return while a save is still running. The stop's step doesn't reply. It files the caller as waiting, and the step that sees the last save finish answers it.
+
+A hold and a barrier wait differ in what waits. Behind a hold, an input waits before it steps. In a barrier wait, the input has stepped, and only its caller's answer waits.
+
+**What a wait holds.** A step calls `turn.wait(caller, on: key, holding: payload, timeout:)`. The caller is usually the step's own (`turn.input`), from a `sendAndWait`: a `send` has no caller to keep waiting. The key is a `BarrierKey`, a type the machine declares; it defaults to `Never`, and then the machine has no barrier waits. The payload is a `BarrierPayload`, a value the machine gets back when the wait ends, such as what it needs to answer the caller. Every payload comes back exactly once. A caller waits on one key at a time. A second wait for a caller that already waits, or for one that already has a reply staged, stops the process.
+
+**Who releases it.** A later step calls `turn.release(where:)` with a test on keys. It takes every caller waiting on a key that passes, oldest call first, and returns each as a ``ReleasedWait``: its caller, key and payload, and whether its `.cancelsCall` task was cancelled. In that same step the machine replies to each one, or files it to wait again. A mail step can release waits too, but it can't make a caller wait, because a mail has no caller. `turn.waiterCount(on:)` says how many callers wait on a key.
+
+**The other ways a wait ends.** A wait also ends without a release, in four ways:
+- Its timeout passes (``WaitEnd/timedOut``).
+- Its caller used `.cancelsCall` and its task was cancelled (``WaitEnd/withdrawn``). The caller gets `CancellationError`.
+- A step published a reply to the caller (``WaitEnd/answered``). That reply is its answer.
+- `endAll()` ended the core (``WaitEnd/ended``).
+
+Each of these steps `handleWaitEnded` with the payload, in a step of its own. For a timeout and for `endAll` the machine answers the caller there; the default answers ``TurnError/timedOut`` and ``TurnError/closed``. For a withdraw and a published reply the caller has its answer already, and a reply from the hook is dropped. `close()` leaves waits alone: a waiting caller can still be released, and a timeout still fires.
+
+**What a deadline does.** The timeout is a budget counted from the batch's `now`. When it passes, the wait becomes due to time out; that isn't exact, and a release that the core serves first still wins. A budget under one nanosecond doesn't register: `wait` returns `.expired(payload)`. A wait that can't register for another reason returns `.refused(payload, reason)`: the caller has no waiter (a control input whose task was already cancelled, or a caller already answered), its `.cancelsCall` task is cancelled, or the core has ended. In both cases the step gets the payload back and answers the caller itself. With no timeout, a wait lasts until one of the other ends.
+
+API: ``Turn/wait(_:on:holding:timeout:)``, ``Turn/release(where:)``, ``Turn/waiterCount(on:)``, ``ReleasedWait``, ``WaitEnd``, ``WaitOutcome``, ``WaitRefusal``, ``TurnMachine/BarrierKey``, ``TurnMachine/BarrierPayload``, ``TurnMachine/handleWaitEnded(_:_:_:)``, ``MailTurn/release(where:)``.
+
 ## Behavior
 
 A machine's *behavior* is what it does, as distinct from what it holds: functions and fixed settings that every step reads, such as a land's action handlers, its resolver lists and its player limit. They can't live in the state, because a function isn't plain data, and they don't need to, because they never change.
@@ -307,4 +329,5 @@ API: ``TurnMachine/Behavior``, ``Turn/behavior``, ``MailTurn/behavior``, ``TurnC
 | What a send waits for | What does `await send` wait for, and in what order? | `send`, `sendAndWait` |
 | Incarnation | Does this result belong to this core? | `foreignCompletions` |
 | Caller cancellation | What happens when the caller's task is cancelled? | `CallerCancellation` |
+| Barrier wait | How does a caller wait for its answer until a later step lets it go? | `wait`, `release`, `handleWaitEnded` |
 | Behavior | Where do the functions and fixed settings every step needs live? | `Behavior`, `turn.behavior` |
