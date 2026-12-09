@@ -33,6 +33,19 @@ package struct ActionResponseKey: Hashable, Sendable, CustomStringConvertible {
     package var description: String { sessionID.description }
 }
 
+/// The key of a connection's connect in the router (`LandRouter.connectTickets`, #1215): the
+/// connect's write after its await lands only while that connection is the session's.
+@PlainData
+package struct RouterConnectKey: Hashable, Sendable, CustomStringConvertible {
+    package let sessionID: SessionID
+
+    package init(_ sessionID: SessionID) {
+        self.sessionID = sessionID
+    }
+
+    package var description: String { sessionID.description }
+}
+
 /// A session's admission ticket.
 package typealias SessionTicket = Ticket<SessionLifeKey>
 /// A session's action-response ticket.

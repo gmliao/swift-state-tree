@@ -737,6 +737,26 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
     public func getLand(landID: LandID) async -> LandContainer<State>? {
         return lands[landID]
     }
+
+    /// The stored land of `landID` when it isn't draining: the instance a join may go to without
+    /// waiting on a creation (#1215).
+    package func liveLand(landID: LandID) -> LandContainer<State>? {
+        guard let stored = lands[landID], !stored.keeper.isDraining else { return nil }
+        return stored
+    }
+
+    /// The land a join goes to when it may not create one (#1215): a creation of `landID` in
+    /// flight is waited for, as `getOrCreateLand`'s callers share it, and its instance (or its
+    /// error) is the answer. With none in flight, the stored land, a draining one included: its
+    /// keeper refuses the join as shutting down, since nothing may recreate it. `nil` when no
+    /// land is stored.
+    package func landForJoinWithoutCreation(landID: LandID) async throws -> LandContainer<State>? {
+        if let creation = creations.inFlight(landID) {
+            creationJoinedHook?()
+            return try await SingleFlight<LandID, Container>.value(of: creation)
+        }
+        return lands[landID]
+    }
     
     /// An instance detached by ID, held strongly by whoever detached it.
     package struct DetachedInstance: Sendable {

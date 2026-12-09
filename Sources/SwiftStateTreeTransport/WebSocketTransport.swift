@@ -302,8 +302,16 @@ public actor WebSocketTransport: Transport {
     /// default close). A server shutdown passes 1001 Going Away (#351), so a session its
     /// close-sessions step cut gets the same close as the others.
     package func stop(closingWith close: SessionClose?) async {
+        // Stopped, and the send state detached, before the first await (#1215, #101): a
+        // connection that arrives during the closes below is refused, not registered into maps
+        // this stop has already walked. The client IDs stay until the closes are done: a
+        // disconnect callback that a close delivers reports the ID its connect was given.
+        isStopped = true
+        let queues = sessionQueues
+        sessionQueues.removeAll()
+        playerSessions.removeAll()
         // Finish all continuations so drain tasks exit, then close connections
-        for (_, queue) in sessionQueues {
+        for (_, queue) in queues {
             queue.continuation.finish()
             queue.drainTask.cancel()
             // A drain stuck in a send outlives its cancellation: release its flush waiters now.
@@ -314,9 +322,7 @@ public actor WebSocketTransport: Transport {
                 try? await queue.connection.close()
             }
         }
-        sessionQueues.removeAll()
         sessionToClientID.removeAll()
-        playerSessions.removeAll()
         logger.info("WebSocketTransport stopped")
     }
 
@@ -470,6 +476,13 @@ public actor WebSocketTransport: Transport {
     /// the session that holds it.
     @discardableResult
     public func handleConnection(sessionID: SessionID, connection: WebSocketConnection, authInfo: AuthenticatedInfo? = nil) async -> ConnectionAcceptance {
+        if isStopped {
+            logger.info("Connection rejected: the transport has stopped", metadata: [
+                "session": .string(sessionID.rawValue),
+            ])
+            try? await connection.close(with: .goingAway)
+            return .rejected(.transportStopped)
+        }
         if isHeld(sessionID) {
             connectionsRejectedSessionIDInUse += 1
             logger.warning("Connection rejected: its SessionID is still in use", metadata: [
@@ -499,6 +512,10 @@ public actor WebSocketTransport: Transport {
         await delegate?.onConnect(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
         return .accepted
     }
+
+    /// Set by `stop`, before its first await, and never cleared: a stopped transport refuses
+    /// every later connection (#1215).
+    private var isStopped = false
 
     /// Whether `sessionID` is held: connected, being disconnected, or closed by the server and
     /// waiting for its disconnect callback (see `handleConnection`).
@@ -912,6 +929,8 @@ public enum ConnectionRejection: Sendable, Equatable {
     /// The `SessionID` is still held by another connection: connected, being disconnected, or
     /// closed by the server and not yet confirmed. Callers pass a fresh ID per connection.
     case sessionIDInUse
+    /// The transport has stopped (`stop()`): it accepts no connection again (#1215).
+    case transportStopped
 }
 
 /// The type of a WebSocket data frame: text (its payload is UTF-8, a JSON message) or binary

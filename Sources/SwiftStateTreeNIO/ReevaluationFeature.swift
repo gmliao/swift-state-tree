@@ -181,18 +181,51 @@ public extension NIOLandHost {
             configuration: replay.configuration
         )
 
-        if await realm.isRegistered(landType: reevaluation.monitorLandType) == false {
-            try await register(
-                landType: reevaluation.monitorLandType,
-                land: ReevaluationMonitor.makeLand(),
-                initialState: ReevaluationMonitorState(),
-                webSocketPath: reevaluation.monitorWebSocketPath,
-                configuration: try effectiveConfiguration.monitorLandConfiguration(
-                    monitorLandType: reevaluation.monitorLandType,
-                    recordsDir: NIOEnvConfig.fromEnvironment().reevaluationRecordsDir
+        // One registration of the monitor per land type, shared (#1215): a second call that
+        // overlaps this one awaits the same flight and gets its result, an error included. A
+        // failed flight is dropped, so a later call tries again (`SingleFlight`, as Go's
+        // `singleflight.Group`).
+        let monitorLandType = reevaluation.monitorLandType
+        let liveConfiguration = effectiveConfiguration
+        let monitorPath = reevaluation.monitorWebSocketPath
+        let joinsFlight = monitorRegistrations.inFlight(monitorLandType) != nil
+        let flight = monitorRegistrations.flight(for: monitorLandType) { token in
+            Task {
+                try await self.registerMonitor(
+                    landType: monitorLandType, path: monitorPath, liveConfiguration: liveConfiguration, token: token
                 )
-            )
+            }
         }
+        if joinsFlight { monitorFlightJoined?() }
+        try await SingleFlight<String, Void>.value(of: flight)
+    }
+
+    /// The monitor's registration flight: registers it unless the realm has it, then ends the
+    /// flight, in both outcomes, before it returns or throws.
+    private func registerMonitor(
+        landType: String,
+        path: String,
+        liveConfiguration: NIOLandServerConfiguration,
+        token: SingleFlight<String, Void>.Token
+    ) async throws {
+        do {
+            if await realm.isRegistered(landType: landType) == false {
+                try await register(
+                    landType: landType,
+                    land: ReevaluationMonitor.makeLand(),
+                    initialState: ReevaluationMonitorState(),
+                    webSocketPath: path,
+                    configuration: try liveConfiguration.monitorLandConfiguration(
+                        monitorLandType: landType,
+                        recordsDir: NIOEnvConfig.fromEnvironment().reevaluationRecordsDir
+                    )
+                )
+            }
+        } catch {
+            monitorRegistrations.finish(landType, token: token)
+            throw error
+        }
+        monitorRegistrations.finish(landType, token: token)
     }
 }
 
