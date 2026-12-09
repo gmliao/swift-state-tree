@@ -210,7 +210,7 @@ def declarations(text: str):
 
 def scan(root: Path) -> list[tuple[str, str, int]]:
     """Every generic conformer: (file, type, line)."""
-    files = [p for s in SCOPE for p in sorted((root / s).rglob("*.swift")) if "/.build" not in str(p)]
+    files = [p for s in SCOPE for p in sorted((root / s).rglob("*.swift")) if "/.build" not in p.as_posix()]
     sources = {p: strip(p.read_text(encoding="utf-8")) for p in files}
     protocols = refining(sources)
     decls = [(p, d) for p, text in sources.items() for d in declarations(text)]
@@ -225,7 +225,7 @@ def scan(root: Path) -> list[tuple[str, str, int]]:
         # An extension may name its type qualified (`extension Outer.Inner`): any generic
         # prefix makes it generic.
         if any(prefix in generic for prefix in prefixes(full)):
-            found.append((str(p.relative_to(root)), full, sources[p].count("\n", 0, pos) + 1))
+            found.append((p.relative_to(root).as_posix(), full, sources[p].count("\n", 0, pos) + 1))
     return found
 
 
@@ -253,7 +253,7 @@ def machine_facts(root: Path):
     declaration, and every declaration that takes the macro's opt-out, each as (file, qualified
     type, line). A type that conforms only through the macro spells no conformance, so the first
     list doesn't hold it."""
-    files = [p for s in SCOPE for p in sorted((root / s).rglob("*.swift")) if "/.build" not in str(p)]
+    files = [p for s in SCOPE for p in sorted((root / s).rglob("*.swift")) if "/.build" not in p.as_posix()]
     sources = {p: strip(p.read_text(encoding="utf-8")) for p in files}
     machines = refining(sources, MACHINE)
     decls = [(p, d) for p, text in sources.items() for d in declarations(text)]
@@ -277,7 +277,7 @@ def machine_facts(root: Path):
         # Structural: a generic declaration (or one nested in a generic type) that carries the macro
         # has opted out, since the macro refuses it otherwise, whatever its argument's spelling.
         if any(prefix in generic for prefix in prefixes(full)) or re.search(r"\binstantiatedInModule\s*:\s*true\b", m.group(0)):
-            opted_out.append((str(p.relative_to(root)), full, sources[p].count("\n", 0, pos) + 1))
+            opted_out.append((p.relative_to(root).as_posix(), full, sources[p].count("\n", 0, pos) + 1))
     bare = []
     for p, (kind, name, _, enclosing, pos, head) in decls:
         if not inherits(head) & machines:
@@ -287,7 +287,7 @@ def machine_facts(root: Path):
         # of the same qualified name in its file.
         if (p, full) in with_macro:
             continue
-        bare.append((str(p.relative_to(root)), full, sources[p].count("\n", 0, pos) + 1))
+        bare.append((p.relative_to(root).as_posix(), full, sources[p].count("\n", 0, pos) + 1))
     return bare, opted_out
 
 
