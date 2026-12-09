@@ -1,0 +1,12 @@
+# commit f8fc9f3a9ffca8da0b606a3abca28b6f1f90fae2 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac, debug. Build complete (90.9 s); swift test --skip-build --filter ZZLaneProbeTests
+P3 stats after hold: TurnStats(queued: 0, openRequests: 1, heldKeys: 1, liveKeys: 1, pendingWaiters: 0, droppedOutputs: 0, ignoredAfterEnd: 0, droppedSends: 0, foreignCompletions: 0, continuationJobs: 0, cancelledCalls: 0, barrierWaits: 0, pendingFollowUps: 0, emptyMailboxWakes: 0, refusedMail: 0)
+P3 log after two parked: ["step hold(1) request=RequestID(raw: 1)"]
+P3 log after other key: ["step hold(1) request=RequestID(raw: 1)", "step work(2,1)"]
+P3 third parked (queueLimit 2) refused: queueFull
+P3 control on held key answered 9
+P3 log before release: ["step hold(1) request=RequestID(raw: 1)", "step work(2,1)", "step ctl(1,9)"]
+P3 stats before release: TurnStats(queued: 2, openRequests: 1, heldKeys: 1, liveKeys: 1, pendingWaiters: 0, droppedOutputs: 0, ignoredAfterEnd: 0, droppedSends: 0, foreignCompletions: 0, continuationJobs: 0, cancelledCalls: 0, barrierWaits: 0, pendingFollowUps: 0, emptyMailboxWakes: 0, refusedMail: 0)
+P3 log after release: ["step hold(1) request=RequestID(raw: 1)", "step work(2,1)", "step ctl(1,9)", "step done(1)", "step work(1,1)", "step work(1,2)"]
+P3 stats after release: TurnStats(queued: 0, openRequests: 0, heldKeys: 0, liveKeys: 1, pendingWaiters: 0, droppedOutputs: 0, ignoredAfterEnd: 0, droppedSends: 0, foreignCompletions: 0, continuationJobs: 0, cancelledCalls: 0, barrierWaits: 0, pendingFollowUps: 0, emptyMailboxWakes: 0, refusedMail: 0)
+✔ Test run with 1 test in 1 suite passed after 0.003 seconds.
