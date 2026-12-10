@@ -19,6 +19,7 @@ related:
   - "#1046"
   - "#1044"
   - "#1243"
+  - "#1252"
 ---
 
 # A container opened twice on one key or encoder must reuse the first one's storage, or the last writer wins silently
@@ -58,4 +59,12 @@ Reusing the first container's storage left three gaps against `JSONEncoder` (pro
 
 Where `JSONEncoder` traps (a container of the other shape on a key, or on an encoder that
 wrote a scalar), there is no result to match. The rule is chosen and pinned instead: continue
-a value of the container's own shape, and replace any other.
+a value of the container's own shape, and refuse any other.
+
+Refusing replaced an earlier rule of replacing the value (#1252, the maintainer's decision on
+2026-12-10). Replacing dropped what user code wrote, silently. A container method can't throw,
+so the encoder records the refusal and `encode(_:)` throws it when the encode ends. The error
+is an `EncodingError.invalidValue` at the container's coding path; the first refusal recorded
+wins, as `CanonicalMessagePack`'s `deferredError` does. On the sync path, a thrown encode
+already closes the land and logs. Rule: an encoder that can't refuse at the call refuses at the
+end of the encode. It never repairs the caller's mistake by dropping data.
