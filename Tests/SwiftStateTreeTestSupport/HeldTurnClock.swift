@@ -21,6 +21,8 @@ package final class HeldTurnClock: TurnClock, @unchecked Sendable {
     /// The ids of sleeps cancelled before they parked: they return at once.
     private var cancelledBeforeParking: Set<UInt64> = []
     private let sleeps = EventLog()
+    /// One event per sleep that parked (it didn't return at once).
+    private let parked = EventLog()
 
     package init() {}
 
@@ -42,7 +44,7 @@ package final class HeldTurnClock: TurnClock, @unchecked Sendable {
                     sleepers.append((id, instant, continuation))
                     return false
                 }
-                if ready { continuation.resume() }
+                if ready { continuation.resume() } else { parked.append("\(id)") }
             }
         } onCancel: {
             // Wakes this sleep only; the others keep their instants. A cancellation that runs
@@ -79,6 +81,11 @@ package final class HeldTurnClock: TurnClock, @unchecked Sendable {
             return due.map(\.resume)
         }
         woken.forEach { $0.resume() }
+    }
+
+    /// Returns `true` once `count` sleeps have parked in all, `false` at the hang bound.
+    package func waitForParked(_ count: Int) async -> Bool {
+        await parked.waitFor { $0.count >= count }
     }
 
     /// Whether a sleep until `instant` began, so far.

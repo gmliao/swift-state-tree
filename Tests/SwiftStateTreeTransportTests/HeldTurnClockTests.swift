@@ -19,7 +19,7 @@ struct HeldTurnClockTests {
             #expect(await clock.waitForSleep(until: instant))
         }
         // Each logged its sleep before parking: wait until all three are parked.
-        while clock.parkedSleeps < 3 { await Task.yield() }
+        #expect(await clock.waitForParked(3))
         sleepers[1].cancel()
         let cancelled = sleepers[1]
         let returned = await raceDeadline(.seconds(5)) { await cancelled.value }
