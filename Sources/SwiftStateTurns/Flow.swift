@@ -206,9 +206,9 @@ package protocol FlowFenceHost: Actor {
 /// actor weakly, as the worker's closure did, so a worker kept past its host acts on nothing.
 /// One signal: a value means the body ran, `nil` means refused. A generic method, as
 /// `MainActor.run` and `withLock` are, so the value needs no box and no cast.
-package struct FlowFence: Sendable {
+struct FlowFence: Sendable {
     weak let host: (any FlowFenceHost)?
-    package let seam: FlowSeam
+    let seam: FlowSeam
 
     init(host: any FlowFenceHost, seam: FlowSeam) {
         self.host = host
@@ -441,8 +441,8 @@ package struct FlowRules: OptionSet, Sendable, Hashable {
 /// Per rule, one other plausible wrong implementation besides the switch's rev 0.3.3 one. Each is
 /// off by default; a mutation run turns one on in a debug build and must go red.
 package struct FlowMutations: OptionSet, Sendable, Hashable {
-    package let rawValue: UInt32
-    package init(rawValue: UInt32) { self.rawValue = rawValue }
+    package let rawValue: UInt64
+    package init(rawValue: UInt64) { self.rawValue = rawValue }
 
     /// `liveCallerCancel`: reads the core's cancel flag, which the cancel hop clears.
     package static let flagOnlyCancel = FlowMutations(rawValue: 1 << 0)
@@ -470,7 +470,8 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let handlerLosesLoneFailure = FlowMutations(rawValue: 1 << 10)
     /// `waitKeepsItsOutcome`: the wake's re-filed waits share one deadline, the earliest.
     package static let rewaitEarliestDeadline = FlowMutations(rawValue: 1 << 11)
-    /// `scopeAtAct`: the act answers true for the current seam but never runs its body.
+    /// `scopeAtAct`: the fence passes for the current seam, but the body never runs, so the
+    /// value act answers `nil` and the `Bool` act `false`.
     package static let actSkipsBody = FlowMutations(rawValue: 1 << 12)
     /// `settleOnFailedCheck`: a settlement leaves a consumed input turn on record.
     package static let settleSkipsInputTurns = FlowMutations(rawValue: 1 << 13)
@@ -515,6 +516,10 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let refusedActRunsBody = FlowMutations(rawValue: 1 << 29)
     /// `flowEnd(where:)` ends every instance, not only the ones its predicate picks.
     package static let flowEndIgnoresMatch = FlowMutations(rawValue: 1 << 30)
+    /// `flowEnd(where:)` exits a picked instance without taking its own wait.
+    package static let flowEndSkipsOwnWait = FlowMutations(rawValue: 1 << 31)
+    /// `failStop`: `flowEnd(where:)` doesn't read the recorded failure.
+    package static let flowEndIgnoresFailure = FlowMutations(rawValue: 1 << 32)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1435,13 +1440,19 @@ extension FlowHost {
     /// no seam. A pending `.inputTurn` result of a picked instance is forgotten: its input turn
     /// finds no record. A host stops a group of flows with it (B2: the lag sync's explicit stop,
     /// the adapter's teardown); `flowEndAll` is the core's end.
+    ///
+    /// Fail-stop: after a recorded failure it ends nothing and runs no host code (not even
+    /// `matches`); the end's walk answers every instance, as for `flowRelease`.
     package mutating func flowEnd(where matches: (FlowInstanceID, String) -> Bool, _ turn: inout Turn<Self>) {
+        if rule(.failStop), flows.landFailure != nil, !mutant(.flowEndIgnoresFailure) { return }
+        // The host's code runs here (`matches`), so the key counts left for later are applied first.
+        turn.core.rt.settleBarrierCounts()
         let definitions = Self.flowDefinitions(turn.behavior)
         var staging = FlowStaging<Self>()
         for id in flows.records.keys.sorted() {
             guard let record = flows.records[id],
                   mutant(.flowEndIgnoresMatch) || matches(id, definitions[record.definition].name) else { continue }
-            if let own = ownWait(record, &turn) { staging.takes.append(own) }
+            if !mutant(.flowEndSkipsOwnWait), let own = ownWait(record, &turn) { staging.takes.append(own) }
             exit(record, id, .drain, &staging, &turn)
         }
         finishStep(&staging, &turn)
