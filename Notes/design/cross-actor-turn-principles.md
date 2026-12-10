@@ -2,7 +2,7 @@
 
 `handler-principles.md` shapes one handler or one flow inside one machine. This guide covers a flow whose decision and effects span machines: the transport adapter, the land keeper, the transport. Each rule below comes from a class of finding that the plan reviews of #1248 (the host's frame for link bodies) and #1249 (B3, the adapter's membership on the turn core) kept finding again in a new place. The checklist at the end turns the rules into a table that a plan fills in and that a review checks row by row.
 
-The rules are the architecture's specification: what the turn core and the flow engine guarantee by construction for a machine that runs on them. The ownership table and the review checks below are the hand-checked stand-in for transitional code that doesn't run on them yet (the adapter's membership until B3 lands), and for the gaps no tool covers yet.
+The rules are the architecture's specification: what the turn core and the flow engine are built to guarantee for a machine that runs on them. The ownership table and the review checks below are the hand-checked stand-in for transitional code that doesn't run on them yet (the adapter's membership until B3 lands), and for the gaps no tool covers yet.
 
 Status: the target. Rule 1 is `handler-principles.md` rule 6, read across machines (#1260 lands it). Rules 2–7 are what #1249's plan settled for B3; rule 3's hop clause and rule 8 come from the reviews of #1262 (B3-1's lanes) and #1263 (the keeper's flow items). Each rule says what already enforces it and what only a review checks today.
 
@@ -37,7 +37,7 @@ A result that crosses an `await` or a machine boundary carries the generation of
 - Compare **before** the guarded write. A check after the write can suppress a follow-up, but it can't undo the write.
 - Tell "current at n" from "retired through n". A mark that only says "the highest seen" accepts a result at the very issue it was told was retired, or refuses a valid rebind to the current one.
 - Act by generation, never by key alone. A cleanup keyed by session or player removes a newer entry that a retry inserted (`leaveEntry(player, generation)`).
-- Compare in the act's own segment, which a call through a nonisolated async closure breaks. This package doesn't enable `NonisolatedNonsendingByDefault`, so `await operation()` leaves the actor before the closure's body runs, and the closure's call back into the actor is a second hop. A check placed before `await operation()` doesn't guard what the callee does after the hop. Read the token in the segment that enqueues the work, pass it into the callee, and compare it in the callee's first synchronous segment, before its first act.
+- Compare in the act's own segment, which a call through a nonisolated async closure breaks. This package doesn't enable `NonisolatedNonsendingByDefault`, so `await operation()` leaves the actor before the closure's body runs, and the closure's call back into the actor is a second hop. A check placed before `await operation()` doesn't guard what the callee does after the hop. Read the token in the segment that enqueues the work, pass it into the callee, and compare it in the callee's first synchronous segment, before its first act. (Enabling `NonisolatedNonsendingByDefault` would remove the hop: #1056.)
 
 **Why.** #1249's round 2: a late compensating leave keyed by session would remove a retried join's new entry. In round 3, `registerSession` wrote `playerSessions` before it returned the generation, so dropping a stale answer couldn't undo the map write. Also in round 3, a single high mark let a bind held at issue 7 pass after 7's retirement (`7 < 7`). #1262's round 1 put the membership epoch's check in the segment that resumed with a join start's lane grant. The body was `await operation()`, a nonisolated closure, so a teardown during its hop onto the adapter still started a keeper join. Round 2 moved the check into `startJoinQueued`'s first segment, with the epoch read when the start was enqueued (`teardownInTheHopToTheStartStartsNothing`).
 
@@ -123,7 +123,7 @@ The "main's behavior" column comes from #1248's rounds 6–8: a behavior the pla
 |---|---|---|
 | 1 | `FlowNoWaits` (compile); with #1260: `buildRefusal` (add and begin), the lent-frame `callOut` check (release builds too), `FlowLinkCallOutLintTests` (`callOut` and `flush` in a link body) | — |
 | 2 | `FlowDecision`'s synchronous stages (the types); `TurnRulesLintTests`' machine-file rule | — |
-| 3 | `ifCurrent`'s non-async closure | a lint for an async result handler that writes before a generation compare; `NonisolatedNonsendingByDefault` would remove the hop of a nonisolated async closure (a package-wide change) |
+| 3 | `ifCurrent`'s non-async closure | a lint for an async result handler that writes before a generation compare, or the fenced act as a framework type (#1266); `NonisolatedNonsendingByDefault` would remove the hop of a nonisolated async closure (a package-wide change, #1056) |
 | 4 | — | a harness helper that delivers two hops in reverse order |
 | 5 | `FlowTable.lostWaits` | the drain epilogue's debug trap (B3-1) |
 | 6 | — | a harness counter for effect applications per entry generation |
