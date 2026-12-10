@@ -293,6 +293,16 @@ private struct PendingHarness {
         await transport.handleIncomingMessage(sessionID: session, data: try actionFrame(tag, gated: true))
     }
 
+    /// Counts the router's finished failure handling of a pending join: an arrival at
+    /// `.flipFailureHandled` comes after the adapter's `onDisconnect` returned, so the keeper's
+    /// `leave` has been submitted and completed by then. Open, so arrivals only count.
+    func installFlipFailureGate() async -> TestGate {
+        let gate = TestGate()
+        gate.open()
+        await router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.flipFailureHandled) { await gate.arrive() }.hook)
+        return gate
+    }
+
     /// Lets the flip happen.
     func flip() async {
         await adapter.setJoinFlipHeldForTesting(false)
@@ -406,8 +416,9 @@ struct JoinPendingInboundTests {
         let h = try await PendingHarness.make()
         await h.adapter.setDeferredInboundLimitForTesting(count: 2, bytes: 1 << 20)
         try await h.joinPending()
+        let handled = await h.installFlipFailureGate()
         for tag in ["a", "b", "c"] { try await h.send(tag) }
-        try await expectJoinInboundOverflow(h, dropped: 3)
+        try await expectJoinInboundOverflow(h, handled: handled, dropped: 3)
     }
 
     @Test("Over the byte bound before the flip, the join fails the same way")
@@ -416,11 +427,12 @@ struct JoinPendingInboundTests {
         // One action frame fits, two don't.
         await h.adapter.setDeferredInboundLimitForTesting(count: 100, bytes: 150)
         try await h.joinPending()
+        let handled = await h.installFlipFailureGate()
         for tag in ["a", "b"] { try await h.send(tag) }
-        try await expectJoinInboundOverflow(h, dropped: 2)
+        try await expectJoinInboundOverflow(h, handled: handled, dropped: 2)
     }
 
-    private func expectJoinInboundOverflow(_ h: PendingHarness, dropped: Int) async throws {
+    private func expectJoinInboundOverflow(_ h: PendingHarness, handled: TestGate, dropped: Int) async throws {
         #expect(await h.connection.wait { $0.closed }, "the session is closed")
         #expect(await h.connection.errorCodes == [ErrorCode.joinInboundOverflow.rawValue])
         // The error frame was handed over before the close.
@@ -429,7 +441,9 @@ struct JoinPendingInboundTests {
         #expect(await h.adapter.inTurnJoinFailures[.inboundOverflow] == 1)
         #expect(await h.adapter.inboundDroppedForJoiningSessions == dropped)
         #expect(await h.router.getBoundLandID(for: h.session) == nil)
-        await h.container.keeper.waitForInFlightWorkForTesting()
+        // The close can reach the connection before the router calls `onDisconnect` (the cleanup's
+        // `keeper.leave`): wait for the router to finish the failure, then read directly.
+        #expect(await handled.waitForArrivals(1), "the router finished the failed join")
         #expect(await h.container.keeper.playerCount() == 0, "the cleanup removed the keeper's player")
         #expect(await pendingPoll { await !h.adapter.isJoining(h.session) })
         // A frame after the failure reaches nothing.
@@ -492,8 +506,9 @@ struct JoinPendingInboundTests {
         #expect(await !h.router.isJoinPending(h.session))
         #expect(await h.router.getBoundLandID(for: h.session) == nil)
         await h.flip()
-        await h.container.keeper.waitForInFlightWorkForTesting()
-        #expect(await h.container.keeper.playerCount() == 0)
+        // The player's removal is the disconnect's own `leave`; this path never reaches
+        // `.flipFailureHandled` and no other event orders the leave, so it stays a bounded poll.
+        #expect(await pendingPoll { await h.container.keeper.playerCount() == 0 })
         #expect(await h.log == ["joined"], "the deferred frames were never applied")
         #expect(await h.connection.errorCodes.isEmpty, "no response to a client that left")
     }
