@@ -127,9 +127,18 @@ package enum FlowGateWake: Sendable {
     package var isFirst: Bool { if case .first = self { true } else { false } }
 }
 
+/// The two ways a gate parks: a budget from this park, or an absolute instant (#1291).
+enum FlowGateWaitLimit {
+    case budget(Duration?)
+    case until(TurnInstant)
+}
+
 package enum FlowGateStep<M: FlowHost> {
     case open(any FlowValue)
     case wait(M.BarrierKey, timeout: Duration?)
+    /// Parks the caller until its release or an absolute instant on the core's clock (#1291):
+    /// every park of the gate keeps the instant, where `wait`'s budget restarts at each park.
+    case waitUntil(M.BarrierKey, until: TurnInstant)
     /// Files a request with this ask, which the gate's `run` takes in the worker; the gate runs
     /// again with its result as the wake (`.result`). A failed request (`run` threw), or one past
     /// its deadline, takes `onFailure`, and the body doesn't see it.
@@ -2084,27 +2093,10 @@ extension FlowHost {
                     record.runs = 0
                     record.link += 1
                 case .wait(let key, let timeout):
-                    guard let caller = record.caller else {
-                        // A caller's flow begun with no caller (the erased `flowBegin`): nobody
-                        // can be parked, so the instance ends.
-                        flows.mismatches += 1
-                        exit(record, id, .framework(FlowError.noCaller(link: record.link)), &staging, &turn)
-                        return
-                    }
-                    record.waitKey = key
-                    // The gate's body just ran, so the host's code may: the key counts the
-                    // commits left for later are applied here, and stay bounded by a step's.
-                    turn.core.rt.settleBarrierCounts()
-                    if rule(.stageUntilCommit), !mutant(.waitsFiledEagerly) {
-                        // D27: the deadline from the batch's sample, before the check.
-                        let limit = rule(.deadlinesBeforeCheck) ? freshLimit(&record, timeout, &turn) : nil
-                        staging.waits.append((id, caller, key, timeout, limit))
-                    } else {
-                        // Rule off or mutant: filed in part 1 (an ended core's refusal isn't handled here).
-                        let limit = freshLimit(&record, timeout, &turn)
-                        _ = fileWait(&record, id, caller, key, limit, &turn)
-                    }
-                    staging.writes[id] = record
+                    parkAtGate(&record, id, key, .budget(timeout), &staging, &turn)
+                    return
+                case .waitUntil(let key, let instant):
+                    parkAtGate(&record, id, key, .until(instant), &staging, &turn)
                     return
                 case .request(let ask, let deadline):
                     stageRequest(&record, id, ask, deadline, &staging, &turn)
@@ -2382,6 +2374,50 @@ extension FlowHost {
         }
     }
     #endif
+
+    /// A gate's `.wait` or `.wait(until:)`: the caller parks on `key`, filed in the commit
+    /// (D27: the deadline taken from the batch's sample, before the check), or in part 1 with
+    /// the rule off.
+    mutating func parkAtGate(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ key: BarrierKey,
+                             _ gateLimit: FlowGateWaitLimit, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        guard let caller = record.caller else {
+            // A caller's flow begun with no caller (the erased `flowBegin`): nobody can be
+            // parked, so the instance ends.
+            flows.mismatches += 1
+            exit(record, id, .framework(FlowError.noCaller(link: record.link)), &staging, &turn)
+            return
+        }
+        record.waitKey = key
+        // The gate's body just ran, so the host's code may: the key counts the commits left for
+        // later are applied here, and stay bounded by a step's.
+        turn.core.rt.settleBarrierCounts()
+        let timeout: Duration?
+        let absolute: WaitLimit?
+        switch gateLimit {
+        case .budget(let budget):
+            timeout = budget
+            absolute = nil
+        case .until(let instant):
+            // The instant is the deadline at every park: no budget, so a re-park keeps it.
+            timeout = nil
+            absolute = .until(instant)
+            record.waitTimeout = nil
+            record.waitDeadline = instant
+        }
+        if rule(.stageUntilCommit), !mutant(.waitsFiledEagerly) {
+            // D27: the filing's expiry check (`deadline <= now`) reads the batch's clock sample,
+            // so it is taken here, before the check, for an absolute wait too (`freshLimit` takes
+            // it for a budget); the commit then reads it cached.
+            if absolute != nil, rule(.deadlinesBeforeCheck) { _ = turn.now }
+            let staged = absolute ?? (rule(.deadlinesBeforeCheck) ? freshLimit(&record, timeout, &turn) : nil)
+            staging.waits.append((id, caller, key, timeout, staged))
+        } else {
+            // Rule off or mutant: filed in part 1 (an ended core's refusal isn't handled here).
+            let filed = absolute ?? freshLimit(&record, timeout, &turn)
+            _ = fileWait(&record, id, caller, key, filed, &turn)
+        }
+        staging.writes[id] = record
+    }
 
     /// A gate's fresh wait: its budget, and its absolute deadline from the batch's `now`.
     mutating func freshLimit(_ record: inout FlowRecord<Self>, _ timeout: Duration?, _ turn: inout Turn<Self>) -> WaitLimit? {

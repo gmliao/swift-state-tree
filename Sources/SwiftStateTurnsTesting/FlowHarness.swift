@@ -18,6 +18,8 @@ package enum FlowHarness {
         case refused(any Error)
         /// A gate parked its caller on this key.
         case wait(M.BarrierKey, timeout: Duration?)
+        /// A gate parked its caller on this key until this instant (`.wait(_:until:)`).
+        case waitUntil(M.BarrierKey, until: TurnInstant)
         /// A `.prepare` link, or a gate, filed a request with this ask. Run the link again with
         /// `ctx: .result(value)` for the step its result comes in.
         case request(any FlowValue, deadline: Duration?)
@@ -131,6 +133,7 @@ package enum FlowHarness {
             switch body(model, frame, carried, ctx) {
             case .open(let value): return done(.next(value))
             case .wait(let key, let timeout): return done(.wait(key, timeout: timeout))
+            case .waitUntil(let key, let instant): return done(.waitUntil(key, until: instant))
             case .request(let request, let deadline): return done(.request(request, deadline: deadline))
             case .after(let delay): return done(.after(delay))
             }

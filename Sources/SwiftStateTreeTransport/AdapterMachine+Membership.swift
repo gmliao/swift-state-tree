@@ -49,6 +49,12 @@ package struct MembershipItem: FlowValue, Equatable {
     package var register: Bool = false
     /// A registration's player.
     package var playerID: PlayerID? = nil
+    /// A registration's wait budget, from its caller's deadline (#1291): taken by the actor at
+    /// the send, in nanoseconds; nil waits for its lanes with no bound.
+    package var waitBudgetNanoseconds: Int64? = nil
+    /// The instant on the core's clock the registration's lane wait ends at: stamped by the
+    /// begin from the budget (`beginMembership`), so every park of its gate keeps it.
+    package var waitUntilNanoseconds: Int64? = nil
 
     /// The sender's intent only (#1266): the machine stamps the ID, and the core's admission
     /// stamps a join start's epoch (the membership flow's `.generation`).
@@ -207,6 +213,12 @@ extension AdapterMachine {
         var item = intent
         nextMembershipItemID += 1
         item.id = nextMembershipItemID
+        // #1291: a registration's deadline becomes an absolute instant once, here; its gate
+        // waits until it at every park. One clock read, only for an item with a budget.
+        if item.register, let budget = item.waitBudgetNanoseconds {
+            // Saturating (`TurnInstant + Duration`): a far-future deadline stays in the future.
+            item.waitUntilNanoseconds = (turn.now + .nanoseconds(max(0, budget))).nanoseconds
+        }
         let start = turn.behavior.membershipStart(for: item)
         let begun = flowBegin(start, caller: caller, value: item, &turn).begun
         if let begun, flowIsLive(begun) { membershipInstances[begun] = item }
