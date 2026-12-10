@@ -35,7 +35,8 @@ struct InlinableCheckScriptTests {
         set -euo pipefail
         # nm -B's format: address, type (T: a defined text symbol), name. The reader keeps only these.
         nm() { printf '%s\n' '0000000000001000 T fixture' '                 U undefined'; }
-        swift() { cat >/dev/null; printf '%s\n' "$fixture"; }
+        # Fails unless the reader passed on exactly the defined symbol (the U line dropped).
+        swift() { [ "$(cat)" = fixture ] || exit 9; printf '%s\n' "$fixture"; }
         """# + "\n" + matcher + #"""
 
         fixture=$1
@@ -43,7 +44,9 @@ struct InlinableCheckScriptTests {
         """#
         let prefix = "function signature specialization <Arg[1] = Dead> of generic specialization"
         let valid = "\(prefix) <TurnsBench.TimerBenchActor> of \(required)deadline)"
-        let (_, accepted) = try shell(harness, valid, required)
+        // The status too: a harness that fails also prints nothing.
+        let (status, accepted) = try shell(harness, valid, required)
+        #expect(status == 0)
         #expect(accepted.isEmpty)
         let lookalike = "\(prefix) <TurnsBench.TimerBenchActorShadow> of \(required)deadline)"
         let (_, missing) = try shell(harness, lookalike, required)
