@@ -357,10 +357,18 @@ struct JoinPendingInboundTests {
         #expect(await h.adapter.inboundDeferredForJoiningSessions == 3)
         #expect(await h.log == ["joined"])
         await h.flip()
-        // The frames reach the connection through the session's send queue: wait for the
-        // JoinResponse, the firstSync, OnJoin's event and the three action responses (each sent
-        // after its action applied) before checking the log and their encodings.
-        await h.connection.waitForFrames(6)
+        // An action's response reaches the connection after it applied, and it is the only frame
+        // that orders the log: the PendingAction events and a sync frame can make any frame count
+        // before the third response. Wait on the decoded action responses (the JSON JoinResponse
+        // fails the MessagePack decode and drops out), then read the log.
+        let codec = h.encoding.makeCodec()
+        #expect(
+            await h.connection.wait { connection in
+                connection.frames.compactMap { try? codec.decode(TransportMessage.self, from: $0) }
+                    .filter { $0.kind == .actionResponse }.count == 3
+            },
+            "the three actions are answered"
+        )
         #expect(await h.log == ["joined", "a", "b", "c"])
         let frames = await h.connection.frames
         #expect(frames.count >= 6)
