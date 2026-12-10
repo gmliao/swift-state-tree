@@ -35,13 +35,17 @@ extension TransportAdapter {
     ///
     /// - Parameter connectionGeneration: The transport connection generation read when the
     ///   session's connection was accepted; `nil` reads the current one.
+    /// - Returns: `.registered`, or why the registration was refused (#546). The adapter closes
+    ///   the session only for a reserved ID or an entry that names another session; on the other
+    ///   refusals the session stays connected and unregistered, and closing it is the caller's.
+    @discardableResult
     public func registerSession(
         sessionID: SessionID,
         clientID: ClientID,
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64? = nil
-    ) async {
+    ) async -> SessionRegistrationOutcome {
         await _registerSessionQueued(
             sessionID: sessionID,
             clientID: clientID,
@@ -66,4 +70,32 @@ extension TransportAdapter {
     public func getSessions(for playerID: PlayerID) -> [SessionID] {
         _getSessionsImpl(for: playerID)
     }
+}
+
+/// What `TransportAdapter.registerSession` did (#546).
+public enum SessionRegistrationOutcome: Sendable, Equatable {
+    /// The session is the player's: bound, and mapped at the transport.
+    case registered
+    /// Nothing was bound; the reason says whether the adapter closed the session.
+    case refused(SessionRegistrationRefusal)
+}
+
+/// Why `TransportAdapter.registerSession` bound nothing (#546).
+public enum SessionRegistrationRefusal: Sendable, Equatable {
+    /// An ID reserved for the server (#1062). The adapter closed the session.
+    case reservedID
+    /// The keeper's entry for the player names another session or client (#531). The adapter
+    /// closed the session.
+    case entryNamesAnotherSession
+    /// The keeper's entry the registration read was removed or replaced before its bind (plan
+    /// §3.0 row c). Not closed: the connection may hold a newer entry.
+    case entryReplaced
+    /// The connection the registration was accepted for isn't the session's live one (plan §3.0
+    /// row e): it ended, or the ID connected again. Not closed.
+    case connectionNotLive
+    /// The session has a join in flight (#1097). Not closed: the join answers for it.
+    case joinInFlight
+    /// The session ended first (a teardown, its disconnect, its join's close), or the adapter's
+    /// core did. Not closed by the registration.
+    case ended
 }

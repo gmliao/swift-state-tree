@@ -1,6 +1,7 @@
 // Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift
 
 import Foundation
+import Synchronization
 import SwiftStateTree
 
 // MARK: - LandKeeperTransport Protocol Conformance
@@ -36,6 +37,17 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
             adapter.retireSessionIsolated(playerID: playerID, sessionID: sessionID, entryGeneration: entryGeneration, joiningSessionID: joiningSessionID, clears: clears)
             return InStepSessionRetirement(syncStreamDrafts: clears.drafts)
         }
+    }
+
+    /// The keeper's notice of an inserted entry (#546 row c): posted to the core's mailbox, no
+    /// await, nothing of the adapter's state read. Refused when the mailbox is full (counted).
+    public nonisolated func noteEntryInserted(playerID: PlayerID, entryGeneration: Epoch) {
+        if !post(.entryInserted(playerID, entryGeneration)) { entryNoticesRefused.withLock { $0 += 1 } }
+    }
+
+    /// The keeper's notice of a removed entry (#546 row c), as `noteEntryInserted`.
+    public nonisolated func noteEntryRemoved(playerID: PlayerID, entryGeneration: Epoch) {
+        if !post(.entryRemoved(playerID, entryGeneration)) { entryNoticesRefused.withLock { $0 += 1 } }
     }
 
     /// Called by the keeper in its join, in the segment of the CanJoin decision.

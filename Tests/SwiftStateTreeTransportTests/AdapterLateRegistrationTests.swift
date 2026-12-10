@@ -1,0 +1,228 @@
+// #546 B3-1, plan §3.0 row e and §3.0.1 case 5: a registration accepted for an earlier
+// connection of a session ID maps nothing once the ID is connected again.
+
+import Foundation
+import Testing
+@testable import SwiftStateTree
+@testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
+
+@StateNodeBuilder
+struct LateRegistrationState: StateNodeProtocol {
+    @Sync(.broadcast)
+    var joins: Int = 0
+}
+
+private struct LateRegistrationConnection: WebSocketConnection {
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws {}
+    func close() async throws {}
+}
+
+/// An adapter over a real `WebSocketTransport` whose connections get the clients `c1`, `c2`,
+/// ... in connection order.
+private struct LateRegistrationFixture {
+    let transport = WebSocketTransport()
+    let keeper: LandKeeper<LateRegistrationState>
+    let adapter: TransportAdapter
+
+    init() async {
+        let definition = Land("late-registration", using: LateRegistrationState.self) {
+            AccessControl { UnverifiedTakeover() }
+            Rules {
+                OnJoin { state, _ in state.joins += 1 }
+            }
+        }
+        await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
+        keeper = LandKeeper(definition: definition, initialState: LateRegistrationState(), autoStartLoops: false)
+        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "late-registration")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+    }
+
+    func connect(_ session: SessionID) async {
+        _ = await transport.handleConnection(sessionID: session, connection: LateRegistrationConnection())
+    }
+
+    /// A host's keeper join, without the adapter.
+    func keeperJoin(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws {
+        let decision = try await keeper.join(
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+            clientID: client, sessionID: session, services: LandServices()
+        )
+        guard case .allow = decision else {
+            Issue.record("keeper join of \(session.rawValue) denied")
+            return
+        }
+    }
+}
+
+@Suite("#546 B3-1 rows c and e: the registration's success point and its fence", .timeLimit(.minutes(1)))
+struct AdapterLateRegistrationTests {
+    let player = PlayerID("p1")
+    let session = SessionID("s1")
+    let client = ClientID("c1")
+
+    /// Review's condition 2 (rule 6): the transport mapped the player, then a takeover raised
+    /// row c's marks before the bind. The adapter refuses, and the chain undoes the mapping it
+    /// made, for its own connection only: a newer mapping of the player stays.
+    @Test("A registration the transport accepted and the adapter then refused leaves no mapping of its own, and the newer one stays")
+    func refusedBindUndoesItsTransportMapping() async throws {
+        let f = await LateRegistrationFixture()
+        let s1 = SessionID("s1"), s2 = SessionID("s2")
+        await f.connect(s1)  // c1, generation 1
+        await f.connect(s2)  // c2, generation 2
+        try await f.keeperJoin(s1, ClientID("c1"), as: player)
+        let gate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await gate.arrive() }.hook)
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: ClientID("c1"), playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        #expect(await f.transport.playerSessionsForTesting(player) == [s1], "the transport mapped the registration's connection")
+        // The takeover: the keeper retires s1's entry (row c's retirement notice), and the newer
+        // session's mapping appears.
+        try await f.keeperJoin(s2, ClientID("c2"), as: player)
+        _ = await f.transport.registerSession(s2, for: player, connectionGeneration: 2)
+        gate.open()
+        await registration.value
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound a retired entry")
+        #expect(await f.transport.playerSessionsForTesting(player) == [s2], "the undo removed only the refused registration's mapping")
+    }
+
+    /// Case 4 (row c), both variants: the registration of s1 read the keeper (s1's entry, or
+    /// none), then a replacement on s2 came before its bind. The bind is refused: s1 never
+    /// becomes the player's session, so a later registration of s2 doesn't find it to supersede.
+    @Test("A registration whose read came before a replacement doesn't bind", arguments: [true, false])
+    func registerReadBeforeReplacementCannotSupersedeReplacement(readFindsEntry: Bool) async throws {
+        let f = await LateRegistrationFixture()
+        let s1 = SessionID("s1"), s2 = SessionID("s2")
+        await f.connect(s1)
+        await f.connect(s2)
+        if readFindsEntry { try await f.keeperJoin(s1, ClientID("c1"), as: player) }
+        let gate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationAfterKeeperRead, arrival: 1) { await gate.arrive() }.hook)
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: ClientID("c1"), playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        // The replacement: the player's entry on s2, admitted by the library's join path (an
+        // admission through the transport, which raises row c's marks).
+        await f.adapter.onConnect(sessionID: s2, clientID: ClientID("c2"))
+        try await f.keeperJoin(s2, ClientID("c2"), as: player)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+        #expect(!(await f.adapter.membershipSessionIDs(for: player).contains(s1)), "s1 bound after the replacement (read found entry: \(readFindsEntry))")
+        let mapped = await f.transport.playerSessionsForTesting(player)
+        #expect(!mapped.contains(s1), "the transport maps the player to s1: \(mapped)")
+    }
+
+    /// Case 7 (row c, A9): a host's keeper-only leave between the registration's read and its
+    /// bind. The keeper's removal notice raises `retiredThrough`, and the bind is refused.
+    @Test("A keeper-only leave between the registration's read and its bind refuses the bind")
+    func leaveBetweenReadAndBindRefusesTheBind() async throws {
+        let f = await LateRegistrationFixture()
+        let s1 = SessionID("s1")
+        await f.connect(s1)
+        try await f.keeperJoin(s1, ClientID("c1"), as: player)
+        let gate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationAfterKeeperRead, arrival: 1) { await gate.arrive() }.hook)
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: ClientID("c1"), playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        try await f.keeper.leave(playerID: player, clientID: ClientID("c1"), sessionID: s1)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await f.transport.playerSessionsForTesting(player).isEmpty)
+    }
+
+    /// Case 9 (plan §3.0.1), through the real adapter and keeper: the land shuts down between the
+    /// registration's read and its bind. A land's end clears every entry without a notice per
+    /// player; what refuses the bind is the adapter's teardown (`endSessionTicketsForTeardown`,
+    /// from the keeper's destroy), which ends the registration's ticket.
+    @Test("A land shutdown between the registration's read and its bind refuses the bind: nothing is bound or mapped")
+    func landShutdownBetweenReadAndBindRefusesTheBind() async throws {
+        let f = await LateRegistrationFixture()
+        let s1 = SessionID("s1")
+        await f.connect(s1)
+        try await f.keeperJoin(s1, ClientID("c1"), as: player)
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationAfterKeeperRead, arrival: 1) { await gate.arrive() }.hook)
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: ClientID("c1"), playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        await f.keeper.forceShutdown()
+        gate.open()
+        #expect(await registration.value == .refused(.ended))
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await f.transport.playerSessionsForTesting(player).isEmpty)
+    }
+
+    /// Review's condition 3, the named differential: the supersede of the player's other sessions
+    /// runs after the transport's answer now (on main it ran before the transport's await). At
+    /// the registration's transport step, the player's older session is still a member.
+    @Test("At the registration's transport step, the player's older session is still a member (the supersede waits for the answer)")
+    func supersedeWaitsForTheTransportAnswer() async throws {
+        let f = await LateRegistrationFixture()
+        let s1 = SessionID("s1"), s2 = SessionID("s2")
+        await f.connect(s1)
+        await f.connect(s2)
+        // S1 bound with no keeper entry (an unfenced binding), so the keeper's join of S2 below
+        // retires nothing of the adapter's: only the registration of S2 supersedes S1.
+        await f.adapter.registerSession(sessionID: s1, clientID: ClientID("c1"), playerID: player, authInfo: nil, connectionGeneration: 1)
+        #expect(await f.adapter.membershipSessionIDs(for: player) == [s1])
+        try await f.keeperJoin(s2, ClientID("c2"), as: player)
+        let gate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationGeneration, arrival: 1) { await gate.arrive() }.hook)
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s2, clientID: ClientID("c2"), playerID: player, authInfo: nil, connectionGeneration: 2)
+        }
+        #expect(await gate.waitForArrivals(1))
+        let during = await f.adapter.membershipSessionIDs(for: player)
+        gate.open()
+        await registration.value
+        #expect(during == [s1], "the supersede ran before the transport's answer: \(during)")
+        #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
+    }
+
+    @Test("A registration accepted for the ID's earlier connection, arriving after it reconnected, maps nothing")
+    func lateRegistrationCannotMapReusedConnection() async throws {
+        let definition = Land("late-registration", using: LateRegistrationState.self) {
+            AccessControl { UnverifiedTakeover() }
+            Rules {
+                OnJoin { state, _ in state.joins += 1 }
+            }
+        }
+        let transport = WebSocketTransport()
+        await transport.setClientIDSupplierForTesting { _ in ClientID("c1") }
+        let keeper = LandKeeper(definition: definition, initialState: LateRegistrationState(), autoStartLoops: false)
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "late-registration")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+
+        // The ID's first connection (generation 1) ends; the ID connects again (generation 2).
+        _ = await transport.handleConnection(sessionID: session, connection: LateRegistrationConnection())
+        await transport.handleDisconnection(sessionID: session)
+        _ = await transport.handleConnection(sessionID: session, connection: LateRegistrationConnection())
+        // A host's keeper join of the player on the ID, then its registration made for the
+        // first connection, delivered late.
+        let decision = try await keeper.join(
+            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+            clientID: client, sessionID: session, services: LandServices()
+        )
+        guard case .allow = decision else {
+            Issue.record("keeper join denied")
+            return
+        }
+        let outcome = await adapter.registerSession(
+            sessionID: session, clientID: client, playerID: player, authInfo: nil, connectionGeneration: 1
+        )
+        #expect(outcome == .refused(.connectionNotLive))
+        #expect(await transport.playerSessionsForTesting(player).isEmpty, "the transport mapped the player to the ID's new connection")
+        #expect(await adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound the ID's new connection to the player")
+        #expect(await adapter.connectionGenerations[session] != 1)
+    }
+}

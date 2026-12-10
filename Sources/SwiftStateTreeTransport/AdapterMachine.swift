@@ -44,6 +44,9 @@ package struct AdapterMachine: FlowHost {
         /// Begins a disconnect's leave chain (`AdapterFlows.disconnect`, B3-1b): its caller is
         /// answered once the keeper's leave returned and the player's state was cleared.
         case disconnect(MembershipItem)
+        /// Begins a registration's chain (`AdapterFlows.register`, #546 B3-1): its caller is
+        /// answered once the bind ran, or refused if it never got its lanes.
+        case register(MembershipItem)
         /// The teardown's epoch end (G1): the epoch moves, and every join start that hasn't
         /// started its body ends.
         case membershipTeardown
@@ -101,6 +104,17 @@ package struct AdapterMachine: FlowHost {
         case lagTimerAfterPass(epoch: UInt64, goesOn: Bool, at: TurnInstant)
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
         case waiterCountForTesting(BarrierKey)
+        /// Row c's fence for a binding of `player` (#546): `.applied(true)` when a read of
+        /// `entry` (nil: none, when the last issue was `lastIssued`) still binds. As every entry,
+        /// it takes the mailbox first, so the keeper's notices posted before it are counted.
+        case entryReadBinds(PlayerID, entry: Epoch?, lastIssued: Epoch)
+    }
+
+    /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
+    /// removed a player's entry (`LandKeeperTransport.noteEntryInserted` / `noteEntryRemoved`).
+    package enum Mail: Sendable {
+        case entryInserted(PlayerID, Epoch)
+        case entryRemoved(PlayerID, Epoch)
     }
 
     package enum Answer: Sendable {
@@ -184,6 +198,9 @@ package struct AdapterMachine: FlowHost {
     /// The membership epoch: moved by each teardown. A join start begun under an older epoch is
     /// refused at its first link (G1's intake fence).
     package var membershipEpoch: UInt64 = 0
+    /// Row c's two marks per player (#546), raised only by the keeper's notices (`Mail`). Kept for
+    /// the land's life: a stale read must stay refusable after the player's state is cleared.
+    package var entryMarks: [PlayerID: EntryMarks] = [:]
     /// The optional detail on recorded sync outputs: the environment's unless the host sets its
     /// own. Each plan reads it once and its commit records with the plan's copy (B2-D8).
     package var syncStreamDetail: SyncStreamRecordingDetail = .fromEnvironment()
@@ -192,7 +209,7 @@ package struct AdapterMachine: FlowHost {
 
     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
-        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect: .normal(waitsFor: nil, belongsTo: nil)
+        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
     }
@@ -235,7 +252,7 @@ package struct AdapterMachine: FlowHost {
             flowResume(id, &turn)
         case .timer(let id, let at):
             flowTimer(id, at: at, &turn)
-        case .membership(let item), .disconnect(let item):
+        case .membership(let item), .disconnect(let item), .register(let item):
             beginMembership(item, &turn)
         case .membershipTeardown:
             endMembershipEpoch(&turn)
@@ -341,6 +358,8 @@ package struct AdapterMachine: FlowHost {
         switch query {
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
+        case .entryReadBinds(let player, let entry, let lastIssued):
+            return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued))
         case .lagTick(let epoch, _) where epoch != lagTimerEpoch:
             return .stopped
         case .lagTimerAfterPass(let epoch, let goesOn, let at):
@@ -351,6 +370,16 @@ package struct AdapterMachine: FlowHost {
         }
         // The lag steps read the core's clock (B2-D6), so a recorded query replays with its step's.
         return answerLag(query, &turn)
+    }
+
+    /// A keeper notice (row c): an insert raises `currentAt`, a removal `retiredThrough`.
+    package mutating func handleMail(_ mail: Mail, _ turn: inout MailTurn<AdapterMachine>) {
+        switch mail {
+        case .entryInserted(let player, let generation):
+            entryMarks[player, default: EntryMarks()].currentAt = max(entryMarks[player]?.currentAt ?? Epoch(rawValue: 0), generation)
+        case .entryRemoved(let player, let generation):
+            entryMarks[player, default: EntryMarks()].retiredThrough = max(entryMarks[player]?.retiredThrough ?? Epoch(rawValue: 0), generation)
+        }
     }
 
     package mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<AdapterMachine>) {

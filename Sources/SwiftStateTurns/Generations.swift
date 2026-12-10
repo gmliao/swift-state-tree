@@ -47,6 +47,9 @@ public struct EpochCounter: Sendable {
         last += 1
         return Epoch(rawValue: last)
     }
+
+    /// The last epoch minted, or 0 before the first: every epoch minted so far is at most this.
+    public var lastIssued: Epoch { Epoch(rawValue: last) }
 }
 
 /// One key's generation, captured before an `await` and checked after it.

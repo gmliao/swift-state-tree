@@ -1269,6 +1269,23 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         return model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) }
     }
 
+    /// The player's entry, as `entrySession(for:)`, and the last entry generation issued in the
+    /// land, from one synchronous read (#546 row c: an absent entry binds only while the adapter
+    /// knows no entry of the player above it).
+    package func entryRead(for playerID: PlayerID) -> KeeperEntryRead {
+        if let liveTurns {
+            let read = forwardSync(to: liveTurns) { $0.entryRead(for: playerID) }
+            return KeeperEntryRead(
+                entry: read.entry.map { (clientID: $0.clientID, sessionID: $0.sessionID, generation: $0.generation) },
+                lastIssued: read.lastIssued
+            )
+        }
+        return KeeperEntryRead(
+            entry: model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) },
+            lastIssued: model.entryGenerations.lastIssued
+        )
+    }
+
     /// Returns the current number of players in the land.
     ///
     /// This counts unique players (not connections), as a player can have multiple connections.
@@ -5163,6 +5180,8 @@ extension KeeperModel {
         let outgoingServices = side.currentPlayerServices(of: playerID, entry: session) ?? LandServices()
         players.removeValue(forKey: playerID)
         side.removePlayerServices(of: playerID, generation: session.generation)
+        // Row c's notice, in the step of the removal (#546): posted, not a call into the port.
+        side.attachedTransport?.noteEntryRemoved(playerID: playerID, entryGeneration: session.generation) // lint-allow: bare-port: a nonisolated mailbox post (#546 row c); it can't re-enter the keeper
         // Its pending actions can't be delivered any more (the ticket names this entry).
         cancelActionJobs(behavior, &side, &outputs, ofEntryGeneration: session.generation)
 
@@ -5410,6 +5429,8 @@ extension KeeperModel {
         playerSession.generation = entryGeneration
         players[playerID] = playerSession
         side.playerServices[playerID] = (generation: entryGeneration, services: decided.call.services)
+        // Row c's notice, in the step of the insert (#546): posted, not a call into the port.
+        side.attachedTransport?.noteEntryInserted(playerID: playerID, entryGeneration: entryGeneration) // lint-allow: bare-port: a nonisolated mailbox post (#546 row c); it can't re-enter the keeper
         // The join's commit point, marked once, in the segment of the insert (#1097, I1): a
         // cancel that is answered without this mark voided the join before its own insert. (A
         // takeover voided while it waited for the old entry's leave has applied its kick: that
@@ -5556,6 +5577,7 @@ extension KeeperModel {
         if players[capture.playerID]?.generation == capture.entryGeneration {
             players.removeValue(forKey: capture.playerID)
             side.removePlayerServices(of: capture.playerID, generation: capture.entryGeneration)
+            side.attachedTransport?.noteEntryRemoved(playerID: capture.playerID, entryGeneration: capture.entryGeneration) // lint-allow: bare-port: a nonisolated mailbox post (#546 row c); it can't re-enter the keeper
             scheduleDestroyIfNeeded(behavior, &side, &outputs)
         }
         // Actions submitted for this entry during the resolvers can't be delivered, as after a

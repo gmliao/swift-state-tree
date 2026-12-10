@@ -228,7 +228,11 @@ struct TransportAdapterRegisterSessionTests {
         #expect(await f.keeper.currentState().bumps == 1)
     }
 
-    @Test("A keeper join after the registration's keeper read leaves a transient mismatch, which the newer registration ends")
+    /// Row c (#546 B3-1): main bound S2 here, a transient mismatch the newer registration ended
+    /// (S2 superseded and closed). Now the keeper's takeover retires S2's entry, which raises
+    /// row c's mark, and S2's bind is refused: no transient binding. S2 isn't closed: the entry
+    /// it read is gone, and its connection may be a newer entry's (a named differential).
+    @Test("A keeper join after the registration's keeper read retires the entry it read: the bind is refused")
     func keeperJoinAfterTheReadIsTransient() async throws {
         let f = await RegisterSessionFixture()
         try await f.keeperJoin(s2, c2, as: player)
@@ -237,23 +241,32 @@ struct TransportAdapterRegisterSessionTests {
         let holds = HoldRegistry<TransportAdapterHoldPoint>()
         holds.on(.registrationAfterKeeperRead, arrival: 1) { await gate.arrive() }
         await f.adapter.installHolds(holds.hook)
-        let registration = Task { await f.register(s2, c2, as: player) }
+        let registration = Task { () -> SessionRegistrationOutcome in
+            await f.adapter.onConnect(sessionID: s2, clientID: c2)
+            return await f.adapter.registerSession(sessionID: s2, clientID: c2, playerID: player, authInfo: nil)
+        }
         #expect(await gate.waitForArrivals(1))
         // The read returned S2's entry; the host's keeper join of S3 moves it now.
         try await f.keeperJoin(s3, c3, as: player)
         gate.open()
-        await registration.value
+        // A typed refusal reaches the host, which may close S2 (Review's ruling 2).
+        #expect(await registration.value == .refused(.entryReplaced))
 
-        // Transient: the adapter committed S2, the keeper names S3, and S2's input is rejected.
-        #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
+        // No transient binding: S2's bind was refused by row c's mark.
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await f.adapter.isJoined(sessionID: s2) == false)
+        #expect(await f.adapter.staleRegistrationRefusals == 1)
         #expect(await f.entrySessionID(of: player) == s3)
-        await #expect(throws: LandInputRejection.self) { try await f.bump(as: player, c2, s2) }
 
-        // The host registers S3: its check passes, S2 is superseded, and both name S3.
+        // The host registers S3: its check passes, and both name S3. Nothing to supersede.
         await f.register(s3, c3, as: player)
         #expect(await f.adapter.membershipSessionIDs(for: player) == [s3])
         #expect(await f.entrySessionID(of: player) == s3)
-        #expect(await f.closes(1) == [s2])
+        // S3's supersede doesn't touch the unbound S2: nothing is closed, and S2 is no session of
+        // the player's, so nothing sent to the player reaches it.
+        #expect(await f.transport.closed.isEmpty)
+        #expect(await f.adapter.getSessions(for: player) == [s3])
+        #expect(await f.adapter.isConnected(sessionID: s2))
         try await f.bump(as: player, c3, s3)
         #expect(await f.keeper.currentState().bumps == 1)
     }
@@ -451,7 +464,9 @@ struct TransportAdapterRegisterSessionTests {
         // The second queued operation: the disconnect, behind the held registration.
         #expect(await queued.waitForArrivals(2))
         #expect(keeperHolds.arrivalCount(at: .leave) == 0)
-        #expect(await f.adapter.membershipSessionIDs(for: player) == [s1])
+        // Before the transport's answer nothing is bound yet (#546 B3-1, Review's condition 1: every
+        // write of the binding follows the answer; on main the binding preceded this step).
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
 
         gate.open()
         await registration.value

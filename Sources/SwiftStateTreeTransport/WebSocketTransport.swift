@@ -577,10 +577,31 @@ public actor WebSocketTransport: Transport {
     /// queue, not `isHeld`, which also counts a session whose disconnect is still running.
     @discardableResult
     public func registerSession(_ sessionID: SessionID, for playerID: PlayerID) -> UInt64? {
+        registerSession(sessionID, for: playerID, connectionGeneration: nil)
+    }
+
+    /// `registerSession(_:for:)` for the connection of `connectionGeneration` only (#546, plan
+    /// §3.0 row e): when the ID's live connection is another one (the accepted connection ended
+    /// and the ID connected again), nothing is written and the answer is nil. The comparison and
+    /// the write are one segment of this actor. With nil, the live connection is mapped.
+    public func registerSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> UInt64? {
         guard let queue = sessionQueues[sessionID] else { return nil }
+        if let connectionGeneration, queue.generation != connectionGeneration { return nil }
         playerSessions[playerID, default: []].insert(sessionID)
         lastMissingPlayerLogAt.removeValue(forKey: playerID)
         return queue.generation
+    }
+
+    /// Removes `playerID`'s mapping to `sessionID` only while the ID's live connection is the one
+    /// of `connectionGeneration` (#546, plan §3.0 row e): a registration that mapped the player
+    /// and was then refused by the adapter undoes its own mapping, never a newer connection's.
+    /// The comparison and the removal are one segment of this actor.
+    public func unregisterSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64) {
+        guard sessionQueues[sessionID]?.generation == connectionGeneration else { return }
+        playerSessions[playerID]?.remove(sessionID)
+        if playerSessions[playerID]?.isEmpty == true {
+            playerSessions.removeValue(forKey: playerID)
+        }
     }
 
     /// Test hook: the sessions mapped to `playerID`.

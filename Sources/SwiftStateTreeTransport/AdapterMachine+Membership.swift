@@ -38,8 +38,13 @@ package struct MembershipItem: FlowValue, Equatable {
     package var disconnect: Bool = false
     /// A disconnect's client.
     package var clientID: ClientID? = nil
-    /// A disconnect's connection generation; nil acts by ID.
+    /// A disconnect's connection generation; nil acts by ID. A registration's accepted one.
     package var generation: UInt64? = nil
+    /// A registration (#546 B3-1): the register chain, for `playerID`, `clientID` and
+    /// `generation`. Its auth info and ticket stay on the actor, by the item's ID.
+    package var register: Bool = false
+    /// A registration's player.
+    package var playerID: PlayerID? = nil
 
     package init(id: UInt64, session: SessionID, joinStart: Bool, joinEnd: Bool, epoch: UInt64) {
         self.id = id
@@ -47,6 +52,43 @@ package struct MembershipItem: FlowValue, Equatable {
         self.joinStart = joinStart
         self.joinEnd = joinEnd
         self.epoch = epoch
+    }
+}
+
+/// A registration's way through its chain (#546 B3-1, plan §3.0 rows c and e), decided by its
+/// `read` link (`TransportAdapter.registerCheck`) and carried to its bind.
+@PlainData
+package struct RegisterPlan: FlowValue, Equatable {
+    /// The membership item's ID: the actor's pending registration.
+    package var itemID: UInt64
+    package var sessionID: SessionID
+    package var playerID: PlayerID
+    /// Whether the registration goes on to the transport and the bind; false: it ended at the
+    /// check (refused, dropped, or nothing to do).
+    package var proceeds: Bool
+    /// The keeper's entry generation the read found (row c's `m`); nil: no entry.
+    package var entryGeneration: Epoch?
+    /// The last entry generation issued when the read ran (row c's `h`, for an absent entry).
+    package var lastIssued: Epoch
+    /// The connection generation the registration was accepted for; nil: the live one.
+    package var acceptedGeneration: UInt64?
+    /// The transport's answer (row e): the connection generation it mapped the player under;
+    /// nil when it refused or wasn't asked.
+    package var mappedGeneration: UInt64?
+    /// Whether the transport was asked (a `WebSocketTransport`).
+    package var transportAsked: Bool
+
+    package init(itemID: UInt64, sessionID: SessionID, playerID: PlayerID, proceeds: Bool, entryGeneration: Epoch?,
+                 lastIssued: Epoch, acceptedGeneration: UInt64?) {
+        self.itemID = itemID
+        self.sessionID = sessionID
+        self.playerID = playerID
+        self.proceeds = proceeds
+        self.entryGeneration = entryGeneration
+        self.lastIssued = lastIssued
+        self.acceptedGeneration = acceptedGeneration
+        self.mappedGeneration = nil
+        self.transportAsked = false
     }
 }
 
@@ -72,6 +114,24 @@ package struct LeavePlan: FlowValue, Equatable {
         self.memberEntry = memberEntry
         self.attemptInFlight = attemptInFlight
         self.droppedPlayerEvents = droppedPlayerEvents
+    }
+}
+
+/// Row c's two marks for a player (#546, plan §3.0 row c): `currentAt`, the highest entry the
+/// keeper inserted, and `retiredThrough`, the highest it removed.
+@PlainData
+package struct EntryMarks: Equatable {
+    package var currentAt: Epoch = Epoch(rawValue: 0)
+    package var retiredThrough: Epoch = Epoch(rawValue: 0)
+
+    package init() {}
+
+    /// A read of entry `m` binds only if `m > retiredThrough && m >= currentAt`; a read that
+    /// found none, when the last issue was `h`, only if no entry of the player above `h` was
+    /// inserted or removed since (`currentAt <= h && retiredThrough <= h`).
+    package func binds(entry: Epoch?, lastIssued: Epoch) -> Bool {
+        if let m = entry { return m > retiredThrough && m >= currentAt }
+        return currentAt <= lastIssued && retiredThrough <= lastIssued
     }
 }
 
@@ -121,6 +181,8 @@ extension AdapterMachine {
         membershipInstances[instance] = item
         if item.disconnect {
             flowBegin(turn.behavior.disconnectStart, caller: caller, value: item, &turn)
+        } else if item.register {
+            flowBegin(turn.behavior.registerStart, caller: caller, value: item, &turn)
         } else {
             flowBegin(turn.behavior.membershipItemStart, caller: caller, value: item, &turn)
         }

@@ -18,6 +18,9 @@ package enum AdapterFlows {
     /// A disconnect's leave chain (B3-1b): its lanes, `detach`, then `keeperLeave`, the commit
     /// and the last link.
     package static let disconnect = "disconnect"
+    /// A registration's chain (#546 B3-1): its lanes, `read`, `transport`, then `bind`, the
+    /// commit and the last link.
+    package static let register = "register"
 }
 
 /// A sync ticket is a flow's value: the repair carries it across its delay.
@@ -50,6 +53,17 @@ package struct AdapterAccess {
     /// A disconnect's clear after the keeper's leave (`disconnectClear`, G6's re-read).
     package func disconnectClear(_ plan: LeavePlan, leaveFailure: (any Error)?) {
         adapter.assumeIsolated { $0.disconnectClear(plan, leaveFailure: leaveFailure) }
+    }
+
+    /// A registration's checks after the keeper's read (`registerCheck`, #546 B3-1).
+    package func registerCheck(_ item: MembershipItem, read: KeeperEntryRead) -> RegisterPlan {
+        adapter.assumeIsolated { $0.registerCheck(item, read: read) }
+    }
+
+    /// A registration's bind after the transport's answer (`registerBind`, rows c and e):
+    /// whether the transport's mapping must be undone.
+    package func registerBind(_ plan: RegisterPlan) -> Bool {
+        adapter.assumeIsolated { $0.registerBind(plan) }
     }
 }
 
@@ -95,6 +109,7 @@ package final class AdapterFlowBehavior: Sendable {
     let lagSyncStart: FlowStart<AdapterMachine, FlowTrigger, UInt64>
     let membershipItemStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let disconnectStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
+    let registerStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
     /// The membership items' boxes, which their flows' last worker reaches.
     let membershipItems = MembershipItems()
@@ -111,7 +126,7 @@ package final class AdapterFlowBehavior: Sendable {
     }
     #endif
 
-    init(followUpDelay: Duration, keeper: any AdapterKeeperPort) {
+    init(followUpDelay: Duration, keeper: any AdapterKeeperPort, transport: any Transport) {
         let holds = holds
         var set = FlowSet<AdapterMachine>()
         repairStart = set.add(Self.repair(followUpDelay: followUpDelay, holds: holds))
@@ -119,6 +134,7 @@ package final class AdapterFlowBehavior: Sendable {
         let items = membershipItems
         membershipItemStart = set.add(Self.membershipItem(items: items, holds: holds))
         disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
+        registerStart = set.add(Self.register(keeper: keeper, transport: transport, holds: holds))
         definitions = set.definitions
     }
 
@@ -224,6 +240,66 @@ extension AdapterFlowBehavior {
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
             // Its caller ignores cancellation (`_onDisconnectImpl`).
+            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
+            .onFailure { _, _, error in .failed(error) }
+            .acquires(MembershipHolds.session, MembershipHolds.land)
+            .end()
+    }
+
+    /// A registration's chain (#546 B3-1, plan §3.0 rows c and e; Review's option B): its lanes,
+    /// then
+    /// - `read`: its worker reads the keeper's entry and the last entry generation issued
+    ///   (`entryRead`), then a fenced act runs the checks on the adapter's state
+    ///   (`registerCheck`): the ticket, a join in flight, an entry that names another session.
+    ///   Nothing is written for the binding here.
+    /// - `transport`: with a `WebSocketTransport`, its worker asks the transport to map the
+    ///   player for the accepted connection only (`registerSession(_:for:connectionGeneration:)`),
+    ///   the registration's success point: the transport compares the connection's generation
+    ///   before it writes.
+    /// - `bind`, the commit and the last link: one fenced act re-checks the ticket and row c's
+    ///   marks and then makes every adapter write (`registerBind`). If the transport mapped the
+    ///   player and the adapter refused, the worker undoes the mapping, for that connection only
+    ///   (rule 6: the chain owns the cleanup).
+    ///
+    /// The interim exception to the reentrancy rule, as the leave chain's: the workers resume
+    /// after an await and act on actor state, fenced, until the §2.4 state moves into the model.
+    static func register(
+        keeper: any AdapterKeeperPort, transport: any Transport, holds: AdapterHoldBox
+    ) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        laneLinks(AdapterMachine.flow(AdapterFlows.register, call: MembershipItem.self), holds: holds)
+            .prepare("read", resolving: RegisterPlan.self, yields: RegisterPlan.self) { _, gated in gated.value } run: { item, worker in
+                let none = RegisterPlan(itemID: item.id, sessionID: item.session, playerID: item.playerID ?? PlayerID(""),
+                                        proceeds: false, entryGeneration: nil, lastIssued: Epoch(rawValue: 0),
+                                        acceptedGeneration: item.generation)
+                guard let playerID = item.playerID else { return none }
+                let read = await keeper.entryRead(for: playerID)
+                await holds.at(.registrationAfterKeeperRead)
+                return await worker.act { access in access.registerCheck(item, read: read) } ?? none
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
+            .prepare("transport", resolving: RegisterPlan.self, yields: RegisterPlan.self) { _, plan in plan } run: { plan, _ in
+                guard plan.proceeds else { return plan }
+                await holds.at(.registrationGeneration)
+                guard let webSocketTransport = transport as? WebSocketTransport else { return plan }
+                var answered = plan
+                answered.transportAsked = true
+                answered.mappedGeneration = await webSocketTransport.registerSession(
+                    plan.sessionID, for: plan.playerID, connectionGeneration: plan.acceptedGeneration
+                )
+                await holds.at(.registrationTransportAnswered)
+                return answered
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
+            .prepare("bind", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
+                guard plan.proceeds else { return false }
+                // An ended chain's act doesn't run: nothing was bound, so a mapping is undone.
+                let undo = await worker.act { access in access.registerBind(plan) } ?? (plan.mappedGeneration != nil)
+                if undo, let mapped = plan.mappedGeneration, let webSocketTransport = transport as? WebSocketTransport {
+                    await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, connectionGeneration: mapped)
+                }
+                return !undo
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, bound, _ in bound }
+            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
+            .unsuperseded()
+            // Its caller ignores cancellation (`_registerSessionQueued`).
             .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
             .onFailure { _, _, error in .failed(error) }
             .acquires(MembershipHolds.session, MembershipHolds.land)
