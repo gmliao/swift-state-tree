@@ -140,13 +140,14 @@ extension TransportAdapter: FlowFenceHost {
         case segment
     }
 
-    /// Tests: makes a lag query from inside the core's work at `probe`, and returns whether
-    /// `refusesNestedCoreEntry` refused it.
-    package func nestedEntryProbeForTesting(_ probe: NestedEntryProbe) -> Bool {
+    /// Tests: makes an entry of `kind` into the core from inside the core's work at `probe`, and
+    /// returns whether `refusesNestedCoreEntry` refused it.
+    package func nestedEntryProbeForTesting(_ probe: NestedEntryProbe, _ kind: CoreEntryKind) -> Bool {
         nestedEntryProbeRefused = nil
+        nestedEntryProbeKind = kind
         switch probe {
         case .read:
-            return core.read { _ in lagQuery("nestedEntryProbe", .lagEndAll) == nil }
+            core.read { _ in noteNestedEntryProbe() }
         case .step:
             flowBehavior.setNestedEntryProbe { [weak self] in
                 // The probe step calls the adapter on its executor, as a nested entry would.
@@ -160,9 +161,14 @@ extension TransportAdapter: FlowFenceHost {
         return nestedEntryProbeRefused ?? false
     }
 
-    /// The probe's query, from a step or `flush`.
+    /// The probe's entry, from a read, a step or `flush`. Each kind is one the actor makes: a
+    /// lag query, the send that ends the lag syncs (none live here), a lag read.
     func noteNestedEntryProbe() {
-        nestedEntryProbeRefused = lagQuery("nestedEntryProbe", .lagEndAll) == nil
+        switch nestedEntryProbeKind {
+        case .query: nestedEntryProbeRefused = lagQuery("nestedEntryProbe", .lagEndAll) == nil
+        case .send: nestedEntryProbeRefused = !coreSend("nestedEntryProbe", .endLagSyncs)
+        case .read: nestedEntryProbeRefused = lagRead("nestedEntryProbe") { _ in true } == nil
+        }
     }
     #endif
 

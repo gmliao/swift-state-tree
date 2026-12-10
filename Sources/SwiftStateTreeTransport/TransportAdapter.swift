@@ -3991,38 +3991,59 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
-    /// Whether a call into the adapter's core from `entry` would nest in the core's own work: its
-    /// segment (`flush` and the steps after an entry), a step, or a `read`. The core stops the
-    /// process on such a call; this guard refuses it first, through the keeper
-    /// (`refuseNestedQuery`), which ends the land as for any re-entry (#546 B2-1). No production
-    /// path reaches it: the core's steps call nothing out, and its `flush` has no output yet.
-    func refusesNestedCoreEntry(_ entry: String) -> Bool {
-        guard core.isInSegment || core.isStepping || core.isReading else { return false }
+    /// The kind of a call into the adapter's core, which decides where the core would stop on it.
+    package enum CoreEntryKind: Sendable, CaseIterable {
+        case query
+        case send
+        case read
+    }
+
+    /// Whether a call of `kind` into the adapter's core from `entry` would stop the process in
+    /// the core (#546 B2-1, narrowed in B2-2 from probe P-B22-1, plan rev 0.4 §3.3): a query
+    /// from inside a step or a read (`TurnCore.stepAnswer`), a read from inside a step
+    /// (`TurnCore.read`), a send from inside a read made outside a segment (its step would enter
+    /// while the read is open). This guard refuses those first, through the keeper
+    /// (`refuseNestedQuery`), which ends the land as for any re-entry. Every other cell is the
+    /// core's to take: a send from a step or a segment queues, a query from `flush` steps in the
+    /// segment, reads nest.
+    func refusesNestedCoreEntry(_ entry: String, _ kind: CoreEntryKind) -> Bool {
+        let stops: Bool
+        switch kind {
+        case .query: stops = core.isStepping || core.isReading
+        case .send: stops = core.isReading && !core.isInSegment
+        case .read: stops = core.isStepping
+        }
+        guard stops else { return false }
         keeper.assumeIsolated { $0.refuseNestedQuery(through: "TransportAdapter.\(entry)", closing: self) }
         return true
     }
 
-    /// Sends `input` to the adapter's core, unless `refusesNestedCoreEntry` refused it.
-    func coreSend(_ entry: String, _ input: AdapterMachine.Input) {
-        guard !refusesNestedCoreEntry(entry) else { return }
+    /// Sends `input` to the adapter's core, unless `refusesNestedCoreEntry` refused it: false
+    /// when refused.
+    @discardableResult
+    func coreSend(_ entry: String, _ input: AdapterMachine.Input) -> Bool {
+        guard !refusesNestedCoreEntry(entry, .send) else { return false }
         send(input)
+        return true
     }
 
     /// A lag query on the adapter's core, or nil when `refusesNestedCoreEntry` refused it.
     func lagQuery(_ entry: String, _ query: AdapterMachine.Query) -> AdapterMachine.Answer? {
-        guard !refusesNestedCoreEntry(entry) else { return nil }
+        guard !refusesNestedCoreEntry(entry, .query) else { return nil }
         return self.query(query)
     }
 
     /// A read of the adapter's machine, or nil when `refusesNestedCoreEntry` refused it.
     func lagRead<R>(_ entry: String, _ body: (borrowing AdapterMachine) -> R) -> R? {
-        guard !refusesNestedCoreEntry(entry) else { return nil }
+        guard !refusesNestedCoreEntry(entry, .read) else { return nil }
         return core.read(body)
     }
 
     #if DEBUG
     /// Tests: the nested-entry probe's last outcome (`nestedEntryProbeForTesting`).
     var nestedEntryProbeRefused: Bool?
+    /// Tests: the kind of entry the nested-entry probe makes.
+    var nestedEntryProbeKind: CoreEntryKind = .query
     #endif
 
     /// The keeper's sync ticket for this adapter, in the adapter's segment (they share an
