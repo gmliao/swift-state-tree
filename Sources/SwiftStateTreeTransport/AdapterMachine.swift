@@ -77,8 +77,10 @@ package struct AdapterMachine: FlowHost {
         case lagClose(SessionID, code: UInt16)
         /// The commit's lag step.
         case lagCommit(SyncLagCommit)
-        /// A timer pass's decisions; `ended` are the sessions it skips.
-        case lagTick(ended: Set<SessionID>)
+        /// A timer pass's decisions for the wake of `epoch`; `ended` are the sessions it skips.
+        /// `.stopped` when the timer stopped or restarted since that wake (Review on #1231): a
+        /// stop's key end drops a timer, not a `.lagViewNeeded` already emitted.
+        case lagTick(epoch: UInt64, ended: Set<SessionID>)
         /// After a timer pass of `epoch`: the timer, still of that epoch and running, re-arms one
         /// interval from now when `goesOn`, and lapses otherwise (a later tracking starts it).
         case lagTimerAfterPass(epoch: UInt64, goesOn: Bool)
@@ -91,6 +93,8 @@ package struct AdapterMachine: FlowHost {
         case applied(Bool)
         case committed(SyncLagCommitted)
         case tick(SyncLagTick)
+        /// The lag timer stopped or restarted since the wake the query answers.
+        case stopped
         case count(Int)
     }
 
@@ -274,6 +278,8 @@ package struct AdapterMachine: FlowHost {
         switch query {
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
+        case .lagTick(let epoch, _) where epoch != lagTimerEpoch:
+            return .stopped
         case .lagTimerAfterPass(let epoch, let goesOn):
             afterLagPass(epoch: epoch, goesOn: goesOn, &turn)
             return .done

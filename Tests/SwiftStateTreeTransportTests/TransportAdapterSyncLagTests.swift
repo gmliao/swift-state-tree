@@ -260,6 +260,35 @@ struct TransportAdapterSyncLagTests {
         #expect(await !f.adapter.syncLagTimerRunningForTesting)
     }
 
+    #if DEBUG
+    // The hook is DEBUG-only (`lagWakeAfterStopForTesting`).
+    @Test("A lag wake answered after its timer stopped runs no pass: nothing closes, and the stopped timer stays stopped (Review on #1231)")
+    func staleWakeAfterStopRunsNoPass() async throws {
+        let f = try await makeFixture()
+        _ = try #require(try await f.stateFrames().first)
+        // Never acked, past the ack timeout: a pass now would close the session.
+        f.clock.advance(10.5)
+        #expect(await f.adapter.lagWakeAfterStopForTesting(restart: false) == false)
+        #expect(await f.adapter.syncLagUnresponsiveCloses == 0, "the stale wake ran a pass")
+        #expect(await !f.adapter.syncLagTimerRunningForTesting, "the stale wake re-armed a stopped timer")
+        // A pass of the current epoch still decides: the session closes.
+        #expect(await f.adapter.syncLagTimerPassForTesting())
+        #expect(await f.adapter.syncLagUnresponsiveCloses == 1)
+    }
+
+    @Test("A lag wake answered after a stop and a new start runs no pass, and leaves the new epoch's timer alone (Review on #1231)")
+    func staleWakeAfterRestartRunsNoPass() async throws {
+        let f = try await makeFixture()
+        _ = try #require(try await f.stateFrames().first)
+        f.clock.advance(10.5)
+        let before = await f.adapter.syncLagTimerEpochForTesting
+        #expect(await f.adapter.lagWakeAfterStopForTesting(restart: true) == false)
+        #expect(await f.adapter.syncLagUnresponsiveCloses == 0, "the stale wake ran a pass")
+        #expect(await f.adapter.syncLagTimerRunningForTesting, "the stale after-pass stopped the new epoch's timer")
+        #expect(await f.adapter.syncLagTimerEpochForTesting == before + 2, "a stop and a start: two new epochs")
+    }
+    #endif
+
     @Test("Every state-update frame carries the plan's sequence, increasing per plan")
     func sequenceIncreases() async throws {
         let f = try await makeFixture()

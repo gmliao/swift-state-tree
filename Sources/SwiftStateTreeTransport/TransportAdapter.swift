@@ -4350,14 +4350,19 @@ package actor TransportAdapter: TransportDelegate {
     private func syncLagTimerPass(epoch: UInt64) -> Bool? {
         // The machine decides (a session already ended waits for its disconnect); nothing
         // awaits between its answer and the closes below.
-        guard let (current, tracked) = lagRead("syncLagTimerPass", { ($0.lagTimerEpoch, Array($0.lag.keys)) }) else {
-            return nil
-        }
-        guard epoch == current else { return false }
+        guard let tracked = lagRead("syncLagTimerPass", { Array($0.lag.keys) }) else { return nil }
         let ended = Set(tracked.filter { endedSessions.contains($0) })
-        guard case .tick(let tick)? = lagQuery("syncLagTimerPass", .lagTick(ended: ended)) else {
-            return nil
+        // A wake of an older epoch (stopped or restarted since) answers `.stopped`: no pass.
+        switch lagQuery("syncLagTimerPass", .lagTick(epoch: epoch, ended: ended)) {
+        case .tick(let tick)?: return applySyncLagTick(tick, epoch: epoch)
+        case .stopped?: return false
+        default: return nil
         }
+    }
+
+    /// A pass's decisions applied: the closes, and the sync request. Returns whether the timer
+    /// goes on.
+    private func applySyncLagTick(_ tick: SyncLagTick, epoch: UInt64) -> Bool {
         guard !tick.isEmpty, !outboundWriter.isFinished else { return false }
         for close in tick.closes {
             closeLaggingSession(close.sessionID, code: close.code)
@@ -4378,6 +4383,18 @@ package actor TransportAdapter: TransportDelegate {
     package func syncLagTimerPassForTesting() -> Bool {
         runSyncLagTimerPass(epoch: syncLagTimerEpoch)
     }
+
+    #if DEBUG
+    /// Tests: the running timer's wake, answered after a stop (and with `restart`, a new start)
+    /// stepped first, as a `.lagViewNeeded` flushed later in the stop's segment would be
+    /// (Review on #1231). Returns whether that stale pass said the timer goes on.
+    package func lagWakeAfterStopForTesting(restart: Bool) -> Bool {
+        let epoch = syncLagTimerEpoch
+        stopSyncLagTimer()
+        if restart { startSyncLagTimerIfNeeded() }
+        return runSyncLagTimerPass(epoch: epoch)
+    }
+    #endif
 
     package var syncLagTimerEpochForTesting: UInt64 { syncLagTimerEpoch }
 
