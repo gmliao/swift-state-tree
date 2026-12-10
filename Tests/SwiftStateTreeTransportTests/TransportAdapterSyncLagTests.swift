@@ -66,15 +66,9 @@ struct SyncLagSpeedAction: ActionPayload {
     public init(nan: Bool) { self.nan = nan }
 }
 
-/// A clock the test moves by hand.
-final class SyncLagManualClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var current = ContinuousClock.now
-    var now: ContinuousClock.Instant { lock.withLock { current } }
-    func advance(_ seconds: Double) {
-        lock.withLock { current = current + .milliseconds(Int64(seconds * 1000)) }
-    }
-}
+/// The lag tests' clock: the adapter core's, moved by hand (`HeldTurnClock`). The lag timer and
+/// the lag decisions read it (#546 B2-D6).
+typealias SyncLagManualClock = HeldTurnClock
 
 /// The land of the sync-lag adapter tests: a counter, tags and speeds, changed by actions.
 func syncLagTestLand() -> LandDefinition<SyncLagTestState> {
@@ -194,14 +188,14 @@ struct TransportAdapterSyncLagTests {
         holds: HoldRegistry<TransportAdapterHoldPoint>? = nil,
         policy: SyncLagPolicy? = nil,
         captureJoinCommits: Bool = false,
-        logger: Logger? = nil,
-        coreClock: any TurnClock = SystemTurnClock()
+        logger: Logger? = nil
     ) async throws -> Fixture {
         // nil: the environment's side (`USE_SYNC_TABLES`), so the suite runs on either.
         var envConfig = TransportEnvConfig.fromEnvironment()
         if let syncTables { envConfig.useSyncTables = syncTables }
         let definition = syncLagTestLand()
         let transport = Opcode107RecordingTransport()
+        let clock = SyncLagManualClock()
         var initial = SyncLagTestState()
         initial.fragile.token = fragileToken
         let keeper = LandKeeper<SyncLagTestState>(definition: definition, initialState: initial)
@@ -219,11 +213,9 @@ struct TransportAdapterSyncLagTests {
             logger: logger,
             // As the convenience init does: the test runs its joins, not a router.
             joinsThroughRouter: false,
-            clock: coreClock
+            clock: clock
         )
         await transport.setDelegate(adapter)
-        let clock = SyncLagManualClock()
-        await adapter.setSyncLagClockForTesting { clock.now }
         await adapter.setSyncLagTimerIntervalForTesting(timerInterval)
         if let policy { await adapter.setSyncLagPolicy(policy) }
         if captureJoinCommits { await adapter.captureJoinCommitsForTesting() }
@@ -251,21 +243,18 @@ struct TransportAdapterSyncLagTests {
         return fixture
     }
 
-    @Test("The lag timer runs on the adapter core's clock: armed at the interval, its pass closes what is due when the clock gets there (#546 B2-2)")
+    @Test("The lag timer and the lag decisions run on the adapter core's clock: the wake's pass closes what is due and re-arms one interval later (#546 B2-2)")
     func lagTimerRunsOnTheCoreClock() async throws {
-        let core = HeldTurnClock()
         let interval = Duration.milliseconds(10)
-        let armedAt = core.now
-        let f = try await makeFixture(timerInterval: interval, coreClock: core)
+        let f = try await makeFixture(timerInterval: interval)
+        let armedAt = f.clock.now
         // The firstSync starts tracking, which arms the timer on the core's clock.
         _ = try #require(try await f.stateFrames().first)
-        #expect(await core.waitForSleep(until: armedAt + interval), "the lag timer wasn't armed on the core's clock")
-        // Never acked, past the ack timeout on the lag clock: the next pass closes the session.
+        #expect(await f.clock.waitForSleep(until: armedAt + interval), "the lag timer wasn't armed on the core's clock")
+        #expect(await f.adapter.syncLagUnresponsiveCloses == 0)
+        // Never acked, past the ack timeout: the wake due on the way runs one pass, which closes.
         f.clock.advance(10.5)
-        #expect(await f.adapter.syncLagUnresponsiveCloses == 0, "a pass ran before the core's clock reached the interval")
-        core.advance(to: armedAt + interval)
-        // The pass ran and re-armed one interval later.
-        #expect(await core.waitForSleep(until: armedAt + interval + interval), "the timer didn't re-arm after its pass")
+        #expect(await f.clock.waitForSleep(until: f.clock.now + interval), "the timer didn't re-arm after its pass")
         #expect(await f.adapter.syncLagUnresponsiveCloses == 1, "the pass didn't close the unresponsive session")
         await f.adapter.stopSyncLagTimer()
         #expect(await !f.adapter.syncLagTimerRunningForTesting)

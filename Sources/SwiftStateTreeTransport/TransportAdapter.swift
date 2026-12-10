@@ -115,6 +115,9 @@ package actor TransportAdapter: TransportDelegate {
     /// until B2, so nothing steps it yet. It runs on the keeper's executor (`unownedExecutor`), and
     /// its limits are the keeper core's (`LiveLandTurns`).
     package let core: TurnCore<AdapterMachine>
+    /// The core's clock (`init(clock:)`), which the lag decisions read (B2-D6): the machine's lag
+    /// steps read it as `turn.now`, and the plan's classification here.
+    private let coreClock: any TurnClock
     /// The core's behavior: the adapter's flows (B2-1, `TransportAdapter+Flows.swift`).
     let flowBehavior: AdapterFlowBehavior
 
@@ -394,8 +397,6 @@ package actor TransportAdapter: TransportDelegate {
     private var planResyncPlayers: Set<PlayerID> = []
     // The sync-lag thresholds, each tracked session's lag state and the lag counters are the
     // adapter machine's (#546 B2-1, `AdapterMachine+Lag.swift`).
-    /// The lag clock; tests replace it.
-    package var syncLagNowForTesting: (@Sendable () -> ContinuousClock.Instant)?
     /// Counters (#332): the machine's (`SyncLagCounts`), and the drops the actor counts.
     package var syncLagResyncs: Int { lagRead("syncLagCounts") { $0.lagCounts.resyncs } ?? 0 }
     package var syncLagResyncsAlongside: Int { lagRead("syncLagCounts") { $0.lagCounts.resyncsAlongside } ?? 0 }
@@ -1088,8 +1089,9 @@ package actor TransportAdapter: TransportDelegate {
         self.keeper = keeper
         self.syncEngine = SyncEngine(for: State.self)
         self.stateType = State.self
-        // The keeper core's limits (`LandTurnCoreLimits`). B1's core reads no clock; B2's lag does
-        // (plan §3, S5), so a test passes its clock here.
+        // The keeper core's limits (`LandTurnCoreLimits`). The lag timer and the lag decisions read
+        // the core's clock (B2-D4, B2-D6), so a test passes its clock here.
+        self.coreClock = clock
         let flowBehavior = AdapterFlowBehavior(followUpDelay: Self.syncFailedPlanFollowUpDelay)
         self.flowBehavior = flowBehavior
         self.core = TurnCore(
@@ -4102,11 +4104,6 @@ package actor TransportAdapter: TransportDelegate {
 
     // MARK: - Sync lag (#332)
 
-    /// Replaces the lag clock (tests).
-    package func setSyncLagClockForTesting(_ now: (@Sendable () -> ContinuousClock.Instant)?) {
-        syncLagNowForTesting = now
-    }
-
     /// Sync-lag profile counters of the test's own, apart from the shared profiler's window.
     package func setSyncLagProfilerCountersForTesting(_ counters: TransportProfilerCounters) {
         syncLagProfilerCounters = counters
@@ -4115,11 +4112,6 @@ package actor TransportAdapter: TransportDelegate {
     /// Shortens the lag timer's period (tests); applies to a timer started after it.
     package func setSyncLagTimerIntervalForTesting(_ interval: Duration) {
         syncLagTimerInterval = interval
-    }
-
-    /// The lag clock's now, as the lag state stores it (`TurnInstant`, so it is plain data).
-    private func syncLagNow() -> TurnInstant {
-        TurnInstant(syncLagNowForTesting?() ?? .now)
     }
 
     /// The plan's first step (D1): classifies each recipient with its lag state and returns the
@@ -4136,7 +4128,7 @@ package actor TransportAdapter: TransportDelegate {
             machine.lag.isEmpty ? nil : (machine.lag, machine.lagPolicy)
         }) ?? nil else { return recipients }
         let (syncLag, syncLagPolicy) = lagged
-        let now = syncLagNow()
+        let now = coreClock.now
         var kept: [SyncPhaseRecipient] = []
         kept.reserveCapacity(recipients.count)
         var resyncPlayers = Set<PlayerID>()
@@ -4193,7 +4185,7 @@ package actor TransportAdapter: TransportDelegate {
         let taken: Bool
         if tracksSyncLag, !endedSessions.contains(sessionID) {
             // A refused query (the land is ending) isn't a dropped ack.
-            guard let answer = lagQuery("onSyncAck", .lagAck(sessionID, seq: seq, at: syncLagNow())) else { return }
+            guard let answer = lagQuery("onSyncAck", .lagAck(sessionID, seq: seq)) else { return }
             if case .applied(true) = answer { taken = true } else { taken = false }
         } else {
             taken = false
@@ -4208,7 +4200,7 @@ package actor TransportAdapter: TransportDelegate {
     /// A session's firstSync committed with `plan`: its lag tracking starts.
     private func startSyncLagTracking(_ sessionID: SessionID, plan: SyncPhasePlan) {
         guard let seq = plan.syncSeq, !outboundWriter.isFinished else { return }
-        guard lagQuery("startSyncLagTracking", .lagStart(sessionID, seq: seq, at: syncLagNow())) != nil else { return }
+        guard lagQuery("startSyncLagTracking", .lagStart(sessionID, seq: seq)) != nil else { return }
         startSyncLagTimerIfNeeded()
     }
 
@@ -4363,7 +4355,7 @@ package actor TransportAdapter: TransportDelegate {
         }
         guard epoch == current else { return false }
         let ended = Set(tracked.filter { endedSessions.contains($0) })
-        guard case .tick(let tick)? = lagQuery("syncLagTimerPass", .lagTick(at: syncLagNow(), ended: ended)) else {
+        guard case .tick(let tick)? = lagQuery("syncLagTimerPass", .lagTick(ended: ended)) else {
             return nil
         }
         guard !tick.isEmpty, !outboundWriter.isFinished else { return false }
@@ -4431,7 +4423,7 @@ package actor TransportAdapter: TransportDelegate {
             resyncEligible.insert(sessionID)
         }
         let commit = SyncLagCommit(
-            seq: seq, at: syncLagNow(), received: received, resyncs: planned.resyncs,
+            seq: seq, received: received, resyncs: planned.resyncs,
             resyncEligible: resyncEligible, trackable: trackable, firstSyncSession: planned.firstSyncSession,
             canTrack: !outboundWriter.isFinished, causedKeyScopeReset: planned.causedKeyScopeReset,
             keyScopeResetBytes: planned.keyScopeResetBytes, markPending: planned.markPending
@@ -4458,7 +4450,7 @@ package actor TransportAdapter: TransportDelegate {
     /// here, so a later connection under the same session is never closed by it. The leave
     /// happens in the transport's close, before the close frame.
     private func closeLaggingSession(_ sessionID: SessionID, code: UInt16) {
-        guard case .applied(true)? = lagQuery("closeLaggingSession", .lagClose(sessionID, code: code, at: syncLagNow())) else { return }
+        guard case .applied(true)? = lagQuery("closeLaggingSession", .lagClose(sessionID, code: code)) else { return }
         let reason: String
         switch code {
         case SessionClose.Code.slowConsumer:

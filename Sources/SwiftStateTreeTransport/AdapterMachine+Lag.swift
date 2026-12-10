@@ -29,8 +29,6 @@ package struct SyncLagCounts: Sendable, Equatable {
 package struct SyncLagCommit: Sendable {
     /// The plan's sync sequence number.
     package var seq: UInt64
-    /// The lag clock's now.
-    package var at: TurnInstant
     /// Sessions that got a state frame from this plan.
     package var received: Set<SessionID>
     /// The plan's resyncs: true for the lagging session (counted), false for another session of
@@ -77,17 +75,17 @@ package struct SyncLagClose: Sendable, Equatable {
 
 extension AdapterMachine {
     /// The lag queries (`answer`).
-    mutating func answerLag(_ query: Query) -> Answer {
+    mutating func answerLag(_ query: Query, now: TurnInstant) -> Answer {
         switch query {
         case .lagPolicy(let policy):
             lagPolicy = policy
             return .done
-        case .lagStart(let sessionID, let seq, let at):
-            lag[sessionID] = SyncLagSession(firstSyncSeq: seq, committedAt: at)
+        case .lagStart(let sessionID, let seq):
+            lag[sessionID] = SyncLagSession(firstSyncSeq: seq, committedAt: now)
             return .done
-        case .lagAck(let sessionID, let seq, let at):
+        case .lagAck(let sessionID, let seq):
             guard lag[sessionID] != nil else { return .applied(false) }
-            lag[sessionID]?.ack(seq, at: at)
+            lag[sessionID]?.ack(seq, at: now)
             return .applied(true)
         case .lagEnd(let sessionID):
             lag.removeValue(forKey: sessionID)
@@ -95,9 +93,9 @@ extension AdapterMachine {
         case .lagEndAll:
             lag.removeAll()
             return .done
-        case .lagClose(let sessionID, let code, let at):
+        case .lagClose(let sessionID, let code):
             guard let phase = lag[sessionID]?.phase, phase != .closing else { return .applied(false) }
-            lag[sessionID]?.apply(.close(code), at: at)
+            lag[sessionID]?.apply(.close(code), at: now)
             if code == SessionClose.Code.slowConsumer {
                 lagCounts.slowConsumerCloses += 1
             } else {
@@ -105,9 +103,9 @@ extension AdapterMachine {
             }
             return .applied(true)
         case .lagCommit(let commit):
-            return .committed(applyLagCommit(commit))
-        case .lagTick(let at, let ended):
-            return .tick(lagTick(at: at, ended: ended))
+            return .committed(applyLagCommit(commit, at: now))
+        case .lagTick(let ended):
+            return .tick(lagTick(at: now, ended: ended))
         case .waiterCountForTesting, .lagTimerAfterPass:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }
@@ -116,9 +114,9 @@ extension AdapterMachine {
     /// The commit's lag step, in `applySyncLag`'s order: the frames enter their sessions' FIFOs,
     /// new tracking starts, the resyncs restart, the firstSync's tracking starts, the pending
     /// marks are applied. The closes are the actor's (`closeLaggingSession`).
-    private mutating func applyLagCommit(_ commit: SyncLagCommit) -> SyncLagCommitted {
+    private mutating func applyLagCommit(_ commit: SyncLagCommit, at now: TurnInstant) -> SyncLagCommitted {
         var done = SyncLagCommitted()
-        let seq = commit.seq, now = commit.at
+        let seq = commit.seq
         for sessionID in commit.received where commit.resyncs[sessionID] == nil {
             if lagPolicy.decisionsOff {
                 lag[sessionID]?.committedKeepingNewest(seq, at: now)
@@ -129,7 +127,7 @@ extension AdapterMachine {
         // A joined session with no lag state whose full view this plan committed (#564).
         for sessionID in commit.received
         where lag[sessionID] == nil && sessionID != commit.firstSyncSession && commit.trackable.contains(sessionID) {
-            if startTracking(sessionID, commit) { done.startedTracking = true }
+            if startTracking(sessionID, commit, at: now) { done.startedTracking = true }
         }
         var resynced = false
         for (sessionID, counted) in commit.resyncs where commit.received.contains(sessionID) {
@@ -152,7 +150,7 @@ extension AdapterMachine {
             done.counted.keyScopeResetBytes = commit.keyScopeResetBytes
         }
         if let sessionID = commit.firstSyncSession, commit.received.contains(sessionID) {
-            if startTracking(sessionID, commit) { done.startedTracking = true }
+            if startTracking(sessionID, commit, at: now) { done.startedTracking = true }
         }
         for sessionID in commit.markPending {
             lag[sessionID]?.apply(.markPending, at: now)
@@ -166,9 +164,9 @@ extension AdapterMachine {
         return done
     }
 
-    private mutating func startTracking(_ sessionID: SessionID, _ commit: SyncLagCommit) -> Bool {
+    private mutating func startTracking(_ sessionID: SessionID, _ commit: SyncLagCommit, at now: TurnInstant) -> Bool {
         guard commit.canTrack else { return false }
-        lag[sessionID] = SyncLagSession(firstSyncSeq: commit.seq, committedAt: commit.at)
+        lag[sessionID] = SyncLagSession(firstSyncSeq: commit.seq, committedAt: now)
         return true
     }
 

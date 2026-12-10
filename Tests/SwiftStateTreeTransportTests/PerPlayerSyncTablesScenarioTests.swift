@@ -156,7 +156,8 @@ private struct PPScenarioRun<State: StateNodeProtocol> {
     let adapter: TransportAdapter
     let transport: DirtyIdentityRecordingTransport
     let faults = PPScenarioFaults()
-    /// The sync-lag clock, moved by hand (with the sync sequence on).
+    /// The adapter core's clock, moved by hand: the sync-lag decisions read it (with the sync
+    /// sequence on).
     let clock = SyncLagManualClock()
     /// Holds each failed plan's delayed follow-up cycle (`startDelayedFollowUpSync`), so the
     /// frames follow from the script's own syncs, not from whether a 100 ms timer fired first
@@ -182,7 +183,9 @@ private struct PPScenarioRun<State: StateNodeProtocol> {
             landID: definition.id,
             transportEnvConfig: config,
             encodingConfig: encoding,
-            suppressMissingPathHashesWarning: true
+            suppressMissingPathHashesWarning: true,
+            joinsThroughRouter: false,
+            clock: clock
         )
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
@@ -190,8 +193,6 @@ private struct PPScenarioRun<State: StateNodeProtocol> {
         await adapter.setSyncEncodeFaultForTesting { $0 == faults.player() }
         await adapter.setMergedBroadcastFrameFaultForTesting { faults.mergedFrame() }
         await adapter.setSyncPlanFaultForTesting { if faults.takePlan() { throw PPScenarioPlanFault() } }
-        let clock = self.clock
-        await adapter.setSyncLagClockForTesting { clock.now }
         await adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
         let followUps = self.followUps
         await adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await followUps.arrive() })

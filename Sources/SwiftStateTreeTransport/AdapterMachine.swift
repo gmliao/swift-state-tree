@@ -66,19 +66,19 @@ package struct AdapterMachine: FlowHost {
         /// The host's thresholds.
         case lagPolicy(SyncLagPolicy)
         /// A session's firstSync committed: its tracking starts.
-        case lagStart(SessionID, seq: UInt64, at: TurnInstant)
+        case lagStart(SessionID, seq: UInt64)
         /// A sync ack; `.applied(false)` when the session has no lag state.
-        case lagAck(SessionID, seq: UInt64, at: TurnInstant)
+        case lagAck(SessionID, seq: UInt64)
         /// The session's lag state ends (a disconnect, a supersede, a re-registration).
         case lagEnd(SessionID)
         /// Every session's lag state ends (teardown).
         case lagEndAll
         /// A terminal lag close; `.applied(false)` when the session has none or is closing.
-        case lagClose(SessionID, code: UInt16, at: TurnInstant)
+        case lagClose(SessionID, code: UInt16)
         /// The commit's lag step.
         case lagCommit(SyncLagCommit)
         /// A timer pass's decisions; `ended` are the sessions it skips.
-        case lagTick(at: TurnInstant, ended: Set<SessionID>)
+        case lagTick(ended: Set<SessionID>)
         /// After a timer pass of `epoch`: the timer, still of that epoch and running, re-arms one
         /// interval from now when `goesOn`, and lapses otherwise (a later tracking starts it).
         case lagTimerAfterPass(epoch: UInt64, goesOn: Bool)
@@ -280,7 +280,8 @@ package struct AdapterMachine: FlowHost {
         default:
             break
         }
-        return answerLag(query)
+        // The lag steps read the core's clock (B2-D6), so a recorded query replays with its step's.
+        return answerLag(query, now: turn.now)
     }
 
     package mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<AdapterMachine>) {

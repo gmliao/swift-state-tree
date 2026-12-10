@@ -45,6 +45,11 @@ package final class HeldTurnClock: TurnClock, @unchecked Sendable {
         woken.forEach { $0.resume() }
     }
 
+    /// Moves `now` on by `seconds` (to the millisecond) and wakes the sleeps it reached.
+    package func advance(_ seconds: Double) {
+        advance(to: now + .milliseconds(Int64(seconds * 1000)))
+    }
+
     /// Returns `true` once a sleep until `instant` began; `false` when `deadline` passed first.
     package func waitForSleep(until instant: TurnInstant, within deadline: Duration = .seconds(10)) async -> Bool {
         let wanted = "\(instant.nanoseconds)"

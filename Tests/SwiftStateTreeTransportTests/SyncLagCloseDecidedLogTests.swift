@@ -99,11 +99,14 @@ struct SyncLagCloseDecidedLogTests {
     fileprivate func makeFixture(gate: TestGate, closed: TestGate) async throws -> Fixture {
         let transport = WebSocketTransport()
         let keeper = LandKeeper<SyncLagTestState>(definition: syncLagTestLand(), initialState: SyncLagTestState())
+        let clock = SyncLagManualClock()
         let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,
             landID: "sync-lag-test",
-            encodingConfig: TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray, syncSequence: true)
+            encodingConfig: TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray, syncSequence: true),
+            joinsThroughRouter: false,
+            clock: clock
         )
         let lines = LifecycleLines()
         await adapter.attachLifecycleLog(lines.log, instance: 1)
@@ -113,8 +116,6 @@ struct SyncLagCloseDecidedLogTests {
                 .on(.syncLagClosed) { await closed.arrive() }
                 .hook
         )
-        let clock = SyncLagManualClock()
-        await adapter.setSyncLagClockForTesting { clock.now }
         await adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
         let connection = RecordingCloseConnection()
         let fixture = Fixture(

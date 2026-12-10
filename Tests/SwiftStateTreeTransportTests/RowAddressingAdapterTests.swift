@@ -179,7 +179,8 @@ private struct RowAddressingRun {
         dirtyTracking: Bool = true,
         recording: Bool = false,
         logger: Logger? = nil,
-        initial: RowAddressingState = RowAddressingState()
+        initial: RowAddressingState = RowAddressingState(),
+        coreClock: any TurnClock = SystemTurnClock()
     ) async throws -> RowAddressingRun {
         let script = RowAddressingScript()
         let frames = RowAddressingFrames()
@@ -197,7 +198,8 @@ private struct RowAddressingRun {
             pathHashes: pathHashes,
             suppressMissingPathHashesWarning: true,
             logger: logger,
-            joinsThroughRouter: joinsThroughRouter
+            joinsThroughRouter: joinsThroughRouter,
+            clock: coreClock
         )
         await frames.setDelegate(adapter)
         if recording {
@@ -711,9 +713,8 @@ struct RowAddressingAdapterTests {
     @Test("Merged frames: a lagging reader's resync sends the tables as {} plus creates; it ends at the live state with the server's slots, and the other reader is unaffected")
     func mergedResync() async throws {
         let initial = unitsWith(["a": RowAddressingUnit(hp: 1), "b": RowAddressingUnit(hp: 2)])
-        var run = try await RowAddressingRun.make(encoding: .messagepack, rowAddressing: true, initial: initial)
         let clock = SyncLagManualClock()
-        await run.adapter.setSyncLagClockForTesting { clock.now }
+        var run = try await RowAddressingRun.make(encoding: .messagepack, rowAddressing: true, initial: initial, coreClock: clock)
         await run.adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
         try await run.join("fast")
         try await run.join("slow")
