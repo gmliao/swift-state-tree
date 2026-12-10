@@ -18,8 +18,6 @@ Tests/SwiftStateTreeTests/LandDSLTests.swift sleep-poll 1
 Tests/SwiftStateTreeTests/LandKeeperDebugFreezeTests.swift helper-poll 3
 Tests/SwiftStateTreeTests/LandKeeperDebugFreezeTests.swift sleep-poll 1
 Tests/SwiftStateTreeTests/LandKeeperDebugFreezeTests.swift yield-poll 1
-Tests/SwiftStateTreeTests/LandKeeperLoopPhaseOffsetTests.swift clock-poll 1
-Tests/SwiftStateTreeTests/LandKeeperLoopPhaseOffsetTests.swift sleep-poll 1
 Tests/SwiftStateTreeTests/ReevaluationMonitorFrameIdentityTests.swift helper-poll 2
 Tests/SwiftStateTreeTests/ReevaluationRecordLogTests.swift sleep-poll 1
 Tests/SwiftStateTreeTests/ReevaluationRecordLogTests.swift yield-poll 1
