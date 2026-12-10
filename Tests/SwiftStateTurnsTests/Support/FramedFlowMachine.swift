@@ -38,8 +38,8 @@ struct FramedFlowMachine: FlowHost {
     typealias Frame = FramedFrame
 
     var flows: FlowTable<FramedFlowMachine> = FlowTable()
-    var hostFrame = FramedFrame()
-    var checksFail = false
+    var hostFrame: FramedFrame = FramedFrame()
+    var checksFail: Bool = false
     /// The entries whose step settled, as the host read them (`flows.stepSettled`).
     var settledEntries: [String] = []
 
