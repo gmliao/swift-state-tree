@@ -52,6 +52,12 @@ struct KeeperJoinAttempt: Sendable {
     let reservation: Reservation<KeeperJoinPlayerKey>
     /// The router's attempt (G1): this record's place in the request order; nil for a direct join.
     let routerAttempt: UInt64?
+    /// The joining session, which a keeper leave of that session matches (F-a).
+    let sessionID: SessionID
+    /// F-a (Review on #1278): a keeper leave of this session came while the attempt was in
+    /// flight. Main inserts before OnJoin's resolvers, so such a leave removes the entry and the
+    /// join is superseded; here there is no entry yet, so the resolve and commit links read this.
+    var sessionLeft: Bool = false
     /// The player the resolve link accepted, written by its `apply` (main's `resolvedPlayer`).
     var resolved: PlayerID?
     /// G2: the resolved player's place, held from the resolve link's takeover of that player to
@@ -63,9 +69,18 @@ struct KeeperJoinAttempt: Sendable {
 }
 
 extension KeeperModel {
+    /// F-a: a keeper leave of `sessionID`'s player marks that session's join attempts in flight,
+    /// which their resolve and commit links refuse as superseded (main's answer for a leave
+    /// during OnJoin's resolvers, R2).
+    mutating func joinAttemptsNoteLeave(of player: PlayerID, sessionID: SessionID) {
+        for (key, record) in joinAttempts where record.sessionID == sessionID && (record.requested == player || record.resolved == player) {
+            joinAttempts[key]?.sessionLeft = true
+        }
+    }
+
     /// Records attempt `attempt`'s intake: its requested player, a D55 reservation, and, when it
     /// returns to an entry it took over or a leave in flight, the player's place.
-    mutating func joinAttemptBegin(_ attempt: UInt64, requested: PlayerID, routerAttempt: UInt64?, holdsPlace: Bool) -> Reservation<KeeperJoinPlayerKey> {
+    mutating func joinAttemptBegin(_ attempt: UInt64, requested: PlayerID, sessionID: SessionID, routerAttempt: UInt64?, holdsPlace: Bool) -> Reservation<KeeperJoinPlayerKey> {
         let reservation = joinIssues.reserve()
         var place: Epoch?
         if holdsPlace {
@@ -73,7 +88,7 @@ extension KeeperModel {
             rejoinReservations[requested, default: []].insert(epoch)
             place = epoch
         }
-        joinAttempts[attempt] = KeeperJoinAttempt(requested: requested, reservation: reservation, routerAttempt: routerAttempt, place: place)
+        joinAttempts[attempt] = KeeperJoinAttempt(requested: requested, reservation: reservation, routerAttempt: routerAttempt, sessionID: sessionID, place: place)
         return reservation
     }
 
@@ -438,7 +453,7 @@ extension KeeperModel {
             leave = leavesInFlight[player]
             holdsPlace = true
         }
-        let reservation = joinAttemptBegin(call.attempt, requested: player, routerAttempt: call.routerAttempt, holdsPlace: holdsPlace)
+        let reservation = joinAttemptBegin(call.attempt, requested: player, sessionID: call.sessionID, routerAttempt: call.routerAttempt, holdsPlace: holdsPlace)
         return KeeperJoinAdmitted(call: call, reservation: reservation, leave: leave)
     }
 
@@ -507,6 +522,8 @@ extension KeeperModel {
     /// commit, this link's and the commit's included.
     func joinResolveVerdict(_ behavior: KeeperBehavior, _ frame: borrowing KeeperFlowFrame, _ resolved: KeeperJoinResolved) -> FlowVerdict<PlayerID> {
         let call = resolved.admitted.call
+        // F-a: the session left while the resolvers ran (main: the leave removed the entry).
+        if joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
         var decision: JoinDecision = .allow(playerID: call.requested)
         if let canJoin = behavior.ops.canJoin, let row = frame.joinRow(call.caller, behavior) {
             let side = frame.side
@@ -546,6 +563,8 @@ extension KeeperModel {
         let player = decided.player
         let call = decided.admitted.call
         if frame.side.isDraining { return .refuse(JoinError.landShuttingDown) }
+        // F-a: the session left during the takeover wait.
+        if joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
         // G1 again at the commit's own turn (G2): a newer attempt that came during the wait.
         if let routerAttempt = call.routerAttempt, joinAttemptIsStale(player, attempt: routerAttempt, of: call) {
             return .refuse(KeeperJoinFlowRefusal.stale(player: player))
