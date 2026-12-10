@@ -37,11 +37,12 @@ private let preparing = FlowDefinition<FlowProbeMachine>(
     onCancelled: { _, _ in .failed(CancellationError()) },
     onFailure: { _, _, error in .failed(error) })
 
-/// Begins `definition` with the deciding probe armed: the engine makes `act` between the
-/// decision's two closures.
+/// Begins `definition` with the deciding probe armed: the engine makes `act` inside the
+/// decision, after an accepting `validate` and before `apply` (`FlowDecision.run`'s `between`),
+/// so each case pins the boundary itself. A mutation from `FLOW_PROBE_MUTANT` joins `mutations`.
 private func decideWith(_ definition: FlowDefinition<FlowProbeMachine>, mutations: FlowMutations = [],
                         _ act: @escaping @Sendable (inout Turn<FlowProbeMachine>) -> Void) async {
-    let actor = FlowProbeActor([definition], mutations: mutations)
+    let actor = FlowProbeActor([definition], mutations: mutations.union(FlowProbeActor.mutationsFromEnvironment))
     await actor.send(.hostStep { _, turn in
         turn.start(.land)
         turn.core.rt.flowDecidingProbe = act
@@ -89,6 +90,14 @@ struct FlowDecidingTripwireTests {
             await decideWith(validating) { turn in _ = turn.queue(.noop, behind: .land) }
         }
         #expect(stderr(result).contains("queueing an input between"), "\(stderr(result))")
+    }
+
+    @Test("Deciding, on a .validate link: starting untracked work stops the process")
+    func untrackedWorkWhileDeciding() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            await decideWith(validating) { turn in turn.run(.hostNil("probe")) }
+        }
+        #expect(stderr(result).contains("starting untracked work between"), "\(stderr(result))")
     }
 
     @Test("Deciding, on a .prepare link (its result's step): filing a request stops the process")

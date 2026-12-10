@@ -4,12 +4,16 @@
 // - `deciding` (the foundation rule, §3.4): a link's `validate` and `apply` run back to back in
 //   one segment. The engine sets the core's flag around the two closures; an act that would make
 //   the segment wait or hand work to a later step (a request, a timer, a barrier wait, a queued
-//   input) or the step's end while it is set traps.
+//   input, untracked work, a follow-up) or the step's end while it is set traps. The flag is
+//   the core's: a second core stepped synchronously from inside a decision isn't held by it.
 // - The commit flag (D27, §4.8): a step that commits an output runs user code only before its
 //   final fail-stop check. The engine sets the flag from the check to the end of the commit (or
 //   of the settlement); entering user code while it is set traps. The engine checks its own
 //   calls of link and exit bodies; a host checks its entries that run user code (its `LandOps`
-//   entries, its log helper, a behavior closure) with `FlowTripwire.userCode(_:)`.
+//   entries, its log helper, a behavior closure) with `FlowTripwire.userCode(_:)`. The flag is
+//   the thread's, on purpose: a nested synchronous call into another core's step from part 3
+//   is held by it too (part 3 calls into nothing that runs user code, whichever core owns it);
+//   a task started there runs elsewhere and doesn't see it.
 
 #if DEBUG
 import Foundation

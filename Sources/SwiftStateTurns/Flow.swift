@@ -598,6 +598,9 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// The foundation rule's tripwire (#1239): the engine leaves `deciding` set after a link's
     /// two closures, so the step's end traps.
     package static let decidingLeftSet = FlowMutations(rawValue: 1 << 37)
+    /// The foundation rule's tripwire (#1239): the engine sets `deciding` only after the
+    /// decision ran, so nothing between `validate` and `apply` is held.
+    package static let decidingSetAfterDecision = FlowMutations(rawValue: 1 << 38)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1698,16 +1701,15 @@ extension FlowHost {
             staging.claims.append((claim, id))
         }
         #if DEBUG
-        turn.core.rt.flowDeciding = true
-        #endif
-        let decided = decision.run(&self, input)
-        #if DEBUG
-        // The test hook (#1239): an act the engine's own code would make between the two.
-        if let probe = turn.core.rt.flowDecidingProbe {
-            turn.core.rt.flowDecidingProbe = nil
-            probe(&turn)
-        }
+        if !mutant(.decidingSetAfterDecision) { turn.core.rt.flowDeciding = true }
+        let probe = turn.core.rt.flowDecidingProbe
+        turn.core.rt.flowDecidingProbe = nil
+        // The test hook (#1239): an act made between an accepting `validate` and its `apply`.
+        let decided = decision.run(&self, input) { probe?(&turn) }
+        if mutant(.decidingSetAfterDecision) { turn.core.rt.flowDeciding = true }
         if !mutant(.decidingLeftSet) { turn.core.rt.flowDeciding = false }
+        #else
+        let decided = decision.run(&self, input)
         #endif
         switch decided {
         case .success(let value):

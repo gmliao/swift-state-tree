@@ -76,7 +76,6 @@ struct FlowTripwireTests {
         let log = await actor.log
         #expect(log.contains("apply committing false"), "\(log)")
         #expect(await actor.read { $0.releasesInPartThree } == [true])
-        #expect(!FlowTripwire.isCommitting)
         await actor.send(.end)
     }
 

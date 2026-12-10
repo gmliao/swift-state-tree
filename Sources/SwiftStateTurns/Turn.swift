@@ -200,6 +200,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     /// Untracked work: nothing owns it and nothing cancels it. Its result comes back as a
     /// control input.
     @inlinable public mutating func run(_ effect: M.Effect) {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("starting untracked work") }
+        #endif
         core.rt.effects.append(PendingEffect(effect: effect, request: nil, deadline: nil))
         // Counted from this step, not from the launch: a read between the two sees it.
         core.rt.untrackedEffects &+= 1
@@ -268,6 +271,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
         of key: M.Key,
         _ trigger: FollowUpTrigger<M.Effect>
     ) -> FollowUpArming {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("arming a follow-up") }
+        #endif
         if core.rt.ended {
             core.rt.ignoredAfterEnd += 1
             return .refused
