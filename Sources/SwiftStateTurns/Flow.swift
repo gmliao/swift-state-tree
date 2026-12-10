@@ -393,7 +393,7 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     /// which may be begun either way).
     package let hasCaller: Bool?
     /// Whether a begin on a draining land is refused before link 0, with `onDrain` (#1208, read
-    /// at `flowBegin` with `flowIsDraining()`, after a halted or ended land and the type and
+    /// at `flowBegin` with `flowIsDraining(_:)`, after a halted or ended land and the type and
     /// origin checks, and before a caller's cancel).
     /// - nil, the default: a flow begun with no caller is refused (a trigger, or a handler begun
     ///   with no caller: begun from a host's step that passes no intake check). The engine never
@@ -488,12 +488,17 @@ package struct FlowRules: OptionSet, Sendable, Hashable {
     /// Rev 0.3.5 should 2 (D27): every deadline a step files is computed from the batch's clock
     /// sample before the final check, so the commit reads no clock (no `.clockRead` diagnostic).
     package static let deadlinesBeforeCheck = FlowRules(rawValue: 1 << 12)
+    /// Q-5b-1 (B, plan rev 0.5.3 §4.3): the step that stages a claim ends the older live
+    /// instance of that scope, whatever it is parked on, by the supersede walk: `onSuperseded`
+    /// staged in part 1, the ending in the commit. Off: the older instance stays parked until
+    /// its next seam (P1's behaviour).
+    package static let supersedeWalk = FlowRules(rawValue: 1 << 13)
 
     package static let all: FlowRules = [
         .liveCallerCancel, .wakeThroughSeam, .oneTerminalPerRequest, .settleOnFailedCheck,
         .stageUntilCommit, .dropStepOwnsInputTurn, .resultOrderPerKind, .scopeAtAct,
         .deliveryEndsCancel, .waitKeepsItsOutcome, .settleClearsEvents, .failStop,
-        .deadlinesBeforeCheck,
+        .deadlinesBeforeCheck, .supersedeWalk,
     ]
 }
 
@@ -581,6 +586,15 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let flowEndIgnoresFailure = FlowMutations(rawValue: 1 << 32)
     /// `flowEnd(where:)` runs on an ended core (after `endAll`).
     package static let flowEndRunsAfterEnd = FlowMutations(rawValue: 1 << 33)
+    /// `supersedeWalk`: the walk runs after the final check, so `onSuperseded` (user code)
+    /// runs where D27 allows none.
+    package static let supersedeAfterCheck = FlowMutations(rawValue: 1 << 34)
+    /// `supersedeWalk`: the walk applies the older instance's ending in part 1, so a failed
+    /// final check finds it already ended.
+    package static let supersedeEndsInPartOne = FlowMutations(rawValue: 1 << 35)
+    /// `supersedeWalk`: the walk skips an instance whose `.inputTurn` result is appended (Q-5b-2's
+    /// option B), so its caller waits and its hold stays until check 3 at its input turn.
+    package static let supersedeSkipsInputTurn = FlowMutations(rawValue: 1 << 36)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -699,6 +713,14 @@ package struct FlowTable<M: FlowHost>: Sendable {
     package var retiredBy: [String] = []
     /// Each wait's limit as filed with the core ("f1 until 5s", "f1 budget 5s", "f1 none").
     package var waitLimits: [String] = []
+    /// Lines not kept because their history was full (#1201): each of the four string
+    /// witnesses stops at `witnessCap` entries, as the seam witness does, so a debug server's
+    /// tables don't grow with every finished instance.
+    package var witnessDropped = 0
+    /// Input turns that found no instance (Q-5b-2 = A): a result appended for an instance the
+    /// supersede walk ended before its turn is dropped there, with no reply and no hold.
+    package var unmatchedInputTurns = 0
+    package static var witnessCap: Int { 256 }
     /// The seam witness (plan §6): one entry per run of the seam checks, written by `seamExit`
     /// and nowhere else, for the interleaving driver to learn a flow's seams from. A test
     /// drains it (`takeSeamWitness`); undrained it stops at `seamWitnessCap` entries and counts
@@ -716,6 +738,19 @@ package struct FlowTable<M: FlowHost>: Sendable {
             seamWitness.append(passage)
         } else {
             seamWitnessDropped += 1
+        }
+    }
+
+    /// Appends `line` to the string witness `kind`, or counts it once that history is full.
+    mutating func noteWitness(_ kind: FlowWitness, _ line: String) {
+        func keep(_ history: inout [String]) {
+            if history.count < Self.witnessCap { history.append(line) } else { witnessDropped += 1 }
+        }
+        switch kind {
+        case .exitLog: keep(&exitLog)
+        case .acquiresReleased: keep(&acquiresReleased)
+        case .retiredBy: keep(&retiredBy)
+        case .waitLimits: keep(&waitLimits)
         }
     }
 
@@ -830,8 +865,10 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     /// `flowRun(_:_:behavior:)` and returns the result as the host's input for `flowResult`.
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect
     static func flowReply(_ value: any FlowValue) -> Reply
-    /// The drain predicate (seam check 2).
-    func flowIsDraining() -> Bool
+    /// The drain predicate (seam check 2). It takes the behavior, as `flowCallerFlag` and
+    /// `flowFinalCheck` do: a host's drain state may live outside its plain-data model (the
+    /// keeper's shared drain flag).
+    func flowIsDraining(_ behavior: Behavior) -> Bool
     /// An `.ignoresCancel` caller's set-once flag, written outside the core.
     func flowCallerFlag(_ caller: InputID, _ behavior: Behavior) -> Bool
     /// The final fail-stop check (§4.8, part 2): the land's failure, if it failed.
@@ -975,12 +1012,7 @@ extension FlowHost {
     /// formats it.
     @inline(__always) mutating func witness(_ kind: FlowWitness, _ text: @autoclosure () -> String) {
         #if DEBUG
-        switch kind {
-        case .exitLog: flows.exitLog.append(text())
-        case .acquiresReleased: flows.acquiresReleased.append(text())
-        case .retiredBy: flows.retiredBy.append(text())
-        case .waitLimits: flows.waitLimits.append(text())
-        }
+        flows.noteWitness(kind, text())
         #endif
     }
 
@@ -1058,7 +1090,7 @@ extension FlowHost {
         // cancel, in §4.2's order, after a halted or ended land (above). The drain is read for a
         // flow that refuses during one (#1208): by default a trigger, which no host intake
         // check saw; a caller's flow is the host's intake check's to refuse, as before.
-        if declared.refusesDuringDrain ?? (caller == nil), flowIsDraining(), !mutant(.beginIgnoresDrain) {
+        if declared.refusesDuringDrain ?? (caller == nil), flowIsDraining(turn.behavior), !mutant(.beginIgnoresDrain) {
             exit(record, id, .drain, &staging, &turn)
             finishStep(&staging, &turn)
             return
@@ -1210,7 +1242,7 @@ extension FlowHost {
         if rule(.deadlinesBeforeCheck), others.contains(where: { flows.records[$0]?.waitDeadline != nil }) { _ = turn.now }
         let kind: FlowExitKind
         if rule(.wakeThroughSeam), mutant(.wakeSkipsSuperseded) {
-            kind = flowIsDraining() ? .drain : .cancelled
+            kind = flowIsDraining(turn.behavior) ? .drain : .cancelled
         } else if rule(.wakeThroughSeam) {
             kind = seamExit(record, id, .wake, failure: nil, &turn) ?? .cancelled
         } else {
@@ -1291,7 +1323,15 @@ extension FlowHost {
 
     /// The land's input turn that takes an appended `.inputTurn` result.
     package mutating func flowInputTurn(_ sequence: UInt64, _ turn: inout Turn<Self>) {
-        guard let id = flows.inputTurns[sequence], var record = flows.records[id], !waitsForEnd(record) else { return }
+        guard let id = flows.inputTurns[sequence] else {
+            // Q-5b-2 = A: the walk ended its instance after the append; the result is dropped,
+            // and a debug build counts it.
+            #if DEBUG
+            flows.unmatchedInputTurns += 1
+            #endif
+            return
+        }
+        guard var record = flows.records[id], !waitsForEnd(record) else { return }
         var staging = FlowStaging<Self>()
         staging.consumedInputTurns.append((sequence, id))
         record.inputTurn = nil
@@ -1593,7 +1633,7 @@ extension FlowHost {
 
     func seamChecks(_ record: FlowRecord<Self>, _ id: FlowInstanceID, failure: (any Error)?,
                     order: FlowResultOrder, readsCancel: Bool, _ turn: inout Turn<Self>) -> FlowExitKind? {
-        if flowIsDraining() { return .drain }
+        if flowIsDraining(turn.behavior) { return .drain }
         if let scope = record.scope, flows.latest[scope] != id { return .superseded }
         switch order {
         case .cancelFirst:
@@ -1811,6 +1851,32 @@ extension FlowHost {
         staging.writes.removeValue(forKey: id)
         staging.remove(id, record)
     }
+
+    /// The supersede walk's part 1 (Q-5b-1, plan rev 0.5.3 §4.3): for each claim this step
+    /// stages, the older live instance its fence names exits through `onSuperseded`, with its
+    /// own wait picked for the commit to take. The commit ends it as any staged exit: the claim
+    /// moves the fence, the removal retires its request, ends its key and releases its holds. A
+    /// failed final check drops the staging, so the older instance stays parked as it was. An
+    /// instance whose `.inputTurn` result is appended ends here too (Q-5b-2 = A, 2026-12-10).
+    mutating func endSupersededByClaims(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        guard rule(.supersedeWalk), !staging.isEndStep else { return }
+        for (scope, id) in staging.claims {
+            guard let older = flows.latest[scope], older != id,
+                  // An instance this step already ends (its own exit, or a claim before this one).
+                  !staging.hasRemoved(older),
+                  let record = staging.writes[older] ?? flows.records[older],
+                  // Q-5b-2 = A (2026-12-10): an appended `.inputTurn` result is ended here too;
+                  // its input turn finds no record (`unmatchedInputTurns`).
+                  record.inputTurn == nil || !mutant(.supersedeSkipsInputTurn) else { continue }
+            if let own = ownWait(record, &turn) { staging.takes.append(own) }
+            exit(record, older, .superseded, &staging, &turn)
+            if mutant(.supersedeEndsInPartOne) {
+                for hold in record.acquired { flowReleaseAcquired(hold, of: older) }
+                flows.records.removeValue(forKey: older)
+                turn.end(Self.flowKey(older))
+            }
+        }
+    }
 }
 
 // MARK: - Parts 2 and 3: the final check, then the commit or the settlement
@@ -1828,6 +1894,9 @@ extension FlowHost {
         // (The settlement that follows a recorded failure stops the check: `settle`.)
         if recorded == nil { endLostWaits(&staging, &turn) }
         #endif
+        // Part 1: the supersede walk stages `onSuperseded`, user code, so it runs before the
+        // final check; the commit ends the instance. Not after a recorded failure (D48).
+        if recorded == nil, !mutant(.supersedeAfterCheck) { endSupersededByClaims(&staging, &turn) }
         // Rule off (rev 0.3.3): a release commits without a check.
         let checks = !staging.isRelease || rule(.settleClearsEvents)
         if let failure = recorded ?? (checks ? flowFinalCheck(turn.behavior) : nil) {
@@ -1836,6 +1905,7 @@ extension FlowHost {
             // D27: the commit runs no injected code. It files its waits without their diagnostic
             // and reads no clock (part 1 took the sample); the witness counts a commit that did.
             let sampled = turn.core.hasSampledClock
+            if mutant(.supersedeAfterCheck) { endSupersededByClaims(&staging, &turn) }
             commit(&staging, &turn)
             if !sampled, turn.core.hasSampledClock { flows.commitClockReads += 1 }
         }
@@ -2025,7 +2095,7 @@ extension FlowHost {
         for (request, _) in staging.consumedRequests { flows.inFlight.removeValue(forKey: request) }
         for (sequence, _) in staging.consumedInputTurns { flows.inputTurns.removeValue(forKey: sequence) }
         #if DEBUG
-        flows.exitLog.append(contentsOf: staging.exitLog)
+        for line in staging.exitLog { flows.noteWitness(.exitLog, line) }
         #endif
         // The waits part 1 picked, taken by their registrations alone (D47): the walk's are
         // every instance's own, a wake's the ones on its key (the others are parked again
@@ -2280,6 +2350,8 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.waitLimits)
             PlainDataCheck.field(table.seamWitness)
             PlainDataCheck.field(table.seamWitnessDropped)
+            PlainDataCheck.field(table.witnessDropped)
+            PlainDataCheck.field(table.unmatchedInputTurns)
             #endif
             PlainDataCheck.field(table.mismatches)
             PlainDataCheck.field(table.staleTimers)

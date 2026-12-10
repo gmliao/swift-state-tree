@@ -63,7 +63,7 @@ struct NoBarrierFlowMachine: FlowHost {
     static func flowTimerInput(_: FlowInstanceID, at _: TurnInstant) -> Input { .end }
     static func flowEffect(_ seam: FlowSeam, _: FlowCall) -> FlowSeam { seam }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
-    func flowIsDraining() -> Bool { false }
+    func flowIsDraining(_: Behavior) -> Bool { false }
     func flowCallerFlag(_: InputID, _: NoBarrierBehavior) -> Bool { false }
     func flowFinalCheck(_: NoBarrierBehavior) -> String? { nil }
     mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}

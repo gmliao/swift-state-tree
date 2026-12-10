@@ -270,7 +270,7 @@ struct FlowProbeMachine: FlowHost {
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at: at) }
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
-    func flowIsDraining() -> Bool {
+    func flowIsDraining(_: Behavior) -> Bool {
         HostCallMeter.current?.update { $0.drains += 1 }
         return draining
     }

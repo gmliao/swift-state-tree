@@ -11,7 +11,7 @@ import SwiftStateTurns
 /// it as `model`; field names are the ones the keeper's stored properties had.
 @PlainData
 @TurnMachine
-struct KeeperModel {
+struct KeeperModel: FlowHost {
     /// The land's generator: keeper state, advanced by the handlers that replay repeats from the
     /// record (#700 K1b-3, #765).
     var landRandom: DeterministicRng
@@ -20,6 +20,10 @@ struct KeeperModel {
     /// The players in the land. Their services are beside the model, in the keeper's
     /// `playerServices`.
     var players: [PlayerID: KeeperPlayerEntry] = [:]
+    /// The flow engine's table (#954): the keeper's flow instances, their requests and waits.
+    var flows: FlowTable<KeeperModel> = FlowTable<KeeperModel>()
+    /// The `.inputTurn` results appended and not yet taken by their turn (#954, MF-4).
+    var flowPendingInputTurns: [UInt64] = []
     /// Mints `KeeperPlayerEntry.generation`: every insert of a player entry gets a new one.
     var entryGenerations: EpochCounter = EpochCounter()
     /// Places reserved for duplicate logins that are between their cap check and their insert
@@ -309,6 +313,13 @@ struct KeeperBehavior: Sendable {
     /// A core-driven keeper's turn side (#700 K2-1, `KeeperSideStore`), the second stated
     /// exception to the advice above. Nil on the keeper, which borrows its own stored side.
     var sideStore: KeeperSideStore? = nil
+    /// The keeper's flow definitions (#954), built with the behavior's operations; empty until
+    /// the join flow is declared.
+    var flowDefinitions: [FlowDefinition<KeeperModel>] = []
+    /// What the flow engine's host predicates read outside a step frame (#954): the land's
+    /// shared drain flag and failure mailbox, and the flow callers' flags. A third stated
+    /// exception to the behavior's advice, set with `sideStore`.
+    var flowReads: KeeperFlowReads? = nil
 }
 
 /// What the behavior's fixed fields decide (#700 K1b-5 move, step 1): the reads a turn body made

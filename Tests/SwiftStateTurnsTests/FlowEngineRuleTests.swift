@@ -283,9 +283,13 @@ struct FlowEngineRuleTests {
 
     // MARK: MF-2: one terminal transition per request, and the wait's outcome
 
+    // Debug builds only: it turns a rule off, which a release build's table refuses.
+    #if DEBUG
     @Test("MF-1 (rev 0.3.5): the .ignoresCancel wake checks the scope's fence before the cancel: a superseded instance answers superseded")
     func wakeChecksTheFenceFirst() async {
-        let actor = FlowProbeActor([joinFlow(scope: "p1")])
+        // The supersede walk off: this case pins check 3 at a later seam, the backstop the
+        // build keeps; with the walk on, the claim ends the older instance first (Q-5b-2 = A).
+        let actor = FlowProbeActor([joinFlow(scope: "p1")], rules: FlowProbeActor.rulesFromEnvironment.subtracting(.supersedeWalk))
         let older = call(actor, 1)
         guard await actor.fixture.reach("barrier wait #1") else { return }
         let newer = call(actor, 2)
@@ -295,6 +299,7 @@ struct FlowEngineRuleTests {
         await actor.send(.end)
         #expect(await answer(newer) == "landShuttingDown")
     }
+    #endif
 
     // MARK: Fail-stop (rev 0.3.5 MF-1): once the land's failure is recorded, no link runs
 
@@ -1489,10 +1494,14 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    // Debug builds only: it turns a rule off, which a release build's table refuses.
+    #if DEBUG
     @Test("#1213: a wake ends each flagged peer through its own seam (a superseded one answers superseded); the unflagged keep their deadlines")
     func aWakeOnAMixedSharedKey() async throws {
+        // The supersede walk off: this case pins check 3 at a later seam, the backstop the
+        // build keeps; with the walk on, the claim ends the older instance first (Q-5b-2 = A).
         let actor = FlowProbeActor([joinFlow(gateTimeout: .seconds(5), scope: "p"),
-                                    joinFlow(gateTimeout: .seconds(5))])
+                                    joinFlow(gateTimeout: .seconds(5))], rules: FlowProbeActor.rulesFromEnvironment.subtracting(.supersedeWalk))
         let stale = call(actor, 1)
         try #require(await actor.fixture.reach("barrier wait #1"))
         actor.clock.advance(to: 1)
@@ -1525,6 +1534,7 @@ extension FlowEngineRuleTests {
         #expect(await answer(late) == "\(FlowError.deadline(link: 1))")
         await actor.send(.end)
     }
+    #endif
 
     // Debug builds only: it waits at the act's hold ("act hold"), which a release build has no hook for.
     #if DEBUG
@@ -1536,7 +1546,8 @@ extension FlowEngineRuleTests {
                                                returnsNil: .afterARefusedAct) },
             run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
         let flow = definition([intake(scope: "p"), link], kind: reason == "handler" ? .handler : .flow)
-        let actor = FlowProbeActor([flow, definition([intake(scope: "p"), insert])])
+        // The supersede walk off for the "superseded" arm: it pins the act's fence read.
+        let actor = FlowProbeActor([flow, definition([intake(scope: "p"), insert])], rules: FlowProbeActor.rulesFromEnvironment.subtracting(.supersedeWalk))
         defer {
             actor.fixture.open("work")
             actor.fixture.open("act release")
@@ -1885,8 +1896,9 @@ extension FlowEngineRuleTests {
             onDrain: exits.onDrain, onSuperseded: exits.onSuperseded,
             onCancelled: { _, _ in cancel.runOnce(); return .done(101) },
             onFailure: exits.onFailure)
+        // The supersede walk off: the peer's superseded answer comes from its re-filing's seam.
         let actor = FlowProbeActor([woken, joinFlow(gateTimeout: .seconds(10), scope: "p"),
-                                    definition([intake(scope: "p"), insert])])
+                                    definition([intake(scope: "p"), insert])], rules: FlowProbeActor.rulesFromEnvironment.subtracting(.supersedeWalk))
         let first = call(actor, 1)
         try #require(await actor.fixture.reach("barrier wait #1"))
         let peer = call(actor, 2, definition: 1, .cancelsCall)

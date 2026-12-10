@@ -305,7 +305,7 @@ extension LiveLandTurns {
     }
     /// The freeze callers parked on `generation` (#953 W7; the barrier's payload holds it).
     func freezeWaitsForTesting(generation: UInt64) -> Int {
-        core.barrierPayloadsForTesting.filter { if case let .freeze(g) = $0 { g == generation } else { false } }.count
+        core.barrierPayloadsForTesting.filter { if case let .freeze(g)? = $0.host { g == generation } else { false } }.count
     }
     /// The `through` of each parked `.actionJobs` wait (#953 W3), and the model's gate count.
     func actionJobWaitsForTesting() -> (through: [Int64], parked: Int) {

@@ -61,8 +61,8 @@ private final class SeamWorld: @unchecked Sendable {
     private let lock = NSLock()
     private var calls: [Task<Int, any Error>] = []
 
-    init(_ cancellation: CallerCancellation) {
-        actor = FlowProbeActor([seamJoin(), seamLeave()], rules: .all, mutations: [])
+    init(_ cancellation: CallerCancellation, rules: FlowRules = .all) {
+        actor = FlowProbeActor([seamJoin(), seamLeave()], rules: rules, mutations: [])
         self.cancellation = cancellation
     }
 
@@ -138,9 +138,9 @@ private func violations(_ world: SeamWorld) async -> [String] {
     }
 }
 
-private func interleavings(_ cancellation: CallerCancellation) -> FlowInterleavings<SeamWorld> {
+private func interleavings(_ cancellation: CallerCancellation, rules: FlowRules = .all) -> FlowInterleavings<SeamWorld> {
     FlowInterleavings(
-        make: { SeamWorld(cancellation) },
+        make: { SeamWorld(cancellation, rules: rules) },
         begin: { world in
             world.call(7)
             try await reach(world, "barrier wait #1")
@@ -382,10 +382,12 @@ struct FlowInterleavingTests {
         let expected: [(String, String, [String])] = [
             ("the release", "drain", ["resume drain"]),
             ("the result", "drain", ["result drain"]),
-            ("the release", "superseding begin", ["resume superseded"]),
-            ("the result", "superseding begin", ["result superseded"]),
-            ("the release", "the other flow", ["resume superseded"]),
-            ("the result", "the other flow", ["result superseded"]),
+            // Q-5b-1 (B): the claiming step ends the older instance by the supersede walk: no
+            // seam runs. The seam's own superseded answer is pinned with the walk off below.
+            ("the release", "superseding begin", []),
+            ("the result", "superseding begin", []),
+            ("the release", "the other flow", []),
+            ("the result", "the other flow", []),
             // Parked on its wait, the wake is the seam; with its request out, the result is.
             ("the release", "cancel flag", ["wake cancelled"]),
             ("the result", "cancel flag", ["result cancelled"]),
@@ -403,7 +405,9 @@ struct FlowInterleavingTests {
 
     @Test("The seam order's precedence, at each seam: a drain before a cancel, before superseded and before a deadline; superseded before a cancel; a cancel before a deadline")
     func precedencePairsAtEachSeam() async throws {
-        let report = try await interleavings(.ignoresCancel).run([
+        // The walk off: with it on, a superseded instance ends at the claim and no seam reads the
+        // fence. Check 3 stays in every build (the walk's backstop), so its order is pinned here.
+        let report = try await interleavings(.ignoresCancel, rules: FlowRules.all.subtracting(.supersedeWalk)).run([
             .init("drain, cancel") { world in
                 await drain(world)
                 try await cancelByFlag(world)

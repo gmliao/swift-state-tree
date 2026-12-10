@@ -1,0 +1,90 @@
+// The keeper as a flow host (#954 step 5b): the engine's requirements on `KeeperModel`. The join
+// flow (plan §3.1) is declared on it behind `KeeperJoinPath`; this file is the plumbing every
+// keeper flow shares.
+
+import Foundation
+import SwiftStateTurns
+
+/// A flow's input on the keeper (#954): `KeeperInput.flowStep`'s payload.
+enum KeeperFlowStep: Sendable {
+    /// A parked instance's resume (a released gate's re-run).
+    case resume(FlowInstanceID)
+    /// An instance's timer fired at `at`.
+    case timer(FlowInstanceID, at: TurnInstant)
+    /// A link's request came back from its worker (`flowRun`).
+    case result(FlowSeam, Result<any FlowValue, any Error>)
+}
+
+/// The keeper's actor is its flows' fence host (#1227): workers act through the engine's fenced
+/// acts. No keeper flow's worker gets an access yet (`Access` is `Never`).
+extension LiveLandTurns: FlowFenceHost {}
+
+// The `FlowHost` conformance is on the declaration, with `@TurnMachine` (KeeperModel.swift).
+extension KeeperModel {
+    /// Built once with the behavior (`KeeperBehavior.flowDefinitions`), so a link body reaches
+    /// the land's operations and the turn side through what it captured, not through the model.
+    static func flowDefinitions(_ behavior: KeeperBehavior) -> [FlowDefinition<KeeperModel>] { behavior.flowDefinitions }
+    static func flowKey(_ instance: FlowInstanceID) -> KeeperKey { .flow(instance) }
+    static func flowResumeInput(_ instance: FlowInstanceID) -> KeeperInput { .flowStep(.resume(instance)) }
+    static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> KeeperInput { .flowStep(.timer(instance, at: at)) }
+    static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> KeeperEffect { .flow(seam, call) }
+    /// A keeper flow's answer is a `KeeperReply` (the join's `.join(...)`), carried as its value.
+    static func flowReply(_ value: any FlowValue) -> KeeperReply {
+        guard let reply = value as? KeeperReply else {
+            preconditionFailure("#954: a keeper flow answers a KeeperReply, got \(type(of: value))")
+        }
+        return reply
+    }
+
+    /// The land's shared drain flag, which the drain's start sets (the keeper's `isDraining`).
+    func flowIsDraining(_ behavior: KeeperBehavior) -> Bool {
+        behavior.flowReads?.drainFlag.isSet ?? false
+    }
+
+    /// A caller's set-once flag, registered by the flow's begin (`KeeperFlowReads`).
+    func flowCallerFlag(_ caller: InputID, _ behavior: KeeperBehavior) -> Bool {
+        behavior.flowReads?.callerFlag(caller) ?? false
+    }
+
+    /// The land's failure mailbox (#732's `LandFailureMailbox`) and the drain flag's failure:
+    /// a failed land commits nothing (§4.8).
+    func flowFinalCheck(_ behavior: KeeperBehavior) -> String? {
+        guard let reads = behavior.flowReads else { return nil }
+        return (reads.transportFailure.failure ?? reads.drainFlag.failure).map { "\($0)" }
+    }
+
+    /// No keeper flow holds anything yet: the join's reservation is released here once 5b's
+    /// flow takes one.
+    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID) {
+        preconditionFailure("#954: no keeper flow acquires a hold yet (\(hold), \(instance))")
+    }
+
+    mutating func flowAppendInputTurn(_ sequence: UInt64) { flowPendingInputTurns.append(sequence) }
+    mutating func flowTakePendingInputTurns() -> [UInt64] {
+        defer { flowPendingInputTurns = [] }
+        return flowPendingInputTurns
+    }
+}
+
+/// The flow engine's reads outside a step frame (#954): references the keeper already shares
+/// (its drain flag and failure mailbox), and the flow callers' set-once flags by input.
+final class KeeperFlowReads: @unchecked Sendable {
+    let drainFlag: KeeperDrainFlag
+    let transportFailure: LandFailureMailbox
+    private let lock = NSLock()
+    private var callerFlags: [InputID: @Sendable () -> Bool] = [:]
+
+    init(drainFlag: KeeperDrainFlag, transportFailure: LandFailureMailbox) {
+        self.drainFlag = drainFlag
+        self.transportFailure = transportFailure
+    }
+
+    /// Registers `caller`'s flag (the flow's begin), or removes it with nil (its end).
+    func setCallerFlag(_ caller: InputID, _ flag: (@Sendable () -> Bool)?) {
+        lock.withLock { callerFlags[caller] = flag }
+    }
+
+    func callerFlag(_ caller: InputID) -> Bool {
+        lock.withLock { callerFlags[caller] }?() ?? false
+    }
+}
