@@ -572,9 +572,10 @@ struct InboundBacklogPendingJoinTests {
             playerID: "p1", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
         )), as: UTF8.self)
         #expect(try await readOne(f, join))
-        // No event reports the pending mark; `pollUntil` is bounded by the shared hang bound,
-        // not a 5 s deadline (#912).
-        #expect(await pollUntil { await router.isJoinPending(SessionID("s-pending")) }, "admitted, waiting for its flip")
+        // The join is handled on the handler's inbound chain, which ends once the router has
+        // returned pending: wait for the chain, then read the mark directly (#912).
+        await handler.waitForInboundIdle()
+        #expect(await router.isJoinPending(SessionID("s-pending")), "admitted, waiting for its flip")
 
         let action = String(decoding: try JSONEncoder().encode(TransportMessage.action(
             requestID: "a", action: ActionEnvelope(typeIdentifier: "Anything", payload: AnyCodable([String: Int]()))
