@@ -253,7 +253,7 @@ struct TransportAdapterSyncDirtyWindowTests {
         // First cycle: a dirty-tracking cycle (`b` dirty), which clears the dirty flags in its turn.
         try await f.set("b", 1)
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await f.adapter.waitForOutboundIdleForTesting()
         let dirtyAfterFirst = await f.keeper.currentState().getDirtyFields()
         #expect(dirtyAfterFirst.isEmpty, "a committed cycle must clear the dirty flags in its turn, left \(dirtyAfterFirst)")
 

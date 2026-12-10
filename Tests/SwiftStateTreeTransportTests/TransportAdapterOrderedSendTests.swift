@@ -14,6 +14,7 @@ import Testing
 import SwiftStateTreeMessagePack
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 // MARK: - Test state, action and event
 
@@ -203,24 +204,17 @@ private struct OrderedSendFixture {
         )
     }
 
-    /// Waits until every session received a frame carrying `stamp` marker `final` and no frame
-    /// arrived for a while after that. Records an Issue on timeout.
+    /// Waits until no sync work is left (a deferred cycle included), the writer handed every
+    /// frame to the transport, and the transport handed every queued frame to the connections;
+    /// then records an Issue for each session without a frame carrying `stamp` marker `final`.
+    /// Event-driven: every step ends on the work's own completion.
     func waitForFinal(stamp final: Int) async {
-        let deadline = ContinuousClock.now + .seconds(10)
-        var last = -1
-        while ContinuousClock.now < deadline {
-            var total = 0
-            var allFinal = true
-            for member in members {
-                let frames = await member.connection.recorded()
-                total += frames.count
-                if !markerSequence("mk", in: frames).contains(final) { allFinal = false }
-            }
-            if allFinal && total == last { return }
-            last = total
-            try? await Task.sleep(for: .milliseconds(20))
+        #expect(await adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "sync work did not settle")
+        await transport.flushSessionQueues()
+        for member in members {
+            let frames = await member.connection.recorded()
+            #expect(markerSequence("mk", in: frames).contains(final), "\(member.session.rawValue) did not receive marker \(final)")
         }
-        Issue.record("sessions did not receive marker \(final) and settle within 10 s")
     }
 }
 
@@ -232,7 +226,8 @@ private let allEncodings: [(String, TransportEncodingConfig)] = [
 
 // MARK: - Tests
 
-@Suite("TransportAdapter sends state frames in cycle order (#60)", .timeLimit(.minutes(1)))
+// Two minutes: a hang guard (`testHangBound`, 60 s) fails at its named step before the suite's limit.
+@Suite("TransportAdapter sends state frames in cycle order (#60)", .timeLimit(.minutes(2)))
 struct TransportAdapterOrderedSendTests {
 
     /// Back-to-back cycles: `syncNow`, then `syncBroadcastOnly` right after it, many times.
@@ -300,10 +295,10 @@ struct TransportAdapterOrderedSendTests {
         for i in 1...iterations {
             try await f.set(stamp: 2 * i, mine: i)
             await f.adapter.syncNow()
-            #expect(await f.adapter.waitForOutboundDrain())
+            await f.adapter.waitForOutboundIdleForTesting()
             try await f.set(stamp: 2 * i + 1, mine: -1)
             await f.adapter.syncNow()
-            #expect(await f.adapter.waitForOutboundDrain())
+            await f.adapter.waitForOutboundIdleForTesting()
         }
         return 2 * iterations + 1
     }
@@ -392,7 +387,7 @@ struct TransportAdapterOrderedSendTests {
             // back-pressure never skips one and every cycle's frame is expected below.
             try await f.set(stamp: 2 * i, mine: -1)
             await f.adapter.syncNow()
-            #expect(await f.adapter.waitForOutboundDrain())
+            await f.adapter.waitForOutboundIdleForTesting()
             // Immediate event (json sends events when emitted).
             await f.adapter.sendEvent(AnyServerEvent(OrderedSendEvent(message: marker("ev", i))), to: .all)
             // Action through the adapter: its response goes to the sender only. Its state change
@@ -404,7 +399,7 @@ struct TransportAdapterOrderedSendTests {
             let message = TransportMessage.action(requestID: "req-\(i)", action: envelope)
             await f.adapter.onMessage(try JSONEncoder().encode(message), from: sender.session)
         }
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         try await f.set(stamp: 2 * iterations + 2, mine: -1)
         await f.adapter.syncNow()
         await f.waitForFinal(stamp: 2 * iterations + 2)
@@ -463,7 +458,7 @@ struct TransportAdapterOrderedSendTests {
             )
         }
         await adapter.syncNow()
-        try await waitUntilTransportIdle(transport)
+        await adapter.waitForOutboundIdleForTesting()
         var before: [SessionID: Int] = [:]
         for member in members { before[member.session] = transport.frames(for: member.session).count }
 
@@ -475,9 +470,12 @@ struct TransportAdapterOrderedSendTests {
             // that bypassed the writer could not bypass it too). The transport holds it, so
             // everything issued after it queues.
             await adapter.enqueueOutbound(Data("{\"blocker\":\"\(marker("bl", i))\"}".utf8), kind: .text, toSessions: members.map(\.session))
-            try await orderedWaitUntil("blocker \(i) to reach the transport") {
-                members.allSatisfy { m in transport.frames(for: m.session).contains { markers("bl", in: $0).contains(i) } }
-            }
+            // The transport records the blocker's frames, then holds the send.
+            await transport.awaitHeldSend()
+            #expect(
+                members.allSatisfy { m in transport.frames(for: m.session).contains { markers("bl", in: $0).contains(i) } },
+                "blocker \(i) reached the transport"
+            )
             // Queued behind it, in issue order: this cycle's state, an immediate event, an action response.
             let set = ActionEnvelope(
                 typeIdentifier: String(describing: OrderedSendSetAction.self),
@@ -498,7 +496,7 @@ struct TransportAdapterOrderedSendTests {
             let message = TransportMessage.action(requestID: "mixed-blocked-\(i)", action: action)
             await adapter.onMessage(try JSONEncoder().encode(message), from: sender.session)
             transport.release()
-            #expect(await adapter.waitForOutboundDrain())
+            await adapter.waitForOutboundIdleForTesting()
         }
 
         for member in members {
@@ -553,9 +551,12 @@ struct TransportAdapterOrderedSendTests {
             sessionID: member.session, clientID: member.client, playerID: member.player
         )
         await adapter.syncNow()
-        try await waitUntilTransportIdle(transport)
+        await adapter.waitForOutboundIdleForTesting()
 
         transport.block()
+        // One arrival per `syncNow` that returned; open, so an arrival never blocks.
+        let returned = TestGate()
+        returned.open()
         let cycles = 3
         for i in 1...cycles {
             let envelope = ActionEnvelope(
@@ -565,23 +566,22 @@ struct TransportAdapterOrderedSendTests {
             _ = try await keeper.handleActionEnvelope(
                 envelope, playerID: member.player, clientID: member.client, sessionID: member.session
             )
-            let returned = OrderedSendFlag()
             Task {
                 await adapter.syncNow()
-                returned.set()
+                await returned.arrive()
             }
             // The cycle ended while the transport is blocked: a sync phase never waits on the
             // transport's sends.
-            try await orderedWaitUntil("syncNow \(i) to return while the transport is blocked") { returned.isSet }
+            #expect(await returned.waitForArrivals(i), "syncNow \(i) did not return while the transport is blocked")
         }
 
         // Cycle 1's element blocks in the transport; cycles 2...n are skipped while it is in the
         // writer (sync back-pressure) and run once, after the release, with the latest state.
         #expect(await adapter.syncSkipCounts().outboundBacklog == cycles - 1)
         transport.release()
-        try await orderedWaitUntil("the deferred cycle to deliver the latest state") {
-            markerSequence("mk", in: transport.frames(for: member.session)).contains(cycles)
-        }
+        // The deferred cycle runs once the writer is free: wait for it, not for a frame.
+        #expect(await adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "the deferred cycle did not finish")
+        #expect(markerSequence("mk", in: transport.frames(for: member.session)).contains(cycles), "the deferred cycle did not deliver the latest state")
         let frames = transport.frames(for: member.session)
         let stamps = markerSequence("mk", in: frames).filter { $0 > 0 }
         let mine = markerSequence("pp", in: frames).filter { $0 > 0 }
