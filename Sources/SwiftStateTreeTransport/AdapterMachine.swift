@@ -33,6 +33,8 @@ package struct AdapterMachine: FlowHost {
         case lagTimerStop
         /// The lag timer's wake: `flush` runs the pass (`.lagViewNeeded`).
         case lagWake
+        /// Sets the optional detail on recorded sync outputs; the next plan reads it (B2-D8).
+        case setSyncStreamDetail(SyncStreamRecordingDetail)
         case result(FlowSeam, Result<any FlowValue, any Error>)
         case resume(FlowInstanceID)
         case timer(FlowInstanceID, at: TurnInstant)
@@ -142,6 +144,9 @@ package struct AdapterMachine: FlowHost {
     package var lagTimerEpoch: UInt64 = 0
     /// The running lag timer's period; nil when it doesn't run.
     package var lagTimerInterval: Duration? = nil
+    /// The optional detail on recorded sync outputs: the environment's unless the host sets its
+    /// own. Each plan reads it once and its commit records with the plan's copy (B2-D8).
+    package var syncStreamDetail: SyncStreamRecordingDetail = .fromEnvironment()
 
     package init() {}
 
@@ -174,6 +179,8 @@ package struct AdapterMachine: FlowHost {
                 lagTimerInterval = interval
                 turn.timer(at: turn.now + interval, for: .lagTimer, .lagWake)
             }
+        case .setSyncStreamDetail(let detail):
+            syncStreamDetail = detail
         case .lagTimerStop:
             lagTimerEpoch += 1
             endLagSyncs(&turn)

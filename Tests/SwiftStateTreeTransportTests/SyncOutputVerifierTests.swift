@@ -875,6 +875,34 @@ struct SyncOutputVerifierTests {
         #expect(sync.verdict == .passed, "\(sync.summary)")
     }
 
+    #if DEBUG
+    // The hook is DEBUG-only (`setSyncStreamDetailBeforeNextCommitForTesting`).
+    @Test("A commit records the sync stream with its plan's detail, not one set on the machine after the plan (#546 B2-D8)")
+    func commitRecordsWithThePlansDetail() async throws {
+        let f = await VerifierFixture.make(encoding: .messagepack)
+        await f.adapter.setSyncStreamDetail([])
+        try await f.join(1)
+        await f.tick()
+        func outputs() async throws -> [[String: [StatePatch]]?] {
+            try await f.stream().compactMap { entry in
+                if case .output(let o) = entry, o.perPlayerHash != nil { return o.patches } else { return nil }
+            }
+        }
+        let before = try await outputs().count
+        // The next phase plans with no detail; the machine's detail changes before its commit.
+        await f.adapter.setSyncStreamDetailBeforeNextCommitForTesting([.patches])
+        try await f.set(1, "a")
+        await f.tick()
+        try await f.set(1, "b")
+        await f.tick()
+        let after = try await outputs()
+        try #require(after.count >= before + 2, "\(after.count) outputs, \(before) before")
+        // With `.patches` an output records its patches (here the broadcast scope's); without, none.
+        #expect(after[before] == nil, "the commit recorded with the machine's detail, not its plan's")
+        #expect(after[before + 1] != nil, "the next plan didn't read the detail set on the machine")
+    }
+    #endif
+
     @Test("Recorded patch lists with non-finite values still save, and still match")
     func nonFinitePatchesSave() async throws {
         let f = await VerifierFixture.make(encoding: .messagepack)

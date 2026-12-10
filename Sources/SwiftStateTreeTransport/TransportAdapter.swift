@@ -240,7 +240,7 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Sets the optional detail on recorded sync outputs, in place of the environment's.
     func setSyncStreamDetail(_ detail: SyncStreamRecordingDetail) {
-        syncStreamDetail = detail
+        coreSend("setSyncStreamDetail", .setSyncStreamDetail(detail))
     }
 
     /// Which encodings of an event fail (tests only).
@@ -911,7 +911,6 @@ package actor TransportAdapter: TransportDelegate {
     private var syncOutputDigestFaultForTesting: (@Sendable (inout SyncOutputDigestInput) -> Void)?
     /// Optional detail on recorded sync outputs (`REEVALUATION_RECORD_SYNC_DETAILS`,
     /// `REEVALUATION_RECORD_SYNC_PATCHES`).
-    private var syncStreamDetail = SyncStreamRecordingDetail.fromEnvironment()
     /// Tests only: makes an event's encoding fail, by event type.
     private var eventEncodingFaultForTesting: (@Sendable (String) -> EventEncodingFault?)?
     /// Tests only: makes an action's error reply fail to encode (#691).
@@ -4047,6 +4046,8 @@ package actor TransportAdapter: TransportDelegate {
     var nestedEntryProbeKind: CoreEntryKind = .query
     /// Tests: whether `flush` makes the nested-entry probe's entry inside a read it opens.
     var nestedEntryProbeInRead = false
+    /// Tests: a detail the next sync phase sets between its plan and its commit (B2-D8).
+    private var syncStreamDetailBeforeCommit: SyncStreamRecordingDetail?
     /// Tests: runs between a lag timer pass and its after-pass (a test moves the clock there).
     private var lagPassEndedHook: (@Sendable () -> Void)?
     #endif
@@ -4395,6 +4396,12 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     #if DEBUG
+    /// Tests: the next sync phase sets `detail` on the machine between its plan and its commit,
+    /// so the plan's copy and the machine's differ in that commit (B2-D8).
+    package func setSyncStreamDetailBeforeNextCommitForTesting(_ detail: SyncStreamRecordingDetail) {
+        syncStreamDetailBeforeCommit = detail
+    }
+
     /// Tests: `hook` runs after each lag timer pass, before its after-pass samples the pass's end.
     package func onLagPassEndedForTesting(_ hook: (@Sendable () -> Void)?) {
         lagPassEndedHook = hook
@@ -4619,6 +4626,12 @@ package actor TransportAdapter: TransportDelegate {
             keyScopeResetPending = true
             throw failure
         }
+        #if DEBUG
+        if let detail = syncStreamDetailBeforeCommit {
+            syncStreamDetailBeforeCommit = nil
+            setSyncStreamDetail(detail)
+        }
+        #endif
         try commitSyncPhase(planned, isSyncCycle: isSyncCycle)
         if let times = planned.phaseTimes {
             profilerCounters?.addSyncPhaseTimes(extract: times.extract, broadcast: times.broadcast, perPlayer: times.perPlayer, combined: times.combined)
@@ -4680,6 +4693,7 @@ package actor TransportAdapter: TransportDelegate {
         var plan = SyncPhasePlan()
         if syncOutputRead != nil {
             plan.digest = SyncOutputDigestInput()
+            plan.streamDetail = lagRead("syncStreamDetail") { $0.syncStreamDetail } ?? []
             syncOutputDigestCountForTesting += 1
         }
         if tracksSyncLag {
@@ -4696,7 +4710,10 @@ package actor TransportAdapter: TransportDelegate {
     /// phase's entries go back to the keeper as drafts with the phase's output (#553), the freeze
     /// settle's included (#546 L2d-1); a standalone initial sync's, outside a turn (recorded as
     /// `.legacyCycle`), are submitted now.
-    private func recordSyncStream(_ digest: SyncOutputDigestInput, broadcastCommitted: Bool, read: SyncOutputRead) {
+    private func recordSyncStream(
+        _ digest: SyncOutputDigestInput, broadcastCommitted: Bool, read: SyncOutputRead,
+        detail syncStreamDetail: SyncStreamRecordingDetail
+    ) {
         var drafts: [SyncStreamDraft] = []
         defer {
             if read.turnKind == .legacyCycle {
@@ -5107,7 +5124,8 @@ package actor TransportAdapter: TransportDelegate {
             recordSyncStream(
                 digest,
                 broadcastCommitted: plan.staged.broadcast != nil || plan.stagedTables.holdsBroadcastDiff,
-                read: read
+                read: read,
+                detail: plan.streamDetail
             )
         }
         // Before the flips end their joining: what this plan consumes for joining sessions is
