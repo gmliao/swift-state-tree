@@ -117,7 +117,7 @@ package struct AdapterMachine: FlowHost {
         case entryInserted(PlayerID, Epoch)
         case entryRemoved(PlayerID, Epoch)
         /// Every entry was cleared (the land's end); every generation issued is at most `through`.
-        case entriesCleared(through: Epoch)
+        case entriesCleared
     }
 
     package enum Answer: Sendable {
@@ -204,9 +204,9 @@ package struct AdapterMachine: FlowHost {
     /// Row c's two marks per player (#546), raised only by the keeper's notices (`Mail`). Kept for
     /// the land's life: a stale read must stay refusable after the player's state is cleared.
     package var entryMarks: [PlayerID: EntryMarks] = [:]
-    /// Row c's land-wide floor: every entry through it was cleared (`entriesCleared`). Each
-    /// player's `retiredThrough` counts as at least this.
-    package var entryFloor: Epoch = Epoch(rawValue: 0)
+    /// Row c: the keeper cleared every entry (`entriesCleared`, the land's shutdown or failure).
+    /// Terminal: no read binds after it, an absent entry's included (Review on #1269).
+    package var entriesClearedForGood: Bool = false
     /// The optional detail on recorded sync outputs: the environment's unless the host sets its
     /// own. Each plan reads it once and its commit records with the plan's copy (B2-D8).
     package var syncStreamDetail: SyncStreamRecordingDetail = .fromEnvironment()
@@ -365,7 +365,8 @@ package struct AdapterMachine: FlowHost {
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
         case .entryReadBinds(let player, let entry, let lastIssued):
-            return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued, floor: entryFloor))
+            if entriesClearedForGood { return .applied(false) }
+            return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued))
         case .lagTick(let epoch, _) where epoch != lagTimerEpoch:
             return .stopped
         case .lagTimerAfterPass(let epoch, let goesOn, let at):
@@ -380,13 +381,16 @@ package struct AdapterMachine: FlowHost {
 
     /// A keeper notice (row c): an insert raises `currentAt`, a removal `retiredThrough`.
     package mutating func handleMail(_ mail: Mail, _ turn: inout MailTurn<AdapterMachine>) {
+        // The core takes its mailbox: an overflowed notice sink is current again under a new
+        // generation (Review on #1269), so only reads from after the gap bind.
+        turn.behavior.entryNoticeSink.recoverAfterMailboxTake()
         switch mail {
         case .entryInserted(let player, let generation):
             entryMarks[player, default: EntryMarks()].currentAt = max(entryMarks[player]?.currentAt ?? Epoch(rawValue: 0), generation)
         case .entryRemoved(let player, let generation):
             entryMarks[player, default: EntryMarks()].retiredThrough = max(entryMarks[player]?.retiredThrough ?? Epoch(rawValue: 0), generation)
-        case .entriesCleared(let through):
-            entryFloor = max(entryFloor, through)
+        case .entriesCleared:
+            entriesClearedForGood = true
         }
     }
 

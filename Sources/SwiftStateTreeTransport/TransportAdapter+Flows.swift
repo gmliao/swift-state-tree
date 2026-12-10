@@ -56,8 +56,8 @@ package struct AdapterAccess {
     }
 
     /// A registration's checks after the keeper's read (`registerCheck`, #546 B3-1).
-    package func registerCheck(_ item: MembershipItem, read: KeeperEntryRead) -> RegisterPlan {
-        adapter.assumeIsolated { $0.registerCheck(item, read: read) }
+    package func registerCheck(_ item: MembershipItem, read: KeeperEntryRead, noticeTicket: UInt64?) -> RegisterPlan {
+        adapter.assumeIsolated { $0.registerCheck(item, read: read, noticeTicket: noticeTicket) }
     }
 
     /// A registration's bind after the transport's answer (`registerBind`, rows c and e):
@@ -113,6 +113,9 @@ package final class AdapterFlowBehavior: Sendable {
     let holds = AdapterHoldBox()
     /// The membership items' boxes, which their flows' last worker reaches.
     let membershipItems = MembershipItems()
+    /// Row c's entry notice sink (#546; Review on #1269): here so the core can recover it when it
+    /// takes its mailbox (`AdapterMachine.handleMail`). The adapter installs it on the keeper.
+    let entryNoticeSink = KeeperEntryNoticeSink()
     #if DEBUG
     /// Tests: what a `.nestedEntryProbe` step runs (`TransportAdapter.nestedEntryProbeForTesting`).
     private let nestedEntryProbe = Mutex<(@Sendable () -> Void)?>(nil)
@@ -134,7 +137,7 @@ package final class AdapterFlowBehavior: Sendable {
         let items = membershipItems
         membershipItemStart = set.add(Self.membershipItem(items: items, holds: holds))
         disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
-        registerStart = set.add(Self.register(keeper: keeper, transport: transport, holds: holds))
+        registerStart = set.add(Self.register(keeper: keeper, transport: transport, holds: holds, notices: entryNoticeSink))
         definitions = set.definitions
     }
 
@@ -264,7 +267,7 @@ extension AdapterFlowBehavior {
     /// The interim exception to the reentrancy rule, as the leave chain's: the workers resume
     /// after an await and act on actor state, fenced, until the §2.4 state moves into the model.
     static func register(
-        keeper: any AdapterKeeperPort, transport: any Transport, holds: AdapterHoldBox
+        keeper: any AdapterKeeperPort, transport: any Transport, holds: AdapterHoldBox, notices: KeeperEntryNoticeSink
     ) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.register, call: MembershipItem.self), holds: holds)
             .prepare("read", resolving: RegisterPlan.self, yields: RegisterPlan.self) { _, gated in gated.value } run: { item, worker in
@@ -272,9 +275,12 @@ extension AdapterFlowBehavior {
                                         proceeds: false, entryGeneration: nil, lastIssued: Epoch(rawValue: 0),
                                         acceptedGeneration: item.generation)
                 guard let playerID = item.playerID else { return none }
+                // The sink's ticket before the keeper read: the bind needs it still current, so
+                // a read from before a gap in the notices (a rebind, an overflow) never binds.
+                let noticeTicket = notices.ticket
                 let read = await keeper.entryRead(for: playerID)
                 await holds.at(.registrationAfterKeeperRead)
-                return await worker.act { access in access.registerCheck(item, read: read) } ?? none
+                return await worker.act { access in access.registerCheck(item, read: read, noticeTicket: noticeTicket) } ?? none
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
             .prepare("transport", resolving: RegisterPlan.self, yields: RegisterPlan.self) { _, plan in plan } run: { plan, _ in
                 guard plan.proceeds else { return plan }

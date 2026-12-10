@@ -239,7 +239,7 @@ extension TransportAdapter {
     /// core can't step the mailbox meanwhile), until one is refused. Returns how many went in.
     fileprivate func fillEntryNoticesUntilRefused(limit: Int) -> Int {
         var posted = 0
-        while !entryNoticeSink.hasFailed, posted < limit {
+        while entryNoticeSink.phase == .live, posted < limit {
             entryNoticeSink.post(.removed(PlayerID("junk-\(posted)"), Epoch(rawValue: 1)))
             posted += 1
         }
@@ -321,30 +321,88 @@ struct AdapterEntryNoticeSinkTests {
         #expect(await f.transport.playerSessionsForTesting(player).isEmpty)
     }
 
-    /// MF3: a keeper has one live sink. A keeper rebound to a new adapter (a supported attach,
-    /// `TransportAdapterRequestedSyncTurnTests`) gives the new adapter the slot; the replaced
-    /// adapter no longer hears the keeper's notices, so its fence fails closed and it binds
-    /// nothing it can't fence. The new adapter binds.
-    @Test("A second adapter on the keeper takes the notices; the first one fences closed")
-    func secondAdapterFenceFailsClosed() async throws {
+    /// r2 MF1: the land's clear is terminal. A read that found no entry on a land nobody joined
+    /// (`0 == 0`) is held across the clear and refused at its bind.
+    @Test("A land's clear refuses a registration that read no entry, before the destroy notification")
+    func shutdownClearRefusesAbsentEntryRegistrationBeforeDestroy() async throws {
         let f = await LateRegistrationFixture()
-        #expect(!f.adapter.entryNoticeSink.hasFailed)
-        let second = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
-        #expect(!second.entryNoticeSink.hasFailed)
-        #expect(f.adapter.entryNoticeSink.hasFailed, "the replaced adapter still fences open")
-        #expect(f.keeper.entryNoticeSinkReplacements == 1)
-        try await f.keeperJoin(s1, c1, as: player)
-        await f.adapter.onConnect(sessionID: s1, clientID: c1)
-        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil) == .refused(.entryReplaced))
+        await f.connect(s1)
+        let gate = await f.holdAfterRead()
+        defer { gate.open() }
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        await f.keeper.markDrainingForTesting(cause: .forceShutdown)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
-        await second.onConnect(sessionID: s1, clientID: c1)
-        #expect(await second.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil) == .registered)
+        #expect(await f.transport.playerSessionsForTesting(player).isEmpty)
     }
 
-    /// MF4: a notice the full mailbox refused may have been the retirement of the entry a
-    /// registration read. The sink fails closed, and the bind refuses from then on.
-    @Test("A refused notice fails the fence closed: a full mailbox can't revive a retired entry")
-    func mailboxOverflowCannotReviveRetiredEntry() async throws {
+    /// r2 MF2: an adapter built for a keeper that already has a bound adapter's sink doesn't
+    /// disable it: its own install is refused, and it stays unbound until the keeper binds it.
+    @Test("An unattached second adapter doesn't disable the bound adapter's registrations")
+    func unattachedSecondAdapterDoesNotDisableOwner() async throws {
+        let f = await LateRegistrationFixture()
+        let second = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
+        #expect(f.adapter.entryNoticeSink.phase == .live)
+        #expect(second.entryNoticeSink.phase == .unbound)
+        #expect(f.keeper.entryNoticeSinkReplacements == 0)
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .registered)
+        // The unbound adapter hears no notice, so it binds nothing.
+        await second.onConnect(sessionID: s1, clientID: c1)
+        #expect(await second.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil) == .refused(.entryReplaced))
+    }
+
+    /// r2 MF2: the sink follows the keeper's binding. A → B → A: B's attach replaces A's sink, and
+    /// A's re-attach makes it current again under a new generation, so A registers; a read A
+    /// took while B was bound refuses.
+    @Test("A registration follows the keeper's binding across a rebind (A, then B, then A)")
+    func registrationFollowsKeeperBindingAcrossARebind() async throws {
+        let f = await LateRegistrationFixture()
+        let b = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        await f.keeper.setTransport(b)
+        #expect(f.adapter.entryNoticeSink.phase == .replaced)
+        #expect(b.entryNoticeSink.phase == .live)
+        #expect(f.keeper.entryNoticeSinkReplacements == 1)
+        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .refused(.entryReplaced))
+        await f.keeper.setTransport(f.adapter)
+        #expect(f.adapter.entryNoticeSink.phase == .live)
+        #expect(b.entryNoticeSink.phase == .replaced)
+        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .registered)
+        #expect(await f.adapter.membershipSessionIDs(for: player) == [s1])
+    }
+
+    /// r2 MF2: a registration whose read was taken before a rebind refuses, even when the keeper
+    /// is back on its adapter by the bind (the generation moved twice).
+    @Test("A read taken before A → B → A refuses at its bind")
+    func readBeforeARebindRefuses() async throws {
+        let f = await LateRegistrationFixture()
+        let b = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        let gate = await f.holdAfterRead()
+        defer { gate.open() }
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        await f.keeper.setTransport(b)
+        await f.keeper.setTransport(f.adapter)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+    }
+
+    /// r2 MF2 (r1 MF4): a notice the full mailbox refused may have been the retirement of the
+    /// entry a registration read. The overflow refuses that read at its bind; the core recovers
+    /// the sink when it takes its mailbox, and a fresh read binds.
+    @Test("An overflow refuses a read from before it, and a fresh read after the recovery binds")
+    func overflowRecoversForFreshReadsOnly() async throws {
         let f = await LateRegistrationFixture()
         await f.connect(s1)
         try await f.keeperJoin(s1, c1, as: player)
@@ -355,9 +413,10 @@ struct AdapterEntryNoticeSinkTests {
         }
         #expect(await gate.waitForArrivals(1))
         let posted = await f.adapter.fillEntryNoticesUntilRefused(limit: 1 << 16)
-        #expect(f.adapter.entryNoticeSink.hasFailed, "no notice was refused after \(posted)")
+        #expect(f.adapter.entryNoticeSink.phase == .overflowed, "no notice was refused after \(posted)")
         gate.open()
         #expect(await registration.value == .refused(.entryReplaced))
-        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(f.adapter.entryNoticeSink.phase == .live, "the core took its mailbox and didn't recover the sink")
+        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .registered)
     }
 }

@@ -124,12 +124,12 @@ package actor TransportAdapter: TransportDelegate {
     package let core: TurnCore<AdapterMachine>
     /// The core's mailbox, for the keeper's entry notices (#546 row c, `post`).
     package nonisolated let mailbox: TurnMailbox<AdapterMachine.Mail>?
-    /// The keeper's entry notices' sink (#546 row c; Review on #1269), installed on the keeper at
-    /// init: it posts to the core's mailbox. It fails closed (`hasFailed`) when a notice was
-    /// refused (a full mailbox) or a later adapter for the same keeper replaced it, and row c's
-    /// fence then refuses every binding: a second adapter built for the same keeper disables
-    /// this one's registrations (they refuse with `.entryReplaced`).
-    package nonisolated let entryNoticeSink = KeeperEntryNoticeSink()
+    /// The keeper's entry notices' sink (#546 row c; Review on #1269), held by the machine's
+    /// behavior (its core recovers it from an overflow when it takes its mailbox). Installed at
+    /// init into an empty keeper slot, and on each binding change to this adapter; it posts to
+    /// the core's mailbox. A registration's bind needs the ticket it took before its keeper read
+    /// to be still current (`KeeperEntryNoticeSink`).
+    package nonisolated var entryNoticeSink: KeeperEntryNoticeSink { flowBehavior.entryNoticeSink }
     /// The core's clock (`init(clock:)`), which the lag decisions read (B2-D6): the machine's lag
     /// steps read it as `turn.now`, and the plan's classification here.
     private let coreClock: any TurnClock
@@ -1373,17 +1373,28 @@ package actor TransportAdapter: TransportDelegate {
         }
         // Row c's notices reach this core from the keeper's steps, attached or not. Weak: the
         // keeper's slot outlives no adapter it would keep alive.
-        entryNoticeSink.setDeliver { [weak self] notice in
+        let noticeLogger = logger
+        entryNoticeSink.setDeliver({ [weak self] notice in
             guard let self else { return false }
             switch notice {
             case .inserted(let player, let generation): return self.post(.entryInserted(player, generation))
             case .removed(let player, let generation): return self.post(.entryRemoved(player, generation))
-            case .cleared(let through): return self.post(.entriesCleared(through: through))
+            case .cleared: return self.post(.entriesCleared)
             }
-        }
+        }, report: { event in
+            switch event {
+            case .overflowed:
+                noticeLogger?.warning("A keeper entry notice was refused (the adapter core's mailbox is full): registrations refuse until the core takes its mailbox", metadata: [
+                    "landID": .string(landID),
+                ])
+            case .recovered:
+                noticeLogger?.warning("Entry notices recovered after an overflow: registrations that read the keeper before it refuse; fresh ones bind", metadata: [
+                    "landID": .string(landID),
+                ])
+            }
+        })
         if !keeper.installEntryNoticeSink(entryNoticeSink) {
-            entryNoticeSink.failClosed()
-            self.logger.warning("The keeper has another adapter's entry notice sink: this adapter's registrations fence closed", metadata: [
+            self.logger.info("The keeper has another adapter's entry notice sink: this adapter's registrations refuse until the keeper binds it", metadata: [
                 "landID": .string(landID),
             ])
         }
@@ -1747,18 +1758,19 @@ package actor TransportAdapter: TransportDelegate {
     /// Row c's fence (#546): a read of `entry` (nil: none, when the last issue was `lastIssued`)
     /// still binds by the core's marks. A query: it takes the core's mailbox first, so every
     /// keeper notice posted before this call is counted. A refused query (the core's end) refuses.
-    func entryReadBinds(_ playerID: PlayerID, entry: Epoch?, lastIssued: Epoch) -> Bool {
-        // A notice may have been lost (a full mailbox, no sink on the keeper): refuse.
-        guard !entryNoticeSink.hasFailed else { return false }
+    func entryReadBinds(_ playerID: PlayerID, entry: Epoch?, lastIssued: Epoch, noticeTicket: UInt64?) -> Bool {
         guard case .applied(let binds) = query(.entryReadBinds(playerID, entry: entry, lastIssued: lastIssued)) else { return false }
-        return binds
+        // After the query, which took the mailbox (and so may have recovered an overflow, a new
+        // generation): the sink must still be current under the ticket taken before the read.
+        // Not current: a notice may have been lost, or the keeper binds another adapter.
+        return binds && entryNoticeSink.isCurrent(noticeTicket)
     }
 
     /// A registration's checks after the keeper's read, in the chain's `read` link (a fenced act;
     /// #546 B3-1). Writes nothing for the binding: a refusal closes the session and counts, as
     /// before. Proceeds only with the ticket current, no join of the session in flight, an entry
     /// that doesn't name another session, and row c's marks passing.
-    func registerCheck(_ item: MembershipItem, read: KeeperEntryRead) -> RegisterPlan {
+    func registerCheck(_ item: MembershipItem, read: KeeperEntryRead, noticeTicket: UInt64?) -> RegisterPlan {
         let sessionID = item.session
         let playerID = item.playerID ?? PlayerID("")
         let clientID = item.clientID ?? ClientID("")
@@ -1766,6 +1778,7 @@ package actor TransportAdapter: TransportDelegate {
         var plan = RegisterPlan(itemID: item.id, sessionID: sessionID, playerID: playerID, proceeds: false,
                                 entryGeneration: read.entry?.generation, lastIssued: read.lastIssued,
                                 acceptedGeneration: acceptedConnectionGeneration)
+        plan.noticeTicket = noticeTicket
         // A teardown, or the session's disconnect, ended the ticket: the land (or the session) is
         // gone, and the registration neither refuses nor registers. A registration ahead of this
         // one that rebound the session renewed the ticket instead of ending it: this one goes on
@@ -1794,7 +1807,7 @@ package actor TransportAdapter: TransportDelegate {
         // Row c's marks first (Review on #1269): the read and this check are separate segments,
         // so a keeper takeover can land between them. A stale read refuses as `.entryReplaced`
         // and closes nothing; only a current read that names another session closes it.
-        guard noteRegistrationMarks(playerID, sessionID, entry: read.entry?.generation, lastIssued: read.lastIssued) else {
+        guard noteRegistrationMarks(playerID, sessionID, entry: read.entry?.generation, lastIssued: read.lastIssued, noticeTicket: noticeTicket) else {
             pendingRegistrations[item.id]?.outcome = .refused(.entryReplaced)
             return plan
         }
@@ -1829,8 +1842,8 @@ package actor TransportAdapter: TransportDelegate {
     /// Row c's fence for a registration, counted and logged when it refuses. A refused
     /// registration isn't closed: the entry it read is gone, and the session may be the newer
     /// entry's (a keeper rejoin), which a later registration binds.
-    private func noteRegistrationMarks(_ playerID: PlayerID, _ sessionID: SessionID, entry: Epoch?, lastIssued: Epoch) -> Bool {
-        guard entryReadBinds(playerID, entry: entry, lastIssued: lastIssued) else {
+    private func noteRegistrationMarks(_ playerID: PlayerID, _ sessionID: SessionID, entry: Epoch?, lastIssued: Epoch, noticeTicket: UInt64?) -> Bool {
+        guard entryReadBinds(playerID, entry: entry, lastIssued: lastIssued, noticeTicket: noticeTicket) else {
             staleRegistrationRefusals += 1
             let marks = core.read { $0.entryMarks[playerID] } ?? EntryMarks()
             logger.warning("Registration refused: the entry it read was retired or replaced since", metadata: [
@@ -1874,7 +1887,7 @@ package actor TransportAdapter: TransportDelegate {
             pendingRegistrations[plan.itemID]?.outcome = .refused(.connectionNotLive)
             return false
         }
-        guard noteRegistrationMarks(playerID, sessionID, entry: plan.entryGeneration, lastIssued: plan.lastIssued) else {
+        guard noteRegistrationMarks(playerID, sessionID, entry: plan.entryGeneration, lastIssued: plan.lastIssued, noticeTicket: plan.noticeTicket) else {
             pendingRegistrations[plan.itemID]?.outcome = .refused(.entryReplaced)
             return mapped
         }

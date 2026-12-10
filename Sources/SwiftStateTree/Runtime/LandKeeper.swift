@@ -1270,24 +1270,19 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         return model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) }
     }
 
+    /// `AdapterKeeperPort.installEntryNoticeSink`: an adapter's init installs its sink only into
+    /// an empty slot (Review on #1269: building an adapter never disables the bound one). False:
+    /// the sink stays unbound until a binding change binds its adapter.
+    package nonisolated func installEntryNoticeSink(_ sink: KeeperEntryNoticeSink) -> Bool {
+        behavior.entryNotices.installIfEmpty(sink)
+    }
+
+    /// How many binding changes replaced another adapter's entry notice sink.
+    package nonisolated var entryNoticeSinkReplacements: Int { behavior.entryNotices.replacements }
+
     /// The player's entry, as `entrySession(for:)`, and the last entry generation issued in the
     /// land, from one synchronous read (#546 row c: an absent entry binds only while the adapter
     /// knows no entry of the player above it).
-    /// `AdapterKeeperPort.installEntryNoticeSink`: the keeper's one sink, in its behavior's slot.
-    /// A replaced live sink is logged: building an adapter changed another's behavior.
-    package nonisolated func installEntryNoticeSink(_ sink: KeeperEntryNoticeSink) -> Bool {
-        if behavior.entryNotices.install(sink) {
-            behavior.logger.debug("Entry notice sink replaced: the earlier adapter's registrations now refuse (.entryReplaced)", metadata: [
-                "replacements": .stringConvertible(behavior.entryNotices.replacements),
-            ])
-        }
-        return true
-    }
-
-    /// How many entry notice sink installs replaced a live one (each disabled an earlier
-    /// adapter's registrations).
-    package nonisolated var entryNoticeSinkReplacements: Int { behavior.entryNotices.replacements }
-
     package func entryRead(for playerID: PlayerID) -> KeeperEntryRead {
         if let liveTurns {
             let read = forwardSync(to: liveTurns) { $0.entryRead(for: playerID) }
@@ -5409,11 +5404,22 @@ extension KeeperModel {
 
     /// J3: the insert, after the kick if there was one, the reservation's end, and the OnJoin
     /// request. Without an OnJoin input the admission follows (J3a).
+    /// Row c (#1269): a binding change installs the bound adapter's entry notice sink, if the
+    /// port owns one (`KeeperEntryNoticeSinkOwner`); the sink it replaces is no longer current.
+    func bindEntryNoticeSink(_ behavior: KeeperBehavior, of port: any LandKeeperTransport) {
+        guard behavior.config.mode == .live, let owner = port as? any KeeperEntryNoticeSinkOwner else { return }
+        if behavior.entryNotices.bind(owner.entryNoticeSink) { // lint-allow: bare-port: a package requirement whose one conformer (TransportAdapter) answers a stored reference; no host code runs
+            behavior.logger.debug("Entry notice sink replaced by the bound adapter's: the earlier adapter's registrations refuse (.entryReplaced)", metadata: [
+                "replacements": .stringConvertible(behavior.entryNotices.replacements),
+            ])
+        }
+    }
+
     /// Row c's land-wide notice (#546): every entry was cleared in this step (the land's shutdown
     /// or failure). A live keeper only; a re-evaluation keeper has no adapter.
     func noteEntriesCleared(_ behavior: KeeperBehavior) {
         guard behavior.config.mode == .live else { return }
-        behavior.entryNotices.post(.cleared(through: entryGenerations.lastIssued))
+        behavior.entryNotices.post(.cleared)
     }
 
     mutating func joinInsert(
@@ -6010,7 +6016,7 @@ extension KeeperModel {
     }
 
     /// `bindSyncRequester` on the model a turn body holds.
-    mutating func bindSyncRequester(_ side: KeeperTurnSide, _ port: any LandKeeperTransport) -> Bool {
+    mutating func bindSyncRequester(_ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ port: any LandKeeperTransport) -> Bool {
         let identity = ObjectIdentifier(port as AnyObject)
         if let transport = side.attachedTransport {
             return ObjectIdentifier(transport as AnyObject) == identity
@@ -6021,6 +6027,8 @@ extension KeeperModel {
         }
         side.sharedBoundRequester.object = port as AnyObject
         syncBinding.rebind()
+        // Row c (#1269): the bound requester's entry notice sink is the keeper's from now on.
+        bindEntryNoticeSink(behavior, of: port)
         return true
     }
 
@@ -7802,7 +7810,7 @@ extension KeeperModel {
         guard runsInTurn, let settlePort = port as? any LandKeeperSettlePort, isSyncPort(side, port) else {
             return .refused(.notCurrent)
         }
-        _ = bindSyncRequester(side, port)
+        _ = bindSyncRequester(behavior, side, port)
         side.probe?("turn-begin")
         inTurnSyncTurnKind = .syncOnly
         defer { inTurnSyncTurnKind = .tick }

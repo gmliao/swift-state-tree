@@ -81,6 +81,9 @@ package struct RegisterPlan: FlowValue, Equatable {
     package var mappedGeneration: UInt64?
     /// Whether the transport was asked (a `WebSocketTransport`).
     package var transportAsked: Bool
+    /// The entry notice sink's ticket, taken before the keeper read (`KeeperEntryNoticeSink`);
+    /// the bind needs it still current.
+    package var noticeTicket: UInt64?
 
     package init(itemID: UInt64, sessionID: SessionID, playerID: PlayerID, proceeds: Bool, entryGeneration: Epoch?,
                  lastIssued: Epoch, acceptedGeneration: UInt64?) {
@@ -94,6 +97,7 @@ package struct RegisterPlan: FlowValue, Equatable {
         self.acceptedByTransport = nil
         self.mappedGeneration = nil
         self.transportAsked = false
+        self.noticeTicket = nil
     }
 }
 
@@ -133,12 +137,11 @@ package struct EntryMarks: Equatable {
 
     /// A read of entry `m` binds only if `m > retiredThrough && m >= currentAt`; a read that
     /// found none, when the last issue was `h`, only if no entry of the player above `h` was
-    /// inserted or removed since (`currentAt <= h && retiredThrough <= h`). `retiredThrough`
-    /// counts as at least the land-wide `floor` (the land's clear).
-    package func binds(entry: Epoch?, lastIssued: Epoch, floor: Epoch = Epoch(rawValue: 0)) -> Bool {
-        let retired = max(retiredThrough, floor)
-        if let m = entry { return m > retired && m >= currentAt }
-        return currentAt <= lastIssued && retired <= lastIssued
+    /// inserted or removed since (`currentAt <= h && retiredThrough <= h`). The land's clear is
+    /// terminal and refuses every read (`AdapterMachine.entriesClearedForGood`).
+    package func binds(entry: Epoch?, lastIssued: Epoch) -> Bool {
+        if let m = entry { return m > retiredThrough && m >= currentAt }
+        return currentAt <= lastIssued && retiredThrough <= lastIssued
     }
 }
 
