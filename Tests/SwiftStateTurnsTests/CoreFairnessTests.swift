@@ -51,18 +51,22 @@ struct CoreFairnessTests {
             chain.oracle.noteStopSent()
             await chain.send(SelfChainMachine.Input.stop)
         }
-        // The stopper is cancelled on every exit, so a failing run doesn't leave it parked in its
-        // sleep. A stopper already past its sleep can still send; that send arrives after the
-        // terminal step and changes nothing.
-        defer { stopper.cancel() }
+        // The stopper is cancelled and awaited on every exit (a `defer` can't await), so a failing
+        // run doesn't leave it parked in its sleep and no task outlives the test. A stopper
+        // already past its sleep can still send; that send arrives after the terminal step and
+        // changes nothing, and awaiting it keeps it from arriving after the test returned.
         guard await settled(run) else {
             Issue.record("\(via): the chain's start was refused or never answered")
+            stopper.cancel()
+            _ = await stopper.value
             return
         }
         let steps = await chain.steps
         #expect(steps > 0)
         Self.expectSite(via, await chain.ownJobStarts)
         chain.oracle.verdict("\(via)", stopped: await chain.stopped == .stop, steps: steps, grace: Self.grace)
+        stopper.cancel()
+        _ = await stopper.value
     }
 
     /// The run used no site but its path's (plan S-3, D11): the stop is a send, not an own job,
