@@ -108,7 +108,7 @@ extension KeeperModel {
 
     /// No keeper flow holds anything yet: the join's reservation is released here once 5b's
     /// flow takes one.
-    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID) {
+    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call _: any FlowValue) {
         preconditionFailure("#954: no keeper flow acquires a hold yet (\(hold), \(instance))")
     }
 

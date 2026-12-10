@@ -203,8 +203,9 @@ package struct AdapterMachine: FlowHost {
             // A request of an older epoch (stopped or restarted since it was queued) begins
             // nothing, as the tick and the after-pass ignore one (Review on #1236).
             if epoch == lagTimerEpoch, !lagSyncLive(epoch: epoch) {
-                flowBegin(turn.behavior.lagSyncStart, value: epoch, &turn)
-                lagSyncEpochs[FlowInstanceID(raw: flows.nextInstance)] = epoch
+                if let begun = flowBegin(turn.behavior.lagSyncStart, value: epoch, &turn).begun {
+                    lagSyncEpochs[begun] = epoch
+                }
                 pruneLagSyncEpochs()
             }
         case .endLagSyncs:
@@ -388,8 +389,11 @@ package struct AdapterMachine: FlowHost {
     package func flowIsDraining(_: AdapterFlowBehavior) -> Bool { false }
     package func flowFinalCheck(_: AdapterFlowBehavior) -> String? { nil }
     package func flowCallerFlag(_: InputID, _: AdapterFlowBehavior) -> Bool { false }
-    package mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID) {
-        releaseMembershipLane(hold, of: instance)
+    package mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call: any FlowValue) {
+        // The begin's value is the item (#1266): no table lookup, so an exit in the begin's own
+        // step, before the host could bind the instance, still frees its lane.
+        guard let item = call as? MembershipItem else { return }
+        releaseMembershipLane(hold, of: item)
     }
     package mutating func flowAppendInputTurn(_: UInt64) {}
     package mutating func flowTakePendingInputTurns() -> [UInt64] { [] }

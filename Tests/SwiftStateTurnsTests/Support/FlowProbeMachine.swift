@@ -137,11 +137,15 @@ struct FlowProbeMachine: FlowHost {
     var pendingLand: [UInt64] = []
     /// The reservation a link's apply takes (`acquires: "reservation"`); every release lowers it.
     var reservations: Int = 0
+    /// The host's generation a fenced flow reads (#1266).
+    var epoch: UInt64 = 0
     /// What the commit links wrote (a join's insert).
     var committed: [Int] = []
     var log: [String] = []
     /// Whether each hold release ran in a step's part 3 (`FlowTripwire.isCommitting`, #1239).
     var releasesInPartThree: [Bool] = []
+    /// The begin value each release forward received (#1266), as text.
+    var releaseCalls: [String] = []
     /// Each abandonment the host stepped, and whether the flow engine took it ("flow") or left it
     /// to the host ("host").
     var abandonments: [String] = []
@@ -281,8 +285,9 @@ struct FlowProbeMachine: FlowHost {
         return behavior.board.isCancelled(caller)
     }
     func flowFinalCheck(_ behavior: ProbeBehavior) -> String? { behavior.board.landFailure }
-    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID) {
+    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call: any FlowValue) {
         reservations -= 1
+        releaseCalls.append("\(instance) \(call)")
         log.append("release \(hold) \(instance)")
         releasesInPartThree.append(FlowTripwire.isCommitting)
     }

@@ -129,7 +129,7 @@ struct HostWaiterMachine: FlowHost {
     func flowIsDraining(_: Behavior) -> Bool { false }
     func flowFinalCheck(_ behavior: HostWaiterFlags) -> String? { behavior.landFailure }
     func flowCallerFlag(_ caller: InputID, _ behavior: HostWaiterFlags) -> Bool { behavior.isCancelled(caller) }
-    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID, call _: any FlowValue) {}
     mutating func flowAppendInputTurn(_: UInt64) {}
     mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
 }

@@ -722,7 +722,7 @@ struct FlowPartThreeTests {
     func stagingIndexesFromTheSecondExit() {
         var staging = FlowStaging<MeteredFlowMachine>()
         let ids = (1...3).map { FlowInstanceID(raw: $0) }
-        let record = FlowRecord<MeteredFlowMachine>(definition: 1, link: 0, value: 7)
+        let record = FlowRecord<MeteredFlowMachine>(definition: 1, link: 0, value: 7, call: 7)
         #expect(!staging.hasRemoved(ids[0]))
         staging.remove(ids[0], record)
         // One exit: the array answers, and nothing was allocated for the set.
