@@ -1,0 +1,50 @@
+# commit 1e60b8f31f582031bf137925c8fdb80c1de3eb35 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac; read-only (grep over Sources/)
+4618:        if let failure = outputGate.failure {
+5076:        if let failure = outputGate.failure {
+2038:        let deadline = joinDeadline ?? JoinTimeoutConfig.budget.map { ContinuousClock.now + $0 }
+3188:            let decodeStart = ContinuousClock.now
+3193:                let decodeElapsed = ContinuousClock.now - decodeStart
+4602:        let planStart: ContinuousClock.Instant? = profiler != nil ? ContinuousClock.now : nil
+4628:            recordEncodeSample(ContinuousClock.now - planStart)
+4635:        let now = ContinuousClock.now
+4866:        let now = ContinuousClock.now
+5250:        let extractStart: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+5273:        let extractEnd: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+5291:        let broadcastEnd: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+5322:            let perPlayerStart: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+5340:            if let perPlayerStart { perPlayerTime = ContinuousClock.now - perPlayerStart }
+5342:            let perPlayerStart: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+5361:            if let perPlayerStart { perPlayerTime = ContinuousClock.now - perPlayerStart }
+6306:            let handleStart = ContinuousClock.now
+7201:        let deadline = ContinuousClock.now + debugFreezeState.settleDeadline
+7263:        let remaining = deadline - ContinuousClock.now
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:733:    /// player mapping is current. Written after the sync commit in progress (`logAfterCommit`):
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:738:        logAfterCommit {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:876:    /// The log lines of the sync commit in progress, emitted when it ends (`logAfterCommit`);
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2125:    func logAfterCommit(_ emit: @escaping () -> Void) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2147:        logAfterCommit {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2271:        logAfterCommit { [logger] in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4496:        logAfterCommit {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4556:            logAfterCommit { log.logSyncLagCloseDecided(sessionID: sessionID, code: code) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4870:        logAfterCommit {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5048:    /// included, are emitted after it (`logAfterCommit`).
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:59:    /// (`logAfterCommit`, #1105).
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:61:        let enqueued = outboundWriter.enqueue(frames, isSyncCycle: isSyncCycle, log: { logAfterCommit($0) })
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:70:        logAfterCommit {
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:81:            logAfterCommit {
+13:public final class TransportProfilerCounters: Sendable {
+FlowTripwire/isCommitting in Sources/SwiftStateTurns: 0 files
+part-3 callees, direct logger lines outside logAfterCommit:
+  recordSyncStream (TA:4699): none
+  holdEvents (TA:4926): none
+  noteEventsDroppedForJoiningSessions (TA:4863): none
+  targetedEventsForJoiningSessions (TA:4883): none
+  noteSessionJoined (TA:735): none
+  startSyncLagTracking (TA:4206): none
+  applySyncLag (TA:4436): none
+  startInboundDrain (TA:589): none
+  failInTurnJoin (TA:2136): none
+  discardHeldEvents (TA:4976): none
+  discardDeferredInbound (TA:4956): none
+  lagQuery (TA:4032): none
