@@ -139,6 +139,8 @@ A held owner ahead (s1's disconnect held at the keeper's leave), as in `Registra
 
 ## Probes
 
+Probes: none — rev 1 changes only which instance R1 picks (one item key instead of the session's starts; the end itself is A1's, verified), adds cases R1-e, R1-f, R2-d and R2-e, which run red first, and states `joinDeadline`'s conversion through #1302's `TransportAdapter.nanoseconds` and `TurnInstant + Duration`, which #1302's tests cover (`hugeDurationClamps`, `farFutureDeadlineWaits`, `passedInstantExpiresAtFiling`).
+
 Throwaway branch `probe/1295-join-start-end` (`9f442e4b`, on main `1dcf935f`, never merged). It adds `flowEnd(where:skippingCommitted:)`, roughly as §1 describes, and a probe query that ends a session's join starts not yet granted. The raw lines are in `Notes/plans/probes/2026-12-11-join-start-end/P1-P2-A1-A2-flow-end.out`, and the source and diff in `Notes/plans/probes/2026-12-11-join-start-end/P1-P2-A1-A2-flow-end.swift`.
 
 - **P1: a pick before its commit ends (verified).** An instance parked at a gate: `answer=landShuttingDown`, reservations 1→0, no record left.
