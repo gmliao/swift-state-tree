@@ -7,7 +7,7 @@ bin="$(swift build --show-bin-path)"
 name="$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -c 'A-Za-z0-9_\n' '_')"
 dir=scripts/must-not-compile/flows
 for snippet in "$dir"/act-*.swift; do
-    out="$(xcrun swiftc -swift-version 6 -emit-sil -wmo -module-name FlowSnippet -package-name "$name" -I "$bin" \
+    out="$(swiftc -swift-version 6 -emit-sil -wmo -module-name FlowSnippet -package-name "$name" -I "$bin" \
         "$dir/Prelude.swift" "$snippet" -o /dev/null 2>&1)"
     rc=$?
     first="$(sed -E $'s/\x1b\\[[0-9;]*m//g' <<<"$out" | grep 'error:' | head -1 | sed 's/.*error: //')"

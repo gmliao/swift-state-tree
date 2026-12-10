@@ -9,7 +9,7 @@
 # Two sets: the snippets in scripts/must-not-compile/ build against SwiftStateTree (Swift 5 mode),
 # and those in scripts/must-not-compile/turns/ against SwiftStateTurns (Swift 6 mode, with their
 # own Prelude.swift). A third set, scripts/must-not-compile/flows/, checks the flow engine's
-# `package` API (a worker's act, D-A1): a package that depends on this one by path can't see
+# `package` API (a worker's act, D64): a package that depends on this one by path can't see
 # `package` declarations, so its snippets are compiled with swiftc against the modules the
 # library build left, under this repository's package name, with SIL diagnostics on
 # (`-emit-sil -wmo`: the region-isolation checks are a SIL pass, which `-typecheck` skips).
@@ -187,8 +187,8 @@ if [[ ${#module_dirs[@]} -eq 0 ]]; then
     echo "must-not-compile: the library build left no SwiftStateTurns.swiftmodule in $products"
     exit 1
 fi
+# The toolchain on PATH, the one `swift build` above used (not `xcrun`, which may pick another).
 swiftc_command=(swiftc)
-if command -v xcrun >/dev/null 2>&1; then swiftc_command=(xcrun swiftc); fi
 for snippet in "${flow_snippets[@]}"; do
     # As in the other sets, a snippet that must compile must compile without a warning.
     strict=()

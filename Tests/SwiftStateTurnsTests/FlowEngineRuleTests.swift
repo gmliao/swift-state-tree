@@ -2125,6 +2125,8 @@ extension FlowEngineRuleTests {
         let worker = try #require(kept.worker)
         #expect(await worker.act { access in access.isOn(actor) } == true, "the body's access isn't the host's")
         #expect(await worker.act { access in access.committed } == [], "the access didn't read the host's model")
+        #expect(await worker.act { access in Mirror(reflecting: copy access).children.isEmpty } == true,
+                "the access's mirror hands out its stored actor")
         let none: Int?? = await worker.act { _ in Int?.none }
         #expect(none == .some(nil), "a body's nil read as a refusal")
         #expect(await actor.staleActsRefused == 0)

@@ -1,5 +1,5 @@
 // Shared by every snippet in this directory (`scripts/check-must-not-compile.sh`, the flows set):
-// a host's access as a flow host writes one (D-A1), and the worker that hands it to a body.
+// a host's access as a flow host writes one (D64), and the worker that hands it to a body.
 // The snippets are generic over the machine, so none builds a host: each takes a worker whose
 // machine's access is `SnippetAccess`.
 import Synchronization

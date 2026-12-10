@@ -28,7 +28,7 @@
 //                    one `.` qualifier; the tests decide, so don't tune one to match the other.
 //                    Files read: Sources/, Tests/, Examples/ and Benchmarks/.
 //   flow-act         no `nonisolated(unsafe)` or `@unchecked Sendable` in a flow worker's body
-//                    (D-A1): the closures of a call to `act` (its trailing closures and closure
+//                    (D64): the closures of a call to `act` (its trailing closures and closure
 //                    arguments, `act(before:)`'s hold included), a closure passed as a `run:`
 //                    argument, and the closure that initializes a binding typed `FlowRun<…>`,
 //                    nested closures and local types included. The worker's access is
@@ -39,6 +39,16 @@
 //                    it. A `run` passed by name is read where its closure is written only when
 //                    that binding is typed `FlowRun<…>`. Everywhere, core included; no allow
 //                    marker covers it; no copy in the script.
+//                    Other shapes it doesn't read: a worker written as a named function
+//                    (`run: work`), a helper the body calls, and a closure stored unannotated and
+//                    passed later.
+//   flow-access      every flow access type (D64) carries `@available(*, unavailable)
+//                    extension T: Sendable {}` in some file: a struct that holds only an actor
+//                    is `Sendable` without it, and the compiler's region checks then let the
+//                    access out of the body. An access type is the right side of a `typealias
+//                    FlowAccess =` or `typealias Access =`, or the `borrowing` parameter type of
+//                    a `withAccess` outside a protocol; `Never` (no access) is skipped. Names
+//                    are compared as spelled, by last component. No allow marker covers it.
 //   isolated         no `assumeIsolated` outside the boundary files listed below, and no more
 //                    calls in a listed file than its count.
 //   unchecked-state  every stored var of TurnCore carries `@exclusivity(unchecked)` under
@@ -114,7 +124,7 @@ enum TurnRulesLint {
     static let isolatedBoundaries: [Listed] = [
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift", count: 7, reason: "the keeper calls the adapter inside its turn (the settle phase and the in-step admission and the in-step retirement of a turn core included), on their shared executor"),
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter.swift", count: 3, reason: "the adapter submits sync streams into its keeper, on their shared executor"),
-        Listed(path: "Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift", count: 1, reason: "the probe flow access (D-A1) reads the actor model inside a worker act, which runs on the actor"),
+        Listed(path: "Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift", count: 1, reason: "the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor"),
         Listed(path: "Sources/SwiftStateTree/Runtime/KeeperOwner.swift", count: 1, reason: "the synchronous keeper entries forward to its core on the executor they share (4d-5)"),
     ]
 
@@ -175,6 +185,10 @@ enum TurnRulesLint {
         var unsafeLines: [Int] = []
         /// `nonisolated(unsafe)` and `@unchecked Sendable` inside a flow worker's body (flow-act).
         var workerUnsafeLines: [Int] = []
+        /// The flow access types the file names (flow-access), with their lines.
+        var accessTypes: [(name: String, line: Int)] = []
+        /// The types the file marks `@available(*, unavailable) extension T: Sendable`.
+        var unavailableSendable: Set<String> = []
         /// Whether the file names a turn as an `inout` type (`inout Turn<…>`, `inout MailTurn<…>`).
         var takesTurn = false
         var types: [TypeFact] = []
@@ -242,7 +256,10 @@ enum TurnRulesLint {
     static func tableKeyMessage(_ key: String, _ count: Int) -> String {
         "[table-key] the key type \(key) keys \(count) GenerationTable declarations: give each table its own key type, so one table's ticket can't be checked against another (#1198)"
     }
-    static let flowActMessage = "[flow-act] no nonisolated(unsafe) or @unchecked Sendable in a flow worker's body (an act's closure, a run): they would carry the host's access out (D-A1)"
+    static let flowActMessage = "[flow-act] no nonisolated(unsafe) or @unchecked Sendable in a flow worker's body (an act's closure, a run): they would carry the host's access out (D64)"
+    static func flowAccessMessage(_ name: String) -> String {
+        "[flow-access] the flow access type \(name) has no `@available(*, unavailable) extension \(name): Sendable {}`: a struct that holds only an actor is Sendable without it, and the access leaves the act's body (D64)"
+    }
     static let parseMessage = "[parse] the file doesn't parse cleanly: the rules read a recovered tree, and a member the parser lost has no facts"
     static let markerMessage = "[allow] a lint-allow marker names a rule (plain-data|let-core|machine-file|isolated) and a reason of at least ten characters"
 
@@ -266,6 +283,9 @@ enum TurnRulesLint {
             }
         }
 
+        // The types some file marks not Sendable, for flow-access.
+        let markedNotSendable = Set(files.values.flatMap { $0.unavailableSendable.map(lastComponent) })
+
         var markerCounts: [String: Int] = [:]
         var isolatedCounts: [String: Int] = [:]
         for (path, facts) in files {
@@ -284,6 +304,11 @@ enum TurnRulesLint {
             // isolated: unmarked calls per file, against the list.
             let calls = facts.assumeIsolatedLines.filter { !facts.allows($0, "isolated") }.count
             if calls > 0 { isolatedCounts[path] = calls }
+
+            // flow-access, everywhere.
+            for access in facts.accessTypes where !markedNotSendable.contains(lastComponent(access.name)) {
+                out.append("\(path):\(access.line): \(flowAccessMessage(access.name))")
+            }
 
             // flow-act, everywhere.
             for line in Set(facts.workerUnsafeLines).sorted() {
@@ -477,6 +502,52 @@ private final class FactsVisitor: SyntaxVisitor {
             if workerDepth > 0 { facts.workerUnsafeLines.append(line(node)) }
         }
         return .visitChildren
+    }
+
+    // MARK: flow-access: access types and their unavailable Sendable
+
+    /// Whether `node` is inside a protocol's declaration (a requirement, not a witness).
+    private func inProtocol(_ node: some SyntaxProtocol) -> Bool {
+        var parent = node.parent
+        while let current = parent {
+            if current.is(ProtocolDeclSyntax.self) { return true }
+            parent = current.parent
+        }
+        return false
+    }
+
+    private func noteAccess(_ name: String, at node: some SyntaxProtocol) {
+        guard !name.isEmpty, name != "Never", name != "Swift.Never" else { return }
+        facts.accessTypes.append((name, line(node)))
+    }
+
+    override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
+        if ["FlowAccess", "Access"].contains(node.name.text), !inProtocol(node) {
+            noteAccess(node.initializer.value.trimmedDescription, at: node)
+        }
+        return .visitChildren
+    }
+
+    override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        if node.name.text == "withAccess", !inProtocol(node), let parameter = node.signature.parameterClause.parameters.first {
+            // The body's parameter: the tokens after `borrowing`, up to the closing parenthesis.
+            let tokens = parameter.type.tokens(viewMode: .sourceAccurate).map(\.text)
+            if let start = tokens.firstIndex(of: "borrowing") {
+                let rest = tokens[(start + 1)...].prefix { $0 != ")" && $0 != "," }
+                noteAccess(rest.joined(), at: node)
+            }
+        }
+        return .visitChildren
+    }
+
+    /// flow-access: an extension that marks its type not `Sendable`.
+    private func noteUnavailableSendable(_ node: ExtensionDeclSyntax) {
+        let unavailable = node.attributes.contains { element in
+            guard let attribute = element.as(AttributeSyntax.self), attribute.attributeName.trimmedDescription == "available" else { return false }
+            return attribute.arguments?.trimmedDescription.contains("unavailable") == true
+        }
+        let sendable = node.inheritanceClause?.inheritedTypes.contains { $0.type.trimmedDescription == "Sendable" } == true
+        if unavailable, sendable { facts.unavailableSendable.insert(node.extendedType.trimmedDescription) }
     }
 
     // MARK: flow-act: a flow worker's body
@@ -710,6 +781,7 @@ private final class FactsVisitor: SyntaxVisitor {
         let name = typeName(node.extendedType.trimmedDescription)
         record(name, .extensionOf, node.inheritanceClause)
         candidate(name: name, isExtension: true, keyword: node.extensionKeyword, members: node.memberBlock)
+        noteUnavailableSendable(node)
         return .visitChildren
     }
 

@@ -622,6 +622,59 @@ struct TurnRulesBypassTests {
         #expect(run(source).isEmpty, "\(name): \(source)")
     }
 
+    // MARK: flow-access
+
+    private static func accessFinding(_ name: String, _ line: Int) -> String {
+        "\(path):\(line): \(TurnRulesLint.flowAccessMessage(name))"
+    }
+
+    @Test("flow-access: an access type without its unavailable Sendable is found, by typealias or by withAccess")
+    func flowAccessCaught() {
+        let byAlias = """
+        struct Machine: FlowHost {
+            typealias FlowAccess = HostAccess
+        }
+        struct HostAccess { private unowned let host: Host }
+        """
+        #expect(run(byAlias) == [Self.accessFinding("HostAccess", 2)])
+        let byWitness = """
+        actor Host: FlowFenceHost {
+            func withAccess<T: Sendable>(_ body: (borrowing HostAccess) -> T) -> T { body(HostAccess(self)) }
+        }
+        """
+        #expect(run(byWitness) == [Self.accessFinding("HostAccess", 2)])
+        // An available Sendable extension, or an unavailable conformance to another protocol, is no mark.
+        let wrongMark = """
+        typealias Access = HostAccess
+        extension HostAccess: Sendable {}
+        @available(*, unavailable) extension HostAccess: Equatable {}
+        """
+        #expect(run(wrongMark) == [Self.accessFinding("HostAccess", 1)])
+    }
+
+    @Test("flow-access: a marked access type, in this file or another, Never, and a protocol's requirement aren't findings")
+    func flowAccessIgnored() {
+        let marked = """
+        struct Machine: FlowHost { typealias FlowAccess = HostAccess }
+        actor Host: FlowFenceHost {
+            func withAccess<T: Sendable>(_ body: (borrowing HostAccess) -> T) -> T { body(HostAccess(self)) }
+        }
+        struct HostAccess { private unowned let host: Host }
+        @available(*, unavailable) extension HostAccess: Sendable {}
+        """
+        #expect(run(marked).isEmpty)
+        let elsewhere = "struct Machine: FlowHost { typealias FlowAccess = Module.HostAccess }"
+        #expect(run(elsewhere, extra: ["Sources/App/Access.swift": "@available(*, unavailable) extension HostAccess: Sendable {}"]).isEmpty)
+        let none = """
+        struct Machine: FlowHost { typealias FlowAccess = Never }
+        extension FlowFenceHost where Access == Never {
+            func withAccess<T: Sendable>(_ body: (borrowing Never) -> T) -> T { fatalError() }
+        }
+        protocol Fence { associatedtype Access; typealias Access = Int; func withAccess<T>(_ body: (borrowing Access) -> T) -> T }
+        """
+        #expect(run(none).isEmpty)
+    }
+
     // MARK: let-core
 
     private static let varCore = "actor A: TurnActor { var core = 0 }"

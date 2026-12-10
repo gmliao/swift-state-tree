@@ -60,7 +60,7 @@ final class ProbeBoard: @unchecked Sendable {
     }
 }
 
-/// The probe's access (D-A1): what a worker's value act gets from `FlowProbeActor`. Not
+/// The probe's access (D64): what a worker's value act gets from `FlowProbeActor`. Not
 /// `Sendable`, and it never hands out the actor: it answers which actor it runs on and reads the
 /// committed values, on that actor (`assumeIsolated` traps anywhere else).
 struct ProbeAccess {
@@ -71,6 +71,11 @@ struct ProbeAccess {
 }
 
 @available(*, unavailable) extension ProbeAccess: Sendable {}
+
+/// No children: `Mirror(reflecting:)` doesn't hand out the actor (D64's limits).
+extension ProbeAccess: CustomReflectable {
+    var customMirror: Mirror { Mirror(self, children: EmptyCollection<Mirror.Child>()) }
+}
 
 /// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
 /// (returning early when cancelled), and acts on the actor first when its request says so.
