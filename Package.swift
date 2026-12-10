@@ -246,10 +246,11 @@ let package = Package(
         ),
         // The keeper's action path with a land declared outside SwiftStateTree (#1097 §8, §10):
         // the per-action instruction count (Benchmarks/KeeperStepBench) and, from #1097 PR C, the
-        // symbol check of the concrete keeper (release only).
+        // symbol check of the concrete keeper (release only); its `adapter` mode steps the
+        // transport adapter's core for the same check (#546 B2-3).
         .executableTarget(
             name: "KeeperStepBench",
-            dependencies: ["SwiftStateTree", "SwiftStateTurns"],
+            dependencies: ["SwiftStateTree", "SwiftStateTurns", "SwiftStateTreeTransport"],
             path: "Sources/KeeperStepBench"
         ),
 
