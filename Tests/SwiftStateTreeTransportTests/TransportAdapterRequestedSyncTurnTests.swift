@@ -134,7 +134,7 @@ struct TransportAdapterRequestedSyncTurnTests {
         let f = try await RequestedSyncTurnFixture.make(attached: true)
         let gate = TestGate()
         await f.adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
-        await f.adapter.beginRepairForTesting()
+        await f.adapter.beginBackgroundSyncForTesting()
         // Past its ticket and its delay, held before its sync.
         #expect(await gate.waitForArrivals(1), "the repair never reached its hold")
         // A → B → A: the repair's ticket is stale; a ticket taken now would be current.

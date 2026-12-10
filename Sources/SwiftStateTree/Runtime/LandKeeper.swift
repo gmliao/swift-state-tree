@@ -2733,23 +2733,26 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
 
-    /// A request's ticket: the binding generation, captured by a delayed request before its delay
-    /// (the repair, the lag timer's). `nil` when `port` may not request on this keeper. Failure
-    /// and the drain are final, so the job reads them directly.
     /// The adapter refused a call into its own turn core that would nest in that core's work
     /// (#546 B2-1, `TransportAdapter.refusesNestedCoreEntry`): a re-entry, counted and reported
     /// as one, so the land ends. Inside a keeper step the step's `callOut` sees the count move
     /// and fails the land there; outside one the pending failure is taken at the next step
-    /// boundary. The output gate closes now either way.
-    package func refuseNestedQuery(through entry: String) {
+    /// boundary. `gate`, the refusing adapter, closes now either way, also before the keeper is
+    /// attached or a requester bound.
+    package func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport) {
         if let liveTurns {
-            let reported = forwardSync(to: liveTurns) { $0.refuseNestedQuery(through: entry) }
+            let reported = forwardSync(to: liveTurns) { $0.refuseNestedQuery(through: entry, closing: gate) }
             notePendingFailure(reported)
             return
         }
-        noteReentry(through: entry)
+        let reported = sentinel.noteRefusal(through: entry)
+        notePendingFailure(reported)
+        sentinel.closeGate(gate, for: reported)
     }
 
+    /// A request's ticket: the binding generation, captured by a delayed request before its delay
+    /// (the repair, the lag timer's). `nil` when `port` may not request on this keeper. Failure
+    /// and the drain are final, so the job reads them directly.
     package func syncTurnTicket(via port: any LandKeeperTransport) -> SyncTurnTicket? {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnTicket(via: port) } }

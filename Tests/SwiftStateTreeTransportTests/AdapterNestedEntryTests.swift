@@ -9,6 +9,8 @@ import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
+#if DEBUG
+// The probe is DEBUG-only (`TransportAdapter.nestedEntryProbeForTesting`).
 @Suite("The adapter refuses a nested entry into its own core (#546 B2-1)")
 struct AdapterNestedEntryTests {
     @Test("a lag query from inside the core's work is refused through the keeper, and the land ends", arguments: TransportAdapter.NestedEntryProbe.allCases)
@@ -17,8 +19,11 @@ struct AdapterNestedEntryTests {
         await land.adapter.waitForOutboundIdleForTesting()
         let violationsBefore = await land.keeper.reentryViolationsForTesting
         #expect(land.keeper.pendingFailureForTesting == nil)
+        #expect(!land.adapter.outputGate.isClosed, "\(probe): the gate was closed before the probe")
 
         #expect(await land.adapter.nestedEntryProbeForTesting(probe), "\(probe): the query wasn't refused")
+        // The refusal closes the adapter's gate at once, before the keeper's next step.
+        #expect(land.adapter.outputGate.isClosed, "\(probe): the gate wasn't closed at the refusal")
 
         #expect(await land.keeper.reentryViolationsForTesting - violationsBefore == 1, "\(probe): one re-entry counted")
         let pending = land.keeper.pendingFailureForTesting
@@ -30,6 +35,7 @@ struct AdapterNestedEntryTests {
         await land.keeper.waitUntilDrained()
     }
 }
+#endif
 
 @Suite("The bounded background-sync wait withdraws its waiter (#546 B2-1)")
 struct AdapterBackgroundWaitBoundTests {
@@ -39,7 +45,7 @@ struct AdapterBackgroundWaitBoundTests {
         await land.adapter.waitForOutboundIdleForTesting()
         let gate = TestGate()
         await land.adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
-        await land.adapter.beginRepairForTesting()
+        await land.adapter.beginBackgroundSyncForTesting()
         // The repair's worker is held past its delay: a background sync is live.
         #expect(await gate.waitForArrivals(1), "the repair never reached its hold")
 
@@ -51,6 +57,30 @@ struct AdapterBackgroundWaitBoundTests {
         gate.open()
         await land.adapter.waitForBackgroundSyncsForTesting()
         #expect(await land.adapter.hasLiveBackgroundSyncs == false, "the repair flow didn't retire")
+        await land.adapter.installHolds(nil)
+    }
+}
+
+@Suite("An ended lag sync counts until its worker returns (#546 B2-1, Review r0 S2 on #1229)")
+struct AdapterEndedLagSyncWaitTests {
+    @Test("after the timer's stop ends a held lag sync, its epoch and the background stay busy until the worker returns")
+    func endedWorkerStillCounts() async throws {
+        let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
+        await land.adapter.waitForOutboundIdleForTesting()
+        let gate = TestGate()
+        await land.adapter.installHolds(HoldRegistry.at(.syncLagTimerSync) { await gate.arrive() })
+        await land.adapter.beginBackgroundSyncForTesting(lagEpoch: 7)
+        #expect(await gate.waitForArrivals(1), "the lag sync never reached its hold")
+        // A named end (`.endLagSyncs`): the record goes, the worker is still out.
+        await land.adapter.stopSyncLagTimer()
+        #expect(await land.adapter.hasLiveBackgroundSyncs, "the ended worker no longer counts as background work")
+        #expect(await land.adapter.lagSyncLive(epoch: 7), "the ended worker's epoch no longer counts")
+
+        gate.open()
+        await land.adapter.waitForSyncLagTimerSyncsForTesting(epoch: 7)
+        #expect(await land.adapter.lagSyncLive(epoch: 7) == false)
+        await land.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await land.adapter.hasLiveBackgroundSyncs == false)
         await land.adapter.installHolds(nil)
     }
 }

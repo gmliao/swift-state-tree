@@ -397,13 +397,13 @@ package actor TransportAdapter: TransportDelegate {
     /// The lag clock; tests replace it.
     package var syncLagNowForTesting: (@Sendable () -> ContinuousClock.Instant)?
     /// Counters (#332): the machine's (`SyncLagCounts`), and the drops the actor counts.
-    package var syncLagResyncs: Int { core.read { $0.lagCounts.resyncs } }
-    package var syncLagResyncsAlongside: Int { core.read { $0.lagCounts.resyncsAlongside } }
-    package var syncLagPendingMarks: Int { core.read { $0.lagCounts.pendingMarks } }
-    package var syncLagKeyScopeResets: Int { core.read { $0.lagCounts.keyScopeResets } }
-    package var syncLagKeyScopeResetBytes: Int { core.read { $0.lagCounts.keyScopeResetBytes } }
-    package var syncLagSlowConsumerCloses: Int { core.read { $0.lagCounts.slowConsumerCloses } }
-    package var syncLagUnresponsiveCloses: Int { core.read { $0.lagCounts.unresponsiveCloses } }
+    package var syncLagResyncs: Int { lagRead("syncLagCounts") { $0.lagCounts.resyncs } ?? 0 }
+    package var syncLagResyncsAlongside: Int { lagRead("syncLagCounts") { $0.lagCounts.resyncsAlongside } ?? 0 }
+    package var syncLagPendingMarks: Int { lagRead("syncLagCounts") { $0.lagCounts.pendingMarks } ?? 0 }
+    package var syncLagKeyScopeResets: Int { lagRead("syncLagCounts") { $0.lagCounts.keyScopeResets } ?? 0 }
+    package var syncLagKeyScopeResetBytes: Int { lagRead("syncLagCounts") { $0.lagCounts.keyScopeResetBytes } ?? 0 }
+    package var syncLagSlowConsumerCloses: Int { lagRead("syncLagCounts") { $0.lagCounts.slowConsumerCloses } ?? 0 }
+    package var syncLagUnresponsiveCloses: Int { lagRead("syncLagCounts") { $0.lagCounts.unresponsiveCloses } ?? 0 }
     package private(set) var syncLagDroppedAcks = 0
     package private(set) var syncLagDroppedEvents = 0
     /// The lag timer (#332): runs while a session is tracked. Read-only: it closes what is due
@@ -888,17 +888,17 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// The sync-lag policy in effect (tests).
-    func syncLagPolicyForTesting() -> SyncLagPolicy { syncLagPolicy }
+    func syncLagPolicyForTesting() -> SyncLagPolicy { lagRead("syncLagPolicyForTesting") { $0.lagPolicy } ?? .default }
 
-    /// The sync-lag thresholds in effect (the machine's).
-    private var syncLagPolicy: SyncLagPolicy { core.read { $0.lagPolicy } }
+    /// The sync-lag thresholds in effect (the machine's); nil when the read was refused.
+    private var syncLagPolicy: SyncLagPolicy? { lagRead("syncLagPolicy") { $0.lagPolicy } }
 
     /// The ack side of sync-lag tracking, for a tool outside the package that acks as a client
     /// (a benchmark): whether its acks were taken. See `SyncLagAckDiagnostics`.
     @_spi(Diagnostics) public func syncLagAckDiagnostics() -> SyncLagAckDiagnostics {
         SyncLagAckDiagnostics(
             droppedAcks: syncLagDroppedAcks,
-            sessionsWithUnackedFrames: core.read { $0.lag.values.filter { $0.unackedCount > 0 }.count }
+            sessionsWithUnackedFrames: lagRead("syncLagAckDiagnostics") { $0.lag.values.filter { $0.unackedCount > 0 }.count } ?? 0
         )
     }
 
@@ -3998,8 +3998,14 @@ package actor TransportAdapter: TransportDelegate {
     /// path reaches it: the core's steps call nothing out, and its `flush` has no output yet.
     func refusesNestedCoreEntry(_ entry: String) -> Bool {
         guard core.isInSegment || core.isStepping || core.isReading else { return false }
-        keeper.assumeIsolated { $0.refuseNestedQuery(through: "TransportAdapter.\(entry)") }
+        keeper.assumeIsolated { $0.refuseNestedQuery(through: "TransportAdapter.\(entry)", closing: self) }
         return true
+    }
+
+    /// Sends `input` to the adapter's core, unless `refusesNestedCoreEntry` refused it.
+    func coreSend(_ entry: String, _ input: AdapterMachine.Input) {
+        guard !refusesNestedCoreEntry(entry) else { return }
+        send(input)
     }
 
     /// A lag query on the adapter's core, or nil when `refusesNestedCoreEntry` refused it.
@@ -4048,7 +4054,7 @@ package actor TransportAdapter: TransportDelegate {
     /// ticket is taken before the delay, so a repair armed under an older binding retires
     /// without a turn.
     private func startDelayedFollowUpSync() {
-        send(.repair)
+        coreSend("startDelayedFollowUpSync", .repair)
     }
 
     /// Sync cycles skipped so far (tests and diagnostics, such as a benchmark checking that every
@@ -4164,8 +4170,15 @@ package actor TransportAdapter: TransportDelegate {
     /// it, and nothing is created by key. Each ack costs a lookup plus the entries it pops, no
     /// more than any other inbound message; nothing bounds a client's ack rate separately.
     func onSyncAck(_ seq: UInt64, from sessionID: SessionID) {
-        guard tracksSyncLag, !endedSessions.contains(sessionID),
-              case .applied(true)? = lagQuery("onSyncAck", .lagAck(sessionID, seq: seq, at: syncLagNow())) else {
+        let taken: Bool
+        if tracksSyncLag, !endedSessions.contains(sessionID) {
+            // A refused query (the land is ending) isn't a dropped ack.
+            guard let answer = lagQuery("onSyncAck", .lagAck(sessionID, seq: seq, at: syncLagNow())) else { return }
+            if case .applied(true) = answer { taken = true } else { taken = false }
+        } else {
+            taken = false
+        }
+        guard taken else {
             syncLagDroppedAcks += 1
             syncLagProfilerCounters?.addSyncLag(.init(droppedAcks: 1))
             return
@@ -4183,10 +4196,10 @@ package actor TransportAdapter: TransportDelegate {
     /// synchronous pass, which also decides whether the loop goes on: no `await` sits between
     /// what the pass reads and what it does.
     private func startSyncLagTimerIfNeeded() {
-        guard syncLagTimer == nil, !syncLagPolicy.decisionsOff else { return }
+        guard syncLagTimer == nil, let policy = syncLagPolicy, !policy.decisionsOff else { return }
         syncLagTimerEpoch += 1
         // A new epoch: an older epoch's lag sync ends, so its worker acts on nothing.
-        send(.endLagSyncs)
+        coreSend("startSyncLagTimer", .endLagSyncs)
         let epoch = syncLagTimerEpoch
         let interval = syncLagTimerInterval
         syncLagTimer = Task { [weak self] in
@@ -4314,7 +4327,7 @@ package actor TransportAdapter: TransportDelegate {
         syncLagTimer?.cancel()
         syncLagTimer = nil
         syncLagTimerEpoch += 1
-        send(.endLagSyncs)
+        coreSend("stopSyncLagTimer", .endLagSyncs)
     }
 
     /// One timer pass, synchronous. Returns whether the timer goes on. It decides with the same
@@ -4325,7 +4338,11 @@ package actor TransportAdapter: TransportDelegate {
         guard epoch == syncLagTimerEpoch else { return false }
         // The machine decides (a session already ended waits for its disconnect); nothing
         // awaits between its answer and the closes below.
-        let tracked = lagRead("syncLagTimerPass") { Array($0.lag.keys) } ?? []
+        // A refused read (the land is ending) stops the timer without a second refusal.
+        guard let tracked = lagRead("syncLagTimerPass", { Array($0.lag.keys) }) else {
+            syncLagTimer = nil
+            return false
+        }
         let ended = Set(tracked.filter { endedSessions.contains($0) })
         guard case .tick(let tick)? = lagQuery("syncLagTimerPass", .lagTick(at: syncLagNow(), ended: ended)),
               !tick.isEmpty, !outboundWriter.isFinished else {
@@ -4340,7 +4357,7 @@ package actor TransportAdapter: TransportDelegate {
         // A pass of a newer epoch requests while an older one's worker is still held.
         if wantsSync, !keeper.hasPeriodicSync, !lagSyncLive(epoch: epoch) {
             syncLagTimerSyncRequests += 1
-            send(.lagSync(epoch: epoch))
+            coreSend("syncLagTimerPass", .lagSync(epoch: epoch))
         }
         return true
     }
@@ -4360,16 +4377,16 @@ package actor TransportAdapter: TransportDelegate {
         _ = try? await sendAndWait(.awaitLagSyncRetired(epoch: epoch), cancellation: .cancelsCall)
     }
 
-    package var syncLagTrackedSessionCount: Int { core.read { $0.lag.count } }
+    package var syncLagTrackedSessionCount: Int { lagRead("syncLagTrackedSessionCount") { $0.lag.count } ?? 0 }
 
     /// The newest sequence in a session's FIFO, nil when it is empty or untracked (tests).
     package func syncLagLastCommittedSeqForTesting(_ sessionID: SessionID) -> UInt64? {
-        core.read { $0.lag[sessionID]?.unacked.last?.seq }
+        lagRead("syncLagLastCommittedSeqForTesting") { $0.lag[sessionID]?.unacked.last?.seq } ?? nil
     }
 
     /// The entries in a session's FIFO, nil when it is untracked (tests).
     package func syncLagUnackedCountForTesting(_ sessionID: SessionID) -> Int? {
-        core.read { $0.lag[sessionID]?.unackedCount }
+        lagRead("syncLagUnackedCountForTesting") { $0.lag[sessionID]?.unackedCount } ?? nil
     }
 
     /// The commit's lag step: the frames it commits enter their sessions' FIFOs, its resyncs
@@ -4401,8 +4418,8 @@ package actor TransportAdapter: TransportDelegate {
             canTrack: !outboundWriter.isFinished, causedKeyScopeReset: planned.causedKeyScopeReset,
             keyScopeResetBytes: planned.keyScopeResetBytes, markPending: planned.markPending
         )
-        syncLagDroppedEvents += planned.droppedEvents
         if case .committed(let done)? = lagQuery("applySyncLag", .lagCommit(commit)) {
+            syncLagDroppedEvents += planned.droppedEvents
             if done.startedTracking { startSyncLagTimerIfNeeded() }
             let profiled = TransportProfilerCounters.SyncLagWindow(
                 resyncs: done.counted.resyncs, resyncsAlongside: done.counted.resyncsAlongside,
@@ -4507,7 +4524,8 @@ package actor TransportAdapter: TransportDelegate {
             inboundDroppedForJoiningSessions += drain.frames.count
         }
         let transport = self.transport
-        let close = SessionClose(code: code, reason: reason, closeGrace: syncLagPolicy.closeGrace)
+        // A refused read (the land is ending) closes with the default grace.
+        let close = SessionClose(code: code, reason: reason, closeGrace: (syncLagPolicy ?? .default).closeGrace)
         let holds = self.holds
         Task {
             await holds.at(.syncLagClose, isolation: nil)

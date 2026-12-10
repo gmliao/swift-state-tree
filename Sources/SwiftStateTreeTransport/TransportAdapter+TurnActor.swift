@@ -25,12 +25,12 @@ extension TransportAdapter: TurnActor {
     }
 
     /// Whether a background sync (a flow) is live.
-    var hasLiveBackgroundSyncs: Bool { !core.read { $0.flows.records.isEmpty } }
+    var hasLiveBackgroundSyncs: Bool { lagRead("hasLiveBackgroundSyncs") { $0.hasBackgroundWork } ?? false }
 
-    /// Whether the lag timer's sync request of `epoch` is live (one in flight per epoch).
+    /// Whether the lag timer's sync request of `epoch` is live, or ended with its worker still
+    /// out (one in flight per epoch). A refused read answers true, so nothing is requested.
     func lagSyncLive(epoch: UInt64) -> Bool {
-        let behavior = flowBehavior
-        return core.read { $0.lagSyncLive(epoch: epoch, behavior) }
+        lagRead("lagSyncLive") { $0.lagSyncLive(epoch: epoch) } ?? true
     }
 
     /// Tests: how many callers wait on `key` now.
@@ -39,9 +39,10 @@ extension TransportAdapter: TurnActor {
         return count
     }
 
-    /// Tests: begins a behind-commit repair flow, as a failed plan does.
-    func beginRepairForTesting() {
-        send(.repair)
+    /// Tests: begins a background sync flow: a behind-commit repair, as a failed plan does, or
+    /// with `lagEpoch`, the lag timer's sync request of that epoch.
+    func beginBackgroundSyncForTesting(lagEpoch: UInt64? = nil) {
+        send(lagEpoch.map { .lagSync(epoch: $0) } ?? .repair)
     }
 
     /// Tests: returns once no background sync is live, or when the caller's task is cancelled.

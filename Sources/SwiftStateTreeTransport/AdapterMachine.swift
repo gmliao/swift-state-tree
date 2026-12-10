@@ -107,6 +107,10 @@ package struct AdapterMachine: FlowHost {
     package typealias FlowAccess = AdapterAccess
 
     package var flows: FlowTable<AdapterMachine> = FlowTable()
+    /// Each lag sync's epoch, by instance, from its begin until its worker returned: a named end
+    /// (`.endLagSyncs`) drops the record at once, but the worker is out until its result or its
+    /// abandonment retires the request (`flows.retiring`).
+    package var lagSyncEpochs: [FlowInstanceID: UInt64] = [:]
     /// Each tracked session's lag state (#332).
     package var lag: [SessionID: SyncLagSession] = [:]
     /// The lag thresholds: the environment's unless the host sets its own.
@@ -128,7 +132,11 @@ package struct AdapterMachine: FlowHost {
         case .repair:
             flowBegin(turn.behavior.repairStart, value: true, &turn)
         case .lagSync(let epoch):
-            if !lagSyncLive(epoch: epoch, turn.behavior) { flowBegin(turn.behavior.lagSyncStart, value: epoch, &turn) }
+            if !lagSyncLive(epoch: epoch) {
+                flowBegin(turn.behavior.lagSyncStart, value: epoch, &turn)
+                lagSyncEpochs[FlowInstanceID(raw: flows.nextInstance)] = epoch
+                pruneLagSyncEpochs()
+            }
         case .endLagSyncs:
             flowEnd(where: { _, name in name == AdapterFlows.lagSync }, &turn)
         case .result(let seam, let result):
@@ -154,19 +162,24 @@ package struct AdapterMachine: FlowHost {
         releaseSettledWaits(&turn)
     }
 
-    /// The epochs of the live lag syncs.
-    func liveLagSyncEpochs(_ behavior: AdapterFlowBehavior) -> Set<UInt64> {
-        let definitions = Self.flowDefinitions(behavior)
-        var epochs = Set<UInt64>()
-        for record in flows.records.values where definitions[record.definition].name == AdapterFlows.lagSync {
-            if let epoch = record.value as? UInt64 { epochs.insert(epoch) }
-        }
-        return epochs
+    /// Whether a flow is live or an ended flow's worker is still out.
+    var hasBackgroundWork: Bool { !flows.records.isEmpty || !flows.retiring.isEmpty }
+
+    /// The epochs of the lag syncs that are live or whose ended worker is still out.
+    func liveLagSyncEpochs() -> Set<UInt64> {
+        Set(lagSyncEpochs.values)
     }
 
-    /// Whether a lag sync of `epoch` is live.
-    func lagSyncLive(epoch: UInt64, _ behavior: AdapterFlowBehavior) -> Bool {
-        liveLagSyncEpochs(behavior).contains(epoch)
+    /// Whether a lag sync of `epoch` is live, or ended with its worker still out.
+    func lagSyncLive(epoch: UInt64) -> Bool {
+        lagSyncEpochs.values.contains(epoch)
+    }
+
+    /// Drops the epochs of lag syncs that are neither live nor retiring.
+    private mutating func pruneLagSyncEpochs() {
+        guard !lagSyncEpochs.isEmpty else { return }
+        let retiring = Set(flows.retiring.values.map(\.instance))
+        lagSyncEpochs = lagSyncEpochs.filter { flows.records[$0.key] != nil || retiring.contains($0.key) }
     }
 
     /// Whether the condition `key` waits for holds, given what is live now.
@@ -180,7 +193,8 @@ package struct AdapterMachine: FlowHost {
     /// The caller waits on `key`, or is answered now when its condition already holds.
     private mutating func park(on key: BarrierKey, _ turn: inout Turn<AdapterMachine>) {
         guard let caller = turn.input else { return }
-        if Self.settled(key, idle: flows.records.isEmpty, liveEpochs: liveLagSyncEpochs(turn.behavior)) {
+        pruneLagSyncEpochs()
+        if Self.settled(key, idle: !hasBackgroundWork, liveEpochs: liveLagSyncEpochs()) {
             turn.reply(to: caller, .success(true))
             return
         }
@@ -192,8 +206,9 @@ package struct AdapterMachine: FlowHost {
 
     /// After every step: the waits whose condition now holds are released and answered.
     private mutating func releaseSettledWaits(_ turn: inout Turn<AdapterMachine>) {
-        let idle = flows.records.isEmpty
-        let liveEpochs = liveLagSyncEpochs(turn.behavior)
+        pruneLagSyncEpochs()
+        let idle = !hasBackgroundWork
+        let liveEpochs = liveLagSyncEpochs()
         let settled = flowHostRelease(where: { Self.settled($0, idle: idle, liveEpochs: liveEpochs) }, &turn)
         for wait in settled where wait.payload.host != nil {
             turn.reply(to: wait.caller, .success(true))
@@ -212,6 +227,8 @@ package struct AdapterMachine: FlowHost {
 
     package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         if case .result(let seam, _) = input { flowLateResult(seam) }
+        // An ended flow's worker returned: the waits that counted it may be settled now.
+        releaseSettledWaits(&turn)
     }
 
     package mutating func handleWaitEnded(_ ended: ReleasedWait<AdapterMachine>, _ why: WaitEnd, _ turn: inout Turn<AdapterMachine>) {

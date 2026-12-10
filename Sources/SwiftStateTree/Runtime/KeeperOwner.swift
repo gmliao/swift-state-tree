@@ -55,12 +55,12 @@ extension LiveLandTurns {
         return true
     }
 
-    /// `LandKeeper.refuseNestedQuery(through:)`: refused whether or not a step runs (the adapter
-    /// decided it), as `refusesDuringStep` refuses: counted, the sentinel's failure set, the gate
-    /// closed. Returns the failure for the keeper's mailbox.
-    func refuseNestedQuery(through entry: String) -> LandFailure {
+    /// `LandKeeper.refuseNestedQuery(through:closing:)`: refused whether or not a step runs (the
+    /// adapter decided it), as `refusesDuringStep` refuses: counted, the sentinel's failure set,
+    /// `gate` (the refusing adapter) closed. Returns the failure for the keeper's mailbox.
+    func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport) -> LandFailure {
         let reported = sentinel.noteRefusal(through: entry)
-        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port ?? sentinel.twinGateForTesting, for: reported)
+        sentinel.closeGate(gate, for: reported)
         return reported
     }
 
