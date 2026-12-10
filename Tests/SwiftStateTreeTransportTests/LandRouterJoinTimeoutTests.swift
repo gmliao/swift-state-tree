@@ -92,12 +92,6 @@ private actor TimeoutConnection: WebSocketConnection {
     }
 }
 
-/// Polls router and adapter bookkeeping that no event reports; bounded by `testHangBound`.
-private func timeoutPoll(_ condition: () async -> Bool) async -> Bool {
-    // wall-clock: the budget check's count, the keeper's leave and the transport's drop counter report no event; a poll bounded by the hang bound, which a passing run leaves at once
-    await pollUntil(condition)
-}
-
 private let short = Duration.milliseconds(20)
 private let generous = Duration.seconds(30)
 
@@ -323,7 +317,9 @@ struct LandRouterJoinTimeoutTests {
         #expect(await other.waitForJoinResponse())
         #expect(await h.adapter.isJoined(sessionID: b))
         await h.transport.handleDisconnection(sessionID: b)
-        #expect(await timeoutPoll { await h.players == ["p1"] })
+        // The router's forward reaches the adapter, whose disconnect awaits the keeper's leave.
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
 
         // 4. R's admission reaches the queue: refused, so A isn't kicked.
@@ -396,10 +392,12 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.transport.connectionGeneration(for: b) == nil, "B's queue is gone")
         flipGate.open()
         await bJoin.value
-        #expect(await timeoutPoll { await h.transport.missingSessionDropsBySession?[b] ?? 0 > 0 }, "B's flip frames dropped")
+        // wall-clock: the transport's per-session drop counter has no event; the flip's frames are sent from the adapter's writer after `bJoin` returned
+        #expect(await pollUntil { await h.transport.missingSessionDropsBySession?[b] ?? 0 > 0 }, "B's flip frames dropped")
         bDisconnect.open()
         await bGone.value
-        #expect(await timeoutPoll { await h.players == ["p1"] })
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
 
         // 4. R's admission reaches the queue: refused, so A isn't kicked.
@@ -449,7 +447,9 @@ struct LandRouterJoinTimeoutTests {
         #expect(await other.waitForJoinResponse())
         #expect(await h.adapter.isJoined(sessionID: b))
         await h.transport.handleDisconnection(sessionID: b)
-        #expect(await timeoutPoll { await h.players == ["p1"] })
+        // The router's forward reaches the adapter, whose disconnect awaits the keeper's leave.
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
 
         entry.open()
@@ -474,10 +474,12 @@ struct LandRouterJoinTimeoutTests {
         #expect(await gate.waitForArrivals(1))
         #expect(await timer.waitForArrivals(1))
         timer.open()
-        #expect(await timeoutPoll { await h.router.joinBudgetChecksForTesting == 1 })
+        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
+        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
         // The adapter's answer comes back to the router after the check: wait for the attempt
         // to be left as it was.
-        #expect(await timeoutPoll { await h.router.isJoining(session) })
+        // wall-clock: the router's attempt state after the budget check has no event; the adapter's answer comes back to the router in a Task of its own
+        #expect(await pollUntil { await h.router.isJoining(session) })
 
         gate.open()
         await join.value
@@ -514,7 +516,8 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.players == ["p1"], "admitted")
 
         timer.open()
-        #expect(await timeoutPoll { await h.router.joinBudgetChecksForTesting == 1 })
+        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
+        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
         #expect(await h.router.getBoundLandID(for: session) == h.container.landID, "still bound")
         await h.transport.awaitPendingClose(for: session, adapter: h.adapter) { _ = await connection.waitUntilClosed() }
         #expect(!(await connection.closed))
