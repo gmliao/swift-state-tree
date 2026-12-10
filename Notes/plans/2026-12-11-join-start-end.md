@@ -1,0 +1,119 @@
+# A queued join start ended with its attempt (#1295)
+
+Revision 0 (2026-12-11). Issue: #1295. Builds on #1291 (PR #1302: `FlowGate.wait(_:until:)` and the begin's `waitUntilNanoseconds` stamp), and on #1266 and #1290 (the membership flow and its intake stamp). Related: #363 (hung membership resolvers), #1296 (a keeper call that never returns fails the land).
+
+Decided before this revision (the #1295 design note, its comment on the issue, and Review's ruling relayed by Main):
+- **R1, router joins: one decider.** The router's join budget decides the attempt; the adapter follows it. No second timer on the core's clock for a router join.
+- **R2, direct `admitJoin` callers: #1302's stamp.** A caller without the router's attempt end, and with a `joinDeadline`, gets its lane wait bounded until that instant.
+- **The engine's end of one instance is `flowEnd(where:skippingCommitted:)`, a core commit first.** It is not a per-item `.generation` value: a generation is a fence that moves for everyone. A per-item `.max` would make "stale" ambiguous, `generationEnded` would report a fence that didn't move, and the side set would need pruning on every end path.
+- `flowEnd(where:)`'s behavior past the commit stays. The act fence makes it safe, and B2's lag sync end relies on it.
+
+## The gap
+
+A join start's adapter item is begun with `sendAndWait(.membership(item), cancellation: .ignoresCancel)` in `enqueueMembership`. Its gate waits on `.wait(.lane(item.id))` with no deadline.
+
+**A router join** has a budget (`LandRouter`, `JoinAttempt.deadline`). At expiry, `joinBudgetExpired` asks the adapter (`answerJoinBudget`). For a start that is still queued (not keeper-started, no `joinAttempts` record, no member), the adapter already decides in one segment:
+- `attemptEnd.markEnded()`;
+- the final error frame, then the close;
+- it returns `.ended`.
+
+But the queued item stays in `.membership`'s queue, and its session's lane queue, until the owner ahead of it returns. Granted then, `startJoinQueued` refuses it at `attemptEnd?.isEnded` before any keeper call. So it doesn't run a second join. It holds its places for nothing, and the items queued behind it wait behind a refused start.
+
+**A direct `admitJoin` caller** (no router, so no `attemptEnd`) has no bound on the lane wait, even with `joinDeadline` set. Today `joinDeadline` bounds only the flip wait after the keeper's join.
+
+The adapter writes no `joinAttempts` record until `startJoinQueued`, after the grant. What has to end with a queued start's refusal is the router's attempt (its `.joining` phase and `JoinAttemptEnd`), which the router already ends on `.ended`. The issue's "its attempt record ends" means that.
+
+## Design
+
+### 1. The core: `flowEnd(where:skippingCommitted:)` (SwiftStateTurns, its own commit)
+
+- `flowEnd(where:skippingCommitted: Bool = false, _:) -> [FlowInstanceID]`, `@discardableResult`. With `skippingCommitted`, a picked instance past its commit isn't ended. Its ID is returned, so the host sees every pick it didn't end; none is skipped silently.
+- The past-commit test is one function, `isPastCommit(record, definition)` (`record.link > commitLink`). `staleGeneration` uses it instead of its own copy, and so does `flowEnd`. `callerCancelled` has the same test inline and moves to the helper too, as a refactor with no behavior change.
+- With `skippingCommitted: false` (the default), the behavior is today's: every pick ends with the drain's exit, past its commit too.
+- **The doc line** on `flowEnd(where:)`: "Ending an instance past its commit releases its acquires at once and relies on the act fence (a kept worker's act is refused): a link whose effects aren't acts must not be picked. With `skippingCommitted`, a picked instance past its commit isn't ended; it is returned."
+
+### 2. R1: the router's expiry ends the queued start (SwiftStateTreeTransport)
+
+- A new control input, `.endQueuedJoinStarts(SessionID)`. Its step:
+  - picks the session's live join-start instances (`membershipInstances` whose item has `joinStart` and that session);
+  - calls `flowEnd(where: { picked.contains($0) }, skippingCommitted: true, &turn)`;
+  - then runs the handle epilogue (`drainLanes`, `releaseSettledWaits`), as every input does.
+  - Picks it returns, granted starts, are counted (`joinStartEndsAfterGrant`) and left to `startJoinQueued`'s `isEnded` check, which refuses them before any keeper call, as today.
+- `answerJoinBudget`'s `.ended` branch sends it in the same segment as `attemptEnd.markEnded()`, after the mark. The mark comes first, so both orders against the grant end the same way:
+  - **End input first:** the start, still before its commit, ends at once with the drain's exit and leaves both queues.
+  - **Grant first:** the end input finds it past its commit and keeps it, and the body is refused at `isEnded` (the mark is already set).
+- **The ended start's answer is its own refusal**, the flow's `onDrain`: `.refused(MembershipItemRefused.ended)`. It is not `generationEnded`.
+  - `enqueueMembership` then refuses the body (`box.refuse()`), and `admitJoin` returns nil with `staleJoinAttemptsRefused` counted, as for any refused start.
+  - The router's admission handler gets `.success(nil)`. If it lands while `joinBudgetExpired` is suspended at `answerJoinBudget` (the attempt is `expiring`), `leaveAnswerToExpiry` leaves the answer to the expiry. If it lands after the expiry ended the attempt, `isCurrent` is false and the handler's undo (`onDisconnect`) is idempotent. One error frame either way: an assumption, pinned by case R1-d below.
+- A router join's start gets no `waitUntilNanoseconds`: one decider.
+
+### 3. R2: a direct caller's `joinDeadline` bounds its lane wait
+
+- `admitJoin` passes `joinDeadline` as a wait budget to `enqueueMembership` only when `attemptEnd` is nil, the direct caller's case. `enqueueMembership` sets `item.waitBudgetNanoseconds` as `_registerSessionQueued` does (saturating, through `TransportAdapter.nanoseconds`).
+- The begin's stamp (#1302) widens from `item.register` to `item.register || item.joinStart`. The router never sets a budget on its starts, so they stay unstamped.
+- At the instant, the gate exits with `FlowError.deadline(link: laneWaitLink)`, frees and leaves the lanes (#1291's P1). `enqueueMembership`'s answer catch refuses the body, so `admitJoin` returns nil.
+- No new public refusal: a nil admission is already "refused here, as a stale attempt". `admitJoin`'s doc gains: "`joinDeadline` also bounds the wait for the membership order; past it, the admission is refused (nil) and has done nothing."
+
+## Tests
+
+Red first: each case is written and run red before its fix, on the Mac (debug, touched suites) where it can be.
+
+### The core (FlowEngineRuleTests, commit 1)
+
+- **C1:** with `skippingCommitted: true`, an instance past its commit (its worker out) isn't ended. It keeps its acquire, its ID is returned, and it finishes with its own answer (P2b).
+- **C2:** with `skippingCommitted: true`, an instance before its commit (parked at a gate) ends with the drain's exit, and its wait is taken (as `flowEndTakesAParkedWait`).
+- **C3:** with the default, today's behavior: a past-commit pick ends, and its acquire is released at once (P2).
+- **C4:** mixed. Of two picked instances, the past-commit one is returned and the other ends, in one step.
+
+### The adapter (commits 2 and 3)
+
+A held owner ahead (s1's disconnect held at the keeper's leave), as in `RegistrationLaneDeadlineTests`. The router cases hold the expiry at `.joinBudgetExpired` and `.joinBudgetAdmissionAnswered` to force the order. No case waits on wall time.
+- **R1-a:** a router join whose budget expires while its start is queued: the start leaves `.membership`'s and s3's queues in the expiry's segment (the owner still held), no keeper join, one error frame. After the owner's release, every lane is free.
+- **R1-b:** expiry after the grant (the start held at `.joinStartEntry`): the end input reports it kept (`joinStartEndsAfterGrant` 1), its lanes stay held until its body ends, `isEnded` refuses it (no keeper join), one error frame.
+- **R1-c:** expiry with the keeper's join started: the existing cancel path; no end input is sent.
+- **R1-d:** both orders of the admission's nil against the expiry's resume (holds at `.afterAdmit` and `.joinBudgetAdmissionAnswered`): one error frame.
+- **R2-a:** a direct `admitJoin` with `joinDeadline` behind the held owner returns nil at its instant on the adapter core's clock, leaving no lane, and the next item runs after the owner.
+- **R2-b:** a direct `admitJoin` without `joinDeadline`: still unbounded (no live deadline at its park).
+- **R2-c:** a router join's start arms no deadline at its park, budget or not.
+
+### Mutants (cloud)
+
+| Mutant | Change | Red at |
+|---|---|---|
+| m1 | `flowEnd` ignores `skippingCommitted` (always ends) | C1, R1-b |
+| m2 | `flowEnd` skips without returning the ID | C1 (the returned IDs), R1-b's count |
+| m3 | `flowEnd` skips every pick when `skippingCommitted` | C2, R1-a |
+| m4 | `answerJoinBudget` doesn't send the end input | R1-a |
+| m5 | the end input before `markEnded` | R1-b (a granted start whose `isEnded` reads false runs a keeper join) |
+| m6 | R2's budget passed for router joins too | R2-c |
+| m7 | R2's stamp not widened to join starts | R2-a |
+
+## Public API
+
+- `admitJoin(..., joinDeadline:)` honoring its deadline for a direct caller is treated as a fix (Main's provisional call, noted for the maintainer's check).
+  - **Before:** `joinDeadline` bounded only the flip wait after the keeper's join. An admission queued behind a membership owner that never returned waited past it, with no bound.
+  - **After:** the same deadline also bounds the wait for the membership order. Past it, the admission returns nil, having done nothing: no keeper join, no lane held.
+  - **Who is affected:** direct callers of `admitJoin` that pass `joinDeadline` (no router attempt end) and are queued past it. Router joins are unchanged: their admission gets no adapter deadline, and the router's budget decides (§2). Callers without `joinDeadline` are unchanged.
+- `flowEnd(where:skippingCommitted:)` and `isPastCommit` are `package`.
+
+## Pull requests
+
+- One pull request for #1295, opened after #1302 merges (R2 uses its stamp), with one commit each:
+  1. the core (§1, C1–C4);
+  2. R1 (§2, R1-a–d);
+  3. R2 (§3, R2-a–c).
+- The plan's commit rides on the same branch.
+
+## Probes
+
+Throwaway branch `probe/1295-join-start-end` (`9f442e4b`, on main `1dcf935f`, never merged). It adds `flowEnd(where:skippingCommitted:)`, roughly as §1 describes, and a probe query that ends a session's join starts not yet granted. The raw lines are in `Notes/plans/probes/2026-12-11-join-start-end/P1-P2-A1-A2-flow-end.out`, and the source and diff in `Notes/plans/probes/2026-12-11-join-start-end/P1-P2-A1-A2-flow-end.swift`.
+
+- **P1: a pick before its commit ends (verified).** An instance parked at a gate: `answer=landShuttingDown`, reservations 1→0, no record left.
+- **P2: today's `flowEnd(where:)` ends a pick past its commit (verified).** The insert committed (`committed=[1]`) and the worker was out: the end released its acquire at once (reservations 1→0, records 0) while the worker's link was still open. That is why the adapter's end needs `skippingCommitted`: a granted start's body runs in the adapter's own task, and freeing its lanes would run the next item beside it.
+- **P2b: with `skippingCommitted`, a pick past its commit is kept and reported (verified).** `skipped=1 reservations=1 records=1`; after the worker returned, `answer=success 1`.
+- **A1: the adapter's end of a queued start (verified).** Before the end, the start (item 4) was queued behind the held owner (`owner=3 queue=[4]`). The end skipped none and left `.membership`'s queue empty with the owner still held. `admitJoin` returned nil (`refused=1`). After the owner's release: `joins=1` (s1's only) and every lane free.
+- **A2: a granted start is kept (verified).** Held at `.joinStartEntry`: `skipped=1`, lanes still held; released, its join ran (`JoinResult(p3, …)`, `joins=1`).
+- **FlowEngineRuleTests with the parameter defaulted: 104 passed (verified).** Today's callers are unchanged.
+- **Assumptions, pinned by the red-first cases:**
+  - the router's answer stays single in both orders of the admission's nil and the expiry's resume (R1-d);
+  - R2's direct-caller bound (R2-a), which rests on #1291's verified gate and exit (#1302's P1 to P4 and its tests).

@@ -1,0 +1,15 @@
+# commit 9f442e4b911ccc8b987c2044a5d45436fbfd5177 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac, debug. swift test --skip-build --filter "probe1295|Probe1295" (3 tests in 1 suite passed; 2 tests in 1 suite passed), then --filter FlowEngineRuleTests (104 tests passed: skippingCommitted defaults to false).
+PROBE1295 P1 before: reservations=1 committed=[]
+PROBE1295 P1 answer=landShuttingDown reservations=0 committed=[] records=0
+PROBE1295 P2 before: reservations=1 committed=[1] records=1
+PROBE1295 P2b skipped=1 reservations=1 records=1
+PROBE1295 P2 after end: reservations=0 committed=[1] records=0
+PROBE1295 P2 answer=landShuttingDown reservations=0 committed=[1]
+PROBE1295 P2b answer=success 1 reservations=0 committed=[1, 1]
+PROBE1295 A2 skipped=1 lanesHeldAtEnd=true result=Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p3, sessionID: s3, playerSlot: 203, completedInTurn: false)) joins=1
+PROBE1295 A1 skipped=0 result=nil before=MembershipLane(owner: Optional(3), queue: [4]) after=MembershipLane(owner: Optional(3), queue: []) refused=1
+PROBE1295 A1 joins=1 allFree=true
+✔ Test run with 3 tests in 1 suite passed after 0.005 seconds.
+✔ Test run with 2 tests in 1 suite passed after 0.020 seconds.
+✔ Test run with 104 tests in 1 suite passed after 0.018 seconds.
