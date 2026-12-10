@@ -45,6 +45,13 @@ struct SyncCommitTripwireTests {
         #expect(!FlowTripwire.isCommitting)
     }
 
+    @Test("outside a turn the keeper binds a sync ticket: the keeper-entry case has one to enter with")
+    func keeperBindsATicketOutsideATurn() async throws {
+        let f = await VerifierFixture.make(encoding: .messagepack)
+        try await f.join(1)
+        #expect(await f.adapter.keeperSyncTurnTicket() != nil)
+    }
+
     @Test("a log line emitted in part 3 stops the process, naming the log handler", .enabled(if: runsTraps))
     func logInPartThreeTraps() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
