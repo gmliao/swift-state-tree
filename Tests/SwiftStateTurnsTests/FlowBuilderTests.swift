@@ -978,6 +978,9 @@ struct FlowBuilderTests {
             let foreign = FlowProbeActor(other.definitions)
             let task = Task { try await filing.sendAndWait(.call(start, value: 7), cancellation: .ignoresCancel) }
             guard await filing.fixture.reach("at a7"), let (seam, call) = filing.calls.all.first else { return }
+            // Open the foreign host's gate first: without the token check the run completes and
+            // the process exits cleanly (a red result), instead of parking on the gate forever.
+            foreign.fixture.open("a7")
             _ = await foreign.flowRun(seam, call, behavior: foreign.behavior)
             task.cancel()
         }
