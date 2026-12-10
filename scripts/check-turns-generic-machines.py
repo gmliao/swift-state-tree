@@ -26,7 +26,8 @@ Three rules, each with an exact list:
   use is listed with its reason. The rule is structural: a generic declaration with the macro is
   an opt-out whatever its argument's spelling (a trailing comma, a line break).
 
-Each list names a type by its qualified name (`Outer.Inner` for a nested one).
+Each list keys on the file and the full qualified name (`Outer.Inner` for a nested one, not
+just `Inner`).
 
 A type is generic when it has a generic clause (`struct Name<...>`,
 `actor Name<...>`, ...) or is nested in a type that is generic, on the type's own body or in an
@@ -39,14 +40,19 @@ several lines is read as one. The core's own `<M: TurnMachine>` helpers (`Turn`,
 `ReleasedWait`, ...) aren't conformers: they are constrained on a machine, and so is an extension
 with only a `where` clause.
 
-Known limits, each a deliberate bypass rather than a shape written by accident: a typealias of
-`TurnMachine`, `TurnActor` or a refining protocol named in the inheritance clause; backticked or
-non-ASCII identifiers; raw strings (`#"..."#`) and nested interpolation, which the string
-blanking can misread; and between `@TurnMachine` and the declaration's keyword, attributes and
-modifier words (`public`, `final`, `nonisolated`, ...) are read, but an attribute whose arguments
-nest parentheses there makes the macro unseen. Then a machine that also spells the conformance is
-reported as lacking the macro (a false finding), and one that spells no conformance gives no
-finding at all: a generic one's opt-out goes unlisted. A SwiftSyntax version would close them.
+Known limits of the source scan: a typealias of `TurnMachine`, `TurnActor` or a refining protocol
+named in the inheritance clause; backticked or non-ASCII identifiers;
+raw strings (`#"..."#`) and nested interpolation, which the string
+blanking can misread; a regex literal with an unbalanced brace inside a generic type, which can
+hide a nested generic conformer; a module-qualified extension (`extension Module.Box: TurnMachine`),
+which isn't matched to `Box` (a false finding if `Box` carries the macro, or a missed generic actor
+if the extension adds `TurnActor`); a protocol refinement written `protocol P where Self: TurnMachine`,
+which the machine rule doesn't follow; and between `@TurnMachine` and the declaration's keyword,
+attributes and modifier words (`public`, `final`, `nonisolated`, ...) are read, but an attribute
+whose arguments nest parentheses there makes the macro unseen. Then a machine that also spells
+the conformance is reported as lacking the macro (a false finding), and one that spells no
+conformance gives no finding at all: a generic one's opt-out goes unlisted. A SwiftSyntax version
+would close them.
 
 The allow-list below is exact: a conformer not on it fails, and so does an entry that no
 conformer matches any more (a stale entry would let a later one back in). Each entry names its
