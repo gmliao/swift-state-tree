@@ -183,6 +183,10 @@ private final class JoinFlowReentryTransport: LandKeeperTransport, @unchecked Se
     private weak var failingKeeper: LandKeeper<JoinFlowState>?
     /// What the admission answers.
     var admission: JoinAdmission = .admitted
+    private var consumed: [Int64] = []
+    /// The joins' consumed notices so far, by sequence (case 6).
+    var consumedSequences: [Int64] { lock.withLock { consumed } }
+    func noteJoinInputsConsumed(_ results: [JoinInputResult]) { lock.withLock { consumed += results.map(\.sequence) } }
     func armAdmissionReentry(_ keeper: LandKeeper<JoinFlowState>) { lock.withLock { reentryKeeper = keeper } }
     /// The next admission notes a transport failure on `keeper` (its mailbox, no re-entry) after
     /// it admits (case 3).
@@ -394,7 +398,8 @@ struct KeeperJoinFlowTests {
     /// Case 4 (plan §7.5): a failure posted right after the batch end's mailbox read (the
     /// `flow-reply` probe runs after `answerFlowHandoffs` reads it, before the send). The join
     /// succeeds, answered once, and the failure is applied at the next boundary: the next join's
-    /// step ends the land, and that join isn't inserted. `.flow` only: `.drive` has no flow reply.
+    /// step settles on it and fails the land in that step (no transport submit is sent), and that
+    /// join isn't inserted. `.flow` only: `.drive` has no flow reply.
     @Test("4: a failure posted after the batch end's mailbox read: the join succeeds once; the next step applies the failure (.flow)", arguments: [KeeperJoinPath.flow])
     func postAfterBatchEndReadAppliesAtNextBoundary(_ path: KeeperJoinPath) async throws {
         let (keeper, _) = makeJoinFlowKeeper(path)
@@ -413,11 +418,61 @@ struct KeeperJoinFlowTests {
         #expect(keeper.pendingFailureForTesting?.detail == "join-flow case 4", "the post is in the mailbox, not applied yet")
         let second = await join(keeper, "p2", client: "c2")
         #expect(second != .allowed("p2"), "the next step applies the failure first: \(second)")
-        // A transport that notes a failure also submits it (`notePendingFailure`'s contract); the
-        // submit's turn ends the land. J2's step settled on the noted failure without ending it.
-        if let noted = keeper.pendingFailureForTesting { await keeper.submitLandFailure(noted) }
-        #expect(await keeper.waitForFailureForTesting(), "the land failed; J2 \(second)")
-        #expect(await keeper.joinFlowRowCountForCase() == 0)
+        // The step that settled on the noted failure fails the land (Review's ruling, fail-stop):
+        // no submit is sent, so nothing else can end it.
+        #expect(await keeper.waitForFailureForTesting(hangBound: .seconds(5)), "the settling step failed the land; J2 \(second)")
+        // J2's instance had a record, so the settle leaves it awaiting the land's end (MF-3): its
+        // reservation and row go at the end step, which the failure's teardown runs.
+        await keeper.forceShutdown()
+        #expect(await keeper.joinFlowRowCountForCase() == 0, "no row after the land's end")
+    }
+
+    /// Case 6 (plan §7.5): a join refused stale at its input turn (7a's setup: check 3) answers
+    /// once with `notInserted(refusedStale: true)`, records no `.join` and sends no consumed
+    /// notice; the newer join's commit records and notes its own. `.flow` only: the stale
+    /// refusal at an input turn is the flow's.
+    @Test("6: a join refused stale at its input turn answers once, records no .join, sends no consumed notice (.flow)", arguments: [KeeperJoinPath.flow])
+    func staleInputTurnRepliesOnceWithoutJoinCommit(_ path: KeeperJoinPath) async throws {
+        let landID = "join-flow:\(UUID().uuidString)"
+        let keeper = KeeperJoinPath.$forNewKeepers.withValue(path) {
+            LandKeeper<JoinFlowState>(
+                definition: makeJoinFlowDefinition(JoinFlowLandShape(canJoin: "mapX", clientHeldResolver: true)),
+                initialState: JoinFlowState(), enableLiveStateHashRecording: true, autoStartLoops: false, landID: landID
+            )
+        }
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        let port = JoinFlowReentryTransport()
+        port.admission = .notAdmitted
+        await keeper.setTransport(port)
+        let probes = NSLock()
+        nonisolated(unsafe) var replies = 0
+        await keeper.setInTurnProbeForTesting { probe in
+            if probe.hasPrefix("flow-reply ") { probes.withLock { replies += 1 } }
+        }
+        let gateA = JoinFlowGates.gate("\(landID):hA"), gateB = JoinFlowGates.gate("\(landID):hB")
+        defer { gateA.open(); gateB.open() }
+        let a = Task {
+            try await keeper.joinReportingAdmission(
+                session: PlayerSession(playerID: "xa"), clientID: ClientID("hA"), sessionID: SessionID("hA"),
+                services: LandServices(), admitThroughTransport: false
+            )
+        }
+        #expect(await gateA.waitForArrivals(1))
+        let b = Task { await join(keeper, "P", client: "hB") }
+        #expect(await gateB.waitForArrivals(1))
+        gateA.open()
+        let outcomeA = try await a.value
+        #expect(outcomeA.refusedStale, "A: notInserted(refusedStale: true)")
+        #expect(probes.withLock { replies } == 1, "A is answered once")
+        #expect(port.consumedSequences.isEmpty, "A's refusal sends no consumed notice")
+        gateB.open()
+        #expect(await b.value == .allowed("P"))
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let lifecycle = await recorder.getAllFrames().flatMap(\.lifecycleEvents)
+        #expect(lifecycle.count == 1, "one .join recorded, B's: \(lifecycle)")
+        #expect(port.consumedSequences == lifecycle.map(\.sequence), "B's commit notes its own join")
+        #expect(await keeper.currentState().log == ["join:P:hB"])
+        await keeper.forceShutdown()
     }
 
     /// Case 5 (plan §7.5): a re-entering admission on both paths. The join is refused, OnJoin

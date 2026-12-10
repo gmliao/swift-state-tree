@@ -2459,6 +2459,16 @@ extension KeeperModel {
             m.flowFrameLent = false
             side = frame.held.take()!
             if !m.flows.stepSettled { outputs.append(frame.outputs) }
+            // The step whose final check settles applies the failure, as `applyInputs` does
+            // (Review's ruling on #1278 case 4, fail-stop): the land fails where the failure is
+            // detected, not at the step a later submit wakes, which may never come. After the
+            // staging is dropped, so failLand's resumes go into this step's outputs.
+            if m.flows.stepSettled, side.failure == nil {
+                guard let cause = side.sharedTransportFailure.failure else {
+                    preconditionFailure("#954: a flow step settled with no failure in the mailbox or the drain flag")
+                }
+                m.failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: false)
+            }
             // A handoff comes only from a commit, and the join's commit runs in its input turn
             // (`applyInputs`, whose drain answers it): no entry outside a batch hands one off.
             precondition(result.handoffs.isEmpty, "#954: a keeper flow handed off a reply outside applyInputs' flow item")

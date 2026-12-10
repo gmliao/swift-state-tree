@@ -199,9 +199,13 @@ private struct AttemptHarness {
     var keeper: LandKeeper<JoinAttemptState> { container.keeper }
 
     /// `heldResolver`: CanJoin runs `AttemptHeldResolver`, held per session.
-    static func make(heldResolver: Bool = false) async throws -> AttemptHarness {
+    /// `maxPlayers`: the land's cap (case 7 of #954 fills it).
+    static func make(heldResolver: Bool = false, maxPlayers: Int = 1_000) async throws -> AttemptHarness {
         let definition = Land("join-attempt", using: JoinAttemptState.self) {
-            AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
+            AccessControl {
+                UnverifiedTakeover()  // these tests take over by name, without a token (#1097 step 6)
+                MaxPlayers(maxPlayers)
+            }
             Rules {
                 if heldResolver {
                     CanJoin(resolvers: AttemptHeldResolver.self) { _, session, _, _ in
@@ -698,6 +702,49 @@ struct LandRouterJoinAttemptTests {
             #expect(order == ["arrive:s-7a-older", "release:s-7a-older", "arrive:s-7a-newer", "release:s-7a-newer"], "\(order)")
             #expect(await h.leaves == 1, "A was inserted as P, and B took P over")
         }
+    }
+
+    /// Case 7 of #954 (plan §7.5, rev 0.5.18): a newer B maps to P and is refused at capacity,
+    /// and an older A, also mapped to P, is then checked for P while B's cleanup is pending
+    /// (B's end held before its item is queued). A is refused on both paths: on `.drive` by B's
+    /// live record (`staleJoinAttempt`: B's attempt is newer and its record names P), under
+    /// `KEEPER_JOIN_PATH=flow` by B's issued mark on P (D55's fence, link 1 refusing A as
+    /// superseded).
+    @Test("7: an older attempt mapped to P, checked while a newer one's capacity refusal awaits its cleanup, is refused (#954)")
+    func olderMappedAttemptWhileNewerRefusalAwaitsCleanup() async throws {
+        let h = try await AttemptHarness.make(maxPlayers: 1)
+        let occupant = SessionID("s-7-occupant")
+        let occupantConnection = await h.connect(occupant)
+        await h.router.onMessage(try h.joinFrame("join-7-occupant", player: "p0"), from: occupant)
+        #expect(await occupantConnection.waitForJoinResponse())
+
+        let a = SessionID("s-7-older"), b = SessionID("s-7-newer")
+        let aConnection = await h.connect(a), bConnection = await h.connect(b)
+        let admitGate = TestGate(), cleanupGate = TestGate()
+        defer { admitGate.open(); cleanupGate.open() }
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.admitJoinEntry, arrival: 1) { await admitGate.arrive() }
+            .on(.keeperJoinOutcome, arrival: 1) { await cleanupGate.arrive() }
+            .hook)
+        // A takes the older attempt and is held before its admission.
+        let aJoin = try h.startJoin(a, requestID: "join-7-older", player: "alias-P")
+        #expect(await admitGate.waitForArrivals(1), "A is held before admitJoin")
+        // B, newer, maps to P and is refused at capacity; its end is held: cleanup pending.
+        let bJoin = try h.startJoin(b, requestID: "join-7-newer", player: "alias-P")
+        #expect(await cleanupGate.waitForArrivals(1), "B's keeper join ended; its cleanup is held")
+        let bRecord = await h.adapter.joinAttempts[b]
+        #expect(bRecord?.isLive == true && bRecord?.names(PlayerID("P")) == true, "B's live record names P while its cleanup is pending")
+
+        admitGate.open()
+        await aJoin.value
+        #expect(await aConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]), "A is refused")
+        cleanupGate.open()
+        await bJoin.value
+        #expect(await h.adapter.isJoined(sessionID: a) == false)
+        #expect(await h.adapter.isJoined(sessionID: b) == false)
+        #expect(await bConnection.joinResponses == 0, "B was refused at capacity")
+        #expect(await h.players == ["p0"], "neither A nor B was inserted")
+        #expect(await h.leaves == 0)
     }
 
     @Test("A mapped player: a newer attempt for an alias supersedes the player's older session (#234)")
