@@ -62,7 +62,7 @@ final class ProbeBoard: @unchecked Sendable {
 
 /// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
 /// (returning early when cancelled), and acts on the actor first when its request says so.
-actor FlowProbeActor: TurnActor {
+actor FlowProbeActor: TurnActor, FlowFenceHost {
     typealias ReturnPoint = ProbeReturnPoint
 
     let core: TurnCore<FlowProbeMachine>
@@ -121,6 +121,7 @@ actor FlowProbeActor: TurnActor {
             "wakeRefilesCancelled": .wakeRefilesCancelled,
             "noResultIgnored": .noResultIgnored,
             "lateNilIgnored": .lateNilIgnored, "refusalSkipsSeam": .refusalSkipsSeam,
+            "refusedActRunsBody": .refusedActRunsBody, "flowEndIgnoresMatch": .flowEndIgnoresMatch,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {

@@ -2116,6 +2116,87 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("B2's act with a value: a current act runs on the host's actor and answers its body's value, a nil included")
+    func aCurrentActAnswersItsValue() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([keepingJoin(kept)])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        let worker = try #require(kept.worker)
+        #expect(await worker.act { host in host === actor } == true, "the body didn't get the host's actor")
+        let none: Int?? = await worker.act { _ in Int?.none }
+        #expect(none == .some(nil), "a body's nil read as a refusal")
+        #expect(await actor.staleActsRefused == 0)
+        actor.fixture.open("g7")
+        #expect(await answer(task) == "success 7")
+        await actor.send(.end)
+    }
+
+    @Test("B2's act with a value: a refused act answers nil, and its body doesn't run")
+    func aRefusedActAnswersNil() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([keepingJoin(kept)])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        actor.fixture.open("g7")
+        #expect(await answer(task) == "success 7")
+        let worker = try #require(kept.worker)
+        let fixture = actor.fixture
+        #expect(await worker.act { _ in fixture.open("kept body"); return 1 } == nil)
+        #expect(!fixture.isOpen("kept body"), "a closed request's kept worker acted")
+        #expect(await actor.staleActsRefused == 1)
+        await actor.send(.end)
+    }
+
+    @Test("B2's act with a value, behind a hold: the fence is read after the hold, so a close during it answers nil")
+    func aHeldActReadsTheFenceAfterTheHold() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([keepingJoin(kept)])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        let worker = try #require(kept.worker)
+        let fixture = actor.fixture
+        let value = await worker.act(before: {
+            fixture.open("g7")
+            _ = await answer(task)
+        }) { _ in fixture.open("kept body"); return 1 }
+        #expect(value == nil)
+        #expect(!fixture.isOpen("kept body"), "the act ran after its request closed during the hold")
+        #expect(await answer(task) == "success 7")
+        await actor.send(.end)
+    }
+
+    /// Two one-link flows named apart, for `flowEnd(where:)`.
+    private func namedFlows() -> [FlowDefinition<FlowProbeMachine>] {
+        ["first", "second"].map { name in
+            let e = ProbeExits()
+            return FlowDefinition(name: name, links: [join()], commitLink: 0, kind: .flow,
+                                  onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+        }
+    }
+
+    @Test("B2's flowEnd(where:): the picked flow's instance takes the drain's exit, the other runs on, and the core stays live")
+    func flowEndEndsOnlyThePickedFlow() async throws {
+        let actor = FlowProbeActor(namedFlows())
+        let first = call(actor, 1, definition: 0)
+        try #require(await actor.fixture.reach("at g1"))
+        let second = call(actor, 2, definition: 1)
+        try #require(await actor.fixture.reach("at g2"))
+        await actor.send(.hostStep { model, turn in model.flowEnd(where: { _, name in name == "first" }, &turn) })
+        #expect(await answer(first) == "landShuttingDown")
+        #expect(await instance(of: 1, actor) == nil, "the picked instance is still on record")
+        #expect(await instance(of: 2, actor) != nil, "the other flow's instance ended too")
+        actor.fixture.open("g1")
+        actor.fixture.open("g2")
+        #expect(await answer(second) == "success 2")
+        let later = call(actor, 3, definition: 0)
+        try #require(await actor.fixture.reach("at g3"))
+        actor.fixture.open("g3")
+        #expect(await answer(later) == "success 3", "a begin after flowEnd(where:) didn't run: the core ended")
+        #expect(await actor.committed == [2, 3])
+        await actor.send(.end)
+    }
+
     /// What a re-drive must reproduce: the committed state and the engine's counters.
     private func redriveState(_ actor: FlowProbeActor) async -> String {
         let flows = await actor.flows
