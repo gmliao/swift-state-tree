@@ -2,6 +2,8 @@
 
 The rules that shape how a land's handlers and multi-step flows are written and run. The maintainer decided them on 2026-12-06. Each rule gives why it holds and where it comes from.
 
+These rules cover one handler or one flow inside one machine. For a flow whose decision and effects span machines (the transport adapter, the land keeper, the transport), see `cross-actor-turn-principles.md` and its ownership table.
+
 Status: the target. Since #1097 PR B (#1116) the handlers follow rules 1, 3 and 4; the join follows rule 2 only after #1097 step 6, and flows (rule 5) come with #954. Each rule ends with what is still missing.
 
 ## 1. Data and structure in the DSL, process in the chaining API
