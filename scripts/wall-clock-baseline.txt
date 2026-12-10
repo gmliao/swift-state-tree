@@ -18,12 +18,6 @@ Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift sleep-poll 4
 Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift helper-poll 8
 Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift yield-poll 3
-Tests/SwiftStateTreeTransportTests/LandRouterJoinAttemptTests.swift clock-poll 1
-Tests/SwiftStateTreeTransportTests/LandRouterJoinAttemptTests.swift helper-poll 18
-Tests/SwiftStateTreeTransportTests/LandRouterJoinAttemptTests.swift sleep-poll 1
-Tests/SwiftStateTreeTransportTests/LandRouterJoinTimeoutTests.swift clock-poll 1
-Tests/SwiftStateTreeTransportTests/LandRouterJoinTimeoutTests.swift helper-poll 17
-Tests/SwiftStateTreeTransportTests/LandRouterJoinTimeoutTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/LandRouterTests.swift clock-poll 1
 Tests/SwiftStateTreeTransportTests/LandRouterTests.swift helper-poll 3
 Tests/SwiftStateTreeTransportTests/LandRouterTests.swift sleep-poll 1
