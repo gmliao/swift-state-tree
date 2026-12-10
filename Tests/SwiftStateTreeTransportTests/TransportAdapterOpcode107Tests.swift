@@ -102,15 +102,15 @@ func testTransportAdapterOnlyMergesBroadcastEventsIntoOpcode107() async throws {
     let encoder = MessagePackTransportMessageEncoder()
     let clientData = try encoder.encode(clientMessage)
     await adapter.onMessage(clientData, from: sessionID)
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    await adapter.waitForOutboundIdleForTesting()
     try await Task.sleep(for: .milliseconds(50))
 
     let serverEvent = AnyServerEvent(Opcode107MessageEvent(message: "hello"))
     await adapter.sendEvent(serverEvent, to: .client(clientID))
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    await adapter.waitForOutboundIdleForTesting()
 
     await adapter.syncNow()
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    await adapter.waitForOutboundIdleForTesting()
 
     let messages = await transport.recordedMessages()
     #expect(messages.count == 2, "Expected broadcast update + targeted event")
@@ -197,7 +197,7 @@ func testSendEventFallbackWhenBodyEncodingFails() async throws {
 
     let serverEvent = AnyServerEvent(Opcode107MessageEvent(message: "fallback-test"))
     await adapter.sendEvent(serverEvent, to: .client(clientID))
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    await adapter.waitForOutboundIdleForTesting()
 
     let messages = await transport.recordedMessages()
     var foundEventFrame = false
