@@ -39,7 +39,7 @@ struct InitFailureResolver: Resolver {
                 (name: "B", error: InitFailureTestError()),
             ])
         case "stuck":
-            while true { try await safeTaskSleep(for: .seconds(60)) } // wall-clock: not a poll; stuck until cancelled
+            while true { try await safeTaskSleep(for: .seconds(60)) } // wall-clock: not-a-poll: waits for the task to be cancelled, not for a condition
         default:
             return DeadlineResolverOutput(value: 7)
         }

@@ -8,13 +8,9 @@ Examples/GameDemo/Tests/SyncTablesFrameIdentityTests.swift helper-poll 2
 Tests/SwiftStateTreeNIOTests/WebSocketSessionHandlerInboundBacklogTests.swift poll-helper 1
 Tests/SwiftStateTreeTests/ActionJobTests.swift yield-poll 1
 Tests/SwiftStateTreeTests/InitializeResolverFailureTests.swift yield-poll 2
-Tests/SwiftStateTreeTests/ReentrancyHelpersTests.swift helper-poll 6
 Tests/SwiftStateTreeTests/ReevaluationRecordLogTests.swift sleep-poll 1
 Tests/SwiftStateTreeTests/ReevaluationRecordLogTests.swift yield-poll 1
-Tests/SwiftStateTreeTests/ReplayPOCTests.swift helper-poll 1
-Tests/SwiftStateTreeTests/ReplayTypedEventDecodeTests.swift helper-poll 7
 Tests/SwiftStateTreeTests/ResolverDeadlineTests.swift yield-poll 5
-Tests/SwiftStateTreeTests/ResolverFeasibilityTests.swift helper-poll 6
 Tests/SwiftStateTreeTests/TicklessReplayPassTests.swift yield-poll 1
 Tests/SwiftStateTreeTransportTests/ActionJobReplayOrderTests.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/DirtyTrackingByteIdentityTests.swift helper-poll 1
