@@ -139,6 +139,7 @@ private func text(_ outcome: FlowHarness.LinkOutcome<FlowProbeMachine>) -> Strin
     case .next(let value): "next \(value)"
     case .refused(let error): "refused \(error)"
     case .wait(let key, let timeout): "wait \(key) \(timeout.map { "\($0)" } ?? "untimed")"
+    case .waitUntil(let key, let instant): "wait \(key) until \(instant.nanoseconds)ns"
     case .request(let ask, let deadline): "request \((ask as! ProbeRequest).gate) \((ask as! ProbeRequest).value) \(deadline.map { "\($0)" } ?? "no deadline")"
     case .after(let delay): "after \(delay)"
     case .mismatch(let error): "mismatch \(error)"
