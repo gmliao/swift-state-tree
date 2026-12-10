@@ -775,6 +775,9 @@ package actor TransportAdapter: TransportDelegate {
         /// asked with it and the attempt wasn't stale by it (#234).
         let requestedPlayer: PlayerID
         var resolvedPlayer: PlayerID?
+        /// Set when the player CanJoin resolved is a reserved system ID (#1062): the keeper
+        /// changed nothing, and the join's end answers with this refusal (`JOIN_DENIED`).
+        var reservedRefusal: String?
         var state: State = .started
         /// The session's disconnect ran before the join's end item, in either state.
         var left = false
@@ -1593,7 +1596,11 @@ package actor TransportAdapter: TransportDelegate {
                 "clientID": .string(clientID.rawValue),
                 "reason": .string(message),
             ])
-            endedSessions.insert(sessionID)
+            // Only for the connection the registration was made for: an older connection's
+            // refusal leaves a live one alone (#1247 review). The close is generation-checked.
+            if !isAnotherConnection(sessionID, generation: acceptedConnectionGeneration) {
+                endedSessions.insert(sessionID)
+            }
             closeSessionDetached(sessionID, generation: acceptedConnectionGeneration)
             return
         }
@@ -1716,7 +1723,10 @@ package actor TransportAdapter: TransportDelegate {
                     "entrySessionID": .string(entry.sessionID?.rawValue ?? "-"),
                     "refusedTotal": .stringConvertible(staleRegistrationRefusals),
                 ])
-                endedSessions.insert(sessionID)
+                // Only for the connection the registration was made for (#1247 review).
+                if !isAnotherConnection(sessionID, generation: acceptedConnectionGeneration) {
+                    endedSessions.insert(sessionID)
+                }
                 // A ticket this registration's enqueue issued is ended by its last holder (the
                 // `defer`), not here: a registration of the session queued with it still holds it.
                 // Without a generation (a caller that passed none), the close is by ID.
@@ -2321,6 +2331,21 @@ package actor TransportAdapter: TransportDelegate {
     /// that reuses the ID (#531). A record that isn't live is a connection that has gone: a
     /// connection under the ID now is a later one, and a close with the old generation would
     /// be dropped by the transport, so the close goes by ID.
+    /// Whether `generation` names another connection than the one the adapter knows under the
+    /// ID: the registered one, or, before the registration, a live join attempt's (any other
+    /// generation) or a gone attempt's (an older one). The rule the disconnect and the final
+    /// frame apply (#911, #1097 I1). A decision made for another connection changes none of
+    /// the session's state, so a refusal for an older connection doesn't end the live one's
+    /// outbound (#1247 review). Nil: not another.
+    func isAnotherConnection(_ sessionID: SessionID, generation: UInt64?) -> Bool {
+        guard let generation else { return false }
+        if let current = connectionGenerations[sessionID] { return current != generation }
+        if let record = joinAttempts[sessionID], let own = record.connectionGeneration {
+            return record.isLive ? generation != own : generation < own
+        }
+        return false
+    }
+
     func closeGeneration(of sessionID: SessionID) -> UInt64? {
         connectionGenerations[sessionID] ?? joinAttempts[sessionID].flatMap { $0.isLive ? $0.connectionGeneration : nil }
     }
@@ -2397,6 +2422,18 @@ package actor TransportAdapter: TransportDelegate {
         // Only the stale check needs the router's attempt number; a join without one (a direct
         // `admitJoin`) names its resolved player on the record all the same.
         if let attempt = record.attempt, staleJoinAttempt(attempt, sessionID: sessionID, playerID: playerID) { return true }
+        // The player CanJoin admits under may be mapped from what the client sent: no member is
+        // the system player (#1062). Refused before any kick or insert; the join's end answers
+        // it. The session and client IDs were checked when the join started (`admitJoin`).
+        if let message = Self.reservedSystemIDRejection(playerID: playerID.rawValue, sessionID: sessionID, clientID: nil) {
+            logger.warning("Join refused: CanJoin admitted it under an ID reserved for the server", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "requestedPlayerID": .string(record.requestedPlayer.rawValue),
+                "reason": .string(message),
+            ])
+            joinAttempts[sessionID]?.reservedRefusal = message
+            return true
+        }
         // Written only for an attempt that goes on: from here it keeps this player's slot.
         joinAttempts[sessionID]?.resolvedPlayer = playerID
         return false
@@ -2478,12 +2515,16 @@ package actor TransportAdapter: TransportDelegate {
     /// `LandContext.systemPlayerID`, `systemClientID` and `systemSessionID` (all `_system`) are
     /// the IDs server inputs and the keeper's own context carry, and the keeper's input intake
     /// exempts a sender under them from its membership check, so no member may take one, with
-    /// or without authentication. `playerID` is the player the join would be under: the token's
-    /// when there is one, else the requested one. A guest without one is the session's ID by
-    /// default, which `sessionID` covers; a host's own `createGuestSession` is the host's
-    /// assertion, as a token is. Both join paths check it before any land is looked up or any
-    /// keeper join, and answer with `JOIN_DENIED`.
-    static func reservedSystemIDRejection(playerID: String?, sessionID: SessionID, clientID: ClientID) -> String? {
+    /// or without authentication. Checked at four points, each answered with `JOIN_DENIED`
+    /// (`JoinError.custom` past the wire):
+    /// - both wire join paths, before any land is looked up: the player the request names
+    ///   (the token's when there is one, else the requested one), the session and the client;
+    /// - `admitJoin`, before the keeper's join: the session a host built (its own
+    ///   `createGuestSession`, a prebuilt `PlayerSession`);
+    /// - `refusesResolvedJoinIsolated`, in the keeper's admission: the player CanJoin resolved,
+    ///   which a land may map from what the client sent (`clientID` nil: checked at the start);
+    /// - `registerSession`, which closes the session instead.
+    static func reservedSystemIDRejection(playerID: String?, sessionID: SessionID, clientID: ClientID?) -> String? {
         if playerID == LandContext.systemPlayerID.rawValue {
             return "playerID \"\(LandContext.systemPlayerID.rawValue)\" is reserved for the server"
         }
@@ -2697,6 +2738,18 @@ package actor TransportAdapter: TransportDelegate {
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?
     ) async throws -> JoinResult? {
+        // No member under the framework's own IDs (#1062), whatever built the session: the wire
+        // paths checked the request already; a host's guest factory or a prebuilt session is
+        // checked here, before the keeper's join.
+        if let message = Self.reservedSystemIDRejection(playerID: playerSession.playerID, sessionID: sessionID, clientID: clientID) {
+            logger.warning("Join refused: it would use an ID reserved for the server", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "clientID": .string(clientID.rawValue),
+                "playerID": .string(playerSession.playerID),
+                "reason": .string(message),
+            ])
+            throw JoinError.custom(message)
+        }
         await holds.at(.admitJoinEntry)
         // The membership queue orders the join's start and its end, and isn't held in between
         // (#1097, I1): the keeper's join can wait for a tick, and every other session's join,
@@ -2883,6 +2936,8 @@ package actor TransportAdapter: TransportDelegate {
         // was admitted. Answered as the stale refusal above.
         if outcome.refusedStale {
             memberJoinAttempts.removeValue(forKey: sessionID)
+            // Refused by the reserved player CanJoin resolved (#1062): answered, not stale.
+            if let message = record.reservedRefusal { throw JoinError.custom(message) }
             staleJoinAttemptsRefused += 1
             return nil
         }
