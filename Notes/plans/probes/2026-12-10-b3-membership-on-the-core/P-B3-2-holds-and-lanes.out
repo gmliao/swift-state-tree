@@ -1,0 +1,15 @@
+# commit c7a9498fb968ba4a1fb3feb9e0ece3054bb198d8 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac, debug. Added as Tests/SwiftStateTurnsTests/ZZB3HoldProbe.swift (wip/546-b3-gaps, main b4acf677 plus the G1/G3 red tests, no Sources change); swift test --skip-build --filter ZZB3HoldProbeTests; deleted after the run
+P-B3-2a log after two holds: ["file k1 tag1 -> RequestID(raw: 1)", "file k1 tag7 -> RequestID(raw: 2)"]
+P-B3-2a stats: heldKeys=1 openRequests=2
+P-B3-2b log after pinning 3 (limit 2): ["file k9 tag1 -> RequestID(raw: 1)", "file k1 tag5 -> RequestID(raw: 2)", "pin k9 #0 queued=true", "pin k9 #1 queued=true", "pin k9 #2 queued=true"]
+P-B3-2b stats: queued=3
+P-B3-2c sameStep=false log: ["file k1 tag1 -> RequestID(raw: 1)", "step done(k1 tag1)", "next link deferred", "step work(k1,1)", "file k1 tag2 -> RequestID(raw: 2)"]
+P-B3-2c sameStep=false log at the end: ["file k1 tag1 -> RequestID(raw: 1)", "step done(k1 tag1)", "next link deferred", "step work(k1,1)", "file k1 tag2 -> RequestID(raw: 2)", "step done(k1 tag2)"]
+P-B3-2b another key's parked input refused: queueFull
+P-B3-2b log at the end: ["file k9 tag1 -> RequestID(raw: 1)", "file k1 tag5 -> RequestID(raw: 2)", "pin k9 #0 queued=true", "pin k9 #1 queued=true", "pin k9 #2 queued=true", "step done(k9 tag1)", "file k9 tag2 -> RequestID(raw: 3)", "step done(k1 tag5)", "step done(k9 tag2)", "step work(k9,100)", "step work(k9,101)", "step work(k9,102)"]
+P-B3-2c sameStep=true log: ["file k1 tag1 -> RequestID(raw: 1)", "step done(k1 tag1)", "file k1 tag2 -> RequestID(raw: 2)"]
+P-B3-2a log after the second holder returned: ["file k1 tag1 -> RequestID(raw: 1)", "file k1 tag7 -> RequestID(raw: 2)", "step done(k1 tag7)"]
+P-B3-2a log after the first returned: ["file k1 tag1 -> RequestID(raw: 1)", "file k1 tag7 -> RequestID(raw: 2)", "step done(k1 tag7)", "step done(k1 tag1)", "file k1 tag2 -> RequestID(raw: 3)", "step done(k1 tag2)", "step work(k1,1)"]
+P-B3-2c sameStep=true log at the end: ["file k1 tag1 -> RequestID(raw: 1)", "step done(k1 tag1)", "file k1 tag2 -> RequestID(raw: 2)", "step done(k1 tag2)", "step work(k1,1)"]
+✔ Test run with 3 tests in 1 suite passed after 0.004 seconds.
