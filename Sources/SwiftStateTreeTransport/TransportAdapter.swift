@@ -956,10 +956,6 @@ package actor TransportAdapter: TransportDelegate {
     /// Tests only: makes an action's error reply fail to encode (#691).
     private var errorReplyEncodingFaultForTesting = false
 
-    /// The last membership item's ID (`enqueueMembership`): its ticket on the session lanes of
-    /// the adapter's core (B3-1), which replaced the land-wide membership queue.
-    private var nextMembershipItemID: UInt64 = 0
-
     /// Manager for pending server events (targeted and broadcast).
     /// Encoded once when queued to avoid per-session re-encoding. Cleared after each sync.
     private var pendingEventManager = PendingEventManager()
@@ -1471,10 +1467,8 @@ package actor TransportAdapter: TransportDelegate {
     /// here. Returns when the chain ended: the keeper's leave returned and the player's state
     /// was cleared, or the chain ended first (the core's end).
     func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
-        nextMembershipItemID += 1
-        let id = nextMembershipItemID
-        var item = MembershipItem(id: id, session: sessionID, joinStart: false, joinEnd: false,
-                                  epoch: core.read { $0.membershipEpoch })
+        // The intent only (#1266): the machine stamps the item's ID; a disconnect is unfenced.
+        var item = MembershipItem(session: sessionID, joinStart: false, joinEnd: false)
         item.disconnect = true
         item.clientID = clientID
         item.generation = generation
@@ -1719,12 +1713,13 @@ package actor TransportAdapter: TransportDelegate {
         }
         // The registration's chain on the adapter's core (#546 B3-1, `AdapterFlows.register`),
         // begun in this segment, so its places on the session's lane and `.membership` are taken
-        // here. What isn't a flow value (the auth info, the ticket) waits here, by the item's ID.
-        nextMembershipItemID += 1
-        let id = nextMembershipItemID
-        pendingRegistrations[id] = PendingRegistration(clientID: clientID, authInfo: authInfo, ticket: ticket)
-        var item = MembershipItem(id: id, session: sessionID, joinStart: false, joinEnd: false,
-                                  epoch: core.read { $0.membershipEpoch })
+        // here. What isn't a flow value (the auth info, the ticket) waits here, under a key the
+        // actor mints; the machine assigns the item's lane ID (#1266 intake).
+        nextRegistrationKey += 1
+        let key = nextRegistrationKey
+        pendingRegistrations[key] = PendingRegistration(clientID: clientID, authInfo: authInfo, ticket: ticket)
+        var item = MembershipItem(session: sessionID, joinStart: false, joinEnd: false)
+        item.key = key
         item.register = true
         item.playerID = playerID
         item.clientID = clientID
@@ -1739,12 +1734,12 @@ package actor TransportAdapter: TransportDelegate {
         }
         // Every exit of the chain, ran or not: the holder is done. A chain that never reached
         // its check or its bind (its flow ended) answers `.ended`.
-        let outcome = pendingRegistrations.removeValue(forKey: id)?.outcome ?? .refused(.ended)
+        let outcome = pendingRegistrations.removeValue(forKey: key)?.outcome ?? .refused(.ended)
         releaseRegistrationTicket(sessionID, ticket)
         return outcome
     }
 
-    /// A registration's chain's data that isn't a flow value, by its item's ID.
+    /// A registration's chain's data that isn't a flow value, by its item's `key`.
     struct PendingRegistration {
         let clientID: ClientID
         let authInfo: AuthenticatedInfo?
@@ -1754,6 +1749,8 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     private var pendingRegistrations: [UInt64: PendingRegistration] = [:]
+    /// The last registration key minted (`pendingRegistrations`); actor-local, a rendezvous only.
+    private var nextRegistrationKey: UInt64 = 0
 
     /// Row c's fence (#546): a read of `entry` (nil: none, when the last issue was `lastIssued`)
     /// still binds by the core's marks. A query: it takes the core's mailbox first, so every
@@ -1775,7 +1772,7 @@ package actor TransportAdapter: TransportDelegate {
         let playerID = item.playerID ?? PlayerID("")
         let clientID = item.clientID ?? ClientID("")
         let acceptedConnectionGeneration = item.generation
-        var plan = RegisterPlan(itemID: item.id, sessionID: sessionID, playerID: playerID, proceeds: false,
+        var plan = RegisterPlan(key: item.key ?? 0, sessionID: sessionID, playerID: playerID, proceeds: false,
                                 entryGeneration: read.entry?.generation, lastIssued: read.lastIssued,
                                 acceptedGeneration: acceptedConnectionGeneration)
         plan.noticeTicket = noticeTicket
@@ -1783,12 +1780,12 @@ package actor TransportAdapter: TransportDelegate {
         // gone, and the registration neither refuses nor registers. A registration ahead of this
         // one that rebound the session renewed the ticket instead of ending it: this one goes on
         // under the renewed ticket, so the later registration wins, as the lanes order them.
-        guard let pending = pendingRegistrations[item.id], sessionTickets.resolve(pending.ticket) != nil else {
+        guard let pending = pendingRegistrations[plan.key], sessionTickets.resolve(pending.ticket) != nil else {
             logger.info("Registration dropped: its ticket ended before it ran (a teardown, or the session's disconnect)", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "playerID": .string(playerID.rawValue),
             ])
-            pendingRegistrations[item.id]?.outcome = .refused(.ended)
+            pendingRegistrations[plan.key]?.outcome = .refused(.ended)
             return plan
         }
         // The session has a join between its start and its end (#1097, I1): refused, dropped and
@@ -1801,14 +1798,14 @@ package actor TransportAdapter: TransportDelegate {
                 "sessionID": .string(sessionID.rawValue),
                 "refusedTotal": .stringConvertible(staleRegistrationRefusals),
             ])
-            pendingRegistrations[item.id]?.outcome = .refused(.joinInFlight)
+            pendingRegistrations[plan.key]?.outcome = .refused(.joinInFlight)
             return plan
         }
         // Row c's marks first (Review on #1269): the read and this check are separate segments,
         // so a keeper takeover can land between them. A stale read refuses as `.entryReplaced`
         // and closes nothing; only a current read that names another session closes it.
         guard noteRegistrationMarks(playerID, sessionID, entry: read.entry?.generation, lastIssued: read.lastIssued, noticeTicket: noticeTicket) else {
-            pendingRegistrations[item.id]?.outcome = .refused(.entryReplaced)
+            pendingRegistrations[plan.key]?.outcome = .refused(.entryReplaced)
             return plan
         }
         if let entry = read.entry {
@@ -1831,7 +1828,7 @@ package actor TransportAdapter: TransportDelegate {
                 }
                 // Without a generation (a caller that passed none), the close is by ID.
                 closeSessionDetached(sessionID, generation: acceptedConnectionGeneration)
-                pendingRegistrations[item.id]?.outcome = .refused(.entryNamesAnotherSession)
+                pendingRegistrations[plan.key]?.outcome = .refused(.entryNamesAnotherSession)
                 return plan
             }
         }
@@ -1867,9 +1864,9 @@ package actor TransportAdapter: TransportDelegate {
         let sessionID = plan.sessionID
         let playerID = plan.playerID
         let mapped = plan.mappedGeneration != nil
-        guard let pending = pendingRegistrations[plan.itemID], var ticket = sessionTickets.resolve(pending.ticket) else {
+        guard let pending = pendingRegistrations[plan.key], var ticket = sessionTickets.resolve(pending.ticket) else {
             // A teardown or the session's disconnect during the transport's await.
-            pendingRegistrations[plan.itemID]?.outcome = .refused(.ended)
+            pendingRegistrations[plan.key]?.outcome = .refused(.ended)
             return mapped
         }
         // Row e: the transport refused the connection the registration was accepted for (it
@@ -1884,23 +1881,23 @@ package actor TransportAdapter: TransportDelegate {
                 "acceptedGeneration": .string(plan.acceptedGeneration.map { "\($0)" } ?? "-"),
                 "refusedTotal": .stringConvertible(staleRegistrationRefusals),
             ])
-            pendingRegistrations[plan.itemID]?.outcome = .refused(.connectionNotLive)
+            pendingRegistrations[plan.key]?.outcome = .refused(.connectionNotLive)
             return false
         }
         guard noteRegistrationMarks(playerID, sessionID, entry: plan.entryGeneration, lastIssued: plan.lastIssued, noticeTicket: plan.noticeTicket) else {
-            pendingRegistrations[plan.itemID]?.outcome = .refused(.entryReplaced)
+            pendingRegistrations[plan.key]?.outcome = .refused(.entryReplaced)
             return mapped
         }
         // A join attempt whose connection was closed outside the lanes (#1097, I1).
         if joinAttempts[sessionID]?.closed == true {
-            pendingRegistrations[plan.itemID]?.outcome = .refused(.ended)
+            pendingRegistrations[plan.key]?.outcome = .refused(.ended)
             return mapped
         }
         // Rebinding the session to another player starts a new generation: work captured for
         // the previous player's binding (an initial sync reading the state) must not act on it.
         if let previous = membershipCoordinator.playerID(for: sessionID), previous != playerID {
             guard let renewed = sessionTickets.renew(ticket) else {
-                pendingRegistrations[plan.itemID]?.outcome = .refused(.ended)
+                pendingRegistrations[plan.key]?.outcome = .refused(.ended)
                 return mapped
             }
             ticket = renewed
@@ -1921,7 +1918,7 @@ package actor TransportAdapter: TransportDelegate {
             connectionGenerations[sessionID] = generation
         }
         logger.info("Session registered via Router: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
-        pendingRegistrations[plan.itemID]?.outcome = .registered
+        pendingRegistrations[plan.key]?.outcome = .registered
         return false
     }
 
@@ -2273,7 +2270,7 @@ package actor TransportAdapter: TransportDelegate {
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
         waiter.timeout = Task { [weak self] in
             guard (try? await safeTaskSleep(for: timeout)) != nil, let adapter = self else { return }
-            try? await adapter.enqueueMembership(session: sessionID) {
+            try? await adapter.enqueueMembership(session: sessionID) { _ in
                 await adapter.timeOutJoin(sessionID: sessionID, ticket: ticket)
             }
         }
@@ -2969,13 +2966,13 @@ package actor TransportAdapter: TransportDelegate {
         //    and the keeper's join up to its intake. It also starts the attempt's completion. A
         //    start the teardown ended before it ran answers no join (G1).
         let completion: Task<JoinResult?, any Error>?
-        // The fencing token (G1): the epoch the start is enqueued under, read in the segment
-        // that enqueues it, and compared in the body's first segment on the adapter.
-        let enqueueEpoch = core.read { $0.membershipEpoch }
+        // The fencing token (G1): the core stamps the start's epoch at its admission (the
+        // membership flow's `.generation`, #1266), and the commit hands it to the body as
+        // `grantedEpoch`, which the body compares in the segment of its act.
         do {
-            completion = try await enqueueMembership(.joinStart, session: sessionID) {
+            completion = try await enqueueMembership(.joinStart, session: sessionID) { grantedEpoch in
                 await self.startJoinQueued(
-                    enqueueEpoch: enqueueEpoch,
+                    grantedEpoch: grantedEpoch,
                     playerSession: playerSession,
                     clientID: clientID,
                     sessionID: sessionID,
@@ -3002,7 +2999,7 @@ package actor TransportAdapter: TransportDelegate {
     /// taken its place in the keeper's order. Nil: refused here, as a stale attempt. Otherwise
     /// the attempt's completion: the keeper's outcome, then the end item's answer.
     private func startJoinQueued(
-        enqueueEpoch: UInt64,
+        grantedEpoch: UInt64,
         playerSession: PlayerSession,
         clientID: ClientID,
         sessionID: SessionID,
@@ -3018,7 +3015,7 @@ package actor TransportAdapter: TransportDelegate {
         // the hop onto the adapter here is a suspension after the item's grant, and a teardown
         // can run in it. Checked in this function's first segment on the adapter, before the
         // attempt's record or the keeper's join.
-        if core.read({ $0.membershipEpoch }) != enqueueEpoch {
+        if core.read({ $0.membershipEpoch }) != grantedEpoch {
             staleJoinAttemptsRefused += 1
             return nil
         }
@@ -3094,7 +3091,7 @@ package actor TransportAdapter: TransportDelegate {
             // On the adapter, in the segment that resumes with the keeper's answer.
             self.joinAttempts[sessionID]?.keeperReturned = true
             await self.holds.at(.keeperJoinOutcome)
-            return try await self.enqueueMembership(.joinEnd, session: sessionID, {
+            return try await self.enqueueMembership(.joinEnd, session: sessionID, { _ in
                 try await self.finishJoinQueued(ended, clientID: clientID, sessionID: sessionID)
             })
         }
@@ -4172,27 +4169,31 @@ package actor TransportAdapter: TransportDelegate {
     private func enqueueMembership<T: Sendable>(
         _ kind: MembershipItemKind = .other,
         session: SessionID,
-        _ operation: @escaping @Sendable () async throws -> T
+        _ operation: @escaping @Sendable (_ grantedEpoch: UInt64) async throws -> T
     ) async throws -> T {
-        nextMembershipItemID += 1
-        let id = nextMembershipItemID
+        // The intent only (#1266 intake): the machine stamps the item's ID, and the core's
+        // admission stamps a join start's epoch. The registry's key is the body's rendezvous,
+        // removed on every answer this caller gets.
         let items = flowBehavior.membershipItems
-        let box = items.register(id)
-        let epoch = core.read { $0.membershipEpoch }
-        let item = MembershipItem(id: id, session: session, joinStart: kind == .joinStart, joinEnd: kind == .joinEnd, epoch: epoch)
+        let (key, box) = items.register()
+        defer { items.remove(key) }
+        var item = MembershipItem(session: session, joinStart: kind == .joinStart, joinEnd: kind == .joinEnd)
+        item.key = key
+        let joinStart = item.joinStart
         let body: Task<T, Error> = Task {
             // The queued hold (`.membershipQueued`) is the flow's `queued` link.
-            guard await box.waitForTurn() else { throw MembershipItemRefused.ended }
-            // An early check of the fencing token (G1): a teardown between the grant and here
-            // (the item owns its lanes, so the teardown's walk left it) ended the epoch the join
-            // start was enqueued under. The operation hops onto the adapter after this, so the
-            // check that guards the body's acts is `startJoinQueued`'s first.
-            if item.joinStart, core.read({ $0.membershipEpoch }) != epoch {
+            guard let grantedEpoch = await box.waitForTurn() else { throw MembershipItemRefused.ended }
+            // An early check of the fence (G1): past its commit the engine compares the epoch no
+            // more, so a teardown between the commit and here ended the epoch the join start
+            // began under (the commit handed it). The operation hops onto the adapter after
+            // this, so the check that guards the body's acts is `startJoinQueued`'s first, in the
+            // segment of its act.
+            if joinStart, core.read({ $0.membershipEpoch }) != grantedEpoch {
                 box.finish()
                 throw MembershipItemRefused.epochEnded
             }
             do {
-                let value = try await operation()
+                let value = try await operation(grantedEpoch)
                 box.finish()
                 return value
             } catch {
@@ -4200,13 +4201,21 @@ package actor TransportAdapter: TransportDelegate {
                 throw error
             }
         }
-        // The flow's answer comes once the body ended, or when the flow ended without it (a
-        // refusal at its first link, the teardown's walk, the core's end).
-        _ = try? await sendAndWait(.membership(item), cancellation: .ignoresCancel)
+        // The flow's answer comes once the body ended, or when the flow ended without it (the
+        // admission's stamp at its begin, the teardown's sweep, the core's end).
+        var stampRefused = false
+        do {
+            _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
+        } catch FlowError.generationEnded {
+            stampRefused = true
+        } catch {}
         // Not granted by now: the flow ended without its body, which then doesn't run.
         box.refuse()
-        items.remove(id)
-        return try await body.value
+        do {
+            return try await body.value
+        } catch MembershipItemRefused.ended where stampRefused {
+            throw MembershipItemRefused.epochEnded
+        }
     }
 
     /// Encoded targeted event bodies in `events` for a given client (sessionID + playerID).

@@ -191,15 +191,13 @@ package struct AdapterMachine: FlowHost {
     /// the instance to its item (the ID `flowBegin` assigns next, P-B3-3). Kept until the
     /// instance's record is gone and its worker is back.
     package var membershipInstances: [FlowInstanceID: MembershipItem] = [:]
-    /// The items whose body has started (their `run` link was reached): the teardown leaves them.
-    package var membershipRunning: Set<UInt64> = []
     /// The outbox of lanes an exit freed (`flowReleaseAcquired` gets no turn): drained in the
     /// epilogue of every hook that has a turn (plan §3.0 row a).
     package var freedSessionLanes: [SessionID] = []
     /// Whether an exit freed the `.membership` lane; drained with the session lanes.
     package var landLaneFreed: Bool = false
-    /// The membership epoch: moved by each teardown. A join start begun under an older epoch is
-    /// refused at its first link (G1's intake fence).
+    /// The membership epoch: moved by each teardown. The membership flow's `.generation` for a
+    /// join start (G1's intake fence): the core stamps it at the start's admission (#1266).
     package var membershipEpoch: UInt64 = 0
     /// Row c's two marks per player (#546), raised only by the keeper's notices (`Mail`). Kept for
     /// the land's life: a stale read must stay refusable after the player's state is cleared.
@@ -207,6 +205,21 @@ package struct AdapterMachine: FlowHost {
     /// Row c: the keeper cleared every entry (`entriesCleared`, the land's shutdown or failure).
     /// Terminal: no read binds after it, an absent entry's included (Review on #1269).
     package var entriesClearedForGood: Bool = false
+
+    /// The last membership item ID the machine assigned (#1266 intake).
+    package var nextMembershipItemID: UInt64 = 0
+
+    /// #1266: a membership, disconnect or registration input names the definition it begins, so the core
+    /// stamps it at admission. The same choice as `beginMembership`'s
+    /// (`AdapterFlowBehavior.membershipStartIndex`).
+    package func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? {
+        switch input {
+        case .membership(let item), .disconnect(let item), .register(let item):
+            (AdapterFlowBehavior.membershipStartIndex(for: item), item)
+        default:
+            nil
+        }
+    }
     /// The optional detail on recorded sync outputs: the environment's unless the host sets its
     /// own. Each plan reads it once and its commit records with the plan's copy (B2-D8).
     package var syncStreamDetail: SyncStreamRecordingDetail = .fromEnvironment()

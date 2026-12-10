@@ -800,6 +800,9 @@ struct B3LanePlacesTests {
         let result = try await join.value
         #expect(result == nil, "the start ran after the teardown: \(String(describing: result))")
         #expect(await f.keeper.currentState().joins == 0, "the keeper ran a join after the teardown")
+        // #1266 intake: past its commit, the start's own compare (the epoch its commit handed
+        // it) refuses it, counted once.
+        #expect(await f.adapter.staleJoinAttemptsRefused == 1)
     }
 
     /// MF2: a registration's `.membership` place is taken at its enqueue, not when its session's
@@ -1052,5 +1055,65 @@ struct AdapterLeaveChainTests {
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
         #expect(await f.adapter.getPlayerSlot(for: player) == nil, "the chain's clear didn't run")
         #expect(await f.adapter.membershipLanesForTesting().allFree, "the chain's exit left a lane held")
+    }
+}
+
+/// #1266's intake (Review's conditions on the sketch): the machine stamps each membership item's
+/// ID, and the core's admission stamps a join start's epoch (the flow's `.generation`). Only join
+/// starts are fenced; the teardown's sweep (`flowEndStale`) ends those before their commit, and
+/// the body compares the epoch the commit handed it in the segment of its act.
+///
+/// A begin admitted before a teardown and stepped after it can't be produced through the adapter:
+/// `.membership` has no key, so its admission is its step (`TurnActor.admit`). #1270's
+/// `beginAdmittedBeforeTheBumpEndsAtItsBegin` covers the engine's half.
+@Suite("#1266 intake: membership items stamped by the machine", .timeLimit(.minutes(1)))
+struct B3IntakeStampTests {
+    let player = PlayerID("p1")
+    let s1 = SessionID("s1"), c1 = ClientID("c1")
+
+    @Test("A join start the teardown sweeps before its commit is refused once and leaves no rendezvous behind")
+    func sweptStartIsRefusedOnceAndLeavesNoRendezvous() async throws {
+        let f = await RegisterSessionFixture()
+        let queuedGate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        #expect(await queuedGate.waitForArrivals(1))
+        #expect(await f.adapter.flowBehavior.membershipItems.count == 1)
+        await f.adapter.endSessionTicketsForTeardown()
+        #expect(await f.adapter.membershipLanesForTesting().allFree, "the sweep didn't end the queued start")
+        queuedGate.open()
+        #expect(try await join.value == nil)
+        #expect(await f.keeper.currentState().joins == 0)
+        #expect(await f.adapter.staleJoinAttemptsRefused == 1, "a refused start counts exactly once")
+        #expect(await f.adapter.flowBehavior.membershipItems.count == 0, "the refused start left its rendezvous behind")
+    }
+
+    @Test("A join end queued before a teardown isn't ended by the teardown's sweep")
+    func joinEndQueuedBeforeTeardownSurvivesTheSweep() async throws {
+        let f = await RegisterSessionFixture()
+        let endGate = TestGate()
+        // Item 1 is the join's start, item 2 its end: hold the end before its gate.
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 2) { await endGate.arrive() }.hook)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        #expect(await endGate.waitForArrivals(1))
+        await f.adapter.endSessionTicketsForTeardown()
+        let lanes = await f.adapter.membershipLanesForTesting()
+        #expect(lanes.sessions[s1]?.owner == 2, "the sweep ended the join's end: \(lanes)")
+        endGate.open()
+        _ = try? await join.value
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+        #expect(await f.adapter.flowBehavior.membershipItems.count == 0)
     }
 }
