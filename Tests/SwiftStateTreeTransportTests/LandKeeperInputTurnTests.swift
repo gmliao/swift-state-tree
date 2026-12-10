@@ -219,19 +219,25 @@ private final class InputTurnLog: @unchecked Sendable {
     /// Returns once `predicate` holds for the entries: true when it does, false when it never did
     /// within `testHangBound`. Resumed by the append that makes it hold, not by polling.
     func wait(until predicate: @escaping @Sendable ([String]) -> Bool) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let id: Int? = lock.withLock {
-                if predicate(entries) { return nil }
-                defer { nextWaiterID += 1 }
-                waiters.append(Waiter(id: nextWaiterID, predicate: predicate, continuation: continuation))
-                return nextWaiterID
-            }
-            guard let id else { continuation.resume(returning: true); return }
-            Task { [weak self] in
-                guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
-                self?.expire(id)
-            }
+        let id = lock.withLock { () -> Int in
+            defer { nextWaiterID += 1 }
+            return nextWaiterID
         }
+        // The hang guard: cancelled once the wait resolves, so a successful wait leaves no sleeper.
+        let timer = Task { [weak self] in
+            guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
+            self?.expire(id)
+        }
+        let result = await withCheckedContinuation { continuation in
+            let holds = lock.withLock { () -> Bool in
+                if predicate(entries) { return true }
+                waiters.append(Waiter(id: id, predicate: predicate, continuation: continuation))
+                return false
+            }
+            if holds { continuation.resume(returning: true) }
+        }
+        timer.cancel()
+        return result
     }
 
     private func expire(_ id: Int) {
