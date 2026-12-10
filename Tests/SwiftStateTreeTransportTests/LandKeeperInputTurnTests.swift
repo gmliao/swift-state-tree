@@ -423,21 +423,25 @@ struct LandKeeperInputTurnTests {
         let f = try await InputTurnFixture.make()
         let spawned = InputTurnSwitch()
         let queued = DispatchSemaphore(value: 0)
+        let released = InputTurnSwitch()
         let lateTask = InputTurnTaskBox()
         let log = f.log
         await f.keeper.setInTurnProbeForTesting { label in
             log.append(label)
-            if label == "action-queued" { queued.signal() }
+            // Only the late task's intake releases the turn: add(1)'s own intake logs
+            // "action-queued" before the first turn begins, when `spawned` is still off.
+            if label == "action-queued", spawned.isOn { queued.signal() }
             guard label == "turn-begin", !spawned.isOn else { return }
             spawned.set(true)
             lateTask.set(Task { _ = try? await f.add(99) })
             // The task enqueues its job while this turn runs: the keeper reports the intake
             // ("action-queued"), which releases this turn.
-            _ = queued.wait(timeout: .now() + .seconds(10))
+            released.set(queued.wait(timeout: .now() + .seconds(10)) == .success)
         }
         let before = f.log.snapshot.count
         try await f.add(1)
         await lateTask.value()
+        #expect(released.isOn, "the late intake released the first turn")
         // The drain logs its end after it resumed the waiters: wait for an end after the last batch.
         let drainEnded = await log.wait { all in
             let entries = all.dropFirst(before)
