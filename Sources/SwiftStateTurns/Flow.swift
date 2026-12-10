@@ -1324,8 +1324,11 @@ extension FlowHost {
     /// The land's input turn that takes an appended `.inputTurn` result.
     package mutating func flowInputTurn(_ sequence: UInt64, _ turn: inout Turn<Self>) {
         guard let id = flows.inputTurns[sequence] else {
-            // Q-5b-2 = A: the walk ended its instance after the append; the result only counts.
+            // Q-5b-2 = A: the walk ended its instance after the append; the result is dropped,
+            // and a debug build counts it.
+            #if DEBUG
             flows.unmatchedInputTurns += 1
+            #endif
             return
         }
         guard var record = flows.records[id], !waitsForEnd(record) else { return }
