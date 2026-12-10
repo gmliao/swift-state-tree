@@ -982,9 +982,11 @@ struct AdapterLeaveChainTests {
     }
 
     /// Review's S3 on #1267: the land closes while the chain's OnLeave resolver runs. The keeper
-    /// leave's error comes back as a value through `keeperLeave`; the clear still runs, the
-    /// chain's exit frees both lanes (a following item runs), and OnLeave ran at most once.
-    @Test("A land that closes during the chain's OnLeave resolver: the clear runs, both lanes are freed, one OnLeave at most")
+    /// leave answers `landClosed` (OnLeave never applies, as in `DrainTurnTests`'
+    /// `leaveHeldAcrossForceShutdown`), and the error comes back as a value through
+    /// `keeperLeave`; the clear still runs, and the chain's exit frees both lanes (a following
+    /// item runs).
+    @Test("A land that closes during the chain's OnLeave resolver: the leave is closed, the clear runs, both lanes are freed")
     func landClosesDuringOnLeaveResolver() async throws {
         let f = await RegisterSessionFixture()
         let session = LeaveChainHold.gates.fresh { SessionID("leave-close-\($0)") }
@@ -992,15 +994,12 @@ struct AdapterLeaveChainTests {
         try await f.libraryJoin(session, c1, as: player)
         let disconnect = Task { await f.adapter.onDisconnect(sessionID: session, clientID: c1) }
         #expect(await resolverGate.waitForArrivals(1))
-        let shutdown = Task { await f.keeper.forceShutdown() }
-        // The drain flag is set in the shutdown's first step, before the resolver is released.
-        var yields = 0
-        while !f.keeper.isDraining, yields < 100_000 { yields += 1; await Task.yield() }
-        try #require(f.keeper.isDraining, "the shutdown never started")
+        // The shutdown doesn't wait for the held resolver: it ends the land, then the resolver
+        // is released.
+        await f.keeper.forceShutdown()
         resolverGate.open()
         await disconnect.value
-        await shutdown.value
-        #expect(await f.keeper.currentState().leaves <= 1, "OnLeave ran more than once")
+        #expect(await f.keeper.currentState().leaves == 0, "OnLeave applied on a closed land")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
         #expect(await f.adapter.getPlayerSlot(for: player) == nil, "the chain's clear didn't run")
         // Both lanes are free: a following disconnect of the session (its lane) and one of
