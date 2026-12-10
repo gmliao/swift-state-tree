@@ -161,19 +161,14 @@ struct FlowSupersedeWalkTests {
     func parkedOnATimer() async throws {
         let actor = FlowProbeActor([flow([intake, longTimer, finish])])
         let first = call(actor, 1)
-        let parked = await withinTurnHangBound { () -> Bool in
-            while await actor.flows.records.values.first(where: { int($0.value) == 1 })?.timerAt == nil { await Task.yield() }
-            return true
-        }
-        try #require(parked == true)
+        // The begin's step parks the instance on its timer (the intake and the gate run in it).
+        try #require(await actor.fixture.reach("begun #1"))
+        try #require(await actor.flows.records.values.first(where: { int($0.value) == 1 })?.timerAt != nil)
         let firstCaller = try #require(await actor.caller(of: 1))
 
         let second = call(actor, 2)
-        let secondParked = await withinTurnHangBound { () -> Bool in
-            while await actor.flows.records.values.first(where: { int($0.value) == 2 })?.timerAt == nil { await Task.yield() }
-            return true
-        }
-        try #require(secondParked == true)
+        try #require(await actor.fixture.reach("begun #2"))
+        try #require(await actor.flows.records.values.first(where: { int($0.value) == 2 })?.timerAt != nil)
         let s = try #require(await withinTurnHangBound { await actor.snapshot(for: firstCaller) })
         let firstAnswer = await answer(first, pending: s.pending)
         #expect(firstAnswer == "superseded", "call 1: \(firstAnswer)")
@@ -191,19 +186,14 @@ struct FlowSupersedeWalkTests {
     func appendedForItsInputTurn() async throws {
         let actor = FlowProbeActor([flow([intake, tickRequest])])
         let first = call(actor, 1)
-        let appended = await withinTurnHangBound { () -> Bool in
-            while await actor.flows.records.values.first(where: { int($0.value) == 1 })?.inputTurn == nil { await Task.yield() }
-            return true
-        }
-        try #require(appended == true)
+        // The result's step appends it as the land's input, taken at the next `.tick`.
+        try #require(await actor.fixture.reach("result #1"))
+        try #require(await actor.flows.records.values.first(where: { int($0.value) == 1 })?.inputTurn != nil)
         let firstCaller = try #require(await actor.caller(of: 1))
 
         let second = call(actor, 2)
-        let secondAppended = await withinTurnHangBound { () -> Bool in
-            while await actor.flows.records.values.first(where: { int($0.value) == 2 })?.inputTurn == nil { await Task.yield() }
-            return true
-        }
-        try #require(secondAppended == true)
+        try #require(await actor.fixture.reach("result #2"))
+        try #require(await actor.flows.records.values.first(where: { int($0.value) == 2 })?.inputTurn != nil)
         let s = try #require(await withinTurnHangBound { await actor.snapshot(for: firstCaller) })
         let firstAnswer = await answer(first, pending: s.pending)
         #expect(firstAnswer == "superseded", "call 1: \(firstAnswer)")
@@ -230,10 +220,10 @@ struct FlowSupersedeWalkTests {
 
         actor.board.fail("gate closed")
         let second = call(actor, 2)
-        let flows = try #require(await withinTurnHangBound { () -> FlowTable<FlowProbeMachine> in
-            while await actor.flows.settlements == 0 { await Task.yield() }
-            return await actor.flows
-        })
+        // The claiming step is the begin's: its final check reads the failure and settles.
+        try #require(await actor.fixture.reach("begun #2"))
+        let flows = await actor.flows
+        #expect(flows.settlements > 0, "the claiming step committed with the land failed")
         let s = try #require(await withinTurnHangBound { await actor.snapshot(for: firstCaller) })
         #expect(s.pending, "call 1 was answered in a step that settled")
         #expect(s.reservations == 1, "reservations: \(s.reservations)")
@@ -255,17 +245,10 @@ struct FlowSupersedeWalkTests {
         let firstCaller = try #require(await actor.caller(of: 1))
 
         let second = call(actor, 2)
-        // The claiming step either settles (the check read the failure) or commits, which parks
-        // call 2 on its wait: wait for whichever comes, so a wrong order fails at once.
-        let settled = await withinTurnHangBound { () -> Bool in
-            while true {
-                let flows = await actor.flows
-                if flows.settlements > 0 { return true }
-                if flows.records.values.contains(where: { int($0.value) == 2 && $0.waitKey != nil }) { return false }
-                await Task.yield()
-            }
-        }
-        #expect(settled == true, "the claiming step committed after its exit body failed the land")
+        // The claiming step is the begin's: it either settles (the check read the failure) or
+        // commits, which parks call 2 on its wait.
+        try #require(await actor.fixture.reach("begun #2"))
+        #expect(await actor.flows.settlements > 0, "the claiming step committed after its exit body failed the land")
         let s = try #require(await withinTurnHangBound { await actor.snapshot(for: firstCaller) })
         #expect(s.pending, "call 1 was answered by a step whose exit body failed the land")
         #expect(s.records == 1, "records: \(s.records)")

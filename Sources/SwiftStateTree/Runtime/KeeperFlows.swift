@@ -19,7 +19,8 @@ enum KeeperFlowStep: Sendable {
 /// acts. No keeper flow's worker gets an access yet (`Access` is `Never`).
 extension LiveLandTurns: FlowFenceHost {}
 
-extension KeeperModel: FlowHost {
+// The `FlowHost` conformance is on the declaration, with `@TurnMachine` (KeeperModel.swift).
+extension KeeperModel {
     /// Built once with the behavior (`KeeperBehavior.flowDefinitions`), so a link body reaches
     /// the land's operations and the turn side through what it captured, not through the model.
     static func flowDefinitions(_ behavior: KeeperBehavior) -> [FlowDefinition<KeeperModel>] { behavior.flowDefinitions }
