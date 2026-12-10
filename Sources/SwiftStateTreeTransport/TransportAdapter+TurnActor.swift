@@ -41,6 +41,18 @@ extension TransportAdapter: TurnActor {
         core.read { MembershipLanesSnapshot(sessions: $0.sessionLanes, land: $0.landLane) }
     }
 
+    /// Tests (debug builds): calls `observe` at the end of each of the core's segments, on the
+    /// adapter, with how many callers are parked on a barrier and how many deadlines are live,
+    /// so a test sees a gate's park as an event, and whether it armed a deadline (#1291).
+    /// Observe-only.
+    func observeParksForTesting(_ observe: @escaping @Sendable (_ parked: Int, _ liveDeadlines: Int) -> Void) {
+        #if DEBUG
+        core.hooks.onBeforeCloseCheckForTesting = { [core] in
+            observe(core.barrierWaitersForTesting, core.liveDeadlinesForTesting)
+        }
+        #endif
+    }
+
     /// Tests: how many callers wait on `key` now.
     func waiterCountForTesting(_ key: AdapterMachine.BarrierKey) -> Int {
         guard case .count(let count) = query(.waiterCountForTesting(key)) else { return -1 }

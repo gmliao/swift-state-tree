@@ -1124,6 +1124,42 @@ struct B3IntakeStampTests {
     }
 }
 
+/// The adapter core's parks, seen at each segment's end (`observeParksForTesting`): a gate's
+/// park is an event here, and the live deadlines at it say whether it armed one.
+private final class CoreParks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waits: [(parked: Int, gate: TestGate, live: Int?)] = []
+    private var last: (parked: Int, live: Int) = (0, 0)
+
+    /// A gate that gets one arrival at the first segment end with at least `parked` callers
+    /// parked; `liveAtPark(parked)` then holds the live deadlines seen there.
+    func whenParked(_ parked: Int) -> TestGate {
+        let gate = TestGate()
+        gate.open()
+        lock.withLock { waits.append((parked, gate, nil)) }
+        return gate
+    }
+
+    func liveAtPark(_ parked: Int) -> Int? {
+        lock.withLock { waits.first(where: { $0.parked == parked })?.live }
+    }
+
+    /// The live deadlines at the latest segment end.
+    var liveNow: Int { lock.withLock { last.live } }
+
+    func note(_ parked: Int, _ live: Int) {
+        var fired: [TestGate] = []
+        lock.withLock {
+            last = (parked, live)
+            for index in waits.indices where waits[index].live == nil && parked >= waits[index].parked {
+                waits[index].live = live
+                fired.append(waits[index].gate)
+            }
+        }
+        for gate in fired { Task { await gate.arrive() } }
+    }
+}
+
 /// #1291 (plan `Notes/plans/2026-12-11-registration-lane-deadline.md`): a registration's wait
 /// for its membership lanes is bounded by its caller's deadline. The owner ahead of it is a
 /// disconnect of s1 held in the keeper's leave; the clock is the adapter core's, moved by hand.
@@ -1148,6 +1184,7 @@ struct RegistrationLaneDeadlineTests {
         let answered: TestGate
         let read: TestGate
         let owner: Task<Void, Never>
+        let parks: CoreParks
     }
 
     fileprivate func scene(holdRead: Bool = false, alsoJoin: [(SessionID, ClientID, PlayerID)] = []) async throws -> Scene {
@@ -1165,9 +1202,11 @@ struct RegistrationLaneDeadlineTests {
         if !holdRead { read.open() }
         holds.on(.registrationAfterKeeperRead) { await read.arrive() }
         let queued = await f.queuedSignal(on: holds)
+        let parks = CoreParks()
+        await f.adapter.observeParksForTesting { parked, live in parks.note(parked, live) }
         let owner = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
         #expect(await leaveGate.waitForArrivals(1))
-        return Scene(f: f, clock: clock, leaveGate: leaveGate, holds: holds, queued: queued, answered: answered, read: read, owner: owner)
+        return Scene(f: f, clock: clock, leaveGate: leaveGate, holds: holds, queued: queued, answered: answered, read: read, owner: owner, parks: parks)
     }
 
     fileprivate func register(_ scene: Scene, budget: Duration?) -> Task<SessionRegistrationOutcome, Never> {
@@ -1245,6 +1284,9 @@ struct RegistrationLaneDeadlineTests {
         sc.leaveGate.open()
         // The release step hands the lane and queues the resume; the resume opens the gate.
         #expect(await sc.read.waitForArrivals(1, within: .seconds(10)), "the registration didn't pass its gate after the release")
+        // The take cancelled the timer in the release's turn: no deadline is live, before the
+        // due wake is delivered.
+        #expect(sc.parks.liveNow == 0, "the release's take left the registration's deadline live")
         // Now deliver the deadline: its wait was taken, so the wake is stale.
         sc.clock.advance(to: start + .seconds(5))
         sc.read.open()
@@ -1308,10 +1350,14 @@ struct RegistrationLaneDeadlineTests {
         #expect(await sc.clock.waitForSleep(until: t0 + .seconds(5)))
         sc.clock.advance(to: t0 + .seconds(2))
         // R: behind X on s3's lane and on .membership; ends at t0+7.
+        let bothParked = sc.parks.whenParked(2)
         let r = Task { [s3, c3, p3] in
             await sc.f.adapter.registerSession(sessionID: s3, clientID: c3, playerID: p3, authInfo: nil, waitBudget: .seconds(5))
         }
         #expect(await sc.queued.waitForArrivals(3))
+        // R's first park, before X expires, already files its own deadline.
+        #expect(await bothParked.waitForArrivals(1), "R never parked behind X")
+        #expect(sc.parks.liveAtPark(2) == 2, "R's first park filed no deadline of its own")
         sc.clock.advance(to: t0 + .seconds(5))
         let xAnswered = await sc.answered.waitForArrivals(1, within: .seconds(10))
         #expect(xAnswered, "X didn't answer at t0+5")
@@ -1328,15 +1374,38 @@ struct RegistrationLaneDeadlineTests {
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 
+    @Test("A far-future deadline doesn't wrap into the past: behind a held owner it waits, and registers after the release")
+    func farFutureDeadlineWaits() async throws {
+        let sc = try await scene()
+        let parked = sc.parks.whenParked(1)
+        let registration = register(sc, budget: .nanoseconds(Int64.max))
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await parked.waitForArrivals(1), "the registration's gate never parked")
+        // Not refused at once: no answer before the owner's release.
+        #expect(sc.holds.arrivalCount(at: .registrationChainAnswered) == 0, "a far-future deadline answered at once")
+        #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the registration left the queue")
+        sc.leaveGate.open()
+        await sc.owner.value
+        #expect(await registration.value == .registered)
+    }
+
+    @Test("A duration past Int64 seconds clamps to Int64.max nanoseconds, without a trap")
+    func hugeDurationClamps() {
+        #expect(TransportAdapter.nanoseconds(.seconds(Int64.max) * 4) == .max)
+        #expect(TransportAdapter.nanoseconds(.seconds(Int64.min) * 4) == .min)
+        #expect(TransportAdapter.nanoseconds(.milliseconds(1_500)) == 1_500_000_000)
+    }
+
     @Test("With no deadline, a registration behind a held owner arms no sleep and still waits after 60 s")
     func noDeadlineNoBound() async throws {
         let sc = try await scene()
         let start = sc.clock.now
+        let parked = sc.parks.whenParked(1)
         let registration = register(sc, budget: nil)
         #expect(await sc.queued.waitForArrivals(2))
-        // A bound would arm the core's sleep soon after the park (5 s is the cases' budget, and
-        // the one a default bound would most plausibly take); none comes.
-        #expect(await sc.clock.waitForSleep(until: start + .seconds(5), within: .seconds(2)) == false, "an unbounded wait armed a sleep")
+        // The gate's park, as an event; the deadlines live at the end of its segment.
+        #expect(await parked.waitForArrivals(1), "the registration's gate never parked")
+        #expect(sc.parks.liveAtPark(1) == 0, "an unbounded wait armed a deadline")
         #expect(sc.clock.parkedSleeps == 0, "an unbounded wait armed a sleep")
         sc.clock.advance(to: start + .seconds(60))
         #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the registration left the queue")
@@ -1350,11 +1419,11 @@ struct RegistrationLaneDeadlineTests {
     func disconnectsAreUnbounded() async throws {
         let sc = try await scene(alsoJoin: [(s3, c3, p3)])
         let start = sc.clock.now
+        let parked = sc.parks.whenParked(1)
         let disconnect = Task { [s3, c3] in await sc.f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
         #expect(await sc.queued.waitForArrivals(2))
-        // A bound would arm the core's sleep soon after the park (5 s is the cases' budget, and
-        // the one a default bound would most plausibly take); none comes.
-        #expect(await sc.clock.waitForSleep(until: start + .seconds(5), within: .seconds(2)) == false, "a disconnect's wait armed a sleep")
+        #expect(await parked.waitForArrivals(1), "the disconnect's gate never parked")
+        #expect(sc.parks.liveAtPark(1) == 0, "a disconnect's wait armed a deadline")
         #expect(sc.clock.parkedSleeps == 0, "a disconnect's wait armed a sleep")
         sc.clock.advance(to: start + .seconds(60))
         #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the disconnect left the queue")

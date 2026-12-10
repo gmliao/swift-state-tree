@@ -343,6 +343,10 @@ extension AdapterFlowBehavior {
             .end()
     }
 
+    /// The index of the lane links' `wait` gate in every membership item's flow (`lane`,
+    /// `membership`, `queued`, `wait`): the one link with a deadline, a registration's (#1291).
+    static let laneWaitLink = 3
+
     /// The lane links every membership item starts with: `lane` and `membership` (back to back in
     /// the begin's step, so both places are taken there), `queued` (the test hold
     /// `.membershipQueued`, after the places are taken and before the gate) and `wait`.

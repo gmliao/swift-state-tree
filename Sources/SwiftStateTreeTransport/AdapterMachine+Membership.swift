@@ -216,7 +216,8 @@ extension AdapterMachine {
         // #1291: a registration's deadline becomes an absolute instant once, here; its gate
         // waits until it at every park. One clock read, only for an item with a budget.
         if item.register, let budget = item.waitBudgetNanoseconds {
-            item.waitUntilNanoseconds = turn.now.nanoseconds &+ max(0, budget)
+            // Saturating (`TurnInstant + Duration`): a far-future deadline stays in the future.
+            item.waitUntilNanoseconds = (turn.now + .nanoseconds(max(0, budget))).nanoseconds
         }
         let start = turn.behavior.membershipStart(for: item)
         let begun = flowBegin(start, caller: caller, value: item, &turn).begun

@@ -70,6 +70,16 @@ struct FlowWaitUntilTests {
         #expect(await answer(task) == "\(FlowError.deadline(link: 0))")
     }
 
+    @Test("D27: an absolute wait takes the batch's clock sample before the check; the commit reads no clock")
+    func untilSamplesBeforeTheCheck() async {
+        let actor = FlowProbeActor([definition(budget: false)])
+        let task = call(actor, 5)
+        await actor.fixture.wait("sleeping deadline 5 #1")
+        #expect(await actor.flows.commitClockReads == 0, "the absolute wait's filing read the clock in the commit")
+        actor.clock.advance(to: 5)
+        #expect(await answer(task) == "\(FlowError.deadline(link: 0))")
+    }
+
     @Test("An instant already passed when the wait is filed expires it in that batch")
     func passedInstantExpiresAtFiling() async {
         let actor = FlowProbeActor([definition(budget: false)])

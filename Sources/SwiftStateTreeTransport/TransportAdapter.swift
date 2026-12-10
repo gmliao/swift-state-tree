@@ -1731,9 +1731,10 @@ package actor TransportAdapter: TransportDelegate {
         item.waitBudgetNanoseconds = waitBudget.map { Self.nanoseconds(max(.zero, $0)) }
         do {
             _ = try await sendAndWait(.register(item), cancellation: .ignoresCancel)
-        } catch FlowError.deadline {
+        } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.laneWaitLink {
             // #1291: its lane wait passed its caller's deadline before its commit: it made no
-            // effect, and its exit left the lanes it held or waited on.
+            // effect, and its exit left the lanes it held or waited on. Only the lane gate's
+            // deadline means that; another link's would fall to the chain's failure below.
             pendingRegistrations[key]?.outcome = .refused(.timedOut)
             logger.info("Registration refused: its deadline passed while it waited for its membership lanes", metadata: [
                 "sessionID": .string(sessionID.rawValue),
@@ -1753,13 +1754,12 @@ package actor TransportAdapter: TransportDelegate {
         return outcome
     }
 
-    /// A duration in whole nanoseconds, saturating.
+    /// A duration in whole nanoseconds (truncated toward zero), clamped at `Int64`'s range. Taken
+    /// in `Int128` from the attoseconds, as `TurnInstant.+` does: `Duration.components` traps
+    /// when the seconds don't fit `Int64` (#1176's class).
     static func nanoseconds(_ duration: Duration) -> Int64 {
-        let (seconds, attoseconds) = duration.components
-        let (whole, overflow) = seconds.multipliedReportingOverflow(by: 1_000_000_000)
-        guard !overflow else { return seconds < 0 ? .min : .max }
-        let (sum, overflowed) = whole.addingReportingOverflow(attoseconds / 1_000_000_000)
-        return overflowed ? .max : sum
+        let wide = duration.attoseconds / 1_000_000_000
+        return wide > Int128(Int64.max) ? .max : wide < Int128(Int64.min) ? .min : Int64(wide)
     }
 
     /// A registration's chain's data that isn't a flow value, by its item's `key`.

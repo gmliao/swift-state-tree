@@ -2405,6 +2405,10 @@ extension FlowHost {
             record.waitDeadline = instant
         }
         if rule(.stageUntilCommit), !mutant(.waitsFiledEagerly) {
+            // D27: the filing's expiry check (`deadline <= now`) reads the batch's clock sample,
+            // so it is taken here, before the check, for an absolute wait too (`freshLimit` takes
+            // it for a budget); the commit then reads it cached.
+            if absolute != nil, rule(.deadlinesBeforeCheck) { _ = turn.now }
             let staged = absolute ?? (rule(.deadlinesBeforeCheck) ? freshLimit(&record, timeout, &turn) : nil)
             staging.waits.append((id, caller, key, timeout, staged))
         } else {
