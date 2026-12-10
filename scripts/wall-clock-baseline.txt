@@ -58,9 +58,6 @@ Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/TestGateTests.swift poll-helper 2
 Tests/SwiftStateTreeTransportTests/TransportAdapterActionJobTests.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterConcurrencyTests.swift sleep-poll 6
-Tests/SwiftStateTreeTransportTests/TransportAdapterCrossLandBroadcastTests.swift clock-poll 1
-Tests/SwiftStateTreeTransportTests/TransportAdapterCrossLandBroadcastTests.swift helper-poll 2
-Tests/SwiftStateTreeTransportTests/TransportAdapterCrossLandBroadcastTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift helper-poll 6
 Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift yield-poll 1
