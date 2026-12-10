@@ -33,6 +33,17 @@ extension TransportAdapter: TurnActor {
         return core.read { $0.lagSyncLive(epoch: epoch, behavior) }
     }
 
+    /// Tests: how many callers wait on `key` now.
+    func waiterCountForTesting(_ key: AdapterMachine.BarrierKey) -> Int {
+        guard case .count(let count) = query(.waiterCountForTesting(key)) else { return -1 }
+        return count
+    }
+
+    /// Tests: begins a behind-commit repair flow, as a failed plan does.
+    func beginRepairForTesting() {
+        send(.repair)
+    }
+
     /// Tests: returns once no background sync is live, or when the caller's task is cancelled.
     func waitForBackgroundIdleForTesting() async {
         _ = try? await sendAndWait(.awaitIdle, cancellation: .cancelsCall)

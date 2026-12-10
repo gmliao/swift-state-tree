@@ -30,3 +30,27 @@ struct AdapterNestedEntryTests {
         await land.keeper.waitUntilDrained()
     }
 }
+
+@Suite("The bounded background-sync wait withdraws its waiter (#546 B2-1)")
+struct AdapterBackgroundWaitBoundTests {
+    @Test("a quiescence wait that times out on a held repair flow leaves no .backgroundIdle waiter, and the flow still retires")
+    func timedOutWaitLeavesNoWaiter() async throws {
+        let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
+        await land.adapter.waitForOutboundIdleForTesting()
+        let gate = TestGate()
+        await land.adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
+        await land.adapter.beginRepairForTesting()
+        // The repair's worker is held past its delay: a background sync is live.
+        #expect(await gate.waitForArrivals(1), "the repair never reached its hold")
+
+        #expect(await land.adapter.waitForSyncQuiescenceForTesting(timeout: .milliseconds(200)) == false,
+                "the wait returned true while a repair was held")
+        // Read right after the helper returned: the cancelled wait was withdrawn, not left parked.
+        #expect(await land.adapter.waiterCountForTesting(.backgroundIdle) == 0)
+
+        gate.open()
+        await land.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await land.adapter.hasLiveBackgroundSyncs == false, "the repair flow didn't retire")
+        await land.adapter.installHolds(nil)
+    }
+}

@@ -68,6 +68,8 @@ package struct AdapterMachine: FlowHost {
         case lagCommit(SyncLagCommit)
         /// A timer pass's decisions; `ended` are the sessions it skips.
         case lagTick(at: TurnInstant, ended: Set<SessionID>)
+        /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
+        case waiterCountForTesting(BarrierKey)
     }
 
     package enum Answer: Sendable {
@@ -75,6 +77,7 @@ package struct AdapterMachine: FlowHost {
         case applied(Bool)
         case committed(SyncLagCommitted)
         case tick(SyncLagTick)
+        case count(Int)
     }
 
     @TurnKey
@@ -198,7 +201,8 @@ package struct AdapterMachine: FlowHost {
     }
 
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
-        answerLag(query)
+        if case .waiterCountForTesting(let key) = query { return .count(turn.waiterCount(on: key)) }
+        return answerLag(query)
     }
 
     package mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<AdapterMachine>) {
