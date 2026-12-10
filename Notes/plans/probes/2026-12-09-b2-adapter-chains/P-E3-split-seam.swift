@@ -1,4 +1,4 @@
-// probe: swiftc
+// probe: swiftc -O -parse-as-library, output varies
 // P-E3 (B2 plan rev 0.2, §4.2): E2's keeper seam split in two, a base endpoint protocol (no
 // associatedtype) and a refining local-only one; the adapter holds one `any Refined`. Compared
 // with E2's single protocol: an await of a base requirement, an await of a refined one, and
@@ -46,7 +46,7 @@ actor SingleAdapter {
     func assume(_ n: Int) -> Int { var s = 0; for _ in 0..<n { s &+= keeper.assumeIsolated { $0.bump() } }; return s }
 }
 
-func ns(_ body: () async -> Int) async -> Double {
+func ns(_ body: @Sendable () async -> Int) async -> Double {
     let t0 = DispatchTime.now().uptimeNanoseconds
     _ = await body()
     return Double(DispatchTime.now().uptimeNanoseconds - t0)

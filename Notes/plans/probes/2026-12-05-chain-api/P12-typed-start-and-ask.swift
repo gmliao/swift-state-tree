@@ -1,4 +1,4 @@
-// probe: swiftc
+// probe: swiftc -typecheck
 // #954 P12 (plan 2026-12-05-chain-api.md, rev 0.3.8, D42): a typed flow keeps its types up to the
 // host boundary. Its start takes the flow's call type, and a caller exactly when the flow has
 // one; a typed link files only an ask of the type it resolves.
