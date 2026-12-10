@@ -362,7 +362,7 @@ extension FlowLink where M.Frame == FlowNoFrame {
         deadline: Duration?,
         runsIn: FlowRunsIn,
         prepare: @escaping @Sendable (M, any FlowValue) -> any FlowValue,
-        run: FlowRun<M>,
+        run: @escaping FlowRun<M>,
         decision: FlowDecision<M>
     ) -> Self {
         .prepare(name, deadline: deadline, runsIn: runsIn, prepare: { host, _, value in prepare(host, value) },
