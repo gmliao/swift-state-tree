@@ -205,7 +205,10 @@ struct FlowSupersedeWalkTests {
         #expect(outcome(try #require(await raceHangBound(second))) == "success 2")
         #expect(await actor.committed == [2])
         let flows = await actor.flows
+        #if DEBUG
+        // A debug-only witness: the drop is counted.
         #expect(flows.unmatchedInputTurns == 1, "unmatched: \(flows.unmatchedInputTurns)")
+        #endif
         #expect(flows.isEmpty && flows.inputTurns.isEmpty, "\(flows.records) \(flows.inputTurns)")
         _ = await withinTurnHangBound { await actor.send(.end) }
     }

@@ -15,11 +15,19 @@ private let insert: FlowLink<FlowProbeMachine> = .validate("insert", supersedes:
     validate: { _, value in .accept(value) },
     apply: { model, value, _ in model.committed.append(value as! Int); return value }))
 
+#if DEBUG
+private let witnessesAreBuilt = true
+#else
+private let witnessesAreBuilt = false
+#endif
+
 @Suite("#1201: the flow engine's debug witnesses are bounded", .timeLimit(.minutes(1)))
 struct FlowWitnessCapTests {
-    #if DEBUG
-    @Test("More finished instances than the cap: each history stops at the cap and the rest are counted")
+    // The witnesses are DEBUG-only members: a release run reports the case skipped, not passed.
+    @Test("More finished instances than the cap: each history stops at the cap and the rest are counted",
+          .enabled(if: witnessesAreBuilt))
     func historiesStopAtTheCap() async throws {
+        #if DEBUG
         let flow = FlowDefinition<FlowProbeMachine>(
             name: "sync", links: [reserve, insert], commitLink: 1, kind: .flow,
             onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
@@ -42,6 +50,6 @@ struct FlowWitnessCapTests {
         // The first lines are kept: a test that reads a short history reads it whole.
         #expect(flows.exitLog.first == "f1 done", "\(flows.exitLog.prefix(2))")
         await actor.send(.end)
+        #endif
     }
-    #endif
 }
