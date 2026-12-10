@@ -1303,6 +1303,11 @@ extension FlowHost {
         let id = FlowInstanceID(raw: flows.nextInstance)
         var record = FlowRecord<Self>(definition: definition, link: 0, caller: caller, value: value, call: value)
         staging.begun.append(id)
+        // The input's own begin is the step's first begin of the stamped definition: it takes the
+        // core's admission stamp here, once, on every path (an exit below included). A later begin
+        // of that definition in the same step reads the source then.
+        let admitted = turn.admission?.tag == definition ? turn.admission : nil
+        if admitted != nil { turn.admission = nil }
         if halted(resume: false) {
             exit(record, id, landFailedExit, &staging, &turn)
             finishStep(&staging, &turn)
@@ -1337,10 +1342,6 @@ extension FlowHost {
         if let source = declared.generation {
             FlowTripwire.userCode("a flow's generation source")
             let now = source(self, value)
-            // The input's own begin is the step's first begin of the stamped definition: it takes
-            // the stamp, once. A later begin of that definition in the same step reads `now`.
-            let admitted = turn.admission?.tag == definition ? turn.admission : nil
-            if admitted != nil { turn.admission = nil }
             if let admitted, admitted.value != now {
                 exit(record, id, .framework(FlowError.generationEnded(began: admitted.value, current: now)), &staging, &turn)
                 finishStep(&staging, &turn)
