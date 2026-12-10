@@ -267,6 +267,7 @@ enum KeeperCensus {
             "model.joinAttempts": .model,
             "model.joinAttemptNumbers": .model,
             "model.joinIssues": .model,
+            "model.joinInputTurnTakesSequence": .model,
             "model.rejoinReservationEpochs": .model,
             "model.rejoinReservations": .model,
             "model.requestedSyncTurnsForTesting": .model,

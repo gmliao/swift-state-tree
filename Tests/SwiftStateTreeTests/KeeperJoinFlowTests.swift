@@ -198,6 +198,145 @@ struct KeeperJoinFlowTests {
     }
 }
 
+@Payload
+struct JoinFlowNumberAction: ActionPayload {
+    typealias Response = JoinFlowNumberAck
+    let n: Int
+}
+
+@Payload
+struct JoinFlowNumberAck: ResponsePayload {
+    let n: Int
+}
+
+@Payload
+struct JoinFlowNumberEvent: ServerEventPayload {
+    let n: Int
+}
+
+/// Case 12 (#954 5b-2b, Review on #1278): a tickless land without OnJoin, recording. A join, then
+/// three actions that each emit: the record's sequences, by kind.
+private func recordedSequencesWithoutOnJoin(_ path: KeeperJoinPath) async throws -> [String] {
+    let definition = Land("join-flow-no-onjoin", using: JoinFlowState.self) {
+        ServerEvents { Register(JoinFlowNumberEvent.self) }
+        Rules {
+            HandleAction(JoinFlowNumberAction.self) { state, action, ctx in
+                state.log.append("action:\(action.n)")
+                ctx.emitEvent(JoinFlowNumberEvent(n: action.n), to: .all)
+                return JoinFlowNumberAck(n: action.n)
+            }
+        }
+    }
+    let landID = "join-flow-no-onjoin:\(UUID().uuidString)"
+    let keeper = KeeperJoinPath.$forNewKeepers.withValue(path) {
+        LandKeeper<JoinFlowState>(
+            definition: definition, initialState: JoinFlowState(),
+            enableLiveStateHashRecording: true, autoStartLoops: false, landID: landID
+        )
+    }
+    let recorder = try #require(await keeper.getReevaluationRecorder())
+    try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+    for n in 1...3 {
+        _ = try await keeper.handleActionEnvelope(
+            ActionEnvelope(typeIdentifier: String(describing: JoinFlowNumberAction.self), payload: AnyCodable(JoinFlowNumberAction(n: n))),
+            playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")
+        )
+    }
+    await keeper.waitForRecorderSubmissionsForTesting()
+    let frames = await recorder.getAllFrames()
+    let entries = frames.flatMap { frame in
+        frame.lifecycleEvents.map { "lifecycle:\($0.sequence)" } + frame.actions.map { "action:\($0.sequence)" }
+            + frame.serverEvents.map { "event:\($0.sequence)" }
+    }
+    await keeper.forceShutdown()
+    return entries.sorted()
+}
+
+extension KeeperJoinFlowTests {
+    @Test("Case 12: a land without OnJoin records the same sequences on both paths; the join takes no number")
+    func noOnJoinRecordsTheSameSequences() async throws {
+        let drive = try await recordedSequencesWithoutOnJoin(.drive)
+        let flow = try await recordedSequencesWithoutOnJoin(.flow)
+        #expect(drive == ["action:0", "action:2", "action:4", "event:1", "event:3", "event:5"])
+        #expect(flow == drive)
+    }
+}
+
+/// A tick land without OnJoin, with the number action (case 12's order cases). Its CanJoin reads
+/// the state in the join's input turn: p2 is allowed only after action 1 applied, every other
+/// player only before it, so a join's place among the tick's items shows in its answer.
+private func makeNoOnJoinTickKeeper() -> LandKeeper<JoinFlowState> {
+    let definition = Land("join-flow-no-onjoin-tick", using: JoinFlowState.self) {
+        ServerEvents { Register(JoinFlowNumberEvent.self) }
+        Rules {
+            CanJoin { state, session, _ in
+                let afterAction = state.log.contains("action:1")
+                return (session.playerID == "p2") == afterAction ? .allow(playerID: PlayerID(session.playerID)) : .deny(reason: "out of order")
+            }
+            HandleAction(JoinFlowNumberAction.self) { state, action, _ in
+                state.log.append("action:\(action.n)")
+                return JoinFlowNumberAck(n: action.n)
+            }
+        }
+        Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+    }
+    return KeeperJoinPath.$forNewKeepers.withValue(.flow) {
+        LandKeeper<JoinFlowState>(
+            definition: definition, initialState: JoinFlowState(), autoStartLoops: false,
+            landID: "join-flow-no-onjoin-tick:\(UUID().uuidString)"
+        )
+    }
+}
+
+extension KeeperJoinFlowTests {
+    /// Review on #1278 (3): unnumbered join items keep append order among a tick's items. p1's
+    /// join, an action, then p2's join, all appended before one tick: CanJoin admits p1 only
+    /// before the action and p2 only after it, so both are admitted only in that order.
+    /// `.flow` only: on `.drive` a join has no pending item (CanJoin and the insert run at the
+    /// `.join` step, before the tick), so it has no place among the tick's items; case 12's parity
+    /// half is `noOnJoinRecordsTheSameSequences`.
+    @Test("Case 12: two joins without OnJoin, appended around an action in one tick, step in append order")
+    func unnumberedJoinsStepInAppendOrder() async throws {
+        let keeper = makeNoOnJoinTickKeeper()
+        let first = Task { await join(keeper, "p0", client: "c0") }
+        #expect(await keeper.testPort.flowCallersWaiting() == 1, "p0's join waits for its tick")
+        await keeper.stepTickOnce()
+        #expect(await first.value == .allowed("p0"))
+
+        let p1 = Task { await join(keeper, "p1", client: "c1") }
+        #expect(await keeper.testPort.flowCallersWaiting() == 1, "p1's input turn is appended")
+        _ = try await keeper.submitAction(
+            ActionEnvelope(typeIdentifier: String(describing: JoinFlowNumberAction.self), payload: AnyCodable(JoinFlowNumberAction(n: 1))),
+            playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID("c0")
+        )
+        let p2 = Task { await join(keeper, "p2", client: "c2") }
+        #expect(await keeper.testPort.flowCallersWaiting() == 2, "p2's input turn is appended")
+        let queued = await keeper.pendingItemsForTesting().map { item -> String in
+            if case let .flowInputTurn(flow) = item { return flow.numbered ? "flow:numbered" : "flow" }
+            return "input:\(item.sequence)"
+        }
+        #expect(queued.count == 3 && queued[0] == "flow" && queued[2] == "flow", "\(queued)")
+        await keeper.stepTickOnce()
+        #expect(await p1.value == .allowed("p1"), "p1's join ran after the action")
+        #expect(await p2.value == .allowed("p2"), "p2's join ran before the action")
+        #expect(await keeper.currentState().log == ["action:1"])
+        await keeper.forceShutdown()
+    }
+
+    /// Review on #1278 (3): the drop step takes an unnumbered item by its identity and answers its
+    /// caller `landClosed`.
+    @Test("Case 12: a drain with an unnumbered join pending drops it and answers landClosed")
+    func drainDropsAnUnnumberedJoin() async throws {
+        let keeper = makeNoOnJoinTickKeeper()
+        let pending = Task { await join(keeper, "p1", client: "c1") }
+        #expect(await keeper.testPort.flowCallersWaiting() == 1)
+        await keeper.forceShutdown()
+        #expect(await pending.value == .other(String(describing: LandInputRejection.landClosed)))
+        #expect(await keeper.pendingItemsForTesting().isEmpty)
+        #expect(await keeper.testPort.flowCallersWaiting() == 0)
+    }
+}
+
 extension LandKeeper {
     /// The join flow's rows in the keeper's flow reads (Review's c1): 0 on a `.drive` keeper.
     func joinFlowRowCountForCase() async -> Int {

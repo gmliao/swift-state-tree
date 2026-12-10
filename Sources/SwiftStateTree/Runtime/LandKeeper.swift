@@ -1060,6 +1060,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 coreBehavior.joinFlowIndex = coreBehavior.flowDefinitions.count
                 coreBehavior.flowDefinitions.append(KeeperModel.joinFlowDefinition(coreBehavior))
             }
+            // A join's input turn takes a record number only when it will be OnJoin's (#954
+            // 5b-2b, case 12): a land without OnJoin records nothing for a join, as on `.drive`.
+            self.model.joinInputTurnTakesSequence = coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation
             let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
             coreReference.core = liveTurns
             self.liveTurns = liveTurns
@@ -3070,9 +3073,16 @@ package enum KeeperPendingItem: Sendable {
 /// keeper's sequence taken when it was appended.
 @PlainData
 package struct KeeperPendingFlowInputTurnItem: Sendable {
+    /// The item's identity in the pending list. Its record number when `numbered`; otherwise
+    /// `-(engineSequence + 1)`, unique and never recorded (#954 5b-2b, case 12).
     package let sequence: Int64
     package let engineSequence: UInt64
     package let resolvedAtTick: Int64
+    /// Whether the item took a record number (`sequence`): a join's does when the land has
+    /// OnJoin, whose input it becomes.
+    package var numbered: Bool = true
+    /// An unnumbered item's place: after the number last taken before it was appended.
+    package var orderAfter: Int64 = 0
 }
 
 /// A transport-reported failure (#535), queued as a turn input so it is applied in a turn.
@@ -3830,6 +3840,13 @@ extension KeeperPendingItem {
         case let .landFailure(item): return item.sequence
         case let .flowInputTurn(item): return item.sequence
         }
+    }
+
+    /// Where the item runs among its tick's items: its sequence, or for an unnumbered flow item
+    /// the number before it, ranked after that number's own item, then by engine order.
+    var orderKey: (Int64, Int, UInt64) {
+        if case let .flowInputTurn(item) = self, !item.numbered { return (item.orderAfter, 1, item.engineSequence) }
+        return (sequence, 0, 0)
     }
 
     /// Whether this is the forced shutdown's input (#382).
@@ -4620,7 +4637,8 @@ extension KeeperModel {
     }
 
     /// The pending items ready to execute (`resolvedAtTick < nextTickId`), in execution order:
-    /// by `resolvedAtTick`, then by sequence.
+    /// by `resolvedAtTick`, then by sequence. An unnumbered flow item (#954 5b-2b, case 12)
+    /// goes right after the number taken last before its append, in append order.
     func readyPendingItemsInOrder() -> [KeeperPendingItem] {
         pendingItems
             .filter { $0.resolvedAtTick < nextTickId }
@@ -4628,7 +4646,7 @@ extension KeeperModel {
                 if lhs.resolvedAtTick != rhs.resolvedAtTick {
                     return lhs.resolvedAtTick < rhs.resolvedAtTick
                 }
-                return lhs.sequence < rhs.sequence
+                return lhs.orderKey < rhs.orderKey
             }
     }
 

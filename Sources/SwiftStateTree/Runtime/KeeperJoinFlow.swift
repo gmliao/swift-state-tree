@@ -556,6 +556,9 @@ extension KeeperModel {
         // OnJoin's input is the join's own input turn: it takes the flow item's sequence, which
         // the item took when its result was appended, so the join uses one number, as on main.
         let joinSequence: Int64? = committed.runsOnJoin ? itemSequence : nil
+        // Review on #1278 (2): an unnumbered item's identity (negative) never reaches the record,
+        // the admission's `joinSequence` or the consumed notice.
+        assert(joinSequence.map { $0 >= 0 } ?? true, "#954 case 12: an unnumbered join item's identity reached OnJoin's record")
         var admission: JoinAdmission = .notAdmitted
         if call.admitThroughTransport, side.storedSyncsInTurn, let port = side.attachedTransport {
             let recordsSyncStream = behavior.config.mode == .live && behavior.reevaluationRecorder != nil

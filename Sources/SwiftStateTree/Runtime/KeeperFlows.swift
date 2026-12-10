@@ -119,11 +119,27 @@ extension KeeperModel {
     /// The input turn takes a keeper sequence here and waits in `pendingItems` in the land's
     /// order (plan rev 0.5.8). Model only (a forward gets no frame, §7.5): the step's driver
     /// schedules a tickless land's drain after the entry (`flowKickInputTurns`).
+    /// A join's input turn on a land without OnJoin takes no number (#954 5b-2b, case 12): the
+    /// join records nothing, as on `.drive`; the item keeps its place after the last number.
     mutating func flowAppendInputTurn(_ engineSequence: UInt64) {
-        pendingItems.append(.flowInputTurn(KeeperPendingFlowInputTurnItem(
-            sequence: sequence.take(), engineSequence: engineSequence, resolvedAtTick: lastCommittedTickId
-        )))
+        let numbered = !flowInputTurnIsJoin(engineSequence) || joinInputTurnTakesSequence
+        var item = KeeperPendingFlowInputTurnItem(
+            sequence: numbered ? sequence.take() : -(Int64(engineSequence) + 1),
+            engineSequence: engineSequence, resolvedAtTick: lastCommittedTickId
+        )
+        if !numbered {
+            item.numbered = false
+            item.orderAfter = sequence.next - 1
+        }
+        pendingItems.append(.flowInputTurn(item))
         flowInputTurnAppended = true
+    }
+
+    /// Whether the input turn `engineSequence` is a join flow's (its instance's call is a
+    /// `KeeperJoinFlowCall`).
+    func flowInputTurnIsJoin(_ engineSequence: UInt64) -> Bool {
+        guard let instance = flows.inputTurns[engineSequence], let record = flows.records[instance] else { return false }
+        return record.call is KeeperJoinFlowCall
     }
 
     /// A flow item's answer: the handoff's exit as the caller's reply.

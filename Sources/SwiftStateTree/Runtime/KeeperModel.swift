@@ -60,6 +60,9 @@ struct KeeperModel: FlowHost {
     /// D55 (#1190): per player, the join flow's issued reservations and their high mark, which
     /// outlives an ended attempt (the maintainer's refinement, plan §7.5 case 7c).
     var joinIssues: GenerationTable<KeeperJoinPlayerKey> = GenerationTable<KeeperJoinPlayerKey>()
+    /// Whether a join flow's input turn takes a record number: the land has OnJoin and is live
+    /// (#954 5b-2b, case 12). Set once at the keeper's init.
+    var joinInputTurnTakesSequence: Bool = true
 
     // Queues, jobs and results.
     var pendingItems: [KeeperPendingItem] = []
