@@ -153,23 +153,20 @@ private struct WeakLand {
     }
 }
 
-/// Waits for the weak references to clear, polling with a 10 s bound. That is a release check,
-/// not an interleaving: the destruction's last tasks may hold the instance for a few turns
-/// after it has left the manager, and nothing else signals the moment it is freed. The bound
-/// only stops a leak from hanging the run.
+/// Waits for the weak references to clear, polling with the shared hang bound (`pollUntil`).
+/// That is a release check, not an interleaving: the destruction's last tasks may hold the
+/// instance for a few turns after it has left the manager, and nothing else signals the
+/// moment it is freed. The bound only stops a leak from hanging the run.
 private func waitUntilReleased(_ land: WeakLand) async -> Bool {
-    for _ in 0..<10_000 {
-        if land.released { return true }
-        try? await safeTaskSleep(for: .milliseconds(1))
-    }
-    return land.released
+    // wall-clock: no event reports a weak reference clearing; hang-bounded poll (testHangBound)
+    await pollUntil { land.released }
 }
 
 /// The empty-room path: one player joins and leaves, and the land's timer destroys it.
 private func emptyAndDestroy(_ keeper: LandKeeper<LandReleaseTestState>, player: String = "p1") async throws {
     _ = try await keeper.join(playerID: PlayerID(player), clientID: ClientID("c-\(player)"), sessionID: SessionID("s-\(player)"))
     try await keeper.leave(playerID: PlayerID(player), clientID: ClientID("c-\(player)"))
-    while !keeper.isDraining { await Task.yield() }
+    await keeper.waitUntilDrainStartedForTesting()
     await keeper.waitUntilDrained()
 }
 
@@ -291,7 +288,7 @@ struct LandReleaseTests {
         }
         do {
             let keeper = try #require(land.keeper)
-            while !keeper.isDraining { await Task.yield() }
+            await keeper.waitUntilDrainStartedForTesting()
             await keeper.waitUntilDrained()
         }
         // The stuck resolver ignores cancellation; once it returns, nothing holds the instance.
@@ -310,7 +307,7 @@ struct LandReleaseTests {
         await manager.installHolds(HoldRegistry.at(.wiring) {
             guard let keeper = await manager.lastBuiltKeeperForTesting else { return }
             built.set(keeper: keeper, adapter: await manager.lastBuiltAdapterForTesting)
-            while !keeper.isDraining { await Task.yield() }
+            await keeper.waitUntilDrainStartedForTesting()
             await keeper.waitUntilDrained()
         })
         let landID = LandReleaseGates.freshLandID("land-release-failed")

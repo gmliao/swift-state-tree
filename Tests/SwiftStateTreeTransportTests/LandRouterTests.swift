@@ -4,6 +4,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State
 
@@ -367,7 +368,7 @@ struct LandRouterTests {
             let left = !(await adapter.isJoined(sessionID: sessionID))
             return gone && left
         }
-        #expect(cleanedUp, "cleanup did not finish within 5 s")
+        #expect(cleanedUp, "cleanup did not finish")
 
         // Assert: LandRouter state should be cleaned up
         let connectedAfter = await router.isConnected(sessionID: sessionID)
@@ -951,15 +952,12 @@ struct LandRouterTests {
     }
 }
 
-/// Polls an async `condition` every 5 ms for up to 5 s; returns its final value.
+/// Polls an async `condition` for up to `testHangBound` (the shared `pollUntil`); returns its
+/// final value. The disconnect and the join timeout run in a Task the router or adapter starts,
+/// and nothing reports their end.
 private func routerTestPollUntil(_ condition: () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !(await condition()), ContinuousClock.now < deadline {
-        try? await Task.sleep(for: .milliseconds(5))
-        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
-        if Task.isCancelled { break }
-    }
-    return await condition()
+    // wall-clock: no event reports the Task's outcome (cleanup, join timeout); hang-bounded poll (testHangBound)
+    await pollUntil(condition)
 }
 
 // MARK: - In-turn join failures (#69)
