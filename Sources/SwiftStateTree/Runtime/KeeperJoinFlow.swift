@@ -266,14 +266,17 @@ extension KeeperFlowReads {
     }
 
     /// The one end hook (c1): drops every row whose attempt has no record left, with its caller's
-    /// flag. Run at the end of each step of a flow-path keeper.
-    func pruneJoinRows(live: (UInt64) -> Bool) {
+    /// flag. Run at the end of each step of a flow-path keeper. Returns how many joins ended: one
+    /// row per join, registered at its begin, pruned once.
+    @discardableResult
+    func pruneJoinRows(live: (UInt64) -> Bool) -> Int {
         let ended: [InputID] = withJoinRows { rows in
             let ended = rows.filter { !live($0.value.attempt) }.map(\.key)
             for caller in ended { rows[caller] = nil }
             return ended
         }
         for caller in ended { setCallerFlag(caller, nil) }
+        return ended.count
     }
 
     var joinRowCount: Int { withJoinRows { $0.count } }

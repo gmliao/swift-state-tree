@@ -1462,7 +1462,9 @@ extension KeeperModel {
             }
             // The one end hook of the join rows (c1): an attempt with no record left.
             let attempts = joinAttempts
-            behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil })
+            let ended = behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil }) ?? 0
+            // A harness counts finished joins as `finishJoin` counts them on `.drive`.
+            if ended > 0 { withTestHooks(behavior) { $0.harnessJoinsFinished += ended } }
         }
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)

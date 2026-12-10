@@ -8,7 +8,9 @@
 import Foundation
 import Testing
 import SwiftStateTreeTestSupport
+import SwiftStateTurns
 @testable import SwiftStateTree
+@testable import SwiftStateTreeTesting
 
 @StateNodeBuilder
 struct JoinFlowState: StateNodeProtocol {
@@ -265,8 +267,14 @@ extension KeeperJoinFlowTests {
 /// A tick land without OnJoin, with the number action (case 12's order cases). Its CanJoin reads
 /// the state in the join's input turn: p2 is allowed only after action 1 applied, every other
 /// player only before it, so a join's place among the tick's items shows in its answer.
-private func makeNoOnJoinTickKeeper() -> LandKeeper<JoinFlowState> {
-    let definition = Land("join-flow-no-onjoin-tick", using: JoinFlowState.self) {
+/// The player a harness join was allowed as, nil when denied.
+private func allowedPlayer(_ decision: JoinDecision) -> String? {
+    if case let .allow(player) = decision { return player.rawValue }
+    return nil
+}
+
+private func makeNoOnJoinTickDefinition() -> LandDefinition<JoinFlowState> {
+    Land("join-flow-no-onjoin-tick", using: JoinFlowState.self) {
         ServerEvents { Register(JoinFlowNumberEvent.self) }
         Rules {
             CanJoin { state, session, _ in
@@ -280,60 +288,59 @@ private func makeNoOnJoinTickKeeper() -> LandKeeper<JoinFlowState> {
         }
         Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
     }
-    return KeeperJoinPath.$forNewKeepers.withValue(.flow) {
-        LandKeeper<JoinFlowState>(
-            definition: definition, initialState: JoinFlowState(), autoStartLoops: false,
-            landID: "join-flow-no-onjoin-tick:\(UUID().uuidString)"
-        )
+}
+
+/// The case-12 tick land on the `.flow` path, driven through the keeper's harness: a join begun
+/// there has reached the keeper once the next settle returns, so two begins with a settle
+/// between them arrive in that order.
+private func makeNoOnJoinTickHarness() async throws -> KeeperTestHarness<JoinFlowState> {
+    try await KeeperJoinPath.$forNewKeepers.withValue(.flow) {
+        try await KeeperTestHarness(makeNoOnJoinTickDefinition(), initialState: JoinFlowState(),
+                                    landID: "join-flow-no-onjoin-tick:\(UUID().uuidString)")
     }
 }
 
 extension KeeperJoinFlowTests {
     /// Review on #1278 (3): unnumbered join items keep append order among a tick's items. p1's
-    /// join, an action, then p2's join, all appended before one tick: CanJoin admits p1 only
-    /// before the action and p2 only after it, so both are admitted only in that order.
+    /// join, an action, then p2's join, all appended before one tick. The land's CanJoin reads
+    /// the state in the join's input turn and admits p1 only before action 1 and p2 only after
+    /// it, so both are admitted only in that order.
     /// `.flow` only: on `.drive` a join has no pending item (CanJoin and the insert run at the
     /// `.join` step, before the tick), so it has no place among the tick's items; case 12's parity
     /// half is `noOnJoinRecordsTheSameSequences`.
     @Test("Case 12: two joins without OnJoin, appended around an action in one tick, step in append order")
     func unnumberedJoinsStepInAppendOrder() async throws {
-        let keeper = makeNoOnJoinTickKeeper()
-        let first = Task { await join(keeper, "p0", client: "c0") }
-        #expect(await keeper.testPort.flowCallersWaiting() == 1, "p0's join waits for its tick")
-        await keeper.stepTickOnce()
-        #expect(await first.value == .allowed("p0"))
-
-        let p1 = Task { await join(keeper, "p1", client: "c1") }
-        #expect(await keeper.testPort.flowCallersWaiting() == 1, "p1's input turn is appended")
-        _ = try await keeper.submitAction(
-            ActionEnvelope(typeIdentifier: String(describing: JoinFlowNumberAction.self), payload: AnyCodable(JoinFlowNumberAction(n: 1))),
-            playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID("c0")
-        )
-        let p2 = Task { await join(keeper, "p2", client: "c2") }
-        #expect(await keeper.testPort.flowCallersWaiting() == 2, "p2's input turn is appended")
-        let queued = await keeper.pendingItemsForTesting().map { item -> String in
-            if case let .flowInputTurn(flow) = item { return flow.numbered ? "flow:numbered" : "flow" }
-            return "input:\(item.sequence)"
+        let land = try await makeNoOnJoinTickHarness()
+        #expect(allowedPlayer(try await land.join("p0", client: "c0")) == "p0")
+        let ticksBefore = land.ticksStepped
+        let p1 = land.begin(join: "p1", client: "c1", verified: true)
+        guard case .settled = await land.settle() else { Issue.record("not settled after p1's begin"); return }
+        _ = try await land.send(JoinFlowNumberAction(n: 1), from: "p0", client: "c0")
+        let p2 = land.begin(join: "p2", client: "c2", verified: true)
+        guard case .settled = await land.settle() else { Issue.record("not settled after p2's begin"); return }
+        let queued = await land.keeper.pendingItemsForTesting().map { item -> String in
+            if case let .flowInputTurn(flow) = item { return flow.numbered ? "join:numbered" : "join" }
+            return "input"
         }
-        #expect(queued.count == 3 && queued[0] == "flow" && queued[2] == "flow", "\(queued)")
-        await keeper.stepTickOnce()
-        #expect(await p1.value == .allowed("p1"), "p1's join ran after the action")
-        #expect(await p2.value == .allowed("p2"), "p2's join ran before the action")
-        #expect(await keeper.currentState().log == ["action:1"])
-        await keeper.forceShutdown()
+        #expect(queued == ["join", "input", "join"], "the tick's items, in append order")
+        #expect(allowedPlayer(try await land.reply(of: p1)) == "p1", "p1's join ran after the action")
+        #expect(allowedPlayer(try await land.reply(of: p2)) == "p2", "p2's join ran before the action")
+        #expect(land.ticksStepped == ticksBefore + 1, "one tick stepped all three")
+        #expect(try await land.state.log == ["action:1"])
+        try await land.finish()
     }
 
-    /// Review on #1278 (3): the drop step takes an unnumbered item by its identity and answers its
-    /// caller `landClosed`.
+    /// Review on #1278 (3): the drain's drop step takes an unnumbered item by its identity and
+    /// answers its caller `landClosed`.
     @Test("Case 12: a drain with an unnumbered join pending drops it and answers landClosed")
     func drainDropsAnUnnumberedJoin() async throws {
-        let keeper = makeNoOnJoinTickKeeper()
-        let pending = Task { await join(keeper, "p1", client: "c1") }
-        #expect(await keeper.testPort.flowCallersWaiting() == 1)
-        await keeper.forceShutdown()
-        #expect(await pending.value == .other(String(describing: LandInputRejection.landClosed)))
-        #expect(await keeper.pendingItemsForTesting().isEmpty)
-        #expect(await keeper.testPort.flowCallersWaiting() == 0)
+        let land = try await makeNoOnJoinTickHarness()
+        let pending = land.begin(join: "p1", client: "c1", verified: true)
+        guard case .settled = await land.settle() else { Issue.record("not settled after the begin"); return }
+        #expect(await land.keeper.pendingItemsForTesting().count == 1)
+        await land.keeper.forceShutdown()
+        await #expect(throws: FlowError.landClosed) { _ = try await land.reply(of: pending) }
+        #expect(await land.keeper.pendingItemsForTesting().isEmpty)
     }
 }
 
