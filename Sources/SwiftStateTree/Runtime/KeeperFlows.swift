@@ -101,7 +101,9 @@ extension KeeperModel {
     /// a failed land commits nothing (§4.8).
     func flowFinalCheck(_ behavior: KeeperBehavior) -> String? {
         guard let reads = behavior.flowReads else { return nil }
-        return (reads.transportFailure.failure ?? reads.drainFlag.failure).map { "\($0)" }
+        // The drain flag first: once set it is the land's cause, and a later post to the mailbox
+        // doesn't replace it (Review r1 on #1263, MF3).
+        return (reads.drainFlag.failure ?? reads.transportFailure.failure).map { "\($0)" }
     }
 
     /// No keeper flow holds anything yet: the join's reservation is released here once 5b's
@@ -133,6 +135,28 @@ extension KeeperModel {
     /// batch is the shutdown alone.
     static func noFlowInputTurn(_: inout KeeperModel, _: inout KeeperFlowFrame, _ item: KeeperPendingFlowInputTurnItem) -> KeeperFlowInputDisposition {
         preconditionFailure("#954: flow input turn \(item.sequence) reached a driver with no turn (D37)")
+    }
+
+    static func noFlowDrop(_ model: inout KeeperModel) {
+        precondition(!model.pendingItems.contains { if case .flowInputTurn = $0 { true } else { false } },
+                     "#954: a flow item reached a drain with no turn (D37)")
+    }
+
+    /// The flow items' answers, last in the turn body (#954 5b-2a, Review r1 MF2): a turn that
+    /// ended the land, or will end it (a refusal stored in the step, which the body or the
+    /// frame's backstop applies), answers `landClosed`, as it answers every consumed caller.
+    /// Probe `flow-reply <caller>`, once per send.
+    func answerFlowHandoffs(
+        _ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ handoffs: [FlowHandoff],
+        _ send: (InputID, Result<KeeperReply, any Error>) -> Void
+    ) {
+        guard !handoffs.isEmpty else { return }
+        let closed = side.failure != nil || side.sharedTransportFailure.failure != nil
+            || behavior.reentrySentinel.reentryFailure != nil
+        for handoff in handoffs {
+            side.probe?("flow-reply \(handoff.caller)")
+            send(handoff.caller, closed ? .failure(LandInputRejection.landClosed) : Self.flowHandoffReply(handoff))
+        }
     }
 
     static func noFlowReply(_ caller: InputID, _: Result<KeeperReply, any Error>) {

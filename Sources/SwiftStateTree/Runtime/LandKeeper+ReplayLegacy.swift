@@ -253,7 +253,7 @@ extension LandKeeper {
         let executingTickId = model.executingTickIdForPendingItems()
         model.beginPass(behavior)
         var outputs = TurnOutputs()
-        let application = model.applyInputs(behavior, &turnSide, &outputs, model.readyPendingItemsInOrder(), executingTickId: executingTickId, reportJoins: { m, side, outputs, results in m.reportJoinsOutsideTurn(behavior, &side, &outputs, results) }, flowInputTurn: KeeperModel.noFlowInputTurn, sendFlowReply: KeeperModel.noFlowReply)
+        let application = model.applyInputs(behavior, &turnSide, &outputs, model.readyPendingItemsInOrder(), executingTickId: executingTickId, reportJoins: { m, side, outputs, results in m.reportJoinsOutsideTurn(behavior, &side, &outputs, results) }, flowInputTurn: KeeperModel.noFlowInputTurn)
         flushOutsideTurn(&outputs)
         let applied = application.applied
         // Numbered in the apply segment, before any read after it (#563).
@@ -361,7 +361,7 @@ extension LandKeeper {
 
         let executingTickId = model.executingTickIdForPendingItems()
         var initializeOutputs = TurnOutputs()
-        var syncBroadcastOnly = model.applyInputs(behavior, &turnSide, &initializeOutputs, initializeItems, executingTickId: executingTickId, reportJoins: { m, side, outputs, results in m.reportJoinsOutsideTurn(behavior, &side, &outputs, results) }, flowInputTurn: KeeperModel.noFlowInputTurn, sendFlowReply: KeeperModel.noFlowReply)
+        var syncBroadcastOnly = model.applyInputs(behavior, &turnSide, &initializeOutputs, initializeItems, executingTickId: executingTickId, reportJoins: { m, side, outputs, results in m.reportJoinsOutsideTurn(behavior, &side, &outputs, results) }, flowInputTurn: KeeperModel.noFlowInputTurn)
             .applied.shouldSyncBroadcastOnly
         flushOutsideTurn(&initializeOutputs)
         // The turns below leave the queue as it is; nothing else changes it during replay, but
@@ -994,13 +994,13 @@ extension LandKeeper {
         syncTask?.cancel()
         syncTask = nil
 
-        var request = withTurn { m, side, outputs in m.drainBegin(behavior, &side, &outputs) }
+        var request = withTurn { m, side, outputs in m.drainBegin(behavior, &side, &outputs, dropFlowInputs: KeeperModel.noFlowDrop) }
         while true {
             switch request {
             case .waitForTick:
                 // No tick starts from now on (`isDraining`); one already running finishes whole.
                 await waitForTickInFlight()
-                request = withTurn { m, side, outputs in m.drainAfterTicks(behavior, &side, &outputs) }
+                request = withTurn { m, side, outputs in m.drainAfterTicks(behavior, &side, &outputs, dropFlowInputs: KeeperModel.noFlowDrop) }
             case let .runDestroyResolvers(step):
                 let result: Result<LandContext, any Error>
                 do {

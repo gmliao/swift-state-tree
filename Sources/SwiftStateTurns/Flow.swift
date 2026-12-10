@@ -1669,6 +1669,10 @@ extension FlowHost {
     /// points (an input and a mail) come here; MF-4: the inputs the land still holds for
     /// `.inputTurn` links drop first, each in its own step.
     package mutating func flowEndAll(_ turn: inout Turn<Self>) {
+        // The host's final check before the walk (Review r1 on #1263, MF3): a land that failed
+        // outside an entry's check (no flow entry since) takes the failed-land exits, so no
+        // `onDrain` (host code) runs on it.
+        if rule(.failStop), let failure = flowFinalCheck(turn.behavior) { recordFailure(failure) }
         if rule(.dropStepOwnsInputTurn) {
             for sequence in flowTakePendingInputTurns() { flowInputDropped(sequence, &turn) }
         }

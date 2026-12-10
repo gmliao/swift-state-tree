@@ -94,6 +94,17 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         core.core.stats.pendingWaiters
     }
 
+    /// #954 5b-2a (Review r1 on #1263, MF3): notes `failure` in the transport's mailbox, as a
+    /// transport that closes its gate does, without the submit's draining check.
+    func noteTransportFailure(_ failure: LandFailure) async {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        await Self.noteTransportFailure(core, failure)
+    }
+
+    private static func noteTransportFailure(_ core: isolated LiveLandTurns, _ failure: LandFailure) {
+        core.store.withSide { $0.sharedTransportFailure.note(failure) }
+    }
+
     /// #954 5b-2a: the land's failure as its drain flag holds it (the cause `failLand` set).
     func landFailure() async -> LandFailure? {
         guard let core = keeper.liveTurns else { return nil }

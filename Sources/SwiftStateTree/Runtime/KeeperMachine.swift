@@ -1128,7 +1128,9 @@ extension KeeperModel {
                 loopEpoch &+= 1
                 drainRequested = true
                 store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
-                let request = step(behavior, store) { m, side, outputs in m.drainBegin(behavior, &side, &outputs) }
+                let request = step(behavior, store) { m, side, outputs in
+                    m.drainBegin(behavior, &side, &outputs, dropFlowInputs: { m in m.flowDropPendingInputTurns(&turn) })
+                }
                 drainDrive(behavior, store, &turn, request)
             case .waitingForTick, .destroyResolving, .afterFinalize, .notifyingTransport, .finished:
                 preconditionFailure("the drain starts once: .drainStart in phase \(drainPhase)")
@@ -2401,6 +2403,12 @@ extension KeeperModel {
         return flows.stepSettled ? .settled : .committed(handoffs: result.handoffs)
     }
 
+    /// The drain's drop of the flow items still pending (#954 5b-2a, Review r1 MF1): each in the
+    /// engine's own drop step, which answers its caller `landClosed` (MF-4).
+    mutating func flowDropPendingInputTurns(_ turn: inout Turn<KeeperModel>) {
+        for sequence in flowTakePendingInputTurns() { flowInputDropped(sequence, &turn) }
+    }
+
     /// After a flow entry outside a batch: a tickless land's appended input turns get their
     /// drain (a tick land's next tick takes them). The engine appended them from its commit,
     /// where a forward has no frame (`flowAppendInputTurn`).
@@ -2544,7 +2552,9 @@ extension KeeperModel {
         // a freeze caller is parked.
         if turn.waiterCount(on: .freeze) > 0 { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
         if idle, drainPhase == .waitingForTick {
-            let request = step(behavior, store) { m, side, outputs in m.drainAfterTicks(behavior, &side, &outputs) }
+            let request = step(behavior, store) { m, side, outputs in
+                m.drainAfterTicks(behavior, &side, &outputs, dropFlowInputs: { m in m.flowDropPendingInputTurns(&turn) })
+            }
             drainDrive(behavior, store, &turn, request)
         }
         if idle, stopPhase == .waitingForTick {

@@ -212,7 +212,9 @@ struct FlowPartThreeTests {
             #expect(turn.core.barrierWaitersForTesting == 0)
         })
         let counts = actor.behavior.meter.snapshot
-        try #require(counts.checks == 1)
+        // The end reads the host's check before its walk (#1263 r1, MF3), and its step's final
+        // check again; a failed first read is recorded, and the step doesn't read it again.
+        try #require(counts.checks == (settles ? 1 : 2))
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) ==
                 (settles ? "\(FlowError.landFailed("first failure"))" : "\(TurnError.closed)"))
@@ -527,7 +529,8 @@ struct FlowPartThreeTests {
             #expect(remaining == [refiledKey])
         })
         let counts = actor.behavior.meter.snapshot
-        try #require(counts.checks == 1)
+        // Before the walk and the step's final check (#1263 r1, MF3).
+        try #require(counts.checks == 2)
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) == "\(TurnError.closed)")
         // The wait filed again ended `.answered` through the hook, as a flow's wait that is no
