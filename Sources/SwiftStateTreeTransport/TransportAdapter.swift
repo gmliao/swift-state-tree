@@ -1584,6 +1584,19 @@ package actor TransportAdapter: TransportDelegate {
         authInfo: AuthenticatedInfo?,
         acceptedConnectionGeneration: UInt64?
     ) async {
+        // No member under the framework's own IDs (#1062): refused as a stale registration is,
+        // and the session closed, before any ticket is issued.
+        if let message = Self.reservedSystemIDRejection(playerID: playerID.rawValue, sessionID: sessionID, clientID: clientID) {
+            logger.warning("Registration refused: it would use an ID reserved for the server", metadata: [
+                "playerID": .string(playerID.rawValue),
+                "sessionID": .string(sessionID.rawValue),
+                "clientID": .string(clientID.rawValue),
+                "reason": .string(message),
+            ])
+            endedSessions.insert(sessionID)
+            closeSessionDetached(sessionID, generation: acceptedConnectionGeneration)
+            return
+        }
         // The item's ticket, taken when it is enqueued: every later step receives it, and none
         // issues one after an `await` (#531). A teardown, which runs outside the queue, or a
         // disconnect of the session queued ahead ends it, and then the registration does nothing.
@@ -2459,6 +2472,28 @@ package actor TransportAdapter: TransportDelegate {
             return requestedPlayerID == authInfo.playerID ? nil : .tokenMismatch(tokenPlayerID: authInfo.playerID)
         }
         return authenticatesPlayers ? .unauthenticated : nil
+    }
+
+    /// Why a join or registration under the framework's own IDs is refused (#1062), or nil.
+    /// `LandContext.systemPlayerID`, `systemClientID` and `systemSessionID` (all `_system`) are
+    /// the IDs server inputs and the keeper's own context carry, and the keeper's input intake
+    /// exempts a sender under them from its membership check, so no member may take one, with
+    /// or without authentication. `playerID` is the player the join would be under: the token's
+    /// when there is one, else the requested one. A guest without one is the session's ID by
+    /// default, which `sessionID` covers; a host's own `createGuestSession` is the host's
+    /// assertion, as a token is. Both join paths check it before any land is looked up or any
+    /// keeper join, and answer with `JOIN_DENIED`.
+    static func reservedSystemIDRejection(playerID: String?, sessionID: SessionID, clientID: ClientID) -> String? {
+        if playerID == LandContext.systemPlayerID.rawValue {
+            return "playerID \"\(LandContext.systemPlayerID.rawValue)\" is reserved for the server"
+        }
+        if sessionID == LandContext.systemSessionID {
+            return "sessionID \"\(LandContext.systemSessionID.rawValue)\" is reserved for the server"
+        }
+        if clientID == LandContext.systemClientID {
+            return "clientID \"\(LandContext.systemClientID.rawValue)\" is reserved for the server"
+        }
+        return nil
     }
 
     /// Prepare PlayerSession from join request parameters.
@@ -6809,6 +6844,27 @@ package actor TransportAdapter: TransportDelegate {
                 sessionID: sessionID,
                 code: .joinPlayerMismatch,
                 message: rejection.message
+            )
+            return nil
+        }
+
+        // No member joins under the framework's own IDs (#1062).
+        if let message = Self.reservedSystemIDRejection(
+            playerID: membershipCoordinator.authInfo(for: sessionID)?.playerID ?? requestedPlayerID,
+            sessionID: sessionID,
+            clientID: clientID
+        ) {
+            logger.warning("Join refused: it would use an ID reserved for the server", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "clientID": .string(clientID.rawValue),
+                "requestedPlayerID": .string(requestedPlayerID ?? ""),
+                "reason": .string(message),
+            ])
+            await sendJoinError(
+                requestID: requestID,
+                sessionID: sessionID,
+                code: .joinDenied,
+                message: message
             )
             return nil
         }
