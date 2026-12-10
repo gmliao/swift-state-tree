@@ -96,6 +96,12 @@ private final class MessagePackValueBoxEncoder: Encoder {
     var codingPath: [CodingKey]
     var userInfo: [CodingUserInfoKey: Any] = [:]
     private let setValue: (MessagePackValue) -> Void
+    /// The storage of this encoder's keyed and unkeyed container. A second `container(keyedBy:)`
+    /// or `unkeyedContainer()` on the same encoder writes into it, as JSONEncoder's does (a
+    /// subclass's `encode(to:)` after `super.encode(to: encoder)`), instead of replacing what the
+    /// first one wrote (#1046).
+    private var keyedStorage: MessagePackObjectStorage?
+    private var unkeyedStorage: MessagePackArrayStorage?
 
     init(encoder: MessagePackValueEncoder, codingPath: [CodingKey], setValue: @escaping (MessagePackValue) -> Void) {
         self.encoder = encoder
@@ -104,7 +110,8 @@ private final class MessagePackValueBoxEncoder: Encoder {
     }
 
     func container<Key>(keyedBy type: Key.Type) -> KeyedEncodingContainer<Key> {
-        let storage = MessagePackObjectStorage()
+        let storage = keyedStorage ?? MessagePackObjectStorage()
+        keyedStorage = storage
         let container = MessagePackKeyedEncodingContainer<Key>(
             encoder: encoder,
             codingPath: codingPath,
@@ -115,7 +122,8 @@ private final class MessagePackValueBoxEncoder: Encoder {
     }
 
     func unkeyedContainer() -> UnkeyedEncodingContainer {
-        let storage = MessagePackArrayStorage()
+        let storage = unkeyedStorage ?? MessagePackArrayStorage()
+        unkeyedStorage = storage
         return MessagePackUnkeyedEncodingContainer(
             encoder: encoder,
             codingPath: codingPath,
@@ -135,9 +143,23 @@ private final class MessagePackValueBoxEncoder: Encoder {
 /// parent's box (`JSONFuture.RefObject`/`RefArray`, `__JSONReferencingEncoder`). A parent
 /// container may be released before its child writes (`container = container.nestedContainer(...)`
 /// in a loop, or a helper that returns a nested container); a weak reference dropped those writes
-/// without an error (#1044). Children hold parents, never the reverse, so no cycle forms.
+/// without an error (#1044). No cycle forms: a storage holds only its children's storage
+/// (`nested`, #1046), never a closure or a container, and only a child container's write-back
+/// closure holds its parent's storage.
 private final class MessagePackObjectStorage {
     var map: [MessagePackValue: MessagePackValue] = [:]
+    /// The storage of the container nested on each key whose slot it still writes. A second
+    /// nested container of the same kind on that key reuses it, so the two merge, as JSONEncoder
+    /// reuses the object or array already at the key (#1046). A scalar, an encoded value or a
+    /// `superEncoder` written on the key replaces the slot and drops the entry, as JSONEncoder's
+    /// later write replaces a nested object.
+    var nested: [String: MessagePackNestedStorage] = [:]
+}
+
+/// A container nested on a key: keyed or unkeyed.
+private enum MessagePackNestedStorage {
+    case object(MessagePackObjectStorage)
+    case array(MessagePackArrayStorage)
 }
 
 /// The key a keyed container's `superEncoder()` writes under.
@@ -173,91 +195,81 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
     }
 
     mutating func encodeNil(forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .nil
-        updateValue()
+        write(.nil, forKey: key)
     }
 
     mutating func encode(_ value: Bool, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .bool(value)
-        updateValue()
+        write(.bool(value), forKey: key)
     }
 
     mutating func encode(_ value: String, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .string(value)
-        updateValue()
+        write(.string(value), forKey: key)
     }
 
     mutating func encode(_ value: Double, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .double(value)
-        updateValue()
+        write(.double(value), forKey: key)
     }
 
     mutating func encode(_ value: Float, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .float(value)
-        updateValue()
+        write(.float(value), forKey: key)
     }
 
     mutating func encode(_ value: Int, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .int(Int64(value))
-        updateValue()
+        write(.int(Int64(value)), forKey: key)
     }
 
     mutating func encode(_ value: Int8, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .int(Int64(value))
-        updateValue()
+        write(.int(Int64(value)), forKey: key)
     }
 
     mutating func encode(_ value: Int16, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .int(Int64(value))
-        updateValue()
+        write(.int(Int64(value)), forKey: key)
     }
 
     mutating func encode(_ value: Int32, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .int(Int64(value))
-        updateValue()
+        write(.int(Int64(value)), forKey: key)
     }
 
     mutating func encode(_ value: Int64, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .int(value)
-        updateValue()
+        write(.int(value), forKey: key)
     }
 
     mutating func encode(_ value: UInt, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .uint(UInt64(value))
-        updateValue()
+        write(.uint(UInt64(value)), forKey: key)
     }
 
     mutating func encode(_ value: UInt8, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .uint(UInt64(value))
-        updateValue()
+        write(.uint(UInt64(value)), forKey: key)
     }
 
     mutating func encode(_ value: UInt16, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .uint(UInt64(value))
-        updateValue()
+        write(.uint(UInt64(value)), forKey: key)
     }
 
     mutating func encode(_ value: UInt32, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .uint(UInt64(value))
-        updateValue()
+        write(.uint(UInt64(value)), forKey: key)
     }
 
     mutating func encode(_ value: UInt64, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = .uint(value)
-        updateValue()
+        write(.uint(value), forKey: key)
     }
 
     mutating func encode<T: Encodable>(_ value: T, forKey key: Key) throws {
-        storage.map[.string(key.stringValue)] = try encoder.box(value)
-        updateValue()
+        write(try encoder.box(value), forKey: key)
     }
 
     mutating func nestedContainer<NestedKey>(
         keyedBy type: NestedKey.Type,
         forKey key: Key
     ) -> KeyedEncodingContainer<NestedKey> {
-        let nestedStorage = MessagePackObjectStorage()
         let keyString = key.stringValue
+        let nestedStorage: MessagePackObjectStorage
+        if case .object(let existing)? = storage.nested[keyString] {
+            nestedStorage = existing
+        } else {
+            nestedStorage = MessagePackObjectStorage()
+            storage.nested[keyString] = .object(nestedStorage)
+        }
         let parentSetValue = setValue
         let updateParent: (MessagePackValue) -> Void = { [storage] value in
             storage.map[.string(keyString)] = value
@@ -273,8 +285,14 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
     }
 
     mutating func nestedUnkeyedContainer(forKey key: Key) -> UnkeyedEncodingContainer {
-        let nestedStorage = MessagePackArrayStorage()
         let keyString = key.stringValue
+        let nestedStorage: MessagePackArrayStorage
+        if case .array(let existing)? = storage.nested[keyString] {
+            nestedStorage = existing
+        } else {
+            nestedStorage = MessagePackArrayStorage()
+            storage.nested[keyString] = .array(nestedStorage)
+        }
         let parentSetValue = setValue
         let updateParent: (MessagePackValue) -> Void = { [storage] value in
             storage.map[.string(keyString)] = value
@@ -305,9 +323,22 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
             codingPath: codingPath + [codingKey],
             setValue: { [storage] value in
                 storage.map[.string(keyString)] = value
+                if !storage.nested.isEmpty {
+                    storage.nested[keyString] = nil
+                }
                 parentSetValue(.map(storage.map))
             }
         )
+    }
+
+    /// Writes `value` at `key`, replacing a container nested there (#1046).
+    private func write(_ value: MessagePackValue, forKey key: Key) {
+        let keyString = key.stringValue
+        storage.map[.string(keyString)] = value
+        if !storage.nested.isEmpty {
+            storage.nested[keyString] = nil
+        }
+        updateValue()
     }
 
     private func updateValue() {
