@@ -1334,6 +1334,9 @@ struct RegistrationLaneDeadlineTests {
         let start = sc.clock.now
         let registration = register(sc, budget: nil)
         #expect(await sc.queued.waitForArrivals(2))
+        // A bound would arm the core's sleep soon after the park (5 s is the cases' budget, and
+        // the one a default bound would most plausibly take); none comes.
+        #expect(await sc.clock.waitForSleep(until: start + .seconds(5), within: .seconds(2)) == false, "an unbounded wait armed a sleep")
         #expect(sc.clock.parkedSleeps == 0, "an unbounded wait armed a sleep")
         sc.clock.advance(to: start + .seconds(60))
         #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the registration left the queue")
@@ -1349,6 +1352,9 @@ struct RegistrationLaneDeadlineTests {
         let start = sc.clock.now
         let disconnect = Task { [s3, c3] in await sc.f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
         #expect(await sc.queued.waitForArrivals(2))
+        // A bound would arm the core's sleep soon after the park (5 s is the cases' budget, and
+        // the one a default bound would most plausibly take); none comes.
+        #expect(await sc.clock.waitForSleep(until: start + .seconds(5), within: .seconds(2)) == false, "a disconnect's wait armed a sleep")
         #expect(sc.clock.parkedSleeps == 0, "a disconnect's wait armed a sleep")
         sc.clock.advance(to: start + .seconds(60))
         #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the disconnect left the queue")
