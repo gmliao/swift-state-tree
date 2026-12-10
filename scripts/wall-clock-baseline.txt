@@ -1,10 +1,6 @@
 # Wall-clock polls in tests that predate the check (#457), as <file> <rule> <count>.
 # Counts only go down: rewrite a poll to wait on an event (#458), then lower its count.
 # Regenerate with scripts/lint-wall-clock-tests.sh --write-baseline.
-Examples/Demo/Tests/DemoContentTests/SyncTablesFrameIdentityTests.swift helper-poll 2
-Examples/GameDemo/Tests/ProcessUsageTests.swift clock-poll 1
-Examples/GameDemo/Tests/ResolverTestLandTests.swift yield-poll 1
-Examples/GameDemo/Tests/SyncTablesFrameIdentityTests.swift helper-poll 2
 Tests/SwiftStateTreeNIOTests/WebSocketSessionHandlerInboundBacklogTests.swift poll-helper 1
 Tests/SwiftStateTreeTransportTests/ActionJobReplayOrderTests.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/DirtyTrackingByteIdentityTests.swift helper-poll 1

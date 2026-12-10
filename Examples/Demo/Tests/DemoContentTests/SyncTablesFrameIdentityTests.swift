@@ -83,7 +83,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
 
     func settle() async {
         await keeper.waitForInFlightWorkForTesting()
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await adapter.waitForOutboundIdleForTesting()
     }
 
     func event(_ payload: some ClientEventPayload, as name: String) async throws {
@@ -109,7 +109,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
 
     func sync() async {
         await adapter.syncNow()
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await adapter.waitForOutboundIdleForTesting()
     }
 }
 

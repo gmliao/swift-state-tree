@@ -12,11 +12,13 @@ struct ProcessUsageTests {
     @Test("CPU time is reported and grows with work")
     func cpuSecondsGrow() throws {
         let before = try #require(ProcessUsage.cpuSeconds())
-        // Busy work until the process clock has moved by at least 20 ms of CPU, or 2 s of wall time.
-        let deadline = Date().addingTimeInterval(2)
+        // Busy work until the process clock has moved by at least 20 ms of CPU. The round cap only
+        // ends a clock that never moves (a few seconds of CPU at most); no wall time is involved.
         var sink: UInt64 = 0
-        while (ProcessUsage.cpuSeconds() ?? before) - before < 0.02, Date() < deadline {
+        var rounds = 0
+        while (ProcessUsage.cpuSeconds() ?? before) - before < 0.02, rounds < 50_000 {
             for i in 0 ..< 100_000 { sink = sink &* 31 &+ UInt64(i) }
+            rounds += 1
         }
         let after = try #require(ProcessUsage.cpuSeconds())
         #expect(sink != 1)
