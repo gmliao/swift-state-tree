@@ -4054,6 +4054,8 @@ package actor TransportAdapter: TransportDelegate {
     var nestedEntryProbeInRead = false
     /// Tests: what the next sync commit does in its part 3 (`SyncCommitPart3Probe`).
     private var syncCommitPart3Probe: SyncCommitPart3Probe?
+    /// Tests: the keeper's sync ticket the `.keeperSyncTurn` probe enters with.
+    private var syncCommitPart3Ticket: SyncTurnTicket?
     /// Tests: a detail the next sync phase sets between its plan and its commit (B2-D8).
     private var syncStreamDetailBeforeCommit: SyncStreamRecordingDetail?
     /// Tests: runs between a lag timer pass and its after-pass (a test moves the clock there).
@@ -4407,6 +4409,14 @@ package actor TransportAdapter: TransportDelegate {
     /// Tests: the next sync commit runs `probe` in its part 3, once.
     package func setSyncCommitPart3ProbeForTesting(_ probe: SyncCommitPart3Probe) {
         syncCommitPart3Probe = probe
+        // The keeper's sync turn needs a binding ticket, which the keeper doesn't hand out from
+        // inside its own turn (where part 3 runs): it is taken here, outside one.
+        if case .keeperSyncTurn = probe {
+            guard let ticket = keeperSyncTurnTicket() else {
+                preconditionFailure("setSyncCommitPart3ProbeForTesting: the keeper bound no sync ticket")
+            }
+            syncCommitPart3Ticket = ticket
+        }
     }
 
     private func runSyncCommitPart3Probe() {
@@ -4418,9 +4428,10 @@ package actor TransportAdapter: TransportDelegate {
         case .log:
             logger.info("a log line from a sync commit's part 3 (test)")
         case .keeperSyncTurn:
-            // The flow worker's path into the keeper (`keeperSyncTurnNow`); the ticket doesn't
-            // matter, the entry traps before it reads it.
-            if let ticket = keeperSyncTurnTicket() { _ = keeperSyncTurnNow(reason: .syncNow, ticket: ticket) }
+            // The flow worker's path into the keeper (`keeperSyncTurnNow`), with the ticket taken
+            // when the probe was set; the entry traps before it reads it.
+            if let ticket = syncCommitPart3Ticket { _ = keeperSyncTurnNow(reason: .syncNow, ticket: ticket) }
+            print("syncCommitPart3Probe: keeperSyncTurn returned without a trap")
         }
     }
 
