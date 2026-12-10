@@ -130,12 +130,18 @@ struct AfterFinalizeRaceTests {
     func afterFinalizeEmitsInsideAnotherSegment() async throws {
         let landID = "after-finalize-race:\(UUID().uuidString)"
         let box = AfterFinalizeRaceBox.box(for: landID)
-        let keeper = LandKeeper<AfterFinalizeRaceState>(
-            definition: afterFinalizeRaceLand(),
-            initialState: AfterFinalizeRaceState(),
-            autoStartLoops: false,
-            landID: landID
-        )
+        // `.drive` (#954 5b-2b-1): the held segment is CanJoin's handler running after the
+        // shutdown began. Under `KEEPER_JOIN_PATH=flow` the drain ends the join's flow while it
+        // is parked in its resolver (it answers `landShuttingDown`, CanJoin never runs), so that
+        // segment doesn't exist there.
+        let keeper = KeeperJoinPath.$forNewKeepers.withValue(.drive) {
+            LandKeeper<AfterFinalizeRaceState>(
+                definition: afterFinalizeRaceLand(),
+                initialState: AfterFinalizeRaceState(),
+                autoStartLoops: false,
+                landID: landID
+            )
+        }
         defer { box.canJoinResolverGate.open(); box.afterFinalizeGate.open(); box.emitted.signal() }
         await keeper.awaitInitialization()
 
