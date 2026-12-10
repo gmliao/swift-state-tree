@@ -1,6 +1,6 @@
 # B3: membership, join, inbound and the initial sync on the adapter's core (#546)
 
-**Status:** rev 2, plan only. Rev 2 folds Review's round 1 on #1249 (review 6275893646) after a talk with Code-1: the lane's wake path and FIFO handoff, probed (§3.1.1, P-B3-3, MF1); every wait before each chain's commit point, the flip folded into the keeper join's request, `registerSession` out of the chain (§3.1.2, MF2); no player lane (§3.1.3); the port calls re-anchored on #1248 rev 0.5.17 (§3.2, MF3); the compensation as a link that holds the lane (§3.3, S). Rev 1 folded Review's round 0 on #1249: lanes as instance-owned locks (§3.1); the disconnect waits and the held links' deadlines (§3.3, S1); probe P-B3-2 (S2); the G table with red tests. Rev 0: no code before Review's GO. Read at main `b4acf677`, after #1241 (the flow engine's D27 tripwires). B2 ends with B2-3 (#1246). This plan builds on the B3 outline in `2026-11-19-adapter-turn-core-rewrite.md` §4 and on the B2 plan's "Design inputs for B3" and its item 5, `2026-12-09-b2-adapter-chains.md`. Where the outline and the B2 plan disagree (one land-wide membership domain against per-session and per-player lanes), question Q1 decides.
+**Status:** rev 3, plan only. Rev 3 settles Review's round 2 on #1249 (reviews 6276703062, 6276768301, 6276772064) in an ownership table, §3.0: (a) the lane drain as every machine hook's epilogue, probed (P-B3-4: rev 2's entry list loses the wakeup at a request's deadline); (b) an attempt ordinal for #234's start order, with `2026-12-05-chain-api.md`'s #234 paragraph updated; (c) `bind` fenced by the entry's D55 issue on `P`; (d) flip readiness kept in the adapter's model and flipped in its sync commit (rev 2's "the flip folds into `keeperJoin`" was wrong); (e) the registration's success point at the transport, which compares the connection generation before it writes; (f) main's pre-insert fence through a void flag, and one owner for each cleanup leave. The rest is §3.0.1's red-first case list. Rev 2 folded Review's round 1 on #1249 (review 6275893646) after a talk with Code-1: the lane's wake path and FIFO handoff, probed (§3.1.1, P-B3-3, MF1); every wait before each chain's commit point, the flip folded into the keeper join's request, `registerSession` out of the chain (§3.1.2, MF2); no player lane (§3.1.3); the port calls re-anchored on #1248 rev 0.5.17 (§3.2, MF3); the compensation as a link that holds the lane (§3.3, S). Rev 1 folded Review's round 0 on #1249: lanes as instance-owned locks (§3.1); the disconnect waits and the held links' deadlines (§3.3, S1); probe P-B3-2 (S2); the G table with red tests. Rev 0: no code before Review's GO. Read at main `b4acf677`, after #1241 (the flow engine's D27 tripwires). B2 ends with B2-3 (#1246). This plan builds on the B3 outline in `2026-11-19-adapter-turn-core-rewrite.md` §4 and on the B2 plan's "Design inputs for B3" and its item 5, `2026-12-09-b2-adapter-chains.md`. Where the outline and the B2 plan disagree (one land-wide membership domain against per-session and per-player lanes), question Q1 decides.
 
 ## 1. What B3 does
 
@@ -94,6 +94,46 @@ Q4 asks about the out-of-core writes the chains make:
 
 ## 3. Design
 
+### 3.0 Ownership (rev 3: Review's round 2, items (a)–(f))
+
+Each point the adapter owns today, under B3: which machine owns it, in which step, and what fences it. Rev 2's chain prose below follows this table where they differ. Every case named here is red first in the pull request the row names.
+
+| | point | owner and step | fence | red-first case (pull request) |
+|---|---|---|---|---|
+| (a) | **a freed lane's handoff** | the adapter machine, in the **epilogue of every machine hook that has a turn**: `handle`, `handleAbandoned`, `handleLateResult`, `handleWaitEnded`, `handleMail` (through its `MailTurn`'s turn), and `answer` if a query ever calls the engine. The drain loops until `freed` is empty, because its own `flowRelease` is an engine call in which a woken instance can exit. The machine protocol's hooks are a closed set; the engine's entries (including `flowAbandoned`, `flowEnd(where:)`, `flowInputTurn`, `flowInputDropped` and the `MailTurn` `flowEndAll`) are always called from one of them, so no entry needs its own drain. A debug check at each hook's start traps if `freed` isn't empty (a hook that skipped the epilogue). | the FIFO queue (§3.1.1); the woken gate re-checks `owner == ticket` | P-B3-4 shows rev 2's list losing the wakeup at `flowAbandoned` and the epilogue handing over in the same step. B3-1: `ownerDeadlineHandsLaneToOldestWithoutAnotherInput` (a `keeperJoin` deadline frees the lane, the queued leave runs with no other input; a C arriving after the handoff waits; B cancelled after the handoff but before its resume gives C exactly one grant) |
+| (b) | **#234's start order** | the adapter machine stamps an **attempt ordinal** in the join's begin step (one machine, so the order is total per land). `keeperJoin`'s ask carries it to the keeper's resolve link, and D55's reservation compares ordinals instead of arrival order: a reservation of `P` whose ordinal is below the highest seen for `P` is superseded. The pending names (check 3) are keyed by ordinal too. A direct `admitJoin` carries none, as today. | the ordinal, assigned where the attempts are serialized and carried with them (a Lamport-style ticket: two workers' hops have no order) | 5b-2/B3-2: `mappedJoinKeepsStartOrderAcrossWorkerIntake` (two sessions' joins for P, a hold delivers the newer `keeperJoin` first: the older is refused, as on main). The plan diff updates `2026-12-05-chain-api.md`'s #234 paragraph to match. No probe: that two workers' hops to one actor have no order is the concurrency model, not a claim about this code. |
+| (c) | **bind's fence** | the adapter machine, in `bind`'s validate (the join's commit, and the register's) | `keeperJoin`'s result, and the register's entry read, carry `P` and the entry's **D55 issue on `P`**. The adapter keeps the highest issue it has bound or been told was retired, per player. `bind` refuses an issue below it, and a register read that finds no entry. A refused join with an insert is compensated (row f). The keeper's retire notice for a takeover is a turn input that raises the mark before it acts. One rule for both chains, replacing rev 2's "no newer join's ticket for the session" | B3-2: `lateBindCannotReviveRetiredAdmission` (A's result held until B took over P: B alone stays routable, A emits no success). B3-1: `registerReadBeforeReplacementCannotSupersedeReplacement`, with an old-entry and an absent-entry variant |
+| (d) | **flip readiness** | the adapter machine's model, as today: the joining record (`InTurnJoin`, TA:614–635) is written by `bind`. It flips only when `consumed && transportRegistered && !failed` (TA:633), in the **adapter's sync commit** (B2's step), first in, first out by its order. `keeperJoin`'s result arrives after the keeper's commit, admission and OnJoin (#1248 §7.5), so `bind` writes `consumed = true`; the registration's answer (row e) writes `transportRegistered`. **Rev 2 was wrong** that the flip folds into `keeperJoin`: it needs the registration, which `bind` emits. The flip stays a host state, not a flow wait, so there is no cycle. | the session's ticket; the flip budget is a host timer on the joining record (ticketed), armed by `bind`, replacing the router's `awaitFlip` `Task` (A11). On expiry it marks `failed` and answers the router `timeout`. The router's join is answered from the flip step (success) or the failure, never from `bind`. The flip step enqueues JoinResponse → firstSync → the held events, then starts the inbound drain (A15), as main's order | B3-2: `flipWaitsForRegistration`; two ready joins with a flip budget of 1 (the second waits for the next sync commit, FIFO) |
+| (e) | **the registration's success point** | the transport, at its map write. `bind`'s outbox calls `registerSession(_:for:connectionGeneration:)`, a B3-4 public change (#240's defaults: a transport that ignores the generation keeps today's behavior). The transport compares the accepted connection generation with the live queue's **before** it writes `playerSessions` (WebSocketTransport.swift `registerSession`), and refuses a mismatch with no write. Its answer is a turn input that sets `transportRegistered` only under the session's current ticket. Join success is published only at the flip (row d), which needs it. | the connection generation at the transport; the ticket at the adapter. A teardown during the registration ends the ticket: the answer is dropped, the join never flips, and nothing reports success | B3-1: `teardownDuringRegistrationCannotPublishJoinSuccess`, `lateRegistrationCannotMapReusedConnection` |
+| (f) | **a disconnect before the insert, and the cleanup leave's owner** | **Pre-insert:** main's fence is kept. The join's begin creates a set-once void flag for the attempt (a `Sendable` flag outside the model, as `flowCallerFlag`'s); `keeperJoin`'s ask carries it. The disconnect's control step sets it (no await) besides marking the session ended. The keeper's resolve link reads it as check 1 before the insert and refuses stale, so a disconnected session's join neither kicks a live player nor runs OnJoin. **Post-insert:** the join instance owns the compensating `leaveEntry(P, generation)` from its `compensate` link. That request has **no flow deadline** (OnLeave's resolvers are bounded by the keeper's own resolver deadline), so the instance and its lane live until the leave returns. At a teardown the request retires; its worker still runs and completes the leave, and its late result needs nothing. A `keeperJoin` that retires before its result (its deadline, or the teardown) gets its late result in `handleLateResult`; if it inserted, the host files `leaveEntry(P, generation)` from its outbox. So each inserted entry has exactly one cleanup filing: by `compensate` if the result came while the instance lived, by the late-result path otherwise. Every compensation names the entry's generation (A7), so a retry's new entry stays | the void flag before the insert; the entry generation after it | B3-2: `disconnectBeforeInsertDoesNotKickOrRunOnJoin`; `compensationDeadlineDoesNotReleaseCleanupOwnership` (counts leave filings and OnLeave applications separately: one each); a timed-out join, a retry that inserts, then the old result: the retry's entry stays |
+
+**The `FlowNoWaits` claim, narrowed** (Review's should). `FlowNoWaits` stops a barrier wait after the commit, nothing else: an `.after`, a gate that files a request, and a later `.prepare` are still expressible. B3's chains put no link at all after `bind` or `keeperLeave`. The compensating leave is the cleanup of a keeper operation that has already committed in the keeper's turn: a saga step (#548), before the adapter's own commit. The reply boundaries: the keeper replies in its commit's step (#1248 §7.5); the adapter answers the router at the flip (row d).
+
+### 3.0.1 B3-1's and B3-2's red-first case list (the wiring)
+
+Each case is red first in the pull request named; they are this plan's acceptance, alongside the table's cases.
+
+**B3-1 (lanes, epoch, disconnect, leave, register):**
+1. G1, G3: `g1QueuedJoinAfterTeardownStartsNothing`, `g3TeardownDuringJoinRegistrationAnswersNoJoin` (`wip/546-b3-gaps`).
+2. `oldEpochInputsArrivingAfterTeardownCannotTouchReplacement` (G1's intake fence). Every membership input carries the epoch and the session binding it was captured under. Its handler checks both before its first write: a normal input by its `WithdrawToken`, and a `.control` disconnect explicitly, since control inputs bypass the token. An old submission that first reaches the core after the teardown's walk is dropped.
+3. `ownerDeadlineHandsLaneToOldestWithoutAnotherInput` (row a).
+4. `registerReadBeforeReplacementCannotSupersedeReplacement`, both variants (row c).
+5. `teardownDuringRegistrationCannotPublishJoinSuccess`, `lateRegistrationCannotMapReusedConnection` (row e).
+6. Two chains on one player (Review's round 0): a join on s2 committing while s1's keeper leave is in flight.
+7. A9: a leave between the register's read and its bind (row c).
+8. Progress and capacity (Review's should): a per-binding disconnect dedup (a second disconnect of one binding begins no second leave chain); a queued leave keeps a caller: the disconnect's leave chain is begun with the adapter's own control caller, since a callerless trigger can't park on the lane gate. The keeper's admission and retirement notices are their own adapter inputs, never queued behind the join that waits on them.
+
+**B3-2 (the join):**
+1. `mappedJoinKeepsStartOrderAcrossWorkerIntake` (row b; its keeper half is 5b-2's).
+2. `lateBindCannotReviveRetiredAdmission` (row c).
+3. `flipWaitsForRegistration`; two ready joins with a flip budget of 1 (row d).
+4. `disconnectBeforeInsertDoesNotKickOrRunOnJoin`; `compensationDeadlineDoesNotReleaseCleanupOwnership`; the retry whose entry stays (row f).
+5. A disconnect during the keeper join after its insert: one keeper leave, not two (round 1's S).
+6. The slot release: a `keeperJoin` refused after its resolve link carries `P`, and the join's exit calls `releasePlayerSlotIfUnused` (TA:2889) with it (#1248 rev 0.5.18).
+7. **Replay acceptance** (Review's should): record a takeover with S1's result delayed, then a disconnect that needs compensation. The serialized lifecycle and the clear/seed order replay with 0 mismatches; OnJoin and OnLeave counts match; reevaluation makes no live admission or registration.
+
+**§3.2's 0.5.18 points** (Review's should, folded): `keeperJoin`'s refusal result carries `P` for the slot release (case B3-2.6); the keeper's check 1 is fed by row f's void flag before the insert, and `compensate` covers the session ended after it; check 3's pending names follow row b's ordinal.
+
 ### 3.1 Session lanes as instance-owned locks (Q1; rev 2: the wake path, FIFO, no player lane)
 
 Today's queue serializes every membership item of the land (A1). Only per-session order is needed. The land-wide order is head-of-line blocking: a join's CanJoin resolvers hold every other session's disconnect (A3, A4). #1190 softened it by letting a join's end pass other sessions' starts.
@@ -114,7 +154,7 @@ The shape is Code-1's (2026-12-10). It is built on what the engine has at `b4acf
   - if it is queued: its ticket leaves the queue.
 
   So a waiter cancelled, superseded or ended while queued leaves the queue through the same forward (P-B3-3 (C)).
-- **Hand off, in the host's drain.** After every engine entry (`flowBegin`, `flowResult`, `flowResume`, `flowTimer`, `flowCallerWake`, `flowRelease`, `flowEndAll`, and `handleWaitEnded`'s `flowWaitEnded`), the host drains `freed` with the turn it already holds. For each freed lane with a waiter:
+- **Hand off, in the host's drain.** At the end of every machine hook that has a turn (rev 3, §3.0 row a: the epilogue, looping until `freed` is empty; rev 2's list of engine entries missed `flowAbandoned` and `flowEnd(where:)`, P-B3-4), the host drains `freed` with the turn it already holds. For each freed lane with a waiter:
   1. the oldest queued ticket becomes the owner;
   2. then its key alone is released with `flowRelease(where: { $0 == .lane(s, oldest) })`.
 
@@ -138,21 +178,21 @@ Every wait comes before the chain's commit point. After it nothing waits: P9's `
 **Join**, in links:
 1. `lane` (take or queue);
 2. the lane gate;
-3. `keeperJoin`, a `.prepare` request, not the commit. It runs the keeper's join: CanJoin and its resolvers, then the keeper's commit in its own input turn. In #1248 rev 0.5.17 that commit inserts, admits and runs OnJoin in one keeper step, then replies through its handoff (§7.5, the order of one join item). **So the request's result arrives after the keeper's flip.** Rev 1's flip gate (`.wait(.flip(s))`) disappears, and so do the router's `awaitFlip` wait and the flip-timeout `Task` (A11, G4). The remaining flip cap (`JoinTimeout.flipWait`) folds into this request's deadline.
+3. `keeperJoin`, a `.prepare` request, not the commit. It runs the keeper's join: CanJoin and its resolvers, then the keeper's commit in its own input turn. In #1248 rev 0.5.18 that commit inserts, admits and runs OnJoin in one keeper step, then replies through its handoff (§7.5, the order of one join item). So the result arrives after the keeper consumed the join. Its ask carries the attempt ordinal and the void flag (§3.0 rows b, f). **The flip is not inside it** (rev 3, §3.0 row d): the flip also needs the transport registration, which `bind` emits. Rev 1's flip gate disappears; the flip stays the adapter's host state, flipped in its sync commit, with its budget as a ticketed host timer instead of the router's `awaitFlip` `Task` (A11, G4).
 4. `compensate`, a gate that runs at once in the result's step:
    - it opens unless the keeper inserted and the session has ended meanwhile (the disconnect's mark, §3.3);
    - in that case it files the keeper leave (`.request`) and opens on its result.
 5. `bind`, `.validate(commits: .cancelContract)`, the commit point:
-   - validate refuses an ended session (after its compensation), an ended epoch, or a keeper refusal;
-   - apply binds the session (membership, `sessionTickets`, the coordinator's client) and writes the commit's outbox: the join response, the inbound drain (A15), the initial sync's start (A20–A23), and the transport's `registerSession`.
+   - validate refuses an ended session (after its compensation), an ended epoch, a keeper refusal, or an entry issue on `P` below the adapter's mark (§3.0 row c);
+   - apply binds the session (membership, `sessionTickets`, the coordinator's client), writes the joining record with `consumed = true` and its flip order, arms the flip budget's timer, and writes the commit's outbox: the transport's `registerSession` with the connection generation (§3.0 row e). The join response, the first sync, the held events and the inbound drain (A15, A20–A23) come at the flip (row d).
 
 With no compensation, links 3–5 run in the keeper join's result step: one segment from the decision to its effects.
 
-**`registerSession` leaves the chain.** It needs the resolved player (TA:1863), so it can't come before the keeper join, and nothing in the chain reads its answer: the generation only fills `connectionGenerations`. It goes out from the commit's outbox. Its answer comes back as a host input carrying the session's ticket and is written only if the ticket is current, as `ifCurrent` does today (TA:1864). It is not a wait.
+**`registerSession` leaves the chain.** It needs the resolved player (TA:1863), so it can't come before the keeper join, and nothing in the chain reads its answer. It goes out from the commit's outbox with the accepted connection generation, which the transport compares before it writes its map (§3.0 row e). Its answer comes back as a host input carrying the session's ticket; under a current ticket it fills `connectionGenerations` and sets the joining record's `transportRegistered`. It is not a wait.
 
 **Register (A8, A9).** The chain is `lane`, the lane gate, then the keeper's entry read as a request (`entrySession`, through `worker.act`). Its result reaches `bind`, the commit, in one segment.
 - 0.5.17 drops `peek`, so the read can't share the bind's segment, as A9's invariant does today.
-- The answer therefore carries the entry's generation (`Epoch`). `bind` checks it against what the adapter knows: no newer join's ticket for the session.
+- The answer therefore carries `P`, the entry's generation (`Epoch`) and its D55 issue. `bind` checks the issue against the adapter's mark on `P` (§3.0 row c), and refuses a read that found no entry.
 - A keeper entry that changes after the read is fenced where it matters: `leaveEntry(generation)` (A7) refuses a stale generation. *Assumption*, checked by B3-1's red test for A9 (a leave between the read and the bind).
 
 **Leave**: `lane`, the lane gate, then `keeperLeave`, a request that leaves if an entry exists (`leaveEntry` semantics) and is the commit. Its result's apply does the player clear, which re-reads membership in the same segment (G6's guard: a newer session of the player keeps the player's state).
@@ -170,7 +210,7 @@ None of that work needs a lane on the adapter:
 
 So two chains on one player interleave only at segment boundaries, each re-reading. B3-1 keeps Review's two-chains-on-one-player test as a red-first case: a join on s2 committing while s1's keeper leave is in flight.
 
-### 3.2 Port calls (re-anchored on #1248 rev 0.5.17 §7.5, MF3)
+### 3.2 Port calls (re-anchored on #1248 rev 0.5.18 §7.5; rev 3: the 0.5.18 points are in §3.0.1)
 
 A link never makes an effectful port call (`callOut` traps while a frame is lent). Rev 1's in-step admission row was #159 甲's gate after the commit, which #161 retired. In 0.5.17 the admission is the keeper's: its host drain admits through `callOutReporting` in its own commit step, after the final check (§7.5 item 4). The adapter sees the outcome only in the keeper join's result. Rev 1's `peek` row goes too: 0.5.17 drops `peek`.
 
@@ -179,8 +219,9 @@ A link never makes an effectful port call (`callOut` traps while a frame is lent
 | keeper join | `.prepare` request, before the commit (§3.1.2) | the chain reads its outcome; the keeper's admission and OnJoin are inside it |
 | keeper leave | request: the leave chain's commit, or the join's compensation before its commit | the chain reads that it ended |
 | keeper entry read (register) | request; the answer carries the entry's generation | read-only, but not in the bind's segment (§3.1.2) |
-| `registerSession` on the transport | the join commit's outbox; the answer comes back as a ticketed host input | nothing in the chain reads it |
-| `closeSession`, the join response, notifications, the inbound drain, the initial sync's start | the commit's outbox | effects of the commit |
+| `registerSession` on the transport | the join commit's outbox, with the connection generation the transport compares before it writes; the answer comes back as a ticketed host input | nothing in the chain reads it; the flip does (§3.0 rows d, e) |
+| `closeSession`, notifications | the commit's outbox | effects of the commit |
+| the join response, the first sync, the held events, the inbound drain | the flip step, in the adapter's sync commit (§3.0 row d) | main's enqueue order |
 
 **The outbox.**
 - It lives in the machine's model, beside the lanes' `freed` list.
@@ -209,15 +250,16 @@ A link never makes an effectful port call (`callOut` traps while a frame is lent
 
 That closes G1: a queued join or disconnect doesn't run after the teardown.
 
-**A keeper join in flight at the teardown** retires with its instance. Its late result reaches the machine's `handleLateResult` (Machine.swift:60) with a turn. If the result says the keeper inserted, the host files the keeper leave from its outbox. That is the #548 compensation for the teardown path, outside any flow. *Assumption*, checked by B3-2's red test: a teardown with a keeper join held after its insert.
+**A keeper join in flight at the teardown** retires with its instance. Its late result reaches the machine's `handleLateResult` (Machine.swift:60) with a turn. If the result says the keeper inserted, the host files `leaveEntry(P, generation)` from its outbox, by the entry's generation, so a retry's new entry stays (§3.0 row f). That is the #548 compensation for the teardown path, outside any flow. *Assumption*, checked by B3-2's red tests (§3.0.1, B3-2.4).
 
 **Each held link's deadline.** A chain's lane is bounded by its links' deadlines:
 
 | chain | link | deadline | today |
 |---|---|---|---|
 | join | lane gate | the join's budget (`JoinTimeoutConfig.budget`, or the router's `joinDeadline`) | none: the membership queue waits unbounded |
-| join | `keeperJoin` request (CanJoin resolvers, the keeper's commit and OnJoin) | the remaining budget, capped by `JoinTimeout.flipWait`'s cap. On expiry the instance fails; a late result that inserted is compensated as at the teardown | the router's budget (`answerJoinBudget`, A12), then the flip-timeout `Task` (A11) |
-| join | `compensate`'s keeper leave | the leave budget (Q5) | none (#548) |
+| join | `keeperJoin` request (CanJoin resolvers, the keeper's commit and OnJoin) | the remaining budget. On expiry the instance fails; a late result that inserted is compensated as at the teardown | the router's budget (`answerJoinBudget`, A12) |
+| join | `compensate`'s keeper leave | none in the flow: the keeper's resolver deadline bounds OnLeave, and the instance owns the cleanup until it returns (§3.0 row f) | none (#548) |
+| join (host state) | the flip, after `bind` | the remaining budget, capped by `JoinTimeout.flipWait`'s cap: a ticketed host timer on the joining record (§3.0 row d) | the flip-timeout `Task` (A11) |
 | register | lane gate, entry read request | a registration budget (Q5) | none |
 | leave | lane gate | none needed: every owner ahead is bounded by its own deadline, and the leave can't be refused | the queue, held across OnLeave |
 | leave | `keeperLeave` request (OnLeave resolvers) | a leave budget (Q5) | none |
@@ -262,6 +304,12 @@ Tentative until Q1, Q3 and Q5 are answered. Each opens after its base merges.
 6. **B3-4:** the public changes (`WithdrawToken`, #240's defaults, `JoinAdmission.refused`, the D2 stamp), with G5 and G7's reused-ID rows.
 
 ## Probes
+
+Probes: rev 3 — `Notes/plans/probes/2026-12-10-b3-membership-on-the-core/P-B3-4-drain-epilogue.swift` (Review's round 2 MF1, §3.0 row a), run as a throwaway test in SwiftStateTurnsTests at 878b1059 (main 9b0e779a merged), both arguments in one run:
+- rev 2's drain (after `handle` and `handleWaitEnded` only): t1's join request passes its 5 s deadline, `flowAbandoned` exits t1, and its forward frees the lane; after that step the lane is `owner=nil queue=[2] freed=1`, and t2 stays parked with no other input (a lost wakeup);
+- rev 3's epilogue (every hook, looping): the same step hands the lane to t2 (`owner=t2 queue=[] freed=0`), t2 resumes, and its late result retires.
+
+Row b's claim (two workers' hops have no order) is the concurrency model, not this code's; its red case is named in §3.0. The other rows' claims are code readings at main 9b0e779a: TA:614–635 (`InTurnJoin`, `isReadyToFlip`), TA:2199–2210 (`readyInTurnJoins`, FIFO by order), TA:1466–1486 (the disconnect marks a `.started` attempt and cancels it before the insert), WebSocketTransport.swift `registerSession` (writes `playerSessions` before it returns the generation).
 
 Probes: rev 2 — `Notes/plans/probes/2026-12-10-b3-membership-on-the-core/P-B3-3-lane-lock.swift` (Review's MF1), run as a throwaway test in SwiftStateTurnsTests at 6c9ae6f2 (the `.out` has the environment and the run):
 - (A) three joins contend: the first owns the lane, the other two queue and park on their own keys;
