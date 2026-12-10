@@ -111,13 +111,16 @@ private actor PendingConnection: WebSocketConnection {
         if predicate(self) { return true }
         let id = nextEntryWaiterID
         nextEntryWaiterID += 1
-        return await withCheckedContinuation { continuation in
-            entryWaiters.append(EntryWaiter(id: id, predicate: predicate, continuation: continuation))
-            Task { [weak self] in
-                guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
-                await self?.expireEntryWaiter(id)
-            }
+        // The hang guard: cancelled once the wait resolves, so a successful wait leaves no sleeper.
+        let timer = Task { [weak self] in
+            guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
+            await self?.expireEntryWaiter(id)
         }
+        let result = await withCheckedContinuation { continuation in
+            entryWaiters.append(EntryWaiter(id: id, predicate: predicate, continuation: continuation))
+        }
+        timer.cancel()
+        return result
     }
 
     private func expireEntryWaiter(_ id: Int) {
@@ -268,7 +271,9 @@ private struct PendingHarness {
         ))
         await transport.handleIncomingMessage(sessionID: session, data: join)
         #expect(await router.isJoinPending(session), "the router returned after the admission")
-        #expect(await pendingPoll { await container.keeper.currentState().log == ["joined"] }, "OnJoin ran")
+        // OnJoin is a keeper turn: once the keeper has no work in flight it has run.
+        await container.keeper.waitForInFlightWorkForTesting()
+        #expect(await log == ["joined"], "OnJoin ran")
     }
 
     func send(_ tag: String) async throws {
@@ -314,14 +319,14 @@ struct JoinPendingInboundTests {
         #expect(await h.log == ["joined"], "nothing is applied before the flip")
 
         await h.flip()
-        #expect(await pendingPoll { await h.log == ["joined", "a", "b", "c"] })
+        // An action's response reaches the connection after it applied: the third answer means
+        // the log is complete.
+        #expect(await h.connection.wait { $0.messages.filter { $0.kind == .actionResponse }.count == 3 }, "the three actions are answered")
+        #expect(await h.log == ["joined", "a", "b", "c"])
         #expect(await pendingPoll { await !h.router.isJoinPending(h.session) })
         // The entry goes in the step after the last dispatch returns, which can follow the
         // state change the log shows.
         #expect(await pendingPoll { await h.adapter.inboundAfterFlipCount(h.session) == nil }, "the drain entry is gone once empty")
-
-        // The JoinResponse precedes every action response.
-        #expect(await h.connection.wait { $0.messages.filter { $0.kind == .actionResponse }.count == 3 }, "the three actions are answered")
         // The full order on the wire: JoinResponse, then the firstSync, then the action responses.
         let frames = await h.connection.frames
         func firstIndex(_ match: (Data) -> Bool) -> Int? { frames.firstIndex(where: match) }
@@ -348,11 +353,11 @@ struct JoinPendingInboundTests {
         #expect(await h.adapter.inboundDeferredForJoiningSessions == 3)
         #expect(await h.log == ["joined"])
         await h.flip()
-        #expect(await pendingPoll { await h.log == ["joined", "a", "b", "c"] })
         // The frames reach the connection through the session's send queue: wait for the
-        // JoinResponse, the firstSync, OnJoin's event and the three action responses before
-        // checking their encodings.
+        // JoinResponse, the firstSync, OnJoin's event and the three action responses (each sent
+        // after its action applied) before checking the log and their encodings.
         await h.connection.waitForFrames(6)
+        #expect(await h.log == ["joined", "a", "b", "c"])
         let frames = await h.connection.frames
         #expect(frames.count >= 6)
         #expect(frames.first.map { $0.first == UInt8(ascii: "{") } == true, "the JoinResponse is JSON")
@@ -391,7 +396,9 @@ struct JoinPendingInboundTests {
         #expect(await h.adapter.inboundAfterFlipCount(h.session) == 2)
         #expect(await h.log == ["joined"])
         gate.open()
-        #expect(await pendingPoll { await h.log == ["joined", "a", "b", "late"] })
+        // Each action's response is sent after it applied: the third answer completes the log.
+        #expect(await h.connection.wait { $0.messages.filter { $0.kind == .actionResponse }.count == 3 }, "the three actions are answered")
+        #expect(await h.log == ["joined", "a", "b", "late"])
     }
 
     @Test("Over the frame count before the flip, the join fails with JOIN_INBOUND_OVERFLOW and the session closes")
@@ -422,7 +429,8 @@ struct JoinPendingInboundTests {
         #expect(await h.adapter.inTurnJoinFailures[.inboundOverflow] == 1)
         #expect(await h.adapter.inboundDroppedForJoiningSessions == dropped)
         #expect(await h.router.getBoundLandID(for: h.session) == nil)
-        #expect(await pendingPoll { await h.container.keeper.playerCount() == 0 }, "the cleanup removed the keeper's player")
+        await h.container.keeper.waitForInFlightWorkForTesting()
+        #expect(await h.container.keeper.playerCount() == 0, "the cleanup removed the keeper's player")
         #expect(await pendingPoll { await !h.adapter.isJoining(h.session) })
         // A frame after the failure reaches nothing.
         try await h.send("after")
@@ -484,7 +492,8 @@ struct JoinPendingInboundTests {
         #expect(await !h.router.isJoinPending(h.session))
         #expect(await h.router.getBoundLandID(for: h.session) == nil)
         await h.flip()
-        #expect(await pendingPoll { await h.container.keeper.playerCount() == 0 })
+        await h.container.keeper.waitForInFlightWorkForTesting()
+        #expect(await h.container.keeper.playerCount() == 0)
         #expect(await h.log == ["joined"], "the deferred frames were never applied")
         #expect(await h.connection.errorCodes.isEmpty, "no response to a client that left")
     }
