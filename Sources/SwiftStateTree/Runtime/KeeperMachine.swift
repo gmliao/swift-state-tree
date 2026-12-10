@@ -13,6 +13,8 @@ enum KeeperKey: Hashable, Sendable {
     case land
     case initialization
     case entry(PlayerID, Epoch)
+    /// A flow instance's key (#954): the engine starts and ends it with the instance.
+    case flow(FlowInstanceID)
 }
 
 /// What a caller waits on in the core's barrier (#953, `Turn.wait`).
@@ -238,6 +240,8 @@ enum KeeperInput: Sendable {
     /// carries; `caller` is the join's. No ticket: the only check is the segments' own (the
     /// drain, and `appendOnJoin`'s on `capture.entryGeneration`), as on the keeper.
     case joinStepped(KeeperJoinStage, caller: InputID?, Result<[String: HeldResolverOutput], any Error>)
+    /// A flow's input (#954): a parked instance's resume, its timer, or its request's result.
+    case flowStep(KeeperFlowStep)
     /// A leave's OnLeave resolvers returned: L2 resumes with the capture L1 took, and the
     /// continuation says where the leave's answer goes. No ticket: L1 removed the entry, and L2
     /// re-reads only `isDraining`, as on the keeper.
@@ -351,7 +355,7 @@ enum KeeperInput: Sendable {
 /// that the two lists split the cases, and the differential that no deferred input is sent.
 enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
-        .tickDue, .syncDue, .recordTaken, .inputDrainDue, .join, .joinStepped, .leave, .leaveStepped, .action, .clientEvent, .startLand,
+        .tickDue, .syncDue, .recordTaken, .inputDrainDue, .join, .joinStepped, .flowStep, .leave, .leaveStepped, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
         .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled,
         .syncStreamDraft,
@@ -405,7 +409,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting
 }
 
 extension KeeperInput {
@@ -428,6 +432,7 @@ extension KeeperInput {
         case .joinCallerCancelled: .joinCallerCancelled
         case .syncStreamDraft: .syncStreamDraft
         case .joinStepped: .joinStepped
+        case .flowStep: .flowStep
         case .leaveStepped: .leaveStepped
         case .actionResolved: .actionResolved
         case .actionJobReleased: .actionJobReleased
@@ -635,6 +640,9 @@ enum KeeperAnswer: Sendable {
 /// The I/O a step asks for (plan §4.3): a case per flow, wrapping K1b-5's request. The
 /// adopter's `perform` does the await off the actor and returns the result input.
 enum KeeperEffect: Sendable {
+    /// A flow's request (#954): `perform` runs its link's `run` (`flowRun`) and returns
+    /// `.flowStep(.result)`.
+    case flow(FlowSeam, FlowCall)
     /// A join's resolvers (`.runCanJoinResolvers` or `.runOnJoinResolvers`); `perform` returns
     /// `.joinStepped` with the stage and the caller.
     case join(KeeperJoinRequest, KeeperJoinStage, caller: InputID?)
@@ -755,7 +763,8 @@ extension KeeperModel {
     typealias Answer = KeeperAnswer
     typealias Behavior = KeeperBehavior
     typealias BarrierKey = KeeperBarrierKey
-    typealias BarrierPayload = KeeperBarrierPayload
+    typealias BarrierPayload = FlowWait<KeeperBarrierPayload>
+    typealias HostWait = KeeperBarrierPayload
 
     /// `.awaitInitialized` is `.control` too (4d-4): once the core's intake is closed (no step
     /// closes it yet; the cutover's drain will), every later caller must still get the
@@ -771,7 +780,7 @@ extension KeeperModel {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {
-        case .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting: .control
+        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -885,6 +894,12 @@ extension KeeperModel {
                 // Cancelled while queued or during the initialization's wait: void (MF2).
                 if call.callerCancelled { throw CancellationError() }
                 return try m.joinBegin(behavior, &side, &outputs, call)
+            }
+        case let .flowStep(step):
+            switch step {
+            case let .resume(id): flowResume(id, &turn)
+            case let .timer(id, at): flowTimer(id, at: at, &turn)
+            case let .result(seam, result): flowResult(seam, result, &turn)
             }
         case let .joinStepped(stage, caller, result):
             joinStepped(behavior, store, &turn, stage, caller: caller, result)
@@ -1225,6 +1240,13 @@ extension KeeperModel {
     /// `.cancelled` when an attach or detach left a writer-drain retry on the old port. Its
     /// worker is cancelled (#988); its slot or binding and its work end here.
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
+        // A flow's request first (#954): the engine owns its abandonment.
+        if flowAbandoned(request, why, &turn) { return }
+        // A flow host's own request whose worker returned no input comes here as `.noResult`
+        // (the core's #1213 contract). The keeper's own nil is the sync follow-up worker's stop
+        // once its keeper is gone (`LiveLandTurns.perform`), which ends nothing: it keeps the
+        // nil completion it had before the keeper hosted flows (#1234 MF2).
+        if why == .noResult { return }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         step(behavior, store) { m, side, _ in
@@ -1270,7 +1292,7 @@ extension KeeperModel {
             turn.reply(to: caller, .success(.done))
             return
         }
-        switch turn.wait(caller, on: .test(wait), holding: .plain) {
+        switch turn.wait(caller, on: .test(wait), holding: .host(.plain)) {
         case .waiting:
             testWaitsParked += 1
             withTestHooks(behavior) { hooks in
@@ -1343,7 +1365,7 @@ extension KeeperModel {
             let harness = withTestHooks(behavior) { (arrived: $0.harnessJoinsArrived, held: $0.harnessHeldRuns) }
             let teardownPending = drainRequested && drainPhase == .notStarted
             let frozen = debugFrozen
-            let released = turn.release { key in
+            let released = flowHostRelease(where: { key in
                 guard case let .test(wait) = key, wait.kind == kind else { return false }
                 switch wait {
                 case .inFlightWorkIdle: return inFlight == 0
@@ -1355,7 +1377,7 @@ extension KeeperModel {
                 case let .waitCount(count, atLeast):
                     return Self.waitCountReached(count, atLeast: atLeast, initialization: initialization, freezes: freezes, leaveEndWaiters: counts)
                 }
-            }
+            }, &turn)
             endTestWaits(released, behavior)
             for wait in released { turn.reply(to: wait.caller, .success(kind == .settled ? .settle(debugFrozen ? .frozen : .settled) : .done)) }
         }
@@ -1373,7 +1395,10 @@ extension KeeperModel {
     }
 
     /// A follow-up's wake after its request was abandoned: already ended there.
-    mutating func handleLateResult(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {}
+    mutating func handleLateResult(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
+        // A flow's request closed before its worker returned (#954): it only retires.
+        if case let .flowStep(.result(seam, _)) = input { flowLateResult(seam) }
+    }
 
     mutating func endOfStep(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, since stepBaseline: Int) {
         // The step's backstop, before the failure's teardown starts: a refusal made during this
@@ -1451,7 +1476,7 @@ extension KeeperModel {
         // One timeout per caller, the barrier's (W7), as `debugFreeze` gives each call its own
         // deadline. A positive budget under 1 ns still parks: the barrier expires one at once,
         // so it is floored to 1 ns, and a release that steps first still wins (§2.1, MF-a).
-        switch turn.wait(caller, on: .freeze, holding: .freeze(generation: generation), timeout: max(timeout, .nanoseconds(1))) {
+        switch turn.wait(caller, on: .freeze, holding: .host(.freeze(generation: generation)), timeout: max(timeout, .nanoseconds(1))) {
         case .waiting:
             // The keeper numbers each drain wait (`debugFreeze`'s waiter ID): the same count here.
             debugNextWaiterID &+= 1
@@ -1474,9 +1499,9 @@ extension KeeperModel {
     /// order at every bulk exit (the work's end, the resume, the stop and `endCore`), today's.
     /// `InputID` isn't `Comparable`, so arrival is the release's order (`InputID` order).
     mutating func releaseFreezeWaits(_ turn: inout Turn<KeeperModel>) -> [(generation: UInt64, caller: InputID)] {
-        let released = turn.release(where: { $0 == .freeze })
+        let released = flowHostRelease(where: { $0 == .freeze }, &turn)
         let keyed: [(generation: UInt64, offset: Int, caller: InputID)] = released.enumerated().map { offset, wait in
-            guard case let .freeze(generation) = wait.payload else { preconditionFailure("#953: a .freeze wait holds its generation") }
+            guard case let .freeze(generation) = wait.payload.host else { preconditionFailure("#953: a .freeze wait holds its generation") }
             return (generation, offset, wait.caller)
         }
         let ordered = keyed.sorted { ($0.generation, $0.offset) < ($1.generation, $1.offset) }
@@ -1561,28 +1586,26 @@ extension KeeperModel {
     /// lands after the join moved on finds nothing. `Turn.release` takes waits by key, not by
     /// caller, hence the re-wait (oldest first, as released).
     mutating func wakeCancelledLeaveWaits(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
-        let released = turn.release { key in if case .leaveEnd = key { true } else { false } }
+        let released = flowHostRelease(where: { key in if case .leaveEnd = key { true } else { false } }, &turn)
         for wait in released {
-            switch wait.payload {
-            case .plain, .freeze:
+            switch wait.payload.host {
+            case .plain?, .freeze?, nil:
                 preconditionFailure("K2-2: only leave waits are released here")
-            case let .joinAfterLeave(decided, _) where wait.cancelled || decided.call.callerCancelled:
+            case let .joinAfterLeave(decided, _)? where wait.cancelled || decided.call.callerCancelled:
                 // As the release's check (`releaseEndedLeaveWaits`): the flag, or a raw
                 // `.cancelsCall` join's own cancel.
                 finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: wait.caller)
-            case .joinAfterLeave:
+            case let .joinAfterLeave(decided, _)?:
                 // Each refusal as `joinDrive`'s first wait answers it (Review r8, should 1).
                 switch turn.wait(wait.caller, on: wait.key, holding: wait.payload) {
                 case .waiting:
                     break
-                case let .refused(.joinAfterLeave(decided, _), .cancelled):
+                case .refused(_, .cancelled):
                     finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: wait.caller)
-                case let .refused(.joinAfterLeave(decided, _), .ended):
+                case .refused(_, .ended):
                     finishJoin(behavior, store, &turn, .failure(JoinError.landShuttingDown), decided: decided, caller: wait.caller)
-                case let .refused(.joinAfterLeave(decided, _), .noWaiter):
+                case .refused(_, .noWaiter):
                     finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: nil)
-                case .refused(.plain, _), .refused(.freeze, _):
-                    preconditionFailure("K2-2: a leave wait waits again with its own payload")
                 case .expired:
                     preconditionFailure("K2-2: a join's leave wait has no timeout")
                 }
@@ -1690,7 +1713,7 @@ extension KeeperModel {
     /// `endCore`'s release of one test-wait kind, before `endAll`: its callers, in `InputID`
     /// order, for the caller to answer `.done` in `endCore`'s order (#953 W1).
     mutating func endedTestWaits(_ kind: KeeperTestWaitKind, _ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) -> [InputID] {
-        let released = turn.release { key in if case let .test(wait) = key { wait.kind == kind } else { false } }
+        let released = flowHostRelease(where: { key in if case let .test(wait) = key { wait.kind == kind } else { false } }, &turn)
         endTestWaits(released, behavior)
         return released.map(\.caller)
     }
@@ -1927,7 +1950,7 @@ extension KeeperModel {
     /// `.ignoresCancel`, so a cancelled refusal is only answered, not expected.
     @discardableResult
     mutating func parkPlainWait(_ caller: InputID, on key: KeeperBarrierKey, _ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) -> Bool {
-        switch turn.wait(caller, on: key, holding: .plain) {
+        switch turn.wait(caller, on: key, holding: .host(.plain)) {
         case .waiting:
             return true
         case .refused(_, .cancelled):
@@ -1945,7 +1968,7 @@ extension KeeperModel {
     /// Releases the `.plain` waits whose key matches, returning their callers in admission order
     /// (#953 step 2).
     mutating func releasePlainWaits(_ turn: inout Turn<KeeperModel>, where matches: (KeeperBarrierKey) -> Bool) -> [InputID] {
-        let released = turn.release(where: matches)
+        let released = flowHostRelease(where: matches, &turn)
         // The exit witness (Review on #1100 MF-2): an explicit release, told apart from the
         // `.ended` backstop's answer (`handleWaitEnded`).
         if !released.isEmpty {
@@ -2807,7 +2830,7 @@ extension KeeperModel {
                     // Every core join is a call (`.join`'s step has its input's caller).
                     preconditionFailure("K2-2: a join that waits for a leave has a caller")
                 }
-                let payload = KeeperBarrierPayload.joinAfterLeave(made, leavingGeneration: leavingGeneration)
+                let payload = KeeperModel.BarrierPayload.host(.joinAfterLeave(made, leavingGeneration: leavingGeneration))
                 switch turn.wait(caller, on: .leaveEnd(made.playerID, generation: leavingGeneration), holding: payload) {
                 case .waiting:
                     store.withSide { side in side.probe?("join-awaits-leave") }
@@ -3073,18 +3096,18 @@ extension KeeperModel {
     @discardableResult
     mutating func releaseEndedLeaveWaits(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) -> Bool {
         let inFlight = leavesInFlight
-        let released = turn.release { key in
+        let released = flowHostRelease(where: { key in
             switch key {
             case let .leaveEnd(player, generation): inFlight[player] != generation
             case .test, .initialized, .drainEnded, .tick, .drained, .stopAfterInitialization, .actionJobs, .freeze: false
             }
-        }
+        }, &turn)
         guard !released.isEmpty else { return false }
         for wait in released {
-            switch wait.payload {
-            case .plain, .freeze:
+            switch wait.payload.host {
+            case .plain?, .freeze?, nil:
                 preconditionFailure("K2-2: only leave waits are released here")
-            case let .joinAfterLeave(decided, leavingGeneration):
+            case let .joinAfterLeave(decided, leavingGeneration)?:
                 // Barrier plan §4.1's invariant: no step ends a player's leave and starts a newer
                 // one, since the newer leave needs an entry only this released join can insert.
                 // So a released wait's player has no marker left (b3 is equivalent by it).
@@ -3109,6 +3132,8 @@ extension KeeperModel {
     /// token end, as the keeper's `defer` ends them on every exit. A withdrawn caller has the
     /// core's `CancellationError` already; an ended core answers `landShuttingDown`.
     mutating func handleWaitEnded(_ ended: ReleasedWait<KeeperModel>, _ why: WaitEnd, _ turn: inout Turn<KeeperModel>) {
+        // The flows' waits first (FlowHost's rule): the engine ends its own, the rest are ours.
+        if flowWaitEnded(ended, why, &turn) { return }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         // By key, not payload (#953 §3): `.plain` doesn't tell the waits apart.
@@ -3133,7 +3158,7 @@ extension KeeperModel {
             // #987, MF1), closed first; then `handle`'s epilogue under the route name
             // `freezeTimedOut` (§2.1). The other generation's callers keep their own deadline. An
             // end answers as `endCore` does.
-            guard case let .freeze(generation) = ended.payload else { preconditionFailure("#953: a .freeze wait holds its generation") }
+            guard case let .freeze(generation) = ended.payload.host else { preconditionFailure("#953: a .freeze wait holds its generation") }
             switch why {
             case .timedOut:
                 // The step's own baseline, as `handle` takes it on entry.
@@ -3166,10 +3191,10 @@ extension KeeperModel {
             }
             return
         }
-        switch ended.payload {
-        case .plain, .freeze:
+        switch ended.payload.host {
+        case .plain?, .freeze?, nil:
             preconditionFailure("#953: a plain or freeze wait is dispatched by its key above")
-        case let .joinAfterLeave(decided, _):
+        case let .joinAfterLeave(decided, _)?:
             switch why {
             case .withdrawn, .answered:
                 finishJoin(behavior, store, &turn, .failure(CancellationError()), decided: decided, caller: nil)

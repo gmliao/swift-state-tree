@@ -88,7 +88,7 @@ struct MailStepFlowMachine: FlowHost {
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at) }
     static func flowEffect(_: FlowSeam, _: FlowCall) -> Never { preconditionFailure("the mail-step flows file no request") }
     static func flowReply(_ value: any FlowValue) -> Int { value as? Int ?? -999 }
-    func flowIsDraining() -> Bool { false }
+    func flowIsDraining(_: Behavior) -> Bool { false }
     func flowCallerFlag(_: InputID, _: Behavior) -> Bool { false }
     func flowFinalCheck(_: Behavior) -> String? { failsCheck ? "mail failure" : nil }
     mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}

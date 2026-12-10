@@ -1023,6 +1023,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             let store = KeeperSideStore(side: coreSide)
             var coreBehavior = behavior
             coreBehavior.sideStore = store
+            coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, transportFailure: pendingTransportFailure)
             let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
             coreReference.core = liveTurns
             self.liveTurns = liveTurns
@@ -1762,6 +1763,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let store = KeeperSideStore(side: side)
         var twin = behavior
         twin.sideStore = store
+        twin.flowReads = KeeperFlowReads(drainFlag: side.sharedDrainFlag, transportFailure: side.sharedTransportFailure)
         return (twinModel, twin, store, self)
     }
 

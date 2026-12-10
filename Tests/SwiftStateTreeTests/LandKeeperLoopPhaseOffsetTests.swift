@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct PhaseOffsetTestState: StateNodeProtocol {
@@ -18,11 +19,39 @@ struct PhaseOffsetTestState: StateNodeProtocol {
 private final class TickInstants: @unchecked Sendable {
     private let lock = NSLock()
     private var instants: [ContinuousClock.Instant] = []
+    /// Waiters for a tick count (`reached(_:)`), by ID.
+    private var waiters: [Int: (count: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
+    private var nextWaiterID = 0
 
     func append(_ instant: ContinuousClock.Instant) {
-        lock.lock()
-        instants.append(instant)
-        lock.unlock()
+        let ready: [CheckedContinuation<Void, Never>] = lock.withLock {
+            instants.append(instant)
+            let due = waiters.filter { $0.value.count <= instants.count }
+            for id in due.keys { waiters.removeValue(forKey: id) }
+            return due.values.map(\.continuation)
+        }
+        ready.forEach { $0.resume() }
+    }
+
+    /// Returns once `count` ticks were recorded (an event, not a poll), or when the waiting task
+    /// is cancelled (`withinHangBound`).
+    func reached(_ count: Int) async {
+        let id = lock.withLock { () -> Int in
+            defer { nextWaiterID += 1 }
+            return nextWaiterID
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let now = lock.withLock { () -> Bool in
+                    if instants.count >= count || Task.isCancelled { return true }
+                    waiters[id] = (count, continuation)
+                    return false
+                }
+                if now { continuation.resume() }
+            }
+        } onCancel: {
+            lock.withLock { waiters.removeValue(forKey: id) }?.continuation.resume()
+        }
     }
 
     var all: [ContinuousClock.Instant] {
@@ -254,15 +283,14 @@ struct LandKeeperLoopPhaseOffsetTests {
             landID: landID
         )
         try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"))
-        // The loop ends at the third tick; the bound only matters on a slow runner.
-        let deadline = ContinuousClock.now + TestBounds.hang
-        while recorder.all.count < 3, ContinuousClock.now < deadline {
-            try await safeTaskSleep(for: .milliseconds(10))
-        }
+        // The third tick, by event. The bound (`testHangBound`) only catches a loop that never
+        // ticks: on one CPU shared by the whole test target, the first tick came 2 to 6 s late,
+        // behind the target's start-up, and a 10 s bound failed now and then (#1077).
+        let ticked = await withinHangBound { await recorder.reached(3) }
         try await keeper.leave(playerID: PlayerID("p"), clientID: ClientID("c"))
 
         let ticks = recorder.all
-        try #require(ticks.count >= 3, "expected at least 3 ticks in \(TestBounds.hang), got \(ticks.count)")
+        try #require(ticked && ticks.count >= 3, "expected at least 3 ticks within \(testHangBound), got \(ticks.count)")
         #expect(await keeper.appliedTickPhaseOffset == offset)
         // Lower bounds only (a loaded runner makes ticks late, never early); 5 ms slack for
         // clock granularity. The exact schedule is the manual-clock test's.

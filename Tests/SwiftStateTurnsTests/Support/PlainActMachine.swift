@@ -64,7 +64,7 @@ struct PlainActMachine: FlowHost {
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .noop }
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
-    func flowIsDraining() -> Bool { false }
+    func flowIsDraining(_: Behavior) -> Bool { false }
     func flowFinalCheck(_: PlainActBehavior) -> String? { nil }
     func flowCallerFlag(_: InputID, _: PlainActBehavior) -> Bool { false }
     mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}

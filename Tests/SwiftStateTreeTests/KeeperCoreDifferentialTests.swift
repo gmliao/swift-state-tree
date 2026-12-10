@@ -4992,6 +4992,48 @@ extension KeeperCoreDifferentialTests {
         await noFollowUpLeft(pair.harness)
     }
 
+    @Test("#1234 MF2: a follow-up whose keeper is gone returns no input, and its work stays as it was (no abandonment step), though the keeper is a flow host")
+    func ownerGoneFollowUpEndsNothing() async throws {
+        let coreTransport = CoreDiffTraceTransport(CoreDiffTrace())
+        coreTransport.followUp = .keptEvents
+        coreTransport.followUpPhasesLeft = 1
+        let hold = WatermarkGate()
+        defer { hold.release() }
+        weak var weakSource: LandKeeper<CoreDiffState>?
+        let harness: KeeperCoreHarness
+        do {
+            let shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
+            let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), enableLiveStateHashRecording: true,
+                                                   autoStartLoops: false, landID: "core-diff:owner-gone:\(UUID().uuidString)", transport: nil)
+            await source.awaitInitialization()
+            let recorder = try #require(await source.getReevaluationRecorder())
+            await recorder.setMetadata(ReevaluationRecordMetadata(landID: "core-diff", landType: "core-diff", createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+                                                                  metadata: [:], landDefinitionID: "core-diff", rngSeed: 1, version: ReevaluationRecordVersion.current))
+            harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: coreTransport))
+            await harness.start()
+            harness.followUpHold.arm(hold)
+            let deadline = ContinuousClock.now
+            await harness.drive(.syncDue(now: deadline - .milliseconds(1), tickDeadline: deadline, foldPending: false))
+            let fold = await harness.flushedFolds.last
+            await harness.drive(.tickDue(fold: fold, foldStart: fold.map { _ in deadline + .milliseconds(20) }))
+            await harness.waitForSubmissions()
+            guard await hold.waitUntilEntered("the follow-up's wake") else { return }
+            weakSource = source
+        }
+        // The keeper is gone: the held worker finds its owner released and returns no input.
+        try #require(weakSource == nil, "the source keeper is still held")
+        let before = await harness.differentialRead().model.requestedSyncWork
+        let recordsBefore = await harness.syncFollowUpRecords
+        try #require(before == 1 && recordsBefore == 1, "work \(before), records \(recordsBefore)")
+        hold.release()
+        guard await harness.followUpWakes.waitFor("wake 0") else { Issue.record("the held worker never returned"); return }
+        #expect(await harness.waitForQuiescence(.requests))
+        // As before the keeper hosted flows: the nil completion ends nothing.
+        let after = await harness.differentialRead().model.requestedSyncWork
+        #expect(after == before, "the owner-gone nil ended the follow-up's work: \(after)")
+        #expect(await harness.syncFollowUpRecords == recordsBefore, "the owner-gone nil ended the follow-up's record")
+    }
+
     @Test("An .afterTurn slot that .syncTurnNow consumed while its wake was in flight, and whose phase armed a second slot: the second wake runs it, the first finds nothing, and the work ends once per slot (MF5 invariant: the slot owns the work)")
     func consumedSlotAndASecondArm() async throws {
         let pair = try await TracePair.make("follow-up-consumed")

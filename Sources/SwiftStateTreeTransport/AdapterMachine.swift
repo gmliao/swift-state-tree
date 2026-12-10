@@ -326,7 +326,7 @@ package struct AdapterMachine: FlowHost {
     package static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
     /// Both flows are triggers: no caller is answered with a flow's value.
     package static func flowReply(_ value: any FlowValue) -> Bool { true }
-    package func flowIsDraining() -> Bool { false }
+    package func flowIsDraining(_: AdapterFlowBehavior) -> Bool { false }
     package func flowFinalCheck(_: AdapterFlowBehavior) -> String? { nil }
     package func flowCallerFlag(_: InputID, _: AdapterFlowBehavior) -> Bool { false }
     package mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}

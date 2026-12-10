@@ -131,6 +131,10 @@ enum KeeperCensus {
             // exception below); its fields are rows under its own path.
             "behavior.reentrySentinel": .behavior,
             "behavior.sideStore": .behavior,
+            // #954 step 5b: the flow definitions (closures built with the behavior) and the flow
+            // host's reads outside a step frame.
+            "behavior.flowDefinitions": .behavior,
+            "behavior.flowReads": .behavior,
             "behavior.reentrySentinel.bodyDepth": .outside(.reentrySentinel),
             "behavior.reentrySentinel.closingGateForReentry": .outside(.reentrySentinel),
             "behavior.reentrySentinel.lateReentriesApplied": .outside(.reentrySentinel),
@@ -246,6 +250,9 @@ enum KeeperCensus {
             "model.pendingItemScans": .model,
             "model.pendingItems": .model,
             "model.players": .model,
+            // #954 step 5b: the flow engine's table and the appended `.inputTurn` results.
+            "model.flows": .model,
+            "model.flowPendingInputTurns": .model,
             "model.recorderSubmissionCount": .model,
             "model.joinArrivals": .model,
             "model.latestJoinArrivals": .model,
@@ -308,6 +315,13 @@ enum KeeperCensus {
         .init(
             fields: ["behavior.sideStore"],
             home: .behavior, why: "K2-1: the core's side store, a reference", endsIn: "K2-2"
+        ),
+        // #954 step 5b: the flow host's predicates (drain, caller flag, final check) run outside
+        // a step frame, so they read the shared drain flag and failure mailbox through this
+        // reference, not the side store.
+        .init(
+            fields: ["behavior.flowReads"],
+            home: .behavior, why: "#954: the flow host's reads, a reference", endsIn: "#700"
         ),
         // S3 (F8): `runSync` writes these outside a turn, until K2's `.syncDue` step.
         .init(
@@ -538,7 +552,8 @@ struct KeeperCensusTests {
         // #953: five routes left and one came, 48 → 44. `.freezeTimedOut` left with the freeze's
         // timer, now the barrier's (W7); the four test waits (`.awaitRequestedSyncWork`,
         // `.awaitInFlightWork`, `.awaitWaitCount`, `.awaitInputDrainIdle`) became `.awaitTest` (W4).
-        #expect(routed.count == 44 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #954 step 5b: `.flowStep` came, 44 → 45.
+        #expect(routed.count == 45 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

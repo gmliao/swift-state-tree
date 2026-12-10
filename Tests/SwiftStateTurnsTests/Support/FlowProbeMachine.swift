@@ -140,6 +140,8 @@ struct FlowProbeMachine: FlowHost {
     /// What the commit links wrote (a join's insert).
     var committed: [Int] = []
     var log: [String] = []
+    /// Whether each hold release ran in a step's part 3 (`FlowTripwire.isCommitting`, #1239).
+    var releasesInPartThree: [Bool] = []
     /// Each abandonment the host stepped, and whether the flow engine took it ("flow") or left it
     /// to the host ("host").
     var abandonments: [String] = []
@@ -270,7 +272,7 @@ struct FlowProbeMachine: FlowHost {
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at: at) }
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
-    func flowIsDraining() -> Bool {
+    func flowIsDraining(_: Behavior) -> Bool {
         HostCallMeter.current?.update { $0.drains += 1 }
         return draining
     }
@@ -282,6 +284,7 @@ struct FlowProbeMachine: FlowHost {
     mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID) {
         reservations -= 1
         log.append("release \(hold) \(instance)")
+        releasesInPartThree.append(FlowTripwire.isCommitting)
     }
     mutating func flowAppendInputTurn(_ sequence: UInt64) { pendingLand.append(sequence) }
     mutating func flowTakePendingInputTurns() -> [UInt64] {

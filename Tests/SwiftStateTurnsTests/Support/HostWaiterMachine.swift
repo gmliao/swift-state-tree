@@ -126,7 +126,7 @@ struct HostWaiterMachine: FlowHost {
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .noop }
     static func flowEffect(_: FlowSeam, _ call: FlowCall) -> Int { call.ask as? Int ?? 0 }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
-    func flowIsDraining() -> Bool { false }
+    func flowIsDraining(_: Behavior) -> Bool { false }
     func flowFinalCheck(_ behavior: HostWaiterFlags) -> String? { behavior.landFailure }
     func flowCallerFlag(_ caller: InputID, _ behavior: HostWaiterFlags) -> Bool { behavior.isCancelled(caller) }
     mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
