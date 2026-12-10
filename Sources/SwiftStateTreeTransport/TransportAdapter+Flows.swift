@@ -368,7 +368,11 @@ extension AdapterFlowBehavior {
                 return item
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, item, _ in item }
             .gate("wait", yields: MembershipItem.self, maxRuns: 64) { model, item, _ in
-                model.ownsLanes(item) ? .open(item) : .wait(.lane(item.id))
+                if model.ownsLanes(item) { return .open(item) }
+                // #1291: a registration with its caller's deadline waits until its instant
+                // (absolute, so a re-park after one lane's handoff keeps it); the rest unbounded.
+                if let until = item.waitUntilNanoseconds { return .wait(.lane(item.id), until: TurnInstant(nanoseconds: until)) }
+                return .wait(.lane(item.id))
             }
     }
 }

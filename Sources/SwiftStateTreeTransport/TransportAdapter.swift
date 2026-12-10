@@ -87,6 +87,9 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A registration's chain, after the transport's answer and before its bind (#546 B3-1, row
     /// e): a takeover here raises row c's marks, so the bind refuses and undoes the mapping.
     case registrationTransportAnswered
+    /// A registration's chain answered its caller: right after its `sendAndWait` returned or
+    /// threw, before the outcome is read (#1291).
+    case registrationChainAnswered
 }
 
 /// How the realtime adapter maps sessions to a player (#531). Both join paths read it: the
@@ -1677,7 +1680,8 @@ package actor TransportAdapter: TransportDelegate {
         clientID: ClientID,
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
-        acceptedConnectionGeneration: UInt64?
+        acceptedConnectionGeneration: UInt64?,
+        waitBudget: Duration? = nil
     ) async -> SessionRegistrationOutcome {
         // No member under the framework's own IDs (#1062): refused as a stale registration is,
         // and the session closed, before any ticket is issued.
@@ -1724,19 +1728,38 @@ package actor TransportAdapter: TransportDelegate {
         item.playerID = playerID
         item.clientID = clientID
         item.generation = acceptedConnectionGeneration
+        item.waitBudgetNanoseconds = waitBudget.map { Self.nanoseconds(max(.zero, $0)) }
         do {
             _ = try await sendAndWait(.register(item), cancellation: .ignoresCancel)
+        } catch FlowError.deadline {
+            // #1291: its lane wait passed its caller's deadline before its commit: it made no
+            // effect, and its exit left the lanes it held or waited on.
+            pendingRegistrations[key]?.outcome = .refused(.timedOut)
+            logger.info("Registration refused: its deadline passed while it waited for its membership lanes", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "playerID": .string(playerID.rawValue),
+            ])
         } catch {
             logger.error("❌ The registration's chain failed", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "error": .string(String(describing: error))
             ])
         }
+        await holds.at(.registrationChainAnswered)
         // Every exit of the chain, ran or not: the holder is done. A chain that never reached
         // its check or its bind (its flow ended) answers `.ended`.
         let outcome = pendingRegistrations.removeValue(forKey: key)?.outcome ?? .refused(.ended)
         releaseRegistrationTicket(sessionID, ticket)
         return outcome
+    }
+
+    /// A duration in whole nanoseconds, saturating.
+    static func nanoseconds(_ duration: Duration) -> Int64 {
+        let (seconds, attoseconds) = duration.components
+        let (whole, overflow) = seconds.multipliedReportingOverflow(by: 1_000_000_000)
+        guard !overflow else { return seconds < 0 ? .min : .max }
+        let (sum, overflowed) = whole.addingReportingOverflow(attoseconds / 1_000_000_000)
+        return overflowed ? .max : sum
     }
 
     /// A registration's chain's data that isn't a flow value, by its item's `key`.
@@ -4637,6 +4660,11 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// Tests: an opaque token for the session's current membership ticket, nil when it has none.
+    /// Tests (#1291): registrations whose chain hasn't answered yet; every exit removes its own.
+    package func pendingRegistrationCountForTesting() -> Int {
+        pendingRegistrations.count
+    }
+
     package func sessionTicketForTesting(_ sessionID: SessionID) -> SessionTicket? {
         sessionTickets.ticket(for: SessionLifeKey(sessionID))
     }

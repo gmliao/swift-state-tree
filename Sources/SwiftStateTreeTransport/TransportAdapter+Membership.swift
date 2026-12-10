@@ -33,8 +33,17 @@ extension TransportAdapter {
     /// calls the adapter doesn't see), call this again after the keeper's join has inserted the
     /// new entry: until then the session's input is refused.
     ///
-    /// - Parameter connectionGeneration: The transport connection generation read when the
-    ///   session's connection was accepted; `nil` reads the current one.
+    /// - Parameters:
+    ///   - connectionGeneration: The transport connection generation read when the session's
+    ///     connection was accepted; `nil` reads the current one.
+    ///   - deadline: How long the registration may wait for its place in the membership order
+    ///     (behind a join, a disconnect or another registration of the land still running):
+    ///     past it, a registration still waiting is refused with `.timedOut`, having done
+    ///     nothing. The bound is on that wait only: a registration that got its place runs to
+    ///     its end, so with nothing ahead of it a deadline already passed still registers. The
+    ///     remaining time is taken when the call is made, and the wait's end is fixed on the
+    ///     adapter's clock when the registration enters the order, so the hop between the two
+    ///     can extend it slightly. `nil` (the default) waits with no bound.
     /// - Returns: `.registered`, or why the registration was refused (#546). The adapter closes
     ///   the session only for a reserved ID or an entry that names another session; on the other
     ///   refusals the session stays connected and unregistered, and closing it is the caller's.
@@ -44,14 +53,28 @@ extension TransportAdapter {
         clientID: ClientID,
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
-        connectionGeneration: UInt64? = nil
+        connectionGeneration: UInt64? = nil,
+        deadline: ContinuousClock.Instant? = nil
     ) async -> SessionRegistrationOutcome {
         await _registerSessionQueued(
             sessionID: sessionID,
             clientID: clientID,
             playerID: playerID,
             authInfo: authInfo,
-            acceptedConnectionGeneration: connectionGeneration
+            acceptedConnectionGeneration: connectionGeneration,
+            waitBudget: deadline.map { $0 - ContinuousClock.now }
+        )
+    }
+
+    /// Tests (#1291): `registerSession` with the wait's budget given directly, so a case's
+    /// instant on the adapter's clock is exact.
+    package func registerSession(
+        sessionID: SessionID, clientID: ClientID, playerID: PlayerID, authInfo: AuthenticatedInfo?,
+        connectionGeneration: UInt64? = nil, waitBudget: Duration
+    ) async -> SessionRegistrationOutcome {
+        await _registerSessionQueued(
+            sessionID: sessionID, clientID: clientID, playerID: playerID, authInfo: authInfo,
+            acceptedConnectionGeneration: connectionGeneration, waitBudget: waitBudget
         )
     }
 
@@ -98,4 +121,7 @@ public enum SessionRegistrationRefusal: Sendable, Equatable {
     /// The session ended first (a teardown, its disconnect, its join's close), or the adapter's
     /// core did. Not closed by the registration.
     case ended
+    /// The registration's `deadline` passed while it still waited for its place in the
+    /// membership order (#1291). It did nothing; the session isn't closed.
+    case timedOut
 }
