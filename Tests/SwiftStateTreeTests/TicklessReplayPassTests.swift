@@ -88,7 +88,6 @@ struct PassInitResolver: Resolver {
     typealias Output = PassResolverOutput
 
     func resolve(_ deps: NoServices) async throws -> PassResolverOutput {
-        for _ in 0..<5 { await Task.yield() }
         return PassResolverOutput(key: 7)
     }
 }

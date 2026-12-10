@@ -288,9 +288,8 @@ struct ResolverDeadlineTests {
 
         // The abandoned resolver ends: the gauge comes down, and its late result changes nothing.
         gate.release()
-        _ = try await withinDeadline("the abandoned resolver ends") { () async -> Void in
-            while metrics.snapshot.abandoned != 0 { await Task.yield() }
-        }
+        try await expectAbandoned(keeper, .onJoin, 0)
+        #expect(metrics.snapshot.abandoned == 0)
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.currentState().log == ["join:p-1"])
     }
@@ -302,9 +301,8 @@ struct ResolverDeadlineTests {
         _ = await withDeadline(short, metrics: metrics) {
             await #expect(throws: ResolverExecutionError.self) { try await join(keeper, "sleep-2") }
         }
-        _ = try await withinDeadline("the cancelled resolver ends") { () async -> Void in
-            while metrics.snapshot.abandoned != 0 { await Task.yield() }
-        }
+        try await expectAbandoned(keeper, .onJoin, 0)
+        #expect(metrics.snapshot.abandoned == 0)
         #expect(metrics.snapshot.timeouts == 1)
     }
 
@@ -376,9 +374,8 @@ struct ResolverDeadlineTests {
             try await keeper.join(playerID: player, clientID: client, sessionID: SessionID("s-leaver-\(key)b"))
         }
         gate.release()
-        _ = try await withinDeadline("the abandoned resolver ends") { () async -> Void in
-            while metrics.snapshot.abandoned != 0 { await Task.yield() }
-        }
+        try await expectAbandoned(keeper, .onLeave, 0)
+        #expect(metrics.snapshot.abandoned == 0)
         #expect(await keeper.currentState().log == ["join:leaver-\(key)", "join:leaver-\(key)"], "no OnLeave, late or otherwise")
         #expect(await keeper.playerCount() == 1)
     }
@@ -411,9 +408,8 @@ struct ResolverDeadlineTests {
         await #expect(throws: ResolverExecutionError.self) { try await joining.value }
         #expect(await keeper.playerCount() == 0, "the timeout rolled the entry back")
         #expect(metrics.snapshot.timeouts == 1, "the deadline ended the resolver, not the cancel")
-        _ = try await withinDeadline("the timed-out resolver ends") { () async -> Void in
-            while metrics.snapshot.abandoned != 0 { await Task.yield() }
-        }
+        try await expectAbandoned(keeper, .onJoin, 0)
+        #expect(metrics.snapshot.abandoned == 0)
     }
 
     /// The same contract with a resolver held at its gate: the cancel neither ends the join nor
@@ -629,9 +625,8 @@ struct ResolverDeadlineTests {
         #expect(await keeper.currentState().log == [], "neither OnInitialize nor OnFinalize ran")
 
         gate.release()
-        _ = try await withinDeadline("the abandoned resolver ends") { () async -> Void in
-            while metrics.snapshot.abandoned != 0 { await Task.yield() }
-        }
+        try await expectAbandoned(keeper, .onInitialize, 0)
+        #expect(metrics.snapshot.abandoned == 0)
         #expect(await keeper.currentState().log == [], "its late result changes nothing")
     }
 
