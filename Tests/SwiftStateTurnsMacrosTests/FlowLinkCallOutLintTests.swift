@@ -76,6 +76,8 @@ enum FlowLinkCallOutLint {
             for extra in call.additionalTrailingClosures { labels.insert(extra.label.text) }
             // `.init(validate: { … }) { … }`: the trailing closure is `apply` when `validate` is stated.
             if call.trailingClosure != nil, labels.contains("validate") { labels.insert("apply") }
+            // `.init { … } apply: { … }`: the first, unlabeled trailing closure is `validate` when `apply:` follows.
+            if call.trailingClosure != nil, labels.contains("apply"), !labels.contains("validate") { labels.insert("validate") }
             return labels.contains("validate") && labels.contains("apply")
         }
 
@@ -127,6 +129,9 @@ struct FlowLinkCallOutLintTests {
         // The apply closure as the trailing closure, or as a labeled additional one (#1264 nit).
         "let d: FlowDecision<M> = .init(validate: { m, _, v in .accept(v) }) { _, frame, v, _ in var copy = frame.outputs; side.flush(&copy); return v }",
         "let d: FlowDecision<M> = .init(validate: { m, _, v in .accept(v) }) { _, frame, v, _ in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return v }",
+        // `validate` as the first, unlabeled trailing closure and `apply:` a labeled additional one (#1264 r2).
+        "let d: FlowDecision<M> = .init { m, _, v in .accept(v) } apply: { m, _, v, _ in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return v }",
+        "let d: FlowDecision<M> = .init { m, _, v in .accept(v) } apply: { _, frame, v, _ in var copy = frame.outputs; side.flush(&copy); return v }",
     ])
     func findsCallOutInALinkBody(_ source: String) {
         let findings = FlowLinkCallOutLint.check([("Sources/X.swift", source)])
@@ -143,6 +148,7 @@ struct FlowLinkCallOutLintTests {
         "let x: Thing = .init(validate: { m, _, v in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return v }, other: 1)",
         "let x: Thing = .init(validate: { m, _, v in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return v })",
         "let x: Thing = .init(other: 1) { _, frame, v in var copy = frame.outputs; side.flush(&copy); return v }",
+        "let x: Thing = .init { m, _, v in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return v } other: { _, frame, v in var copy = frame.outputs; side.flush(&copy); return v }",
     ])
     func ignoresOtherCalls(_ source: String) {
         #expect(FlowLinkCallOutLint.check([("Sources/X.swift", source)]).isEmpty)
