@@ -46,8 +46,9 @@ struct UntrackedEffectCountTests {
         // b is still out, and a's own step no longer counted a.
         #expect(await a.lines() == ["done a at 1"])
         #expect(await a.effects() == 1)
-        guard let quiet = await waiter(a, 2), await f.reach("entered b") else { return }
+        guard let quiet = await waiter(a, 2) else { return }
         defer { quiet.cancel() }
+        guard await f.reach("entered b") else { return }
         #expect(await a.waiters() == 1, "the waiter was answered with b still out")
         // b returns no input: nothing steps, and the waiter is still settled.
         f.open("release b")
@@ -70,8 +71,9 @@ struct UntrackedEffectCountTests {
         // On every exit: whatever a helper task waits on is opened, so none stays parked.
         defer { f.open("release a"); f.open("release a2"); f.open("wake") }
         await a.go(.run("a", returns: true, chain: true))
-        guard let quiet = await waiter(a), await f.reach("entered a") else { return }
+        guard let quiet = await waiter(a) else { return }
         defer { quiet.cancel() }
+        guard await f.reach("entered a") else { return }
         let ahead = await beforeRelease(a)
         // a's result steps and runs a2 in that step: a waiter sees the count go 1 → 1, never 0.
         // Inside that step a is no longer counted: 0 before its own run, 1 after.
@@ -193,8 +195,9 @@ struct UntrackedEffectCountTests {
         await a.go(.hold("h"))
         await a.go(.parked("p1", runs: false))
         await a.go(.parked("p2", runs: true))
-        guard let quiet = await waiter(a), await f.reach("entered a"), await f.reach("entered h") else { return }
+        guard let quiet = await waiter(a) else { return }
         defer { quiet.cancel() }
+        guard await f.reach("entered a"), await f.reach("entered h") else { return }
         // h's return releases the hold: its segment releases p1 and leaves p2 at the cap, for the
         // continuation job, which is held at its start.
         f.open("release h")
