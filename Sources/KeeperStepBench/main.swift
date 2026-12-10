@@ -45,8 +45,8 @@ if args.count > 1, args[1] == "adapter" {
     // detector fatal, a run that must not stop.
     let steps = args.count > 2 ? Int(args[2]) ?? 2000 : 2000
     let done = await adapterStepBenchRun(steps: steps)
-    // The last send set `(steps - 1) & 3`: the machine holds it only if each send stepped.
-    print("kind=adapter steps=\(done.steps) detail=\(done.detail) expected=\((steps - 1) & 3)")
+    // Each step is a send that runs a segment of its own; the count is 0 in an optimized build.
+    print("kind=adapter steps=\(done.steps) segments=\(done.segments)")
     exit(0)
 }
 guard args.count > 1, let kind = BenchKind(rawValue: args[1]) else {

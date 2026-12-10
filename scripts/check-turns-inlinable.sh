@@ -327,10 +327,10 @@ if ! adapter_out="$("$keeper_fatal_binary" adapter 2000 2>&1)"; then
   printf '%s\n' "$adapter_out" | tail -20
   exit 1
 fi
-# Each step is a send, which runs a segment that steps the core; the machine's final detail is
-# the last send's (1999 & 3 = 3), which only a step can have set (Review on #1246: a query alone
-# never entered `TurnCore.step` or `runSegment`).
-grep -q "^kind=adapter steps=2000 detail=3 expected=3$" <<<"$adapter_out" \
+# Each step is a send (the lag timer's start or stop) that runs a segment of its own, and the
+# detector's build (assertions on) counts the segments the core entered: they must equal the
+# steps (Review on #1246: round 0's queries and round 1's clean steps entered none).
+grep -q "^kind=adapter steps=2000 segments=2000$" <<<"$adapter_out" \
   || { echo "check-turns-inlinable: FAILED: KeeperStepBench adapter didn't step the adapter's core 2000 times: $adapter_out"; exit 1; }
 echo "check-turns-inlinable: adapter: KeeperStepBench ran the adapter's core with the detector fatal, no report"
 # The canary (TurnsUnspecializedCanary, a generic actor from SwiftStateTurns): it must report in

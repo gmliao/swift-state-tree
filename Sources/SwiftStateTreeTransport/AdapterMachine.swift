@@ -68,7 +68,8 @@ package struct AdapterMachine: FlowHost {
         /// The host's thresholds.
         case lagPolicy(SyncLagPolicy)
         /// A session's firstSync committed: its tracking starts.
-        case lagStart(SessionID, seq: UInt64)
+        /// `at`: as `.lagClose`'s (the sync commit's part 3 passes its own instant).
+        case lagStart(SessionID, seq: UInt64, at: TurnInstant? = nil)
         /// A sync ack; `.applied(false)` when the session has no lag state.
         case lagAck(SessionID, seq: UInt64)
         /// The session's lag state ends (a disconnect, a supersede, a re-registration).
@@ -76,7 +77,10 @@ package struct AdapterMachine: FlowHost {
         /// Every session's lag state ends (teardown).
         case lagEndAll
         /// A terminal lag close; `.applied(false)` when the session has none or is closing.
-        case lagClose(SessionID, code: UInt16)
+        /// `at`: the instant the close is stamped with; nil reads `turn.now`. The sync commit's
+        /// part 3 passes its own instant, so it reads no clock (a `TurnClock` is public, so its
+        /// `now` may be a host's code; Review on #1246).
+        case lagClose(SessionID, code: UInt16, at: TurnInstant? = nil)
         /// The commit's lag step.
         case lagCommit(SyncLagCommit)
         /// A timer pass's decisions for the wake of `epoch`; `ended` are the sessions it skips.

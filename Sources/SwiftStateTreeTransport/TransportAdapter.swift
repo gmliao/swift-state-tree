@@ -245,12 +245,6 @@ package actor TransportAdapter: TransportDelegate {
         coreSend("setSyncStreamDetail", .setSyncStreamDetail(detail))
     }
 
-    /// The detail on recorded sync outputs the machine holds now (nil when a read can't be made
-    /// here: inside the adapter core's own step).
-    package var syncStreamDetailOnMachine: SyncStreamRecordingDetail? {
-        lagRead("syncStreamDetailOnMachine") { $0.syncStreamDetail }
-    }
-
     /// Which encodings of an event fail (tests only).
     enum EventEncodingFault: Sendable {
         /// Every encoding: the event is lost.
@@ -889,6 +883,9 @@ package actor TransportAdapter: TransportDelegate {
     private var syncCommitInPart3 = false
     /// A lag timer start part 3 asked for, run when the commit ends.
     private var lagTimerStartAfterCommit = false
+    /// A standalone initial sync's stream drafts (`.legacyCycle`) that part 3 recorded, submitted
+    /// to the keeper when the commit ends.
+    private var legacySyncStreamAfterCommit: [SyncStreamDraft] = []
     /// `setJoinFlipHeldForTesting`.
     private var joinFlipHeldForTesting = false
     /// Thrown by a joiner's firstSync plan (`planFirstSync`) when set (tests only).
@@ -899,6 +896,18 @@ package actor TransportAdapter: TransportDelegate {
     package func setSyncLagPolicy(_ policy: SyncLagPolicy) {
         _ = lagQuery("setSyncLagPolicy", .lagPolicy(policy))
     }
+
+    /// Benchmarks: one start and one stop of the lag timer, through the adapter's own paths
+    /// (`.lagTimerStart`, `.lagTimerStop`): two sends, each stepped in a segment of its own
+    /// (`KeeperStepBench`'s adapter mode, B2-D10). Needs a lag policy with decisions on.
+    package func cycleSyncLagTimerForBenchmark() {
+        startSyncLagTimerIfNeeded()
+        stopSyncLagTimer()
+    }
+
+    /// Segments the adapter's core entered; counted only with assertions on
+    /// (`TurnCore.segmentsEnteredForTesting`).
+    package var coreSegmentsEnteredForTesting: Int { core.segmentsEnteredForTesting }
 
     /// The sync-lag policy in effect (tests).
     func syncLagPolicyForTesting() -> SyncLagPolicy { lagRead("syncLagPolicyForTesting") { $0.lagPolicy } ?? .default }
@@ -4232,7 +4241,7 @@ package actor TransportAdapter: TransportDelegate {
     /// A session's firstSync committed with `plan`: its lag tracking starts.
     private func startSyncLagTracking(_ sessionID: SessionID, plan: SyncPhasePlan) {
         guard let seq = plan.syncSeq, !outboundWriter.isFinished else { return }
-        guard lagQuery("startSyncLagTracking", .lagStart(sessionID, seq: seq)) != nil else { return }
+        guard lagQuery("startSyncLagTracking", .lagStart(sessionID, seq: seq, at: plan.syncLag.at)) != nil else { return }
         startSyncLagTimerIfNeeded()
     }
 
@@ -4447,6 +4456,12 @@ package actor TransportAdapter: TransportDelegate {
             see(FlowTripwire.isCommitting)
         case .log:
             logger.info("a log line from a sync commit's part 3 (test)")
+        case .deferredLog(let see):
+            let logger = self.logger
+            logAfterCommit {
+                logger.info("a deferred log line from a sync commit's part 3 (test)")
+                see(FlowTripwire.isCommitting)
+            }
         case .keeperSyncTurn:
             // The flow worker's path into the keeper (`keeperSyncTurnNow`), with the ticket taken
             // when the probe was set; the entry traps before it reads it.
@@ -4520,8 +4535,11 @@ package actor TransportAdapter: TransportDelegate {
                   plan.staged.firstSyncReceived.contains(playerID) else { continue }
             resyncEligible.insert(sessionID)
         }
+        guard let at = planned.at else {
+            preconditionFailure("the sync commit stamps the lag's instant before its final check")
+        }
         let commit = SyncLagCommit(
-            seq: seq, at: planned.at, received: received, resyncs: planned.resyncs,
+            seq: seq, at: at, received: received, resyncs: planned.resyncs,
             resyncEligible: resyncEligible, trackable: trackable, firstSyncSession: planned.firstSyncSession,
             canTrack: !outboundWriter.isFinished, causedKeyScopeReset: planned.causedKeyScopeReset,
             keyScopeResetBytes: planned.keyScopeResetBytes, markPending: planned.markPending
@@ -4538,8 +4556,9 @@ package actor TransportAdapter: TransportDelegate {
         if profiled != TransportProfilerCounters.SyncLagWindow() {
             syncLagProfilerCounters?.addSyncLag(profiled)
         }
+        // Stamped with the commit's instant: part 3 reads no clock.
         for close in planned.closes {
-            closeLaggingSession(close.sessionID, code: close.code)
+            closeLaggingSession(close.sessionID, code: close.code, at: at)
         }
     }
 
@@ -4547,8 +4566,8 @@ package actor TransportAdapter: TransportDelegate {
     /// getting frames and acks at once, and the close carries the connection generation captured
     /// here, so a later connection under the same session is never closed by it. The leave
     /// happens in the transport's close, before the close frame.
-    private func closeLaggingSession(_ sessionID: SessionID, code: UInt16) {
-        guard case .applied(true)? = lagQuery("closeLaggingSession", .lagClose(sessionID, code: code)) else { return }
+    private func closeLaggingSession(_ sessionID: SessionID, code: UInt16, at: TurnInstant? = nil) {
+        guard case .applied(true)? = lagQuery("closeLaggingSession", .lagClose(sessionID, code: code, at: at)) else { return }
         let reason: String
         switch code {
         case SessionClose.Code.slowConsumer:
@@ -4750,9 +4769,6 @@ package actor TransportAdapter: TransportDelegate {
     /// A plan with a digest when its sync output is recorded.
     private func makePlan() -> SyncPhasePlan {
         var plan = SyncPhasePlan()
-        // The lag commit's instant when no classification takes a later one: read here, not in
-        // the commit's part 3.
-        plan.syncLag.at = coreClock.now
         if syncOutputRead != nil {
             plan.digest = SyncOutputDigestInput()
             plan.streamDetail = lagRead("syncStreamDetail") { $0.syncStreamDetail } ?? []
@@ -4772,6 +4788,15 @@ package actor TransportAdapter: TransportDelegate {
     /// phase's entries go back to the keeper as drafts with the phase's output (#553), the freeze
     /// settle's included (#546 L2d-1); a standalone initial sync's, outside a turn (recorded as
     /// `.legacyCycle`), are submitted now.
+    /// Submits the standalone initial syncs' stream drafts recorded so far to the keeper (a
+    /// keeper step): at once outside a commit's part 3, at the commit's end inside one.
+    private func submitLegacySyncStream() {
+        guard !legacySyncStreamAfterCommit.isEmpty else { return }
+        let drafts = legacySyncStreamAfterCommit
+        legacySyncStreamAfterCommit = []
+        keeper.assumeIsolated { $0.submitSyncStream(drafts, outsideTurn: false) }
+    }
+
     private func recordSyncStream(
         _ digest: SyncOutputDigestInput, broadcastCommitted: Bool, read: SyncOutputRead,
         detail syncStreamDetail: SyncStreamRecordingDetail
@@ -4779,7 +4804,10 @@ package actor TransportAdapter: TransportDelegate {
         var drafts: [SyncStreamDraft] = []
         defer {
             if read.turnKind == .legacyCycle {
-                keeper.assumeIsolated { $0.submitSyncStream(drafts, outsideTurn: false) }
+                // A keeper step, with its stepped-input hook: after part 3, in the same segment,
+                // so stream order is still commit order (Review on #1246).
+                legacySyncStreamAfterCommit.append(contentsOf: drafts)
+                if !syncCommitInPart3 { submitLegacySyncStream() }
             } else {
                 inTurnSyncStreamDrafts.append(contentsOf: drafts)
             }
@@ -5175,6 +5203,10 @@ package actor TransportAdapter: TransportDelegate {
             syncOutputDigestFaultForTesting?(&digest)
             plan.digest = digest
         }
+        // The lag commit's instant when no classification took one: sampled here, at the final
+        // check, not in part 3 (a clock read) nor when the plan began (it would shorten the ack
+        // window by the planning's time).
+        if plan.syncLag.at == nil { plan.syncLag.at = coreClock.now }
         if let failure = outputGate.failure {
             keyScopeResetPending = true
             throw failure
@@ -5184,9 +5216,12 @@ package actor TransportAdapter: TransportDelegate {
         // timer start part 3 asks for (a lapsed timer, a first tracked session) runs after it:
         // the start ends the older epoch's lag syncs, whose `onDrain` is an exit body (Review on
         // #1246).
-        syncCommitInPart3 = true
-        FlowTripwire.committing { commitSyncPhaseAfterCheck(plan, isSyncCycle: isSyncCycle) }
-        syncCommitInPart3 = false
+        do {
+            syncCommitInPart3 = true
+            defer { syncCommitInPart3 = false }
+            FlowTripwire.committing { commitSyncPhaseAfterCheck(plan, isSyncCycle: isSyncCycle) }
+        }
+        submitLegacySyncStream()
         if lagTimerStartAfterCommit {
             lagTimerStartAfterCommit = false
             startSyncLagTimerIfNeeded()

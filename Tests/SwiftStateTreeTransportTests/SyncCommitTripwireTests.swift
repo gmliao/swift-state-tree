@@ -34,16 +34,18 @@ struct SyncCommitTripwireTests {
         #expect(!FlowTripwire.isCommitting)
     }
 
-    @Test("a log line part 3 produces is emitted after the commit, with the flag clear: the drop log's path runs without a trap")
+    @Test("a log line part 3 defers is emitted through the wrapped logger after the commit, with the flag clear")
     func deferredLogsDontTrap() async throws {
-        // A full tick commits through part 3 with the wrapped logger at debug level: every line
-        // part 3 produces goes through `logAfterCommit`, so none traps.
+        // Part 3's own lines go through `logAfterCommit`; the probe defers one the same way and
+        // reports the flag at its emission, after the wrapped logger took the line. Round 1 on
+        // #1246: the earlier version's ticks produced no deferred line, so they observed nothing.
         let f = await VerifierFixture.make(encoding: .messagepack)
         try await f.join(1)
+        let seen = Seen()
+        await f.adapter.setSyncCommitPart3ProbeForTesting(.deferredLog { seen.add($0) })
         try await f.set(1, "b")
         await f.tick()
-        await f.tick()
-        #expect(!FlowTripwire.isCommitting)
+        #expect(seen.all == [false], "the deferred line's emission: \(seen.all)")
     }
 
     @Test("outside a turn the keeper binds a sync ticket: the keeper-entry case has one to enter with")

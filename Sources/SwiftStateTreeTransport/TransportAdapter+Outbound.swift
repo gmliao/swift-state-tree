@@ -37,10 +37,15 @@ extension TransportAdapter {
     func enqueueFrames(_ frames: [SessionFrame], isSyncCycle: Bool = false) {
         guard !outputGate.isClosed else {
             framesDroppedLandFailed += frames.count
-            if outboundLogger.logLevel <= .debug {
-                outboundLogger.debug("Frames dropped: the land's output is closed", metadata: [
-                    "landID": .string(landIDForOutbound),
-                    "frames": .stringConvertible(frames.count),
+            // After the commit in progress, if any: the gate can close while a sync commit's part
+            // 3 runs (a failure posted from another thread), and the logger's level and its line
+            // are a host's code (Review on #1246).
+            let logger = outboundLogger, landID = landIDForOutbound, count = frames.count
+            logAfterCommit {
+                guard logger.logLevel <= .debug else { return }
+                logger.debug("Frames dropped: the land's output is closed", metadata: [
+                    "landID": .string(landID),
+                    "frames": .stringConvertible(count),
                 ])
             }
             return

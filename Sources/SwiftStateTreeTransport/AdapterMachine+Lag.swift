@@ -84,8 +84,8 @@ extension AdapterMachine {
         case .lagPolicy(let policy):
             lagPolicy = policy
             return .done
-        case .lagStart(let sessionID, let seq):
-            lag[sessionID] = SyncLagSession(firstSyncSeq: seq, committedAt: turn.now)
+        case .lagStart(let sessionID, let seq, let at):
+            lag[sessionID] = SyncLagSession(firstSyncSeq: seq, committedAt: at ?? turn.now)
             return .done
         case .lagAck(let sessionID, let seq):
             guard lag[sessionID] != nil else { return .applied(false) }
@@ -97,9 +97,9 @@ extension AdapterMachine {
         case .lagEndAll:
             lag.removeAll()
             return .done
-        case .lagClose(let sessionID, let code):
+        case .lagClose(let sessionID, let code, let at):
             guard let phase = lag[sessionID]?.phase, phase != .closing else { return .applied(false) }
-            lag[sessionID]?.apply(.close(code), at: turn.now)
+            lag[sessionID]?.apply(.close(code), at: at ?? turn.now)
             if code == SessionClose.Code.slowConsumer {
                 lagCounts.slowConsumerCloses += 1
             } else {

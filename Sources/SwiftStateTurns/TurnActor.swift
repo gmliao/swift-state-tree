@@ -983,6 +983,7 @@ extension TurnActor {
         #endif
         core.inSegment = true
         defer { core.inSegment = false }
+        if _isDebugAssertConfiguration() { core.segmentsEnteredForTesting &+= 1 }
         var budget = core.maxReleasesPerBatch
         var released = 0
         // Set once a releasable key is left at the cap: releases stop, due follow-ups still step.
