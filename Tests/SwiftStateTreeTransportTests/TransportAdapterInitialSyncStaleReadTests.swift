@@ -80,7 +80,7 @@ private struct StaleReadFixture {
         let message = TransportMessage.action(requestID: "set-\(player.rawValue)-\(score)", action: envelope)
         await adapter.onMessage(try JSONEncoder().encode(message), from: session)
         await adapter.syncNow()
-        #expect(await adapter.waitForOutboundDrain())
+        await adapter.waitForOutboundIdleForTesting()
     }
 }
 
@@ -127,14 +127,14 @@ struct TransportAdapterInitialSyncStaleReadTests {
         try await f.setScore(player, 7, from: s0)
         try await f.join(s2, ClientID("c2"), as: player)
         #expect(await f.adapter.isInitialSyncingForTesting(player) == false)
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         let s2AfterJoin = await f.transport.updates(for: s2)
         #expect(s2AfterJoin.count == 1, "S2 received \(s2AfterJoin)")
 
         // A resumes with its old read: it must send nothing and leave S2's state alone.
         afterRead.open()
         await operationA.value
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         let s1Updates = await f.transport.updates(for: s1)
         #expect(s1Updates.isEmpty, "A sent \(s1Updates)")
         #expect(await f.adapter.isInitialSyncingForTesting(player) == false)

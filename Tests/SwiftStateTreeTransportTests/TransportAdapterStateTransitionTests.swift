@@ -257,8 +257,8 @@ func testMultipleStateTransitions() async throws {
             metadata: nil
         )
         let joinData = try JSONEncoder().encode(joinRequest)
+        // The legacy join runs in the membership queue, which `onMessage` awaits.
         await adapter.onMessage(joinData, from: session1)
-        try await Task.sleep(for: .milliseconds(50))
 
         let joined = await adapter.isJoined(sessionID: session1)
         #expect(joined, "Session should be joined in iteration \(iteration)")
@@ -270,8 +270,8 @@ func testMultipleStateTransitions() async throws {
 
         // Disconnect (except on last iteration)
         if iteration < 2 {
+            // `onDisconnect` returns after the leave chain ran in the membership queue.
             await adapter.onDisconnect(sessionID: session1, clientID: client1)
-            try await Task.sleep(for: .milliseconds(50))
 
             let notJoined = await adapter.isJoined(sessionID: session1)
             #expect(!notJoined, "Session should not be joined after disconnect in iteration \(iteration)")
