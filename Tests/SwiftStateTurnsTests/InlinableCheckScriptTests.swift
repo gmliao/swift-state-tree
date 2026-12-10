@@ -26,13 +26,15 @@ struct InlinableCheckScriptTests {
     @Test("The specialization matcher reads whole type names: a similarly named bench type doesn't count")
     func rejectsLookalikeTimerType() throws {
         let source = try script()
-        let start = try #require(source.range(of: "missing_in() {"))
+        // The matcher is three functions: the symbol reader, the specialization parser, missing_in.
+        let start = try #require(source.range(of: "defined_text_symbols() {"))
         let end = try #require(source.range(of: "\nbinary=\"$(build_bench"))
         let matcher = String(source[start.lowerBound ..< end.lowerBound])
         let required = "(extension in SwiftStateTurns):SwiftStateTurns.TurnActor.fireDeadline("
         let harness = #"""
         set -euo pipefail
-        nm() { printf '%s\n' fixture; }
+        # nm -B's format: address, type (T: a defined text symbol), name. The reader keeps only these.
+        nm() { printf '%s\n' '0000000000001000 T fixture' '                 U undefined'; }
         swift() { cat >/dev/null; printf '%s\n' "$fixture"; }
         """# + "\n" + matcher + #"""
 
