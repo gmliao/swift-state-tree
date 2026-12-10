@@ -8,12 +8,17 @@ Examples/GameDemo/Tests/SyncTablesFrameIdentityTests.swift helper-poll 2
 Tests/SwiftStateTreeNIOTests/WebSocketSessionHandlerInboundBacklogTests.swift poll-helper 1
 Tests/SwiftStateTreeTests/ActionJobTests.swift yield-poll 1
 Tests/SwiftStateTreeTests/InitializeResolverFailureTests.swift yield-poll 2
+Tests/SwiftStateTreeTests/ReentrancyHelpersTests.swift helper-poll 6
 Tests/SwiftStateTreeTests/ReevaluationRecordLogTests.swift sleep-poll 1
 Tests/SwiftStateTreeTests/ReevaluationRecordLogTests.swift yield-poll 1
+Tests/SwiftStateTreeTests/ReplayPOCTests.swift helper-poll 1
+Tests/SwiftStateTreeTests/ReplayTypedEventDecodeTests.swift helper-poll 7
 Tests/SwiftStateTreeTests/ResolverDeadlineTests.swift yield-poll 5
+Tests/SwiftStateTreeTests/ResolverFeasibilityTests.swift helper-poll 6
 Tests/SwiftStateTreeTests/TicklessReplayPassTests.swift yield-poll 1
 Tests/SwiftStateTreeTransportTests/ActionJobReplayOrderTests.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/DirtyTrackingByteIdentityTests.swift helper-poll 1
+Tests/SwiftStateTreeTransportTests/DrainsFixtureKeepersTrait.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift clock-poll 1
 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift helper-poll 22
 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift sleep-poll 1
@@ -40,6 +45,7 @@ Tests/SwiftStateTreeTransportTests/MessagePackTransportTests.swift clock-poll 1
 Tests/SwiftStateTreeTransportTests/MessagePackTransportTests.swift helper-poll 2
 Tests/SwiftStateTreeTransportTests/MessagePackTransportTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/RecordTurnBoundaryLiveTests.swift helper-poll 2
+Tests/SwiftStateTreeTransportTests/RecorderReleaseTests.swift helper-poll 4
 Tests/SwiftStateTreeTransportTests/RowAddressingAdapterTests.swift helper-poll 3
 Tests/SwiftStateTreeTransportTests/SyncLagCloseDecidedLogTests.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift helper-poll 1
