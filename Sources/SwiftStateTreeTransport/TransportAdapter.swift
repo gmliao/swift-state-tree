@@ -115,6 +115,9 @@ package actor TransportAdapter: TransportDelegate {
     /// until B2, so nothing steps it yet. It runs on the keeper's executor (`unownedExecutor`), and
     /// its limits are the keeper core's (`LiveLandTurns`).
     package let core: TurnCore<AdapterMachine>
+    /// The core's clock (`init(clock:)`), which the lag decisions read (B2-D6): the machine's lag
+    /// steps read it as `turn.now`, and the plan's classification here.
+    private let coreClock: any TurnClock
     /// The core's behavior: the adapter's flows (B2-1, `TransportAdapter+Flows.swift`).
     let flowBehavior: AdapterFlowBehavior
 
@@ -394,8 +397,6 @@ package actor TransportAdapter: TransportDelegate {
     private var planResyncPlayers: Set<PlayerID> = []
     // The sync-lag thresholds, each tracked session's lag state and the lag counters are the
     // adapter machine's (#546 B2-1, `AdapterMachine+Lag.swift`).
-    /// The lag clock; tests replace it.
-    package var syncLagNowForTesting: (@Sendable () -> ContinuousClock.Instant)?
     /// Counters (#332): the machine's (`SyncLagCounts`), and the drops the actor counts.
     package var syncLagResyncs: Int { lagRead("syncLagCounts") { $0.lagCounts.resyncs } ?? 0 }
     package var syncLagResyncsAlongside: Int { lagRead("syncLagCounts") { $0.lagCounts.resyncsAlongside } ?? 0 }
@@ -406,10 +407,9 @@ package actor TransportAdapter: TransportDelegate {
     package var syncLagUnresponsiveCloses: Int { lagRead("syncLagCounts") { $0.lagCounts.unresponsiveCloses } ?? 0 }
     package private(set) var syncLagDroppedAcks = 0
     package private(set) var syncLagDroppedEvents = 0
-    /// The lag timer (#332): runs while a session is tracked. Read-only: it closes what is due
-    /// and requests a sync on a land without periodic sync; the plan does the rest.
-    private var syncLagTimer: Task<Void, Never>?
-    private var syncLagTimerEpoch: UInt64 = 0
+    /// The lag timer (#332) runs on the adapter's core (`AdapterMachine`'s `.lagTimer` key, B2-D4)
+    /// while a session is tracked. Read-only: it closes what is due and requests a sync on a land
+    /// without periodic sync; the plan does the rest.
     package private(set) var syncLagTimerSyncRequests = 0
     /// The timer's period; tests shorten it.
     package var syncLagTimerInterval: Duration = .milliseconds(250)
@@ -1089,8 +1089,9 @@ package actor TransportAdapter: TransportDelegate {
         self.keeper = keeper
         self.syncEngine = SyncEngine(for: State.self)
         self.stateType = State.self
-        // The keeper core's limits (`LandTurnCoreLimits`). B1's core reads no clock; B2's lag does
-        // (plan §3, S5), so a test passes its clock here.
+        // The keeper core's limits (`LandTurnCoreLimits`). The lag timer and the lag decisions read
+        // the core's clock (B2-D4, B2-D6), so a test passes its clock here.
+        self.coreClock = clock
         let flowBehavior = AdapterFlowBehavior(followUpDelay: Self.syncFailedPlanFollowUpDelay)
         self.flowBehavior = flowBehavior
         self.core = TurnCore(
@@ -3991,38 +3992,63 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
-    /// Whether a call into the adapter's core from `entry` would nest in the core's own work: its
-    /// segment (`flush` and the steps after an entry), a step, or a `read`. The core stops the
-    /// process on such a call; this guard refuses it first, through the keeper
-    /// (`refuseNestedQuery`), which ends the land as for any re-entry (#546 B2-1). No production
-    /// path reaches it: the core's steps call nothing out, and its `flush` has no output yet.
-    func refusesNestedCoreEntry(_ entry: String) -> Bool {
-        guard core.isInSegment || core.isStepping || core.isReading else { return false }
+    /// The kind of a call into the adapter's core, which decides where the core would stop on it.
+    package enum CoreEntryKind: Sendable, CaseIterable {
+        case query
+        case send
+        case read
+    }
+
+    /// Whether a call of `kind` into the adapter's core from `entry` would stop the process in
+    /// the core (#546 B2-1, narrowed in B2-2 from probe P-B22-1, plan rev 0.4 §3.3): a query
+    /// from inside a step or a read (`TurnCore.stepAnswer`), a read from inside a step
+    /// (`TurnCore.read`), a send from inside a read made outside a segment (its step would enter
+    /// while the read is open). This guard refuses those first, through the keeper
+    /// (`refuseNestedQuery`), which ends the land as for any re-entry. Every other cell is the
+    /// core's to take: a send from a step or a segment queues, a query from `flush` steps in the
+    /// segment, reads nest.
+    func refusesNestedCoreEntry(_ entry: String, _ kind: CoreEntryKind) -> Bool {
+        let stops: Bool
+        switch kind {
+        case .query: stops = core.isStepping || core.isReading
+        case .send: stops = core.isReading && !core.isInSegment
+        case .read: stops = core.isStepping
+        }
+        guard stops else { return false }
         keeper.assumeIsolated { $0.refuseNestedQuery(through: "TransportAdapter.\(entry)", closing: self) }
         return true
     }
 
-    /// Sends `input` to the adapter's core, unless `refusesNestedCoreEntry` refused it.
-    func coreSend(_ entry: String, _ input: AdapterMachine.Input) {
-        guard !refusesNestedCoreEntry(entry) else { return }
+    /// Sends `input` to the adapter's core, unless `refusesNestedCoreEntry` refused it: false
+    /// when refused.
+    @discardableResult
+    func coreSend(_ entry: String, _ input: AdapterMachine.Input) -> Bool {
+        guard !refusesNestedCoreEntry(entry, .send) else { return false }
         send(input)
+        return true
     }
 
     /// A lag query on the adapter's core, or nil when `refusesNestedCoreEntry` refused it.
     func lagQuery(_ entry: String, _ query: AdapterMachine.Query) -> AdapterMachine.Answer? {
-        guard !refusesNestedCoreEntry(entry) else { return nil }
+        guard !refusesNestedCoreEntry(entry, .query) else { return nil }
         return self.query(query)
     }
 
     /// A read of the adapter's machine, or nil when `refusesNestedCoreEntry` refused it.
     func lagRead<R>(_ entry: String, _ body: (borrowing AdapterMachine) -> R) -> R? {
-        guard !refusesNestedCoreEntry(entry) else { return nil }
+        guard !refusesNestedCoreEntry(entry, .read) else { return nil }
         return core.read(body)
     }
 
     #if DEBUG
     /// Tests: the nested-entry probe's last outcome (`nestedEntryProbeForTesting`).
     var nestedEntryProbeRefused: Bool?
+    /// Tests: the kind of entry the nested-entry probe makes.
+    var nestedEntryProbeKind: CoreEntryKind = .query
+    /// Tests: whether `flush` makes the nested-entry probe's entry inside a read it opens.
+    var nestedEntryProbeInRead = false
+    /// Tests: runs between a lag timer pass and its after-pass (a test moves the clock there).
+    private var lagPassEndedHook: (@Sendable () -> Void)?
     #endif
 
     /// The keeper's sync ticket for this adapter, in the adapter's segment (they share an
@@ -4082,11 +4108,6 @@ package actor TransportAdapter: TransportDelegate {
 
     // MARK: - Sync lag (#332)
 
-    /// Replaces the lag clock (tests).
-    package func setSyncLagClockForTesting(_ now: (@Sendable () -> ContinuousClock.Instant)?) {
-        syncLagNowForTesting = now
-    }
-
     /// Sync-lag profile counters of the test's own, apart from the shared profiler's window.
     package func setSyncLagProfilerCountersForTesting(_ counters: TransportProfilerCounters) {
         syncLagProfilerCounters = counters
@@ -4095,11 +4116,6 @@ package actor TransportAdapter: TransportDelegate {
     /// Shortens the lag timer's period (tests); applies to a timer started after it.
     package func setSyncLagTimerIntervalForTesting(_ interval: Duration) {
         syncLagTimerInterval = interval
-    }
-
-    /// The lag clock's now, as the lag state stores it (`TurnInstant`, so it is plain data).
-    private func syncLagNow() -> TurnInstant {
-        TurnInstant(syncLagNowForTesting?() ?? .now)
     }
 
     /// The plan's first step (D1): classifies each recipient with its lag state and returns the
@@ -4116,7 +4132,8 @@ package actor TransportAdapter: TransportDelegate {
             machine.lag.isEmpty ? nil : (machine.lag, machine.lagPolicy)
         }) ?? nil else { return recipients }
         let (syncLag, syncLagPolicy) = lagged
-        let now = syncLagNow()
+        let now = coreClock.now
+        plan.syncLag.at = now
         var kept: [SyncPhaseRecipient] = []
         kept.reserveCapacity(recipients.count)
         var resyncPlayers = Set<PlayerID>()
@@ -4173,7 +4190,7 @@ package actor TransportAdapter: TransportDelegate {
         let taken: Bool
         if tracksSyncLag, !endedSessions.contains(sessionID) {
             // A refused query (the land is ending) isn't a dropped ack.
-            guard let answer = lagQuery("onSyncAck", .lagAck(sessionID, seq: seq, at: syncLagNow())) else { return }
+            guard let answer = lagQuery("onSyncAck", .lagAck(sessionID, seq: seq)) else { return }
             if case .applied(true) = answer { taken = true } else { taken = false }
         } else {
             taken = false
@@ -4188,26 +4205,16 @@ package actor TransportAdapter: TransportDelegate {
     /// A session's firstSync committed with `plan`: its lag tracking starts.
     private func startSyncLagTracking(_ sessionID: SessionID, plan: SyncPhasePlan) {
         guard let seq = plan.syncSeq, !outboundWriter.isFinished else { return }
-        guard lagQuery("startSyncLagTracking", .lagStart(sessionID, seq: seq, at: syncLagNow())) != nil else { return }
+        guard lagQuery("startSyncLagTracking", .lagStart(sessionID, seq: seq)) != nil else { return }
         startSyncLagTimerIfNeeded()
     }
 
-    /// Starts the timer when none runs. Its loop sleeps outside any state, then runs one
-    /// synchronous pass, which also decides whether the loop goes on: no `await` sits between
-    /// what the pass reads and what it does.
+    /// Starts the timer when none runs: a core timer (`.lagTimerStart`), whose wake `flush`
+    /// answers with one synchronous pass (`runSyncLagTimerPass`). The start is a new epoch,
+    /// which ends an older epoch's lag sync, so its worker acts on nothing.
     private func startSyncLagTimerIfNeeded() {
-        guard syncLagTimer == nil, let policy = syncLagPolicy, !policy.decisionsOff else { return }
-        syncLagTimerEpoch += 1
-        // A new epoch: an older epoch's lag sync ends, so its worker acts on nothing.
-        coreSend("startSyncLagTimer", .endLagSyncs)
-        let epoch = syncLagTimerEpoch
-        let interval = syncLagTimerInterval
-        syncLagTimer = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await safeTaskSleep(for: interval)
-                guard let self, await self.syncLagTimerPass(epoch: epoch) else { return }
-            }
-        }
+        guard let policy = syncLagPolicy, !policy.decisionsOff else { return }
+        coreSend("startSyncLagTimer", .lagTimerStart(interval: syncLagTimerInterval))
     }
 
     // MARK: - Named test observations (#555)
@@ -4320,35 +4327,53 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// Tests: whether the lag timer is running.
-    var syncLagTimerRunningForTesting: Bool { syncLagTimer != nil }
+    var syncLagTimerRunningForTesting: Bool { lagRead("syncLagTimerRunning") { $0.lagTimerRuns } ?? false }
 
-    /// Stops the timer (teardown).
+    /// The lag timer's epoch; 0 when the read is refused (the land is ending).
+    private var syncLagTimerEpoch: UInt64 { lagRead("syncLagTimerEpoch") { $0.lagTimerEpoch } ?? 0 }
+
+    /// Stops the timer (teardown): a new epoch, every lag sync ended, the core's wake dropped.
     func stopSyncLagTimer() {
-        syncLagTimer?.cancel()
-        syncLagTimer = nil
-        syncLagTimerEpoch += 1
-        coreSend("stopSyncLagTimer", .endLagSyncs)
+        coreSend("stopSyncLagTimer", .lagTimerStop)
     }
 
-    /// One timer pass, synchronous. Returns whether the timer goes on. It decides with the same
-    /// function as the plan and applies only closes; a pending mark or a resync due on a land
-    /// without periodic sync requests one sync, whose plan classifies again. Nothing due, nothing
-    /// happens: an idle land with empty FIFOs gets no turn from it.
-    private func syncLagTimerPass(epoch: UInt64) -> Bool {
-        guard epoch == syncLagTimerEpoch else { return false }
+    /// The lag timer's wake (`.lagViewNeeded`, from `flush`): one pass of `epoch`, then the
+    /// timer re-arms or lapses on what the pass decided. A refused pass (the land is ending)
+    /// makes no second entry. Returns whether the timer goes on.
+    @discardableResult
+    func runSyncLagTimerPass(epoch: UInt64) -> Bool {
+        guard let goesOn = syncLagTimerPass(epoch: epoch) else { return false }
+        #if DEBUG
+        lagPassEndedHook?()
+        #endif
+        // The pass's end, sampled now: the next wake is one interval after it (fixed delay, as
+        // the actor's loop slept after each pass), not after the wake (Review on #1236).
+        _ = lagQuery("syncLagTimerPass", .lagTimerAfterPass(epoch: epoch, goesOn: goesOn, at: coreClock.now))
+        return goesOn
+    }
+
+    /// One timer pass, synchronous. Returns whether the timer goes on, or nil when a core
+    /// entry was refused (the land is ending). It decides with the same function as the plan
+    /// and applies only closes; a pending mark or a resync due on a land without periodic sync
+    /// requests one sync, whose plan classifies again. Nothing due, nothing happens: an idle
+    /// land with empty FIFOs gets no turn from it.
+    private func syncLagTimerPass(epoch: UInt64) -> Bool? {
         // The machine decides (a session already ended waits for its disconnect); nothing
         // awaits between its answer and the closes below.
-        // A refused read (the land is ending) stops the timer without a second refusal.
-        guard let tracked = lagRead("syncLagTimerPass", { Array($0.lag.keys) }) else {
-            syncLagTimer = nil
-            return false
-        }
+        guard let tracked = lagRead("syncLagTimerPass", { Array($0.lag.keys) }) else { return nil }
         let ended = Set(tracked.filter { endedSessions.contains($0) })
-        guard case .tick(let tick)? = lagQuery("syncLagTimerPass", .lagTick(at: syncLagNow(), ended: ended)),
-              !tick.isEmpty, !outboundWriter.isFinished else {
-            syncLagTimer = nil
-            return false
+        // A wake of an older epoch (stopped or restarted since) answers `.stopped`: no pass.
+        switch lagQuery("syncLagTimerPass", .lagTick(epoch: epoch, ended: ended)) {
+        case .tick(let tick)?: return applySyncLagTick(tick, epoch: epoch)
+        case .stopped?: return false
+        default: return nil
         }
+    }
+
+    /// A pass's decisions applied: the closes, and the sync request. Returns whether the timer
+    /// goes on.
+    private func applySyncLagTick(_ tick: SyncLagTick, epoch: UInt64) -> Bool {
+        guard !tick.isEmpty, !outboundWriter.isFinished else { return false }
         for close in tick.closes {
             closeLaggingSession(close.sessionID, code: close.code)
         }
@@ -4366,8 +4391,25 @@ package actor TransportAdapter: TransportDelegate {
     /// requests runs in a background task: `waitForSyncQuiescenceForTesting()` waits for it, and
     /// `waitForOutboundDrain()` then for its frames.
     package func syncLagTimerPassForTesting() -> Bool {
-        syncLagTimerPass(epoch: syncLagTimerEpoch)
+        runSyncLagTimerPass(epoch: syncLagTimerEpoch)
     }
+
+    #if DEBUG
+    /// Tests: `hook` runs after each lag timer pass, before its after-pass samples the pass's end.
+    package func onLagPassEndedForTesting(_ hook: (@Sendable () -> Void)?) {
+        lagPassEndedHook = hook
+    }
+
+    /// Tests: the running timer's wake, answered after a stop (and with `restart`, a new start)
+    /// stepped first, as a `.lagViewNeeded` flushed later in the stop's segment would be
+    /// (Review on #1231). Returns whether that stale pass said the timer goes on.
+    package func lagWakeAfterStopForTesting(restart: Bool) -> Bool {
+        let epoch = syncLagTimerEpoch
+        stopSyncLagTimer()
+        if restart { startSyncLagTimerIfNeeded() }
+        return runSyncLagTimerPass(epoch: epoch)
+    }
+    #endif
 
     package var syncLagTimerEpochForTesting: UInt64 { syncLagTimerEpoch }
 
@@ -4413,7 +4455,7 @@ package actor TransportAdapter: TransportDelegate {
             resyncEligible.insert(sessionID)
         }
         let commit = SyncLagCommit(
-            seq: seq, at: syncLagNow(), received: received, resyncs: planned.resyncs,
+            seq: seq, at: planned.at ?? coreClock.now, received: received, resyncs: planned.resyncs,
             resyncEligible: resyncEligible, trackable: trackable, firstSyncSession: planned.firstSyncSession,
             canTrack: !outboundWriter.isFinished, causedKeyScopeReset: planned.causedKeyScopeReset,
             keyScopeResetBytes: planned.keyScopeResetBytes, markPending: planned.markPending
@@ -4440,7 +4482,7 @@ package actor TransportAdapter: TransportDelegate {
     /// here, so a later connection under the same session is never closed by it. The leave
     /// happens in the transport's close, before the close frame.
     private func closeLaggingSession(_ sessionID: SessionID, code: UInt16) {
-        guard case .applied(true)? = lagQuery("closeLaggingSession", .lagClose(sessionID, code: code, at: syncLagNow())) else { return }
+        guard case .applied(true)? = lagQuery("closeLaggingSession", .lagClose(sessionID, code: code)) else { return }
         let reason: String
         switch code {
         case SessionClose.Code.slowConsumer:

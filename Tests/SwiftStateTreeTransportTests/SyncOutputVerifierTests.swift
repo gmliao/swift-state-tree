@@ -214,7 +214,8 @@ struct VerifierFixture {
         pathHashes: [String: UInt32]? = nil,
         fieldMerge: Bool = false,
         syncSequence: Bool = false,
-        definition: LandDefinition<VerifierState> = makeVerifierLand()
+        definition: LandDefinition<VerifierState> = makeVerifierLand(),
+        coreClock: any TurnClock = SystemTurnClock()
     ) async -> VerifierFixture {
         let keeper = LandKeeper<VerifierState>(
             definition: definition,
@@ -229,7 +230,9 @@ struct VerifierFixture {
                 keeper: keeper,
                 transport: transport,
                 landID: "sync-output-verifier-test",
-                stateUpdateEncoder: encoder
+                stateUpdateEncoder: encoder,
+                joinsThroughRouter: false,
+                clock: coreClock
             )
         } else {
             adapter = TransportAdapter(
@@ -237,7 +240,9 @@ struct VerifierFixture {
                 transport: transport,
                 landID: "sync-output-verifier-test",
                 encodingConfig: encoding.config.withPathIndex(pathIndex).withFieldMerge(fieldMerge).withSyncSequence(syncSequence),
-                pathHashes: encoding == .json ? nil : pathHashes ?? (pathIndex ? verifierSchemaPathHashes : verifierPathHashes)
+                pathHashes: encoding == .json ? nil : pathHashes ?? (pathIndex ? verifierSchemaPathHashes : verifierPathHashes),
+                joinsThroughRouter: false,
+                clock: coreClock
             )
         }
         await transport.setDelegate(adapter)
@@ -657,9 +662,11 @@ struct SyncOutputVerifierTests {
 
     @Test("An in-place resync replays: its rejoin seed's view verifies, every output passes (#332)", arguments: InTurnEncoding.allCases)
     func resyncReplays(encoding: InTurnEncoding) async throws {
-        let f = await VerifierFixture.make(encoding: encoding, syncSequence: true)
         let clock = SyncLagManualClock()
-        await f.adapter.setSyncLagClockForTesting { clock.now }
+        let f = await VerifierFixture.make(encoding: encoding, syncSequence: true, coreClock: clock)
+        // The lag timer sleeps on this clock: out of the way, so only the test's own syncs plan
+        // (an advance past 3 s would wake a 250 ms timer, whose pass races the acks).
+        await f.adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
         try await f.join(1)
         try await f.join(2)
         // Both read everything so far.

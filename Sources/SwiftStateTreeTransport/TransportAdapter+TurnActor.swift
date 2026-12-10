@@ -4,7 +4,7 @@ import SwiftStateTurns
 /// `TransportAdapter` on the turn core (#546 B1; plan
 /// `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md` §3): a `TurnActor` on the keeper's
 /// executor, as the keeper's own core is (`LiveLandTurns`). Its one effect is a flow's work
-/// (B2-1, `TransportAdapter+Flows.swift`); it has no output.
+/// (B2-1, `TransportAdapter+Flows.swift`); its one output is the lag timer's wake (B2-2).
 extension TransportAdapter: TurnActor {
     package typealias M = AdapterMachine
 
@@ -17,8 +17,10 @@ extension TransportAdapter: TurnActor {
     package func flush(_ outputs: consuming [AdapterMachine.Output]) {
         for output in outputs {
             switch output {
+            case .lagViewNeeded(let epoch): runSyncLagTimerPass(epoch: epoch)
             #if DEBUG
-            case .nestedEntryProbe: noteNestedEntryProbe()
+            case .nestedEntryProbe:
+                if nestedEntryProbeInRead { core.read { _ in noteNestedEntryProbe() } } else { noteNestedEntryProbe() }
             #endif
             }
         }

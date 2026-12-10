@@ -1,7 +1,8 @@
-// The adapter's nested-entry guard (#546 B2-1): a call into the adapter's turn core from inside
-// that core's own work (a `read`, a step, the segment's `flush`) would stop the process in the
-// core. The adapter refuses it first, through its keeper, which counts a re-entry, notes the
-// failure and closes the output gate, so the land ends instead of the process.
+// The adapter's nested-entry guard (#546 B2-1, narrowed in B2-2): a call into the adapter's turn
+// core from inside that core's own work stops the process in the core where the core can't
+// queue or step it (a query from a step or a read, a read from a step, a send from a read). The
+// adapter refuses those first, through its keeper, which counts a re-entry, notes the failure
+// and closes the output gate, so the land ends instead of the process. Every other cell passes.
 
 import Foundation
 import Testing
@@ -11,27 +12,50 @@ import SwiftStateTreeTestSupport
 
 #if DEBUG
 // The probe is DEBUG-only (`TransportAdapter.nestedEntryProbeForTesting`).
-@Suite("The adapter refuses a nested entry into its own core (#546 B2-1)")
+@Suite("The adapter refuses a nested entry into its own core only where the core would stop (#546 B2-2)")
 struct AdapterNestedEntryTests {
-    @Test("a lag query from inside the core's work is refused through the keeper, and the land ends", arguments: TransportAdapter.NestedEntryProbe.allCases)
-    func nestedEntryIsRefused(_ probe: TransportAdapter.NestedEntryProbe) async throws {
+    typealias Place = TransportAdapter.NestedEntryProbe
+    typealias Kind = TransportAdapter.CoreEntryKind
+
+    /// The cells the core stops the process on (plan rev 0.4 §3.3, P-B22-1): a query from a
+    /// step or a read (either), a read from a step, a send from a read made outside a segment. A
+    /// send from a read opened inside a segment queues. Every other cell queues or steps.
+    static func stops(_ place: Place, _ kind: Kind) -> Bool {
+        switch (kind, place) {
+        case (.query, .step), (.query, .read), (.query, .readInSegment), (.read, .step), (.send, .read): return true
+        default: return false
+        }
+    }
+
+    @Test("an entry the core would stop on is refused through the keeper and the land ends; any other passes", arguments: Place.allCases, Kind.allCases)
+    func nestedEntry(_ place: Place, _ kind: Kind) async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
         let violationsBefore = await land.keeper.reentryViolationsForTesting
         #expect(land.keeper.pendingFailureForTesting == nil)
-        #expect(!land.adapter.outputGate.isClosed, "\(probe): the gate was closed before the probe")
+        #expect(!land.adapter.outputGate.isClosed, "\(place) \(kind): the gate was closed before the probe")
 
-        #expect(await land.adapter.nestedEntryProbeForTesting(probe), "\(probe): the query wasn't refused")
+        let refused = await land.adapter.nestedEntryProbeForTesting(place, kind)
+        guard Self.stops(place, kind) else {
+            #expect(!refused, "\(place) \(kind): an entry the core allows was refused")
+            #expect(!land.adapter.outputGate.isClosed, "\(place) \(kind): the gate was closed")
+            #expect(await land.keeper.reentryViolationsForTesting == violationsBefore, "\(place) \(kind): a re-entry was counted")
+            #expect(land.keeper.pendingFailureForTesting == nil, "\(place) \(kind): a failure was noted")
+            _ = try await land.okActionThroughKeeper(amount: 1)
+            #expect(land.keeper.failure == nil, "\(place) \(kind): the land ended")
+            return
+        }
+        #expect(refused, "\(place) \(kind): the entry wasn't refused")
         // The refusal closes the adapter's gate at once, before the keeper's next step.
-        #expect(land.adapter.outputGate.isClosed, "\(probe): the gate wasn't closed at the refusal")
+        #expect(land.adapter.outputGate.isClosed, "\(place) \(kind): the gate wasn't closed at the refusal")
 
-        #expect(await land.keeper.reentryViolationsForTesting - violationsBefore == 1, "\(probe): one re-entry counted")
+        #expect(await land.keeper.reentryViolationsForTesting - violationsBefore == 1, "\(place) \(kind): one re-entry counted")
         let pending = land.keeper.pendingFailureForTesting
-        #expect(pending?.kind == .keeperReentry, "\(probe): \(String(describing: pending))")
-        #expect(pending?.detail.contains("TransportAdapter.nestedEntryProbe") == true, "\(probe): the entry is named")
+        #expect(pending?.kind == .keeperReentry, "\(place) \(kind): \(String(describing: pending))")
+        #expect(pending?.detail.contains("TransportAdapter.nestedEntryProbe") == true, "\(place) \(kind): the entry is named")
         // The keeper's next step takes the noted failure: the land ends.
         await #expect(throws: LandInputRejection.landClosed) { _ = try await land.okActionThroughKeeper(amount: 1) }
-        #expect(land.keeper.failure?.kind == .keeperReentry, "\(probe): \(String(describing: land.keeper.failure))")
+        #expect(land.keeper.failure?.kind == .keeperReentry, "\(place) \(kind): \(String(describing: land.keeper.failure))")
         await land.keeper.waitUntilDrained()
     }
 }
@@ -96,18 +120,36 @@ struct AdapterEndedLagSyncWaitTests {
         await land.adapter.waitForOutboundIdleForTesting()
         let gate = TestGate()
         await land.adapter.installHolds(HoldRegistry.at(.syncLagTimerSync) { await gate.arrive() })
-        await land.adapter.beginBackgroundSyncForTesting(lagEpoch: 7)
+        // The current epoch: a request of an older one begins nothing (`staleEpochBeginsNothing`).
+        let epoch = await land.adapter.syncLagTimerEpochForTesting
+        await land.adapter.beginBackgroundSyncForTesting(lagEpoch: epoch)
         #expect(await gate.waitForArrivals(1), "the lag sync never reached its hold")
         // A named end (`.endLagSyncs`): the record goes, the worker is still out.
         await land.adapter.stopSyncLagTimer()
         #expect(await land.adapter.hasLiveBackgroundSyncs, "the ended worker no longer counts as background work")
-        #expect(await land.adapter.lagSyncLive(epoch: 7), "the ended worker's epoch no longer counts")
+        #expect(await land.adapter.lagSyncLive(epoch: epoch), "the ended worker's epoch no longer counts")
 
         gate.open()
-        await land.adapter.waitForSyncLagTimerSyncsForTesting(epoch: 7)
-        #expect(await land.adapter.lagSyncLive(epoch: 7) == false)
+        await land.adapter.waitForSyncLagTimerSyncsForTesting(epoch: epoch)
+        #expect(await land.adapter.lagSyncLive(epoch: epoch) == false)
         await land.adapter.waitForBackgroundSyncsForTesting()
         #expect(await land.adapter.hasLiveBackgroundSyncs == false)
+        await land.adapter.installHolds(nil)
+    }
+
+    @Test("a lag sync request of an epoch the timer left (a stop queued ahead of it) begins no flow (Review on #1236)")
+    func staleEpochBeginsNothing() async throws {
+        let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
+        await land.adapter.waitForOutboundIdleForTesting()
+        let gate = TestGate()
+        gate.open()
+        await land.adapter.installHolds(HoldRegistry.at(.syncLagTimerSync) { await gate.arrive() })
+        let old = await land.adapter.syncLagTimerEpochForTesting
+        await land.adapter.stopSyncLagTimer()
+        await land.adapter.beginBackgroundSyncForTesting(lagEpoch: old)
+        #expect(await land.adapter.hasLiveBackgroundSyncs == false, "a stale epoch's request began a flow")
+        #expect(await land.adapter.lagSyncLive(epoch: old) == false)
+        await land.adapter.waitForBackgroundSyncsForTesting()
         await land.adapter.installHolds(nil)
     }
 }

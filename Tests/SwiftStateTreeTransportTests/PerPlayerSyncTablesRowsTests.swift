@@ -104,12 +104,11 @@ private struct PPRowsRun {
             encodingConfig: encoding.config.withSyncSequence(true).withRowAddressing(true),
             pathHashes: pathHashes,
             suppressMissingPathHashesWarning: true,
-            joinsThroughRouter: true
+            joinsThroughRouter: true,
+            clock: clock
         )
         await frames.setDelegate(adapter)
         await keeper.setTransport(adapter)
-        let clock = self.clock
-        await adapter.setSyncLagClockForTesting { clock.now }
         await adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
     }
 

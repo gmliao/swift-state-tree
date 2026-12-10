@@ -56,7 +56,8 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
     let player = PlayerID("sst-player")
 
     static func make(
-        encoding: InTurnEncoding, recording: Bool = true, syncSequence: Bool = false
+        encoding: InTurnEncoding, recording: Bool = true, syncSequence: Bool = false,
+        coreClock: any TurnClock = SystemTurnClock()
     ) async -> SyncStreamFixture<SyncStreamTestState> {
         await SyncStreamFixture<SyncStreamTestState>.make(
             definition: makeSyncStreamLand(),
@@ -64,7 +65,8 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
             encoding: encoding,
             pathHashes: syncStreamPathHashes,
             recording: recording,
-            syncSequence: syncSequence
+            syncSequence: syncSequence,
+            coreClock: coreClock
         )
     }
 
@@ -76,7 +78,8 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
         pathHashes: [String: UInt32],
         encoder: (any StateUpdateEncoder)? = nil,
         recording: Bool = true,
-        syncSequence: Bool = false
+        syncSequence: Bool = false,
+        coreClock: any TurnClock = SystemTurnClock()
     ) async -> SyncStreamFixture<S> {
         let keeper = LandKeeper<S>(
             definition: definition,
@@ -91,7 +94,9 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
                 keeper: keeper,
                 transport: transport,
                 landID: "sync-stream-test",
-                stateUpdateEncoder: encoder
+                stateUpdateEncoder: encoder,
+                joinsThroughRouter: false,
+                clock: coreClock
             )
         } else {
             adapter = TransportAdapter(
@@ -99,7 +104,9 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
                 transport: transport,
                 landID: "sync-stream-test",
                 encodingConfig: encoding.config.withSyncSequence(syncSequence),
-                pathHashes: encoding == .json ? nil : pathHashes
+                pathHashes: encoding == .json ? nil : pathHashes,
+                joinsThroughRouter: false,
+                clock: coreClock
             )
         }
         await transport.setDelegate(adapter)
@@ -235,9 +242,11 @@ struct SyncStreamProducerTests {
 
     @Test("An in-place resync records a clear, then a seed marked as a rejoin (#332)", arguments: InTurnEncoding.allCases)
     func resyncSeedIsRejoin(encoding: InTurnEncoding) async throws {
-        let f = await SyncStreamFixture<SyncStreamTestState>.make(encoding: encoding, syncSequence: true)
         let clock = SyncLagManualClock()
-        await f.adapter.setSyncLagClockForTesting { clock.now }
+        let f = await SyncStreamFixture<SyncStreamTestState>.make(encoding: encoding, syncSequence: true, coreClock: clock)
+        // The lag timer sleeps on this clock: out of the way, so only the test's own syncs plan
+        // (an advance past 3 s would wake a 250 ms timer, whose pass races the acks).
+        await f.adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
         try await f.join()
         await f.adapter.onSyncAck(.max >> 1, from: f.session)
         await f.tick()

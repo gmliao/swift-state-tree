@@ -66,13 +66,13 @@ private func recordSyncLagCase(_ lagCase: SyncLagReplayCase, path: String) async
     )
     let recorder = try #require(await keeper.getReevaluationRecorder())
     let transport = VerifierTransport()
+    let clock = SyncLagManualClock()
     let adapter = TransportAdapter(
         keeper: keeper, transport: transport, landID: syncLagReplayLandID,
-        encodingConfig: TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray, syncSequence: true)
+        encodingConfig: TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray, syncSequence: true),
+        joinsThroughRouter: false, clock: clock
     )
     await transport.setDelegate(adapter)
-    let clock = SyncLagManualClock()
-    await adapter.setSyncLagClockForTesting { clock.now }
     await adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
     // Per-player hashes in each output: the kept player's entry shows it was addressed.
     await adapter.setSyncStreamDetail([.perPlayerHashes])
