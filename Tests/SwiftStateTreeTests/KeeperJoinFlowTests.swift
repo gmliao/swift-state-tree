@@ -86,6 +86,18 @@ struct JoinFlowClientHeldResolver: ContextResolver {
     }
 }
 
+/// An OnLeave resolver that holds the leave of a client whose ID starts with "k" (a kicked
+/// holder) on `JoinFlowGates.gate("<land>:leave")` (Review's condition 4 on G2).
+struct JoinFlowHeldLeaveResolver: ContextResolver {
+    typealias Output = JoinFlowResolverOutput
+    static func resolve(ctx: ResolverContext) async throws -> JoinFlowResolverOutput {
+        if ctx.clientID.rawValue.hasPrefix("k") {
+            await JoinFlowGates.gate("\(ctx.landID):leave").arrive()
+        }
+        return JoinFlowResolverOutput(seen: ctx.playerID.rawValue)
+    }
+}
+
 /// What a land under test declares.
 struct JoinFlowLandShape: Sendable {
     var maxPlayers: Int?
@@ -100,6 +112,8 @@ struct JoinFlowLandShape: Sendable {
     var clientHeldResolver = false
     /// OnFinalize records the log it sees (`JoinFlowFinalizeSeen`, case 5).
     var recordsFinalize = false
+    /// OnLeave's resolver holds a kicked holder's leave (`JoinFlowHeldLeaveResolver`).
+    var heldLeave = false
 }
 
 /// The log each land's OnFinalize saw, by land ID (case 5).
@@ -138,8 +152,14 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                     state.log.append("join:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
                 }
             }
-            OnLeave { state, ctx in
-                state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
+            if shape.heldLeave {
+                OnLeave(resolvers: JoinFlowHeldLeaveResolver.self) { state, _, ctx in
+                    state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
+                }
+            } else {
+                OnLeave { state, ctx in
+                    state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
+                }
             }
         }
         if shape.recordsFinalize {
@@ -347,6 +367,50 @@ struct KeeperJoinFlowTests {
         #expect(mapped == .other("refusedStale") && log == ["join:P:b"], "mapped \(mapped), log \(log)")
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.testPort.joinAttemptMarks().isEmpty)
+    }
+
+    /// Review's condition 4 on G2 (#1278): a newer attempt that arrives while the kicked leave
+    /// is held refuses the older mapped join after its kick, on both paths (main's J2c re-checks
+    /// the fence: `superseded`). P's holder leaves once, the newer attempt joins, and the refused
+    /// join leaves no place or mark behind.
+    @Test("A newer attempt during a mapped takeover's held leave refuses the older join after the kick, on both paths (G2, condition 4)", arguments: paths)
+    func newerAttemptDuringMappedTakeoverRefusesTheCommit(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapDevice", heldLeave: true))
+        let leaveGate = JoinFlowGates.gate("\(landID):leave")
+        defer { leaveGate.open() }
+        #expect(await join(keeper, "P", client: "kb", attempt: 1) == .allowed("P"))
+        let older = keeper.makeJoin(
+            session: PlayerSession(playerID: "x1", deviceID: "m", isVerified: true), clientID: ClientID("m"), sessionID: SessionID("m"),
+            services: LandServices(), admitThroughTransport: false, routerAttempt: 2
+        )
+        #expect(await leaveGate.waitForArrivals(1), "the kicked holder's leave is held")
+        let newer = keeper.makeJoin(
+            session: PlayerSession(playerID: "P", isVerified: true), clientID: ClientID("n"), sessionID: SessionID("n"),
+            services: LandServices(), admitThroughTransport: false, routerAttempt: 3
+        )
+        await newer.waitForIntake()
+        leaveGate.open()
+        let olderAnswer: String
+        do {
+            let outcome = try await older.outcome()
+            olderAnswer = outcome.refusedStale ? "refusedStale" : "\(outcome.decision)"
+        } catch {
+            olderAnswer = "threw \(error)"
+        }
+        let newerAnswer = (try? await newer.outcome()).map { "\($0.decision)" } ?? "threw"
+        let log = await keeper.currentState().log
+        // The answer differs by path (plan rev 0.5.19, case 7g): main's J2c fence throws
+        // `superseded`; the flow's commit re-runs G1 and refuses stale (#234's answer, which the
+        // adapter turns into `joinDenied`). The outcome is the same.
+        #expect(olderAnswer == (path == .drive ? "threw \(JoinError.superseded)" : "refusedStale"), "older \(olderAnswer)")
+        #expect(newerAnswer == "\(JoinDecision.allow(playerID: PlayerID("P")))", "newer \(newerAnswer)")
+        #expect(log == ["join:P:kb", "leave:P:kb", "join:P:n"], "\(log)")
+        #expect(await keeper.playerCount() == 1)
+        if path == .flow {
+            #expect(await keeper.testPort.joinAttemptMarks().isEmpty, "a mark outlived the attempts")
+            #expect(await keeper.testPort.heldJoinPlaces().isEmpty, "a place outlived the refused join")
+            #expect(await keeper.joinFlowRowCountForCase() == 0)
+        }
     }
 
     /// Review's G3 question on #1278 (rev 0.5.19, case 7f): a join that requests X and that
