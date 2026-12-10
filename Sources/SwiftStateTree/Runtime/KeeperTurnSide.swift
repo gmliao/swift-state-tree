@@ -44,6 +44,13 @@ package struct TurnOutputs {
         effects.append(.action(action))
     }
 
+    /// Appends `other`'s staged effects after this one's, in their staging order: a flow
+    /// entry's own staging, appended to the step's outputs when the entry committed (#954 plan
+    /// §7.5, the maintainer's #159 (a)).
+    package mutating func append(_ other: consuming TurnOutputs) {
+        effects.append(contentsOf: other.takeAll())
+    }
+
     /// Removes and returns every staged effect, in staging order.
     fileprivate mutating func takeAll() -> [TurnEffect] {
         defer { effects.removeAll(keepingCapacity: false) }

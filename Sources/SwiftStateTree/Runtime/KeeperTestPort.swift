@@ -44,6 +44,42 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         return await core.noteForHarness(.heldRuns(delta))
     }
 
+    /// #954 F: runs a test flow's `command` in a core step, stepped before the send returns
+    /// (`KeeperInput.flowForTesting`). The flows are the ones the keeper was built with
+    /// (`LandKeeper.init(flowTesting:)`).
+    func flow(_ command: KeeperFlowTestCommand) async {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        await Self.send(.flowForTesting(command), on: core)
+    }
+
+    /// Starts the core and sends `input` on the core's executor.
+    private static func send(_ input: KeeperInput, on core: isolated LiveLandTurns) {
+        core.startOwned()
+        core.sendNoted(input)
+    }
+
+    private static func start(_ core: isolated LiveLandTurns) {
+        core.startOwned()
+    }
+
+    /// #954 F: begins a test flow with this call as its caller, and returns the flow's answer
+    /// when it ends.
+    func calledFlow(definition: Int, value: any FlowValue) async throws -> KeeperReply {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        await Self.start(core)
+        return try await core.callNoted(.flowForTesting(.beginCalled(definition: definition, value: value)), cancellation: .ignoresCancel)
+    }
+
+    /// #954 F: whether a flow entry has the keeper's frame lent now, read between steps.
+    func flowFrameLent() async -> Bool {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        return await Self.flowFrameLent(core)
+    }
+
+    private static func flowFrameLent(_ core: isolated LiveLandTurns) -> Bool {
+        core.core.read { $0.flowFrameLent }
+    }
+
     /// Calls `hook` in the step that parks a settle wait (tests of the harness itself).
     package func onSettleWaitParked(_ hook: (@Sendable () -> Void)?) async {
         guard let core = keeper.liveTurns else { return }

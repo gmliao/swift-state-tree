@@ -15,12 +15,46 @@ enum KeeperFlowStep: Sendable {
     case result(FlowSeam, Result<any FlowValue, any Error>)
 }
 
+/// Tests only (#954 F): `KeeperInput.flowForTesting`'s command.
+enum KeeperFlowTestCommand: Sendable {
+    /// Begins the definition at `definition` with `value` and no caller, in a flow frame.
+    case begin(definition: Int, value: any FlowValue)
+    /// Begins it with the input's caller, which the flow answers (a gate's wait parks a caller).
+    case beginCalled(definition: Int, value: any FlowValue)
+    /// Releases every flow wait (`flowRelease`), so each parked instance resumes.
+    case releaseAll
+}
+
 /// The keeper's actor is its flows' fence host (#1227): workers act through the engine's fenced
 /// acts. No keeper flow's worker gets an access yet (`Access` is `Never`).
 extension LiveLandTurns: FlowFenceHost {}
 
+/// The keeper's frame for a flow entry (#954 plan §7.5, the maintainer's F): what a link body
+/// reaches besides the model. It holds the step's turn side, moved in by `consume` for the
+/// entry's length (rev 0.5.12, P22: `KeeperTurnSide` has no cheap empty value, so it is moved,
+/// not swapped), and the flow's own staging, fresh per entry (#159 (a)). The step's outputs are
+/// never lent: `withFlowFrame` appends the staging to them when the entry committed and drops it
+/// when the entry settled.
+struct KeeperFlowFrame {
+    var held: KeeperTurnSide?
+    /// The flow's own staging: what this entry's links stage.
+    var outputs = TurnOutputs()
+
+    init(held: consuming KeeperTurnSide) {
+        self.held = held
+    }
+
+    /// The side, in place: a link body reads and writes `frame.side`.
+    var side: KeeperTurnSide {
+        _read { yield held! }
+        _modify { yield &held! }
+    }
+}
+
 // The `FlowHost` conformance is on the declaration, with `@TurnMachine` (KeeperModel.swift).
 extension KeeperModel {
+    typealias Frame = KeeperFlowFrame
+
     /// Built once with the behavior (`KeeperBehavior.flowDefinitions`), so a link body reaches
     /// the land's operations and the turn side through what it captured, not through the model.
     static func flowDefinitions(_ behavior: KeeperBehavior) -> [FlowDefinition<KeeperModel>] { behavior.flowDefinitions }

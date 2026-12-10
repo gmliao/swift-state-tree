@@ -836,6 +836,33 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         )
     }
 
+    /// Tests only (#954 F, Review r0 on #1260): a live keeper with flow definitions, which no
+    /// production land declares until the join's flow (5b-2). Loops off; the initialization
+    /// starts eagerly, as on the live inits.
+    init(
+        flowTesting definition: LandDefinition<State>,
+        initialState: State,
+        flowDefinitions: [FlowDefinition<KeeperModel>]
+    ) {
+        self.init(
+            building: definition,
+            resolverServices: nil,
+            initialState: initialState,
+            mode: .live,
+            reevaluationSource: nil,
+            payloadDecoders: .jsonOnly,
+            reevaluationSink: nil,
+            services: LandServices(),
+            enableLiveStateHashRecording: false,
+            autoStartLoops: false,
+            enableLoopPhaseOffset: false,
+            landID: nil,
+            transport: nil,
+            logger: nil,
+            flowDefinitions: flowDefinitions
+        )
+    }
+
     /// The designated init, private (K2-3, decision A): a live keeper comes from the live inits
     /// above, a re-evaluation keeper only from `init(reevaluating:…)`, the runner's shape with no
     /// transport and no loops. So no keeper reaches the actor body's live-shaped members a
@@ -855,7 +882,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         landID: String?,
         transport: LandKeeperTransport?,
         logger: Logger?,
-        startsInitialization: Bool = true
+        startsInitialization: Bool = true,
+        flowDefinitions: [FlowDefinition<KeeperModel>] = []
     ) {
         precondition(mode == .live || (transport == nil && !autoStartLoops),
                      "LandKeeper: a re-evaluation keeper has no transport and runs no loops (K2-3, decision A)")
@@ -964,7 +992,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             payloadDecoders: payloadDecoders,
             logger: resolvedLogger,
             reevaluationRecorder: reevaluationRecorder,
-            reentrySentinel: KeeperReentrySentinel()
+            reentrySentinel: KeeperReentrySentinel(),
+            flowDefinitions: flowDefinitions
         )
 
         // Initialize source if in re-evaluation mode
@@ -5828,6 +5857,11 @@ extension KeeperModel {
         appliedInputs: Bool = false,
         _ call: (KeeperModel, KeeperTurnSide) -> Answer
     ) -> KeeperCallOutcome<Answer> {
+        // #954 plan §7.5, handler-principles rule 6: no link body makes an effectful port call.
+        // A call the commit needs is made by the host after the entry, in the same step.
+        // A release build traps too: the check is one Bool read, and a port call that re-enters
+        // the keeper with a flow's effects staged but not committed is a correctness bug.
+        precondition(!flowFrameLent, "#954 rule 6 (handler-principles.md): callOut from a flow link body; the host makes the call after the entry")
         let before = behavior.reentrySentinel.reentryViolations
         side.flush(&outputs)
         guard behavior.reentrySentinel.reentryViolations == before else {

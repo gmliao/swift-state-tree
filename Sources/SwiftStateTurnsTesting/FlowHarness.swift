@@ -48,6 +48,9 @@ package enum FlowHarness {
         package let claims: FlowScope?
         /// What a `.validate` link's apply acquires (`acquires:`), when the link was accepted.
         package let acquires: String?
+        /// The host's frame after the link (plan §7.5): the frame the caller passed, with the
+        /// link's writes. `FlowNoFrame()` for a frameless host.
+        package let frame: M.Frame
     }
 
     /// Runs the link named `link` of `flow` once, synchronously, against `model`, as the engine
@@ -71,6 +74,15 @@ package enum FlowHarness {
     /// aren't checked to be distinct, and running the first of two would run the wrong link.
     package static func run<M: FlowHost>(
         _ flow: FlowDefinition<M>, link name: String, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
+    ) -> LinkRun<M> where M.Frame == FlowNoFrame {
+        run(flow, link: name, model: model, frame: FlowNoFrame(), carried: carried, ctx: ctx)
+    }
+
+    /// `run(_:link:model:carried:ctx:)` for a host with a frame (plan §7.5): the link's closures
+    /// get `frame`, `borrowing` before the decision and `inout` in `apply`, and the run returns
+    /// it with the link's writes (`LinkRun.frame`).
+    package static func run<M: FlowHost>(
+        _ flow: FlowDefinition<M>, link name: String, model: M, frame: M.Frame, carried: any FlowValue, ctx: FlowGateWake = .first
     ) -> LinkRun<M> {
         let named = flow.links.indices.filter { flow.links[$0].name == name }
         guard let index = named.first else {
@@ -79,17 +91,18 @@ package enum FlowHarness {
         guard named.count == 1 else {
             fatalError("FlowHarness: flow \(flow.name) has \(named.count) links named \(name) (at \(named)); name the link by its phase")
         }
-        return run(flow, at: index, model: model, carried: carried, ctx: ctx)
+        return run(flow, at: index, model: model, frame: frame, carried: carried, ctx: ctx)
     }
 
     /// The link at `index`, run once (`run(_:link:model:carried:ctx:)`).
     private static func run<M: FlowHost>(
-        _ flow: FlowDefinition<M>, at index: Int, model: M, carried: any FlowValue, ctx: FlowGateWake
+        _ flow: FlowDefinition<M>, at index: Int, model: M, frame: M.Frame, carried: any FlowValue, ctx: FlowGateWake
     ) -> LinkRun<M> {
         let link = flow.links[index]
         var model = model
+        var frame = frame
         func done(_ outcome: LinkOutcome<M>, claims: FlowScope? = nil, acquires: String? = nil) -> LinkRun<M> {
-            LinkRun(outcome: outcome, model: model, claims: claims, acquires: acquires)
+            LinkRun(outcome: outcome, model: model, claims: claims, acquires: acquires, frame: frame)
         }
         func decided(_ result: Result<any FlowValue, any Error>, claims: FlowScope? = nil, hold: String? = nil) -> LinkRun<M> {
             switch result {
@@ -101,21 +114,21 @@ package enum FlowHarness {
         if index == 0, let wrong = flow.call?.mismatch(carried, link: 0) { return done(.mismatch(wrong)) }
         switch link {
         case .apply(_, let apply):
-            return done(.next(apply(&model, carried)))
+            return done(.next(apply(&model, &frame, carried)))
         case .validate(_, let supersedes, let acquires, let decision):
             // The harness's own answer past the first link: the engine traps on this value.
             if let wrong = decision.input?.mismatch(carried, link: index) { return done(.mismatch(wrong)) }
             // The scope comes from the link's input; the engine claims it only when the link
             // accepts (#1182), so a refusal claims nothing.
             let claims = supersedes?(carried)
-            return decided(decision.run(&model, carried), claims: claims, hold: acquires)
+            return decided(decision.run(&model, &frame, carried), claims: claims, hold: acquires)
         case .prepare(_, let deadline, _, let prepare, _, let decision):
-            guard case .result(let resolved) = ctx else { return done(.request(prepare(model, carried), deadline: deadline)) }
+            guard case .result(let resolved) = ctx else { return done(.request(prepare(model, frame, carried), deadline: deadline)) }
             if let wrong = decision.input?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
-            return decided(decision.run(&model, resolved))
+            return decided(decision.run(&model, &frame, resolved))
         case .gate(_, _, let resolves, _, let body):
             if case .result(let resolved) = ctx, let wrong = resolves?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
-            switch body(model, carried, ctx) {
+            switch body(model, frame, carried, ctx) {
             case .open(let value): return done(.next(value))
             case .wait(let key, let timeout): return done(.wait(key, timeout: timeout))
             case .request(let request, let deadline): return done(.request(request, deadline: deadline))
@@ -133,12 +146,19 @@ package enum FlowHarness {
     /// A label the flow doesn't have is fatal, naming the flow's links.
     package static func run<M: FlowHost, Origin, Call>(
         _ flow: TypedFlow<M, Origin, Call>, _ link: String, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
+    ) -> LinkRun<M> where M.Frame == FlowNoFrame {
+        run(flow, link, model: model, frame: FlowNoFrame(), carried: carried, ctx: ctx)
+    }
+
+    /// The typed run for a host with a frame (plan §7.5).
+    package static func run<M: FlowHost, Origin, Call>(
+        _ flow: TypedFlow<M, Origin, Call>, _ link: String, model: M, frame: M.Frame, carried: any FlowValue, ctx: FlowGateWake = .first
     ) -> LinkRun<M> {
         let definition = flow.definition
         guard let index = definition.links.firstIndex(where: { $0.name == link }) else {
             fatalError("FlowHarness: \(link) isn't a link of flow \(definition.name); its links are \(definition.links.map(\.name))")
         }
-        return run(definition, at: index, model: model, carried: carried, ctx: ctx)
+        return run(definition, at: index, model: model, frame: frame, carried: carried, ctx: ctx)
     }
 
     /// What is wrong with a flow host's model after a run that ended every flow (a test's last

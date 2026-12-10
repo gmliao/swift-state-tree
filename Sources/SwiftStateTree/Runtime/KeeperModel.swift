@@ -24,6 +24,9 @@ struct KeeperModel: FlowHost {
     var flows: FlowTable<KeeperModel> = FlowTable<KeeperModel>()
     /// The `.inputTurn` results appended and not yet taken by their turn (#954, MF-4).
     var flowPendingInputTurns: [UInt64] = []
+    /// The flow engine has a frame lent (`withFlowFrame`): a link body is running, and `callOut`
+    /// traps (#954 plan §7.5, rule 6).
+    var flowFrameLent: Bool = false
     /// Mints `KeeperPlayerEntry.generation`: every insert of a player entry gets a new one.
     var entryGenerations: EpochCounter = EpochCounter()
     /// Places reserved for duplicate logins that are between their cap check and their insert
