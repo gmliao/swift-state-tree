@@ -116,7 +116,8 @@ set -euo pipefail
 # the reason each may.
 ISOLATED_BOUNDARIES='
 Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift 7 the keeper calls the adapter inside its turn (the settle phase, and the in-step admission and the in-step retirement of a turn core included), on their shared executor
-Sources/SwiftStateTreeTransport/TransportAdapter.swift 3 the adapter submits sync streams into its keeper, on their shared executor
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 5 the adapter submits sync streams into its keeper, and a flow worker act (B2-1) asks its keeper for a sync ticket and a sync turn, on their shared executor
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift 2 the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter
 Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
 '

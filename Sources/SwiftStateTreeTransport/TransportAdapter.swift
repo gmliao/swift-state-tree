@@ -115,6 +115,8 @@ package actor TransportAdapter: TransportDelegate {
     /// until B2, so nothing steps it yet. It runs on the keeper's executor (`unownedExecutor`), and
     /// its limits are the keeper core's (`LiveLandTurns`).
     package let core: TurnCore<AdapterMachine>
+    /// The core's behavior: the adapter's flows (B2-1, `TransportAdapter+Flows.swift`).
+    let flowBehavior: AdapterFlowBehavior
 
     /// How this adapter plans its syncs, for the record header (`ReevaluationSyncConfig`).
     public nonisolated var syncConfigForRecord: ReevaluationSyncConfig {
@@ -163,6 +165,7 @@ package actor TransportAdapter: TransportDelegate {
     /// (tests).
     func installHolds(_ hook: (@Sendable (TransportAdapterHoldPoint) async -> Void)?) {
         holds.install(hook)
+        flowBehavior.holds.install(hook)
     }
 
     /// Whether a test forces the in-turn back-pressure check on.
@@ -211,10 +214,6 @@ package actor TransportAdapter: TransportDelegate {
     var warnedNoCloseSession = false
     /// Sync phases skipped before they plan (see `SyncSkipCounts`).
     var syncSkips = SyncSkipCounts()
-    /// Sync Tasks this adapter started in the background (the delayed repair, the lag timer's
-    /// request), by id, until they finish: `waitForBackgroundSyncsForTesting` awaits them.
-    var backgroundSyncTasks: [UInt64: Task<Void, Never>] = [:]
-    var nextBackgroundSyncTaskID: UInt64 = 0
     /// `landID` for the outbound extension's logs.
     var landIDForOutbound: String { landID }
     /// Logger for the outbound extension.
@@ -416,8 +415,6 @@ package actor TransportAdapter: TransportDelegate {
     /// and requests a sync on a land without periodic sync; the plan does the rest.
     private var syncLagTimer: Task<Void, Never>?
     private var syncLagTimerEpoch: UInt64 = 0
-    /// The epoch of the timer pass whose requested sync hasn't run yet (one per epoch).
-    private var syncLagTimerSyncRequestedEpoch: UInt64?
     package private(set) var syncLagTimerSyncRequests = 0
     /// The timer's period; tests shorten it.
     package var syncLagTimerInterval: Duration = .milliseconds(250)
@@ -1096,8 +1093,10 @@ package actor TransportAdapter: TransportDelegate {
         self.stateType = State.self
         // The keeper core's limits (`LandTurnCoreLimits`). B1's core reads no clock; B2's lag does
         // (plan §3, S5), so a test passes its clock here.
+        let flowBehavior = AdapterFlowBehavior(followUpDelay: Self.syncFailedPlanFollowUpDelay)
+        self.flowBehavior = flowBehavior
         self.core = TurnCore(
-            AdapterMachine(), queueLimit: LandTurnCoreLimits.queueLimit,
+            machine: AdapterMachine(), behavior: flowBehavior, queueLimit: LandTurnCoreLimits.queueLimit,
             maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock
         )
         self.authenticatesPlayers = authenticatesPlayers
@@ -3971,17 +3970,6 @@ package actor TransportAdapter: TransportDelegate {
         _ = await keeper.syncTurnNow(via: self, reason: .syncNow, ticket: nil)
     }
 
-    /// Starts `body` as a background sync Task and keeps its handle until it finishes.
-    private func startBackgroundSync(_ body: @escaping @Sendable (TransportAdapter) async -> Void) {
-        let id = nextBackgroundSyncTaskID
-        nextBackgroundSyncTaskID += 1
-        // The Task runs on this actor after this turn, so the handle is stored before it ends.
-        backgroundSyncTasks[id] = Task {
-            await body(self)
-            self.backgroundSyncTasks[id] = nil
-        }
-    }
-
     /// Tests: returns once no background sync task is left (the delayed repair, or the lag
     /// timer's request) and the keeper has no requested sync work pending (a writer-drain
     /// retry, a join-sync turn, a requested turn after a turn). The
@@ -3990,8 +3978,9 @@ package actor TransportAdapter: TransportDelegate {
     /// cancelled (a test bounds it with `withinHangBound`).
     package func waitForBackgroundSyncsForTesting() async {
         while !Task.isCancelled {
-            if let task = backgroundSyncTasks.values.first {
-                await waitCancellablyForTesting(task)
+            // A background sync is a flow on the adapter's core (B2-1): its end is its retirement.
+            if hasLiveBackgroundSyncs {
+                await waitForBackgroundIdleForTesting()
                 continue
             }
             if await keeper.hasRequestedSyncWorkForTesting {
@@ -4002,21 +3991,15 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
-    /// Tests: awaits `task`, or returns early when the caller's task is cancelled (awaiting an
-    /// unstructured task's value alone doesn't end on cancellation).
-    private func waitCancellablyForTesting(_ task: Task<Void, Never>) async {
-        let once = TestingResumeOnce()
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                once.install(continuation)
-                Task {
-                    await task.value
-                    once.resume()
-                }
-            }
-        } onCancel: {
-            once.resume()
-        }
+    /// The keeper's sync ticket for this adapter, in the adapter's segment (they share an
+    /// executor): a flow worker's act (`AdapterAccess`).
+    func keeperSyncTurnTicket() -> SyncTurnTicket? {
+        keeper.assumeIsolated { $0.syncTurnTicket(via: self) }
+    }
+
+    /// One sync-only keeper turn under `ticket`, in the adapter's segment: a flow worker's act.
+    func keeperSyncTurnNow(reason: SyncTurnReason, ticket: SyncTurnTicket) -> InTurnSyncResult {
+        keeper.assumeIsolated { $0.syncTurnNow(via: self, reason: reason, ticket: ticket) }
     }
 
     /// One requested sync-only turn on the keeper, through this adapter (in-turn only).
@@ -4033,16 +4016,11 @@ package actor TransportAdapter: TransportDelegate {
         await keeper.waitForRequestedSyncTurnsForTesting()
     }
 
+    /// A behind-commit repair: a flow on the adapter's core (`AdapterFlows.repair`, B2-1). The
+    /// ticket is taken before the delay, so a repair armed under an older binding retires
+    /// without a turn.
     private func startDelayedFollowUpSync() {
-        startBackgroundSync { adapter in
-            // The ticket is taken before the delay, so a repair armed under an older binding
-            // retires without a turn.
-            let ticket = await adapter.keeper.syncTurnTicket(via: adapter)
-            try? await safeTaskSleep(for: Self.syncFailedPlanFollowUpDelay)
-            await adapter.holds.at(.failedPlanFollowUp)
-            guard let ticket else { return }
-            _ = await adapter.keeper.syncTurnNow(via: adapter, reason: .behindCommitRepair, ticket: ticket)
-        }
+        send(.repair)
     }
 
     /// Sync cycles skipped so far (tests and diagnostics, such as a benchmark checking that every
@@ -4176,6 +4154,8 @@ package actor TransportAdapter: TransportDelegate {
     private func startSyncLagTimerIfNeeded() {
         guard syncLagTimer == nil, !syncLagPolicy.decisionsOff else { return }
         syncLagTimerEpoch += 1
+        // A new epoch: an older epoch's lag sync ends, so its worker acts on nothing.
+        send(.endLagSyncs)
         let epoch = syncLagTimerEpoch
         let interval = syncLagTimerInterval
         syncLagTimer = Task { [weak self] in
@@ -4303,6 +4283,7 @@ package actor TransportAdapter: TransportDelegate {
         syncLagTimer?.cancel()
         syncLagTimer = nil
         syncLagTimerEpoch += 1
+        send(.endLagSyncs)
     }
 
     /// One timer pass, synchronous. Returns whether the timer goes on. It decides with the same
@@ -4328,14 +4309,11 @@ package actor TransportAdapter: TransportDelegate {
                 wantsSync = true
             }
         }
-        // The mark is the epoch of the pass that set it: a pass of a newer epoch requests even
-        // while an older callback is held, and a stale callback clears only its own mark.
-        if wantsSync, !keeper.hasPeriodicSync, syncLagTimerSyncRequestedEpoch != epoch {
-            syncLagTimerSyncRequestedEpoch = epoch
+        // One request in flight per epoch: a live lag sync of this epoch (`AdapterFlows.lagSync`).
+        // A pass of a newer epoch requests while an older one's worker is still held.
+        if wantsSync, !keeper.hasPeriodicSync, !lagSyncLive(epoch: epoch) {
             syncLagTimerSyncRequests += 1
-            startBackgroundSync { adapter in
-                await adapter.runSyncLagTimerSync(epoch: epoch)
-            }
+            send(.lagSync(epoch: epoch))
         }
         return true
     }
@@ -4347,66 +4325,14 @@ package actor TransportAdapter: TransportDelegate {
         syncLagTimerPass(epoch: syncLagTimerEpoch)
     }
 
-    private func runSyncLagTimerSync(epoch: UInt64) async {
-        syncLagTimerSyncsInFlight[epoch, default: 0] += 1
-        defer {
-            if syncLagTimerSyncRequestedEpoch == epoch { syncLagTimerSyncRequestedEpoch = nil }
-            endSyncLagTimerSync(epoch: epoch)
-        }
-        // A stale callback (the timer restarted since it was armed) takes no ticket, so it can't
-        // bind a requester on a keeper never attached.
-        guard epoch == syncLagTimerEpoch else { return }
-        let ticket = await keeper.syncTurnTicket(via: self)
-        await holds.at(.syncLagTimerSync)
-        // The timer restarted meanwhile (a new epoch): this callback is stale.
-        guard epoch == syncLagTimerEpoch else { return }
-        guard let ticket else { return }
-        _ = await keeper.syncTurnNow(via: self, reason: .lagTimer, ticket: ticket)
-    }
-
-    /// Lag timer callbacks running, by the epoch that armed them (an entry is removed at 0).
-    private var syncLagTimerSyncsInFlight: [UInt64: Int] = [:]
-    /// Test waiters, by id, for the callbacks of one epoch to return.
-    private var syncLagTimerSyncWaitersForTesting: [Int: (epoch: UInt64, continuation: CheckedContinuation<Void, Never>)] = [:]
-    private var nextSyncLagTimerSyncWaiterForTesting = 0
-
-    private func endSyncLagTimerSync(epoch: UInt64) {
-        let left = (syncLagTimerSyncsInFlight[epoch] ?? 1) - 1
-        syncLagTimerSyncsInFlight[epoch] = left > 0 ? left : nil
-        guard left <= 0, !syncLagTimerSyncWaitersForTesting.isEmpty else { return }
-        for (id, waiter) in syncLagTimerSyncWaitersForTesting where waiter.epoch == epoch {
-            syncLagTimerSyncWaitersForTesting.removeValue(forKey: id)
-            waiter.continuation.resume()
-        }
-    }
-
-    /// Tests: the lag timer's current epoch (a callback armed now carries it).
     package var syncLagTimerEpochForTesting: UInt64 { syncLagTimerEpoch }
 
     /// Tests: returns once no lag timer callback of `epoch` is running (at once if none is), or
     /// when its task is cancelled (a test bounds it with `withinHangBound`).
     package func waitForSyncLagTimerSyncsForTesting(epoch: UInt64) async {
-        guard syncLagTimerSyncsInFlight[epoch] != nil else { return }
-        let id = nextSyncLagTimerSyncWaiterForTesting
-        nextSyncLagTimerSyncWaiterForTesting += 1
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if Task.isCancelled || syncLagTimerSyncsInFlight[epoch] == nil {
-                    continuation.resume()
-                    return
-                }
-                syncLagTimerSyncWaitersForTesting[id] = (epoch, continuation)
-            }
-        } onCancel: {
-            Task { await self.cancelSyncLagTimerSyncWaiterForTesting(id) }
-        }
+        _ = try? await sendAndWait(.awaitLagSyncRetired(epoch: epoch), cancellation: .cancelsCall)
     }
 
-    private func cancelSyncLagTimerSyncWaiterForTesting(_ id: Int) {
-        syncLagTimerSyncWaitersForTesting.removeValue(forKey: id)?.continuation.resume()
-    }
-
-    /// Sessions with lag state (tests).
     package var syncLagTrackedSessionCount: Int { syncLag.count }
 
     /// The newest sequence in a session's FIFO, nil when it is empty or untracked (tests).
@@ -7445,30 +7371,3 @@ extension TransportAdapter {
     }
 }
 
-/// Tests: resumes a continuation once, from whichever comes first. A `resume()` before
-/// `install` resumes the continuation as soon as it is installed.
-private final class TestingResumeOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Never>?
-    private var resumed = false
-
-    func install(_ continuation: CheckedContinuation<Void, Never>) {
-        lock.lock()
-        if resumed {
-            lock.unlock()
-            continuation.resume()
-            return
-        }
-        self.continuation = continuation
-        lock.unlock()
-    }
-
-    func resume() {
-        lock.lock()
-        resumed = true
-        let continuation = self.continuation
-        self.continuation = nil
-        lock.unlock()
-        continuation?.resume()
-    }
-}

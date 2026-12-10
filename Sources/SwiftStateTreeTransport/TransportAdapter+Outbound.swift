@@ -226,9 +226,8 @@ extension TransportAdapter {
         await outboundWriter.waitForIdle()
     }
 
-    /// Tests only: waits until no background sync work is left: every Task the adapter started
-    /// (`backgroundSyncTasks`: the delayed repair, the lag timer's request) has finished,
-    /// including any it started in turn, the keeper's requested sync work is done, and the
+    /// Tests only: waits until no background sync work is left: every flow the adapter began
+    /// (the delayed repair, the lag timer's request) has ended, including any it began in turn, the keeper's requested sync work is done, and the
     /// outbound writer has handed every frame to the transport.
     /// Every round awaits a real completion (a Task, the writer's sync-cycle drain, the outbound
     /// drain); `timeout` is only a backstop and returns `false`. Syncs the caller started itself
@@ -238,8 +237,8 @@ extension TransportAdapter {
     func waitForSyncQuiescenceForTesting(timeout: Duration = .seconds(5)) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while true {
-            if let task = backgroundSyncTasks.values.first {
-                guard await Self.completes(by: deadline, { await task.value }) else { return false }
+            if hasLiveBackgroundSyncs {
+                guard await Self.completes(by: deadline, { await self.waitForBackgroundIdleForTesting() }) else { return false }
                 continue
             }
             // The keeper's requested sync work (#546 L2a): a writer-drain retry, a join-sync turn,
@@ -251,7 +250,7 @@ extension TransportAdapter {
             let writer = outboundWriter
             guard await Self.completes(by: deadline, { await writer.waitForSyncCycleDrain() }) else { return false }
             guard await waitForOutboundDrain(timeout: max(.zero, deadline - ContinuousClock.now)) else { return false }
-            if backgroundSyncTasks.isEmpty, !(await keeperHasRequestedSyncWorkForTesting()) { return true }
+            if !hasLiveBackgroundSyncs, !(await keeperHasRequestedSyncWorkForTesting()) { return true }
         }
     }
 
