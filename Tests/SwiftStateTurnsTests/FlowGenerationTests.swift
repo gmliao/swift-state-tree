@@ -440,4 +440,40 @@ struct FlowGenerationTests {
         #expect(failed.count == 1)
         await actor.send(.end)
     }
+    @Test("PR B: a begin admitted before a move steps after it (parked behind a held key) and ends at its begin with the admission's generation")
+    func beginAdmittedBeforeTheBumpEndsAtItsBegin() async throws {
+        let failed = Count()
+        let actor = FlowProbeActor([definition([intake(), insert()], commitLink: 1, failed: failed)])
+        await actor.send(.holdLand("hold"))
+        try #require(await actor.fixture.reach("at hold"))
+        let task = Task { try await actor.sendAndWait(.beginHeld(definition: 0, value: 7), cancellation: .ignoresCancel) }
+        // Parked: the begin hasn't stepped.
+        try #require(await waitForParked(actor))
+        await moveEpoch(actor, sweeps: true)
+        actor.fixture.open("hold")
+        #expect(await answer(task) == ended(0, 1))
+        #expect(await actor.committed == [], "the begin admitted before the move ran its links")
+        #expect(await actor.reservations == 0)
+        #expect(failed.count == 0)
+        await actor.send(.end)
+    }
+
+    @Test("PR B: a begin admitted after a move is stamped with the moved generation and runs")
+    func beginAdmittedAfterTheBumpRuns() async throws {
+        let actor = FlowProbeActor([definition([intake(), insert()], commitLink: 1)])
+        await actor.send(.holdLand("hold"))
+        try #require(await actor.fixture.reach("at hold"))
+        await moveEpoch(actor, sweeps: true)
+        let task = Task { try await actor.sendAndWait(.beginHeld(definition: 0, value: 7), cancellation: .ignoresCancel) }
+        try #require(await waitForParked(actor))
+        actor.fixture.open("hold")
+        #expect(await answer(task) == "success 7")
+        #expect(await actor.committed == [7])
+        await actor.send(.end)
+    }
+}
+
+/// Whether an input parked within the hang bound (the core's diagnostic opens "park #n").
+private func waitForParked(_ actor: FlowProbeActor) async -> Bool {
+    await actor.fixture.reach("park #1")
 }

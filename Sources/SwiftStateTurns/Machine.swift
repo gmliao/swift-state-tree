@@ -53,6 +53,18 @@ public protocol TurnMachine: Sendable {
     /// a mail stepped in between must not change it (debug builds check). A `.normal` case's
     /// hold, scope and token may depend on state; they are read after the mailbox.
     func inputPolicy(for input: Input) -> InputPolicy<Key>
+    /// What the core stamps on `input` when it admits it (#1266): read before the admission's
+    /// policy branch, on every path (stepped at once, parked, or later out of the deferred
+    /// queue), and kept with a parked input, so the input's step sees the value from its
+    /// admission (`Turn.admission`), not from its step. Synchronous, pure and model-only.
+    /// Default: nil. A flow host's default is built from `flowBeginTarget(for:)`.
+    ///
+    /// What "admitted" means: the core reads the stamp where it decides the input's path, after
+    /// the hop onto the actor. A send made while the machine is borrowed (inside a step or a
+    /// segment) waits in the deferred queue unread and is stamped when the batch admits it; a
+    /// mail and an input a step queues behind a key (`Turn.queue`) aren't admitted at all, so
+    /// they carry no stamp, and a begin in their step reads the value then.
+    func admissionStamp(for input: Input, _ behavior: Behavior) -> AdmissionStamp?
     mutating func handle(_ input: Input, _ turn: inout Turn<Self>)
     /// A request closed without its completion. Default: nothing.
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<Self>)
@@ -80,6 +92,7 @@ public protocol TurnMachine: Sendable {
 
 extension TurnMachine {
     @inlinable public func inputPolicy(for input: Input) -> InputPolicy<Key> { .normal(waitsFor: nil, belongsTo: nil) }
+    @inlinable public func admissionStamp(for input: Input, _ behavior: Behavior) -> AdmissionStamp? { nil }
     @inlinable public mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<Self>) {}
     @inlinable public mutating func handleLateResult(_ input: Input, _ turn: inout Turn<Self>) {}
 }
@@ -109,3 +122,14 @@ extension TurnMachine where Mail == Never {
 /// only in the module that declares it: there its step path is specialized.
 @attached(extension, conformances: TurnMachine, names: named(_turnMachineCheck))
 public macro TurnMachine(instantiatedInModule: Bool = false) = #externalMacro(module: "SwiftStateTurnsMacros", type: "TurnMachineMacro")
+
+/// A value the core read from the machine when it admitted an input (#1266): `tag` names what it
+/// belongs to (for a flow host, the definition the input begins), `value` the machine's value then.
+public struct AdmissionStamp: Sendable, Hashable {
+    public let tag: Int
+    public let value: UInt64
+    @inlinable public init(tag: Int, value: UInt64) {
+        self.tag = tag
+        self.value = value
+    }
+}

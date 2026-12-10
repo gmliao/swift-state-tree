@@ -65,8 +65,12 @@ struct Parked<M: TurnMachine> {
     @usableFromInline var token: WithdrawToken?
     /// Queued by a step (`Turn.queue`): `close`, scopes and the queue limit don't apply.
     @usableFromInline var pinned: Bool
+    /// The stamp from its admission (#1266): its step reads this, not a fresh one.
+    @usableFromInline var admission: AdmissionStamp?
 
-    @inlinable init(input: M.Input, caller: InputID?, scope: M.Key?, token: WithdrawToken?, pinned: Bool = false) {
+    @inlinable init(input: M.Input, caller: InputID?, scope: M.Key?, token: WithdrawToken?, pinned: Bool = false,
+                    admission: AdmissionStamp? = nil) {
+        self.admission = admission
         self.input = input
         self.caller = caller
         self.scope = scope

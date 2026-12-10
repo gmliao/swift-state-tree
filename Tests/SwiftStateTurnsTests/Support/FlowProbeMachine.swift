@@ -77,6 +77,10 @@ struct FlowProbeMachine: FlowHost {
     enum Input: Sendable {
         /// A normal call: begins `definition` with `value`, the call's caller as its caller.
         case begin(definition: Int, value: Int)
+        /// `begin` that parks behind `.land` while it is held (#1266: stamped at its admission).
+        case beginHeld(definition: Int, value: Int)
+        /// Holds `.land` with a `.block(gate)` request until the gate opens.
+        case holdLand(String)
         /// A begin as a control input: it still steps after `.end` (the core takes control inputs
         /// after `endAll`), so a test can begin a flow on an ended core.
         case beginControl(definition: Int, value: Int)
@@ -162,6 +166,7 @@ struct FlowProbeMachine: FlowHost {
     func inputPolicy(for input: Input) -> InputPolicy<ProbeKey> {
         switch input {
         case .begin, .call: return .normal(waitsFor: nil, belongsTo: nil)
+        case .beginHeld: return .normal(waitsFor: .land, belongsTo: nil)
         default: return .control
         }
     }
@@ -173,6 +178,12 @@ struct FlowProbeMachine: FlowHost {
             turn.behavior.board.event("begun")
         case .beginControl(let definition, let value):
             flowBegin(definition, caller: turn.input, value: value, &turn)
+        case .beginHeld(let definition, let value):
+            flowBegin(definition, caller: turn.input, value: value, &turn)
+            turn.behavior.board.event("begun held")
+        case .holdLand(let gate):
+            turn.start(.land)
+            turn.request(.block(gate), for: .land, holding: .untilRequestCloses(.land, deadline: .seconds(1000)))
         case .beginCancelled(let value):
             guard let caller = turn.input else { return }
             turn.behavior.board.cancel(caller)
@@ -271,6 +282,14 @@ struct FlowProbeMachine: FlowHost {
         switch mail {
         case .drain: draining = true
         case .end: flowEndAll(&turn)
+        }
+    }
+
+    /// #1266: the begin inputs name their definition, so the core stamps them at admission.
+    func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? {
+        switch input {
+        case .begin(let definition, let value), .beginHeld(let definition, let value): (definition, value)
+        default: nil
         }
     }
 

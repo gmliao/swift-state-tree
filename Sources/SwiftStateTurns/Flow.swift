@@ -1061,6 +1061,10 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     mutating func flowAppendInputTurn(_ sequence: UInt64)
     /// Takes the appended inputs not yet taken by their turn: the end drops them (MF-4).
     mutating func flowTakePendingInputTurns() -> [UInt64]
+    /// The definition `input` begins and the value it begins it with, or nil (#1266). The core's
+    /// admission reads it (`admissionStamp`), so it is pure and model-only, as `inputPolicy` is.
+    /// Default: nil, and no input is stamped.
+    func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)?
 }
 
 /// What one engine step asked for in part 1, done in part 3 (or settled).
@@ -1190,6 +1194,21 @@ enum FlowExitKind {
 // MARK: - Entry points: each is one engine step in three parts (§4.8)
 
 extension FlowHost {
+    package func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? { nil }
+
+    /// A flow host's admission stamp (#1266): the generation of the fenced definition `input`
+    /// begins, read when the core admits it. The begin compares it with the value in its own
+    /// step, so a begin admitted before a bump ends at its begin even when it steps after it
+    /// (it was parked, or the bump was a control input that stepped first).
+    package func admissionStamp(for input: Input, _ behavior: Behavior) -> AdmissionStamp? {
+        guard let target = flowBeginTarget(for: input) else { return nil }
+        let definitions = Self.flowDefinitions(behavior)
+        guard definitions.indices.contains(target.definition),
+              let source = definitions[target.definition].generation else { return nil }
+        FlowTripwire.userCode("a flow's generation source")
+        return source(self, target.value).map { AdmissionStamp(tag: target.definition, value: $0) }
+    }
+
     #if DEBUG
     /// Whether `rule` is on: always in a release build (`FlowRules`).
     func rule(_ rule: FlowRules) -> Bool { flows.rules.contains(rule) }
@@ -1309,10 +1328,18 @@ extension FlowHost {
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs, begun: id)
         }
-        // The stamp (#1266): the host's generation now, in the begin's step, from the call.
+        // The stamp (#1266): the host's generation now, in the begin's step, from the call. An
+        // input the core stamped at its admission for this definition compares that stamp first:
+        // admitted under another generation, it ends here, before link 0.
         if let source = declared.generation {
             FlowTripwire.userCode("a flow's generation source")
-            record.beganUnder = source(self, value)
+            let now = source(self, value)
+            if let admitted = turn.admission, admitted.tag == definition, admitted.value != now {
+                exit(record, id, .framework(FlowError.generationEnded(began: admitted.value, current: now)), &staging, &turn)
+                finishStep(&staging, &turn)
+                return FlowEntryResult(handoffs: staging.handoffs, begun: id)
+            }
+            record.beganUnder = now
         }
         // Link 0 makes the flow's first effect, so it is a seam: the drain, then the caller's
         // cancel, in §4.2's order, after a halted or ended land (above). The drain is read for a
