@@ -99,6 +99,21 @@
 #                `let` of a class with mutable state, passes; so does an extension of the
 #                facade in another file.
 #
+#   task         a ratchet on unstructured tasks in the library (#1253): under Sources/, the count of
+#                `Task`, `Swift.Task`, `Task.detached` and `Task.immediate` starts per file may not
+#                rise above its row in TASK_COUNTS (`path count reason`, so a new one in a listed
+#                file, or in an unlisted file, fails). A start is one of those, optional generics
+#                (`Task<Void, Never>`), then call arguments (one level of nested parentheses) and
+#                the trailing closure's brace, or `operation:` among the arguments, or the brace
+#                itself; a file is read as one text, so a call split over lines counts. A count
+#                that fell only prints a hint to lower the row. Tests/, Examples/ and
+#                Benchmarks/ are not counted. Script only: no TurnRulesLint twin, and no
+#                lint-allow marker.
+#
+# Every finding the script prints is followed by two indented lines, `  why: ...` and
+# `  instead: ...` (the `hint_for` table below), added after the check; the finding's own
+# first line is the check's. The self-test compares the two and checks each finding gets both.
+#
 # A deliberate site (a test that shows at run time what a rule refuses) carries
 # `// lint-allow: turns-<rule>: <reason>` on its line, or on any line of a multi-line header. A
 # marker is accepted only under Tests/, with a reason of at least ten characters, and in a file
@@ -120,6 +135,52 @@ Sources/SwiftStateTreeTransport/TransportAdapter.swift 6 the adapter submits syn
 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift 3 the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter, and the nested-entry probe (tests, debug) calls it from a step
 Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
+'
+
+# Files under Sources/ that start unstructured tasks (`Task {`, `Task.detached {`), with their
+# counts and where each is for. A count may only fall; lower its row in the change that removes a
+# task. A new task in the library goes through the helpers in Sources/SwiftStateTree/Support
+# instead (see the `task` hint).
+#
+# Known limits (a start the reader can't tell from other code, or can't see): a task made through
+# a typealias or a local alias of `Task`, `Task.init {`, and arguments nested deeper than one
+# level of parentheses aren't seen; and a function that returns `Task<…>` and opens its body on
+# that line (`-> Task<Void, Never> {`) is counted as a start, as it has been since the rule began,
+# so its file's row includes it. The tests (SwiftSyntax) don't read this list.
+TASK_COUNTS='
+Sources/SwiftStateTree/Resolver/ResolverExecutor.swift 4 existing at #1253
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift 5 existing at #1253
+Sources/SwiftStateTree/Runtime/KeeperTestPort.swift 2 existing at #1253
+Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift 1 existing at #1253
+Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift 2 existing at #1253
+Sources/SwiftStateTree/Runtime/LandKeeper.swift 19 existing at #1253
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift 7 existing at #1253
+Sources/SwiftStateTree/Runtime/ReevaluationRecorder.swift 2 existing at #1253
+Sources/SwiftStateTree/Runtime/ReevaluationRecorderService.swift 4 existing at #1253
+Sources/SwiftStateTree/Support/Deadline.swift 2 existing at #1253
+Sources/SwiftStateTree/Support/SingleFlight.swift 2 existing at #1253
+Sources/SwiftStateTreeBenchmarks/main.swift 1 existing at #1253
+Sources/SwiftStateTreeNIO/HTTP/NIOHTTPRequestHandler.swift 1 existing at #1253
+Sources/SwiftStateTreeNIO/HostShutdown.swift 2 existing at #1253
+Sources/SwiftStateTreeNIO/InboundTaskChain.swift 1 existing at #1253
+Sources/SwiftStateTreeNIO/NIOLandHost.swift 4 existing at #1253
+Sources/SwiftStateTreeNIO/NIOLandServer.swift 3 existing at #1253
+Sources/SwiftStateTreeNIO/NIOWebSocketServer.swift 1 existing at #1253
+Sources/SwiftStateTreeNIO/ReevaluationFeature.swift 1 existing at #1253
+Sources/SwiftStateTreeNIOProvisioning/ProvisioningMiddleware.swift 1 existing at #1253
+Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerService.swift 2 existing at #1253
+Sources/SwiftStateTreeTesting/KeeperTestHarness.swift 3 existing at #1253
+Sources/SwiftStateTreeTransport/Diagnostics/TransportProfilingActor.swift 2 existing at #1253
+Sources/SwiftStateTreeTransport/LandManager.swift 4 existing at #1253
+Sources/SwiftStateTreeTransport/LandRouter.swift 5 existing at #1253
+Sources/SwiftStateTreeTransport/OutboundWriter.swift 3 existing at #1253
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 4 existing at #1253
+Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 16 existing at #1253
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
+Sources/SwiftStateTurns/TurnActor.swift 9 existing at #1253
+Sources/SwiftStateTurnsTesting/TurnDriver.swift 1 existing at #1253
+Sources/TurnsBench/FollowUpBenchActor.swift 1 existing at #1253
 '
 
 # Public or package entries of the facade that don't forward, per file, with their counts and
@@ -262,10 +323,10 @@ headers() {
 lint() {  # root
   local root="$1" file
   cd "$root"
-  local corpus heads findings
-  corpus="$(mktemp)"; heads="$(mktemp)"; findings="$(mktemp)"
+  local corpus heads findings hints
+  corpus="$(mktemp)"; heads="$(mktemp)"; findings="$(mktemp)"; hints="$(mktemp)"
   # shellcheck disable=SC2064 # expand now: the paths are local
-  trap "rm -f '$corpus' '$heads' '$findings'" RETURN
+  trap "rm -f '$corpus' '$heads' '$findings' '$hints'" RETURN
   while IFS= read -r file; do
     [ -n "$file" ] || continue
     strip "$file" >> "$corpus" || return 1
@@ -435,11 +496,120 @@ lint() {  # root
   table_key "$corpus" >> "$findings" || return 1
   unchecked_state >> "$findings" || return 1
   facade_rule "$heads" "$corpus" >> "$findings" || return 1
+  task_ratchet "$corpus" "$hints" >> "$findings" || return 1
+  [ ! -s "$hints" ] || cat "$hints" >&2
 
   if [ -s "$findings" ]; then
     sort "$findings"
     return 1
   fi
+}
+
+# task, over the corpus: the count of unstructured tasks per file under Sources/ against
+# TASK_COUNTS (LINT_TASK_COUNTS replaces the list when set; `off` skips the check, for the
+# self-test's other fixtures). A rise is a finding on stdout; a fall is a hint line appended to the
+# hints file, which `lint` prints to stderr.
+task_ratchet() {  # corpus hints-file
+  local corpus="$1" hints="$2" listed
+  listed="${LINT_TASK_COUNTS-$TASK_COUNTS}"
+  [ "$listed" != off ] || return 0
+  # shellcheck disable=SC2016 # awk program, not shell
+  run_awk task-count awk -F'\t' '
+    $1 !~ /^Sources\// { next }
+    # A file is read as one text (its code lines joined by a space), so a call split over several
+    # lines counts. A site is `Task`, `Swift.Task`, `Task.detached` or `Task.immediate`, then
+    # optional generics, then call arguments (one level of nested parentheses) and the opening
+    # brace of the trailing closure, or `operation:` among the arguments, or the brace itself.
+    {
+      code = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", code)
+      text[$1] = text[$1] " " code
+    }
+    END {
+      site = "(^|[^A-Za-z0-9_.])(Swift[.])?Task([.]detached|[.]immediate)?[ \t]*(<[^<>]*>)?[ \t]*"
+      site = site "(([(]([^()]|[(][^()]*[)])*[)][ \t]*[{])|([(]([^()]*,)?[ \t]*operation:)|[{])"
+      for (p in text) {
+        t = text[p]
+        while (match(t, site)) {
+          count[p]++
+          t = substr(t, RSTART + RLENGTH)
+        }
+      }
+      for (p in count) print p " " count[p]
+    }' "$corpus" > "$hints.counts" || return 1
+  # shellcheck disable=SC2016 # awk program, not shell
+  LINT_COUNTS="$(cat "$hints.counts")" LINT_LISTED="$listed" LINT_HINTS_FILE="$hints" run_awk task-list awk '
+    BEGIN {
+      n = split(ENVIRON["LINT_LISTED"], rows, "\n")
+      for (i = 1; i <= n; i++) { split(rows[i], f, " "); if (f[1] != "") listed[f[1]] = f[2] }
+      n = split(ENVIRON["LINT_COUNTS"], rows, "\n")
+      for (i = 1; i <= n; i++) { split(rows[i], f, " "); if (f[1] != "") found[f[1]] = f[2] }
+      for (p in found) {
+        a = (p in listed) ? listed[p] : 0
+        if (found[p] + 0 > a + 0)
+          print p ": [task] " found[p] " Task { / Task.detached { site(s), " a " listed in TASK_COUNTS"
+      }
+      for (p in listed) {
+        c = (p in found) ? found[p] : 0
+        if (c + 0 < listed[p] + 0)
+          print "lint-turns: hint: " p " has " c " Task { / Task.detached { site(s), listed " listed[p] ": lower its row in TASK_COUNTS in scripts/lint-turns.sh" > ENVIRON["LINT_HINTS_FILE"]
+      }
+    }' || return 1
+  rm -f "$hints.counts"
+}
+
+# The hint lines of a rule: `why` (the reason, one line) and `instead` (what to write, with the
+# doc anchor). Each finding of the lint is followed by both (`with_hints`).
+hint_for() {  # rule, finding line
+  local rule="$1" line="$2"
+  case "$rule" in
+    let-core)
+      HINT_WHY="a TurnActor's core is fixed for its life; a var or a missing let lets another core take its turns."
+      HINT_INSTEAD="declare \`let core\` as a member of the actor's declaration (Notes/plans/2026-11-18-swift-state-turns-core.md §7)." ;;
+    let-mailbox)
+      HINT_WHY="the mailbox is the core's own queue; any other value lets mail skip the core (#725)."
+      HINT_INSTEAD="declare \`nonisolated let mailbox\` with no initial value and assign it \`core.mailbox\` in init (plan §7)." ;;
+    machine-file)
+      HINT_WHY="a machine's steps start no work and share nothing; a task outlives its turn and changes keeper state outside one (CLAUDE.md, Reentrancy)."
+      HINT_INSTEAD="file a request whose result returns as a turn input and handle it in a step, or move the work out of the machine's file (Notes/plans/2026-11-05-reentrancy-helpers.md)." ;;
+    isolated)
+      HINT_WHY="assumeIsolated enters another actor's isolation outside a turn; what it read may be stale after the next await (CLAUDE.md, Reentrancy)."
+      HINT_INSTEAD="post the work as a turn input, or move the read before validate (Notes/design/handler-principles.md § 2); list a boundary file only with a reason." ;;
+    allow)
+      HINT_WHY="a lint-allow marker is a counted exception for a test that shows a rule at run time."
+      HINT_INSTEAD="remove the marker, or write \`// lint-allow: turns-<rule>: <reason, 10+ characters>\` under Tests/ and list the file in ALLOW_MARKERS (header of scripts/lint-turns.sh)." ;;
+    facade)
+      HINT_WHY="the keeper's facade only forwards to \`live\`; work done in it runs outside the turn core (#700)."
+      HINT_INSTEAD="move the work into the live keeper's turn and forward with \`live.…\` (Sources/SwiftStateTree/Runtime/KeeperOwner.swift)." ;;
+    unchecked-state)
+      HINT_WHY="a stored var of TurnCore without @exclusivity(unchecked) pays the runtime exclusivity check on every use in release builds."
+      HINT_INSTEAD="put \`@exclusivity(unchecked)\` on its own line under \`#if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED\` (Notes/solutions/2026-11-19-inlined-class-state-pays-dynamic-exclusivity-checks.md)." ;;
+    table-key)
+      HINT_WHY="one key type per GenerationTable, so a ticket of one table is a compile error at another's (#1198)."
+      HINT_INSTEAD="give each table its own key type (Notes/plans/2026-11-05-reentrancy-helpers.md)." ;;
+    task)
+      HINT_WHY="a new unstructured Task in the library is where \"await, then mutate\" slips in outside the turn core (CLAUDE.md, Reentrancy)."
+      HINT_INSTEAD="file a request whose result returns as a turn input; or check a GenerationTable ticket with ifCurrent; or use SingleFlight (create/destroy once) or Lifecycle (start/stop), all in Sources/SwiftStateTree/Support (Notes/plans/2026-11-05-reentrancy-helpers.md)." ;;
+    *) return 1 ;;
+  esac
+  case "$line" in
+    *": lower "*|*"lower the list"*)
+      HINT_INSTEAD="lower the listed count in scripts/lint-turns.sh in this change: a list only shrinks with the code it guards." ;;
+  esac
+}
+
+# Reads the lint's output and prints it with a why: and an instead: line after each finding
+# (`path: [rule] text`); every other line passes through.
+with_hints() {
+  local line rule re='^[^ ]+: \[([a-z-]+)\] '
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    if [[ "$line" =~ $re ]]; then
+      rule="${BASH_REMATCH[1]}"
+      if hint_for "$rule" "$line"; then
+        printf '  why: %s\n  instead: %s\n' "$HINT_WHY" "$HINT_INSTEAD"
+      fi
+    fi
+  done
 }
 
 # table-key, over the corpus of Sources/ and Examples/: pass 1 collects the generic parameter
@@ -762,6 +932,8 @@ facade_rule() {  # heads corpus
 
 self_test() {
   local dir out
+  # The other fixtures' tasks (a machine file's, say) are not the ratchet's business.
+  local LINT_TASK_COUNTS=off
   dir="$(mktemp -d)"
   # shellcheck disable=SC2064 # expand now: the path is local
   trap "rm -rf '$dir'" RETURN
@@ -1322,6 +1494,20 @@ SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable dec
   if [ "$(grep -c . <<<"$out")" -ne "$expected" ]; then
     echo "self-test: expected $expected findings, got:"; echo "$out"; return 1
   fi
+  # Every finding is followed by a `why:` and an `instead:` line, and the findings' own lines come
+  # through unchanged (a grep of the first line keeps working).
+  local hinted
+  hinted="$(with_hints <<<"$out")"
+  if [ "$(grep -v -E '^  (why|instead): ' <<<"$hinted")" != "$out" ]; then
+    echo "self-test: the hints changed a finding's first line:"; echo "$hinted"; return 1
+  fi
+  if ! awk -v re='^[^ ]+: \\[[a-z-]+\\] ' '
+      $0 ~ re { if (open) bad = 1; open = 1; w = 0; i = 0; next }
+      /^  why: [^ ]/ { w++; next }
+      /^  instead: [^ ]/ { i++; if (!open || w != 1 || i != 1) bad = 1; open = 0; next }
+      END { if (open || bad) exit 1 }' <<<"$hinted"; then
+    echo "self-test: a finding lacks its one why: and one instead: line:"; echo "$hinted"; return 1
+  fi
   # A listed count that went down must be lowered.
   rm "$dir/Sources/App/Bad.swift" "$dir/Sources/App/BadConformance.swift" "$dir/Sources/App/BadMachine.swift" \
      "$dir/Sources/App/AttributeMachine.swift" "$dir/Sources/App/StepFile.swift" "$dir/Sources/App/QualifiedStep.swift" \
@@ -1339,7 +1525,131 @@ SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable dec
   sed -i.bak '/exceptionCount/d' "$dir/Sources/App/Facade.swift" && rm -f "$dir/Sources/App/Facade.swift.bak"
   out="$(lint "$dir" 2>&1)" && { echo "self-test: a lowered facade count passed"; return 1; }
   grep -q -F "lower FACADE_EXCEPTIONS" <<<"$out" || { echo "self-test: no 'lower FACADE_EXCEPTIONS' in:"; echo "$out"; return 1; }
+  task_ratchet_test || return 1
+  task_spellings_test || return 1
   echo "lint-turns: self-test passed"
+}
+
+# Each spelling of a task start counts as one site in an unlisted file, and the names and calls
+# that only look like one count for nothing. Every miss is listed before the test fails.
+task_spellings_test() {
+  local dir out LINT_TASK_COUNTS='' name text missed=''
+  local ALLOW_MARKERS='' ISOLATED_BOUNDARIES='' FACADE_EXCEPTIONS=''
+  dir="$(mktemp -d)"
+  # shellcheck disable=SC2064 # expand now: the path is local
+  trap "rm -rf '$dir'" RETURN
+  mkdir -p "$dir/Sources/App" "$dir/Sources/SwiftStateTurns"
+  cat > "$dir/Sources/SwiftStateTurns/TurnCore.swift" <<'EOF'
+public final class TurnCore<M: TurnMachine> {
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var machine: M
+    @usableFromInline let clock: any TurnClock
+}
+EOF
+  local counted=(
+    'plain|func f() { Task { await work() } }'
+    'trailing closure with a capture list|func f() { Task { [weak self] in await work() } }'
+    'arguments|func f() { Task(priority: .high) { await work() } }'
+    'generics|func f() { Task<Void, Never> { await work() } }'
+    'generics before arguments|func f() { Task<Void, Never>(priority: .low) { await work() } }'
+    'nested parentheses in the arguments|func f() { Task(priority: p(x)) { await work() } }'
+    'detached|func f() { Task.detached(priority: .low) { await work() } }'
+    'operation: as the argument|func f() { Task(operation: { await work() }) }'
+    'priority and operation:|func f() { Task(priority: .low, operation: { await work() }) }'
+    'immediate|func f() { Task.immediate { await work() } }'
+    'module-qualified|func f() { Swift.Task { await work() } }'
+    'arguments over several lines|func f() {\n    Task(\n        priority: .low\n    ) {\n        await work()\n    }\n}'
+    'brace on a later line|func f() {\n    Task(priority: .low)\n    {\n        await work()\n    }\n}'
+  )
+  local entry
+  for entry in "${counted[@]}"; do
+    name="${entry%%|*}"; text="${entry#*|}"
+    printf '%b\n' "$text" > "$dir/Sources/App/S.swift"
+    out="$(lint "$dir" 2>&1)" || true
+    grep -q -F "S.swift: [task] 1 Task" <<<"$out" || missed="$missed
+  not counted: $name"
+  done
+  # Names and calls that start no task.
+  printf '%s\n' \
+    'func f(_ g: inout TaskGroup<Void>) { g.addTask { } }' \
+    'final class FooTask { func run() { FooTask { } } }' \
+    'func g() async { try? await Task.sleep(nanoseconds: 1); _ = Task.isCancelled }' \
+    'func h() { withTaskGroup(of: Int.self) { _ in } }' \
+    'var stored: Task<Void, Never>? = nil' \
+    '// Task { in a comment }' \
+    'let text = "Task(priority: .low) { in a string }"' > "$dir/Sources/App/S.swift"
+  out="$(lint "$dir" 2>&1)" || true
+  if grep -q -F "[task]" <<<"$out"; then
+    missed="$missed
+  counted by mistake: names and calls that start no task"
+  fi
+  if [ -n "$missed" ]; then
+    echo "self-test: the task ratchet misses these spellings:$missed"; return 1
+  fi
+}
+
+# The Task ratchet: a file under Sources/ whose count of `Task {` and `Task.detached {` rises
+# fails with its hints, a file whose count falls only prints a hint, and a file under Tests/, a
+# comment or a string literal counts for nothing.
+task_ratchet_test() {
+  local dir out LINT_TASK_COUNTS
+  # The real lists name files this fixture doesn't have.
+  local ALLOW_MARKERS='' ISOLATED_BOUNDARIES='' FACADE_EXCEPTIONS=''
+  dir="$(mktemp -d)"
+  # shellcheck disable=SC2064 # expand now: the path is local
+  trap "rm -rf '$dir'" RETURN
+  mkdir -p "$dir/Sources/App" "$dir/Sources/SwiftStateTurns" "$dir/Tests"
+  cat > "$dir/Sources/SwiftStateTurns/TurnCore.swift" <<'EOF'
+public final class TurnCore<M: TurnMachine> {
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var machine: M
+    @usableFromInline let clock: any TurnClock
+}
+EOF
+  LINT_TASK_COUNTS='
+Sources/App/A.swift 2 the two timers
+Sources/App/B.swift 1 the shutdown watcher
+'
+  cat > "$dir/Sources/App/A.swift" <<'EOF'
+func a() {
+    Task { await work() }
+    Task<Void, Never> { await work() }
+    // Task { in a comment }
+    let text = "Task { in a string }"
+    let group = TaskGroup()
+}
+EOF
+  cat > "$dir/Sources/App/B.swift" <<'EOF'
+func b() { Task.detached(priority: .low) { await work() } }
+EOF
+  printf 'func t() { Task { await work() } }\n' > "$dir/Tests/T.swift"
+  if ! out="$(lint "$dir" 2>&1)"; then
+    echo "self-test: the task ratchet fixture failed:"; echo "$out"; return 1
+  fi
+  [ -z "$out" ] || { echo "self-test: the task ratchet fixture printed:"; echo "$out"; return 1; }
+  # A new Task in a listed file, and one in a new file, fail with the alternatives named.
+  printf 'func a2() { Task { await work() } }\n' >> "$dir/Sources/App/A.swift"
+  printf 'func c() { Task.detached { await work() } }\n' > "$dir/Sources/App/C.swift"
+  out="$(lint "$dir" 2>&1)" && { echo "self-test: a new Task passed the ratchet"; return 1; }
+  grep -q -F "A.swift: [task] 3 Task" <<<"$out" || { echo "self-test: no A.swift [task] finding in:"; echo "$out"; return 1; }
+  grep -q -F "C.swift: [task] 1 Task" <<<"$out" || { echo "self-test: no C.swift [task] finding in:"; echo "$out"; return 1; }
+  out="$(with_hints <<<"$out")"
+  grep -q -F "  why: " <<<"$out" || { echo "self-test: the task finding has no why: in:"; echo "$out"; return 1; }
+  grep -q -F "  instead: " <<<"$out" || { echo "self-test: the task finding has no instead: in:"; echo "$out"; return 1; }
+  local want
+  for want in "GenerationTable" "ifCurrent" "SingleFlight" "Lifecycle" "turn input"; do
+    grep -q -F "$want" <<<"$out" || { echo "self-test: the task hint doesn't name '$want':"; echo "$out"; return 1; }
+  done
+  # A fall is no failure, only a hint to lower the stored count.
+  : > "$dir/Sources/App/C.swift"
+  sed -i.bak '$d' "$dir/Sources/App/A.swift" && rm -f "$dir/Sources/App/A.swift.bak"
+  : > "$dir/Sources/App/B.swift"
+  out="$(lint "$dir" 2>&1)" || { echo "self-test: a fall in the Task count failed:"; echo "$out"; return 1; }
+  grep -q -F "hint: Sources/App/B.swift has 0 Task" <<<"$out" || { echo "self-test: no lowering hint in:"; echo "$out"; return 1; }
 }
 
 if [ "${1:-}" = "--self-test" ]; then
@@ -1347,9 +1657,11 @@ if [ "${1:-}" = "--self-test" ]; then
   exit $?
 fi
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
-if lint "$root"; then
+if out="$(lint "$root" 2>&1)"; then
+  [ -z "$out" ] || printf '%s\n' "$out"
   echo "lint-turns: passed"
 else
+  with_hints <<<"$out"
   echo "lint-turns: FAILED"
   exit 1
 fi
