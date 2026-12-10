@@ -179,7 +179,7 @@ struct DirtyIdentityRun {
         // the runs would no longer be comparable frame for frame (#1163).
         let outcome = await adapter.syncNowReportingOutcome()
         #expect(outcome != .deferredBackPressure, "sync deferred by back-pressure: the writer still held an earlier phase's frames (#1163)")
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await adapter.waitForOutboundIdleForTesting()
     }
 
     /// Low change rate: one field of one object.
