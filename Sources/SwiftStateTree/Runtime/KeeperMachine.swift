@@ -1242,6 +1242,11 @@ extension KeeperModel {
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
         // A flow's request first (#954): the engine owns its abandonment.
         if flowAbandoned(request, why, &turn) { return }
+        // A flow host's own request whose worker returned no input comes here as `.noResult`
+        // (the core's #1213 contract). The keeper's own nil is the sync follow-up worker's stop
+        // once its keeper is gone (`LiveLandTurns.perform`), which ends nothing: it keeps the
+        // nil completion it had before the keeper hosted flows (#1234 MF2).
+        if why == .noResult { return }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         step(behavior, store) { m, side, _ in
@@ -1360,7 +1365,7 @@ extension KeeperModel {
             let harness = withTestHooks(behavior) { (arrived: $0.harnessJoinsArrived, held: $0.harnessHeldRuns) }
             let teardownPending = drainRequested && drainPhase == .notStarted
             let frozen = debugFrozen
-            let released = turn.release { key in
+            let released = flowHostRelease(where: { key in
                 guard case let .test(wait) = key, wait.kind == kind else { return false }
                 switch wait {
                 case .inFlightWorkIdle: return inFlight == 0
@@ -1372,7 +1377,7 @@ extension KeeperModel {
                 case let .waitCount(count, atLeast):
                     return Self.waitCountReached(count, atLeast: atLeast, initialization: initialization, freezes: freezes, leaveEndWaiters: counts)
                 }
-            }
+            }, &turn)
             endTestWaits(released, behavior)
             for wait in released { turn.reply(to: wait.caller, .success(kind == .settled ? .settle(debugFrozen ? .frozen : .settled) : .done)) }
         }
@@ -1708,7 +1713,7 @@ extension KeeperModel {
     /// `endCore`'s release of one test-wait kind, before `endAll`: its callers, in `InputID`
     /// order, for the caller to answer `.done` in `endCore`'s order (#953 W1).
     mutating func endedTestWaits(_ kind: KeeperTestWaitKind, _ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) -> [InputID] {
-        let released = turn.release { key in if case let .test(wait) = key { wait.kind == kind } else { false } }
+        let released = flowHostRelease(where: { key in if case let .test(wait) = key { wait.kind == kind } else { false } }, &turn)
         endTestWaits(released, behavior)
         return released.map(\.caller)
     }

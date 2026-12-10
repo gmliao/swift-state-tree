@@ -38,9 +38,9 @@ private let leaveWait: FlowLink<FlowProbeMachine> = .gate("takeover", maxRuns: 2
     wake.isFirst ? .wait("leave", timeout: nil) : .open(value)
 }
 
-/// A gate that waits once for a timer the manual clock never reaches, then opens.
+/// A gate that waits once for a timer, then opens: call 1's at 2 s, every later one's at 10 s.
 private let longTimer: FlowLink<FlowProbeMachine> = .gate("delay", maxRuns: 2) { _, value, wake in
-    wake.isFirst ? .after(.seconds(10)) : .open(value)
+    wake.isFirst ? .after(.seconds(int(value) == 1 ? 2 : 10)) : .open(value)
 }
 
 /// A request that returns at once, its result appended as the land's input and taken at the
@@ -152,12 +152,17 @@ struct FlowSupersedeWalkTests {
         #expect(firstAnswer == "superseded", "call 1: \(firstAnswer)")
         #expect(s.reservations == 1, "reservations: \(s.reservations)")
         #expect(s.records == 1, "records: \(s.records)")
+        // The walk took call 1's own wait: the barrier ended no flow wait it had to find.
+        let flows = await actor.flows
+        #expect(flows.strayFlowWaits == 0 && flows.waitEndedForAFlow == 0,
+                "stray \(flows.strayFlowWaits), wait ended \(flows.waitEndedForAFlow)")
+        #expect(await !actor.waitsOn(firstCaller), "call 1's registration is still in the barrier")
 
         _ = await withinTurnHangBound { await actor.send(.end) }
         #expect(await answer(second, pending: false) == "landShuttingDown")
     }
 
-    @Test("Parked on a timer: the older caller is answered and its reservation freed with no clock move")
+    @Test("Parked on a timer: the older caller is answered, its reservation freed and its timer dropped")
     func parkedOnATimer() async throws {
         let actor = FlowProbeActor([flow([intake, longTimer, finish])])
         let first = call(actor, 1)
@@ -174,6 +179,12 @@ struct FlowSupersedeWalkTests {
         #expect(firstAnswer == "superseded", "call 1: \(firstAnswer)")
         #expect(s.reservations == 1, "reservations: \(s.reservations)")
         #expect(s.records == 1, "records: \(s.records)")
+        // Call 1's timer (2 s) went with its key: one timer left, call 2's (10 s). Past call 1's
+        // instant, no timer input steps.
+        #expect(await actor.pendingWork(.timers) == 1, "timers: \(await actor.pendingWork(.timers))")
+        actor.clock.advance(to: 3)
+        _ = await withinTurnHangBound { await actor.send(.noop) }
+        #expect(await actor.flows.staleTimers == 0, "a dropped instance's timer stepped")
 
         _ = await withinTurnHangBound { await actor.send(.end) }
         #expect(await answer(second, pending: false) == "landShuttingDown")

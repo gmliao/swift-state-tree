@@ -283,6 +283,8 @@ struct FlowEngineRuleTests {
 
     // MARK: MF-2: one terminal transition per request, and the wait's outcome
 
+    // Debug builds only: it turns a rule off, which a release build's table refuses.
+    #if DEBUG
     @Test("MF-1 (rev 0.3.5): the .ignoresCancel wake checks the scope's fence before the cancel: a superseded instance answers superseded")
     func wakeChecksTheFenceFirst() async {
         // The supersede walk off: this case pins check 3 at a later seam, the backstop the
@@ -297,6 +299,7 @@ struct FlowEngineRuleTests {
         await actor.send(.end)
         #expect(await answer(newer) == "landShuttingDown")
     }
+    #endif
 
     // MARK: Fail-stop (rev 0.3.5 MF-1): once the land's failure is recorded, no link runs
 
@@ -1491,6 +1494,8 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    // Debug builds only: it turns a rule off, which a release build's table refuses.
+    #if DEBUG
     @Test("#1213: a wake ends each flagged peer through its own seam (a superseded one answers superseded); the unflagged keep their deadlines")
     func aWakeOnAMixedSharedKey() async throws {
         // The supersede walk off: this case pins check 3 at a later seam, the backstop the
@@ -1529,6 +1534,7 @@ extension FlowEngineRuleTests {
         #expect(await answer(late) == "\(FlowError.deadline(link: 1))")
         await actor.send(.end)
     }
+    #endif
 
     // Debug builds only: it waits at the act's hold ("act hold"), which a release build has no hook for.
     #if DEBUG
