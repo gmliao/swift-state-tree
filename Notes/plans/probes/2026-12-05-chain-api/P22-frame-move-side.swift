@@ -1,4 +1,4 @@
-// probe: swiftc -swift-version 6 -O -parse-as-library, -typecheck and -emit-sil and a run
+// P22: run by P22-frame-move-side.sh (swiftc -swift-version 6 -O -parse-as-library: -typecheck, -emit-sil, an -O run and an -Onone run)
 // P22 (rev 0.5.12): the keeper's side has no cheap empty value (its shared references), so the
 // frame can't take it by `swap`. Option (a): the step body's `inout side` is consumed into the
 // frame (`consume`), the engine runs, and the side is reinitialized from the frame. The frame
@@ -54,6 +54,40 @@ func withFlowFrame(_ model: inout Model, _ side: inout Side, _ outputs: inout Ou
     }
 }
 
+// Case 1: every exit reinitializes the consumed side, including an early return between the
+// consume and the reinit. Default: each exit reinitializes it explicitly. -D DEFER_REINIT: one
+// reinitializing `defer` instead. -D MISSING_REINIT: the early return doesn't reinitialize it.
+func withFlowFrameEarlyExit(_ model: inout Model, _ side: inout Side, _ outputs: inout Outputs,
+                            _ turn: inout Turn, _ link: Link, _ x: Int) -> Bool {
+    step(&model, &side, &outputs) { m, side, outputs in
+        var frame = Frame(held: consume side)
+#if MISSING_REINIT
+        if x == 99 { return }
+        m.entry(link, x, &frame, &turn)
+        side = frame.held.take()!
+#elseif DEFER_REINIT
+        defer { side = frame.held.take()! }
+        if x == 99 { return }
+        m.entry(link, x, &frame, &turn)
+#else
+        swap(&frame.outputs, &outputs)
+        if x == 99 {                   // the early exit between the consume and the reinit
+            swap(&frame.outputs, &outputs)
+            side = frame.held.take()!
+            return
+        }
+        m.entry(link, x, &frame, &turn)
+        swap(&frame.outputs, &outputs)
+        side = frame.held.take()!
+#endif
+    }
+    return true
+}
+
+func base<T>(_ a: [T]) -> UnsafeRawPointer? {
+    a.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) }
+}
+
 @main struct P22 {
     static func main() {
         let link = Link(
@@ -81,5 +115,24 @@ func withFlowFrame(_ model: inout Model, _ side: inout Side, _ outputs: inout Ou
         print("side buffer kept (no copy): \(before == after)")
         withFlowFrame(&model, &side, &outputs, &turn, link, -1)
         print("settled: outputs \(outputs.effects) (the earlier item's kept, the link's dropped)")
+
+        // Case 2: copy counter. Buffers reserved, so an append that keeps its buffer made no copy.
+        side.scopes.reserveCapacity(64)
+        outputs.effects.reserveCapacity(64)
+        let sideBefore = base(side.scopes), outputsBefore = base(outputs.effects)
+        var copies = 0
+        for i in 2...9 {
+            withFlowFrame(&model, &side, &outputs, &turn, link, i)
+            if base(side.scopes) != sideBefore { copies += 1 }
+            if base(outputs.effects) != outputsBefore { copies += 1 }
+        }
+        print("copy counter over 8 committed entries (side scopes and outputs buffers): \(copies)")
+
+        // Case 1 at run time: the early exit returns the side and the outputs intact.
+        let scopesBefore = side.scopes.count, effectsBefore = outputs.effects.count
+        _ = withFlowFrameEarlyExit(&model, &side, &outputs, &turn, link, 99)
+        print("early exit: side back with \(side.scopes.count - scopesBefore) new scopes, outputs back with \(outputs.effects.count - effectsBefore) new effects, side buffer kept: \(base(side.scopes) == sideBefore)")
+        _ = withFlowFrameEarlyExit(&model, &side, &outputs, &turn, link, 10)
+        print("no early exit: side \(side.scopes.count) scopes, outputs \(outputs.effects.count) effects, turn \(turn.steps), copies after: \(base(side.scopes) == sideBefore ? 0 : 1)")
     }
 }

@@ -1,0 +1,30 @@
+# commit f26803c3ff05aca4a34d9dee25658f141c9b8dba · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# P22: arm64 macOS (Mac mini), swiftc only. Run: bash Notes/plans/probes/2026-12-05-chain-api/P22-frame-move-side.sh from the repository root
+explicit-reinit -typecheck rc=0 errors=0 warnings=0
+explicit-reinit -emit-sil rc=0 errors=0 warnings=0
+defer-reinit -typecheck rc=0 errors=0 warnings=0
+defer-reinit -emit-sil rc=1 errors=2 warnings=0
+  error: 'side' used after consume
+    |                                        `- error: 'side' used after consume
+missing-reinit -typecheck rc=0 errors=0 warnings=0
+missing-reinit -emit-sil rc=1 errors=2 warnings=0
+  error: 'side' used after consume
+    |                                        `- error: 'side' used after consume
+-O SIL withFlowFrame: copy_value 0, copy_addr 0, retain_value 0, strong_retain 0, lines 137
+-O SIL withFlowFrameEarlyExit: copy_value 0, copy_addr 0, retain_value 0, strong_retain 0, lines 109
+run -O:
+committed: model 1, side ["applied"], hits 1, outputs [100, 1], turn 1
+side buffer kept (no copy): true
+settled: outputs [100, 1] (the earlier item's kept, the link's dropped)
+copy counter over 8 committed entries (side scopes and outputs buffers): 0
+early exit: side back with 0 new scopes, outputs back with 0 new effects, side buffer kept: true
+no early exit: side 11 scopes, outputs 11 effects, turn 11, copies after: 0
+exit 0
+run -Onone:
+committed: model 1, side ["applied"], hits 1, outputs [100, 1], turn 1
+side buffer kept (no copy): true
+settled: outputs [100, 1] (the earlier item's kept, the link's dropped)
+copy counter over 8 committed entries (side scopes and outputs buffers): 0
+early exit: side back with 0 new scopes, outputs back with 0 new effects, side buffer kept: true
+no early exit: side 11 scopes, outputs 11 effects, turn 11, copies after: 0
+exit 0
