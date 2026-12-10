@@ -376,7 +376,7 @@ struct KeeperJoinFlowTests {
         defer { gate.open() }
         let first = Task { await join(keeper, "p1", client: "a", attempt: 1) }
         let second = Task { await join(keeper, "p2", client: "b", attempt: 2) }
-        #expect(await gate.waitForArrivals(2), "both resolvers are held")
+        guard await gate.waitForArrivals(2, within: .seconds(10)) else { Issue.record("both resolvers are held: not reached"); return }
         gate.open()
         let outcomes = [await first.value, await second.value]
         #expect(outcomes.filter { $0 == .roomIsFull }.count == 1, "\(outcomes)")
@@ -418,7 +418,7 @@ struct KeeperJoinFlowTests {
             session: PlayerSession(playerID: "x1", deviceID: "m", isVerified: true), clientID: ClientID("m"), sessionID: SessionID("m"),
             services: LandServices(), admitThroughTransport: false, routerAttempt: 2
         )
-        #expect(await leaveGate.waitForArrivals(1), "the kicked holder's leave is held")
+        guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the kicked holder's leave is held: not reached"); return }
         let newer = keeper.makeJoin(
             session: PlayerSession(playerID: "P", isVerified: true), clientID: ClientID("n"), sessionID: SessionID("n"),
             services: LandServices(), admitThroughTransport: false, routerAttempt: 3
@@ -466,7 +466,7 @@ struct KeeperJoinFlowTests {
                 playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a")
             )
         }
-        #expect(await gate.waitForArrivals(1), "the action's resolver is held")
+        guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the action's resolver is held: not reached"); return }
         #expect(await join(keeper, "p1", client: "b") == .allowed("p1"))
         let actionFailed: Bool
         do { _ = try await action.value; actionFailed = false } catch { actionFailed = true }
@@ -486,7 +486,7 @@ struct KeeperJoinFlowTests {
         defer { leaveGate.open() }
         #expect(await join(keeper, "P", client: "kb", attempt: 1) == .allowed("P"))
         let mapped = Task { await join(keeper, "x1", client: "m", device: "m", attempt: 2) }
-        #expect(await leaveGate.waitForArrivals(1), "the kicked holder's leave is held")
+        guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the kicked holder's leave is held: not reached"); return }
         let newcomer = await join(keeper, "z", client: "z", attempt: 3)
         leaveGate.open()
         let mappedAnswer = await mapped.value
@@ -525,7 +525,7 @@ struct KeeperJoinFlowTests {
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
         let call = Task { await join(keeper, "p1", client: "a", attempt: 1) }
-        #expect(await gate.waitForArrivals(1), "the resolver is held")
+        guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the resolver is held: not reached"); return }
         call.cancel()
         gate.open()
         #expect(await call.value == .other(String(describing: CancellationError())))
@@ -542,7 +542,7 @@ struct KeeperJoinFlowTests {
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
         let call = Task { await join(keeper, "p1", client: "a", attempt: 1) }
-        #expect(await gate.waitForArrivals(1), "the resolver is held")
+        guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the resolver is held: not reached"); return }
         let stop = Task { await keeper.forceShutdown() }
         gate.open()
         await stop.value
@@ -564,7 +564,7 @@ struct KeeperJoinFlowTests {
         let port = JoinFlowReentryTransport()
         await keeper.setTransport(port)
         let parked = Task { await join(keeper, "p2", client: "hB") }
-        #expect(await gateB.waitForArrivals(1), "J2 is parked in its resolvers")
+        guard await gateB.waitForArrivals(1, within: .seconds(10)) else { Issue.record("J2 is parked in its resolvers: not reached"); return }
         port.armAdmissionReentry(keeper)
         var first = "joined"
         do {
@@ -635,11 +635,18 @@ struct KeeperJoinFlowTests {
         #expect(replies.withLock { replyCount } == 1, "J1 is answered once")
         #expect(await keeper.currentState().log == ["join:p1:c1"])
         #expect(keeper.pendingFailureForTesting?.detail == "join-flow case 4", "the post is in the mailbox, not applied yet")
-        let second = await join(keeper, "p2", client: "c2")
+        // Bounded: without the fail-stop nothing answers J2, and the case fails on this line.
+        guard let second = await valueWithinHangBound(Task { await join(keeper, "p2", client: "c2") }) else {
+            Issue.record("J2 was never answered: the settling step didn't fail the land")
+            return
+        }
         #expect(second != .allowed("p2"), "the next step applies the failure first: \(second)")
         // The step that settled on the noted failure fails the land (Review's ruling, fail-stop):
         // no submit is sent, so nothing else can end it.
-        #expect(await keeper.waitForFailureForTesting(hangBound: .seconds(5)), "the settling step failed the land; J2 \(second)")
+        guard await keeper.waitForFailureForTesting(hangBound: .seconds(5)) else {
+            Issue.record("the settling step didn't fail the land; J2 \(second)")
+            return
+        }
         // J2's instance had a record, so the settle leaves it awaiting the land's end (MF-3): its
         // reservation and row go at the end step. The failure's own teardown runs it: no
         // shutdown or other outside call is made here.
@@ -679,9 +686,9 @@ struct KeeperJoinFlowTests {
                 services: LandServices(), admitThroughTransport: false
             )
         }
-        #expect(await gateA.waitForArrivals(1))
+        guard await gateA.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateA saw 1 arrival(s): not reached"); return }
         let b = Task { await join(keeper, "P", client: "hB") }
-        #expect(await gateB.waitForArrivals(1))
+        guard await gateB.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateB saw 1 arrival(s): not reached"); return }
         gateA.open()
         let outcomeA = try await a.value
         #expect(outcomeA.refusedStale, "A: notInserted(refusedStale: true)")
@@ -730,9 +737,9 @@ struct KeeperJoinFlowTests {
         let gateA = JoinFlowGates.gate("\(landID):hA"), gateB = JoinFlowGates.gate("\(landID):hB")
         defer { gateA.open(); gateB.open() }
         let a = Task { await join(keeper, "xa", client: "hA") }
-        #expect(await gateA.waitForArrivals(1))
+        guard await gateA.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateA saw 1 arrival(s): not reached"); return }
         let b = Task { await join(keeper, "P", client: "hB") }
-        #expect(await gateB.waitForArrivals(1))
+        guard await gateB.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateB saw 1 arrival(s): not reached"); return }
         gateA.open()
         // A stale join answers CanJoin's decision but isn't inserted (`notInserted(refusedStale:)`,
         // as on main): its OnJoin never runs.
@@ -755,9 +762,9 @@ struct KeeperJoinFlowTests {
         defer { gateA.open(); gateB.open() }
         #expect(await join(keeper, "p0", client: "c0") == .allowed("p0"))
         let a = Task { await join(keeper, "xa", client: "hA") }
-        #expect(await gateA.waitForArrivals(1))
+        guard await gateA.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateA saw 1 arrival(s): not reached"); return }
         let b = Task { await join(keeper, "xb", client: "hB") }
-        #expect(await gateB.waitForArrivals(1))
+        guard await gateB.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateB saw 1 arrival(s): not reached"); return }
         gateB.open()
         #expect(await b.value == .roomIsFull, "B is refused at capacity")
         try await keeper.leave(playerID: PlayerID("p0"), clientID: ClientID("c0"))
@@ -938,4 +945,17 @@ extension LandKeeper {
     func joinFlowRowCountForCase() async -> Int {
         liveTurns?.keeperBehavior.flowReads?.joinRowCount ?? 0
     }
+}
+
+/// The task's value once it ends, or nil when it doesn't end within the hang bound (as
+/// `JoinReplacedDuringOnJoinTests`' helper): a mutant fails on the expectation that reads it,
+/// not on the suite's time limit.
+private func valueWithinHangBound<T: Sendable>(_ task: Task<T, Never>) async -> T? {
+    let ended = EventLog()
+    Task {
+        _ = await task.value
+        ended.append("ended")
+    }
+    guard await ended.waitFor("ended") else { return nil }
+    return await task.value
 }
