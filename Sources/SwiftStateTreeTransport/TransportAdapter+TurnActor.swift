@@ -44,12 +44,19 @@ extension TransportAdapter: TurnActor {
     /// Tests (debug builds): calls `observe` at the end of each of the core's segments, on the
     /// adapter, with how many callers are parked on a barrier and how many deadlines are live,
     /// so a test sees a gate's park as an event, and whether it armed a deadline (#1291).
-    /// Observe-only.
-    func observeParksForTesting(_ observe: @escaping @Sendable (_ parked: Int, _ liveDeadlines: Int) -> Void) {
+    /// Observe-only. Returns whether it was installed: the core calls the hook in debug builds
+    /// only, so a release build returns false and a test checks what depends on it only then.
+    @discardableResult
+    func observeParksForTesting(_ observe: @escaping @Sendable (_ parked: Int, _ liveDeadlines: Int) -> Void) -> Bool {
         #if DEBUG
-        core.hooks.onBeforeCloseCheckForTesting = { [core] in
+        // Weak: the hook is stored on the core it reads.
+        core.hooks.onBeforeCloseCheckForTesting = { [weak core] in
+            guard let core else { return }
             observe(core.barrierWaitersForTesting, core.liveDeadlinesForTesting)
         }
+        return true
+        #else
+        return false
         #endif
     }
 
