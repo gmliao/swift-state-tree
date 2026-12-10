@@ -123,6 +123,7 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             "lateNilIgnored": .lateNilIgnored, "refusalSkipsSeam": .refusalSkipsSeam,
             "refusedActRunsBody": .refusedActRunsBody, "flowEndIgnoresMatch": .flowEndIgnoresMatch,
             "flowEndSkipsOwnWait": .flowEndSkipsOwnWait, "flowEndIgnoresFailure": .flowEndIgnoresFailure,
+            "flowEndRunsAfterEnd": .flowEndRunsAfterEnd,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {

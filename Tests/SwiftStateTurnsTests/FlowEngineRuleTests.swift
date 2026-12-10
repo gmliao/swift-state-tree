@@ -2166,6 +2166,27 @@ extension FlowEngineRuleTests {
         #expect(await answer(task) == "success 7")
         await actor.send(.end)
     }
+
+    @Test("B2's act with a value, behind a hold that leaves the request current: the body runs after the hold and its value comes back")
+    func aHeldCurrentActAnswersItsValue() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([keepingJoin(kept)])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        let worker = try #require(kept.worker)
+        let fixture = actor.fixture
+        let value = await worker.act(before: { fixture.open("held") }) { _ -> Int in
+            #expect(fixture.isOpen("held"), "the body ran before the hold")
+            fixture.open("kept body")
+            return 42
+        }
+        #expect(value == 42)
+        #expect(fixture.isOpen("kept body"))
+        #expect(await actor.staleActsRefused == 0)
+        fixture.open("g7")
+        #expect(await answer(task) == "success 7")
+        await actor.send(.end)
+    }
     #endif
 
     /// A flow named `name`, for `flowEnd(where:)`.
@@ -2248,18 +2269,39 @@ extension FlowEngineRuleTests {
     @Test("B2's flowEnd(where:): a picked instance's worker, kept with its request in flight, is refused its act")
     func flowEndRefusesTheWorkersAct() async throws {
         let kept = ProbeKeptWorker()
-        let actor = FlowProbeActor([named("first", [keepingJoin(kept)])])
+        let f = Fixture()
+        // The worker ignores its cancel and returns only on "release worker", so the
+        // retirement is seen while its result is still out.
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "join", deadline: nil, runsIn: .completion,
+            prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value)) },
+            run: { _, worker in
+                kept.keep(worker)
+                f.open("at g1")
+                await f.wait("release worker")
+                return 1
+            },
+            decision: FlowDecision(validate: { _, value in .accept(value) },
+                                   apply: { model, value, _ in model.committed.append(int(value)); return value }))
+        let actor = FlowProbeActor([named("first", [link])], fixture: f)
+        defer { f.open("release worker") }
         let first = call(actor, 1)
-        try #require(await actor.fixture.reach("at g1"))
+        try #require(await f.reach("at g1"))
         let worker = try #require(kept.worker)
+        let request = try #require(await actor.flows.inFlight.keys.first)
         await endFirst(actor)
         #expect(await answer(first) == "landShuttingDown")
+        // Retired in both tables: the engine's (its seam, for the late result) and the core's.
+        #expect(await actor.flows.retiring[request] != nil, "the ended instance's request isn't retiring in the flow table")
+        #expect(await actor.flowRetiring == [request], "the core doesn't hold the ended instance's request as retiring")
         let fixture = actor.fixture
         #expect(await worker.act { _ in fixture.open("kept body"); return 1 } == nil)
         #expect(!fixture.isOpen("kept body"), "an ended instance's worker acted")
         #expect(await actor.staleActsRefused == 1)
-        actor.fixture.open("g1")
+        f.open("release worker")
         #expect(await quiesces(actor), "the ended instance's request never closed")
+        #expect(await actor.flows.retiring.isEmpty)
+        #expect(await actor.flowRetiring.isEmpty)
         #expect(await actor.committed == [])
         await actor.send(.end)
     }
@@ -2316,6 +2358,20 @@ extension FlowEngineRuleTests {
         #expect(await actor.barrierWaiters == 1, "flowEnd took a wait after the land failed")
         await actor.send(.end)
         #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+    }
+
+    @Test("B2's flowEnd(where:) after the end: a no-op that runs no host code, not even the definitions")
+    func flowEndAfterTheEndRunsNothing() async throws {
+        let picks = Count()
+        let actor = FlowProbeActor([named("first", [join()])])
+        await actor.send(.end)
+        let meter = HostCallMeter()
+        await HostCallMeter.$current.withValue(meter) {
+            await actor.send(.hostStep { model, turn in model.flowEnd(where: { _, _ in picks.bump(); return true }, &turn) })
+        }
+        #expect(meter.snapshot.definitions == 0, "flowEnd read the host's definitions on an ended core")
+        #expect(picks.count == 0)
+        #expect(await actor.flows.isEmpty)
     }
 
     /// What a re-drive must reproduce: the committed state and the engine's counters.

@@ -520,6 +520,8 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     package static let flowEndSkipsOwnWait = FlowMutations(rawValue: 1 << 31)
     /// `failStop`: `flowEnd(where:)` doesn't read the recorded failure.
     package static let flowEndIgnoresFailure = FlowMutations(rawValue: 1 << 32)
+    /// `flowEnd(where:)` runs on an ended core (after `endAll`).
+    package static let flowEndRunsAfterEnd = FlowMutations(rawValue: 1 << 33)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1442,9 +1444,12 @@ extension FlowHost {
     /// the adapter's teardown); `flowEndAll` is the core's end.
     ///
     /// Fail-stop: after a recorded failure it ends nothing and runs no host code (not even
-    /// `matches`); the end's walk answers every instance, as for `flowRelease`.
+    /// `matches`); the end's walk answers every instance, as for `flowRelease`. On an ended
+    /// core (a control input after `endAll`) it is a no-op too, as `flowBegin`'s check.
     package mutating func flowEnd(where matches: (FlowInstanceID, String) -> Bool, _ turn: inout Turn<Self>) {
         if rule(.failStop), flows.landFailure != nil, !mutant(.flowEndIgnoresFailure) { return }
+        // An ended core: the end's walk took every instance, and no host code runs after it.
+        if turn.core.rt.ended, !mutant(.flowEndRunsAfterEnd) { return }
         // The host's code runs here (`matches`), so the key counts left for later are applied first.
         turn.core.rt.settleBarrierCounts()
         let definitions = Self.flowDefinitions(turn.behavior)
