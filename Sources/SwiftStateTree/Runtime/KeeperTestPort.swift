@@ -80,6 +80,16 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         core.core.read { $0.flowFrameLent }
     }
 
+    /// #954 5b-2a: the land's failure as its drain flag holds it (the cause `failLand` set).
+    func landFailure() async -> LandFailure? {
+        guard let core = keeper.liveTurns else { return nil }
+        return await Self.landFailure(core)
+    }
+
+    private static func landFailure(_ core: isolated LiveLandTurns) -> LandFailure? {
+        core.store.withSide { $0.failure }
+    }
+
     /// Calls `hook` in the step that parks a settle wait (tests of the harness itself).
     package func onSettleWaitParked(_ hook: (@Sendable () -> Void)?) async {
         guard let core = keeper.liveTurns else { return }

@@ -60,9 +60,11 @@ private let parkKey = KeeperBarrierKey.leaveEnd(PlayerID("keeper-flow-frame-test
 /// The side's value the result entry writes and the timer entry reads.
 private let sideMark = 4242
 
-private func definition(_ name: String, _ links: [FlowLink<KeeperModel>], hasCaller: Bool = false) -> FlowDefinition<KeeperModel> {
+private let mailboxFailure = LandFailure(kind: .syncPlan, detail: "keeper-flow-frame-test mailbox", position: LandFailurePosition(stage: .syncPhase))
+
+private func definition(_ name: String, _ links: [FlowLink<KeeperModel>], hasCaller: Bool = false, repliesThroughHost: Bool = false) -> FlowDefinition<KeeperModel> {
     FlowDefinition(
-        name: name, links: links, hasCaller: hasCaller, commitLink: links.count - 1,
+        name: name, links: links, hasCaller: hasCaller, commitLink: links.count - 1, repliesThroughHost: repliesThroughHost,
         onDrain: { _, _ in .failed(CancellationError()) },
         onSuperseded: { _, _ in .failed(CancellationError()) },
         onCancelled: { _, _ in .failed(CancellationError()) },
@@ -124,7 +126,43 @@ private func makeDefinitions(_ log: FlowFrameLog) -> [FlowDefinition<KeeperModel
         frame.outputs.stage { log.note("staged by the committed entry") }
         return value
     }
-    return [definition("wakes", [work, pause, park, stage, finish], hasCaller: true), definition("settles", [failing]), definition("commits", [commits])]
+    // 5b-2a: links whose request's result is taken by the land's input turn (`.inputTurn`),
+    // inside `applyInputs`, in that batch's frame.
+    let inTurn: FlowLink<KeeperModel> = .prepare(
+        "in-turn", deadline: nil, runsIn: .inputTurn,
+        prepare: { _, _, value in value },
+        run: { ask, _ in ask },
+        decision: FlowDecision(
+            validate: { _, _, value in .accept(value) },
+            apply: { m, frame, value, _ in
+                log.note("input turn, lent \(m.flowFrameLent)")
+                frame.outputs.stage { log.note("staged by the input turn") }
+                return value
+            }
+        )
+    )
+    let inTurnFails: FlowLink<KeeperModel> = .prepare(
+        "in-turn-fails", deadline: nil, runsIn: .inputTurn,
+        prepare: { _, _, value in value },
+        run: { ask, _ in ask },
+        decision: FlowDecision(
+            validate: { _, _, value in .accept(value) },
+            apply: { _, frame, value, _ in
+                frame.outputs.stage { log.note("staged by the settled input turn") }
+                // The mailbox's failure: the final check fails, and the batch's step settles.
+                frame.side.sharedTransportFailure.note(mailboxFailure)
+                log.note("input turn posted the failure")
+                return value
+            }
+        )
+    )
+    return [
+        definition("wakes", [work, pause, park, stage, finish], hasCaller: true),
+        definition("settles", [failing]),
+        definition("commits", [commits]),
+        definition("in-turn", [inTurn], hasCaller: true, repliesThroughHost: true),
+        definition("in-turn-settles", [inTurnFails], hasCaller: true, repliesThroughHost: true),
+    ]
 }
 
 private func makeKeeper(_ log: FlowFrameLog) -> LandKeeper<KeeperFlowFrameTestState> {
@@ -167,6 +205,36 @@ struct KeeperFlowFrameTests {
         #expect(log.all == ["staged by the committed entry"])
         await keeper.testPort.flow(.begin(definition: 1, value: 7))
         #expect(log.all == ["staged by the committed entry"], "the settled entry's staging ran")
+        #expect(await keeper.testPort.flowFrameLent() == false)
+    }
+
+    // MARK: - 5b-2a: a flow item in the land's input turn (#954 plan §7.5)
+
+    @Test("A flow item's input turn runs in the batch's frame, commits its staging, and its handoff is answered once (16b)")
+    func inputTurnRunsInTheBatchFrame() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log)
+        // The request's result is appended as a pending item, which the tickless land's input
+        // drain applies; the commit's `.done` is handed to the host and answered at the batch end.
+        let reply = try await keeper.testPort.calledFlow(definition: 3, value: 5)
+        guard case .count(let value) = reply else {
+            Issue.record("expected the flow's answer, got \(reply)")
+            return
+        }
+        #expect(value == 5)
+        #expect(log.all == ["input turn, lent true", "staged by the input turn"])
+        #expect(await keeper.testPort.flowFrameLent() == false)
+    }
+
+    @Test("A flow item whose step settles ends the batch, drops its staging, and fails the land with the mailbox's cause (cases 1, 16a)")
+    func settledInputTurnEndsTheBatch() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log)
+        // The settle drops the handoff; the instance waits for the land's end, whose walk
+        // answers it: one answer, an error.
+        await #expect(throws: (any Error).self) { _ = try await keeper.testPort.calledFlow(definition: 4, value: 5) }
+        #expect(log.all == ["input turn posted the failure"], "the settled step's staging ran")
+        #expect(await keeper.testPort.landFailure() == mailboxFailure)
         #expect(await keeper.testPort.flowFrameLent() == false)
     }
 }

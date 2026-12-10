@@ -908,6 +908,7 @@ extension KeeperModel {
             case let .timer(id, at): withFlowFrame(behavior, store) { m, frame in m.flowTimer(id, at: at, &frame, &turn) }
             case let .result(seam, result): withFlowFrame(behavior, store) { m, frame in m.flowResult(seam, result, &frame, &turn) }
             }
+            flowKickInputTurns(behavior, &turn)
         case let .joinStepped(stage, caller, result):
             joinStepped(behavior, store, &turn, stage, caller: caller, result)
         case let .leave(who):
@@ -1061,6 +1062,7 @@ extension KeeperModel {
                 flowRelease(where: { _ in true }, &turn)
                 if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
             }
+            flowKickInputTurns(behavior, &turn)
         case .endCoreForTesting:
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
@@ -1699,7 +1701,9 @@ extension KeeperModel {
         // (`destroyTimerForTesting()?.isCancelled`), and no step reads it after the end. A late
         // firing that was already in flight finds `.land` ended and returns.
         store.withSide { $0.destroyTicket?.cancel() }
-        turn.endAll()
+        // The engine's end (#954 5b-2a): it drops the flow items still pending, each in its own
+        // step (MF-4), ends every instance, and calls `turn.endAll()` itself.
+        flowEndAll(&turn)
     }
 
     /// Whether `kind`'s count is at least `atLeast` (`.awaitWaitCount`); `.initialization` also
@@ -2385,6 +2389,26 @@ extension KeeperModel {
     /// staging is appended to the step's outputs if the entry committed, or dropped if it settled
     /// (`flows.stepSettled`). While the engine has the frame, `callOut` traps (rule 6: no link
     /// body makes an effectful port call).
+    /// A flow item's input turn inside `applyInputs` (#954 5b-2a): the engine's entry in the
+    /// batch's frame, and what it did. A settled step ends the batch; otherwise its commit
+    /// answers go back to `applyInputs`, which sends them at the batch's end.
+    mutating func flowInputTurnInBatch(
+        _ item: KeeperPendingFlowInputTurnItem, _ frame: inout KeeperFlowFrame, _ turn: inout Turn<KeeperModel>
+    ) -> KeeperFlowInputDisposition {
+        let result = flowInputTurn(item.engineSequence, &frame, &turn)
+        return flows.stepSettled ? .settled : .committed(handoffs: result.handoffs)
+    }
+
+    /// After a flow entry outside a batch: a tickless land's appended input turns get their
+    /// drain (a tick land's next tick takes them). The engine appended them from its commit,
+    /// where a forward has no frame (`flowAppendInputTurn`).
+    mutating func flowKickInputTurns(_ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) {
+        guard !flowPendingInputTurns.isEmpty else { return }
+        flowPendingInputTurns = []
+        guard behavior.isTickless else { return }
+        if scheduleInputDrain() { turn.queue(.inputDrainDue, behind: .land) }
+    }
+
     mutating func withFlowFrame(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
@@ -2479,7 +2503,9 @@ extension KeeperModel {
         store.withSide { side in side.probe?("turn-begin") }
         let output = step(behavior, store) { m, side, outputs in
             m.tickTurnBody(behavior, &side, &outputs, handler: handler, tickId: tickId,
-                           transport: side.storedSyncsInTurn ? side.attachedTransport : nil, fold: fold, foldStart: foldStart)
+                           transport: side.storedSyncsInTurn ? side.attachedTransport : nil, fold: fold, foldStart: foldStart,
+                           flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &turn) },
+                           sendFlowReply: { caller, reply in turn.reply(to: caller, reply) })
         }
         let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in
             m.stageRecorderSubmission(behavior, output.record, endsTurn: behavior.isTickless, outputs: &outputs)
@@ -2797,7 +2823,9 @@ extension KeeperModel {
             let preparedRecordBytes = KeeperModel.prepareFallbackRecordBytes(behavior, batch)
             if applyLateReentryOutsideFrame(behavior, store, since: violationsBeforeEncode, endsTicklessTurn: true) { continue }
             let outcome = step(behavior, store) { m, side, outputs in
-                m.inputTurnBody(behavior, &side, &outputs, batch, removingFromQueue: true, preparedRecordBytes: preparedRecordBytes)
+                m.inputTurnBody(behavior, &side, &outputs, batch, removingFromQueue: true, preparedRecordBytes: preparedRecordBytes,
+                                flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &turn) },
+                                sendFlowReply: { caller, reply in turn.reply(to: caller, reply) })
             }
             if !outcome.record.isEmpty {
                 let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in

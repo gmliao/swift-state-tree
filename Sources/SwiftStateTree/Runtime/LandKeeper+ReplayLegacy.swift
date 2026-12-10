@@ -253,7 +253,7 @@ extension LandKeeper {
         let executingTickId = model.executingTickIdForPendingItems()
         model.beginPass(behavior)
         var outputs = TurnOutputs()
-        let application = model.applyInputs(behavior, &turnSide, &outputs, model.readyPendingItemsInOrder(), executingTickId: executingTickId, reportJoins: { m, side, outputs, results in m.reportJoinsOutsideTurn(behavior, &side, &outputs, results) })
+        let application = model.applyInputs(behavior, &turnSide, &outputs, model.readyPendingItemsInOrder(), executingTickId: executingTickId, reportJoins: { m, side, outputs, results in m.reportJoinsOutsideTurn(behavior, &side, &outputs, results) }, flowInputTurn: KeeperModel.noFlowInputTurn, sendFlowReply: KeeperModel.noFlowReply)
         flushOutsideTurn(&outputs)
         let applied = application.applied
         // Numbered in the apply segment, before any read after it (#563).
@@ -361,7 +361,7 @@ extension LandKeeper {
 
         let executingTickId = model.executingTickIdForPendingItems()
         var initializeOutputs = TurnOutputs()
-        var syncBroadcastOnly = model.applyInputs(behavior, &turnSide, &initializeOutputs, initializeItems, executingTickId: executingTickId, reportJoins: { m, side, outputs, results in m.reportJoinsOutsideTurn(behavior, &side, &outputs, results) })
+        var syncBroadcastOnly = model.applyInputs(behavior, &turnSide, &initializeOutputs, initializeItems, executingTickId: executingTickId, reportJoins: { m, side, outputs, results in m.reportJoinsOutsideTurn(behavior, &side, &outputs, results) }, flowInputTurn: KeeperModel.noFlowInputTurn, sendFlowReply: KeeperModel.noFlowReply)
             .applied.shouldSyncBroadcastOnly
         flushOutsideTurn(&initializeOutputs)
         // The turns below leave the queue as it is; nothing else changes it during replay, but
@@ -955,7 +955,8 @@ extension LandKeeper {
         // holds the model: the encode runs the payload's own `encode(to:)` (#700 K1b-5a, MF1).
         let preparedRecordBytes = prepareFallbackRecordBytes(batch)
         return withTurn { m, side, outputs in
-            m.inputTurnBody(behavior, &side, &outputs, batch, removingFromQueue: removingFromQueue, preparedRecordBytes: preparedRecordBytes)
+            m.inputTurnBody(behavior, &side, &outputs, batch, removingFromQueue: removingFromQueue, preparedRecordBytes: preparedRecordBytes,
+                            flowInputTurn: KeeperModel.noFlowInputTurn, sendFlowReply: KeeperModel.noFlowReply)
         }
     }
 
