@@ -17,7 +17,8 @@
 # depends on SwiftStateTurns by path. Its step path must be specialized on the app's concrete actor
 # (E, `ProbeApp.GameLand`) and on the library's non-generic actor (C, `ProbeLib.ErasedLand`). Its
 # standing negative control is G, a generic actor declared in the library and instantiated by the
-# app (`ProbeLib.GenericLand<ProbeApp.GameState>`): the check must find its step path unspecialized.
+# app (`ProbeLib.GenericLand<ProbeApp.GameState>`): the check must find generic driver code and
+# no driver specialization on G.
 # Then the runtime detector (`TurnDiagnostics`): the adopter built with
 # `-Xswiftc -assert-config -Xswiftc Debug` runs `ProbeApp detector`, which fails unless the detector
 # is compiled in, G reports (the canary) and E and C don't.
@@ -89,31 +90,59 @@ build_bench() {  # package scratch [product] [extra swift build arguments...]
   echo "$binary"
 }
 
-# Prints the functions of `required` that have no specialization on `types` (an ERE), one per
-# line; prints nothing when all have one.
-# Fails when nm can't read the binary or finds none of the bench's symbols, so a wrong path
-# can't pass as "nothing specialized".
-missing_in() {  # binary types required
-  local symbols demangled specialized required
-  symbols="$(nm "$1")" || { echo "check-turns-inlinable: FAILED: nm couldn't read $1" >&2; return 1; }
+# Read only defined text symbols (global T or local t in BSD-format nm output).
+defined_text_symbols() {  # binary
+  local symbols
+  symbols="$(nm -B "$1")" || { echo "check-turns-inlinable: FAILED: nm couldn't read $1" >&2; return 1; }
   # Full demangling: `--simplified` drops the specialization's type arguments.
-  demangled="$(awk '{ print $NF }' <<<"$symbols" | swift demangle)" \
+  awk 'NF == 3 && $1 ~ /^[[:xdigit:]]+$/ && $2 ~ /^[Tt]$/ { print $3 }' <<<"$symbols" | swift demangle --compact \
     || { echo "check-turns-inlinable: FAILED: swift demangle failed on $1" >&2; return 1; }
-  # The bench module the types name (TurnsBench or TurnsMailboxBench).
-  local module="${2%%.*}"; module="${module%?}"  # drop the escaped dot
-  grep -q -F "$module." <<<"$demangled" \
-    || { echo "check-turns-inlinable: FAILED: no $module symbols in $1" >&2; return 1; }
+}
+
+specialized_functions() {  # types ERE; reads demangled symbols
   # Identical specializations on two bench actors are folded into one `merged generic
   # specialization` symbol, named after one of them: it counts.
   # A generic specialization whose unused parameter the optimizer dropped is named
   # `function signature specialization <Arg[1] = Dead> of generic specialization <…> of …`
   # (`fireDeadline`'s `generation` on a machine without a mailbox): it counts too.
-  # `types` is matched as whole names, one of the specialization's type arguments (so
-  # `TimerBenchActor` doesn't match `TimerBenchActorShadow`), and the function is read right
-  # after that specialization's own `> of `, not anywhere on the line. An argument may hold one
-  # level of generic arguments (`GenericLand<GameState>`).
-  local arg='([^<>]|<[^<>]*>)*'
-  specialized="$(sed -nE "s/^(function signature specialization <$arg> of )?(merged )?generic specialization <($arg, )?$2(, $arg)?> of /@@/p" <<<"$demangled")"
+  # Split only at top-level commas. Match the whole argument, not a prefix, a nested type,
+  # or an occurrence later in the symbol's function signature.
+  TURN_SYMBOL_TYPES="$1" awk '
+    BEGIN { types = "^(" ENVIRON["TURN_SYMBOL_TYPES"] ")$" }
+    {
+      sub(/^function signature specialization <([^<>]|<[^<>]*>)*> of /, "")
+      if (!sub(/^(merged )?generic specialization </, "")) next
+      depth = 0
+      start = 1
+      found = 0
+      for (i = 1; i <= length($0); i++) {
+        c = substr($0, i, 1)
+        if (c == ">" && substr($0, i - 1, 1) == "-") continue
+        if (depth == 0 && (c == "," || c == ">")) {
+          arg = substr($0, start, i - start)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", arg)
+          if (arg ~ types) found = 1
+          if (c == ">") {
+            if (found && substr($0, i + 1, 4) == " of ") print "@@" substr($0, i + 5)
+            break
+          }
+          start = i + 1
+        } else if (c == "<" || c == "(" || c == "[") depth++
+        else if (c == ">" || c == ")" || c == "]") depth--
+      }
+    }'
+}
+
+# Prints the functions of `required` that have no specialization on `types`, one per line.
+# Fails when the binary has no code symbols from the expected module, so a wrong path can't
+# pass as "nothing specialized".
+missing_in() {  # binary types required
+  local demangled specialized required
+  demangled="$(defined_text_symbols "$1")" || return 1
+  local module="${2%%.*}"; module="${module%?}"  # drop the escaped dot
+  grep -q -F "$module." <<<"$demangled" \
+    || { echo "check-turns-inlinable: FAILED: no $module text symbols in $1" >&2; return 1; }
+  specialized="$(specialized_functions "$2" <<<"$demangled")" || return 1
   while IFS= read -r required; do
     [ -n "$required" ] || continue
     grep -q -F -- "@@$required" <<<"$specialized" || echo "$required"
@@ -241,6 +270,16 @@ if [ "$generic_missing" != "$ADOPTER_REQUIRED" ]; then
   exit 1
 fi
 echo "check-turns-inlinable: adopter: specialized on E and C, not on G (the negative control), as expected"
+# The symbol table establishes that the generic bodies exist. The detector below establishes
+# that G actually runs the generic path; it is not enough to find no specialization on G.
+adopter_symbols="$(defined_text_symbols "$adopter_binary")" || exit 1
+echo "check-turns-inlinable: adopter: defined generic driver symbols for G's path:"
+while IFS= read -r required; do
+  if ! awk -v prefix="$required" 'index($0, prefix) == 1 { print "  " $0; found = 1 } END { exit !found }' <<<"$adopter_symbols"; then
+    echo "check-turns-inlinable: FAILED: no defined generic driver symbol for $required" >&2
+    exit 1
+  fi
+done <<<"$ADOPTER_REQUIRED"
 detector_binary="$(build_bench "$adopter" "$scratch/turns-adopter-detector" ProbeApp -Xswiftc -assert-config -Xswiftc Debug)"
 if ! "$detector_binary" detector; then
   echo "check-turns-inlinable: FAILED: the runtime detector's check (ProbeApp detector)"
