@@ -211,31 +211,8 @@ func testLandKeeperAllowedEvents() async throws {
 
     let readyEvent = AnyClientEvent(DemoReadyEvent())
     try? await keeper.handleClientEvent(readyEvent, playerID: playerID, clientID: clientID, sessionID: sessionID)
-    await waitFor("Ready event handler to run") {
-        (await keeper.currentState()).spawnedTaskCount == 1
-    }
+    // A tickless land's `handleClientEvent` returns once the handler ran.
     #expect((await keeper.currentState()).spawnedTaskCount == 1)
-}
-
-// Helper for async assertions
-private func waitFor(
-    _ description: String,
-    timeout: Duration = .seconds(2),
-    interval: Duration = .milliseconds(10),
-    condition: () async throws -> Bool
-) async {
-    let start = ContinuousClock.now
-    while start.duration(to: .now) < timeout {
-        do {
-            if try await condition() {
-                return
-            }
-        } catch {
-            // Ignore errors during polling, just wait
-        }
-        try? await Task.sleep(for: interval)
-    }
-    Issue.record("Timeout waiting for: \(description)")
 }
 
 @Test("Tick handler runs on interval")

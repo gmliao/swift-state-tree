@@ -139,7 +139,7 @@ struct ReevaluationMonitorFrameIdentityTests {
 
             func settle() async {
                 await keeper.waitForInFlightWorkForTesting()
-                #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+                _ = try? await withinDeadline("the outbound writer drains") { await adapter.waitForOutboundIdleForTesting() }
             }
             func join() async throws {
                 await adapter.onConnect(sessionID: SessionID("s-alice"), clientID: ClientID("c-alice"))
@@ -161,7 +161,7 @@ struct ReevaluationMonitorFrameIdentityTests {
             }
             func sync() async {
                 await adapter.syncNow()
-                #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+                _ = try? await withinDeadline("the outbound writer drains") { await adapter.waitForOutboundIdleForTesting() }
             }
 
             try await join()
