@@ -99,4 +99,27 @@ struct FlowHostFrameTests {
         #expect(definitions[3].buildRefusal == nil)
         #expect(definitions[4].buildRefusal != nil)
     }
+
+    @Test("the engine refuses to begin a definition with a build refusal, before link 0")
+    func beginRefusesARefusedDefinition() async throws {
+        let actor = FramedFlowActor()
+        await #expect(throws: FlowError.self) {
+            try await actor.sendAndWait(.begin(4, value: 2), cancellation: .ignoresCancel)
+        }
+        // No link ran, and nothing was handed to the host.
+        #expect(await actor.frame.log.isEmpty)
+        #expect(await actor.handedOff.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("a frameless host can't declare a definition that replies through its host")
+    func framelessHostRefusesRepliesThroughHost() {
+        let definition = FlowDefinition<NoBarrierFlowMachine>(
+            name: "frameless", links: [], commitLink: nil, repliesThroughHost: true,
+            onDrain: { _, _ in .failed(CancellationError()) },
+            onSuperseded: { _, _ in .failed(CancellationError()) },
+            onCancelled: { _, _ in .failed(CancellationError()) },
+            onFailure: { _, _, error in .failed(error) })
+        #expect(definition.buildRefusal?.contains("no frame") == true)
+    }
 }

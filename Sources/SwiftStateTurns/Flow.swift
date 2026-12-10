@@ -68,6 +68,9 @@ package enum FlowError: Error, Equatable, Sendable {
     /// without `flowWaitEnded`. Found by a debug build's check at the next engine step, which
     /// ends the instance so its caller isn't left waiting. The framework's answer.
     case waitLost(link: Int)
+    /// The definition can't run: `FlowDefinition.buildRefusal` names why (plan §7.5, rev 0.5.17).
+    /// Refused at the begin, before link 0. The framework's answer.
+    case refusedDefinition(String)
 }
 
 /// What a value the host fills must be at its seam (the value a flow begins with, a request's
@@ -488,6 +491,8 @@ extension FlowDefinition {
     /// reach `.done` in a step that no host drain follows.
     package var buildRefusal: String? {
         guard repliesThroughHost else { return nil }
+        // A frameless host's entries discard what they return, so its handoffs would be lost.
+        guard M.Frame.self != FlowNoFrame.self else { return "\(name): replies through its host, but the host has no frame" }
         guard let commitLink else { return "\(name): replies through its host but names no commit link" }
         guard commitLink == links.count - 1 else {
             return "\(name): replies through its host, but link \(commitLink + 1) follows its commit point"
@@ -971,6 +976,9 @@ package struct FlowStaging<M: FlowHost> {
     /// The commit's replies a `repliesThroughHost` definition hands to its host: returned by
     /// the entry on a commit, dropped by a settlement (plan §7.5, rev 0.5.17).
     var handoffs: [FlowHandoff] = []
+    /// Set by the five frame-taking entries, which return `handoffs`. Any other entry's exits
+    /// reply as before, so no handoff is staged where nothing would return it.
+    var returnsHandoffs = false
     var begun: [FlowInstanceID] = []
     var writes: [FlowInstanceID: FlowRecord<M>] = [:]
     /// The instances this step ended, in order, each with its record: written by `remove`
@@ -1154,6 +1162,7 @@ extension FlowHost {
     package mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
         flows.stepSettled = false
         var staging = FlowStaging<Self>()
+        staging.returnsHandoffs = true
         flows.nextInstance += 1
         let id = FlowInstanceID(raw: flows.nextInstance)
         var record = FlowRecord<Self>(definition: definition, link: 0, caller: caller, value: value)
@@ -1179,6 +1188,7 @@ extension FlowHost {
         if wrong == nil, let hasCaller = declared.hasCaller, hasCaller != (caller != nil) {
             wrong = hasCaller ? .noCaller(link: 0) : .callerOfATrigger
         }
+        if wrong == nil, let refusal = declared.buildRefusal { wrong = .refusedDefinition(refusal) }
         if let wrong {
             flows.mismatches += 1
             exit(record, id, .framework(wrong), &staging, &turn)
@@ -1254,6 +1264,7 @@ extension FlowHost {
         flows.stepSettled = false
         guard var record = flows.records[id], !waitsForEnd(record), record.resumeQueued else { return FlowEntryResult() }
         var staging = FlowStaging<Self>()
+        staging.returnsHandoffs = true
         record.resumeQueued = false
         staging.consumedResumes.append(id)
         wakeStep(&record, id, byTimer: false, &frame, &staging, &turn)
@@ -1276,6 +1287,7 @@ extension FlowHost {
         }
         guard !waitsForEnd(record) else { return FlowEntryResult() }
         var staging = FlowStaging<Self>()
+        staging.returnsHandoffs = true
         record.timerAt = nil
         staging.consumedTimers.append(id)
         wakeStep(&record, id, byTimer: true, &frame, &staging, &turn)
@@ -1376,6 +1388,7 @@ extension FlowHost {
             return FlowEntryResult()
         }
         var staging = FlowStaging<Self>()
+        staging.returnsHandoffs = true
         staging.consumedRequests.append((request, seam.instance))
         record.inFlight = nil
         // D48: the event is consumed first; a recorded failure then ends the step before the
@@ -1446,6 +1459,7 @@ extension FlowHost {
         }
         guard var record = flows.records[id], !waitsForEnd(record) else { return FlowEntryResult() }
         var staging = FlowStaging<Self>()
+        staging.returnsHandoffs = true
         staging.consumedInputTurns.append((sequence, id))
         record.inputTurn = nil
         if halted(resume: false) {
@@ -1973,7 +1987,7 @@ extension FlowHost {
         // Staged: the line is the commit's, so an exit that a settlement drops leaves none.
         staging.exitLog.append("\(id) \(flows.landFailure == nil ? kind.label : "framework(landFailed)")")
         #endif
-        if let caller = record.caller, flows.landFailure == nil, kind.isCommitAnswer,
+        if let caller = record.caller, staging.returnsHandoffs, flows.landFailure == nil, kind.isCommitAnswer,
            Self.flowDefinitions(turn.behavior)[record.definition].repliesThroughHost {
             // The host answers it after its drain, in this step (plan §7.5).
             staging.handoffs.append(FlowHandoff(caller: caller, reply: answer))
@@ -2018,6 +2032,7 @@ extension FlowHost {
 
 extension FlowHost {
     mutating func finishStep(_ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        assert(staging.returnsHandoffs || staging.handoffs.isEmpty, "#954 F: a handoff staged by an entry that returns none")
         // Fail-stop: a recorded failure settles the step, whatever the check reads now, and it
         // is read first: nothing else of the step runs after it (D48).
         let trustsCheck = mutant(.finishTrustsCheck) || (staging.isRelease && mutant(.releaseTrustsCheck))

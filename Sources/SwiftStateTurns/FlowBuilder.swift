@@ -565,6 +565,7 @@ package struct FlowSet<M: FlowHost>: Sendable {
     package mutating func add<Origin, Call>(_ flow: TypedFlow<M, Origin, Call>) -> FlowStart<M, Origin, Call> {
         let token = FlowSetToken()
         var definition = flow.definition
+        if let refusal = definition.buildRefusal { preconditionFailure("#954 F: \(refusal)") }
         definition.owner = token
         definitions.append(definition)
         return FlowStart(index: definitions.count - 1, name: definition.name, owner: token)
