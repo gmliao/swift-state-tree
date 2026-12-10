@@ -965,6 +965,26 @@ struct FlowBuilderTests {
         #expect(text.contains("flow Asks's request") && text.contains("flow Others at index 0"), "\(text)")
     }
 
+    @Test("A request's call run on another set's flow of the same name at the same index stops the process: the owner token decides (Review M4 on #1223)")
+    func aCallOfAnotherSetWithTheSameNameStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            // Both sets add `askingFlow("Asks")` first, so index, link and name all match and
+            // only the owner token tells the two registrations apart.
+            var mine = FlowSet<FlowProbeMachine>()
+            let start = mine.add(askingFlow("Asks"))
+            var other = FlowSet<FlowProbeMachine>()
+            _ = other.add(askingFlow("Asks"))
+            let filing = FlowProbeActor(mine.definitions)
+            let foreign = FlowProbeActor(other.definitions)
+            let task = Task { try await filing.sendAndWait(.call(start, value: 7), cancellation: .ignoresCancel) }
+            guard await filing.fixture.reach("at a7"), let (seam, call) = filing.calls.all.first else { return }
+            _ = await foreign.flowRun(seam, call, behavior: foreign.behavior)
+            task.cancel()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow Asks's request") && text.contains("flow Asks at index 0"), "\(text)")
+    }
+
     @Test("end() stops on a flow with no link, naming it (Review S4 on #1223)")
     func anEmptyChainStops() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
