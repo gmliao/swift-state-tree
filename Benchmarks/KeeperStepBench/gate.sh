@@ -54,7 +54,7 @@
 # other build error, stops the gate.
 set -euo pipefail
 
-N=${N:-200000}
+N=${N-200000}
 CPUS=${CPUS:-10,11}
 LIMIT_PCT=5
 
@@ -69,22 +69,28 @@ die() { echo "gate: FAILED: $*"; exit 1; }
 valid_count() { [[ $1 =~ ^[1-9][0-9]*$ ]]; }
 valid_count "$N" || die "N must be a positive integer, got '$N'"
 
-# grep where "no match" (status 1) is an answer, and any other failure (2: an unreadable file, a
-# bad pattern) stops the gate. `{ grep ... || true; }` also swallowed the 2. The message goes to
-# stderr, since this runs inside `$(...)` and pipelines.
-grep_ok() {
+# Preserve grep's match/no-match distinction, but stop on errors. Send the diagnostic to stderr
+# so it stays visible inside command substitutions and pipelines.
+grep_match() {
   local status=0
   grep "$@" || status=$?
   [ "$status" -le 1 ] || die "grep failed (status $status): grep $*" >&2
+  return "$status"
+}
+grep_ok() { grep_match "$@" || [ "$?" -eq 1 ]; }
+
+# Compare the raw median instruction deltas. N is shared, so dividing both by N would cancel.
+# Split M into quotient and remainder to get floor(M * limit / 100) without overflowing.
+within_limit() {  # x m limit
+  local x=$1 m=$2 limit=$3
+  (( x - m <= (m / 100) * limit + (m % 100) * limit / 100 ))
 }
 
-# The X - M delta in percent, at full precision (it is rounded only to be shown), and whether it is
-# within the limit. Six decimals would round a regression of 5.0000004 % to the limit itself.
-delta_pct() {  # x m
-  awk -v x="$1" -v m="$2" 'BEGIN {printf "%.17g", (x - m) / m * 100}'
+per_action() {  # raw delta
+  awk -v d="$1" -v n="$N" 'BEGIN {printf "%.6f", d / n}'
 }
-within_limit() {  # delta limit
-  awk -v d="$1" -v l="$2" 'BEGIN { exit !(d <= l) }'
+delta_pct() {  # x m, for display only
+  awk -v d="$(( $1 - $2 ))" -v m="$2" 'BEGIN {printf "%.2f", d / m * 100}'
 }
 
 # Checks the bench's line is exactly `kind=<kind> actions=<actions> checksum=<digits>` and sets
@@ -111,7 +117,7 @@ logged() {  # out step cmd...
 
 # A compiler crash, as opposed to an error in the code: a frontend signal or a stack dump.
 is_compiler_crash() {  # log
-  grep -qE "Stack dump:|compile command failed due to signal|PLEASE submit a bug report|error: .*signal [0-9]+" "$1"
+  grep_match -E "Stack dump:|compile command failed due to signal|PLEASE submit a bug report|error: .*signal [0-9]+" "$1" > /dev/null
 }
 
 # One run: sets `instr` (instructions:u) and `sum` (the checksum) for `bin kind actions`.
@@ -148,7 +154,7 @@ inside() {
         echo "build $side: the compiler crashed (status $status); building once more (build-$side.crash-1.log)" | tee -a "$out/build-retries.txt"
         continue
       fi
-      grep -m 20 -E "error:|Stack dump:" "$out/build-$side.log" || tail -20 "$out/build-$side.log"
+      grep_match -m 20 -E "error:|Stack dump:" "$out/build-$side.log" || tail -20 "$out/build-$side.log"
       die "the $side build (status $status, attempt $attempt; see build-$side.log)"
     done
     bin[$side]="$(cd "$work/$side" && "${cmd[@]}" --show-bin-path)/${product[$side]}"
@@ -233,33 +239,32 @@ inside() {
   logged "$out" layout "${bin[x]}" layout || die "X's layout mode failed (see layout.err)"
   echo "evidence (layout): $(cat "$out/layout.out")" | tee -a "$out/evidence.txt"
 
-  # The statistic: per kind and side, three runs of (I(N) - I(0)) / N, kept at full precision (17
-  # significant digits); the median of each side and the X - M delta are taken on those values and
-  # rounded only to be printed.
+  # Take the median of three integer I(N) - I(0) deltas per kind and side. Only the displayed
+  # instructions per action and percentage are divided and rounded.
   local verdict=0 instr sum
   for kind in plain resolved; do
     local -A median checksum
     for side in m x; do
       local values=() first=""
       for r in 1 2 3; do
-        local full empty full_sum per
+        local full empty full_sum raw
         measure "${bin[$side]}" "$kind" "$N" "$out"; full=$instr; full_sum=$sum
         measure "${bin[$side]}" "$kind" 0 "$out"; empty=$instr
         [ "$full" -gt "$empty" ] || die "$side $kind run $r: the full run ($full) doesn't exceed the empty run ($empty)"
         [ -z "$first" ] || [ "$first" = "$full_sum" ] || die "$side $kind: checksums differ between runs ($first, $full_sum)"
         first=$full_sum
-        per=$(awk -v a="$full" -v e="$empty" -v n="$N" 'BEGIN {printf "%.17g", (a - e) / n}')
-        values+=("$per")
-        echo "$side $kind run=$r instr_per_action=$(printf '%.6f' "$per") full=$full empty=$empty checksum=$full_sum" | tee -a "$out/runs.txt"
+        raw=$(( 10#$full - 10#$empty ))
+        values+=("$raw")
+        echo "$side $kind run=$r instr_per_action=$(per_action "$raw") full=$full empty=$empty checksum=$full_sum" | tee -a "$out/runs.txt"
       done
-      median[$side]=$(printf '%s\n' "${values[@]}" | sort -g | sed -n 2p)
+      median[$side]=$(printf '%s\n' "${values[@]}" | sort -n | sed -n 2p)
       checksum[$side]=$first
     done
     local delta pass=PASS
     delta=$(delta_pct "${median[x]}" "${median[m]}")
-    within_limit "$delta" "$LIMIT_PCT" || { pass=FAIL; verdict=1; }
+    within_limit "${median[x]}" "${median[m]}" "$LIMIT_PCT" || { pass=FAIL; verdict=1; }
     [ "${checksum[m]}" = "${checksum[x]}" ] || { pass="FAIL (checksums differ: M ${checksum[m]}, X ${checksum[x]})"; verdict=1; }
-    echo "$kind: M median $(printf '%.6f' "${median[m]}"), X median $(printf '%.6f' "${median[x]}"), X - M = $(printf '%.2f' "$delta") % (limit ${LIMIT_PCT} %), checksum ${checksum[x]}, N=$N CPUS=$CPUS: $pass" \
+    echo "$kind: M median $(per_action "${median[m]}"), X median $(per_action "${median[x]}"), X - M = $delta % (limit ${LIMIT_PCT} %), checksum ${checksum[x]}, N=$N CPUS=$CPUS: $pass" \
       | tee -a "$out/verdict.txt"
   done
   # A build the compiler crashed on and that passed on its second attempt is part of the verdict.
@@ -272,8 +277,7 @@ inside() {
   exit "$verdict"
 }
 
-# The helpers above on fixtures: hostile values for N, a bench line that must match as text, a grep
-# that fails, and two medians that differ at the limit by less than six decimals show.
+# Fixtures cover invalid N, literal bench fields, grep errors, and raw medians near the limit.
 self_test() {
   local failed=0 out
   check() {  # name, then "ok" or "fail" for what it expects of the command that follows
@@ -289,6 +293,7 @@ self_test() {
   local sum=""
   check "a bench line matches" ok parse_bench_line plain 200000 "kind=plain actions=200000 checksum=123"
   check "a bench line with another kind is refused" fail parse_bench_line resolved 200000 "kind=plain actions=200000 checksum=123"
+  check "a bench line with an extra count digit is refused" fail parse_bench_line plain 200000 "kind=plain actions=2000000 checksum=123"
   check "a kind with a pattern character matches as text only" fail parse_bench_line "pl.in" 200000 "kind=plain actions=200000 checksum=123"
   check "a count with a pattern character matches as text only" fail parse_bench_line plain "2.0000" "kind=plain actions=200000 checksum=123"
   check "a bench line with an extra field is refused" fail parse_bench_line plain 200000 "kind=plain actions=200000 checksum=123 extra"
@@ -307,17 +312,20 @@ self_test() {
   case $out in *"grep failed (status 2)"*) echo "ok   self-test: grep_ok says what failed";; *) echo "FAIL self-test: grep_ok says what failed: '$out'"; failed=1;; esac
   out=$( ( set -euo pipefail; n=$({ grep_ok -E alpha "$dir/missing"; } | wc -l); echo "reached $n" ) 2>&1 ) || true
   case $out in *reached*) echo "FAIL self-test: a failed grep inside \$(...) didn't stop the script: '$out'"; failed=1;; *) echo "ok   self-test: a failed grep inside \$(...) stops the script";; esac
+  printf '#!/bin/sh\nexit 3\n' > "$dir/grep"
+  chmod +x "$dir/grep"
+  PATH="$dir:$PATH" check "grep_ok stops on status above 2" fail grep_ok
   rm -rf "$dir"
-  # The limit, on values the rounding would hide.
-  local delta
-  delta=$(delta_pct 1050 1000);          check "5 % exactly is within the limit" ok within_limit "$delta" 5
-  delta=$(delta_pct 1050.0000004 1000);  check "5.00000004 % is over the limit" fail within_limit "$delta" 5
-  delta=$(delta_pct 1049.9999996 1000);  check "4.99999996 % is within the limit" ok within_limit "$delta" 5
-  delta=$(delta_pct 1051 1000);          check "5.1 % is over the limit" fail within_limit "$delta" 5
-  delta=$(delta_pct 900 1000);           check "a speedup is within the limit" ok within_limit "$delta" 5
-  # What the six-decimal figures said before: the same two medians, rounded first, passed.
-  delta=$(delta_pct "$(printf '%.6f' 1050.0000004)" 1000)
-  check "the rounded medians would have read as the limit (the old pass)" ok within_limit "$delta" 5
+  # With N=10000000, one instruction changes the displayed rate by less than six decimals show.
+  local N=10000000
+  check "5 % exactly is within the limit" ok within_limit 10500000000 10000000000 5
+  check "one instruction above 5 % is over the limit" fail within_limit 10500000001 10000000000 5
+  check "one instruction below 5 % is within the limit" ok within_limit 10499999999 10000000000 5
+  check "a speedup is within the limit" ok within_limit 900 1000 5
+  check "a fractional instruction allowance rounds down" fail within_limit 20 19 5
+  check "large instruction counts do not overflow" ok within_limit 9223372036854775807 9000000000000000000 5
+  check "large counts one instruction above 5 % still fail" fail within_limit 8400000000000000001 8000000000000000000 5
+  check "the displayed median hides the one-instruction difference" ok test "$(per_action 10500000001)" = "$(per_action 10500000000)"
   exit "$failed"
 }
 if [ "${1:-}" = "--self-test" ]; then
