@@ -71,7 +71,7 @@ package enum FlowHarness {
     /// aren't checked to be distinct, and running the first of two would run the wrong link.
     package static func run<M: FlowHost>(
         _ flow: FlowDefinition<M>, link name: String, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
-    ) -> LinkRun<M> {
+    ) -> LinkRun<M> where M.Frame == FlowNoFrame {
         let named = flow.links.indices.filter { flow.links[$0].name == name }
         guard let index = named.first else {
             fatalError("FlowHarness: flow \(flow.name) has no link named \(name); its links are \(flow.links.map(\.name))")
@@ -85,9 +85,11 @@ package enum FlowHarness {
     /// The link at `index`, run once (`run(_:link:model:carried:ctx:)`).
     private static func run<M: FlowHost>(
         _ flow: FlowDefinition<M>, at index: Int, model: M, carried: any FlowValue, ctx: FlowGateWake
-    ) -> LinkRun<M> {
+    ) -> LinkRun<M> where M.Frame == FlowNoFrame {
         let link = flow.links[index]
         var model = model
+        // The harness runs a frameless host's links (plan §7.5).
+        var frame = FlowNoFrame()
         func done(_ outcome: LinkOutcome<M>, claims: FlowScope? = nil, acquires: String? = nil) -> LinkRun<M> {
             LinkRun(outcome: outcome, model: model, claims: claims, acquires: acquires)
         }
@@ -101,7 +103,7 @@ package enum FlowHarness {
         if index == 0, let wrong = flow.call?.mismatch(carried, link: 0) { return done(.mismatch(wrong)) }
         switch link {
         case .apply(_, let apply):
-            return done(.next(apply(&model, carried)))
+            return done(.next(apply(&model, &frame, carried)))
         case .validate(_, let supersedes, let acquires, let decision):
             // The harness's own answer past the first link: the engine traps on this value.
             if let wrong = decision.input?.mismatch(carried, link: index) { return done(.mismatch(wrong)) }
@@ -110,12 +112,12 @@ package enum FlowHarness {
             let claims = supersedes?(carried)
             return decided(decision.run(&model, carried), claims: claims, hold: acquires)
         case .prepare(_, let deadline, _, let prepare, _, let decision):
-            guard case .result(let resolved) = ctx else { return done(.request(prepare(model, carried), deadline: deadline)) }
+            guard case .result(let resolved) = ctx else { return done(.request(prepare(model, frame, carried), deadline: deadline)) }
             if let wrong = decision.input?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
             return decided(decision.run(&model, resolved))
         case .gate(_, _, let resolves, _, let body):
             if case .result(let resolved) = ctx, let wrong = resolves?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
-            switch body(model, carried, ctx) {
+            switch body(model, frame, carried, ctx) {
             case .open(let value): return done(.next(value))
             case .wait(let key, let timeout): return done(.wait(key, timeout: timeout))
             case .request(let request, let deadline): return done(.request(request, deadline: deadline))
@@ -133,7 +135,7 @@ package enum FlowHarness {
     /// A label the flow doesn't have is fatal, naming the flow's links.
     package static func run<M: FlowHost, Origin, Call>(
         _ flow: TypedFlow<M, Origin, Call>, _ link: String, model: M, carried: any FlowValue, ctx: FlowGateWake = .first
-    ) -> LinkRun<M> {
+    ) -> LinkRun<M> where M.Frame == FlowNoFrame {
         let definition = flow.definition
         guard let index = definition.links.firstIndex(where: { $0.name == link }) else {
             fatalError("FlowHarness: \(link) isn't a link of flow \(definition.name); its links are \(definition.links.map(\.name))")

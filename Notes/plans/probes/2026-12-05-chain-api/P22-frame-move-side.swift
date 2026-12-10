@@ -1,0 +1,85 @@
+// probe: swiftc -swift-version 6 -O -parse-as-library, -typecheck and -emit-sil and a run
+// P22 (rev 0.5.12): the keeper's side has no cheap empty value (its shared references), so the
+// frame can't take it by `swap`. Option (a): the step body's `inout side` is consumed into the
+// frame (`consume`), the engine runs, and the side is reinitialized from the frame. The frame
+// holds it as an Optional behind `_read`/`_modify`, so a body reads and writes it in place.
+final class Shared { var hits = 0 }
+struct Side {
+    let shared: Shared            // a reference with no default: no empty Side to swap in
+    var scopes: [String] = []
+}
+struct Outputs { var effects: [Int] = [] }
+struct Frame {
+    var held: Side?
+    var outputs = Outputs()
+    var side: Side {
+        _read { yield held! }
+        _modify { yield &held! }
+    }
+}
+struct Model { var count = 0 }
+
+struct Link {
+    let validate: (Model, borrowing Frame, Int) -> Bool
+    let apply: (inout Model, inout Frame, Int) -> Void
+}
+
+struct Turn: ~Copyable { var steps = 0; mutating func record() { steps += 1 } }
+
+extension Model {
+    // The engine's entry: the frame inout, the turn inout.
+    mutating func entry(_ link: Link, _ x: Int, _ frame: inout Frame, _ turn: inout Turn) {
+        turn.record()
+        if link.validate(self, frame, x) { link.apply(&self, &frame, x) }
+    }
+}
+
+// The keeper's frame function: a non-escaping body over the model, side and outputs.
+func step(_ model: inout Model, _ side: inout Side, _ outputs: inout Outputs,
+          _ body: (inout Model, inout Side, inout Outputs) -> Void) {
+    body(&model, &side, &outputs)
+}
+
+// `withFlowFrame`: moves the side in, swaps the outputs in, runs the engine, moves both back.
+func withFlowFrame(_ model: inout Model, _ side: inout Side, _ outputs: inout Outputs,
+                   _ turn: inout Turn, _ link: Link, _ x: Int) {
+    step(&model, &side, &outputs) { m, side, outputs in
+        var frame = Frame(held: consume side)
+        swap(&frame.outputs, &outputs)
+        let mark = frame.outputs.effects.count
+        m.entry(link, x, &frame, &turn)
+        if x < 0 { frame.outputs.effects.removeSubrange(mark...) }  // a settled entry
+        swap(&frame.outputs, &outputs)
+        side = frame.held.take()!
+    }
+}
+
+@main struct P22 {
+    static func main() {
+        let link = Link(
+            validate: { m, frame, x in
+                var local = frame.side          // CanJoin's read-only scope: a local copy
+                local.scopes.append("scope")
+                return m.count + x + local.scopes.count > 0 || x < 0
+            },
+            apply: { m, frame, x in
+                m.count += 1
+                frame.side.scopes.append("applied")   // in place, through _modify
+                frame.side.shared.hits += 1
+                frame.outputs.effects.append(x)
+            }
+        )
+        var model = Model()
+        var side = Side(shared: Shared())
+        var outputs = Outputs(effects: [100])         // an earlier item's output
+        var turn = Turn()
+        side.scopes.reserveCapacity(8)
+        let before = side.scopes.withUnsafeBufferPointer { $0.baseAddress }
+        withFlowFrame(&model, &side, &outputs, &turn, link, 1)
+        let after = side.scopes.withUnsafeBufferPointer { $0.baseAddress }
+        print("committed: model \(model.count), side \(side.scopes), hits \(side.shared.hits), outputs \(outputs.effects), turn \(turn.steps)")
+        print("side buffer kept (no copy): \(before == after)")
+        withFlowFrame(&model, &side, &outputs, &turn, link, -1)
+        print("settled: outputs \(outputs.effects) (the earlier item's kept, the link's dropped)")
+    }
+}
