@@ -476,6 +476,26 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.playerCount() == 1)
     }
 
+    /// G2 (plan rev 0.5.19): a mapped takeover holds P's place across its kick (#852's rule for
+    /// a returning player), so a newcomer during the held leave is refused at capacity and the
+    /// mapped join is not.
+    @Test("A newcomer during a mapped takeover's held leave is refused roomIsFull; the mapped join takes P (G2, #852)", arguments: paths)
+    func mappedTakeoverHoldsThePlace(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(maxPlayers: 1, canJoin: "mapDevice", heldLeave: true))
+        let leaveGate = JoinFlowGates.gate("\(landID):leave")
+        defer { leaveGate.open() }
+        #expect(await join(keeper, "P", client: "kb", attempt: 1) == .allowed("P"))
+        let mapped = Task { await join(keeper, "x1", client: "m", device: "m", attempt: 2) }
+        #expect(await leaveGate.waitForArrivals(1), "the kicked holder's leave is held")
+        let newcomer = await join(keeper, "z", client: "z", attempt: 3)
+        leaveGate.open()
+        let mappedAnswer = await mapped.value
+        let log = await keeper.currentState().log
+        #expect(newcomer == .roomIsFull && mappedAnswer == .allowed("P"), "newcomer \(newcomer), mapped \(mappedAnswer), log \(log)")
+        #expect(log == ["join:P:kb", "leave:P:kb", "join:P:m"], "\(log)")
+        if path == .flow { #expect(await keeper.testPort.heldJoinPlaces().isEmpty) }
+    }
+
     /// Review's G3 question on #1278 (rev 0.5.19, case 7f): a join that requests X and that
     /// CanJoin maps to P, while X and P each have a live entry from another session. Main kicks
     /// only the resolved player's holder (`joinKickCheck` after `joinDecide`): P's holder leaves
