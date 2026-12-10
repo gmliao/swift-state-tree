@@ -226,7 +226,7 @@ private enum JoinFlowOutcome: Equatable {
 /// direct join.
 private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil, attempt: UInt64? = nil) async -> JoinFlowOutcome {
     do {
-        let decision = try await keeper.joinReportingAdmission(
+        let outcome = try await keeper.joinReportingAdmission(
             session: PlayerSession(playerID: player, deviceID: device, isVerified: true),
             clientID: ClientID(client),
             sessionID: SessionID(client),
@@ -236,8 +236,10 @@ private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client:
             routerAttempt: attempt,
             attemptEnded: nil,
             inserted: nil
-        ).decision
-        switch decision {
+        )
+        // A stale refusal (#234) changed nothing; its decision is not the land's answer.
+        if outcome.refusedStale { return .other("refusedStale") }
+        switch outcome.decision {
         case let .allow(playerID): return .allowed(playerID.rawValue)
         case let .deny(reason): return .denied(reason)
         }
@@ -327,6 +329,24 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.joinAttemptMarksForTesting().isEmpty, "a mark outlived every attempt")
         #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// G2 (plan rev 0.5.19): the resolve link decides before it kicks. A join mapped to P but
+    /// stale by G1 (P's holder joined with a newer attempt) is refused at link 1, and P's holder
+    /// is kept: no leave.
+    @Test("A mapped join refused at the resolve link takes no one over (G2)", arguments: paths)
+    func mappedJoinRefusedAtResolveKicksNoOne(_ path: KeeperJoinPath) async throws {
+        let (keeper, _) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapDevice"))
+        #expect(await join(keeper, "P", client: "b", attempt: 5) == .allowed("P"))
+        let mapped = await join(keeper, "x1", client: "m", device: "m", attempt: 1)
+        let log = await keeper.currentState().log
+        guard path == .flow else {
+            // `.drive` has no router order in the keeper: main's adapter refuses this attempt.
+            return
+        }
+        #expect(mapped == .other("refusedStale") && log == ["join:P:b"], "mapped \(mapped), log \(log)")
+        #expect(await keeper.playerCount() == 1)
+        #expect(await keeper.joinAttemptMarksForTesting().isEmpty)
     }
 
     /// Review's G3 question on #1278 (rev 0.5.19, case 7f): a join that requests X and that

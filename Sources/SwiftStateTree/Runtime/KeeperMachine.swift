@@ -1447,6 +1447,9 @@ extension KeeperModel {
         // step (`handle` or `answer`, from `stepBaseline`) that no frame, `callOut` or site
         // backstop applied ends the land in this step (Review r1 on #997, MF1).
         applyLateReentryOutsideFrame(behavior, store, since: stepBaseline, endsTicklessTurn: true)
+        // A join flow's takeovers its links started in this step: the begin's intake, and the
+        // resolve link's (G2) in an input turn of a batch.
+        joinFlowDriveTakeovers(behavior, store, &turn)
         releaseCoreHeldIntakes(behavior, store, &turn)
         // To a fixpoint (Review on #983): a released join's J2c runs here, after the teardown
         // and the stop's resume, so whatever it stores that they read (a land failure, a leave
