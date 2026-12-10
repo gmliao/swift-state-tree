@@ -51,6 +51,41 @@ struct JoinFlowOnJoinResolver: ContextResolver {
     }
 }
 
+/// A CanJoin resolver held on its land's gate (Review's c1: a join's exits while it resolves).
+enum JoinFlowGates {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
+
+    static func gate(_ landID: String) -> TestGate {
+        lock.withLock {
+            if let gate = gates[landID] { return gate }
+            let gate = TestGate()
+            gates[landID] = gate
+            return gate
+        }
+    }
+}
+
+struct JoinFlowHeldResolver: ContextResolver {
+    typealias Output = JoinFlowResolverOutput
+    static func resolve(ctx: ResolverContext) async throws -> JoinFlowResolverOutput {
+        await JoinFlowGates.gate(ctx.landID).arrive()
+        return JoinFlowResolverOutput(seen: ctx.playerID.rawValue)
+    }
+}
+
+/// A CanJoin resolver held per client: a client whose ID starts with "h" waits on
+/// `JoinFlowGates.gate("<land>:<client>")`; others pass (the stale-check cases 7a, 7c).
+struct JoinFlowClientHeldResolver: ContextResolver {
+    typealias Output = JoinFlowResolverOutput
+    static func resolve(ctx: ResolverContext) async throws -> JoinFlowResolverOutput {
+        if ctx.clientID.rawValue.hasPrefix("h") {
+            await JoinFlowGates.gate("\(ctx.landID):\(ctx.clientID.rawValue)").arrive()
+        }
+        return JoinFlowResolverOutput(seen: ctx.playerID.rawValue)
+    }
+}
+
 /// What a land under test declares.
 struct JoinFlowLandShape: Sendable {
     var maxPlayers: Int?
@@ -59,13 +94,25 @@ struct JoinFlowLandShape: Sendable {
     var canJoin: String?
     var canJoinResolver = false
     var onJoinResolver = false
+    /// CanJoin's resolver waits on the land's gate (`JoinFlowGates`).
+    var heldResolver = false
+    /// CanJoin's resolver held per client (`JoinFlowClientHeldResolver`).
+    var clientHeldResolver = false
 }
 
 private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinition<JoinFlowState> {
     Land("join-flow-test", using: JoinFlowState.self) {
         AccessControl { config in config.maxPlayers = shape.maxPlayers }
         Rules {
-            if shape.canJoinResolver {
+            if shape.clientHeldResolver {
+                CanJoin(resolvers: JoinFlowClientHeldResolver.self) { _, session, _, _ in
+                    joinFlowDecision(shape, session)
+                }
+            } else if shape.heldResolver {
+                CanJoin(resolvers: JoinFlowHeldResolver.self) { _, session, _, _ in
+                    joinFlowDecision(shape, session)
+                }
+            } else if shape.canJoinResolver {
                 CanJoin(resolvers: JoinFlowCanJoinResolver.self) { _, session, _, _ in
                     joinFlowDecision(shape, session)
                 }
@@ -92,6 +139,9 @@ private func joinFlowDecision(_ shape: JoinFlowLandShape, _ session: PlayerSessi
     switch shape.canJoin {
     case nil: .allow(playerID: PlayerID(session.playerID))
     case "deny"?: .deny(reason: "no")
+    case "mapX"?:
+        // Requested names starting with "x" map to P; the rest join as themselves.
+        .allow(playerID: PlayerID(session.playerID.hasPrefix("x") ? "P" : session.playerID))
     case let mapped?: .allow(playerID: PlayerID(mapped))
     }
 }
@@ -181,6 +231,108 @@ struct KeeperJoinFlowTests {
         let (keeper, _) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapped"))
         #expect(await join(keeper, "p1", client: "a") == .allowed("mapped"))
         #expect(await keeper.currentState().log == ["join:mapped:a"])
+    }
+
+    /// Review's a3: the takeover starts one leave, and the old session's own disconnect after it
+    /// adds none (its entry is the new session's by then).
+    @Test("A takeover starts exactly one leave; the old session's disconnect afterwards adds none, on both paths (Review's a3)", arguments: paths)
+    func takeoverOneLeave(_ path: KeeperJoinPath) async throws {
+        let (keeper, _) = makeJoinFlowKeeper(path)
+        #expect(await join(keeper, "p1", client: "a") == .allowed("p1"))
+        #expect(await join(keeper, "p1", client: "b") == .allowed("p1"))
+        try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"))
+        #expect(await keeper.playerCount() == 1)
+        #expect(await keeper.currentState().log == ["join:p1:a", "leave:p1:a", "join:p1:b"])
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// Review's c1: a join cancelled while its resolvers run ends with CancellationError, inserts
+    /// nobody, and leaves no row.
+    @Test("A join cancelled while its resolvers run: CancellationError, nobody inserted, no row left, on both paths (Review's c1)", arguments: paths)
+    func cancelledJoinLeavesNoRow(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(heldResolver: true))
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let call = Task { await join(keeper, "p1", client: "a") }
+        #expect(await gate.waitForArrivals(1), "the resolver is held")
+        call.cancel()
+        gate.open()
+        #expect(await call.value == .other(String(describing: CancellationError())))
+        #expect(await keeper.playerCount() == 0)
+        #expect(await keeper.currentState().log == [])
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// Review's c1: a drain while a join's resolvers run refuses the join and leaves no row.
+    @Test("A drain while a join's resolvers run: the join is refused, nobody inserted, no row left, on both paths (Review's c1)", arguments: paths)
+    func drainedJoinLeavesNoRow(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(heldResolver: true))
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let call = Task { await join(keeper, "p1", client: "a") }
+        #expect(await gate.waitForArrivals(1), "the resolver is held")
+        let stop = Task { await keeper.forceShutdown() }
+        gate.open()
+        await stop.value
+        let outcome = await call.value
+        #expect(outcome != .allowed("p1"), "a drained join was admitted: \(outcome)")
+        #expect(await keeper.playerCount() == 0)
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// Case 7a (plan §7.5, rev 0.5.18): an older A resolves P while a newer B that names P is
+    /// still in its CanJoin resolvers. `.flow` refuses A stale (check 3, the pending names). The
+    /// plan says main refuses it too; observed on `.drive`: A is inserted, and B then takes P
+    /// over (an open question to Review on #1278; this pins what each path does today).
+    @Test("7a: an older join mapped to P while a newer join naming P resolves: .flow refuses it; .drive inserts it and the newer takes over (open)", arguments: paths)
+    func olderResolvesWhileNewerNamingPInFlight(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapX", clientHeldResolver: true))
+        let gateA = JoinFlowGates.gate("\(landID):hA"), gateB = JoinFlowGates.gate("\(landID):hB")
+        defer { gateA.open(); gateB.open() }
+        let a = Task { await join(keeper, "xa", client: "hA") }
+        #expect(await gateA.waitForArrivals(1))
+        let b = Task { await join(keeper, "P", client: "hB") }
+        #expect(await gateB.waitForArrivals(1))
+        gateA.open()
+        // A stale join answers CanJoin's decision but isn't inserted (`notInserted(refusedStale:)`,
+        // as on main): its OnJoin never runs.
+        _ = await a.value
+        gateB.open()
+        #expect(await b.value == .allowed("P"))
+        #expect(await keeper.playerCount() == 1)
+        let log = await keeper.currentState().log
+        switch path {
+        case .flow: #expect(log == ["join:P:hB"], "A was inserted as P while B, newer, named it: \(log)")
+        case .drive: #expect(log == ["join:P:hA", "leave:P:hA", "join:P:hB"], "\(log)")
+        }
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// Case 7c, D55's decided refinement (a differential): a newer B maps to P, is refused at
+    /// capacity and ends; then the place frees and an older A is checked for P. `.drive` admits A
+    /// (B's record is gone); `.flow` refuses it, since B's issued high mark outlives B.
+    @Test("7c differential: an older join checked for P after a newer one, issued P, ended: .drive admits, .flow refuses", arguments: paths)
+    func olderAfterNewerIssuedAndEnded(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(maxPlayers: 1, canJoin: "mapX", clientHeldResolver: true))
+        let gateA = JoinFlowGates.gate("\(landID):hA"), gateB = JoinFlowGates.gate("\(landID):hB")
+        defer { gateA.open(); gateB.open() }
+        #expect(await join(keeper, "p0", client: "c0") == .allowed("p0"))
+        let a = Task { await join(keeper, "xa", client: "hA") }
+        #expect(await gateA.waitForArrivals(1))
+        let b = Task { await join(keeper, "xb", client: "hB") }
+        #expect(await gateB.waitForArrivals(1))
+        gateB.open()
+        #expect(await b.value == .roomIsFull, "B is refused at capacity")
+        try await keeper.leave(playerID: PlayerID("p0"), clientID: ClientID("c0"))
+        gateA.open()
+        // A stale join answers CanJoin's decision but isn't inserted: the insert is the outcome.
+        _ = await a.value
+        let inserted = await keeper.currentState().log.contains("join:P:hA")
+        switch path {
+        case .drive: #expect(inserted, "main: B's record is gone, so A passes")
+        case .flow: #expect(!inserted, "D55: B's issued mark refuses the older A")
+        }
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
     /// Review's Q2, decision q954ctx (B, provisional): the flow runs CanJoin's and OnJoin's
