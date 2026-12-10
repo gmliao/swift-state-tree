@@ -1,4 +1,4 @@
-// probe: swiftc -swift-version 6 -parse-as-library, with -DWRITE_FRAME and -DWRITE_BOX variants
+// Run by P21-frame-borrowing.sh: swiftc -swift-version 6 -parse-as-library, with -DWRITE_FRAME and -DWRITE_BOX variants
 // P21 (rev 0.5.11): a pre-decision stage gets the host's frame `borrowing`. A stored
 // `(M, borrowing Frame, Input)` closure takes the step's `inout` frame, `var side = frame.side`
 // copies a field to a local and writes it, a frame write is refused, and a class field in the
