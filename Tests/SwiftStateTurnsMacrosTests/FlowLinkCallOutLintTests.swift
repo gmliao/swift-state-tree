@@ -67,11 +67,15 @@ enum FlowLinkCallOutLint {
         }
 
         /// `.init(validate: …, apply: …)`: a link built with no type name before `.init`. Both labels are
-        /// required, so an unrelated `.init(apply: …)` isn't taken for a link.
+        /// required (`apply` may be the trailing closure, or a labeled additional one), so an unrelated
+        /// `.init(apply: …)` isn't taken for a link.
         private static func isContextualLinkInit(_ call: FunctionCallExprSyntax) -> Bool {
             guard let member = call.calledExpression.as(MemberAccessExprSyntax.self),
                   member.base == nil, member.declName.baseName.text == "init" else { return false }
-            let labels = Set(call.arguments.compactMap { $0.label?.text })
+            var labels = Set(call.arguments.compactMap { $0.label?.text })
+            for extra in call.additionalTrailingClosures { labels.insert(extra.label.text) }
+            // `.init(validate: { … }) { … }`: the trailing closure is `apply` when `validate` is stated.
+            if call.trailingClosure != nil, labels.contains("validate") { labels.insert("apply") }
             return labels.contains("validate") && labels.contains("apply")
         }
 
@@ -120,6 +124,9 @@ struct FlowLinkCallOutLintTests {
         // A link built with a contextual `.init` (no type name before it) and both labels (#1260 nit).
         "let d: FlowDecision<M> = .init(validate: { m, _, v in .accept(v) }, apply: { _, frame, v, _ in var copy = frame.outputs; side.flush(&copy); return v })",
         "let d: FlowDecision<M> = .init(validate: { m, _, v in .accept(v) }, apply: { m, _, v, _ in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return v })",
+        // The apply closure as the trailing closure, or as a labeled additional one (#1264 nit).
+        "let d: FlowDecision<M> = .init(validate: { m, _, v in .accept(v) }) { _, frame, v, _ in var copy = frame.outputs; side.flush(&copy); return v }",
+        "let d: FlowDecision<M> = .init(validate: { m, _, v in .accept(v) }) { _, frame, v, _ in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return v }",
     ])
     func findsCallOutInALinkBody(_ source: String) {
         let findings = FlowLinkCallOutLint.check([("Sources/X.swift", source)])
@@ -134,6 +141,8 @@ struct FlowLinkCallOutLintTests {
         // A contextual `.init` without both labels is not a link.
         "let x: Thing = .init(apply: { _, frame, v in var copy = frame.outputs; side.flush(&copy); return v })",
         "let x: Thing = .init(validate: { m, _, v in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return v }, other: 1)",
+        "let x: Thing = .init(validate: { m, _, v in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return v })",
+        "let x: Thing = .init(other: 1) { _, frame, v in var copy = frame.outputs; side.flush(&copy); return v }",
     ])
     func ignoresOtherCalls(_ source: String) {
         #expect(FlowLinkCallOutLint.check([("Sources/X.swift", source)]).isEmpty)
