@@ -136,7 +136,7 @@ Live keepers forward through `liveTurns` (LK:161); the off-core paths are the re
 
 Keeper GAP? items:
 - **A leave that runs before the join inserts is dropped silently** (`leaveBegin` returns `.done` with no entry, LK:5036–5041). Only the adapter's order (A3, A7) keeps it correct. When B3 drops the land-wide queue, this must become a real wait (a `.joinEnd(player, arrival)` barrier key, or a leave intent on the arrival token). It is a B3 precondition, not a B2 one.
-- **`KeeperKey.entry`, `.syncBinding` and `.initialization` are declared and never used;** only `.land` is named, and nothing calls `turn.generation(of:)`. The who-wins fences are hand-kept model maps (KeeperModel.swift:24–45).
+- **`KeeperKey.entry` and `.initialization` are declared and never used** (`.syncBinding` was removed in #1225; the other two are kept for #700 K5/K6); only `.land` is named, and nothing calls `turn.generation(of:)`. The who-wins fences are hand-kept model maps (KeeperModel.swift:24–45).
 - **Off-core sites** (re-evaluation keeper, #612): the join loop's J2c re-check (LK:1504–1590), the leave (LK:2058–2085), `forceShutdown`'s `SingleFlight` (LK:2114–2129), `shutdownIfIdle`'s drain task, `debugDrain`'s waiter map (LK:1287–1328), `initializationTask`, `destroyTimerFired`.
 - The sync binding's retry can outlive a teardown (KeeperModel.swift:96–101, #702).
 
@@ -277,6 +277,8 @@ One PR per area; small same-area items batched, one commit each; the next opens 
 | Per-session lane on the core's `Hold` (P3) | P3 (§ Probes), a throwaway machine: Key `.session(Int)`, a request holding `.untilWorkerReturns(.session(1))`, `.work(s,n)` = `.normal(waitsFor: .session(s))`, queueLimit 2 | **Per-key FIFO**: work(1,1), work(1,2) parked and stepped in send order right after the worker's result released the hold. **Other keys pass**: work(2,1) stepped while session 1 was held. **`.control` bypasses**: ctl(1,9) stepped and answered while held. **queueFull**: the third parked input was refused with `TurnError.queueFull`. | **queueLimit is land-wide**: the refusal reads `rt.parkedCount >= queueLimit` (`TurnActor.swift`:430–431), and `parkedCount` is one total across all keys (`Runtime.swift`:158 at f8fc9f3a, :174 at 08a2b019). P3 shows a key's own third input refused; the cross-key refusal is this code reading, not shown by the probe. One session's backlog can refuse another session's held input. An input whose key isn't held is never checked. | **Core gap (SwiftStateTurns), not the keeper's:** B3 decides between a per-key cap in the core and a land-wide limit sized for the worst case. It also picks the hold deadline that bounds a held CanJoin (the request's deadline ends the hold). |
 
 ## Probes
+
+Probes: none — #1225's correction of the KeeperKey line in the background section is a fact read from the code; it changes no design point.
 
 Probes: none — Review S5 on #1221: A19's wording; the order it names rests on Review's probe, not on one of this plan's.
 
