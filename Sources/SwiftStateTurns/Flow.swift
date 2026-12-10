@@ -15,6 +15,8 @@
 // debug builds only; a release build's engine is the plain path. Step 3 decides whether they
 // stay.
 
+import Foundation
+
 /// One flow instance's ID, from the engine's counter.
 package struct FlowInstanceID: Hashable, Comparable, Sendable, CustomStringConvertible {
     package let raw: UInt64
@@ -226,14 +228,15 @@ package protocol FlowFenceHost<Access>: Actor {
     func withAccess<T: Sendable>(_ body: (borrowing Access) -> T) -> T
     /// Runs `body` with the access only while `seam` is current: its value, or `nil` when
     /// refused (the body didn't run). The engine's (`TurnActor.flowActIsolated`).
-    func flowActIsolated<T: Sendable>(_ seam: FlowSeam, _ body: @Sendable (borrowing Access) -> T) -> T?
+    /// `stale`: the worker's note, where a refusal for a moved generation is written (#1266).
+    func flowActIsolated<T: Sendable>(_ seam: FlowSeam, stale: FlowStaleNote?, _ body: @Sendable (borrowing Access) -> T) -> T?
     /// The plain act: `body` runs only while `seam` is current, with no access. The engine's.
-    func flowActPlain(_ seam: FlowSeam, _ body: @Sendable () -> Void) -> Bool
+    func flowActPlain(_ seam: FlowSeam, stale: FlowStaleNote?, _ body: @Sendable () -> Void) -> Bool
     #if DEBUG
     /// `flowActPlain` behind a test's hold: the hold is awaited, then the fence is read.
-    func flowActPlain(_ seam: FlowSeam, before hold: @Sendable () async -> Void, _ body: @Sendable () -> Void) async -> Bool
+    func flowActPlain(_ seam: FlowSeam, stale: FlowStaleNote?, before hold: @Sendable () async -> Void, _ body: @Sendable () -> Void) async -> Bool
     /// `flowActIsolated` behind a test's hold: the hold is awaited, then the fence is read.
-    func flowActIsolated<T: Sendable>(_ seam: FlowSeam, before hold: @Sendable () async -> Void,
+    func flowActIsolated<T: Sendable>(_ seam: FlowSeam, stale: FlowStaleNote?, before hold: @Sendable () async -> Void,
                                       _ body: @Sendable (borrowing Access) -> T) async -> T?
     #endif
 }
@@ -248,6 +251,19 @@ extension FlowFenceHost where Access == Never {
     }
 }
 
+/// A worker's note that one of its acts was refused because its instance's generation moved
+/// (#1266). Owned by the worker's fence, not by the machine: written in the act's segment, read
+/// by `flowRun` once `run` returns, which then completes with `FlowError.generationEnded`. Only
+/// the generation refusal writes it; a refusal for a superseded scope, a recorded failure or a
+/// cancel leaves it, and those end through their own seam reads.
+package final class FlowStaleNote: @unchecked Sendable {
+    private let lock = NSLock()
+    private var error: FlowError?
+    init() {}
+    var value: FlowError? { lock.withLock { error } }
+    func set(_ error: FlowError) { lock.withLock { if self.error == nil { self.error = error } } }
+}
+
 /// A worker's handle on its host's fence: the act, and nothing else of the actor. It holds the
 /// actor weakly, as the worker's closure did, so a worker kept past its host acts on nothing.
 /// One signal: a value means the body ran, `nil` means refused. A generic method, as
@@ -255,6 +271,9 @@ extension FlowFenceHost where Access == Never {
 struct FlowFence<Access>: Sendable {
     weak let host: (any FlowFenceHost<Access>)?
     let seam: FlowSeam
+    /// The worker's own note of an act refused for a moved generation (#1266), read by `flowRun`
+    /// when `run` returns: the completion carries it, so the result's step needs no other state.
+    let stale = FlowStaleNote()
 
     init(host: any FlowFenceHost<Access>, seam: FlowSeam) {
         self.host = host
@@ -263,49 +282,49 @@ struct FlowFence<Access>: Sendable {
 
     func act<T: Sendable>(_ body: @escaping @Sendable (borrowing Access) -> T) async -> T? {
         guard let host else { return nil }
-        return await Self.act(on: host, seam, body)
+        return await Self.act(on: host, seam, stale, body)
     }
 
     private static func act<H: FlowFenceHost<Access>, T: Sendable>(
-        on host: H, _ seam: FlowSeam, _ body: @escaping @Sendable (borrowing Access) -> T
+        on host: H, _ seam: FlowSeam, _ stale: FlowStaleNote, _ body: @escaping @Sendable (borrowing Access) -> T
     ) async -> T? {
-        await host.flowActIsolated(seam, body)
+        await host.flowActIsolated(seam, stale: stale, body)
     }
 
     func actPlain(_ body: @escaping @Sendable () -> Void) async -> Bool {
         guard let host else { return false }
-        return await Self.actPlain(on: host, seam, body)
+        return await Self.actPlain(on: host, seam, stale, body)
     }
 
     private static func actPlain<H: FlowFenceHost<Access>>(
-        on host: H, _ seam: FlowSeam, _ body: @escaping @Sendable () -> Void
+        on host: H, _ seam: FlowSeam, _ stale: FlowStaleNote, _ body: @escaping @Sendable () -> Void
     ) async -> Bool {
-        await host.flowActPlain(seam, body)
+        await host.flowActPlain(seam, stale: stale, body)
     }
 
     #if DEBUG
     func actPlain(before hold: @escaping @Sendable () async -> Void, _ body: @escaping @Sendable () -> Void) async -> Bool {
         guard let host else { return false }
-        return await Self.actPlain(on: host, seam, before: hold, body)
+        return await Self.actPlain(on: host, seam, stale, before: hold, body)
     }
 
     private static func actPlain<H: FlowFenceHost<Access>>(
-        on host: H, _ seam: FlowSeam, before hold: @escaping @Sendable () async -> Void, _ body: @escaping @Sendable () -> Void
+        on host: H, _ seam: FlowSeam, _ stale: FlowStaleNote, before hold: @escaping @Sendable () async -> Void, _ body: @escaping @Sendable () -> Void
     ) async -> Bool {
-        await host.flowActPlain(seam, before: hold, body)
+        await host.flowActPlain(seam, stale: stale, before: hold, body)
     }
 
     func act<T: Sendable>(before hold: @escaping @Sendable () async -> Void,
                           _ body: @escaping @Sendable (borrowing Access) -> T) async -> T? {
         guard let host else { return nil }
-        return await Self.act(on: host, seam, before: hold, body)
+        return await Self.act(on: host, seam, stale, before: hold, body)
     }
 
     private static func act<H: FlowFenceHost<Access>, T: Sendable>(
-        on host: H, _ seam: FlowSeam, before hold: @escaping @Sendable () async -> Void,
+        on host: H, _ seam: FlowSeam, _ stale: FlowStaleNote, before hold: @escaping @Sendable () async -> Void,
         _ body: @escaping @Sendable (borrowing Access) -> T
     ) async -> T? {
-        await host.flowActIsolated(seam, before: hold, body)
+        await host.flowActIsolated(seam, stale: stale, before: hold, body)
     }
     #endif
 }
@@ -1435,7 +1454,9 @@ extension FlowHost {
             staging.takes.append(own)
             // The commit-aware cancel (§4.2 check 4): the flag, or the core's live record of a
             // `.cancelsCall` caller.
-            if rule(.wakeThroughSeam), !mutant(.wakeRefilesCancelled), callerCancelled(parked, &turn) {
+            // #1266: a peer whose generation moved isn't filed again either; its seam ends it.
+            if staleGeneration(parked, turn.behavior) != nil
+                || (rule(.wakeThroughSeam) && !mutant(.wakeRefilesCancelled) && callerCancelled(parked, &turn)) {
                 cancelledOthers.append(other)
             } else {
                 others.append(other)
@@ -1484,6 +1505,13 @@ extension FlowHost {
         // host's definitions are read.
         if halted(resume: false) {
             exit(record, seam.instance, landFailedExit, &staging, &turn)
+            finishStep(&staging, &turn)
+            return FlowEntryResult(handoffs: staging.handoffs)
+        }
+        // #1266: the worker's act was refused for a moved generation (`flowRun`): the framework's
+        // answer at any link, before the definition's order, so no exit body sees it.
+        if case .failure(let error) = result, let stale = error as? FlowError, case .generationEnded = stale {
+            exit(record, seam.instance, .framework(stale), &staging, &turn)
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs)
         }
@@ -1714,7 +1742,9 @@ extension FlowHost {
                 exit(parked, instance, landFailedExit, &staging, &turn)
             } else {
                 let timeout: FlowExitKind = .failure(FlowError.deadline(link: record.link))
-                let kind: FlowExitKind = why == .withdrawn ? .cancelled
+                // #1266: a withdrawn wait of a stale instance takes the framework's answer, as
+                // every other wake of it does.
+                let kind: FlowExitKind = why == .withdrawn ? (staleGeneration(parked, turn.behavior).map { .framework($0) } ?? .cancelled)
                     : (rule(.oneTerminalPerRequest)
                         ? (seamExit(parked, instance, .waitExpired, failure: FlowError.deadline(link: record.link), &turn) ?? timeout)
                         : timeout)
@@ -1812,7 +1842,7 @@ extension FlowHost {
 
     /// The request `seam` names, if the table still holds it as current and the land hasn't
     /// failed: the instance, its generation and its open request, and the scope's fence (should 2).
-    package func flowCurrentRequest(_ seam: FlowSeam, _ behavior: Behavior) -> RequestID? {
+    package func flowCurrentRequest(_ seam: FlowSeam) -> RequestID? {
         // Fail-stop: once the failure is recorded, no worker acts on the land (§4.8).
         if rule(.failStop), flows.landFailure != nil, !mutant(.actIgnoresFailure) { return nil }
         if mutant(.refuseEveryAct) { return nil }
@@ -1821,10 +1851,6 @@ extension FlowHost {
         if rule(.scopeAtAct), let scope = record.scope, flows.latest[scope] != seam.instance {
             return nil
         }
-        // #1266: an act writes, so it reads the instance's generation at any link, past the
-        // commit too, after the fail-stop read above (rule 8). The worker's result then ends the
-        // instance at its wake.
-        if staleGeneration(record, behavior, pastCommitToo: true) != nil { return nil }
         return request
     }
 }
@@ -1862,8 +1888,7 @@ extension FlowHost {
     /// `entry` is how the step came, for a debug build's seam witness.
     mutating func seamExit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ entry: FlowSeamPassage.Entry, failure: (any Error)?,
                            order: FlowResultOrder = .cancelFirst, readsCancel: Bool = true, _ turn: inout Turn<Self>) -> FlowExitKind? {
-        let kind = seamChecks(record, id, failure: failure, order: order, readsCancel: readsCancel,
-                              generationPastCommit: entry == .result, &turn)
+        let kind = seamChecks(record, id, failure: failure, order: order, readsCancel: readsCancel, &turn)
         #if DEBUG
         let verdict: FlowSeamPassage.Verdict = switch kind {
         case nil: .pass
@@ -1878,13 +1903,11 @@ extension FlowHost {
     }
 
     func seamChecks(_ record: FlowRecord<Self>, _ id: FlowInstanceID, failure: (any Error)?,
-                    order: FlowResultOrder, readsCancel: Bool, generationPastCommit: Bool = false,
-                    _ turn: inout Turn<Self>) -> FlowExitKind? {
+                    order: FlowResultOrder, readsCancel: Bool, _ turn: inout Turn<Self>) -> FlowExitKind? {
         // #1266: a wake of an instance whose generation moved ends it with the framework's
-        // answer, before the drain's and the other seams' exit bodies. A request's result reads
-        // it past the commit too: its act read it at any link (an act writes), so a result whose
-        // act was refused as stale ends here instead of going on as if the act ran.
-        if let stale = staleGeneration(record, turn.behavior, pastCommitToo: generationPastCommit) { return .framework(stale) }
+        // answer, before the drain's and the other seams' exit bodies, up to its commit. Past
+        // it, a result ends only when its own act was refused (`flowRun`'s completion).
+        if let stale = staleGeneration(record, turn.behavior) { return .framework(stale) }
         if flowIsDraining(turn.behavior) { return .drain }
         if let scope = record.scope, flows.latest[scope] != id { return .superseded }
         switch order {
@@ -1912,7 +1935,8 @@ extension FlowHost {
         let timeout = FlowError.deadline(link: record.link)
         switch failed {
         case .refused:
-            return .cancelled
+            // #1266: a stale instance takes the framework's answer before the cancel.
+            return staleGeneration(record, turn.behavior).map { .framework($0) } ?? .cancelled
         case .refusedAtRefiling:
             guard !mutant(.refusalSkipsSeam) else { return .cancelled }
             // The cancel is known (the core refused for it), so it isn't read again.
@@ -2641,6 +2665,8 @@ extension FlowRecord: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(record.link)
             PlainDataCheck.field(record.caller)
             PlainDataCheck.existential(record.value)
+            PlainDataCheck.existential(record.call)
+            PlainDataCheck.field(record.beganUnder)
             PlainDataCheck.field(record.scope)
             PlainDataCheck.field(record.runs)
             PlainDataCheck.field(record.inFlight)
@@ -2718,7 +2744,13 @@ extension TurnActor where M: FlowHost, Self: FlowFenceHost, Self.Access == M.Flo
             fatalError("flowRun: flow \(call.name) has no request at link \(call.link)")
         }
         let worker = FlowWorker<M>(behavior: behavior, fence: FlowFence(host: self, seam: seam))
-        do { return .success(try await run(call.ask, worker)) } catch { return .failure(error) }
+        let result: Result<any FlowValue, any Error>
+        do { result = .success(try await run(call.ask, worker)) } catch { result = .failure(error) }
+        // #1266: an act refused for a moved generation makes the completion that refusal, so the
+        // result's step ends the instance (an effect not made isn't reported as made), and an
+        // act that ran reports its result as usual.
+        if let stale = worker.fence.stale.value { return .failure(stale) }
+        return result
     }
 }
 
@@ -2726,33 +2758,33 @@ extension TurnActor where M: FlowHost, Self: FlowFenceHost {
     /// `FlowFenceHost`'s fenced act: `flowAct` whose body gets the host's access
     /// (`withAccess`) and answers a value, the check and the body in one segment. `nil`:
     /// refused, or no body ran (a mutant).
-    package func flowActIsolated<T: Sendable>(_ seam: FlowSeam, _ body: @Sendable (borrowing Access) -> T) -> T? {
+    package func flowActIsolated<T: Sendable>(_ seam: FlowSeam, stale: FlowStaleNote?, _ body: @Sendable (borrowing Access) -> T) -> T? {
         var value: T?
-        if flowAct(seam, { value = withAccess(body) }) { return value }
+        if flowAct(seam, stale: stale, { value = withAccess(body) }) { return value }
         if core.read({ $0.mutant(.refusedActRunsBody) }) { return withAccess(body) }
         return nil
     }
 
     /// `FlowFenceHost`'s plain act: `flowAct`, with no access. `false`: refused (the body ran
     /// only under a mutant).
-    package func flowActPlain(_ seam: FlowSeam, _ body: @Sendable () -> Void) -> Bool {
-        if flowAct(seam, body) { return true }
+    package func flowActPlain(_ seam: FlowSeam, stale: FlowStaleNote?, _ body: @Sendable () -> Void) -> Bool {
+        if flowAct(seam, stale: stale, body) { return true }
         if core.read({ $0.mutant(.refusedActRunsBody) }) { body(); return true }
         return false
     }
 
     #if DEBUG
     /// `flowActIsolated` behind a test's hold: the hold is awaited, then the fence is read.
-    package func flowActIsolated<T: Sendable>(_ seam: FlowSeam, before hold: @Sendable () async -> Void,
+    package func flowActIsolated<T: Sendable>(_ seam: FlowSeam, stale: FlowStaleNote?, before hold: @Sendable () async -> Void,
                                               _ body: @Sendable (borrowing Access) -> T) async -> T? {
         await hold()
-        return flowActIsolated(seam, body)
+        return flowActIsolated(seam, stale: stale, body)
     }
 
     /// `flowActPlain` behind a test's hold: the hold is awaited, then the fence is read.
-    package func flowActPlain(_ seam: FlowSeam, before hold: @Sendable () async -> Void, _ body: @Sendable () -> Void) async -> Bool {
+    package func flowActPlain(_ seam: FlowSeam, stale: FlowStaleNote?, before hold: @Sendable () async -> Void, _ body: @Sendable () -> Void) async -> Bool {
         await hold()
-        return flowActPlain(seam, body)
+        return flowActPlain(seam, stale: stale, body)
     }
     #endif
 }
@@ -2770,17 +2802,28 @@ extension TurnActor where M: FlowHost {
     /// can find its request already closed (a deadline, the key's end). A nil completion is the
     /// engine's backstop on a flow host: `.noResult` ends a live instance in the result seam's
     /// order (#1207), and a closed request's late nil leaves `retiring` (#1213).
-    package func flowAct(_ seam: FlowSeam, _ body: () -> Void) -> Bool {
+    package func flowAct(_ seam: FlowSeam, stale note: FlowStaleNote? = nil, _ body: () -> Void) -> Bool {
         let core = core
         // The cancel is read only for a current seam: after a recorded failure (fail-stop, D48)
         // or once the seam moved on, nothing of the host's (`flowCallerFlag`) runs for the act.
-        let (current, cancelled, mirrorOnly, skipsBody) = core.read { machine in
-            let request = machine.flowCurrentRequest(seam, core.behavior)
-            let cancelled = request != nil
+        // #1266: an act writes, so a current seam reads its instance's generation next, at any
+        // link, past the commit too (after the fail-stop read, rule 8).
+        let (current, stale, cancelled, mirrorOnly, skipsBody) = core.read { machine in
+            let request = machine.flowCurrentRequest(seam)
+            let stale = request == nil ? nil
+                : machine.flows.records[seam.instance].flatMap { machine.staleGeneration($0, core.behavior, pastCommitToo: true) }
+            let cancelled = request != nil && stale == nil
                 && (machine.flows.records[seam.instance].map { machine.callerCancelled($0, core: core) } ?? false)
-            return (request, cancelled, machine.mutant(.actReadsMirrorOnly), machine.mutant(.actSkipsBody))
+            return (request, stale, cancelled, machine.mutant(.actReadsMirrorOnly), machine.mutant(.actSkipsBody))
         }
         guard let request = current else {
+            core.staleActsRefused += 1
+            return false
+        }
+        if let stale {
+            // The worker's completion carries it (`flowRun`): its result's step ends the instance
+            // with the framework's answer, past the commit too, and an accepted act's doesn't.
+            note?.set(stale)
             core.staleActsRefused += 1
             return false
         }

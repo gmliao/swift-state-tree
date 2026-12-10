@@ -17,14 +17,36 @@ private let epochSource: @Sendable (FlowProbeMachine, any FlowValue) -> UInt64? 
     int(call) == 8 ? nil : model.epoch
 }
 
+/// A count an exit body can bump (exit bodies can't write the model).
+private final class Count: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func bump() { lock.withLock { value += 1 } }
+    var count: Int { lock.withLock { value } }
+}
+
+/// A task a gate body cancels on its first run: the core's cancel lands before part 3 files the wait.
+private final class CancelOnGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Int, any Error>?
+    func set(_ task: Task<Int, any Error>) { lock.withLock { self.task = task } }
+    func cancel() { lock.withLock { task }?.cancel() }
+}
+
 private func definition(_ links: [FlowLink<FlowProbeMachine>], commitLink: Int,
-                        fenced: Bool = true) -> FlowDefinition<FlowProbeMachine> {
+                        fenced: Bool = true, cancelled: Count = Count(), failed: Count = Count()) -> FlowDefinition<FlowProbeMachine> {
     FlowDefinition(
         name: "fenced", links: links, commitLink: commitLink, kind: .flow,
         onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
         onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
-        onCancelled: { _, _ in .failed(CancellationError()) },
-        onFailure: { _, _, error in .failed(error) },
+        onCancelled: { _, _ in
+            cancelled.bump()
+            return .failed(CancellationError())
+        },
+        onFailure: { _, _, error in
+            failed.bump()
+            return .failed(error)
+        },
         generation: fenced ? epochSource : nil)
 }
 
@@ -65,9 +87,9 @@ private let refuse: FlowLink<FlowProbeMachine> = .validate("refuse", supersedes:
     apply: { _, value, _ in value }))
 
 /// A worker's request whose act the case holds at "at g<value>".
-private func work(acts: Bool) -> FlowLink<FlowProbeMachine> {
+private func work(acts: Bool, returnsNil: ProbeNilResult = .never) -> FlowLink<FlowProbeMachine> {
     .prepare("work", deadline: nil, runsIn: .completion,
-             prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value), acts: acts) },
+             prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value), acts: acts, returnsNil: returnsNil) },
              run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) },
                                                    apply: { model, value, _ in model.committed.append(int(value)); return value }))
 }
@@ -243,6 +265,129 @@ struct FlowGenerationTests {
         let log = await actor.read { $0.log }
         #expect(log.count == 2, "\(log)")
         if log.count == 2 { #expect(log[0].dropFirst("gated ".count) == log[1].dropFirst("begun ".count), "\(log)") }
+        await actor.send(.end)
+    }
+
+    @Test("A caller's wake ends a stale uncancelled peer on its key through its seam and releases its acquire, instead of filing it again")
+    func callerWakeEndsStaleUncancelledPeerAndReleasesItsAcquire() async throws {
+        let actor = FlowProbeActor([definition([intake(), takeover, insert()], commitLink: 2)])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let second = call(actor, 2)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let a = try #require(await actor.flows.records.values.first { int($0.value) == 1 }?.caller)
+        await moveEpoch(actor, sweeps: false)
+        actor.board.cancel(a)
+        await actor.send(.wake(a))
+        #expect(await actor.flows.records.isEmpty, "the stale peer was filed again")
+        #expect(await actor.reservations == 0, "the stale peer's reservation is still held")
+        #expect(await actor.barrierWaiters == 0)
+        // The end first: a caller still waiting is answered there, not after the hang bound.
+        await actor.send(.end)
+        #expect(await answer(second) == ended(0, 1))
+        #expect(await answer(first) == ended(0, 1))
+    }
+
+    enum WaitCancel: String, CaseIterable, Sendable { case withdrawn, refusedAtFiling }
+
+    @Test("A stale instance whose wait ends by its caller's cancel takes the framework's answer: onCancelled doesn't run",
+          arguments: WaitCancel.allCases)
+    func staleWaitCancellationSkipsOnCancelled(_ path: WaitCancel) async throws {
+        let cancelled = Count()
+        let canceller = CancelOnGate()
+        let moved = Count()
+        let gate: FlowLink<FlowProbeMachine> = .gate("takeover", maxRuns: 2) { _, value, wake in
+            if path == .refusedAtFiling, wake.isFirst {
+                // In the begin's step, after this link's compare: the generation moves and the
+                // caller's cancel lands before part 3 files the wait, which the core refuses.
+                moved.bump()
+                canceller.cancel()
+            }
+            return wake.isFirst ? .wait("leave", timeout: nil) : .open(value)
+        }
+        let source: @Sendable (FlowProbeMachine, any FlowValue) -> UInt64? = { model, _ in
+            path == .withdrawn ? model.epoch : UInt64(moved.count)
+        }
+        let actor = FlowProbeActor([FlowDefinition(
+            name: "fenced", links: [intake(), gate, insert()], commitLink: 2, kind: .flow,
+            onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+            onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+            onCancelled: { _, _ in
+                cancelled.bump()
+                return .failed(CancellationError())
+            },
+            onFailure: { _, _, error in .failed(error) },
+            generation: source)])
+        let task = Task { try await actor.sendAndWait(.begin(definition: 0, value: 7), cancellation: .cancelsCall) }
+        canceller.set(task)
+        if path == .withdrawn {
+            try #require(await actor.fixture.reach("barrier wait #1"))
+            await moveEpoch(actor, sweeps: false)
+            task.cancel()
+        }
+        let outcome = await answer(task)
+        #expect(outcome == "cancelled" || outcome == ended(0, 1), "\(outcome)")
+        await actor.send(.noop)
+        #expect(cancelled.count == 0, "onCancelled ran for a stale instance")
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.records.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("A post-commit act that ran before the move reports its result after it: the links after it run (an effect is reported, never dropped)")
+    func acceptedPostCommitActIsNotRefusedAtResult() async throws {
+        let failed = Count()
+        let fixture = Fixture()
+        let actor = FlowProbeActor([definition([intake(), insert(), work(acts: true), insert("after")], commitLink: 1, failed: failed)],
+                                   fixture: fixture, holdReturn: { _ in await fixture.wait("return") })
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        actor.fixture.open("g7")
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await actor.acts == [true])
+        await moveEpoch(actor, sweeps: false)
+        actor.fixture.open("return")
+        #expect(await answer(task) == "success 7")
+        #expect(await actor.committed == [7, 7, 7], "the result's links didn't run after the move")
+        #expect(failed.count == 0)
+        await actor.send(.end)
+    }
+
+    @Test("A stale post-commit act whose worker then returns no value still ends with the generation's error, and no exit body runs")
+    func nilAfterStalePostCommitActEndsWithGenerationError() async throws {
+        let failed = Count()
+        let cancelled = Count()
+        let actor = FlowProbeActor([definition([intake(), insert(), work(acts: true, returnsNil: .afterARefusedAct)], commitLink: 1,
+                                               cancelled: cancelled, failed: failed)])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        await moveEpoch(actor, sweeps: false)
+        actor.fixture.open("g7")
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await actor.acts == [false])
+        #expect(await answer(task) == ended(0, 1))
+        #expect(failed.count == 0, "onFailure saw the generation's refusal")
+        #expect(cancelled.count == 0)
+        #expect(await actor.committed == [7])
+        #expect(await actor.reservations == 0)
+        await actor.send(.end)
+    }
+
+    @Test("Only the generation refusal rides on the completion: an act refused for its caller's cancel ends through onCancelled")
+    func cancelledActIsNotAGenerationRefusal() async throws {
+        let cancelled = Count()
+        let failed = Count()
+        let actor = FlowProbeActor([definition([intake(), work(acts: true)], commitLink: 1, cancelled: cancelled, failed: failed)])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        let caller = try #require(await actor.flows.records.values.first?.caller)
+        actor.board.cancel(caller)
+        actor.fixture.open("g7")
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await actor.acts == [false])
+        #expect(await answer(task) == "cancelled")
+        #expect(cancelled.count == 1, "the cancel's refusal took the framework's answer")
+        #expect(failed.count == 0)
         await actor.send(.end)
     }
 }

@@ -392,7 +392,10 @@ package struct AdapterMachine: FlowHost {
     package mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call: any FlowValue) {
         // The begin's value is the item (#1266): no table lookup, so an exit in the begin's own
         // step, before the host could bind the instance, still frees its lane.
-        guard let item = call as? MembershipItem else { return }
+        guard let item = call as? MembershipItem else {
+            assertionFailure("AdapterMachine: only a membership item's flow acquires a lane, got \(type(of: call))")
+            return
+        }
         releaseMembershipLane(hold, of: item)
     }
     package mutating func flowAppendInputTurn(_: UInt64) {}
