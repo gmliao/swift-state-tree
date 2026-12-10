@@ -77,6 +77,9 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A membership item, after its place on its session's lane is taken (`enqueueMembership`),
     /// before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
+    /// A join's start, at the entry of its body (`startJoinQueued`), before its epoch check: the
+    /// window between the item's grant and the body's first act on the adapter (#1262 round 2).
+    case joinStartEntry
     /// A registration (#531), before it records the session's connection generation (and, with
     /// a `WebSocketTransport`, before that transport's await).
     case registrationGeneration
@@ -2785,9 +2788,13 @@ package actor TransportAdapter: TransportDelegate {
         //    and the keeper's join up to its intake. It also starts the attempt's completion. A
         //    start the teardown ended before it ran answers no join (G1).
         let completion: Task<JoinResult?, any Error>?
+        // The fencing token (G1): the epoch the start is enqueued under, read in the segment
+        // that enqueues it, and compared in the body's first segment on the adapter.
+        let enqueueEpoch = core.read { $0.membershipEpoch }
         do {
             completion = try await enqueueMembership(.joinStart, session: sessionID) {
                 await self.startJoinQueued(
+                    enqueueEpoch: enqueueEpoch,
                     playerSession: playerSession,
                     clientID: clientID,
                     sessionID: sessionID,
@@ -2814,6 +2821,7 @@ package actor TransportAdapter: TransportDelegate {
     /// taken its place in the keeper's order. Nil: refused here, as a stale attempt. Otherwise
     /// the attempt's completion: the keeper's outcome, then the end item's answer.
     private func startJoinQueued(
+        enqueueEpoch: UInt64,
         playerSession: PlayerSession,
         clientID: ClientID,
         sessionID: SessionID,
@@ -2824,6 +2832,15 @@ package actor TransportAdapter: TransportDelegate {
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?
     ) async -> Task<JoinResult?, any Error>? {
+        await holds.at(.joinStartEntry)
+        // The fencing token (G1, Review on #1262): the operation is a nonisolated closure, so
+        // the hop onto the adapter here is a suspension after the item's grant, and a teardown
+        // can run in it. Checked in this function's first segment on the adapter, before the
+        // attempt's record or the keeper's join.
+        if core.read({ $0.membershipEpoch }) != enqueueEpoch {
+            staleJoinAttemptsRefused += 1
+            return nil
+        }
         // A router join that is stale here, in the membership queue's order, isn't admitted:
         // its keeper join would supersede the player's newer session (#97). Checked before the
         // keeper's join, which already changes the keeper's players. So is one whose attempt
@@ -3985,10 +4002,10 @@ package actor TransportAdapter: TransportDelegate {
         let body: Task<T, Error> = Task {
             await self.holds.at(.membershipQueued)
             guard await box.waitForTurn() else { throw MembershipItemRefused.ended }
-            // The fencing token (G1, Review on #1262): a teardown between the grant and here
+            // An early check of the fencing token (G1): a teardown between the grant and here
             // (the item owns its lanes, so the teardown's walk left it) ended the epoch the join
-            // start was enqueued under. Checked in the segment that resumed with the grant,
-            // before the body's first act, so a start never begins a keeper join after it.
+            // start was enqueued under. The operation hops onto the adapter after this, so the
+            // check that guards the body's acts is `startJoinQueued`'s first.
             if item.joinStart, core.read({ $0.membershipEpoch }) != epoch {
                 box.finish()
                 throw MembershipItemRefused.epochEnded

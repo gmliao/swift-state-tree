@@ -161,9 +161,10 @@ package struct AdapterMachine: FlowHost {
     /// B3-1's session lanes (plan §3.1.1): each session's owner and FIFO queue, by item ID. A
     /// lane with no owner and no waiter has no entry.
     package var sessionLanes: [SessionID: MembershipLane] = [:]
-    /// The land-wide `.membership` lane every item but a join's end takes after its session's,
-    /// held for the span the land-wide queue held on main (B3-1's interim, Review): the order
-    /// of #234's starts and of registrations against other sessions' joins and leaves. Items
+    /// The land-wide `.membership` lane every item takes after its session's (a join's end by
+    /// #1190's rule), held for the span the land-wide queue held on main (B3-1's interim,
+    /// Review): the order of #234's starts and of registrations against other sessions' joins
+    /// and leaves. Items
     /// leave it slice by slice (registrations with row c's chain, joins at B3-2).
     package var landLane: MembershipLane = MembershipLane()
     /// Each membership instance's item: a link can't name its own instance, so the begin binds

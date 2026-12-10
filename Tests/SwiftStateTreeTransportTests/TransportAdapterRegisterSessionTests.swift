@@ -642,8 +642,8 @@ struct B3MembershipGapTests {
     }
 }
 
-/// B3-1's interim (#546): membership items run on session lanes, and every item but a join's end
-/// also takes the land-wide `.membership` lane, a join start until the keeper's join has its
+/// B3-1's interim (#546): membership items run on session lanes and the land-wide `.membership`
+/// lane (a join's end placed by #1190's rule), a join start until the keeper's join has its
 /// place in the keeper's order. So join starts of different sessions keep main's order (#234).
 @Suite("#546 B3-1: join starts keep their order on .membership", .timeLimit(.minutes(1)))
 struct B3JoinStartsOrderTests {
@@ -708,6 +708,29 @@ struct B3LanePlacesTests {
         #expect(await queuedGate.waitForArrivals(1))
         await f.adapter.endSessionTicketsForTeardown()
         queuedGate.open()
+        let result = try await join.value
+        #expect(result == nil, "the start ran after the teardown: \(String(describing: result))")
+        #expect(await f.keeper.currentState().joins == 0, "the keeper ran a join after the teardown")
+    }
+
+    /// Round 2's MF1: the start's operation is a nonisolated closure, so it hops onto the adapter
+    /// after the item's grant and its epoch check; a teardown in that hop must still stop it. The
+    /// hold at `startJoinQueued`'s entry stands in for the hop.
+    @Test("A join start whose teardown runs in the hop onto the adapter doesn't start a keeper join")
+    func teardownInTheHopToTheStartStartsNothing() async throws {
+        let f = await RegisterSessionFixture()
+        let entryGate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinStartEntry, arrival: 1) { await entryGate.arrive() }.hook)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        #expect(await entryGate.waitForArrivals(1))
+        await f.adapter.endSessionTicketsForTeardown()
+        entryGate.open()
         let result = try await join.value
         #expect(result == nil, "the start ran after the teardown: \(String(describing: result))")
         #expect(await f.keeper.currentState().joins == 0, "the keeper ran a join after the teardown")
