@@ -327,7 +327,7 @@ struct KeeperJoinFlowTests {
         #expect(outcomes.filter { $0 == .roomIsFull }.count == 1, "\(outcomes)")
         #expect(outcomes.filter { if case .allowed = $0 { true } else { false } }.count == 1, "\(outcomes)")
         #expect(await keeper.playerCount() == 1)
-        #expect(await keeper.joinAttemptMarksForTesting().isEmpty, "a mark outlived every attempt")
+        #expect(await keeper.testPort.joinAttemptMarks().isEmpty, "a mark outlived every attempt")
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
@@ -346,7 +346,7 @@ struct KeeperJoinFlowTests {
         }
         #expect(mapped == .other("refusedStale") && log == ["join:P:b"], "mapped \(mapped), log \(log)")
         #expect(await keeper.playerCount() == 1)
-        #expect(await keeper.joinAttemptMarksForTesting().isEmpty)
+        #expect(await keeper.testPort.joinAttemptMarks().isEmpty)
     }
 
     /// Review's G3 question on #1278 (rev 0.5.19, case 7f): a join that requests X and that
@@ -385,7 +385,7 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.playerCount() == 0)
         #expect(await keeper.currentState().log == [])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
-        #expect(await keeper.joinAttemptMarksForTesting().isEmpty, "G1's mark outlived the cancelled attempt")
+        #expect(await keeper.testPort.joinAttemptMarks().isEmpty, "G1's mark outlived the cancelled attempt")
     }
 
     /// Review's c1: a drain while a join's resolvers run refuses the join and leaves no row.

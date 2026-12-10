@@ -70,6 +70,17 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         return try await core.callNoted(.flowForTesting(.beginCalled(definition: definition, value: value)), cancellation: .ignoresCancel)
     }
 
+    /// G1 (#1278): the join flow's attempt marks, read between steps; every attempt's end prunes
+    /// them, so a land with no join in flight has none.
+    func joinAttemptMarks() async -> [PlayerID: UInt64] {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        return await Self.joinAttemptMarks(core)
+    }
+
+    private static func joinAttemptMarks(_ core: isolated LiveLandTurns) -> [PlayerID: UInt64] {
+        core.core.read { $0.joinAttemptMarks }
+    }
+
     /// #954 F: whether a flow entry has the keeper's frame lent now, read between steps.
     func flowFrameLent() async -> Bool {
         guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }

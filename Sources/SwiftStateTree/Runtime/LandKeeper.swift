@@ -634,11 +634,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests only: the queued inputs, in queue order (#700 K1a: whether each holds its bytes).
-    /// Tests only: the join flow's attempt marks (G1, #1278), which every attempt's end prunes.
-    func joinAttemptMarksForTesting() -> [PlayerID: UInt64] {
-        modelCounter("joinAttemptMarksForTesting", refused: [:]) { $0.joinAttemptMarks }
-    }
-
     func pendingItemsForTesting() -> [KeeperPendingItem] {
         modelCounter("pendingItemsForTesting", refused: []) { $0.pendingItems }
     }
