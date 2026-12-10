@@ -97,7 +97,7 @@ private let deferredLeaveCells: [String] = [
 
 @Suite("A deferred sync after a leave moves a change into the retry's frame (#1163)", .timeLimit(.minutes(1)))
 struct SyncDeferredLeaveSyncTests {
-    @Test("The retry after the late join's OnJoin: s1 and s3 one frame more, s4 frame 2 differs, one deferral", arguments: deferredLeaveCells)
+    @Test("The retry after the late join's OnJoin: s1 and s3 one frame more, s4's first update differs, one deferral", arguments: deferredLeaveCells)
     func deferredLeaveSyncSplitsTheLateJoin(cell: String) async throws {
         let parts = cell.split(separator: "|").map(String.init)
         let encoding = try #require(dirtyIdentityEncodings.first { $0.0 == parts[1] }?.1)
@@ -120,11 +120,14 @@ struct SyncDeferredLeaveSyncTests {
         for target in ["session(s1)", "session(s3)"] {
             #expect(mine[target]?.count == (base[target]?.count ?? 0) + 1, "\(cell): \(target) one frame more")
         }
-        // The late joiner gets as many frames, its third without the change the retry sent.
+        // The late joiner gets as many frames; its first state update after its firstSync lacks
+        // the change the retry sent. Frame 2 behind step(4)'s event frame; frame 1 with
+        // MessagePack, which merges that event into the state frame.
         let s4 = mine["session(s4)"] ?? [], baseS4 = base["session(s4)"] ?? []
         #expect(s4.count == baseS4.count, "\(cell): s4 as many frames")
         let firstDiff = zip(s4, baseS4).enumerated().first { $0.element.0 != $0.element.1 }?.offset
-        #expect(firstDiff == 2, "\(cell): s4 frame 2 differs (first difference at \(firstDiff.map(String.init) ?? "none") of \(s4.count))")
+        let update = parts[1] == "messagepack" ? 1 : 2
+        #expect(firstDiff == update, "\(cell): s4 frame \(update) differs (first difference at \(firstDiff.map(String.init) ?? "none") of \(s4.count))")
 
         // The counters as in the failing runs: one phase deferred by the writer's backlog and
         // entered once more by its retry, the same commits and the same requested syncs.
