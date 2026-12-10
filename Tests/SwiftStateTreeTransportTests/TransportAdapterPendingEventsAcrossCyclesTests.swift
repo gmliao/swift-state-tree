@@ -57,6 +57,19 @@ private final class GatedSerialExecutor: SerialExecutor, @unchecked Sendable {
     private var isOpen = true
     private var held: [UnownedJob] = []
     private var running = 0
+    /// One arrival per job held while closed, and one per job that finished running, so a test
+    /// waits for the transport's work instead of polling the counts. Open from the start: an
+    /// arrival never blocks. Each arrives from a task, after the state it reports changed.
+    let holdEvents: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
+    let finishEvents: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
 
     func enqueue(_ job: UnownedJob) {
         lock.lock()
@@ -67,6 +80,8 @@ private final class GatedSerialExecutor: SerialExecutor, @unchecked Sendable {
         } else {
             held.append(job)
             lock.unlock()
+            let events = holdEvents
+            Task { await events.arrive() }
         }
     }
 
@@ -80,6 +95,8 @@ private final class GatedSerialExecutor: SerialExecutor, @unchecked Sendable {
             self.lock.lock()
             self.running -= 1
             self.lock.unlock()
+            let events = self.finishEvents
+            Task { await events.arrive() }
         }
     }
 
@@ -129,14 +146,24 @@ private final class GatedSerialExecutor: SerialExecutor, @unchecked Sendable {
 private final class KeptEventsRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var frames: [(session: SessionID?, data: Data)] = []
+    /// One arrival per recorded frame, from a task after the frame was stored; open from the
+    /// start, so an arrival never blocks.
+    let arrivals: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
 
     func record(_ data: Data, to target: SwiftStateTreeTransport.EventTarget) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         if case .session(let id) = target {
             frames.append((id, data))
         } else {
             frames.append((nil, data))
         }
+        lock.unlock()
+        let arrivals = arrivals
+        Task { await arrivals.arrive() }
     }
 
     func frames(for session: SessionID) -> [Data] {
@@ -180,22 +207,6 @@ private actor KeptEventsTransport: Transport {
 
 // MARK: - Helpers
 
-/// Polls `condition` (no fixed sleeps as synchronization; the poll only waits for work in flight).
-private func waitUntil(
-    _ what: String,
-    timeout: Duration = .seconds(5),
-    _ condition: () -> Bool
-) async throws {
-    let deadline = ContinuousClock.now + timeout
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("timed out waiting for \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(1))
-    }
-}
-
 private func count(_ message: String, in frames: [Data]) -> Int {
     let marker = Data(message.utf8)
     return frames.filter { $0.range(of: marker) != nil }.count
@@ -236,9 +247,6 @@ private struct KeptEventsFixture {
     let adapter: TransportAdapter
     let transport: KeptEventsTransport
     let members: [KeptEventsMember]
-    /// Holds an in-turn settle in flight; see `SyncHold`. The settle tests install it at
-    /// `.settleBeforePublish`.
-    let hold = SyncHold()
 
     var a: KeptEventsMember { members[0] }
     var b: KeptEventsMember { members[1] }
@@ -323,10 +331,9 @@ private struct KeptEventsFixture {
             )
         }
         await adapter.syncNow()
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
-        await settle(transport)
-        transport.recorder.clear()
         let fixture = KeptEventsFixture(keeper: keeper, adapter: adapter, transport: transport, members: members)
+        await fixture.settle()
+        transport.recorder.clear()
         return fixture
     }
 
@@ -361,39 +368,41 @@ private struct KeptEventsFixture {
         recorder.frames(for: member.session)
     }
 
+    /// Waits until no sync work is left (a follow-up cycle included) and the writer handed every
+    /// frame to the transport, which recorded it. Every step ends on the work's own completion.
     func settle() async {
-        await KeptEventsFixture.settle(transport)
+        #expect(await adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "sync work did not settle")
     }
 
-    /// Waits until `message` reached `member` at least `expected` times, then settles, so an exact
-    /// count asserted afterwards also sees duplicates that land late.
-    func waitForCount(_ message: String, _ member: KeptEventsMember, _ expected: Int = 1) async throws {
+    /// Waits until the outbound writer handed every queued frame to the transport.
+    func idle() async {
+        let adapter = self.adapter
+        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "the writer never went idle")
+    }
+
+    /// Waits until `message` reached `member` at least `expected` times, one arrival at a time,
+    /// then settles, so an exact count asserted afterwards also sees duplicates that land late.
+    func waitForCount(_ message: String, _ member: KeptEventsMember, _ expected: Int = 1) async {
         let recorder = self.recorder
-        try await waitUntil("\(expected)x \(message) at \(member.session.rawValue)") {
-            count(message, in: recorder.frames(for: member.session)) >= expected
+        while count(message, in: recorder.frames(for: member.session)) < expected {
+            // A frame is stored before its arrival, so a frame stored after this read is counted
+            // by a later arrival; one stored before it shows in the check below.
+            let seen = recorder.arrivals.arrivalCount
+            if count(message, in: recorder.frames(for: member.session)) >= expected { break }
+            guard await recorder.arrivals.waitForArrivals(seen + 1) else {
+                Issue.record("\(expected)x \(message) never reached \(member.session.rawValue)")
+                return
+            }
         }
         await settle()
-    }
-
-    /// Frames reach the transport from the outbound writer's consumer task, so they can land
-    /// after `syncNow` returns; follow-up cycles run in their own task too. Waits until no frame
-    /// arrived for a while. A heuristic: tests wait for the frames they expect first
-    /// (`waitForCount`), so this only guards against late extra frames.
-    static func settle(_ transport: KeptEventsTransport) async {
-        var last = -1
-        for _ in 0..<250 {
-            let now = transport.recorder.frameCount
-            if now == last, transport.executor.heldCount == 0, transport.executor.runningCount == 0 { return }
-            last = now
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        Issue.record("frames kept arriving: transport did not settle within 5 s")
     }
 }
 
 // MARK: - Tests
 
-@Suite("TransportAdapter keeps late-queued events for the next sync cycle (#77)", .serialized, .timeLimit(.minutes(1)))
+// Two minutes: a hang guard waits up to `testHangBound` (60 s), so a state that never comes fails at its
+// named step, before the suite's limit.
+@Suite("TransportAdapter keeps late-queued events for the next sync cycle (#77)", .serialized, .timeLimit(.minutes(2)))
 struct TransportAdapterPendingEventsAcrossCyclesTests {
 
     // Since #60 the flush only enqueues on the outbound writer and never suspends between
@@ -407,13 +416,18 @@ struct TransportAdapterPendingEventsAcrossCyclesTests {
         await f.targetedEvent("pre-a", to: f.a)
         await f.targetedEvent("pre-b", to: f.b)
         f.gate.close()
+        // Arrival counts are cumulative: take the counts before the cycle starts as its baseline.
+        let heldBefore = f.gate.holdEvents.arrivalCount
+        let finishedBefore = f.gate.finishEvents.arrivalCount
         let adapter = f.adapter
         let cycle = Task { await adapter.syncNow() }
         // Release transport jobs one by one until the flush has sent to its first session.
+        var released = 0
         while count("pre-a", in: f.frames(f.a)) + count("pre-b", in: f.frames(f.b)) == 0 {
-            try await waitUntil("a held transport job") { f.gate.heldCount > 0 }
+            try #require(await f.gate.holdEvents.waitForArrivals(heldBefore + released + 1), "no transport job was held")
             f.gate.releaseOne()
-            try await waitUntil("the released job to finish") { f.gate.runningCount == 0 }
+            released += 1
+            try #require(await f.gate.finishEvents.waitForArrivals(finishedBefore + released), "the released job did not finish")
         }
         // The flush is now between sessions (its next send is held or not yet issued).
         await f.targetedEvent("late-a", to: f.a)
@@ -423,8 +437,8 @@ struct TransportAdapterPendingEventsAcrossCyclesTests {
         await f.settle()
 
         await f.adapter.syncNow()  // the next periodic cycle
-        try await f.waitForCount("late-a", f.a)
-        try await f.waitForCount("late-b", f.b)
+        await f.waitForCount("late-a", f.a)
+        await f.waitForCount("late-b", f.b)
         let aFrames = f.frames(f.a)
         let bFrames = f.frames(f.b)
         #expect(count("pre-a", in: aFrames) == 1)
@@ -445,7 +459,7 @@ struct TransportAdapterPendingEventsAcrossCyclesTests {
         let adapter = f.adapter
         let cycle = Task { await adapter.syncNow() }
         // Held at the broadcast frame's send: broadcast events were read, targeted not yet.
-        try await waitUntil("the broadcast frame send to be held") { f.gate.heldCount > 0 }
+        try #require(await f.gate.holdEvents.waitForArrivals(1), "the broadcast frame send was not held")
         await f.broadcastEvent("bc-late")
         await f.targetedEvent("tg-late", to: f.a)
         f.gate.open()
@@ -453,9 +467,9 @@ struct TransportAdapterPendingEventsAcrossCyclesTests {
         await f.settle()
 
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain(), "outbound writer did not drain")
-        try await f.waitForCount("bc-late", f.a)
-        try await f.waitForCount("tg-late", f.a)
+        await f.idle()
+        await f.waitForCount("bc-late", f.a)
+        await f.waitForCount("tg-late", f.a)
         let frames = f.frames(f.a)
         #expect(count("bc-late", in: frames) == 1, "broadcast event must arrive exactly once")
         #expect(count("tg-late", in: frames) == 1, "targeted event must arrive exactly once")
@@ -499,7 +513,7 @@ struct TransportAdapterPendingEventsAcrossCyclesTests {
         await f.broadcastEvent("bc-drop")
         await f.targetedEvent("tg-drop", to: f.a)
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await f.idle()
         await f.settle()
         var counts = await f.adapter.pendingEventCounts()
         #expect(counts.targeted == 0 && counts.broadcast == 0, "syncNow drops them; left \(counts)")
@@ -508,7 +522,7 @@ struct TransportAdapterPendingEventsAcrossCyclesTests {
         await f.broadcastEvent("bc-drop-2")
         await f.targetedEvent("tg-drop-2", to: f.a)
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await f.idle()
         await f.settle()
         counts = await f.adapter.pendingEventCounts()
         #expect(counts.targeted == 0 && counts.broadcast == 0, "broadcast-only drops them; left \(counts)")
@@ -523,8 +537,8 @@ struct TransportAdapterPendingEventsAcrossCyclesTests {
         await f.broadcastEvent("bc-window")
         await f.targetedEvent("tg-window-b", to: f.b)
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain(), "outbound writer did not drain")
-        try await f.waitForCount("bc-window", f.a)
+        await f.idle()
+        await f.waitForCount("bc-window", f.a)
 
         #expect(count("bc-window", in: f.frames(f.a)) == 1, "the eligible session gets the broadcast event")
         #expect(f.frames(f.b).isEmpty, "the initial-syncing session gets nothing")
@@ -540,7 +554,7 @@ struct TransportAdapterPendingEventsAcrossCyclesTests {
         await f.broadcastEvent("bc-begin")
         await f.adapter.syncNow()
         // Periodic sync (hourly): no follow-up cycle, so only the cycle above can deliver it.
-        try await f.waitForCount("bc-begin", f.a)
+        await f.waitForCount("bc-begin", f.a)
         #expect(count("bc-begin", in: f.frames(f.a)) == 1)
         let counts = await f.adapter.pendingEventCounts()
         #expect(counts.targeted == 0 && counts.broadcast == 0, "the cycle consumed the event")
@@ -646,7 +660,9 @@ struct LandKeeperHasPeriodicSyncTests {
 
 // MARK: - Debug freeze (#79)
 
-@Suite("Kept events and follow-up cycles under a debug freeze (#79)", .timeLimit(.minutes(1)))
+// Two minutes: a hang guard waits up to `testHangBound` (60 s), so a state that never comes fails at its
+// named step, before the suite's limit.
+@Suite("Kept events and follow-up cycles under a debug freeze (#79)", .timeLimit(.minutes(2)))
 struct TransportAdapterKeptEventsDebugFreezeTests {
     // The in-turn settle commits in one keeper job (#546 L2b), so its read→cleanup window can't
     // be reached from outside; the marks stay covered by the PendingEventManager unit tests.
@@ -660,13 +676,13 @@ struct TransportAdapterKeptEventsDebugFreezeTests {
         try await f.set("score", 2)
 
         // The settle is the held one: the event is queued after its frame was built.
-        await f.hold.install(on: f.adapter, at: .settleBeforePublish)
-        f.hold.arm()
+        let held = TestGate()
+        await f.adapter.installHolds(HoldRegistry.at(.settleBeforePublish) { await held.arrive() })
         let adapter = f.adapter
         let freeze = Task { try await adapter.debugFreeze() }
-        try await f.hold.waitUntilHeld()
+        try #require(await held.waitForArrivals(1), "the settle did not reach its hold")
         await f.broadcastEvent("bc-kept-by-settle")
-        f.hold.release()
+        held.open()
         let token = try await freeze.value.freezeToken
         await f.settle()
 
@@ -674,7 +690,7 @@ struct TransportAdapterKeptEventsDebugFreezeTests {
         #expect(await f.adapter.debugFreezeState.deferredSyncNow, "no follow-up scheduled for the kept event")
 
         _ = await f.adapter.debugResume(freezeToken: token)
-        try await f.waitForCount("bc-kept-by-settle", f.a)
+        await f.waitForCount("bc-kept-by-settle", f.a)
         #expect(count("bc-kept-by-settle", in: f.frames(f.a)) == 1)
     }
 
@@ -686,13 +702,13 @@ struct TransportAdapterKeptEventsDebugFreezeTests {
         try await f.set("score", 3)
 
         // Hold the settle after its commit: its state copy is already taken.
-        await f.hold.install(on: f.adapter, at: .settleBeforePublish)
-        f.hold.arm()
+        let held = TestGate()
+        await f.adapter.installHolds(HoldRegistry.at(.settleBeforePublish) { await held.arrive() })
         let adapter = f.adapter
         let freeze = Task { try await adapter.debugFreeze() }
-        try await f.hold.waitUntilHeld()
+        try #require(await held.waitForArrivals(1), "the settle did not reach its hold")
         await f.adapter.onDisconnect(sessionID: f.b.session, clientID: f.b.client)
-        f.hold.release()
+        held.open()
         let token = try await freeze.value.freezeToken
 
         let projection = try await f.adapter.debugProjection(playerID: f.a.player)
