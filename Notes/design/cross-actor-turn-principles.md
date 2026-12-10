@@ -2,6 +2,8 @@
 
 `handler-principles.md` shapes one handler or one flow inside one machine. This guide covers a flow whose decision and effects span machines: the transport adapter, the land keeper, the transport. Each rule below comes from a class of finding that the plan reviews of #1248 (the host's frame for link bodies) and #1249 (B3, the adapter's membership on the turn core) kept finding again in a new place. The checklist at the end turns the rules into a table that a plan fills in and that a review checks row by row.
 
+The rules are the architecture's specification: what the turn core and the flow engine guarantee by construction for a machine that runs on them. The ownership table and the review checks below are the hand-checked stand-in for transitional code that doesn't run on them yet (the adapter's membership until B3 lands), and for the gaps no tool covers yet.
+
 Status: the target. Rule 1 is `handler-principles.md` rule 6, read across machines (#1260 lands it). Rules 2–7 are what #1249's plan settled for B3; rule 3's hop clause and rule 8 come from the reviews of #1262 (B3-1's lanes) and #1263 (the keeper's flow items). Each rule says what already enforces it and what only a review checks today.
 
 ## 1. One turn from each machine's decision to its effects and its reply
@@ -94,7 +96,7 @@ Once a machine has failed, no host code runs in a later step: no link, no exit b
 
 **Prior art.** Fail-stop processors (Schlichting and Schneider, 1983): a failed processor halts before any further state change, and every other part can detect its failure. First error wins: Go's `errgroup.Group` keeps the first non-nil error.
 
-**Enforced by.** The engine's `failStop` rule cases and mutants (`FlowPartThreeTests`); with #1263, the end's walk reads the host's check first. A case per entry kind is a review check: fail the host outside an entry, hold its teardown, drive the entry, and expect no host body to run.
+**Enforced by.** The engine's `failStop` rule cases (`FlowEngineRuleTests`) and their mutants (`FlowProbeActor`); with #1263, the end's walk reads the host's check first. A case per entry kind is a review check: fail the host outside an entry, hold its teardown, drive the entry, and expect no host body to run.
 
 ## The ownership table
 
@@ -126,6 +128,6 @@ The "main's behavior" column comes from #1248's rounds 6–8: a behavior the pla
 | 5 | `FlowTable.lostWaits` | the drain epilogue's debug trap (B3-1) |
 | 6 | — | a harness counter for effect applications per entry generation |
 | 7 | — | — |
-| 8 | `FlowPartThreeTests`' `failStop` cases; with #1263, the end walk's read of the host's check | a table-driven rule case: fail the host outside an entry, then drive each entry kind and count host bodies run |
+| 8 | `FlowEngineRuleTests`' `failStop` cases and their mutants (`FlowProbeActor`); with #1263, the end walk's read of the host's check | a table-driven rule case: fail the host outside an entry, then drive each entry kind and count host bodies run |
 
 The rest is the ownership table's review.
