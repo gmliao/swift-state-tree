@@ -20,6 +20,7 @@ related:
   - "#1097"
   - "#1160"
   - "#1129"
+  - "#1247"
 ---
 
 # A check at an intake is repeated at the decision, on the accepted identity
@@ -75,3 +76,18 @@ sites had already drifted in the change that introduced them.
 2. List the state the refusal reads. For each field, who clears it, on every exit?
 3. Find where a real request gets the input the rule switches on, and test there.
 4. Grep every mapper of the error type for the new case; a `default` arm hides a missing one.
+
+## Recurrence: the reserved system IDs (#1062, #1247)
+
+The first form of #1247 refused the reserved `_system` IDs on both wire paths, on the player
+the request named (the token's, else the requested one). Review found three ways past it, all
+on the identity the join is admitted under rather than the one it asked for:
+
+- a CanJoin handler mapping the client's name to `_system` (`.allow(playerID:)`);
+- a host's `createGuestSession` returning `_system`;
+- a prebuilt `PlayerSession` passed to `performJoin` / `admitJoin`.
+
+The fix follows the rule above: the wire check stays as the early refusal, `admitJoin` checks
+the session it was given, and the adapter's resolved-join hook (`refusesResolvedJoinIsolated`,
+#234), which the keeper's admission calls with the resolved player before any kick or insert,
+is the guard. All three sites call one function, `reservedSystemIDRejection`.

@@ -1,4 +1,4 @@
-// probe: swiftc
+// probe: swiftc -parse-as-library
 // P-E1b (B2 plan rev 0.2, §4), E1 with a mismatched keeper: a generic typealias over a non-generic actor keeps `TransportAdapter<S>` spellings.
 protocol StateNodeProtocol: Sendable { init() }
 struct S1: StateNodeProtocol { var x = 1 }

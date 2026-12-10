@@ -19,6 +19,7 @@ on:
       - "Notes/plans/probes/**"
       - "scripts/check-plan-index.sh"
       - "scripts/check-plan-probes.sh"
+      - "scripts/rerun-plan-probes.sh"
       - "Notes/solutions/**"
       - "scripts/solutions-index.py"
       - ".github/workflows/plan-index.yml"
@@ -30,6 +31,7 @@ on:
       - "Notes/plans/probes/**"
       - "scripts/check-plan-index.sh"
       - "scripts/check-plan-probes.sh"
+      - "scripts/rerun-plan-probes.sh"
       - "Notes/solutions/**"
       - "scripts/solutions-index.py"
       - ".github/workflows/plan-index.yml"
@@ -86,4 +88,14 @@ jobs:
         TARGET: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
       run: |
         scripts/check-plan-probes.sh --self-test
+        scripts/rerun-plan-probes.sh --self-test
         scripts/check-plan-probes.sh --since "$BEFORE" "$TARGET"
+
+  plan-probes-rerun:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    container: swift:6.4.3-noble@sha256:4ed5e0210b244aab174450e0b79014c17db60c63c6daf0709347fe50c767293a
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rerun standalone Swift plan probes
+      run: scripts/rerun-plan-probes.sh

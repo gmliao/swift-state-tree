@@ -1,4 +1,4 @@
-// probe: swiftc
+// probe: swiftc -O -parse-as-library, output varies
 // P-E2 (B2 plan rev 0.2, §4.2): a non-generic adapter holds its keeper as `any AdapterKeeperPort` (an Actor protocol),
 // shares the keeper's executor, calls assumeIsolated through the existential, and prices the call.
 import Foundation
@@ -63,7 +63,7 @@ extension LandKeeper {
     }
 }
 
-func ns(_ body: () async -> Int) async -> (Double, Int) {
+func ns(_ body: @Sendable () async -> Int) async -> (Double, Int) {
     let t0 = DispatchTime.now().uptimeNanoseconds
     let r = await body()
     return (Double(DispatchTime.now().uptimeNanoseconds - t0), r)

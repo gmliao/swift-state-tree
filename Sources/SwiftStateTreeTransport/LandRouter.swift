@@ -958,6 +958,29 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             return
         }
 
+        // No member joins under the framework's own IDs (#1062). Checked before any land is
+        // looked up or created.
+        if let message = TransportAdapter.reservedSystemIDRejection(
+            playerID: sessionToAuthInfo[sessionID]?.playerID ?? requestedPlayerID,
+            sessionID: sessionID,
+            clientID: clientID
+        ) {
+            logger.warning("Join refused: it would use an ID reserved for the server", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "clientID": .string(clientID.rawValue),
+                "requestedPlayerID": .string(requestedPlayerID ?? ""),
+                "reason": .string(message),
+            ])
+            await sendJoinError(
+                requestID: requestID,
+                sessionID: sessionID,
+                refusing: frame,
+                code: .joinDenied,
+                message: message
+            )
+            return
+        }
+
         // The client must decode every state-update feature the server's frames use (path
         // indices): an old client would read them as hashes. Checked before any land is created.
         if let missing = StateUpdateFeatureNegotiation.missingStateUpdateFeatures(
