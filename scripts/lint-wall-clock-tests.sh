@@ -12,8 +12,9 @@
 #   poll-helper a call to `pollUntil`, the shared condition poll (its own loop is marked). Prefer
 #               an event (`TestGate`, `HoldPoints`); a new call needs a stated reason, like any
 #               raised count (for example "no event to await").
-#   helper-poll a call to a polling helper: a function whose body has a `sleep-poll` hit (#472),
-#               whether or not its loop is marked. Its loop is one `sleep-poll` hit however many
+#   helper-poll a call to a polling helper: a function whose body has a `sleep-poll` or a
+#               `poll-helper` hit (#472), whether or not that line is marked: a wrapper around
+#               `pollUntil` is a helper too. Its loop is one `sleep-poll` hit however many
 #               tests call it, so each call counts too; a marker on the loop allows the loop,
 #               not the calls, so a call is allowed only by a marker of its own. A `private` or `fileprivate` helper counts in its own file; any other one in
 #               every file of its test target (`Tests/<Target>`, `Examples/<X>/Tests/<Target>`),
@@ -34,6 +35,10 @@
 # A deliberate site carries `// wall-clock: <reason>`, with a non-empty reason, in a comment on
 # the line or on a comment line directly above it; a marked loop allows every line inside it. A
 # call to a polling helper is a site of its own: mark the call, not only the helper's loop.
+# A loop that waits for something other than a condition (a `while true` sleep that ends when the
+# task is cancelled) says so with `// wall-clock: not-a-poll: <reason>`: it allows the loop like
+# any marker, and its function isn't collected as a polling helper, so its name can't make
+# unrelated calls count. A real poll is never marked this way; a poll with a common name is renamed.
 #
 # Ratchet: scripts/wall-clock-baseline.txt holds the existing hits as `<file> <rule> <count>`.
 # A count above its baseline (a file not listed counts 0) fails, with the new lines. A count
@@ -53,8 +58,8 @@ SOURCE_TEST_HELPERS='waitForOutboundDrain'
 
 # Prints `file:line: [rule] text` for every unmarked hit in the files named on stdin, one per
 # line, relative to the current directory. With mode `collect`, prints `file<TAB>name<TAB>scope`
-# instead for every function whose body has a `sleep-poll` hit, marked or not (scope `file` for a
-# private one, else `target`); mode `scan` reads those from the file $2 and reports calls to
+# instead for every function whose body has a `sleep-poll` or `poll-helper` hit, marked or not,
+# unless it is marked `not-a-poll` (scope `file` for a private one, else `target`); mode `scan` reads those from the file $2 and reports calls to
 # them as `helper-poll`.
 scan_files() {
   # shellcheck disable=SC2016 # awk program, not shell
@@ -94,7 +99,9 @@ scan_files() {
     }
     # A marker: `// wall-clock:` followed by a non-empty reason, in the comment part only.
     function has_marker(comment) { return comment ~ /^\/\/[ \t]*wall-clock:[ \t]*[^ \t]/ }
-    FNR == 1 { depth = 0; nloops = 0; prevMark = 0; inML = 0; nfuncs = 0 }
+    # The `not-a-poll` form of the marker, with a non-empty reason.
+    function has_notapoll(comment) { return comment ~ /^\/\/[ \t]*wall-clock:[ \t]*not-a-poll:[ \t]*[^ \t]/ }
+    FNR == 1 { depth = 0; nloops = 0; prevMark = 0; prevNP = 0; inML = 0; nfuncs = 0 }
     {
       raw = $0
       # A multi-line `"""` literal: its lines are string, not code. Keep the code before an
@@ -110,10 +117,11 @@ scan_files() {
       split_line(line)
       code = c
       marked = prevMark || has_marker(cm)
-      if (code ~ /^[ \t]*$/ && cm != "") { prevMark = marked; next }
-      prevMark = 0
-      inMarked = 0
-      for (i = 1; i <= nloops; i++) if (loopMarked[i]) inMarked = 1
+      notapoll = prevNP || has_notapoll(cm)
+      if (code ~ /^[ \t]*$/ && cm != "") { prevMark = marked; prevNP = notapoll; next }
+      prevMark = 0; prevNP = 0
+      inMarked = 0; inNotAPoll = 0
+      for (i = 1; i <= nloops; i++) { if (loopMarked[i]) inMarked = 1; if (loopNotAPoll[i]) inNotAPoll = 1 }
       isLoop = (code ~ /(^|[^A-Za-z0-9_.])(while|repeat)([^A-Za-z0-9_]|$)/) || (code ~ /(^|[^A-Za-z0-9_.])for[ \t].*[ \t]in[ \t]/)
       # A function declaration: its body is open while the depth stays above the line`s depth. A
       # declaration without a body (a protocol requirement) goes when its enclosing scope closes.
@@ -134,7 +142,7 @@ scan_files() {
         # the loop, not every call to it. The innermost open function polls, one whose body
         # opens on this line included; `pollUntil` has its own rule.
         for (i = nfuncs; i > 0 && !funcOpened[i] && !(funcLine[i] == FNR && code ~ /\{/); i--) ;
-        if (rule == "sleep-poll" && i > 0 && funcName[i] != "pollUntil" && !((FILENAME, funcName[i]) in seen)) {
+        if ((rule == "sleep-poll" || rule == "poll-helper") && !notapoll && !inNotAPoll && i > 0 && funcName[i] != "pollUntil" && !((FILENAME, funcName[i]) in seen)) {
           seen[FILENAME, funcName[i]] = 1
           print FILENAME "\t" funcName[i] "\t" (funcPrivate[i] ? "file" : "target")
         }
@@ -143,7 +151,7 @@ scan_files() {
         print FILENAME ":" FNR ": [" rule "] " text
       }
       opens = gsub(/\{/, "{", code); closes = gsub(/\}/, "}", code)
-      if (isLoop && opens > closes) { nloops++; loopDepth[nloops] = depth + opens - closes; loopMarked[nloops] = marked }
+      if (isLoop && opens > closes) { nloops++; loopDepth[nloops] = depth + opens - closes; loopMarked[nloops] = marked; loopNotAPoll[nloops] = notapoll }
       depth += opens - closes
       while (nloops > 0 && depth < loopDepth[nloops]) nloops--
       if (nfuncs > 0 && !funcOpened[nfuncs] && depth > funcDepth[nfuncs]) funcOpened[nfuncs] = 1
@@ -307,7 +315,9 @@ func pollUntil(_ condition: () async -> Bool) async -> Bool { true }
 SWIFT
   # A file's own polling helper (#472): each call counts, the first one above the declaration. A
   # helper whose loop is marked is still a helper: `guardedUser` calls it unmarked and counts,
-  # `guardedMarked` and `guardedMarkedAbove` mark the call and don't.
+  # `guardedMarked` and `guardedMarkedAbove` mark the call and don't. So is a wrapper around
+  # `pollUntil` (`pollWrapper`): `wrapperUser` counts, `wrapperMarked` doesn't. A loop marked
+  # `not-a-poll` keeps its function out (`stuckUser` doesn't count); one with no reason doesn't.
   cat > "$tmp/t/Tests/A/Helpers.swift" <<'SWIFT'
 func early() async {
     await waitFor(3)
@@ -346,6 +356,20 @@ func guardedMarkedAbove() async {
     // wall-clock: no event to await
     await guarded()
 }
+private func pollWrapper(_ n: Int) async -> Bool {
+    // wall-clock: the shared poll, wrapped
+    await pollUntil { count >= n }
+}
+func wrapperUser() async { _ = await pollWrapper(1) }
+func wrapperMarked() async { _ = await pollWrapper(2) } // wall-clock: no event to await
+func stuckForever() async throws {
+    while true { try await Task.sleep(for: .seconds(60)) } // wall-clock: not-a-poll: ends when cancelled
+}
+func stuckUser() async throws { try await stuckForever() }
+func emptyReason() async throws {
+    while true { try await Task.sleep(for: .seconds(60)) } // wall-clock: not-a-poll:
+}
+func emptyReasonUser() async throws { try await emptyReason() }
 SWIFT
   # A non-private helper counts in every file of its target, not in another target.
   cat > "$tmp/t/Tests/A/Shared.swift" <<'SWIFT'
@@ -390,6 +414,8 @@ Tests/A/Helpers.swift:21: [sleep-poll] func inner() async { while busy { try? aw
 Tests/A/Helpers.swift:22: [helper-poll] await inner()
 Tests/A/Helpers.swift:31: [helper-poll] func guardedUser() async { await guarded() }
 Tests/A/Helpers.swift:32: [helper-poll] func sharedUser() async throws { try await fixture.waitUntilHeld() }
+Tests/A/Helpers.swift:42: [helper-poll] func wrapperUser() async { _ = await pollWrapper(1) }
+Tests/A/Helpers.swift:51: [helper-poll] func emptyReasonUser() async throws { try await emptyReason() }
 Tests/A/Polls.swift:2: [clock-poll] while ContinuousClock.now < deadline {
 Tests/A/Polls.swift:3: [sleep-poll] try? await Task.sleep(for: .milliseconds(5))
 Tests/A/Polls.swift:6: [yield-poll] while await !keeper.isDone() { await Task.yield() }
@@ -412,7 +438,7 @@ OUT
   # The baseline as written passes.
   write_baseline "$tmp/t" > /dev/null
   set +e; out=$(lint "$tmp/t" ""); status=$?; set -e
-  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 23 hit(s), 23 in the baseline" ]]; then
+  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 25 hit(s), 25 in the baseline" ]]; then
     echo "lint-wall-clock-tests self-test FAILED: at the baseline (exit $status)"; echo "$out"
     return 1
   fi
