@@ -366,7 +366,9 @@ struct ShutdownBudgetTests {
     }
 }
 
-@Suite("NIOLandHost graceful shutdown (#351)", .serialized, .timeLimit(.minutes(1)))
+// Two minutes: a `pollUntil` hang guard waits up to `testHangBound` (60 s), so a state that never
+// comes fails at its named step, before the suite's limit.
+@Suite("NIOLandHost graceful shutdown (#351)", .serialized, .timeLimit(.minutes(2)))
 struct GracefulShutdownTests {
     @Test("shutdown closes every session with 1001 after its leave, then destroys the land through the normal path")
     func leavesThenDestroy() async throws {
