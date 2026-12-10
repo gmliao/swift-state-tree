@@ -634,6 +634,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Tests only: the queued inputs, in queue order (#700 K1a: whether each holds its bytes).
+    /// Tests only: the join flow's attempt marks (G1, #1278), which every attempt's end prunes.
+    func joinAttemptMarksForTesting() -> [PlayerID: UInt64] {
+        modelCounter("joinAttemptMarksForTesting", refused: [:]) { $0.joinAttemptMarks }
+    }
+
     func pendingItemsForTesting() -> [KeeperPendingItem] {
         modelCounter("pendingItemsForTesting", refused: []) { $0.pendingItems }
     }
@@ -1539,13 +1544,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices,
         admitThroughTransport: Bool,
+        routerAttempt: UInt64? = nil,
         attemptEnded: (@Sendable () -> Bool)? = nil,
         inserted: (@Sendable () -> Void)? = nil
     ) -> KeeperJoinHandle {
         let intake = KeeperJoinIntake()
         let task = Task {
             defer { intake.fire() }
-            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
+            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, routerAttempt: routerAttempt, attemptEnded: attemptEnded, inserted: inserted)
         }
         return KeeperJoinHandle(task: task, intake: intake)
     }
@@ -1567,11 +1573,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         services: LandServices,
         admitThroughTransport: Bool,
         intake: KeeperJoinIntake?,
+        routerAttempt: UInt64? = nil,
         attemptEnded: (@Sendable () -> Bool)?,
         inserted: (@Sendable () -> Void)?
     ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, routerAttempt: routerAttempt, attemptEnded: attemptEnded, inserted: inserted) }
         try await ensureInitializedForJoin()
         let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
         var request = try withTurn { m, side, outputs in try m.joinBegin(behavior, &side, &outputs, call) }

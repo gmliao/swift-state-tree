@@ -30,6 +30,10 @@ struct KeeperJoinCall: Sendable {
     /// Called once, in the segment of the insert: the caller's mark that the join passed its
     /// commit point. A reference beside the call, as the intake signal is.
     var inserted: (@Sendable () -> Void)? = nil
+    /// The router's attempt number (`LandRouter`'s, assigned before the land lookup): the
+    /// request order the join flow's stale check reads (#234, plan rev 0.5.19 G1). Nil for a
+    /// direct join, which keeps D55's reservation order.
+    var routerAttempt: UInt64? = nil
 
     /// The caller cancelled, or the attempt ended elsewhere (the core's join only).
     var callerCancelled: Bool { callerCancellation?.isSet == true || attemptEnded?() == true }

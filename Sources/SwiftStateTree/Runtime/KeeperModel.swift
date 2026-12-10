@@ -60,6 +60,10 @@ struct KeeperModel: FlowHost {
     /// D55 (#1190): per player, the join flow's issued reservations and their high mark, which
     /// outlives an ended attempt (the maintainer's refinement, plan §7.5 case 7c).
     var joinIssues: GenerationTable<KeeperJoinPlayerKey> = GenerationTable<KeeperJoinPlayerKey>()
+    /// G1 (plan rev 0.5.19): per player, the highest router attempt the join flow resolved to
+    /// it, D55's refinement in the router's order. Set by the resolve link's `apply`; dropped
+    /// once no live attempt older than it is left (`joinAttemptEnd`). Runtime only.
+    var joinAttemptMarks: [PlayerID: UInt64] = [:]
     /// Whether a join flow's input turn takes a record number: the land has OnJoin and is live
     /// (#954 5b-2b, case 12). Set once at the keeper's init.
     var joinInputTurnTakesSequence: Bool = true
@@ -518,6 +522,9 @@ struct KeeperPlayerEntry: Sendable {
     /// finding its entry gone, drops the OnJoin and throws `JoinError.superseded`: the pair is
     /// dropped together, so a player's applied OnJoin and OnLeave inputs stay in order.
     var onJoinPending: Bool = false
+    /// The router attempt this entry joined with, on the join flow (main's `memberJoinAttempts`,
+    /// G1); nil for a direct join and on `.drive`. Runtime only: no record, snapshot or schema.
+    var routerAttempt: UInt64? = nil
     // PlayerSession info (from join request)
     var deviceID: String?
     var isGuest: Bool

@@ -222,14 +222,21 @@ private enum JoinFlowOutcome: Equatable {
     case other(String)
 }
 
-private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil) async -> JoinFlowOutcome {
+/// `attempt`: the router's attempt number the join carries (G1, plan rev 0.5.19); nil for a
+/// direct join.
+private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil, attempt: UInt64? = nil) async -> JoinFlowOutcome {
     do {
-        let decision = try await keeper.join(
+        let decision = try await keeper.joinReportingAdmission(
             session: PlayerSession(playerID: player, deviceID: device, isVerified: true),
             clientID: ClientID(client),
             sessionID: SessionID(client),
-            services: LandServices()
-        )
+            services: LandServices(),
+            admitThroughTransport: false,
+            intake: nil,
+            routerAttempt: attempt,
+            attemptEnded: nil,
+            inserted: nil
+        ).decision
         switch decision {
         case let .allow(playerID): return .allowed(playerID.rawValue)
         case let .deny(reason): return .denied(reason)
@@ -302,6 +309,26 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
+    /// G1 (plan rev 0.5.19): an attempted join's mark goes with the last live attempt older than
+    /// it, and D55's table held no capacity: two attempted joins of different players racing the
+    /// last slot get exactly one roomIsFull.
+    @Test("Two attempted joins race the last slot: exactly one roomIsFull, and no mark is left (G1)", arguments: paths)
+    func attemptedJoinsRaceTheLastSlot(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(maxPlayers: 1, heldResolver: true))
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let first = Task { await join(keeper, "p1", client: "a", attempt: 1) }
+        let second = Task { await join(keeper, "p2", client: "b", attempt: 2) }
+        #expect(await gate.waitForArrivals(2), "both resolvers are held")
+        gate.open()
+        let outcomes = [await first.value, await second.value]
+        #expect(outcomes.filter { $0 == .roomIsFull }.count == 1, "\(outcomes)")
+        #expect(outcomes.filter { if case .allowed = $0 { true } else { false } }.count == 1, "\(outcomes)")
+        #expect(await keeper.playerCount() == 1)
+        #expect(await keeper.joinAttemptMarksForTesting().isEmpty, "a mark outlived every attempt")
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
     /// Review's G3 question on #1278 (rev 0.5.19, case 7f): a join that requests X and that
     /// CanJoin maps to P, while X and P each have a live entry from another session. Main kicks
     /// only the resolved player's holder (`joinKickCheck` after `joinDecide`): P's holder leaves
@@ -330,7 +357,7 @@ struct KeeperJoinFlowTests {
         let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let call = Task { await join(keeper, "p1", client: "a") }
+        let call = Task { await join(keeper, "p1", client: "a", attempt: 1) }
         #expect(await gate.waitForArrivals(1), "the resolver is held")
         call.cancel()
         gate.open()
@@ -338,6 +365,7 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.playerCount() == 0)
         #expect(await keeper.currentState().log == [])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
+        #expect(await keeper.joinAttemptMarksForTesting().isEmpty, "G1's mark outlived the cancelled attempt")
     }
 
     /// Review's c1: a drain while a join's resolvers run refuses the join and leaves no row.
@@ -346,7 +374,7 @@ struct KeeperJoinFlowTests {
         let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let call = Task { await join(keeper, "p1", client: "a") }
+        let call = Task { await join(keeper, "p1", client: "a", attempt: 1) }
         #expect(await gate.waitForArrivals(1), "the resolver is held")
         let stop = Task { await keeper.forceShutdown() }
         gate.open()
