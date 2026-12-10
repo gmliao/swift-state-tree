@@ -129,6 +129,29 @@ struct TransportAdapterRequestedSyncTurnTests {
         #expect(await f.keeper.syncTurnNow(via: f.adapter, reason: .lagTimer, ticket: fresh) == .committed(clearDirtyFlags: true))
     }
 
+    @Test("a behind-commit repair takes its ticket before its delay: a rebind during the delay retires it without a sync phase (#546 B2-1)")
+    func repairArmedBeforeARebindRunsNoPhase() async throws {
+        let f = try await RequestedSyncTurnFixture.make(attached: true)
+        let gate = TestGate()
+        await f.adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
+        await f.adapter.beginRepairForTesting()
+        // Past its ticket and its delay, held before its sync.
+        #expect(await gate.waitForArrivals(1), "the repair never reached its hold")
+        // A → B → A: the repair's ticket is stale; a ticket taken now would be current.
+        let other = RequestedSyncTurnFixture.makeAdapter(keeper: f.keeper, transport: BlockingTransport())
+        await f.keeper.setTransport(other)
+        await f.keeper.setTransport(f.adapter)
+        // A change for a sync to carry; the keeper's own requested work for it settles first.
+        try await f.set(1)
+        await f.adapter.waitForKeeperRequestedSyncWorkForTesting()
+        let phasesBefore = await f.adapter.syncPhasesEnteredForTesting
+        gate.open()
+        await f.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await f.adapter.hasLiveBackgroundSyncs == false, "the repair didn't retire")
+        #expect(await f.adapter.syncPhasesEnteredForTesting == phasesBefore, "the repair ran a phase under a ticket taken after the rebind")
+        await f.adapter.installHolds(nil)
+    }
+
     @Test("attaching another port abandons the older binding's writer-drain retry, and the current binding's own retry delivers its sync")
     func rebindAbandonsTheOlderBindingsRetry() async throws {
         let f = try await RequestedSyncTurnFixture.make(attached: true)
