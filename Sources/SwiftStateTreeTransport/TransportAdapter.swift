@@ -4418,17 +4418,17 @@ package actor TransportAdapter: TransportDelegate {
             canTrack: !outboundWriter.isFinished, causedKeyScopeReset: planned.causedKeyScopeReset,
             keyScopeResetBytes: planned.keyScopeResetBytes, markPending: planned.markPending
         )
-        if case .committed(let done)? = lagQuery("applySyncLag", .lagCommit(commit)) {
-            syncLagDroppedEvents += planned.droppedEvents
-            if done.startedTracking { startSyncLagTimerIfNeeded() }
-            let profiled = TransportProfilerCounters.SyncLagWindow(
-                resyncs: done.counted.resyncs, resyncsAlongside: done.counted.resyncsAlongside,
-                pendingMarks: done.counted.pendingMarks, keyScopeResets: done.counted.keyScopeResets,
-                keyScopeResetBytes: done.counted.keyScopeResetBytes, droppedEvents: planned.droppedEvents
-            )
-            if profiled != TransportProfilerCounters.SyncLagWindow() {
-                syncLagProfilerCounters?.addSyncLag(profiled)
-            }
+        // A refused query (the land is ending) stops here: the closes would refuse again.
+        guard case .committed(let done)? = lagQuery("applySyncLag", .lagCommit(commit)) else { return }
+        syncLagDroppedEvents += planned.droppedEvents
+        if done.startedTracking { startSyncLagTimerIfNeeded() }
+        let profiled = TransportProfilerCounters.SyncLagWindow(
+            resyncs: done.counted.resyncs, resyncsAlongside: done.counted.resyncsAlongside,
+            pendingMarks: done.counted.pendingMarks, keyScopeResets: done.counted.keyScopeResets,
+            keyScopeResetBytes: done.counted.keyScopeResetBytes, droppedEvents: planned.droppedEvents
+        )
+        if profiled != TransportProfilerCounters.SyncLagWindow() {
+            syncLagProfilerCounters?.addSyncLag(profiled)
         }
         for close in planned.closes {
             closeLaggingSession(close.sessionID, code: close.code)

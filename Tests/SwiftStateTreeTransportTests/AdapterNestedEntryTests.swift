@@ -59,6 +59,33 @@ struct AdapterBackgroundWaitBoundTests {
         #expect(await land.adapter.hasLiveBackgroundSyncs == false, "the repair flow didn't retire")
         await land.adapter.installHolds(nil)
     }
+
+    @Test("a cancelled quiescence wait on a held repair returns false at once, not at its deadline (Review r1 on #1229)")
+    func cancelledWaitReturnsAtOnce() async throws {
+        let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
+        await land.adapter.waitForOutboundIdleForTesting()
+        let gate = TestGate()
+        await land.adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
+        await land.adapter.beginBackgroundSyncForTesting()
+        #expect(await gate.waitForArrivals(1), "the repair never reached its hold")
+
+        let adapter = land.adapter
+        // Its deadline is far past the race's bound: only the cancel can end it in time.
+        let wait = Task { await adapter.waitForSyncQuiescenceForTesting(timeout: .seconds(600)) }
+        wait.cancel()
+        let outcome = await raceDeadline(.seconds(10)) { await wait.value }
+        guard case .finished(.success(let quiet)) = outcome else {
+            Issue.record("the cancelled wait didn't return before the bound: \(outcome)")
+            gate.open()
+            return
+        }
+        #expect(quiet == false, "a cancelled wait reported quiescence")
+        #expect(await land.adapter.waiterCountForTesting(.backgroundIdle) == 0)
+
+        gate.open()
+        await land.adapter.waitForBackgroundSyncsForTesting()
+        await land.adapter.installHolds(nil)
+    }
 }
 
 @Suite("An ended lag sync counts until its worker returns (#546 B2-1, Review r0 S2 on #1229)")

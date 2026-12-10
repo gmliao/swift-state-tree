@@ -236,7 +236,9 @@ extension TransportAdapter {
     /// enqueued anything yet (#142).
     func waitForSyncQuiescenceForTesting(timeout: Duration = .seconds(5)) async -> Bool {
         let deadline = ContinuousClock.now + timeout
-        while true {
+        // A cancelled caller stops here: its barrier wait ends at once on cancel, so the loop
+        // would otherwise spin on a live background sync until the deadline.
+        while !Task.isCancelled {
             if hasLiveBackgroundSyncs {
                 // A barrier wait on the core: cancelled and awaited at the deadline, so no waiter
                 // stays parked (`completesCancelling`).
@@ -254,18 +256,21 @@ extension TransportAdapter {
             guard await waitForOutboundDrain(timeout: max(.zero, deadline - ContinuousClock.now)) else { return false }
             if !hasLiveBackgroundSyncs, !(await keeperHasRequestedSyncWorkForTesting()) { return true }
         }
+        return false
     }
 
     /// Whether `operation` finished before `deadline`, for an operation that is a `.cancelsCall`
     /// barrier wait on the adapter's core (#546 B2-1, plan 2026-12-05 §4.6). At the deadline its
     /// task is cancelled and then awaited, so when this returns `false` the wait was withdrawn
     /// and no waiter stays parked. A `.cancelsCall` wait always ends on cancel, so the await is
-    /// bounded. The caller's cancellation is forwarded to the operation. Any other operation keeps
+    /// bounded. The caller's cancellation is forwarded to the operation, and answers `false`. Any other operation keeps
     /// `completes(by:)`, which leaves a hung one running.
     static func completesCancelling(by deadline: ContinuousClock.Instant, _ operation: @escaping @Sendable () async -> Void) async -> Bool {
+        guard !Task.isCancelled else { return false }
         let task = Task { await operation() }
         return await withTaskCancellationHandler {
-            if await completes(by: deadline, { await task.value }) { return true }
+            // A cancelled caller's wait returned early: that isn't completion.
+            if await completes(by: deadline, { await task.value }) { return !Task.isCancelled }
             task.cancel()
             await task.value
             return false
