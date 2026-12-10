@@ -132,8 +132,8 @@ for mode in -typecheck -emit-sil; do
     errors="$(strip <<<"$out" | grep -c 'error:')"
     warnings="$(strip <<<"$out" | grep -c 'warning:')"
     echo "$mode rc=$rc errors=$errors warnings=$warnings"
-    strip <<<"$out" | grep -E 'error:|warning:' | sed 's/^[^:]*:[0-9]*:[0-9]*: /  /' | head -5
+    strip <<<"$out" | grep -E 'error:|warning:' | sed 's/^[^:]*:[0-9]*:[0-9]*: /  /' | sed -n '1,5p'
 done
-swiftc -swift-version 6 -O -parse-as-library -module-name P19 "$src" -o "$work/p19" 2>&1 | strip | grep -E 'error:|warning:' | head -5
+swiftc -swift-version 6 -O -parse-as-library -module-name P19 "$src" -o "$work/p19" 2>&1 | strip | grep -E 'error:|warning:' | sed -n '1,5p'
 echo "build rc=${PIPESTATUS[0]}"
 "$work/p19"
