@@ -1,0 +1,5 @@
+# commit fa59410a482a57c5f7e00eae9b35135d6cbfe581 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# dev Mac; bash Notes/plans/probes/2026-12-05-chain-api/P21-frame-borrowing.sh (swiftc -swift-version 6 -parse-as-library)
+base: compiles; run: 1 ["ok"] 0 box 0
+WRITE_FRAME: refused rc=1: cannot use mutating member on immutable value: 'frame' is a 'let' constant
+WRITE_BOX: compiles; run: 1 ["ok"] 0 box 1
