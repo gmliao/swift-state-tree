@@ -77,6 +77,8 @@ private let mailboxFailure = LandFailure(kind: .syncPlan, detail: "keeper-flow-f
 /// a re-entry outside `callOut` in the same step would.
 private final class SentinelBox: @unchecked Sendable {
     var sentinel: KeeperReentrySentinel?
+    /// Holds definition 6's request until the test opens it (Review r2 on #1263).
+    let requestGate = TestGate()
 }
 
 private func definition(
@@ -204,6 +206,23 @@ private func makeDefinitions(_ log: FlowFrameLog, _ box: SentinelBox) -> [FlowDe
             }
         )
     )
+    // A request whose result the test holds back, so it arrives after the land failed.
+    let heldResult: FlowLink<KeeperModel> = .prepare(
+        "held-result", deadline: nil, runsIn: .completion,
+        prepare: { _, _, value in value },
+        run: { ask, _ in
+            log.note("held request ran")
+            await box.requestGate.arrive()
+            return ask
+        },
+        decision: FlowDecision(
+            validate: { _, _, value in
+                log.note("held result validated")
+                return .accept(value)
+            },
+            apply: { _, _, value, _ in value }
+        )
+    )
     return [
         definition("wakes", [work, pause, park, stage, finish], hasCaller: true, onDrainLog: log),
         definition("settles", [failing]),
@@ -211,17 +230,17 @@ private func makeDefinitions(_ log: FlowFrameLog, _ box: SentinelBox) -> [FlowDe
         definition("in-turn", [inTurnNoted], hasCaller: true, repliesThroughHost: true),
         definition("in-turn-settles", [inTurnFails], hasCaller: true, repliesThroughHost: true),
         definition("in-turn-reenters", [inTurnReenters], hasCaller: true, repliesThroughHost: true),
+        definition("held-result", [heldResult, pause], hasCaller: true, onDrainLog: log),
     ]
 }
 
-private func makeKeeper(_ log: FlowFrameLog, ticks: Bool = false) -> LandKeeper<KeeperFlowFrameTestState> {
+private func makeKeeper(_ log: FlowFrameLog, ticks: Bool = false, box: SentinelBox = SentinelBox()) -> LandKeeper<KeeperFlowFrameTestState> {
     let land = ticks
         ? Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) {
             Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
             Rules {}
         }
         : Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) { Rules {} }
-    let box = SentinelBox()
     let keeper = LandKeeper(
         flowTesting: land,
         initialState: KeeperFlowFrameTestState(),
@@ -440,6 +459,37 @@ struct KeeperFlowFrameTests {
         #expect(!log.all.contains("onDrain ran"), "the end ran onDrain on a failed land")
         guard waiting == 0 else { return }
         await #expect(throws: FlowError.landFailed("\(first)")) { _ = try await call.value }
+    }
+}
+
+extension KeeperFlowFrameTests {
+    @Test("A flow result that arrives during a failed keeper's teardown takes the failed-land exit: no onDrain runs (Review r2, MF3)")
+    func resultDuringFailedTeardownSkipsOnDrain() async throws {
+        let log = FlowFrameLog()
+        let box = SentinelBox()
+        defer { box.requestGate.open() }
+        let keeper = makeKeeper(log, box: box)
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        let call = Task { try await keeper.testPort.calledFlow(definition: 6, value: 7) }
+        await log.waitFor("held request ran")
+        let cause = LandFailure(kind: .syncPlan, detail: "keeper-flow-frame-test teardown", position: LandFailurePosition(stage: .syncPhase))
+        await keeper.failLandForTesting(cause)
+        guard await teardown.waitForArrivals(1) else { Issue.record("the teardown never reached its hold"); return }
+        // The result steps while the teardown is held: no flow entry has read the failure yet.
+        box.requestGate.open()
+        // A failed land's instance is answered by the end's walk, not by this step.
+        #expect(await keeper.testPort.flowCallersWaiting() == 1)
+        #expect(!log.all.contains("onDrain ran"), "onDrain ran on the failed land")
+        teardown.open()
+        await keeper.waitUntilDrained()
+        #expect(await keeper.testPort.flowCallersWaiting() == 0)
+        #expect(!log.all.contains("onDrain ran"))
+        await #expect(throws: FlowError.landFailed("\(cause)")) { _ = try await call.value }
     }
 }
 

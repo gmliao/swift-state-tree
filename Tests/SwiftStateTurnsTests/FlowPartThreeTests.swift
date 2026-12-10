@@ -212,9 +212,10 @@ struct FlowPartThreeTests {
             #expect(turn.core.barrierWaitersForTesting == 0)
         })
         let counts = actor.behavior.meter.snapshot
-        // The end reads the host's check before its walk (#1263 r1, MF3), and its step's final
-        // check again; a failed first read is recorded, and the step doesn't read it again.
-        try #require(counts.checks == (settles ? 1 : 2))
+        // The end reads the host's check before its walk (#1263 r1, MF3), before the instance's
+        // exit body (r2), and at its step's final check; a failed first read is recorded, and
+        // nothing reads it again.
+        try #require(counts.checks == (settles ? 1 : 3))
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) ==
                 (settles ? "\(FlowError.landFailed("first failure"))" : "\(TurnError.closed)"))
@@ -238,7 +239,8 @@ struct FlowPartThreeTests {
             host.flowCallerWake(caller, &turn)
         })
         let counts = actor.behavior.meter.snapshot
-        try #require(counts.checks == 1)
+        // Before the cancelled instance's exit body (#1263 r2, MF3), then the final check.
+        try #require(counts.checks == 2)
         try #require(await actor.registrations == 1)
         try #require(await actor.caller != caller)
         try #require(await actor.unanswered == 1)
@@ -529,8 +531,8 @@ struct FlowPartThreeTests {
             #expect(remaining == [refiledKey])
         })
         let counts = actor.behavior.meter.snapshot
-        // Before the walk and the step's final check (#1263 r1, MF3).
-        try #require(counts.checks == 2)
+        // Before the walk, before the exit body, and the step's final check (#1263 r1 and r2, MF3).
+        try #require(counts.checks == 3)
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) == "\(TurnError.closed)")
         // The wait filed again ended `.answered` through the hook, as a flow's wait that is no
