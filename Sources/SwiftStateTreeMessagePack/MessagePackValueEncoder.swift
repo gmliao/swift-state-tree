@@ -102,6 +102,9 @@ private final class MessagePackValueBoxEncoder: Encoder {
     /// first one wrote (#1046).
     private var keyedStorage: MessagePackObjectStorage?
     private var unkeyedStorage: MessagePackArrayStorage?
+    /// What this encoder's single-value container last wrote. A keyed container opened after it
+    /// continues a map written there, as JSONEncoder's does (#1243); an unkeyed one an array.
+    fileprivate var singleValue: MessagePackValue?
 
     init(encoder: MessagePackValueEncoder, codingPath: [CodingKey], setValue: @escaping (MessagePackValue) -> Void) {
         self.encoder = encoder
@@ -110,8 +113,14 @@ private final class MessagePackValueBoxEncoder: Encoder {
     }
 
     func container<Key>(keyedBy type: Key.Type) -> KeyedEncodingContainer<Key> {
-        let storage = keyedStorage ?? MessagePackObjectStorage()
-        keyedStorage = storage
+        let storage: MessagePackObjectStorage
+        if let keyedStorage {
+            storage = keyedStorage
+        } else {
+            storage = MessagePackObjectStorage()
+            if case .map(let written)? = singleValue { storage.map = written }
+            keyedStorage = storage
+        }
         let container = MessagePackKeyedEncodingContainer<Key>(
             encoder: encoder,
             codingPath: codingPath,
@@ -122,8 +131,14 @@ private final class MessagePackValueBoxEncoder: Encoder {
     }
 
     func unkeyedContainer() -> UnkeyedEncodingContainer {
-        let storage = unkeyedStorage ?? MessagePackArrayStorage()
-        unkeyedStorage = storage
+        let storage: MessagePackArrayStorage
+        if let unkeyedStorage {
+            storage = unkeyedStorage
+        } else {
+            storage = MessagePackArrayStorage()
+            if case .array(let written)? = singleValue { storage.values = written }
+            unkeyedStorage = storage
+        }
         return MessagePackUnkeyedEncodingContainer(
             encoder: encoder,
             codingPath: codingPath,
@@ -133,7 +148,7 @@ private final class MessagePackValueBoxEncoder: Encoder {
     }
 
     func singleValueContainer() -> SingleValueEncodingContainer {
-        MessagePackSingleValueEncodingContainer(encoder: encoder, codingPath: codingPath, setValue: setValue)
+        MessagePackSingleValueEncodingContainer(encoder: encoder, codingPath: codingPath, box: self, setValue: setValue)
     }
 }
 
@@ -152,7 +167,9 @@ private final class MessagePackObjectStorage {
     /// nested container of the same kind on that key reuses it, so the two merge, as JSONEncoder
     /// reuses the object or array already at the key (#1046). A scalar, an encoded value or a
     /// `superEncoder` written on the key replaces the slot and drops the entry, as JSONEncoder's
-    /// later write replaces a nested object.
+    /// later write replaces a nested object. A child whose storage is no longer the entry for
+    /// its key (the slot was replaced after it was opened) is stale: its writes are dropped, as
+    /// JSONEncoder's go to an object no longer in the tree (#1243).
     var nested: [String: MessagePackNestedStorage] = [:]
 }
 
@@ -268,10 +285,16 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
             nestedStorage = existing
         } else {
             nestedStorage = MessagePackObjectStorage()
+            // A map already at the key (an encoded struct or dictionary, a finished
+            // superEncoder) is continued, as JSONEncoder reuses the object there; any other
+            // value is replaced (#1243).
+            if case .map(let existing)? = storage.map[.string(keyString)] { nestedStorage.map = existing }
             storage.nested[keyString] = .object(nestedStorage)
         }
         let parentSetValue = setValue
         let updateParent: (MessagePackValue) -> Void = { [storage] value in
+            // A stale child's write is dropped (#1243): the slot was replaced after it opened.
+            guard case .object(let current)? = storage.nested[keyString], current === nestedStorage else { return }
             storage.map[.string(keyString)] = value
             parentSetValue(.map(storage.map))
         }
@@ -291,10 +314,15 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
             nestedStorage = existing
         } else {
             nestedStorage = MessagePackArrayStorage()
+            // An array already at the key is continued; any other value is replaced (#1243).
+            // JSONEncoder traps here instead (a precondition): this is the same rule as for a map.
+            if case .array(let existing)? = storage.map[.string(keyString)] { nestedStorage.values = existing }
             storage.nested[keyString] = .array(nestedStorage)
         }
         let parentSetValue = setValue
         let updateParent: (MessagePackValue) -> Void = { [storage] value in
+            // A stale child's write is dropped (#1243): the slot was replaced after it opened.
+            guard case .array(let current)? = storage.nested[keyString], current === nestedStorage else { return }
             storage.map[.string(keyString)] = value
             parentSetValue(.map(storage.map))
         }
@@ -505,75 +533,89 @@ private struct MessagePackUnkeyedEncodingContainer: UnkeyedEncodingContainer {
 private struct MessagePackSingleValueEncodingContainer: SingleValueEncodingContainer {
     let encoder: MessagePackValueEncoder
     var codingPath: [CodingKey]
+    /// The encoder this container belongs to: it keeps what was written, so a keyed or unkeyed
+    /// container opened on it afterwards continues it (#1243).
+    private let box: MessagePackValueBoxEncoder
     private let setValue: (MessagePackValue) -> Void
 
-    init(encoder: MessagePackValueEncoder, codingPath: [CodingKey], setValue: @escaping (MessagePackValue) -> Void) {
+    init(
+        encoder: MessagePackValueEncoder,
+        codingPath: [CodingKey],
+        box: MessagePackValueBoxEncoder,
+        setValue: @escaping (MessagePackValue) -> Void
+    ) {
         self.encoder = encoder
         self.codingPath = codingPath
+        self.box = box
         self.setValue = setValue
     }
 
+    private func write(_ value: MessagePackValue) {
+        box.singleValue = value
+        setValue(value)
+    }
+
     mutating func encodeNil() throws {
-        setValue(.nil)
+        write(.nil)
     }
 
     mutating func encode(_ value: Bool) throws {
-        setValue(.bool(value))
+        write(.bool(value))
     }
 
     mutating func encode(_ value: String) throws {
-        setValue(.string(value))
+        write(.string(value))
     }
 
     mutating func encode(_ value: Double) throws {
-        setValue(.double(value))
+        write(.double(value))
     }
 
     mutating func encode(_ value: Float) throws {
-        setValue(.float(value))
+        write(.float(value))
     }
 
     mutating func encode(_ value: Int) throws {
-        setValue(.int(Int64(value)))
+        write(.int(Int64(value)))
     }
 
     mutating func encode(_ value: Int8) throws {
-        setValue(.int(Int64(value)))
+        write(.int(Int64(value)))
     }
 
     mutating func encode(_ value: Int16) throws {
-        setValue(.int(Int64(value)))
+        write(.int(Int64(value)))
     }
 
     mutating func encode(_ value: Int32) throws {
-        setValue(.int(Int64(value)))
+        write(.int(Int64(value)))
     }
 
     mutating func encode(_ value: Int64) throws {
-        setValue(.int(value))
+        write(.int(value))
     }
 
     mutating func encode(_ value: UInt) throws {
-        setValue(.uint(UInt64(value)))
+        write(.uint(UInt64(value)))
     }
 
     mutating func encode(_ value: UInt8) throws {
-        setValue(.uint(UInt64(value)))
+        write(.uint(UInt64(value)))
     }
 
     mutating func encode(_ value: UInt16) throws {
-        setValue(.uint(UInt64(value)))
+        write(.uint(UInt64(value)))
     }
 
     mutating func encode(_ value: UInt32) throws {
-        setValue(.uint(UInt64(value)))
+        write(.uint(UInt64(value)))
     }
 
     mutating func encode(_ value: UInt64) throws {
-        setValue(.uint(value))
+        write(.uint(value))
     }
 
     mutating func encode<T: Encodable>(_ value: T) throws {
-        setValue(try encoder.box(value))
+        write(try encoder.box(value))
     }
 }
