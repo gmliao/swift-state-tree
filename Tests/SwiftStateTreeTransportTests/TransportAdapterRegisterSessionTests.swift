@@ -53,6 +53,25 @@ private actor RegisterSessionTransport: Transport {
     nonisolated var supportsCloseSession: Bool { true }
 }
 
+@PlainData
+struct LeaveChainHoldOutput: ResolverOutput {}
+
+/// Holds the OnLeave resolver of a session registered here (B3-1b's land-close case).
+private enum LeaveChainHold {
+    static let gates = KeyedGates<SessionID, TestGate> { TestGate() }
+}
+
+struct LeaveChainHoldResolver: ContextResolver {
+    typealias Output = LeaveChainHoldOutput
+
+    static func resolve(ctx: ResolverContext) async throws -> LeaveChainHoldOutput {
+        if let gate = LeaveChainHold.gates.registeredGate(ctx.sessionID) {
+            await gate.arrive()
+        }
+        return LeaveChainHoldOutput()
+    }
+}
+
 private struct RegisterSessionFixture {
     let keeper: LandKeeper<RegisterSessionTestState>
     let adapter: TransportAdapter
@@ -65,7 +84,7 @@ private struct RegisterSessionFixture {
                 OnJoin { state, _ in
                     state.joins += 1
                 }
-                OnLeave { state, _ in
+                OnLeave(resolvers: LeaveChainHoldResolver.self) { state, _, _ in
                     state.leaves += 1
                 }
                 HandleAction(RegisterSessionBumpAction.self) {
@@ -927,5 +946,66 @@ struct AdapterLeaveChainTests {
         #expect(await f.keeper.currentState().leaves == 2, "each joined session left once")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
         #expect(await f.adapter.membershipSessionIDs(for: PlayerID("p2")).isEmpty)
+    }
+
+    /// Review's S2 on #1267 (plan §3.3): a teardown withdraws queued join starts only. A
+    /// disconnect queued under the old epoch still runs after it: it is the cleanup the teardown
+    /// needs. What keeps it off a replacement is `disconnectDetach`'s connection-generation
+    /// check, in the act's own segment: s1's late disconnect of connection 1 finds connection 2
+    /// registered and changes nothing.
+    @Test("Disconnects queued before a teardown run after it: a current one leaves once, an older connection's leaves the replacement alone")
+    func queuedDisconnectsRunAcrossTeardown() async throws {
+        let f = await RegisterSessionFixture()
+        let s3 = SessionID("s3"), c3 = ClientID("c3"), p2 = PlayerID("p2"), p3 = PlayerID("p3")
+        try await f.libraryJoin(s2, c2, as: p2)
+        // s1's replacement: connection 2 under the ID, registered for the player.
+        try await f.keeperJoin(s1, c1, as: player)
+        await f.register(s1, c1, as: player, generation: 2)
+        try await f.libraryJoin(s3, c3, as: p3)
+        let leaveGate = TestGate()
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leaveGate.arrive() }.hook)
+        let held = Task { await f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
+        #expect(await leaveGate.waitForArrivals(1))
+        let queued = await f.queuedSignal()
+        let late = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1, generation: 1) }
+        let current = Task { await f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
+        #expect(await queued.waitForArrivals(2))
+        await f.adapter.endSessionTicketsForTeardown()
+        leaveGate.open()
+        await held.value
+        await late.value
+        await current.value
+        #expect(await f.keeper.currentState().leaves == 2, "s2 and s3 left once each; s1's replacement didn't leave")
+        #expect(await f.adapter.membershipSessionIDs(for: p3).isEmpty, "the queued disconnect ran after the teardown")
+        #expect(await f.adapter.membershipSessionIDs(for: player) == [s1], "the older connection's disconnect touched the replacement")
+        #expect(await f.entrySessionID(of: player) == s1)
+    }
+
+    /// Review's S3 on #1267: the land closes while the chain's OnLeave resolver runs. The keeper
+    /// leave's error comes back as a value through `keeperLeave`; the clear still runs, the
+    /// chain's exit frees both lanes (a following item runs), and OnLeave ran at most once.
+    @Test("A land that closes during the chain's OnLeave resolver: the clear runs, both lanes are freed, one OnLeave at most")
+    func landClosesDuringOnLeaveResolver() async throws {
+        let f = await RegisterSessionFixture()
+        let session = LeaveChainHold.gates.fresh { SessionID("leave-close-\($0)") }
+        let resolverGate = LeaveChainHold.gates.gate(session)
+        try await f.libraryJoin(session, c1, as: player)
+        let disconnect = Task { await f.adapter.onDisconnect(sessionID: session, clientID: c1) }
+        #expect(await resolverGate.waitForArrivals(1))
+        let shutdown = Task { await f.keeper.forceShutdown() }
+        // The drain flag is set in the shutdown's first step, before the resolver is released.
+        var yields = 0
+        while !f.keeper.isDraining, yields < 100_000 { yields += 1; await Task.yield() }
+        try #require(f.keeper.isDraining, "the shutdown never started")
+        resolverGate.open()
+        await disconnect.value
+        await shutdown.value
+        #expect(await f.keeper.currentState().leaves <= 1, "OnLeave ran more than once")
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await f.adapter.getPlayerSlot(for: player) == nil, "the chain's clear didn't run")
+        // Both lanes are free: a following disconnect of the session (its lane) and one of
+        // another session (`.membership`) return.
+        await f.adapter.onDisconnect(sessionID: session, clientID: c1)
+        await f.adapter.onDisconnect(sessionID: s2, clientID: c2)
     }
 }

@@ -254,7 +254,11 @@ A link never makes an effectful port call (`callOut` traps while a frame is lent
 1. ends the epoch, which withdraws the queued begins;
 2. ends every lane-owning instance (`flowEnd(where:)` on the epoch's instances). Their exits release the lanes, and their forwards empty the queues.
 
-That closes G1: a queued join or disconnect doesn't run after the teardown.
+That closes G1 for join starts: a queued join start doesn't run after the teardown.
+
+**Rev (#1267, Review's S2): a teardown withdraws queued join starts only.** Since #1262, `endMembershipEpoch` ends the join starts that aren't running; disconnects and join ends queued under the old epoch run after the teardown. They are the cleanup the teardown still needs: withdrawing a disconnect would strand its session's state.
+- What keeps an old-epoch disconnect off a replacement is `disconnectDetach`'s connection-generation check, in the fenced act's own segment: a disconnect whose generation isn't the session's current one changes nothing (#911). Case: `queuedDisconnectsRunAcrossTeardown`.
+- An untagged `onDisconnect` (no generation) acts by session ID. Under the session-ID reuse contract (#652, #1040) that path stays as it is.
 
 **A keeper join in flight at the teardown** retires with its instance. Its late result reaches the machine's `handleLateResult` (Machine.swift:60) with a turn. If the result says the keeper inserted, the host files `leaveEntry(P, generation)` from its outbox, by the entry's generation, so a retry's new entry stays (§3.0 row f). That is the #548 compensation for the teardown path, outside any flow. *Assumption*, checked by B3-2's red tests (§3.0.1, B3-2.4).
 
@@ -312,6 +316,8 @@ Tentative until Q1, Q3 and Q5 are answered. Each opens after its base merges.
 ## Probes
 
 Probes: none — rev 4 moves four §3.0 rows to main's existing owners and fences; its claims are code readings at main 9b0e779a: LandRouter.swift:1007 (the attempt number before the land lookup), TransportAdapter.swift:1736–1739 (the unfenced binding for an absent entry), :2442–2450 (`admitJoiningSessionIsolated` creates the joining record at admission), :3040–3050 (`requestJoinSyncTurn`), IntakeAdmittedMembershipTests.swift:697, 712 (T6t/T6d). P-B3-4 still covers row a, which stands.
+
+Probes: none — the #1267 §3.3 amendment records the behavior #1262 shipped (`endMembershipEpoch` ends join starts only); `queuedDisconnectsRunAcrossTeardown` checks it, and goes red with `disconnectDetach`'s generation check disabled.
 
 Probes: rev 3 — `Notes/plans/probes/2026-12-10-b3-membership-on-the-core/P-B3-4-drain-epilogue.swift` (Review's round 2 MF1, §3.0 row a), run as a throwaway test in SwiftStateTurnsTests at 878b1059 (main 9b0e779a merged), both arguments in one run:
 - rev 2's drain (after `handle` and `handleWaitEnded` only): t1's join request passes its 5 s deadline, `flowAbandoned` exits t1, and its forward frees the lane; after that step the lane is `owner=nil queue=[2] freed=1`, and t2 stays parked with no other input (a lost wakeup);
