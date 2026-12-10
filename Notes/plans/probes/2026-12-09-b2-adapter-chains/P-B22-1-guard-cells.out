@@ -1,0 +1,5 @@
+# commit c95aa0561cc5d9f1786b0e8c838a9de2420ced2a · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac, debug; run as a throwaway test (swift test --filter SwiftStateTurnsTests.ProbeB22GuardCellsTests); the log is cumulative, its last line holds every cell
+P-B22-1 [send-from-step] ["trigger-send", "send returned; stepped during send: false", "sent-from-flush", "trigger-query", "query answered 5; inSegment true", "answered", "trigger-read", "read in flush: 6; reading after: false", "trigger-send-in-read", "send inside read inside flush returned", "sent-from-read-in-flush", "send from step returned; isStepping true", "after-send-from-step", "sent-from-step"]
+P-B22-1 [nested read] 10
+✔ Test run with 1 test in 1 suite passed after 0.002 seconds.

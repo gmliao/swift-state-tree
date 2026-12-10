@@ -1,6 +1,6 @@
 # B2: the adapter's repair and lag chains on the chain API, with #1097's step 8 (#546, #954 step 4)
 
-**Status:** rev 0.3. Rev 0.3 cuts B2 into B2-1 and B2-2 (§ Pull requests) and records B2-1's three deviations from rev 0.2 (§3.2). Rev 0.2, plan only. Rev 0 (6f8c3025) and rev 0.1 (e359a4f9) got Review's GO and merged in #1217 (a53aca89). Rev 0.2 records the maintainer's answer to question 1: the adapter actor's erasure (#1097 step 8) ships first, in its own pull request, ahead of B2's flow move, with no generic alias (§4). Question 2 (A19) is still with the maintainer. No code before Review's GO on this revision.
+**Status:** rev 0.4. Rev 0.4 designs B2-2 (§3.3): the lag timer on the core, its pass from `flush`, the lag decisions on the core's clock, and the nested-entry guard narrowed to the cells the core stops on (probe P-B22-1). B2-1 merged in #1229 (36e55087). Rev 0.3 cuts B2 into B2-1 and B2-2 (§ Pull requests) and records B2-1's three deviations from rev 0.2 (§3.2). Rev 0.2, plan only. Rev 0 (6f8c3025) and rev 0.1 (e359a4f9) got Review's GO and merged in #1217 (a53aca89). Rev 0.2 records the maintainer's answer to question 1: the adapter actor's erasure (#1097 step 8) ships first, in its own pull request, ahead of B2's flow move, with no generic alias (§4). Question 2 (A19) is still with the maintainer. No code before Review's GO on this revision.
 
 **Order:** 5a (#1213: #1208, #1207, #1200) → **this** → 5b. B2 doesn't open before #1097's PR C merged (#546 rev 16.4).
 
@@ -183,6 +183,27 @@ B2-1 is the chains' first adopter, which 5b needs; it doesn't move all of the ad
 
 **The nested-entry guard.** Every entry into the adapter's core from the actor goes through `TransportAdapter.refusesNestedCoreEntry`: the lag queries and reads, and the sends that begin and end the flows (`.repair`, `.lagSync`, `.endLagSyncs`; Review r0 S1 on #1229). A refusal isn't counted as a lag outcome (a dropped ack, dropped events), and a path refuses at most once. a call made while the core is in its segment, a step or a `read` (`isInSegment`, `isStepping`, `isReading`) would stop the process in the core. The guard refuses it through the keeper (`refuseNestedQuery(through:)` on `AdapterKeeperPort`, witnessed by `LandKeeper` and `LiveLandTurns`, modelled on `refusesDuringStep`): a re-entry counted, the failure noted for the keeper's mailbox, the refusing adapter's gate closed at once (also before the keeper is attached), so the land ends. No production path reaches it in B2-1 (the core's steps call nothing out, and `flush` has no output); a debug probe drives each of the three states (`AdapterNestedEntryTests`).
 
+### 3.3 B2-2's design (rev 0.4)
+
+B2-2 finishes what §3.2's rows deferred: the lag timer runs on the core's timer, and the lag decisions read the core's clock. Each row is a decision Review judges on this revision; no B2-2 pull request before its GO.
+
+| # | Decision | Why | What it means |
+|---|---|---|---|
+| B2-D4 | **The lag timer is a core timer on a `.lagTimer` key.** Start: `turn.start(.lagTimer)`, then `turn.timer(at: now + interval, for: .lagTimer, .lagWake)`. Stop: `turn.end(.lagTimer)`. A `.lagWake` emits `.lagViewNeeded`; after the pass, `.lagTimerAfterPass` re-arms at `now + interval` (as the loop slept after each pass) or lets the timer lapse (the loop's `false`). | A key's end drops its timer, a fire already on its way included (`Turn.timer`'s contract), so the epoch check of the actor's `Task` loop and its `syncLagTimerEpoch` go. | `syncLagTimer` and `syncLagTimerEpoch` leave the actor. The epoch becomes a machine counter, bumped by the start and stop steps, which end the older lag syncs by name in the same step (B2-D1 kept, no separate `.endLagSyncs` send). The interval comes with `.lagTimerStart(interval:)` and is machine state while the timer runs (as today: "applies to a timer started after it"). `syncLagTimerRunningForTesting` reads the machine (`lagTimerInterval != nil`). |
+| B2-D5 | **`flush` answers `.lagViewNeeded` with one `.lagTick(view)` query, in the same segment (option (a)).** The view carries the actor's facts the pass needs: the ended sessions, whether the writer finished, whether the keeper syncs periodically. | P-B22-1: a query from `flush` steps at once and returns its answer; its outputs drain in the same segment, after the rest of that flush. A send from `flush` (option (b)) steps only after the rest of that flush, so the view it carried could be stale by the time it steps (an output later in the same flush may end a session). | The closes the answer names run on the actor in the same flush, with no `await`, as B2-D3's pass did. `syncLagTimerPassForTesting()` keeps its signature: it runs the same query from outside a segment. |
+| B2-D6 | **The lag decisions read `turn.now`; the queries lose their `at:` instants (B2-D2 reversed).** The adapter's `init(clock:)` is the only lag clock: `setSyncLagClockForTesting` and `syncLagNowForTesting` go. | One clock for the core's timer and its decisions; a recorded query replays with its step's `now`. | The lag tests build their adapter with a held `TurnClock`. `HeldTurnClock` (#1229's rebind test) is in test support (moved with B2-D4). Hook calls to replace: `TransportAdapterSyncLagTests` 16; `PerPlayerSyncTablesRowsTests`, `PerPlayerSyncTablesScenarioTests`, `RowAddressingAdapterTests`, `SyncLagCloseDecidedLogTests`, `SyncLagReplayTests` 2 each; `SyncOutputVerifierTests`, `SyncStreamProducerTests` 1 each. A fixture that builds through `LandManager` gets a clock parameter passed through (check per file before the commit). |
+| B2-D7 | **The nested-entry guard refuses only the cells that stop the process.** Query: refused when `isStepping` or `isReading`. Send: refused when `isReading` outside a segment. Read: refused when `isStepping`. | P-B22-1: these are the cells the core stops on (source lines below); every other cell queues or steps. With B2-D5, `flush` is a production caller of a query inside a segment, so B2-1's `isInSegment` refusal would refuse the timer's own pass. | The guard takes the entry's kind. `AdapterNestedEntryTests` runs every place × kind cell on its own land: the four stopping cells end the land, as before; the other five leave the gate open, count nothing and keep the land running. The guard is now reachable from production code. |
+
+### The cells (P-B22-1)
+
+| entry ↓ / where → | in a segment (`flush`) | in a step | in a read |
+|---|---|---|---|
+| send | queues; steps later in the same segment (probe) | queues; steps after the step (probe) | inside a segment: queues (probe). Outside: stops ("a step was entered while a read is open", `TurnCore.enterStep`) |
+| query | steps at once, answer returned; its outputs drain in the same segment (probe) | stops ("query was called from inside a step", `TurnCore.stepAnswer`) | stops ("a step was entered while a read is open", `stepAnswer`) |
+| read | allowed (probe) | stops ("the machine was read from inside its own step", `TurnCore.read`) | allowed, nested (probe) |
+
+The stopping cells are read from the source, not run: crash probes don't run on the Mac (`fatalError`). They are listed for the cloud below.
+
 ## 4. The adapter actor's erasure, first (#1097 step 8)
 
 The maintainer's answer to question 1 (2026-12-10): the erasure is its own pull request and merges before B2's flow move, so its A/B is attributable. `TransportAdapter` loses `<State>` completely: **no generic typealias**. A type parameter the compiler doesn't check would mislead (P-E1: through an alias, `TransportAdapter<S1>` and `TransportAdapter<S2>` are one type, and an adapter annotated `<S1>` takes a `LandKeeper<S2>`). `LandManager`, `LandRouter` and `LandTypeRegistry` keep `<State>`: they take the user's `LandDefinition<State>`.
@@ -271,7 +292,7 @@ One PR per area; small same-area items batched, one commit each; the next opens 
    Mutants (cloud): the golden's per-player/broadcast swap (§4.3).
 2. **B2, cut in two (rev 0.3).** B2-1 carries the chains' first adopter (5b needs it) and the lag state's move; B2-2 opens after B2-1 merged.
    - **B2-1** (Transport, #546): the repair and lag-sync flows on #1227's API (`AdapterAccess`, D64), with `.backgroundIdle` / `.lagSyncRetired` and `completesCancelling(by:)`; the lag sessions, policy and counters on the machine behind the nested-entry guard; `@PlainData` on `SyncLagPolicy`; §3.2's decisions. The sync commit stays on the actor, with one `.lagCommit` query per phase. Mutants (cloud): each of the guard's three conditions dropped (the core stops the process); `refuseNestedQuery` without the mailbox note (the landClosed check goes red); `completesCancelling` without the await (a race, checked in review, §4.6 of the B1/B2 plan); the repair's ticket taken after the delay.
-   - **B2-2** (Transport, #546): the lag timer on the core's timer with `.lagViewNeeded` (B2-D3), the fixture clock (B2-D2, #546 §4.7), `@PlainData` on `SyncStreamRecordingDetail` with the rest of the sync state, the D27 tripwire on the commit, and the unspecialized-step check on the adapter's core (§4.3).
+   - **B2-2** (Transport, #546): the lag timer on the core's timer with `.lagViewNeeded` (B2-D3), the fixture clock (B2-D2, #546 §4.7), `@PlainData` on `SyncStreamRecordingDetail` with the rest of the sync state, the D27 tripwire on the commit, and the unspecialized-step check on the adapter's core (§4.3). Rev 0.4 designs its first three in §3.3 (B2-D4 to B2-D6) and adds the nested-entry guard narrowed (B2-D7), with `AdapterNestedEntryTests` changed to match.
 
    Rev 0.2's commit list, which the two together cover:
    1. `AdapterMachine` state and queries (§4.1 of #546, §4.3's bridges; `@PlainData` on `SyncLagPolicy`, `SyncStreamRecordingDetail`).
@@ -293,6 +314,22 @@ One PR per area; small same-area items batched, one commit each; the next opens 
 | Per-session lane on the core's `Hold` (P3) | P3 (§ Probes), a throwaway machine: Key `.session(Int)`, a request holding `.untilWorkerReturns(.session(1))`, `.work(s,n)` = `.normal(waitsFor: .session(s))`, queueLimit 2 | **Per-key FIFO**: work(1,1), work(1,2) parked and stepped in send order right after the worker's result released the hold. **Other keys pass**: work(2,1) stepped while session 1 was held. **`.control` bypasses**: ctl(1,9) stepped and answered while held. **queueFull**: the third parked input was refused with `TurnError.queueFull`. | **queueLimit is land-wide**: the refusal reads `rt.parkedCount >= queueLimit` (`TurnActor.swift`:430–431), and `parkedCount` is one total across all keys (`Runtime.swift`:158 at f8fc9f3a, :174 at 08a2b019). P3 shows a key's own third input refused; the cross-key refusal is this code reading, not shown by the probe. One session's backlog can refuse another session's held input. An input whose key isn't held is never checked. | **Core gap (SwiftStateTurns), not the keeper's:** B3 decides between a per-key cap in the core and a land-wide limit sized for the worst case. It also picks the hold deadline that bounds a held CanJoin (the request's deadline ends the hold). |
 
 ## Probes
+
+Probes: P-B22-1 (`Notes/plans/probes/2026-12-09-b2-adapter-chains/P-B22-1-guard-cells.swift`), run as a throwaway test in `SwiftStateTurnsTests`, dev Mac, Apple Swift 6.4.2 (swiftlang-6.4.2.1.9), debug. One machine, one actor; `flush` makes each call when it sees its trigger line; a behavior hook sends from inside a step. Raw log (each line is a flushed output or a mark the probe wrote):
+
+```
+["trigger-send", "send returned; stepped during send: false", "sent-from-flush",
+ "trigger-query", "query answered 5; inSegment true", "answered",
+ "trigger-read", "read in flush: 6; reading after: false",
+ "trigger-send-in-read", "send inside read inside flush returned", "sent-from-read-in-flush",
+ "send from step returned; isStepping true", "after-send-from-step", "sent-from-step"]
+P-B22-1 [nested read] 10
+✔ Test run with 1 test in 1 suite passed after 0.002 seconds.
+```
+
+- Verified: send from `flush` doesn't step during the call; it steps later in the same segment. Query from `flush` steps during the call, and its output flushes after the current flush. Read in `flush`, a send inside a read inside `flush`, a send from a step (queued, stepped after the step), and nested reads.
+- Read from the source, not run (cloud, crash class): query from a step; query from a read; read from a step; send from a read outside a segment.
+- Assumption, pinned by B2-2's tests, not probed: a key's end drops a timer fire already on its way (`Turn.timer`'s doc); a held `TurnClock`'s advance fires the core's timer at that instant (`CoreDiffClock` does this for the keeper's freeze cases).
 
 Probes: none — Review r0 on #1229 folds into §3.2's wording (the guard's reach, the waits' contract); each point is pinned by B2-1's tests (`AdapterNestedEntryTests`, `AdapterBackgroundWaitBoundTests`, the repair rebind test), not by a throwaway probe.
 
