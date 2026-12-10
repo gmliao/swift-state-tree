@@ -49,6 +49,7 @@ package final class KeeperEntryNoticeSink: Sendable {
         var report: (@Sendable (Event) -> Void)?
         var generation: UInt64 = 0
         var phase: Phase = .unbound
+        var refusedDeliveries = 0
     }
     private let state = Mutex(State())
 
@@ -77,6 +78,9 @@ package final class KeeperEntryNoticeSink: Sendable {
 
     package var phase: Phase { state.withLock { $0.phase } }
 
+    /// How many notices the deliver refused (a full mailbox, or none set).
+    package var refusedDeliveries: Int { state.withLock { $0.refusedDeliveries } }
+
     /// The keeper's slot: installs this sink (a bump and `live`, in one critical section). A
     /// terminal sink stays terminal.
     func activate() {
@@ -103,6 +107,7 @@ package final class KeeperEntryNoticeSink: Sendable {
     func deliver(_ notice: KeeperEntryNotice) -> (@Sendable () -> Void)? {
         let report: (@Sendable (Event) -> Void)? = state.withLock {
             guard $0.deliver?(notice) != true else { return nil }
+            $0.refusedDeliveries += 1
             guard $0.phase == .live else { return nil }
             $0.phase = .overflowed
             return $0.report
@@ -183,12 +188,13 @@ final class KeeperEntryNoticeSlot: Sendable {
     /// sink's report runs after the lock is released.
     func post(_ notice: KeeperEntryNotice) {
         let report = state.withLock { state -> (@Sendable () -> Void)? in
-            let report = state.sink?.deliver(notice)
+            // The latch first (Review on #1269 r3): no reader sees the sink live once the
+            // clear's delivery has begun.
             if case .cleared = notice {
                 state.cleared = true
                 state.sink?.markTerminal()
             }
-            return report
+            return state.sink?.deliver(notice)
         }
         report?()
     }

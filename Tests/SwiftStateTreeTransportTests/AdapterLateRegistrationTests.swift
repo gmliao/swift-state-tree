@@ -245,6 +245,25 @@ extension TransportAdapter {
         }
         return posted
     }
+
+}
+
+extension LandKeeper where State == LateRegistrationState {
+    /// Tests: fills `adapter`'s mailbox through its (nonisolated) sink until a notice is
+    /// refused, then runs this keeper's live clear step, in one segment of the executor the
+    /// adapter's core shares with its keeper, so the core can't take its mailbox in between:
+    /// the clear's own notice is refused (Review on #1269 r3).
+    fileprivate func fillThenClear(_ adapter: TransportAdapter) -> (posted: Int, refusedByClear: Int) {
+        let sink = adapter.entryNoticeSink
+        var posted = 0
+        while sink.phase == .live, posted < 1 << 16 {
+            sink.post(.removed(PlayerID("junk-\(posted)"), Epoch(rawValue: 1)))
+            posted += 1
+        }
+        let before = sink.refusedDeliveries
+        markDrainingForTesting(cause: .forceShutdown)
+        return (posted, sink.refusedDeliveries - before)
+    }
 }
 
 /// Review on #1269 (MF2 to MF4): the notice carrier is a sink the adapter installs on its
@@ -434,8 +453,8 @@ struct AdapterEntryNoticeSinkTests {
             await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
         }
         #expect(await gate.waitForArrivals(1))
-        _ = await f.adapter.fillEntryNoticesUntilRefused(limit: 1 << 16)
-        await f.keeper.markDrainingForTesting(cause: .forceShutdown)
+        let filled = await f.keeper.fillThenClear(f.adapter)
+        #expect(filled.refusedByClear == 1, "the clear's own notice was delivered (filled \(filled.posted)): the case doesn't reach the latch")
         #expect(f.adapter.entryNoticeSink.phase == .terminal)
         gate.open()
         #expect(await registration.value == .refused(.entryReplaced))
