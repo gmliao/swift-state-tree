@@ -278,7 +278,7 @@ Options rejected:
 Evidence that the seam works at all (P-E2):
 - the existential keeps the shared executor;
 - `assumeIsolated` opens through it, in both directions;
-- an awaited call stays one actor call, at about +12 ns against a specialized generic call (+50 ns per `assumeIsolated`);
+- an awaited call stays one actor call, at about +1.5 ns against a specialized generic call (+33 ns per `assumeIsolated`), in P-E2's re-record on the Mac mini (Apple Swift 6.4.3, `-swift-version 6 -O`, #1244 @a15dc923; the first record, dev Mac, Swift 6.4.2, read +12 ns and +50 ns, the same direction);
 - the seam outlives #700: after the cutover the facade's witnesses forward to `LiveLandTurns`, which can also conform directly, and the adapter's side doesn't change.
 
 ### 4.3 The pull request's commits
@@ -375,7 +375,7 @@ Probes: none — Review's round on rev 0.2: the renaming rests on Review's own `
 Probes: none — rev 0.2's wording fix of the protocol's doc line (§4.2) changes no design point.
 
 - `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E1-generic-alias-facade.swift`: a generic typealias over a non-generic actor compiles for every spelling the callers use, but leaves `State` unchecked (its variant `P-E1b-alias-state-unchecked.swift` builds a `TransportAdapter<S1>` from a `LandKeeper<S2>`). That is why there is no alias (§4).
-- `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E2-keeper-seam.swift`: an `any` Actor-protocol keeper seam keeps the shared executor, opens `assumeIsolated` both ways, and stays one actor call (about +12 ns per await and +50 ns per `assumeIsolated`, against a specialized generic call) (§4.2).
+- `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E2-keeper-seam.swift`: an `any` Actor-protocol keeper seam keeps the shared executor, opens `assumeIsolated` both ways, and stays one actor call (about +1.5 ns per await and +33 ns per `assumeIsolated`, against a specialized generic call, in #1244's re-record on the Mac mini, Swift 6.4.3; the first record read +12 ns and +50 ns) (§4.2).
 - `Notes/plans/probes/2026-12-09-b2-adapter-chains/P-E3-split-seam.swift`: the seam split into a base protocol and a refining one, held as one `any`, costs the same as a single protocol, for a base requirement, a refined one and `assumeIsolated` (§4.2).
 Probes: none — rev 0.1 folds the review: the engine names and #1213's items are read from the code (§3.1), and the A/B tier is a measurement plan, not a design point a probe settles.
 
