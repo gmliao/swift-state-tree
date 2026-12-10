@@ -11,6 +11,8 @@ import SwiftStateTurns
 final class ProbeBoard: @unchecked Sendable {
     private let lock = NSLock()
     private var failure: String?
+    /// A failure the next read reports, once (`failOnce`).
+    private var onceFailure: String?
     private var cancelled: Set<InputID> = []
     private var flagReads = 0
     private var onEvent: (@Sendable (String) -> Void)?
@@ -21,7 +23,18 @@ final class ProbeBoard: @unchecked Sendable {
     func event(_ name: String) { lock.withLock { onEvent }?(name) }
     func onEvent(_ hook: @escaping @Sendable (String) -> Void) { lock.withLock { onEvent = hook } }
 
-    var landFailure: String? { lock.withLock { failure } }
+    var landFailure: String? {
+        lock.withLock {
+            if let once = onceFailure {
+                onceFailure = nil
+                return once
+            }
+            return failure
+        }
+    }
+    /// The check reports `reason` at its next read only, then reads clear: a check that recovers
+    /// right after the read that recorded it (#1263 r3).
+    func failOnce(_ reason: String) { lock.withLock { onceFailure = reason } }
     func fail(_ reason: String) { lock.withLock { if failure == nil { failure = reason } } }
     /// The mailbox reads clear again: a final check that reads a condition other than the one
     /// the engine recorded (the release's fail-stop case).

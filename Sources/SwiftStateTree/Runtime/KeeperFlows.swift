@@ -25,6 +25,23 @@ enum KeeperFlowTestCommand: Sendable {
     case releaseAll
 }
 
+/// A keeper flow's answer (#954): its value at `.done`, as the caller's `KeeperReply`. A
+/// `KeeperReply` isn't plain data, so a flow carries a plain value that names it.
+protocol KeeperFlowAnswer: FlowValue {
+    var keeperReply: KeeperReply { get }
+}
+
+/// What a flow item's input turn did inside `applyInputs` (#954 plan §7.5, 5b-2a): read by the
+/// driver's closure from the engine's report.
+enum KeeperFlowInputDisposition {
+    /// The step committed (or the entry didn't step, which commits nothing): the batch goes on.
+    /// The handoffs are the commit's answers, which `applyInputs` sends at the batch's end.
+    case committed(handoffs: [FlowHandoff])
+    /// The final check saw the land's failure: the batch ends at the item, as at a
+    /// `.landFailure` item, and the flow's staging is dropped.
+    case settled
+}
+
 /// The keeper's actor is its flows' fence host (#1227): workers act through the engine's fenced
 /// acts. No keeper flow's worker gets an access yet (`Access` is `Never`).
 extension LiveLandTurns: FlowFenceHost {}
@@ -62,12 +79,12 @@ extension KeeperModel {
     static func flowResumeInput(_ instance: FlowInstanceID) -> KeeperInput { .flowStep(.resume(instance)) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> KeeperInput { .flowStep(.timer(instance, at: at)) }
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> KeeperEffect { .flow(seam, call) }
-    /// A keeper flow's answer is a `KeeperReply` (the join's `.join(...)`), carried as its value.
+    /// A keeper flow's answer is a `KeeperFlowAnswer` value, which names its `KeeperReply`.
     static func flowReply(_ value: any FlowValue) -> KeeperReply {
-        guard let reply = value as? KeeperReply else {
-            preconditionFailure("#954: a keeper flow answers a KeeperReply, got \(type(of: value))")
+        guard let answer = value as? any KeeperFlowAnswer else {
+            preconditionFailure("#954: a keeper flow answers a KeeperFlowAnswer, got \(type(of: value))")
         }
-        return reply
+        return answer.keeperReply
     }
 
     /// The land's shared drain flag, which the drain's start sets (the keeper's `isDraining`).
@@ -84,7 +101,9 @@ extension KeeperModel {
     /// a failed land commits nothing (§4.8).
     func flowFinalCheck(_ behavior: KeeperBehavior) -> String? {
         guard let reads = behavior.flowReads else { return nil }
-        return (reads.transportFailure.failure ?? reads.drainFlag.failure).map { "\($0)" }
+        // The drain flag first: once set it is the land's cause, and a later post to the mailbox
+        // doesn't replace it (Review r1 on #1263, MF3).
+        return (reads.drainFlag.failure ?? reads.transportFailure.failure).map { "\($0)" }
     }
 
     /// No keeper flow holds anything yet: the join's reservation is released here once 5b's
@@ -93,10 +112,67 @@ extension KeeperModel {
         preconditionFailure("#954: no keeper flow acquires a hold yet (\(hold), \(instance))")
     }
 
-    mutating func flowAppendInputTurn(_ sequence: UInt64) { flowPendingInputTurns.append(sequence) }
+    /// The input turn takes a keeper sequence here and waits in `pendingItems` in the land's
+    /// order (plan rev 0.5.8). Model only (a forward gets no frame, §7.5): the step's driver
+    /// schedules a tickless land's drain after the entry (`flowKickInputTurns`).
+    mutating func flowAppendInputTurn(_ engineSequence: UInt64) {
+        pendingItems.append(.flowInputTurn(KeeperPendingFlowInputTurnItem(
+            sequence: sequence.take(), engineSequence: engineSequence, resolvedAtTick: lastCommittedTickId
+        )))
+        flowInputTurnAppended = true
+    }
+
+    /// A flow item's answer: the handoff's exit as the caller's reply.
+    static func flowHandoffReply(_ handoff: FlowHandoff) -> Result<KeeperReply, any Error> {
+        switch handoff.reply {
+        case .done(let value): .success(flowReply(value))
+        case .refused(let error), .failed(let error): .failure(error)
+        }
+    }
+
+    /// The drivers with no `Turn` (a re-evaluation keeper, a lone shutdown) pass these: no flow
+    /// item reaches them, since a re-evaluation keeper runs no flows (D37) and a shutdown's
+    /// batch is the shutdown alone.
+    static func noFlowInputTurn(_: inout KeeperModel, _: inout KeeperFlowFrame, _ item: KeeperPendingFlowInputTurnItem) -> KeeperFlowInputDisposition {
+        preconditionFailure("#954: flow input turn \(item.sequence) reached a driver with no turn (D37)")
+    }
+
+    static func noFlowDrop(_ model: inout KeeperModel) {
+        precondition(!model.pendingItems.contains { if case .flowInputTurn = $0 { true } else { false } },
+                     "#954: a flow item reached a drain with no turn (D37)")
+    }
+
+    /// The flow items' answers, last in the turn body (#954 5b-2a, Review r1 MF2): a turn that
+    /// ended the land, or will end it (a refusal stored in the step, which the body or the
+    /// frame's backstop applies), answers `landClosed`, as it answers every consumed caller.
+    /// Probe `flow-reply <caller>`, once per send.
+    func answerFlowHandoffs(
+        _ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ handoffs: [FlowHandoff],
+        _ send: (InputID, Result<KeeperReply, any Error>) -> Void
+    ) {
+        guard !handoffs.isEmpty else { return }
+        let closed = side.failure != nil || side.sharedTransportFailure.failure != nil
+            || behavior.reentrySentinel.reentryFailure != nil
+        for handoff in handoffs {
+            side.probe?("flow-reply \(handoff.caller)")
+            send(handoff.caller, closed ? .failure(LandInputRejection.landClosed) : Self.flowHandoffReply(handoff))
+        }
+    }
+
+    static func noFlowReply(_ caller: InputID, _: Result<KeeperReply, any Error>) {
+        preconditionFailure("#954: a flow reply to \(caller) reached a driver with no turn (D37)")
+    }
+
+    /// The flow items still waiting in `pendingItems`, taken out (MF-4: the end drops them).
     mutating func flowTakePendingInputTurns() -> [UInt64] {
-        defer { flowPendingInputTurns = [] }
-        return flowPendingInputTurns
+        flowInputTurnAppended = false
+        var taken: [UInt64] = []
+        pendingItems.removeAll { item in
+            guard case let .flowInputTurn(flowItem) = item else { return false }
+            taken.append(flowItem.engineSequence)
+            return true
+        }
+        return taken
     }
 }
 

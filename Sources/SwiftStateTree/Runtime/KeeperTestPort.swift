@@ -80,6 +80,41 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         core.core.read { $0.flowFrameLent }
     }
 
+    /// #954 5b-2a: settles the core (no request in flight, no follow-up such as a tickless
+    /// drain due, no untracked effect out), then returns how many callers still wait for their reply. A flow item's
+    /// handoff that no driver answered leaves its caller counted here, read without awaiting
+    /// the caller.
+    func flowCallersWaiting() async -> Int {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        _ = await core.waitForQuiescence([.requests, .followUps, .effects])
+        return await Self.callersWaiting(core)
+    }
+
+    private static func callersWaiting(_ core: isolated LiveLandTurns) -> Int {
+        core.core.stats.pendingWaiters
+    }
+
+    /// #954 5b-2a (Review r1 on #1263, MF3): notes `failure` in the transport's mailbox, as a
+    /// transport that closes its gate does, without the submit's draining check.
+    func noteTransportFailure(_ failure: LandFailure) async {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        await Self.noteTransportFailure(core, failure)
+    }
+
+    private static func noteTransportFailure(_ core: isolated LiveLandTurns, _ failure: LandFailure) {
+        core.store.withSide { $0.sharedTransportFailure.note(failure) }
+    }
+
+    /// #954 5b-2a: the land's failure as its drain flag holds it (the cause `failLand` set).
+    func landFailure() async -> LandFailure? {
+        guard let core = keeper.liveTurns else { return nil }
+        return await Self.landFailure(core)
+    }
+
+    private static func landFailure(_ core: isolated LiveLandTurns) -> LandFailure? {
+        core.store.withSide { $0.failure }
+    }
+
     /// Calls `hook` in the step that parks a settle wait (tests of the harness itself).
     package func onSettleWaitParked(_ hook: (@Sendable () -> Void)?) async {
         guard let core = keeper.liveTurns else { return }

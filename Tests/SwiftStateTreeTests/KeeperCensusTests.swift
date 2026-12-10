@@ -252,7 +252,7 @@ enum KeeperCensus {
             "model.players": .model,
             // #954 step 5b: the flow engine's table and the appended `.inputTurn` results.
             "model.flows": .model,
-            "model.flowPendingInputTurns": .model,
+            "model.flowInputTurnAppended": .model,
             "model.flowFrameLent": .model,
             "model.recorderSubmissionCount": .model,
             "model.joinArrivals": .model,

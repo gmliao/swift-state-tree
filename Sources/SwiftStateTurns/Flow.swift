@@ -1172,6 +1172,16 @@ extension FlowHost {
         return resume || !mutant(.failStopResumesOnly)
     }
 
+    /// Reads the host's check and records a failure it finds (#1263 r2, MF3). A land can fail
+    /// outside an entry's final check (the keeper's own `failLand`, a transport's post), and
+    /// `flows.landFailure` stays nil until an entry reads it. An exit body and the end's walk
+    /// call this first, so no exit callback (host code that a settlement can't undo) runs on a
+    /// failed land. Read only while nothing is recorded: a recorded failure is the first cause.
+    mutating func noteHostFailure(_ behavior: Behavior) {
+        guard rule(.failStop), flows.landFailure == nil, let failure = flowFinalCheck(behavior) else { return }
+        recordFailure(failure)
+    }
+
     var landFailedExit: FlowExitKind { .framework(FlowError.landFailed(flows.landFailure ?? "")) }
 
     /// Records the land's failure once: a later check that reads another reason doesn't replace
@@ -1669,6 +1679,9 @@ extension FlowHost {
     /// points (an input and a mail) come here; MF-4: the inputs the land still holds for
     /// `.inputTurn` links drop first, each in its own step.
     package mutating func flowEndAll(_ turn: inout Turn<Self>) {
+        // The host's check before the walk (Review r1 on #1263, MF3): a land that failed outside
+        // an entry's check takes the failed-land exits, so no `onDrain` (host code) runs on it.
+        noteHostFailure(turn.behavior)
         if rule(.dropStepOwnsInputTurn) {
             for sequence in flowTakePendingInputTurns() { flowInputDropped(sequence, &turn) }
         }
@@ -1999,6 +2012,13 @@ extension FlowHost {
         }
         // The host's definitions are read only by an exit that runs one of their bodies: a
         // recorded failure, a framework answer and a finished flow have their answer already (D48).
+        // Before a body, the host's check (#1263 r2, MF3): an entry on a land that failed outside
+        // its check still runs its links (the final check settles them, D27), but no exit
+        // callback, which a settlement can't take back.
+        switch kind {
+        case .drain, .superseded, .cancelled, .failure: noteHostFailure(turn.behavior)
+        case .done, .framework: break
+        }
         let answer: FlowExit<any FlowValue>
         if let failure = flows.landFailure {
             answer = .failed(FlowError.landFailed(failure))
@@ -2093,7 +2113,11 @@ extension FlowHost {
         if recorded == nil, !mutant(.supersedeAfterCheck) { endSupersededByClaims(&staging, &turn) }
         // Rule off (rev 0.3.3): a release commits without a check.
         let checks = !staging.isRelease || rule(.settleClearsEvents)
-        let failure = recorded ?? (checks ? flowFinalCheck(turn.behavior) : nil)
+        // Read again after part 1: the walk's exit reads the host's check before its body and
+        // may have recorded a failure (#1263 r3), which settles the step whatever the check
+        // reads now.
+        let recordedAfterWalk = rule(.failStop) && !trustsCheck ? flows.landFailure : nil
+        let failure = recordedAfterWalk ?? (checks ? flowFinalCheck(turn.behavior) : nil)
         // The host reads it after the entry returns (plan §7.5): a settled step's links wrote
         // the host's frame too, and the host drops those writes. Each entry runs one
         // `finishStep`, and every entry that takes a frame clears it first.

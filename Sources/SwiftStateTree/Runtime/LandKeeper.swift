@@ -3053,6 +3053,19 @@ package enum KeeperPendingItem: Sendable {
     /// A failure the transport reported from outside a turn (`submitLandFailure`, #535): the
     /// turn that applies it ends the land. Not an input: it isn't recorded as one.
     case landFailure(KeeperPendingLandFailureItem)
+    /// A flow's `.inputTurn` result (#954 plan rev 0.5.8, 5b-2a): the turn that applies pending
+    /// items in order runs the flow's link at this place (`flowInputTurn`). Its own record is
+    /// the flow's (the join's, 5b-2b); the item itself isn't recorded.
+    case flowInputTurn(KeeperPendingFlowInputTurnItem)
+}
+
+/// A flow's appended `.inputTurn` result (#954 5b-2a): the engine's input-turn number, under the
+/// keeper's sequence taken when it was appended.
+@PlainData
+package struct KeeperPendingFlowInputTurnItem: Sendable {
+    package let sequence: Int64
+    package let engineSequence: UInt64
+    package let resolvedAtTick: Int64
 }
 
 /// A transport-reported failure (#535), queued as a turn input so it is applied in a turn.
@@ -3605,6 +3618,9 @@ struct KeeperInputApplication {
     /// How many of the batch's items were consumed: the batch ends at a shutdown or a land
     /// failure (#535), and the items after it were dropped by the settle, not applied.
     var consumed: Int
+    /// The flow items' commit answers (#954 5b-2a), for the turn body to send last
+    /// (`answerFlowHandoffs`), once the turn has decided whether it ended the land.
+    var flowHandoffs: [FlowHandoff] = []
 }
 
 /// What a tick turn leaves for the work after it (the recorder).
@@ -3802,6 +3818,7 @@ extension KeeperPendingItem {
         case let .serverInput(item): return item.sequence
         case let .shutdown(item): return item.sequence
         case let .landFailure(item): return item.sequence
+        case let .flowInputTurn(item): return item.sequence
         }
     }
 
@@ -3820,6 +3837,7 @@ extension KeeperPendingItem {
         case let .serverInput(item): return item.resolvedAtTick
         case let .shutdown(item): return item.resolvedAtTick
         case let .landFailure(item): return item.resolvedAtTick
+        case let .flowInputTurn(item): return item.resolvedAtTick
         }
     }
 }
@@ -5784,9 +5802,11 @@ extension KeeperModel {
     /// `LandInputRejection.landClosed`. Callers of inputs already applied (their outcome in
     /// `inputTurnResults`, waiting for the turn's record) are left to that turn.
     mutating func dropPendingInputs(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, reason: String) {
-        guard !pendingItems.isEmpty else { return }
-        let dropped = pendingItems
-        pendingItems.removeAll()
+        // A flow item stays: the engine owns it, and drops it at the end (`flowEndAll`, MF-4) or
+        // runs it, where its seam checks see the drain (#954 5b-2a).
+        let dropped = pendingItems.filter { if case .flowInputTurn = $0 { false } else { true } }
+        guard !dropped.isEmpty else { return }
+        pendingItems.removeAll { if case .flowInputTurn = $0 { false } else { true } }
         // A drain that started before the shutdown turn: `forceShutdown` waits for it instead.
         if dropped.contains(where: \.isShutdown) { side.resumeShutdownTurnWaiters() }
         let droppedServerInputs = dropped.filter { if case .serverInput = $0 { true } else { false } }.count
@@ -6602,6 +6622,9 @@ extension KeeperModel {
             // failure ends the land after the loop (`applyInputs`).
             return .other
 
+        case .flowInputTurn:
+            preconditionFailure("#954: a flow item is applied by `applyInputs` in the batch's frame, not here")
+
         case let .shutdown(shutdownItem):
             // Recorded like any input. No handler runs: a forced shutdown runs no OnLeave (#382).
             let recorded = ReevaluationRecordedLifecycleEvent(
@@ -6642,6 +6665,13 @@ extension KeeperModel {
     /// others, in order (`applyPendingItem` records before the handler runs), and listed as
     /// rejected (`KeeperAppliedInputs.rejected`, record format 3.5), so replay runs it again and checks
     /// it is refused the same way. Lifecycle inputs can't fail: OnJoin and OnLeave don't throw.
+    ///
+    /// A flow item (#954 5b-2a) runs through `flowInputTurn`, in this batch's frame; its commit's
+    /// answers come back in `flowHandoffs`, which the turn body sends last through its
+    /// `sendFlowReply` (`answerFlowHandoffs`). A driver that holds a `Turn` passes `turn.reply`;
+    /// one without passes `noFlowReply`. A new driver needs its own case in
+    /// `KeeperFlowFrameTests` reading `flowCallersWaiting`: nothing else shows that its closure
+    /// delivers the reply.
     mutating func applyInputs(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
@@ -6650,7 +6680,8 @@ extension KeeperModel {
         executingTickId: Int64,
         removingFromQueue: Bool = true,
         preparedRecordBytes: [Int64: Result<Data, any Error>] = [:],
-        reportJoins: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs, [JoinInputResult]) -> Void
+        reportJoins: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs, [JoinInputResult]) -> Void,
+        flowInputTurn: (inout KeeperModel, inout KeeperFlowFrame, KeeperPendingFlowInputTurnItem) -> KeeperFlowInputDisposition
     ) -> KeeperInputApplication {
         var applied = KeeperAppliedInputs(executingTickId: executingTickId)
         var outcomes: [Int64: Result<InputOutcome, any Error>] = [:]
@@ -6662,10 +6693,37 @@ extension KeeperModel {
         // A transport-reported failure (#535) ends the batch too: the inputs behind it are
         // dropped with `landClosed` by the settle.
         var appliedFailure: LandFailure?
+        // A flow item's commit answers (#954 5b-2a), sent at the batch's end, each once.
+        var flowHandoffs: [FlowHandoff] = []
+        // A flow item whose step settled ends the batch there (#954 plan §7.5, MF2).
+        var flowSettled = false
         for (index, item) in items.enumerated() {
             if case let .landFailure(failureItem) = item {
                 consumed = index + 1
                 appliedFailure = failureItem.failure
+                break
+            }
+            if case let .flowInputTurn(flowItem) = item {
+                // The flow's link runs in this step's frame (plan §7.5): the side moves into the
+                // frame and back on every path (P22: no `defer` after a `consume`), and the
+                // flow's own staging joins the step's outputs only when its step committed.
+                var frame = KeeperFlowFrame(held: consume side)
+                flowFrameLent = true
+                let disposition = flowInputTurn(&self, &frame, flowItem)
+                flowFrameLent = false
+                side = frame.held.take()!
+                switch disposition {
+                case .committed(let handoffs):
+                    outputs.append(frame.outputs)
+                    flowHandoffs += handoffs
+                    outcomes[item.sequence] = .success(.none)
+                    continue
+                case .settled:
+                    // The final check saw the land's failure, so the rest of the batch would be
+                    // refused: it ends here, and the failure is applied after the loop.
+                    consumed = index + 1
+                    flowSettled = true
+                }
                 break
             }
             // A lifecycle input can't fail: OnJoin and OnLeave don't throw (#586).
@@ -6710,13 +6768,21 @@ extension KeeperModel {
         // a failure item or a shutdown, never both: each ends it.)
         if let appliedFailure {
             failLand(behavior, &side, &outputs, side.sharedTransportFailure.failure ?? appliedFailure, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
+        } else if flowSettled {
+            // The settle's cause is the land's first typed failure: the final check reads the
+            // drain flag, then the mailbox, both set-once (the engine records a failure only
+            // from that check, so its text always names one of them; case 1).
+            guard let cause = side.failure ?? side.sharedTransportFailure.failure else {
+                preconditionFailure("#954: a flow step settled with no failure in the mailbox or the drain flag")
+            }
+            failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
         }
         // A port call: in a turn body the caller reports through `callOut` (`reportJoinsInTurn`).
         // After a failure item the gate is closed already; the report still goes to the
         // transport, which only marks the joins consumed.
         reportJoins(&self, &side, &outputs, joinResults)
         if appliedShutdown { completeShutdownTurn(behavior, &side) }
-        return KeeperInputApplication(applied: applied, outcomes: outcomes, failureCount: failureCount, consumed: consumed)
+        return KeeperInputApplication(applied: applied, outcomes: outcomes, failureCount: failureCount, consumed: consumed, flowHandoffs: flowHandoffs)
     }
 
     /// `runTickTurn`'s body, on the model the turn holds (#700 K1b-5a step 2). The tick handler
@@ -6730,7 +6796,9 @@ extension KeeperModel {
         tickId: Int64,
         transport: (any LandKeeperTransport)?,
         fold: PendingFold?,
-        foldStart: ContinuousClock.Instant?
+        foldStart: ContinuousClock.Instant?,
+        flowInputTurn: (inout KeeperModel, inout KeeperFlowFrame, KeeperPendingFlowInputTurnItem) -> KeeperFlowInputDisposition,
+        sendFlowReply: (InputID, Result<KeeperReply, any Error>) -> Void
     ) -> KeeperTickTurnOutput {
         // No port: no fold to report and no sync phase; the tick's events and sync request are
         // still taken below and recorded, so the collector is drained (#546 L2d). A sync folded
@@ -6746,9 +6814,12 @@ extension KeeperModel {
         // Sequence watermark W1 (before inputs).
         let sequenceBeforeInputs = sequence.next
         // A failing input fails alone; the others and the tick handler still run (`applyInputs`).
-        let applied = applyInputs(behavior, &side, &outputs, readyPendingItemsInOrder(), executingTickId: tickId, reportJoins: { m, side, outputs, results in
+        let application = applyInputs(behavior, &side, &outputs, readyPendingItemsInOrder(), executingTickId: tickId, reportJoins: { m, side, outputs, results in
             m.reportJoinsInTurn(behavior, &side, &outputs, results)
-        }).applied
+        }, flowInputTurn: flowInputTurn)
+        let applied = application.applied
+        // Last, on every return path: by then the turn has decided whether it ended the land.
+        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, sendFlowReply) }
         // A failure a transport noted outside the turn ends this tick's inputs here, before the
         // handler (#704), as a failure item in the batch does: the record then matches what replay
         // does at a failure that ended a tick's inputs, which skips the handler.
@@ -6929,7 +7000,8 @@ extension KeeperModel {
     mutating func drainBegin(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs
+        _ outputs: inout TurnOutputs,
+        dropFlowInputs: (inout KeeperModel) -> Void
     ) -> KeeperDrainRequest {
         side.cancelDestroy()
         if ticksInFlight > 0 {
@@ -6938,7 +7010,7 @@ extension KeeperModel {
             side.probe?("drain-waits-for-tick")
             return .waitForTick
         }
-        return drainAfterTicks(behavior, &side, &outputs)
+        return drainAfterTicks(behavior, &side, &outputs, dropFlowInputs: dropFlowInputs)
     }
 
     /// D2: no tick runs. Intake has been closed since `isDraining` was set, so the pending
@@ -6951,8 +7023,13 @@ extension KeeperModel {
     mutating func drainAfterTicks(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs
+        _ outputs: inout TurnOutputs,
+        dropFlowInputs: (inout KeeperModel) -> Void
     ) -> KeeperDrainRequest {
+        // The flow items first, each in the engine's own drop step (MF-4), so their callers
+        // have `landClosed` before any destroy handler, as the other inputs' callers do (#954
+        // 5b-2a, Review r1 MF1). The queue is then empty for `assertDrainIsClosed`.
+        dropFlowInputs(&self)
         dropPendingInputs(behavior, &side, reason: "drain")
         destroyHandlersStarted = true
         // OnInitialize must have applied (#946): a drain that beat it (a land failure during its
@@ -7524,7 +7601,9 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ batch: [KeeperPendingItem],
         removingFromQueue: Bool,
-        preparedRecordBytes: [Int64: Result<Data, any Error>]
+        preparedRecordBytes: [Int64: Result<Data, any Error>],
+        flowInputTurn: (inout KeeperModel, inout KeeperFlowFrame, KeeperPendingFlowInputTurnItem) -> KeeperFlowInputDisposition,
+        sendFlowReply: (InputID, Result<KeeperReply, any Error>) -> Void
     ) -> KeeperInputTurnOutcome {
         side.probe?("turn-begin")
         side.probe?("input-batch-\(batch.count)")
@@ -7537,9 +7616,12 @@ extension KeeperModel {
         let application = applyInputs(behavior, &side, &outputs,
             batch, executingTickId: executingTickId, removingFromQueue: removingFromQueue,
             preparedRecordBytes: preparedRecordBytes,
-            reportJoins: { m, side, outputs, results in m.reportJoinsInTurn(behavior, &side, &outputs, results) }
+            reportJoins: { m, side, outputs, results in m.reportJoinsInTurn(behavior, &side, &outputs, results) },
+            flowInputTurn: flowInputTurn
         )
         let applied = application.applied
+        // Last: after the output step and the stored refusal, where `endedInTurn` is decided.
+        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, sendFlowReply) }
         // Numbered in the segment that applied it, before this turn's sync phase reads (#563).
         let passOrdinal = takePassOrdinal(behavior, applied: applied)
         // After the ordinal is taken, so a failure noted outside the turn names this pass (#704).
@@ -7612,10 +7694,10 @@ extension KeeperModel {
             sequence: sequence.take(),
             resolvedAtTick: lastCommittedTickId
         ))
-        // A shutdown alone: no join to report.
+        // A shutdown alone: no join to report, no flow item.
         let applied = applyInputs(behavior, &side, &outputs, [item], executingTickId: tickId, reportJoins: { m, side, outputs, results in
             m.reportJoinsInTurn(behavior, &side, &outputs, results)
-        }).applied
+        }, flowInputTurn: Self.noFlowInputTurn).applied
         lastCommittedTickId = tickId
         guard behavior.reevaluationRecorder != nil else { return nil }
         var record = makeTurnRecord(behavior, tickId: tickId, applied: applied, emitted: [])

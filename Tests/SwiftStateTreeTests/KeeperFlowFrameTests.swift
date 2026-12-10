@@ -13,6 +13,7 @@
 import Foundation
 import SwiftStateTurns
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 
 @StateNodeBuilder
@@ -26,13 +27,14 @@ struct KeeperFlowFrameTestState: StateNodeProtocol {
 private final class FlowFrameLog: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [String] = []
-    private var waiters: [(String, CheckedContinuation<Void, Never>)] = []
+    private var waiters: [(String, Int, CheckedContinuation<Void, Never>)] = []
 
     func note(_ entry: String) {
         let ready: [CheckedContinuation<Void, Never>] = lock.withLock {
             entries.append(entry)
-            let ready = waiters.filter { $0.0 == entry }.map(\.1)
-            waiters.removeAll { $0.0 == entry }
+            let seen = entries.filter { $0 == entry }.count
+            let ready = waiters.filter { $0.0 == entry && seen >= $0.1 }.map(\.2)
+            waiters.removeAll { $0.0 == entry && seen >= $0.1 }
             return ready
         }
         for waiter in ready { waiter.resume() }
@@ -40,12 +42,13 @@ private final class FlowFrameLog: @unchecked Sendable {
 
     var all: [String] { lock.withLock { entries } }
 
-    /// Returns once `entry` is in the log. The suite's time limit bounds a run that never adds it.
-    func waitFor(_ entry: String) async {
+    /// Returns once `entry` is in the log `count` times. The suite's time limit bounds a run that
+    /// never adds it.
+    func waitFor(_ entry: String, count: Int = 1) async {
         await withCheckedContinuation { continuation in
             let ready = lock.withLock {
-                if entries.contains(entry) { return true }
-                waiters.append((entry, continuation))
+                if entries.filter({ $0 == entry }).count >= count { return true }
+                waiters.append((entry, count, continuation))
                 return false
             }
             if ready { continuation.resume() }
@@ -55,15 +58,39 @@ private final class FlowFrameLog: @unchecked Sendable {
 
 private enum FlowFrameTestError: Error, Equatable { case ended }
 
+/// The input-turn flows' answer: a plain value naming its `KeeperReply` (no production flow
+/// answers this type).
+@PlainData
+private struct FlowFrameTestAnswer: KeeperFlowAnswer {
+    let count: Int
+    var keeperReply: KeeperReply { .count(count) }
+}
+
 /// A key no production step releases: no player has this ID.
 private let parkKey = KeeperBarrierKey.leaveEnd(PlayerID("keeper-flow-frame-test"), generation: Epoch(rawValue: 0))
 /// The side's value the result entry writes and the timer entry reads.
 private let sideMark = 4242
 
-private func definition(_ name: String, _ links: [FlowLink<KeeperModel>], hasCaller: Bool = false) -> FlowDefinition<KeeperModel> {
+private let mailboxFailure = LandFailure(kind: .syncPlan, detail: "keeper-flow-frame-test mailbox", position: LandFailurePosition(stage: .syncPhase))
+
+/// The keeper's re-entry sentinel, set once the keeper exists: a link stores a refusal in it, as
+/// a re-entry outside `callOut` in the same step would.
+private final class SentinelBox: @unchecked Sendable {
+    var sentinel: KeeperReentrySentinel?
+    /// Holds definition 6's request until the test opens it (Review r2 on #1263).
+    let requestGate = TestGate()
+}
+
+private func definition(
+    _ name: String, _ links: [FlowLink<KeeperModel>], hasCaller: Bool = false, repliesThroughHost: Bool = false,
+    onDrainLog: FlowFrameLog? = nil
+) -> FlowDefinition<KeeperModel> {
     FlowDefinition(
-        name: name, links: links, hasCaller: hasCaller, commitLink: links.count - 1,
-        onDrain: { _, _ in .failed(CancellationError()) },
+        name: name, links: links, hasCaller: hasCaller, commitLink: links.count - 1, repliesThroughHost: repliesThroughHost,
+        onDrain: { _, _ in
+            onDrainLog?.note("onDrain ran")
+            return .failed(CancellationError())
+        },
         onSuperseded: { _, _ in .failed(CancellationError()) },
         onCancelled: { _, _ in .failed(CancellationError()) },
         onFailure: { _, _, error in .failed(error) }
@@ -74,7 +101,7 @@ private func definition(_ name: String, _ links: [FlowLink<KeeperModel>], hasCal
 /// (`flowTimer`), then the resume (`flowResume`). Definition 1 stages an action and fails the
 /// land in the same entry, so the final check fails and the entry settles. Definition 2 is its
 /// control: the same staging, committed.
-private func makeDefinitions(_ log: FlowFrameLog) -> [FlowDefinition<KeeperModel>] {
+private func makeDefinitions(_ log: FlowFrameLog, _ box: SentinelBox) -> [FlowDefinition<KeeperModel>] {
     let work: FlowLink<KeeperModel> = .prepare(
         "work", deadline: nil, runsIn: .completion,
         prepare: { _, _, value in value },
@@ -124,15 +151,103 @@ private func makeDefinitions(_ log: FlowFrameLog) -> [FlowDefinition<KeeperModel
         frame.outputs.stage { log.note("staged by the committed entry") }
         return value
     }
-    return [definition("wakes", [work, pause, park, stage, finish], hasCaller: true), definition("settles", [failing]), definition("commits", [commits])]
+    // 5b-2a: links whose request's result is taken by the land's input turn (`.inputTurn`),
+    // inside `applyInputs`, in that batch's frame.
+    // Its request notes that it ran, so a test knows the begin arrived without awaiting the caller.
+    let inTurnNoted: FlowLink<KeeperModel> = .prepare(
+        "in-turn-noted", deadline: nil, runsIn: .inputTurn,
+        prepare: { _, _, value in value },
+        run: { ask, _ in
+            log.note("request ran")
+            return ask
+        },
+        decision: FlowDecision(
+            validate: { _, _, value in .accept(value) },
+            apply: { m, frame, value, _ in
+                log.note("input turn, lent \(m.flowFrameLent)")
+                frame.outputs.stage { log.note("staged by the input turn") }
+                return FlowFrameTestAnswer(count: value as! Int)
+            }
+        )
+    )
+    let inTurnFails: FlowLink<KeeperModel> = .prepare(
+        "in-turn-fails", deadline: nil, runsIn: .inputTurn,
+        prepare: { _, _, value in value },
+        run: { ask, _ in
+            log.note("failing request ran")
+            return ask
+        },
+        decision: FlowDecision(
+            validate: { _, _, value in .accept(value) },
+            apply: { _, frame, value, _ in
+                frame.outputs.stage { log.note("staged by the settled input turn") }
+                // The mailbox's failure: the final check fails, and the batch's step settles.
+                frame.side.sharedTransportFailure.note(mailboxFailure)
+                log.note("input turn posted the failure")
+                return value
+            }
+        )
+    )
+    // A refusal stored in the step after the flow commits: the turn ends the land after the
+    // batch (Review r1 on #1263, MF2).
+    let inTurnReenters: FlowLink<KeeperModel> = .prepare(
+        "in-turn-reenters", deadline: nil, runsIn: .inputTurn,
+        prepare: { _, _, value in value },
+        run: { ask, _ in
+            log.note("reentering request ran")
+            return ask
+        },
+        decision: FlowDecision(
+            validate: { _, _, value in .accept(value) },
+            apply: { _, _, value, _ in
+                _ = box.sentinel?.noteRefusal(through: "keeper-flow-frame-test")
+                log.note("input turn stored a refusal")
+                return FlowFrameTestAnswer(count: value as! Int)
+            }
+        )
+    )
+    // A request whose result the test holds back, so it arrives after the land failed.
+    let heldResult: FlowLink<KeeperModel> = .prepare(
+        "held-result", deadline: nil, runsIn: .completion,
+        prepare: { _, _, value in value },
+        run: { ask, _ in
+            log.note("held request ran")
+            await box.requestGate.arrive()
+            return ask
+        },
+        decision: FlowDecision(
+            validate: { _, _, value in
+                log.note("held result validated")
+                return .accept(value)
+            },
+            apply: { _, _, value, _ in value }
+        )
+    )
+    return [
+        definition("wakes", [work, pause, park, stage, finish], hasCaller: true, onDrainLog: log),
+        definition("settles", [failing]),
+        definition("commits", [commits]),
+        definition("in-turn", [inTurnNoted], hasCaller: true, repliesThroughHost: true),
+        definition("in-turn-settles", [inTurnFails], hasCaller: true, repliesThroughHost: true),
+        definition("in-turn-reenters", [inTurnReenters], hasCaller: true, repliesThroughHost: true),
+        definition("held-result", [heldResult, pause], hasCaller: true, onDrainLog: log),
+    ]
 }
 
-private func makeKeeper(_ log: FlowFrameLog) -> LandKeeper<KeeperFlowFrameTestState> {
-    LandKeeper(
-        flowTesting: Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) { Rules {} },
+private func makeKeeper(_ log: FlowFrameLog, ticks: Bool = false, box: SentinelBox = SentinelBox()) -> LandKeeper<KeeperFlowFrameTestState> {
+    let land = ticks
+        ? Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+            Rules {}
+        }
+        : Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) { Rules {} }
+    let keeper = LandKeeper(
+        flowTesting: land,
         initialState: KeeperFlowFrameTestState(),
-        flowDefinitions: makeDefinitions(log)
+        flowDefinitions: makeDefinitions(log, box)
     )
+    box.sentinel = keeper.behavior.reentrySentinel
+    return keeper
 }
 
 @Suite("Keeper flow frame (#954 F)", .timeLimit(.minutes(1)))
@@ -169,4 +284,219 @@ struct KeeperFlowFrameTests {
         #expect(log.all == ["staged by the committed entry"], "the settled entry's staging ran")
         #expect(await keeper.testPort.flowFrameLent() == false)
     }
+
+    // MARK: - 5b-2a: a flow item in the land's input turn (#954 plan §7.5)
+
+    @Test("A flow item's input turn runs in the batch's frame, commits its staging, and the tickless drain answers its handoff (16a, 16b)")
+    func inputTurnRunsInTheBatchFrame() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log)
+        // The request's result is appended as a pending item, which the tickless land's input
+        // drain applies; the commit's `.done` is handed to the host and answered at the batch end.
+        let call = Task { try await keeper.testPort.calledFlow(definition: 3, value: 5) }
+        await log.waitFor("request ran")
+        // Settled: the drain ran. A driver that discarded the handoff leaves the caller waiting.
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0, "the drain's batch didn't answer the flow's caller")
+        #expect(log.all == ["request ran", "input turn, lent true", "staged by the input turn"])
+        #expect(await keeper.testPort.flowFrameLent() == false)
+        guard waiting == 0 else { return }
+        let reply = try await call.value
+        guard case .count(let value) = reply else {
+            Issue.record("expected the flow's answer, got \(reply)")
+            return
+        }
+        #expect(value == 5)
+    }
+
+    @Test("A flow item whose step settles ends the batch, drops its staging, and fails the land with the mailbox's cause; the end answers its caller (cases 1, 16a)")
+    func settledInputTurnEndsTheBatch() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log)
+        // The settle drops the handoff; the land's end answers the caller, after the failure
+        // teardown, which the hold keeps back (Review r1 on #1263, MF4).
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        let call = Task { try await keeper.testPort.calledFlow(definition: 4, value: 5) }
+        await log.waitFor("input turn posted the failure")
+        guard await teardown.waitForArrivals(1) else { Issue.record("the teardown never reached its hold"); return }
+        #expect(await keeper.testPort.flowCallersWaiting() == 1, "the settled step answered its caller before the end")
+        #expect(log.all == ["failing request ran", "input turn posted the failure"], "the settled step's staging ran")
+        #expect(await keeper.testPort.landFailure() == mailboxFailure)
+        teardown.open()
+        await keeper.waitUntilDrained()
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0, "the land's end didn't answer the settled flow's caller")
+        #expect(await keeper.testPort.flowFrameLent() == false)
+        guard waiting == 0 else { return }
+        await #expect(throws: FlowError.landFailed("\(mailboxFailure)")) { _ = try await call.value }
+    }
+
+    @Test("On a tick land the flow item waits for the tick, whose batch runs it and answers its handoff (16a, the tick driver)")
+    func tickLandRunsTheInputTurnInItsTick() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log, ticks: true)
+        let call = Task { try await keeper.testPort.calledFlow(definition: 3, value: 9) }
+        await log.waitFor("request ran")
+        // Loops are off: no tick ran, so the item still waits (a tick land schedules no drain),
+        // and its caller with it.
+        #expect(await keeper.testPort.flowCallersWaiting() == 1)
+        #expect(log.all == ["request ran"], "the input turn ran before the tick")
+        await keeper.stepTickOnce()
+        // A tick driver that discarded the handoff leaves the caller waiting.
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0, "the tick's batch didn't answer the flow's caller")
+        guard waiting == 0 else { return }
+        let reply = try await call.value
+        guard case .count(let value) = reply else {
+            Issue.record("expected the flow's answer, got \(reply)")
+            return
+        }
+        #expect(value == 9)
+        #expect(log.all == ["request ran", "input turn, lent true", "staged by the input turn"])
+    }
+
+    // MARK: - Review r1 on #1263
+
+    // On a tickless land the drain's body applies the stored refusal itself; on a tick land with
+    // no transport the frame's backstop applies it after the body, so the answer reads the
+    // sentinel.
+    @Test("A turn that stores a refusal after a flow item committed answers the flow's caller landClosed, as its other callers (MF2)",
+          arguments: [false, true])
+    func reentryAfterFlowCommitClosesHeldReply(ticks: Bool) async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log, ticks: ticks)
+        let probes = ProbeLog()
+        await keeper.setInTurnProbeForTesting { probes.add($0) }
+        let call = Task { try await keeper.testPort.calledFlow(definition: 5, value: 5) }
+        await log.waitFor("reentering request ran")
+        if ticks {
+            #expect(await keeper.testPort.flowCallersWaiting() == 1)
+            await keeper.stepTickOnce()
+        }
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0, "the drain's batch didn't answer the flow's caller")
+        #expect(log.all == ["reentering request ran", "input turn stored a refusal"])
+        #expect(keeper.failure?.kind == .keeperReentry)
+        #expect(probes.count(prefix: "flow-reply ") == 1)
+        guard waiting == 0 else { return }
+        await #expect(throws: LandInputRejection.landClosed) { _ = try await call.value }
+        await keeper.waitUntilDrained()
+    }
+
+    @Test("A tick batch of a committed flow item, a settled one and one behind it: one landClosed send for the first, the end answers the rest (S)")
+    func mixedBatchAnswersEachCallerOnce() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log, ticks: true)
+        let probes = ProbeLog()
+        await keeper.setInTurnProbeForTesting { probes.add($0) }
+        // Each result is appended before the next begins, so the batch's order is fixed.
+        let first = Task { try await keeper.testPort.calledFlow(definition: 3, value: 1) }
+        await log.waitFor("request ran")
+        #expect(await keeper.testPort.flowCallersWaiting() == 1)
+        let settles = Task { try await keeper.testPort.calledFlow(definition: 4, value: 2) }
+        await log.waitFor("failing request ran")
+        #expect(await keeper.testPort.flowCallersWaiting() == 2)
+        let behind = Task { try await keeper.testPort.calledFlow(definition: 3, value: 3) }
+        await log.waitFor("request ran", count: 2)
+        #expect(await keeper.testPort.flowCallersWaiting() == 3)
+        await keeper.stepTickOnce()
+        await keeper.waitUntilDrained()
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0)
+        // The item behind the settled one never ran; only the first was answered through the
+        // batch's send, once.
+        #expect(log.all.filter { $0.hasPrefix("input turn, lent") } == ["input turn, lent true"])
+        #expect(probes.count(prefix: "flow-reply ") == 1)
+        guard waiting == 0 else { return }
+        await #expect(throws: LandInputRejection.landClosed) { _ = try await first.value }
+        await #expect(throws: FlowError.landFailed("\(mailboxFailure)")) { _ = try await settles.value }
+        await #expect(throws: FlowError.landFailed("\(mailboxFailure)")) { _ = try await behind.value }
+    }
+
+    @Test("A forced shutdown of a tick land drops a pending flow item in the engine's step before the destroy handlers (MF1)")
+    func drainDropsPendingFlowBeforeDestroy() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log, ticks: true)
+        let call = Task { try await keeper.testPort.calledFlow(definition: 3, value: 4) }
+        await log.waitFor("request ran")
+        #expect(await keeper.testPort.flowCallersWaiting() == 1)
+        // No tick runs: the item is still pending when the drain drops its inputs.
+        await keeper.forceShutdown()
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0)
+        #expect(log.all == ["request ran"], "the dropped item ran")
+        guard waiting == 0 else { return }
+        await #expect(throws: FlowError.landClosed) { _ = try await call.value }
+    }
+
+    @Test("A keeper that failed outside a flow entry ends its parked flow with the failed-land exit and the first cause; no onDrain runs (MF3)")
+    func failedKeeperEndSkipsOnDrainAndKeepsFirstCause() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log)
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        let call = Task { try await keeper.testPort.calledFlow(definition: 0, value: 7) }
+        await log.waitFor("timer entry, side \(sideMark)")
+        let first = LandFailure(kind: .syncPlan, detail: "keeper-flow-frame-test first", position: LandFailurePosition(stage: .syncPhase))
+        let later = LandFailure(kind: .syncEncode, detail: "keeper-flow-frame-test later", position: LandFailurePosition(stage: .syncPhase))
+        await keeper.failLandForTesting(first)
+        guard await teardown.waitForArrivals(1) else { Issue.record("the teardown never reached its hold"); return }
+        // A later failure in the mailbox: the drain flag's first cause stays the land's.
+        await keeper.testPort.noteTransportFailure(later)
+        teardown.open()
+        await keeper.waitUntilDrained()
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0)
+        #expect(!log.all.contains("onDrain ran"), "the end ran onDrain on a failed land")
+        guard waiting == 0 else { return }
+        await #expect(throws: FlowError.landFailed("\(first)")) { _ = try await call.value }
+    }
+}
+
+extension KeeperFlowFrameTests {
+    @Test("A flow result that arrives during a failed keeper's teardown takes the failed-land exit: no onDrain runs (Review r2, MF3)")
+    func resultDuringFailedTeardownSkipsOnDrain() async throws {
+        let log = FlowFrameLog()
+        let box = SentinelBox()
+        defer { box.requestGate.open() }
+        let keeper = makeKeeper(log, box: box)
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        let call = Task { try await keeper.testPort.calledFlow(definition: 6, value: 7) }
+        await log.waitFor("held request ran")
+        let cause = LandFailure(kind: .syncPlan, detail: "keeper-flow-frame-test teardown", position: LandFailurePosition(stage: .syncPhase))
+        await keeper.failLandForTesting(cause)
+        guard await teardown.waitForArrivals(1) else { Issue.record("the teardown never reached its hold"); return }
+        // The result steps while the teardown is held: no flow entry has read the failure yet.
+        box.requestGate.open()
+        // A failed land's instance is answered by the end's walk, not by this step.
+        #expect(await keeper.testPort.flowCallersWaiting() == 1)
+        #expect(!log.all.contains("onDrain ran"), "onDrain ran on the failed land")
+        teardown.open()
+        await keeper.waitUntilDrained()
+        #expect(await keeper.testPort.flowCallersWaiting() == 0)
+        #expect(!log.all.contains("onDrain ran"))
+        await #expect(throws: FlowError.landFailed("\(cause)")) { _ = try await call.value }
+    }
+}
+
+/// The keeper's in-turn probes, counted by prefix.
+private final class ProbeLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+    func add(_ entry: String) { lock.withLock { entries.append(entry) } }
+    func count(prefix: String) -> Int { lock.withLock { entries.filter { $0.hasPrefix(prefix) }.count } }
 }
